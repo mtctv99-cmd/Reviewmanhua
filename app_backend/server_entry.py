@@ -1,23 +1,23 @@
 import os
-import logging
 
 import uvicorn
 
+from app_backend.core.logger import setup_logger
 from app_backend.main import create_app
 
-
-def _configure_logging() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-        force=True,
-    )
+logger = setup_logger(__name__)
 
 
 def main() -> None:
-    _configure_logging()
+    """Start the MK Studio backend server."""
+    # Setup logging for all modules
+    setup_logger("app_backend", level="INFO")
+    setup_logger("uvicorn", level="INFO")
+
     host = os.environ.get("MK_STUDIO_BACKEND_HOST", "127.0.0.1")
     port = int(os.environ.get("MK_STUDIO_BACKEND_PORT", "8765"))
+
+    logger.info(f"Starting MK Studio Backend on {host}:{port}")
     uvicorn.run(create_app(), host=host, port=port, log_level="info")
 
 

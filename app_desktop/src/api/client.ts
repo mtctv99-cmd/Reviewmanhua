@@ -1,3 +1,7 @@
+import { createLogger } from '../lib/logger';
+
+const logger = createLogger('ApiClient');
+
 type NotifyMainWindowPayload =
   | { type: "open-editor" }
   | { type: "project-changed" }
@@ -36,12 +40,16 @@ export async function fetchJson<T>(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeout);
 
+  const requestId = `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  logger.debug('API request started', { path, requestId, timeout });
+
   try {
     const response = await fetch(`${getBackendUrl()}${path}`, {
       ...init,
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
+        "X-Request-ID": requestId,
         ...(init?.headers ?? {}),
       },
     });
@@ -67,14 +75,24 @@ export async function fetchJson<T>(
               payload.detail
             ? payload.detail
             : `Request failed: ${response.status}`;
+
+      logger.error('API request failed', new Error(message), {
+        path,
+        requestId,
+        status: response.status,
+      });
       throw new Error(message);
     }
+
+    logger.debug('API request completed', { path, requestId, status: response.status });
     return payload as T;
   } catch (error: any) {
     clearTimeout(timeoutId);
     if (error.name === 'AbortError') {
+      logger.warn('API request timeout', { path, requestId, timeout });
       throw new Error(`Request timeout after ${timeout}ms`);
     }
+    logger.error('API request error', error, { path, requestId });
     throw error;
   }
 }

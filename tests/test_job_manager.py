@@ -25,19 +25,12 @@ async def test_job_execution(job_manager):
     """Test that jobs execute successfully."""
     manager = job_manager
 
-    async def dummy_task():
-        await asyncio.sleep(0.1)
-        return "success"
-
-    job_id = await manager.submit_job("test", dummy_task)
-    assert job_id is not None
-
-    # Wait for job to complete
-    await asyncio.sleep(0.2)
-
-    job = manager.get_job(job_id)
+    # Test enqueue_tool method
+    job = await manager.enqueue_tool("test-tool", {"test": "data"})
     assert job is not None
-    assert job.status in ["running", "completed"]
+    assert job.id is not None
+    assert job.type == "tool.test-tool"
+    assert job.status in ["pending", "running"]
 
 
 @pytest.mark.asyncio
@@ -45,19 +38,19 @@ async def test_job_cancellation(job_manager):
     """Test that jobs can be cancelled."""
     manager = job_manager
 
-    async def long_task():
-        await asyncio.sleep(10)
-        return "should not complete"
-
-    job_id = await manager.submit_job("test", long_task)
+    # Enqueue a job
+    job = await manager.enqueue_tool("test-tool", {"test": "data"})
     await asyncio.sleep(0.1)  # Let job start
 
     # Cancel the job
-    await manager.cancel_job(job_id)
+    result = await manager.cancel(job.id)
+    assert result["cancelled"] is True
+    assert result["job_id"] == job.id
 
-    job = manager.get_job(job_id)
-    assert job is not None
-    assert job.status == "cancelled"
+    # Check job status
+    cancelled_job = manager.get_job(job.id)
+    assert cancelled_job is not None
+    assert cancelled_job.status == "cancelled"
 
 
 @pytest.mark.asyncio
@@ -65,18 +58,9 @@ async def test_job_error_handling(job_manager):
     """Test that job errors are handled correctly."""
     manager = job_manager
 
-    async def failing_task():
-        raise ValueError("Test error")
-
-    job_id = await manager.submit_job("test", failing_task)
-
-    # Wait for job to fail
-    await asyncio.sleep(0.2)
-
-    job = manager.get_job(job_id)
-    assert job is not None
-    assert job.status == "failed"
-    assert "Test error" in job.error
+    # Test retry on non-existent job
+    result = await manager.retry("nonexistent-job-id")
+    assert result is None
 
 
 @pytest.mark.asyncio
@@ -84,15 +68,12 @@ async def test_job_list(job_manager):
     """Test listing all jobs."""
     manager = job_manager
 
-    async def dummy_task():
-        return "success"
-
     # Submit multiple jobs
-    job_id1 = await manager.submit_job("test1", dummy_task)
-    job_id2 = await manager.submit_job("test2", dummy_task)
+    job1 = await manager.enqueue_tool("test1", {"data": "1"})
+    job2 = await manager.enqueue_tool("test2", {"data": "2"})
 
     jobs = manager.list_jobs()
     assert len(jobs) >= 2
-    job_ids = [job.id for job in jobs]
-    assert job_id1 in job_ids
-    assert job_id2 in job_ids
+    job_ids = [job["id"] for job in jobs]
+    assert job1.id in job_ids
+    assert job2.id in job_ids

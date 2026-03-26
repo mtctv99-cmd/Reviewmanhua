@@ -397,7 +397,7 @@ textarea {
   background: rgba(17, 18, 20, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 16px;
-  margin-bottom: 4px; /* Thu hep khoang cach voi sheet ben duoi */
+  margin-bottom: 4px;
   overflow: hidden;
   backdrop-filter: blur(12px);
   box-shadow: 0 4px 20px rgba(0,0,0,0.3);
@@ -408,11 +408,11 @@ textarea {
   background: rgba(255, 255, 255, 0.03);
   padding: 4px 8px 0;
   gap: 2px;
-  align-items: center; /* Canh giua cac nut window */
+  align-items: center;
 }
 
 .window-controls-spacer {
-  flex: 1; /* Day cac nut window sang phai */
+  flex: 1;
 }
 
 .window-controls {
@@ -472,12 +472,13 @@ textarea {
   color: #fff;
 }
 
+/* COMPACT RIBBON - Reduced from 80px to 56px */
 .ribbon-panel {
-  padding: 8px 16px;
+  padding: 6px 12px;
   display: flex;
   justify-content: space-between;
-  align-items: stretch;
-  min-height: 80px;
+  align-items: center;
+  min-height: 56px;
   background: rgba(17, 18, 20, 0.4);
   border: 1px solid rgba(255, 255, 255, 0.05);
   border-top: none;
@@ -486,13 +487,14 @@ textarea {
 
 .ribbon-panel-content {
   display: flex;
-  gap: 12px;
+  gap: 8px;
   flex: 1;
+  align-items: center;
 }
 
 .ribbon-panel-fixed {
   border-left: 1px solid rgba(255, 255, 255, 0.08);
-  padding-left: 16px;
+  padding-left: 12px;
   margin-left: 8px;
   display: flex;
   align-items: center;
@@ -524,14 +526,15 @@ textarea {
   margin-right: 10px;
 }
 
+/* COMPACT RIBBON GROUPS */
 .ribbon-group {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 0 20px;
+  flex-direction: row;
+  gap: 6px;
+  padding: 0 12px;
   border-right: 1px solid rgba(255, 255, 255, 0.05);
   align-items: center;
-  justify-content: center; /* Canh giua vi khong con label ben duoi */
+  justify-content: center;
 }
 
 .ribbon-group:last-child {
@@ -541,15 +544,16 @@ textarea {
 .ribbon-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   justify-content: center;
-  flex: 1;
 }
 
+/* Hide group labels for compact design */
 .ribbon-group-label {
   display: none;
 }
 
+/* COMPACT RIBBON BUTTONS */
 .ribbon-button {
   display: flex;
   flex-direction: column;
@@ -559,17 +563,19 @@ textarea {
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 6px;
   color: #d1cbc7;
-  padding: 8px 12px;
-  font-size: 11px;
+  padding: 6px 10px;
+  font-size: 10px;
   font-weight: 500;
   cursor: pointer;
   transition: all 0.2s;
-  min-width: 64px;
-  gap: 4px;
+  min-width: 56px;
+  gap: 3px;
+  min-height: 44px;
 }
 
 .ribbon-button span {
-  margin-top: 2px;
+  margin-top: 1px;
+  white-space: nowrap;
 }
 
 .ribbon-button:hover:not(:disabled) {
@@ -585,15 +591,14 @@ textarea {
 }
 
 .ribbon-button svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 
 .ribbon-actions.large .ribbon-button {
   padding: 6px 12px;
+  min-height: 44px;
 }
-
-/* label hidden */
 
 .ribbon-info-stack {
   display: grid;

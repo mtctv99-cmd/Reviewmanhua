@@ -14,3 +14,6 @@ export { Spinner } from './Spinner';
 export type { SpinnerProps } from './Spinner';
 
 export { Toaster, showToast } from './Toast';
+
+export { Tabs } from './Tabs';
+export type { Tab, TabsProps } from './Tabs';

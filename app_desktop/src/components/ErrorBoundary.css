@@ -1,0 +1,129 @@
+/* Error Boundary and Error Display Styles */
+
+.error-boundary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 400px;
+  padding: 2rem;
+}
+
+.error-boundary-content {
+  max-width: 500px;
+  text-align: center;
+  padding: 2rem;
+  background: #fff;
+  border: 1px solid #f5c6cb;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+.error-boundary-content h2 {
+  color: #721c24;
+  margin-bottom: 1rem;
+  font-size: 1.5rem;
+}
+
+.error-message {
+  color: #721c24;
+  background: #f8d7da;
+  padding: 1rem;
+  border-radius: 4px;
+  margin-bottom: 1.5rem;
+  font-family: monospace;
+  font-size: 0.9rem;
+  word-break: break-word;
+}
+
+.retry-button {
+  background: #007bff;
+  color: white;
+  border: none;
+  padding: 0.75rem 1.5rem;
+  border-radius: 4px;
+  font-size: 1rem;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.retry-button:hover {
+  background: #0056b3;
+}
+
+.retry-button:active {
+  transform: translateY(1px);
+}
+
+/* Error Display Component */
+
+.error-display {
+  background: #f8d7da;
+  border: 1px solid #f5c6cb;
+  border-radius: 8px;
+  padding: 1rem;
+  margin: 1rem 0;
+}
+
+.error-display-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.error-icon {
+  font-size: 1.5rem;
+  flex-shrink: 0;
+}
+
+.error-text {
+  flex: 1;
+}
+
+.error-text h3 {
+  color: #721c24;
+  margin: 0 0 0.5rem 0;
+  font-size: 1rem;
+}
+
+.error-text p {
+  color: #721c24;
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.error-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.error-button {
+  padding: 0.5rem 1rem;
+  border: none;
+  border-radius: 4px;
+  font-size: 0.875rem;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.error-button-retry {
+  background: #007bff;
+  color: white;
+}
+
+.error-button-retry:hover {
+  background: #0056b3;
+}
+
+.error-button-dismiss {
+  background: #6c757d;
+  color: white;
+}
+
+.error-button-dismiss:hover {
+  background: #545b62;
+}
+
+.error-button:active {
+  transform: translateY(1px);
+}

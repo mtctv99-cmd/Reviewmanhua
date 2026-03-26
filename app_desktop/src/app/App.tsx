@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 
 import { fetchJson } from "../api/client";
 import { AppShell } from "../components/layout/AppShell";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import { CropModal } from "../features/downloadCrop/CropModal";
 import { CropImportFolderModal } from "../features/downloadCrop/CropImportFolderModal";
 import { CropResumeChoiceModal } from "../features/downloadCrop/CropResumeChoiceModal";
@@ -237,25 +238,27 @@ export function App() {
         );
 
   return (
-    <AppShell currentView={view}>
-      {view === "start" ? (
-        <StartScreenPage
-          onOpenEditor={() => setView("editor")}
-          onOpenDownload={() => openDownload("start_screen")}
-          onOpenCrop={() => openCrop("start_screen")}
-          hasCropSession={Boolean(lastDownloadSessionId)}
-        />
-      ) : null}
-      {view === "editor" ? (
-        <EditorWorkspacePage
-          onBack={() => setView("start")}
-          onOpenDownload={() => openDownload("editor")}
-          onOpenCrop={() => openCrop("editor")}
-          hasCropSession={Boolean(lastDownloadSessionId)}
-          refreshToken={editorRefreshToken}
-        />
-      ) : null}
-      {toolModalLayer}
-    </AppShell>
+    <ErrorBoundary>
+      <AppShell currentView={view}>
+        {view === "start" ? (
+          <StartScreenPage
+            onOpenEditor={() => setView("editor")}
+            onOpenDownload={() => openDownload("start_screen")}
+            onOpenCrop={() => openCrop("start_screen")}
+            hasCropSession={Boolean(lastDownloadSessionId)}
+          />
+        ) : null}
+        {view === "editor" ? (
+          <EditorWorkspacePage
+            onBack={() => setView("start")}
+            onOpenDownload={() => openDownload("editor")}
+            onOpenCrop={() => openCrop("editor")}
+            hasCropSession={Boolean(lastDownloadSessionId)}
+            refreshToken={editorRefreshToken}
+          />
+        ) : null}
+        {toolModalLayer}
+      </AppShell>
+    </ErrorBoundary>
   );
 }

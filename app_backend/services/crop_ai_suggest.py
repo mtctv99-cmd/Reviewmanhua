@@ -8,22 +8,18 @@ import json
 import re
 from typing import Any
 
+import numpy as np
 from PIL import Image
 
 from app_backend.adapters.ai.openai_compatible_adapter import AIProviderError, OpenAICompatibleClient
 
 
 def compute_row_means_gray(image: Image.Image) -> list[float]:
+    """Compute mean grayscale value for each row using NumPy vectorization."""
     gray = image.convert("L")
-    w, h = gray.size
-    px = gray.load()
-    out: list[float] = []
-    for y in range(h):
-        s = 0
-        for x in range(w):
-            s += px[x, y]
-        out.append(s / float(w))
-    return out
+    arr = np.array(gray, dtype=np.float32)
+    row_means = arr.mean(axis=1).tolist()
+    return row_means
 
 
 def _default_min_section_px(height: int) -> int:

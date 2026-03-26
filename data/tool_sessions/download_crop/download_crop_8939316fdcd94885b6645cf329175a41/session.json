@@ -1,0 +1,22 @@
+{
+  "session_id": "download_crop_8939316fdcd94885b6645cf329175a41",
+  "status": "idle",
+  "launch_origin": "editor",
+  "has_open_project": true,
+  "project_path": "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpo9pyy54e\\Test Project.mk",
+  "source_url": "",
+  "download_dir": "G:\\My Drive\\Review\\MK Studio v1\\data\\tool_sessions\\download_crop\\download_crop_8939316fdcd94885b6645cf329175a41\\downloaded",
+  "cropped_dir": "G:\\My Drive\\Review\\MK Studio v1\\data\\tool_sessions\\download_crop\\download_crop_8939316fdcd94885b6645cf329175a41\\cropped",
+  "downloaded_files": [],
+  "cropped_files": [],
+  "downloaded_count": 0,
+  "cropped_count": 0,
+  "stitched_width": 0,
+  "stitched_height": 0,
+  "download_config": {},
+  "finalize_target": null,
+  "error": null,
+  "crop_draft": null,
+  "created_at": "2026-03-26T05:37:30.198615+00:00",
+  "updated_at": "2026-03-26T05:37:30.201123+00:00"
+}

@@ -1,20 +1,20 @@
+/* Import design tokens */
+@import './tokens.css';
+
 :root {
   color-scheme: dark;
-  --mk-accent: #d97757;
-  --mk-accent-rgb: 217, 119, 87;
-  --bg-dark-deep: #0b0c0e;
-  --bg-dark-surface: #111214;
-  --bg-dark-panel: #141518;
+
+  /* Legacy variables for backward compatibility */
+  --mk-accent: var(--accent-primary);
+  --mk-accent-rgb: var(--accent-rgb);
+  --bg-dark-deep: var(--bg-app);
+  --bg-dark-surface: var(--bg-surface);
+  --bg-dark-panel: var(--bg-elevated);
   --border-color: #252525;
-  --accent-orange: var(--mk-accent);
-  --text-primary: #f3efe9;
-  --text-secondary: #a8a29e;
-  /* Thanh cuộn — cùng tông accent / nền tối của app */
-  --scrollbar-width: 6px;
-  --scrollbar-thumb: rgba(var(--mk-accent-rgb), 0.38);
-  --scrollbar-thumb-hover: rgba(var(--mk-accent-rgb), 0.58);
-  --font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-  font-family: var(--font-family);
+  --accent-orange: var(--accent-primary);
+  --font-family: var(--font-sans);
+
+  font-family: var(--font-sans);
   color: var(--text-primary);
   background: transparent !important;
 }

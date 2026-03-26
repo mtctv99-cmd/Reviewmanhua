@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { fetchJson } from "../api/client";
 import { AppShell } from "../components/layout/AppShell";
 import { ErrorBoundary } from "../components/ErrorBoundary";
+import { Toaster } from "../components/ui";
 import { CropModal } from "../features/downloadCrop/CropModal";
 import { CropImportFolderModal } from "../features/downloadCrop/CropImportFolderModal";
 import { CropResumeChoiceModal } from "../features/downloadCrop/CropResumeChoiceModal";
@@ -239,6 +240,7 @@ export function App() {
 
   return (
     <ErrorBoundary>
+      <Toaster />
       <AppShell currentView={view}>
         {view === "start" ? (
           <StartScreenPage

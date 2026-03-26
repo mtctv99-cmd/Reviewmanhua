@@ -1,6 +1,7 @@
 {
   "enabledPlugins": {
     "everything-claude-code@everything-claude-code": true,
-    "hookify@claude-plugins-official": true
+    "hookify@claude-plugins-official": true,
+    "frontend-design@claude-plugins-official": true
   }
 }

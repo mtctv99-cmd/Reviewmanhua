@@ -1,10 +1,15 @@
 {
   "recent_files": [
-    "C:\\Users\\MaiThanhChu\\Downloads\\123123\\123123123\\test.mk\\project.mk",
-    "C:\\Users\\MaiThanhChu\\Downloads\\123123\\123123123\\test\\project.mk",
-    "C:\\Users\\MaiThanhChu\\Downloads\\newtest\\test.mk",
-    "C:\\Users\\MaiThanhChu\\Downloads\\123123\\123123123\\project.mk",
-    "C:\\Users\\MaiThanhChu\\Downloads\\test\\test\\project.mk"
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp01jim6ad\\test_project.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpiinpzfkx\\Project 1.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp89tjwkov\\Existing Project.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp9w7cdsme\\Test Project.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpkhui55wb\\Test Project.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp8wrhdg5f\\test_project.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp0w5qb370\\Project 1.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpzyvedtbp\\Existing Project.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpsdqn_wwb\\Test Project.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpo9pyy54e\\Test Project.mk"
   ],
   "window_state": {
     "width": 1536,
@@ -17,7 +22,7 @@
     "provider_name": "OpenAI Compatible",
     "base_url": "http://192.168.0.130:20128/v1",
     "api_key": "sk-918a5a8f98897acf-g9beua-5ec2eb84",
-    "preset": "fast",
+    "preset": "balanced",
     "auto_fallback": true,
     "fallback_model": "github/gpt-5-mini",
     "models": {
@@ -25,7 +30,8 @@
       "text_filter_translate": "cx/gpt-5.2",
       "narrator": "github/gpt-5-mini",
       "chapter_writer": "github/gpt-5-mini",
-      "embedding": "github/gpt-5-mini"
+      "embedding": "github/gpt-5-mini",
+      "crop_agent": "gpt-5-mini"
     }
   }
 }

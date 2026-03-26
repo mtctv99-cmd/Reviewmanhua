@@ -92,7 +92,17 @@ def _strip_story_text_labels(text: Any) -> str:
                 value = next_value
                 changed = True
     value = value.strip(" -:;,.")
-    value = re.sub(r"^['\"“”‘’]+|['\"“”‘’]+$", "", value).strip()
+    value = re.sub(r"^['\"""'']+|['\"""'']+$", "", value).strip()
+    return value
+
+
+def _cleanup_final_vietnamese(text: str) -> str:
+    """Clean up Vietnamese text by removing non-Vietnamese characters."""
+    value = _safe_text(text)
+    value = re.sub(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+", "", value)
+    value = re.sub(r"\s{2,}", " ", value).strip(" ,.;")
+    if value and value[-1] not in ".!?":
+        value = f"{value}."
     return value
 
 

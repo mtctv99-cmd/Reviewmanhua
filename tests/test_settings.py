@@ -3,7 +3,6 @@ Tests for settings API endpoints.
 
 Tests settings retrieval and updates.
 """
-import pytest
 
 
 def test_get_ai_settings(client):

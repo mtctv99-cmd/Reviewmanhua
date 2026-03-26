@@ -3,7 +3,6 @@ Tests for crop AI suggest functionality.
 
 Tests crop suggestion algorithms.
 """
-import pytest
 from PIL import Image
 from app_backend.services.crop_ai_suggest import (
     compute_row_means_gray,

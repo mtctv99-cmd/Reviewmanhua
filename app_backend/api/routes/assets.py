@@ -1,8 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pathlib import Path
-import os
-from typing import Optional
 
 from app_backend.api.deps import get_container
 from app_backend.services.service_container import ServiceContainer

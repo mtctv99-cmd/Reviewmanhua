@@ -4,7 +4,6 @@ Integration tests for pipeline workflows.
 Tests complete pipeline execution from start to finish.
 """
 import pytest
-import asyncio
 
 
 @pytest.mark.asyncio
@@ -25,8 +24,6 @@ async def test_pipeline_batch_execution_workflow(client):
     # List jobs before execution
     response = client.get("/jobs")
     assert response.status_code == 200
-    data = response.json()
-    initial_job_count = len(data["data"])
 
     # Note: Actual pipeline execution would require:
     # 1. A project with frames

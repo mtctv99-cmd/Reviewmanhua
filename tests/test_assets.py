@@ -3,9 +3,6 @@ Tests for assets API functionality.
 
 Tests asset management endpoints.
 """
-import pytest
-import tempfile
-import os
 
 
 def test_list_assets_endpoint_exists(client):

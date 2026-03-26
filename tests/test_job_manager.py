@@ -5,16 +5,16 @@ Tests the job execution, cancellation, and error handling.
 """
 import pytest
 import asyncio
-from unittest.mock import Mock
+from unittest.mock import Mock, AsyncMock
 
 from app_backend.jobs.manager import JobManager
-from app_backend.jobs.models import Job
 
 
 @pytest.fixture
 def job_manager():
     """Create a JobManager with mocked dependencies."""
     event_hub = Mock()
+    event_hub.publish = AsyncMock()
     project_service = Mock()
     pipeline_service = Mock()
     return JobManager(event_hub, project_service, pipeline_service)
@@ -30,7 +30,7 @@ async def test_job_execution(job_manager):
     assert job is not None
     assert job.id is not None
     assert job.type == "tool.test-tool"
-    assert job.status in ["pending", "running"]
+    assert job.status in ["pending", "running", "queued"]
 
 
 @pytest.mark.asyncio

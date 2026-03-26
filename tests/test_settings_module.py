@@ -3,7 +3,6 @@ Tests for settings module.
 
 Tests settings loading, saving, and validation.
 """
-import pytest
 from app_backend.core.settings import Settings
 
 

@@ -3,8 +3,6 @@ Tests for projects API endpoints.
 
 Tests project creation, opening, saving, and frame management.
 """
-import pytest
-from unittest.mock import Mock, patch
 
 
 def test_get_recent_projects(client):

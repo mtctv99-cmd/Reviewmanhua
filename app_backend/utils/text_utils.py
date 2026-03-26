@@ -2,7 +2,6 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QPixmap
 from pathlib import Path
 import sys
-import os
 
 def get_base_path() -> Path:
     """
@@ -167,8 +166,7 @@ def validate_text_content(text: str) -> dict:
         result['is_valid'] = False
         result['issues'].append("Văn bản trống")
         return result
-    
-    original_text = text
+
     fixed_text = text
     
     # Kiểm tra và sửa dấu câu

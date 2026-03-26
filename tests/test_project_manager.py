@@ -3,7 +3,6 @@ Tests for project manager core functionality.
 
 Tests project creation, loading, saving, and frame management.
 """
-import pytest
 import tempfile
 import os
 from app_backend.core.project_manager import ProjectManager

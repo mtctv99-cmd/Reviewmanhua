@@ -1,9 +1,7 @@
 import json
 import os
-import tempfile
 import logging
 import hashlib
-from pathlib import Path
 
 # Mock pyqt objects to avoid breaking logic that calls them
 class MockSignal:

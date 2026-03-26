@@ -3,8 +3,6 @@ Tests for pipeline service functionality.
 
 Tests pipeline execution and frame processing.
 """
-import pytest
-from unittest.mock import Mock
 from app_backend.services.pipeline_service import PipelineService
 from app_backend.services.project_service import ProjectService
 

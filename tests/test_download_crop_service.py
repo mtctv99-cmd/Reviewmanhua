@@ -4,8 +4,6 @@ Tests for download crop service functionality.
 Tests session management and crop operations.
 """
 import pytest
-import json
-from pathlib import Path
 
 
 def test_download_crop_service_init(client):

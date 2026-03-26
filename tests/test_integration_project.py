@@ -3,10 +3,8 @@ Integration tests for project lifecycle workflows.
 
 Tests complete workflows from project creation to closing.
 """
-import pytest
 import tempfile
 import os
-from pathlib import Path
 
 
 def test_project_lifecycle_create_save_close(client):

@@ -3,9 +3,7 @@ Integration tests for download & crop workflow.
 
 Tests the complete download → crop → save workflow.
 """
-import pytest
 import tempfile
-import os
 
 
 def test_download_crop_session_creation(client):

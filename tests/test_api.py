@@ -3,7 +3,6 @@ Tests for API endpoints.
 
 Tests the health check and basic API functionality.
 """
-import pytest
 
 
 def test_health_endpoint(client):

@@ -3,7 +3,6 @@ Tests for service container functionality.
 
 Tests service initialization and dependency injection.
 """
-import pytest
 from app_backend.services.service_container import ServiceContainer
 
 

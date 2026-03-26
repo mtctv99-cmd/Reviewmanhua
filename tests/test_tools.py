@@ -3,7 +3,6 @@ Tests for tools API functionality.
 
 Tests tools catalog and tool operations.
 """
-import pytest
 
 
 def test_get_tools_catalog(client):

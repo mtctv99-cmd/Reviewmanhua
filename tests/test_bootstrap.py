@@ -3,7 +3,6 @@ Tests for bootstrap functionality.
 
 Tests bootstrap endpoint and initialization.
 """
-import pytest
 
 
 def test_bootstrap_endpoint(client):

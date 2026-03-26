@@ -3,8 +3,6 @@ Tests for OpenAI compatible adapter functionality.
 
 Tests AI adapter initialization and API calls.
 """
-import pytest
-from unittest.mock import Mock, patch
 
 
 def test_openai_client_init():

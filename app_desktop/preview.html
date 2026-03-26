@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MK Studio Rewrite Preview</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: "Segoe UI", sans-serif;
+        background:
+          radial-gradient(circle at top left, rgba(212, 119, 87, 0.18), transparent 30%),
+          linear-gradient(180deg, #111214, #0b0c0e);
+        color: #f3efe9;
+      }
+
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; }
+      button, input, textarea { font: inherit; }
+
+      .app-shell { min-height: 100vh; }
+      .app-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 18px;
+        padding: 28px;
+        border-bottom: 1px solid rgba(255,255,255,0.08);
+        background: rgba(9,10,12,0.75);
+        backdrop-filter: blur(18px);
+      }
+
+      .brand-block { display: flex; align-items: center; gap: 14px; }
+      .brand-block h1, .page h2, .panel-card h3 { margin: 0; }
+      .brand-kicker, .eyebrow {
+        font-size: 12px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: #d97757;
+      }
+      .muted, .brand-block p { color: #b5b0aa; }
+
+      .nav-stack { display: flex; gap: 10px; }
+      .nav-button, .primary-button, .secondary-button, .list-item {
+        border: none;
+        border-radius: 14px;
+        cursor: pointer;
+      }
+      .nav-button {
+        padding: 12px 14px;
+        color: #f3efe9;
+        background: rgba(255,255,255,0.04);
+      }
+      .nav-button.active, .primary-button {
+        background: #d97757;
+        color: white;
+      }
+      .secondary-button {
+        padding: 10px 14px;
+        color: #f3efe9;
+        background: rgba(255,255,255,0.06);
+      }
+      .primary-button { padding: 10px 16px; }
+      .backend-pill {
+        padding: 10px 12px;
+        border-radius: 999px;
+        background: rgba(255,255,255,0.06);
+        color: #cfc8c1;
+      }
+
+      .app-content { padding: 28px; }
+      .page { display: none; gap: 20px; }
+      .page.active { display: grid; }
+
+      .hero-card, .panel-card {
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 24px;
+        background: rgba(17,18,20,0.8);
+        padding: 22px;
+        box-shadow: 0 20px 60px rgba(0,0,0,0.24);
+      }
+
+      .hero-card {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 20px;
+      }
+
+      .panel-grid {
+        display: grid;
+        gap: 20px;
+        grid-template-columns: repeat(2, minmax(0,1fr));
+      }
+
+      .form-stack, .list-stack {
+        display: grid;
+        gap: 10px;
+      }
+
+      .text-input, .editor-textarea {
+        width: 100%;
+        padding: 12px 14px;
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 14px;
+        background: rgba(255,255,255,0.03);
+        color: #f3efe9;
+      }
+
+      .list-item {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        width: 100%;
+        padding: 12px 14px;
+        background: rgba(255,255,255,0.04);
+        color: inherit;
+      }
+
+      .metric-block, .metric-chip, .tool-card, .job-item {
+        display: grid;
+        gap: 4px;
+        padding: 14px 16px;
+        border-radius: 16px;
+        border: 1px solid rgba(255,255,255,0.08);
+        background: rgba(255,255,255,0.03);
+      }
+
+      .hero-status { min-width: 180px; }
+      .status-strip, .workspace-meta, .tool-grid {
+        display: grid;
+        gap: 14px;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      }
+
+      .workspace-topbar {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-end;
+        gap: 20px;
+      }
+
+      .workspace-window-actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .window-pill {
+        padding: 8px 12px;
+        border-radius: 999px;
+        background: rgba(255,255,255,0.05);
+        border: 1px solid rgba(255,255,255,0.08);
+        color: #cfc8c1;
+      }
+
+      .ribbon-shell {
+        border-radius: 22px;
+        overflow: hidden;
+        border: 1px solid rgba(255,255,255,0.08);
+        background: rgba(17,18,20,0.86);
+      }
+
+      .ribbon-tabs {
+        display: flex;
+        gap: 4px;
+        padding: 10px 12px 0;
+        background: rgba(255,255,255,0.025);
+      }
+
+      .ribbon-tab {
+        border: none;
+        border-radius: 12px 12px 0 0;
+        padding: 12px 16px;
+        background: transparent;
+        color: #cfc8c1;
+        cursor: pointer;
+      }
+
+      .ribbon-tab.active {
+        background: rgba(255,255,255,0.06);
+        color: #ffffff;
+      }
+
+      .ribbon-panel {
+        display: flex;
+        gap: 16px;
+        padding: 18px;
+        align-items: stretch;
+        overflow-x: auto;
+      }
+
+      .ribbon-group {
+        min-width: 210px;
+        display: grid;
+        gap: 10px;
+        padding-right: 16px;
+        border-right: 1px solid rgba(255,255,255,0.08);
+      }
+
+      .ribbon-group:last-child {
+        border-right: none;
+        padding-right: 0;
+      }
+
+      .ribbon-group.info { min-width: 250px; }
+      .ribbon-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+      .ribbon-actions.large .secondary-button,
+      .ribbon-actions.large .primary-button {
+        min-width: 116px;
+        min-height: 52px;
+      }
+
+      .ribbon-group-label {
+        font-size: 11px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: #9f988f;
+      }
+
+      .ribbon-info-stack {
+        display: grid;
+        gap: 4px;
+      }
+
+      .editor-sheet {
+        display: grid;
+        grid-template-columns: 90px minmax(240px, 0.95fr) minmax(360px, 1.45fr);
+        border-radius: 24px;
+        overflow: hidden;
+        border: 1px solid rgba(255,255,255,0.08);
+        background: rgba(17,18,20,0.82);
+      }
+
+      .editor-sheet-head {
+        padding: 16px 18px;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: #d97757;
+        background: rgba(255,255,255,0.03);
+        border-bottom: 1px solid rgba(255,255,255,0.08);
+      }
+
+      .editor-sheet-head.index { text-align: center; }
+
+      .editor-sheet-cell {
+        min-height: 188px;
+        padding: 18px;
+        border-bottom: 1px solid rgba(255,255,255,0.06);
+      }
+
+      .editor-sheet-cell:nth-last-child(-n + 3) { border-bottom: none; }
+      .editor-sheet-cell.meta {
+        display: grid;
+        align-content: start;
+        justify-items: center;
+        gap: 10px;
+        background: rgba(255,255,255,0.02);
+      }
+
+      .editor-sheet-cell.media {
+        display: grid;
+        gap: 12px;
+        align-content: start;
+        border-right: 1px solid rgba(255,255,255,0.06);
+      }
+
+      .editor-sheet-cell.selected { background: rgba(217,119,87,0.06); }
+      .frame-label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .preview-block {
+        min-height: 160px;
+        border-radius: 18px;
+        background: linear-gradient(135deg, rgba(217,119,87,0.12), rgba(255,255,255,0.03));
+        display: grid;
+        place-items: center;
+      }
+
+      .editor-textarea { min-height: 180px; resize: vertical; }
+
+      .row-index-button, .row-mini-action {
+        border: none;
+        border-radius: 12px;
+        cursor: pointer;
+      }
+
+      .row-index-button {
+        min-width: 44px;
+        min-height: 44px;
+        background: rgba(255,255,255,0.04);
+        color: #fff;
+        font-weight: 700;
+      }
+
+      .row-mini-action {
+        padding: 8px 12px;
+        background: rgba(217,119,87,0.16);
+        color: white;
+      }
+
+      @media (max-width: 1200px) {
+        .app-header, .brand-block { flex-direction: column; align-items: flex-start; }
+        .panel-grid, .editor-sheet { grid-template-columns: 1fr; }
+        .editor-sheet-cell.media { border-right: none; }
+        .editor-sheet-head:nth-child(2), .editor-sheet-head.index { display: none; }
+        .ribbon-panel { flex-direction: column; }
+        .ribbon-group {
+          border-right: none;
+          padding-right: 0;
+          padding-bottom: 12px;
+          border-bottom: 1px solid rgba(255,255,255,0.08);
+        }
+        .ribbon-group:last-child { border-bottom: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-header">
+        <div class="brand-block">
+          <div class="brand-kicker">MK Studio</div>
+          <div>
+            <h1>Electron Rewrite</h1>
+            <p>2 man hinh chinh: Start Screen va Edit Screen.</p>
+          </div>
+        </div>
+        <nav class="nav-stack">
+          <button class="nav-button active" data-page="start">Start Screen</button>
+          <button class="nav-button" data-page="editor">Edit Screen</button>
+        </nav>
+        <div class="backend-pill">http://127.0.0.1:8765</div>
+      </header>
+
+      <main class="app-content">
+        <section class="page active" id="page-start">
+          <div class="hero-card">
+            <div>
+              <div class="eyebrow">Start Screen</div>
+              <h2>New Project | Open Project</h2>
+              <p class="muted">Man hinh bat dau de tao project, mo project va goi cac tool can dung.</p>
+            </div>
+            <div class="metric-block hero-status">
+              <span>Workflow</span>
+              <strong>Start to Edit</strong>
+            </div>
+          </div>
+
+          <div class="panel-grid">
+            <div class="panel-card">
+              <h3>Open Project</h3>
+              <div class="form-stack">
+                <input class="text-input" placeholder="Path project can mo" />
+                <button class="secondary-button">Open By Path</button>
+              </div>
+              <h3>Recent Projects</h3>
+              <div class="list-stack">
+                <button class="list-item"><span>Drama Review Ep 01</span><small>2 hours ago</small></button>
+                <button class="list-item"><span>Manhwa Batch Project</span><small>Yesterday</small></button>
+                <button class="list-item"><span>Reup Video Test</span><small>2026-03-10</small></button>
+              </div>
+            </div>
+            <div class="panel-card">
+              <h3>New Project</h3>
+              <div class="form-stack">
+                <input class="text-input" placeholder="Ten project moi" />
+                <input class="text-input" placeholder="Duong dan file .mk moi" />
+                <button class="primary-button">Create Project</button>
+              </div>
+              <div class="metric-block">
+                <span>Editor layout</span>
+                <strong>2 cot Image | Text</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>Tools</h3>
+            <div class="tool-grid">
+              <div class="tool-card"><small class="muted">global</small><strong>AI Settings</strong></div>
+              <div class="tool-card"><small class="muted">contextual</small><strong>Text Validation</strong></div>
+              <div class="tool-card"><small class="muted">global</small><strong>Text to Speech</strong></div>
+              <div class="tool-card"><small class="muted">contextual</small><strong>Image Crop</strong></div>
+            </div>
+            <div class="status-strip">
+              <div class="metric-chip"><span>Backend</span><strong>Ready for handshake</strong></div>
+              <div class="metric-chip"><span>Shell</span><strong>2-screen workflow</strong></div>
+              <div class="metric-chip"><span>Edit mode</span><strong>Image | Text</strong></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="page" id="page-editor">
+          <header class="workspace-topbar">
+            <div>
+              <div class="eyebrow">Editor Screen</div>
+              <h2>Drama Review Ep 01</h2>
+            </div>
+            <div class="workspace-window-actions">
+              <span class="window-pill">Saved state</span>
+              <span class="window-pill">Idle</span>
+            </div>
+          </header>
+
+          <section class="ribbon-shell">
+            <div class="ribbon-tabs">
+              <button class="ribbon-tab active">Home</button>
+              <button class="ribbon-tab">Import</button>
+              <button class="ribbon-tab">Run</button>
+              <button class="ribbon-tab">Tools</button>
+              <button class="ribbon-tab">View</button>
+            </div>
+            <div class="ribbon-panel">
+              <div class="ribbon-group">
+                <div class="ribbon-actions large">
+                  <button class="primary-button">New</button>
+                  <button class="secondary-button">Open</button>
+                  <button class="secondary-button">Save</button>
+                </div>
+                <div class="ribbon-group-label">Project</div>
+              </div>
+              <div class="ribbon-group">
+                <div class="ribbon-actions">
+                  <button class="secondary-button">Undo</button>
+                  <button class="secondary-button">Redo</button>
+                  <button class="secondary-button">Fix Punctuation</button>
+                </div>
+                <div class="ribbon-group-label">Edit</div>
+              </div>
+              <div class="ribbon-group info">
+                <div class="ribbon-info-stack">
+                  <span>Selected Frame</span>
+                  <strong>Frame 1</strong>
+                  <small>idle</small>
+                </div>
+                <div class="ribbon-group-label">Status</div>
+              </div>
+            </div>
+          </section>
+
+          <div class="workspace-meta">
+            <div class="metric-chip"><span>Project</span><strong>Drama Review Ep 01</strong></div>
+            <div class="metric-chip"><span>Rows</span><strong>3</strong></div>
+            <div class="metric-chip"><span>Batch</span><strong>Idle</strong></div>
+            <div class="metric-chip"><span>Mode</span><strong>Live project</strong></div>
+          </div>
+
+          <div class="editor-sheet">
+            <div class="editor-sheet-head index">#</div>
+            <div class="editor-sheet-head">Image</div>
+            <div class="editor-sheet-head">Text Review</div>
+
+            <div class="editor-sheet-cell meta selected">
+              <button class="row-index-button">1</button>
+              <small>idle</small>
+              <button class="row-mini-action">Run</button>
+            </div>
+            <div class="editor-sheet-cell media selected">
+              <div class="frame-label"><strong>Frame 1</strong><small>idle</small></div>
+              <div class="preview-block"><span class="muted">frame_001.png</span></div>
+            </div>
+            <div class="editor-sheet-cell selected">
+              <textarea class="editor-textarea">Nu chinh vua buoc vao phong va bat dau doi thoai voi nhan vat phu.</textarea>
+            </div>
+
+            <div class="editor-sheet-cell meta">
+              <button class="row-index-button">2</button>
+              <small>review</small>
+              <button class="row-mini-action">Run</button>
+            </div>
+            <div class="editor-sheet-cell media">
+              <div class="frame-label"><strong>Frame 2</strong><small>review</small></div>
+              <div class="preview-block"><span class="muted">frame_002.png</span></div>
+            </div>
+            <div class="editor-sheet-cell">
+              <textarea class="editor-textarea">Canh doi thoai tiep tuc voi cam xuc cang thang hon ro ret.</textarea>
+            </div>
+
+            <div class="editor-sheet-cell meta">
+              <button class="row-index-button">3</button>
+              <small>done</small>
+              <button class="row-mini-action">Run</button>
+            </div>
+            <div class="editor-sheet-cell media">
+              <div class="frame-label"><strong>Frame 3</strong><small>done</small></div>
+              <div class="preview-block"><span class="muted">frame_003.png</span></div>
+            </div>
+            <div class="editor-sheet-cell">
+              <textarea class="editor-textarea">Nhan vat im lang trong vai giay truoc khi noi ra su that.</textarea>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>Jobs</h3>
+            <div class="tool-grid">
+              <div class="job-item"><strong>pipeline.run-batch</strong><span>running</span><small>60%</small></div>
+              <div class="job-item"><strong>tool.text-validation</strong><span>completed</span><small>100%</small></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script>
+      const navButtons = document.querySelectorAll(".nav-button");
+      const pageMap = {
+        start: document.getElementById("page-start"),
+        editor: document.getElementById("page-editor"),
+      };
+
+      navButtons.forEach((button) => {
+        button.addEventListener("click", () => {
+          const target = button.getAttribute("data-page");
+          navButtons.forEach((item) => item.classList.remove("active"));
+          document.querySelectorAll(".page").forEach((page) => page.classList.remove("active"));
+          button.classList.add("active");
+          pageMap[target]?.classList.add("active");
+        });
+      });
+    </script>
+  </body>
+</html>

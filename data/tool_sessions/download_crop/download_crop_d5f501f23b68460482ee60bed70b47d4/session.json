@@ -1,0 +1,21 @@
+{
+  "session_id": "download_crop_d5f501f23b68460482ee60bed70b47d4",
+  "status": "idle",
+  "launch_origin": "start_screen",
+  "has_open_project": false,
+  "project_path": null,
+  "source_url": "",
+  "download_dir": "G:\\My Drive\\Review\\MK Studio v1\\data\\tool_sessions\\download_crop\\download_crop_d5f501f23b68460482ee60bed70b47d4\\downloaded",
+  "cropped_dir": "G:\\My Drive\\Review\\MK Studio v1\\data\\tool_sessions\\download_crop\\download_crop_d5f501f23b68460482ee60bed70b47d4\\cropped",
+  "downloaded_files": [],
+  "cropped_files": [],
+  "downloaded_count": 0,
+  "cropped_count": 0,
+  "stitched_width": 0,
+  "stitched_height": 0,
+  "download_config": {},
+  "finalize_target": null,
+  "error": null,
+  "created_at": "2026-03-25T13:42:54.566260+00:00",
+  "updated_at": "2026-03-25T13:42:54.568303+00:00"
+}

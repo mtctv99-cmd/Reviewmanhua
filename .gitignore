@@ -1,0 +1,49 @@
+# Environments
+.env
+.venv/
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+app_desktop/node_modules/
+app_desktop/dist/
+app_desktop/dist-electron/
+
+# IDE and Editor
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Runtime outputs
+*.log
+*.db
+tests/proxy_*.json
+tests/tmp_*.json
+debug_*.png
+
+# Project-specific local data
+config/path_configs.json
+config/dialog_memory*.json
+config/prompts*.json
+config/path_memory*.json
+path_configs.json
+path_memory.json
+
+# External local clones
+external/

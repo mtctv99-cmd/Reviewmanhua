@@ -1,0 +1,1181 @@
+import {
+  type MouseEvent,
+  type PointerEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+
+import { fetchJson } from "../../api/client";
+import { useDialogA11y } from "../../hooks/useDialogA11y";
+
+import {
+  CROP_PREVIEW_FIT_WIDTH,
+  DEFAULT_BLUR_RADIUS,
+  type DownloadCropBlurArea,
+  type DownloadCropDraft,
+  type DownloadCropLaunchOrigin,
+  type DownloadCropSession,
+  type FinalizeMode,
+  contentBandAtStitchedY,
+  formatPath,
+  normalizeCuts,
+  splitHorizontalBandsForYRange,
+} from "./downloadCropShared";
+import { CropImportFolderModal } from "./CropImportFolderModal";
+import { workflowAssetUrl } from "./workflowAsset";
+
+type ApiResponse<T> = {
+  ok: boolean;
+  data: T;
+  error: string | null;
+};
+
+type CropStep = "crop" | "finish";
+
+const CROP_TOOLTIP =
+  "Trái: thêm đường cắt. Phải trên đường cam: xóa đường. Phải trên ảnh: loại khúc. Giữ Ctrl + kéo chuột phải: bôi mờ. Chuột phải trên viền xanh vùng mờ: xóa vùng đó. «Bỏ cắt» / «Bỏ mờ» xóa hết.";
+
+/** Hệ số nhân trên scale “vừa khung ngang”; mặc định nhỏ để xem toàn chiều cao webtoon. */
+const PREVIEW_ZOOM_MIN = 0.1;
+const PREVIEW_ZOOM_MAX = 2.5;
+const PREVIEW_ZOOM_STEP = 0.06;
+const PREVIEW_ZOOM_DEFAULT = 0.28;
+const PREVIEW_SCALE_MIN = 0.04;
+const PREVIEW_SCALE_MAX = 2.8;
+
+function clampPreviewZoom(value: number) {
+  return Math.min(PREVIEW_ZOOM_MAX, Math.max(PREVIEW_ZOOM_MIN, value));
+}
+
+/** Các điểm cách đều trên đoạn (ax,ay)→(bx,by) để bôi mờ liên tục khi kéo. */
+function stampsAlongSegment(ax: number, ay: number, bx: number, by: number, step: number): { x: number; y: number }[] {
+  const out: { x: number; y: number }[] = [];
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 0.001) {
+    return out;
+  }
+  const ux = dx / dist;
+  const uy = dy / dist;
+  let t = step;
+  while (t <= dist + 1e-6) {
+    out.push({
+      x: Math.round(ax + ux * t),
+      y: Math.round(ay + uy * t),
+    });
+    t += step;
+  }
+  return out;
+}
+
+type CropModalProps = {
+  sessionId: string | null;
+  launchOrigin: DownloadCropLaunchOrigin;
+  onClose: () => void;
+  onOpenEditor: () => void;
+  onProjectChanged: () => void;
+  onWorkflowFinished?: () => void;
+  /** Sau khi tạo phiên từ thư mục (mở Cắt không qua Tải ảnh). */
+  onSessionRegistered?: (sessionId: string) => void;
+  /** `standalone` = cửa sổ Electron riêng (khung hệ thống), không phủ overlay trên app chính. */
+  presentation?: "modal" | "standalone";
+};
+
+export function CropModal({
+  sessionId,
+  launchOrigin,
+  onClose,
+  onOpenEditor,
+  onProjectChanged,
+  onWorkflowFinished,
+  onSessionRegistered,
+  presentation = "modal",
+}: CropModalProps) {
+  const [session, setSession] = useState<DownloadCropSession | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [step, setStep] = useState<CropStep>("crop");
+  const [busyState, setBusyState] = useState<"idle" | "session" | "crop" | "finalize" | "suggest">(
+    "idle",
+  );
+
+  const [error, setError] = useState("");
+  const [successMessage, setSuccessMessage] = useState("");
+
+  const [cuts, setCuts] = useState<number[]>([]);
+  const [excludedSections, setExcludedSections] = useState<number[]>([]);
+  const [blurAreas, setBlurAreas] = useState<DownloadCropBlurArea[]>([]);
+  const [blurRadius, setBlurRadius] = useState(DEFAULT_BLUR_RADIUS);
+  const [previewZoom, setPreviewZoom] = useState(PREVIEW_ZOOM_DEFAULT);
+
+  const [finalizeMode, setFinalizeMode] = useState<Exclude<FinalizeMode, "save_downloads_only">>(
+    "save_only",
+  );
+  const [saveDir, setSaveDir] = useState("");
+  const [projectName, setProjectName] = useState("");
+  const [projectPath, setProjectPath] = useState("");
+  const [finalizeResultPath, setFinalizeResultPath] = useState("");
+
+  const dialogPanelRef = useRef<HTMLDivElement>(null);
+  const previewScrollRef = useRef<HTMLDivElement>(null);
+  const blurBrushActiveRef = useRef(false);
+  const blurLastStampRef = useRef<{ x: number; y: number } | null>(null);
+
+  const requestClose = useCallback(() => {
+    if (busyState === "idle") {
+      onClose();
+    }
+  }, [busyState, onClose]);
+
+  const canCloseViaEscape = useCallback(() => busyState === "idle", [busyState]);
+
+  useEffect(() => {
+    if (!sessionId) {
+      return;
+    }
+
+    let disposed = false;
+    setBusyState("session");
+    setLoadError("");
+
+    async function load() {
+      try {
+        const response = await fetchJson<ApiResponse<DownloadCropSession>>(
+          `/workflows/download-crop/${sessionId}`,
+        );
+        if (disposed) {
+          return;
+        }
+        const data = response.data;
+        if (!data.downloaded_files?.length) {
+          setLoadError("Phiên không có ảnh đã tải. Hãy dùng «Tải ảnh» trước hoặc «Chọn thư mục ảnh».");
+          setSession(null);
+        } else {
+          setSession(data);
+        }
+        setBusyState("idle");
+      } catch (reason) {
+        if (disposed) {
+          return;
+        }
+        setLoadError(reason instanceof Error ? reason.message : "Không tải được phiên cắt.");
+        setSession(null);
+        setBusyState("idle");
+      }
+    }
+
+    void load();
+    return () => {
+      disposed = true;
+    };
+  }, [sessionId]);
+
+  const draftHydratedForSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    draftHydratedForSessionRef.current = null;
+  }, [sessionId]);
+
+  useLayoutEffect(() => {
+    const sid = session?.session_id;
+    if (!sid || !session?.stitched_height || !session.downloaded_files?.length) {
+      return;
+    }
+    const canHydrate = sessionId == null || sid === sessionId;
+    if (!canHydrate) {
+      return;
+    }
+    if (draftHydratedForSessionRef.current === sid) {
+      return;
+    }
+    draftHydratedForSessionRef.current = sid;
+
+    const draft = session.crop_draft as DownloadCropDraft | null | undefined;
+    const h = session.stitched_height;
+
+    if (draft && typeof draft === "object") {
+      if (Array.isArray(draft.cuts)) {
+        setCuts(normalizeCuts(draft.cuts, h));
+      } else {
+        setCuts([]);
+      }
+      if (Array.isArray(draft.excluded_sections)) {
+        setExcludedSections(draft.excluded_sections.map((x) => Number(x)));
+      } else {
+        setExcludedSections([]);
+      }
+      if (Array.isArray(draft.blur_areas)) {
+        setBlurAreas(
+          draft.blur_areas
+            .filter((a: unknown) => a && typeof a === "object")
+            .map((a: { x?: number; y?: number; radius?: number }) => ({
+              x: Math.max(0, Math.round(Number(a.x ?? 0))),
+              y: Math.max(0, Math.round(Number(a.y ?? 0))),
+              radius: Math.max(1, Math.round(Number(a.radius ?? DEFAULT_BLUR_RADIUS))),
+            })),
+        );
+      } else {
+        setBlurAreas([]);
+      }
+      const br =
+        typeof draft.blur_radius === "number" && Number.isFinite(draft.blur_radius)
+          ? Math.min(180, Math.max(12, Math.round(draft.blur_radius)))
+          : DEFAULT_BLUR_RADIUS;
+      setBlurRadius(br);
+      const pz =
+        typeof draft.preview_zoom === "number" && Number.isFinite(draft.preview_zoom)
+          ? clampPreviewZoom(draft.preview_zoom)
+          : PREVIEW_ZOOM_DEFAULT;
+      setPreviewZoom(pz);
+      setStep(draft.step === "finish" ? "finish" : "crop");
+      const fm = draft.finalize_mode;
+      if (
+        fm === "append_current_project" ||
+        fm === "save_only" ||
+        fm === "create_project" ||
+        fm === "open_existing_project"
+      ) {
+        setFinalizeMode(fm);
+      }
+      if (typeof draft.save_dir === "string") {
+        setSaveDir(draft.save_dir);
+      }
+      if (typeof draft.project_name === "string") {
+        setProjectName(draft.project_name);
+      }
+      if (typeof draft.project_path === "string") {
+        setProjectPath(draft.project_path);
+      }
+    } else {
+      setCuts([]);
+      setExcludedSections([]);
+      setBlurAreas([]);
+      setBlurRadius(DEFAULT_BLUR_RADIUS);
+      setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
+      setStep("crop");
+    }
+  }, [sessionId, session]);
+
+  useEffect(() => {
+    const sid = session?.session_id;
+    if (!sid || !session?.stitched_height || !session.downloaded_files?.length) {
+      return;
+    }
+    if (sessionId != null && sid !== sessionId) {
+      return;
+    }
+    if (draftHydratedForSessionRef.current !== sid) {
+      return;
+    }
+    if (busyState !== "idle") {
+      return;
+    }
+
+    const handle = window.setTimeout(() => {
+      void (async () => {
+        try {
+          await fetchJson<ApiResponse<DownloadCropSession>>(
+            `/workflows/download-crop/${sid}/crop/draft`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                cuts: normalizeCuts(cuts, session.stitched_height),
+                excluded_sections: excludedSections,
+                blur_areas: blurAreas,
+                blur_radius: blurRadius,
+                preview_zoom: previewZoom,
+                step,
+                finalize_mode: finalizeMode,
+                save_dir: saveDir || null,
+                project_name: projectName.trim() || null,
+                project_path: projectPath || null,
+              }),
+            },
+          );
+        } catch {
+          /* không chặn UI */
+        }
+      })();
+    }, 700);
+
+    return () => window.clearTimeout(handle);
+  }, [
+    sessionId,
+    session?.session_id,
+    session?.stitched_height,
+    session?.downloaded_files?.length,
+    busyState,
+    cuts,
+    excludedSections,
+    blurAreas,
+    blurRadius,
+    previewZoom,
+    step,
+    finalizeMode,
+    saveDir,
+    projectName,
+    projectPath,
+  ]);
+
+  const previewFitWidth = CROP_PREVIEW_FIT_WIDTH;
+
+  const fileLayouts = useMemo(() => {
+    const files = session?.downloaded_files ?? [];
+    let currentTop = 0;
+    return files.map((file) => {
+      const layout = { ...file, top: currentTop };
+      currentTop += file.height;
+      return layout;
+    });
+  }, [session?.downloaded_files]);
+
+  /** Chiều ngang canvas ghép — trùng cách căn ảnh (không lẫn previewFitWidth vs file.width). */
+  const layoutCanvasW = useMemo(() => {
+    if (!session) {
+      return previewFitWidth;
+    }
+    if (session.stitched_width) {
+      return session.stitched_width;
+    }
+    if (fileLayouts.length > 0) {
+      return Math.max(...fileLayouts.map((f) => f.width));
+    }
+    return previewFitWidth;
+  }, [session, fileLayouts, previewFitWidth]);
+
+  const previewScale = useMemo(() => {
+    if (!session) {
+      return 1;
+    }
+    const baseW = layoutCanvasW;
+    if (!baseW) {
+      return 1;
+    }
+    const raw = (previewFitWidth / baseW) * previewZoom;
+    return Math.max(PREVIEW_SCALE_MIN, Math.min(raw, PREVIEW_SCALE_MAX));
+  }, [previewZoom, session, layoutCanvasW, previewFitWidth]);
+
+  useEffect(() => {
+    const el = previewScrollRef.current;
+    if (!el) {
+      return;
+    }
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const dir = event.deltaY > 0 ? -1 : 1;
+      const step = PREVIEW_ZOOM_STEP * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 1.25 : 1);
+      setPreviewZoom((current) => clampPreviewZoom(current + dir * step));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [session?.session_id]);
+
+  const sections = useMemo(() => {
+    if (!session?.stitched_height) {
+      return [];
+    }
+    const points = [0, ...normalizeCuts(cuts, session.stitched_height), session.stitched_height];
+    return points.slice(0, -1).map((start, index) => ({
+      index,
+      start,
+      end: points[index + 1],
+      height: points[index + 1] - start,
+    }));
+  }, [cuts, session?.stitched_height]);
+
+  useEffect(() => {
+    blurBrushActiveRef.current = false;
+    blurLastStampRef.current = null;
+  }, [session?.session_id]);
+
+  async function handleImportFromFolder() {
+    try {
+      const pick = await window.mkStudioDesktop.browseDirectory();
+      if (!pick.ok || !pick.path) {
+        return;
+      }
+      setBusyState("session");
+      setLoadError("");
+      setError("");
+      const created = await fetchJson<ApiResponse<DownloadCropSession>>("/workflows/download-crop/session", {
+        method: "POST",
+        body: JSON.stringify({ launch_origin: launchOrigin }),
+      });
+      const loaded = await fetchJson<ApiResponse<DownloadCropSession>>(
+        `/workflows/download-crop/${created.data.session_id}/load-from-dir`,
+        {
+          method: "POST",
+          body: JSON.stringify({ source_dir: pick.path }),
+        },
+      );
+      onSessionRegistered?.(loaded.data.session_id);
+      setSession(loaded.data);
+      setCuts([]);
+      setExcludedSections([]);
+      setBlurAreas([]);
+      setStep("crop");
+      setSuccessMessage("");
+      setFinalizeResultPath("");
+      setBusyState("idle");
+    } catch (reason) {
+      setLoadError(reason instanceof Error ? reason.message : "Không nhập được ảnh từ thư mục.");
+      setSession(null);
+      setBusyState("idle");
+    }
+  }
+
+  async function handleBrowseDirectory(target: "save" | "project") {
+    try {
+      const result = await window.mkStudioDesktop.browseDirectory();
+      if (!result.ok || !result.path) {
+        return;
+      }
+      if (target === "save" || target === "project") {
+        setSaveDir(result.path);
+      }
+    } catch {
+      setError("Không mở được hộp thoại chọn thư mục.");
+    }
+  }
+
+  async function handleBrowseProject() {
+    try {
+      const result = await window.mkStudioDesktop.browseFile({
+        filters: [{ name: "MK Project", extensions: ["mk", "json"] }],
+      });
+      if (result.ok && result.path) {
+        setProjectPath(result.path);
+      }
+    } catch {
+      setError("Không mở được hộp thoại chọn project.");
+    }
+  }
+
+  async function handleFinalize(
+    targetMode: typeof finalizeMode = finalizeMode,
+    activeSession: DownloadCropSession | null = session,
+  ) {
+    if (!activeSession) {
+      return;
+    }
+    try {
+      setBusyState("finalize");
+      setError("");
+      setSuccessMessage("");
+      const response = await fetchJson<ApiResponse<{ saved_dir?: string }>>(
+        `/workflows/download-crop/${activeSession.session_id}/finalize`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            target_mode: targetMode,
+            save_dir: saveDir || null,
+            project_name: projectName.trim() || null,
+            project_path: projectPath || null,
+          }),
+        },
+      );
+
+      if (targetMode === "append_current_project") {
+        onProjectChanged();
+        onWorkflowFinished?.();
+        onClose();
+        return;
+      }
+
+      if (targetMode === "create_project" || targetMode === "open_existing_project") {
+        await window.mkStudioDesktop.windowAction("maximize");
+        onOpenEditor();
+        onProjectChanged();
+        onWorkflowFinished?.();
+        onClose();
+        return;
+      }
+
+      setFinalizeResultPath(response.data?.saved_dir ?? saveDir);
+      setSuccessMessage("Đã lưu ảnh đã cắt ra thư mục đã chọn.");
+      onWorkflowFinished?.();
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Hoàn tất workflow thất bại.");
+    } finally {
+      setBusyState("idle");
+    }
+  }
+
+  async function handleSuggestCrop() {
+    if (!session) {
+      return;
+    }
+    try {
+      setBusyState("suggest");
+      setError("");
+      setSuccessMessage("");
+      type SuggestPayload = {
+        cuts: number[];
+        excluded_sections: number[];
+        source: string;
+        notes: string;
+        stitched_height: number;
+        meta?: {
+          min_section_px: number;
+          max_section_px: number;
+          section_count: number;
+        };
+      };
+      const response = await fetchJson<ApiResponse<SuggestPayload>>(
+        `/workflows/download-crop/${session.session_id}/suggest`,
+        { method: "POST" },
+      );
+      const data = response.data;
+      setCuts(normalizeCuts(data.cuts, session.stitched_height));
+      setExcludedSections(
+        [...new Set(data.excluded_sections.map((n) => Number(n)))].sort((a, b) => a - b),
+      );
+      const prefix =
+        data.source === "cv+vision"
+          ? "Đã áp gợi ý (khe trắng + vision)."
+          : "Đã áp gợi ý (chỉ khe trắng).";
+      const metaHint =
+        data.meta != null
+          ? ` (${data.meta.section_count} khúc; chuẩn độ dài ~${data.meta.min_section_px}–${data.meta.max_section_px}px)`
+          : "";
+      setSuccessMessage(
+        data.notes ? `${prefix}${metaHint} ${data.notes}` : `${prefix}${metaHint}`,
+      );
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Gợi ý cắt thất bại.");
+    } finally {
+      setBusyState("idle");
+    }
+  }
+
+  async function handleSaveCrop() {
+    if (!session) {
+      return;
+    }
+    try {
+      setBusyState("crop");
+      setError("");
+      setSuccessMessage("");
+      const response = await fetchJson<ApiResponse<DownloadCropSession>>(
+        `/workflows/download-crop/${session.session_id}/crop/save`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            cuts: normalizeCuts(cuts, session.stitched_height),
+            excluded_sections: excludedSections,
+            blur_areas: blurAreas,
+          }),
+        },
+      );
+      const nextSession = response.data;
+      setSession(nextSession);
+
+      if (launchOrigin === "editor" && nextSession.has_open_project) {
+        await handleFinalize("append_current_project", nextSession);
+        return;
+      }
+
+      setFinalizeMode("save_only");
+      setStep("finish");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Lưu crop thất bại.");
+    } finally {
+      setBusyState("idle");
+    }
+  }
+
+  function handlePreviewClick(event: MouseEvent<HTMLDivElement>) {
+    if (!session || event.button !== 0) {
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    const y = (event.clientY - rect.top) / previewScale;
+    setCuts((current) => normalizeCuts([...current, y], session.stitched_height));
+  }
+
+  const endBlurBrush = useCallback((el: HTMLDivElement, pointerId: number) => {
+    if (!blurBrushActiveRef.current) {
+      return;
+    }
+    blurBrushActiveRef.current = false;
+    blurLastStampRef.current = null;
+    try {
+      if (el.hasPointerCapture(pointerId)) {
+        el.releasePointerCapture(pointerId);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const handlePreviewPointerDown = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      if (!session || event.button !== 2 || !event.ctrlKey) {
+        return;
+      }
+      const target = event.target as HTMLElement;
+      if (target.closest(".download-crop-cut-line, .download-crop-blur-dot")) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const rect = event.currentTarget.getBoundingClientRect();
+      const x = (event.clientX - rect.left) / previewScale;
+      const y = (event.clientY - rect.top) / previewScale;
+      blurBrushActiveRef.current = true;
+      blurLastStampRef.current = { x, y };
+      setBlurAreas((prev) => [...prev, { x: Math.round(x), y: Math.round(y), radius: blurRadius }]);
+      event.currentTarget.setPointerCapture(event.pointerId);
+    },
+    [session, previewScale, blurRadius],
+  );
+
+  const handlePreviewPointerMove = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      if (!session || !blurBrushActiveRef.current) {
+        return;
+      }
+      if (!event.ctrlKey || (event.buttons & 2) === 0) {
+        endBlurBrush(event.currentTarget, event.pointerId);
+        return;
+      }
+      const rect = event.currentTarget.getBoundingClientRect();
+      const x = (event.clientX - rect.left) / previewScale;
+      const y = (event.clientY - rect.top) / previewScale;
+      const last = blurLastStampRef.current;
+      if (!last) {
+        return;
+      }
+      const step = Math.max(6, blurRadius * 0.35);
+      const stamps = stampsAlongSegment(last.x, last.y, x, y, step);
+      if (stamps.length === 0) {
+        return;
+      }
+      blurLastStampRef.current = stamps[stamps.length - 1]!;
+      setBlurAreas((prev) => [
+        ...prev,
+        ...stamps.map((p) => ({ x: p.x, y: p.y, radius: blurRadius })),
+      ]);
+    },
+    [session, previewScale, blurRadius, endBlurBrush],
+  );
+
+  const handlePreviewPointerUp = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      if (event.button === 2) {
+        endBlurBrush(event.currentTarget, event.pointerId);
+      }
+    },
+    [endBlurBrush],
+  );
+
+  const handlePreviewLostPointerCapture = useCallback(() => {
+    blurBrushActiveRef.current = false;
+    blurLastStampRef.current = null;
+  }, []);
+
+  const handlePreviewPointerCancel = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      endBlurBrush(event.currentTarget, event.pointerId);
+    },
+    [endBlurBrush],
+  );
+
+  function removeCutByNormalizedValue(cut: number) {
+    setCuts((prev) => prev.filter((value) => Math.round(value) !== cut));
+  }
+
+  const toggleExcludedSection = useCallback((index: number) => {
+    setExcludedSections((current) =>
+      current.includes(index)
+        ? current.filter((value) => value !== index)
+        : [...current, index].sort((left, right) => left - right),
+    );
+  }, []);
+
+  /** Chuột phải một lần trên ảnh (chế độ Cắt): bật/tắt loại khúc chứa điểm bấm — giống app cũ, không cần kéo. */
+  const handlePreviewContextMenu = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      if (!session) {
+        return;
+      }
+      if (event.ctrlKey) {
+        event.preventDefault();
+        return;
+      }
+      const target = event.target as HTMLElement;
+      if (target.closest(".download-crop-cut-line, .download-crop-blur-dot")) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const rect = event.currentTarget.getBoundingClientRect();
+      const y = Math.max(0, Math.min(session.stitched_height, (event.clientY - rect.top) / previewScale));
+      let hit = sections.find((section) => y >= section.start && y < section.end);
+      if (!hit && sections.length > 0) {
+        const last = sections[sections.length - 1];
+        if (y >= last.start && y <= last.end) {
+          hit = last;
+        }
+      }
+      if (hit) {
+        toggleExcludedSection(hit.index);
+      }
+    },
+    [session, previewScale, sections, toggleExcludedSection],
+  );
+
+  const canFinalize =
+    finalizeMode === "save_only"
+      ? Boolean(saveDir.trim())
+      : finalizeMode === "create_project"
+        ? Boolean(saveDir.trim() && projectName.trim())
+        : Boolean(projectPath.trim());
+
+  const showSpinner = busyState === "session" && !session;
+  const spinnerLabel = sessionId ? "Đang tải phiên..." : "Đang nhập ảnh từ thư mục...";
+  const showImportGate = !session && !sessionId && busyState === "idle";
+  const isStandalone = presentation === "standalone";
+  /** Popup chọn thư mục chỉ dùng trong modal (trình duyệt / fallback); cửa cắt riêng nhận phiên từ cửa chính trước. */
+  const showImportFolderPopup = showImportGate && !isStandalone;
+
+  useDialogA11y({
+    open: isStandalone ? true : !showImportGate,
+    onClose: requestClose,
+    containerRef: dialogPanelRef,
+    canClose: canCloseViaEscape,
+  });
+
+  return (
+    <>
+    <div
+      className={isStandalone ? "crop-tool-standalone-root" : "modal-overlay"}
+      role={isStandalone ? undefined : "presentation"}
+      onClick={isStandalone ? undefined : requestClose}
+    >
+      <div
+        ref={dialogPanelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="crop-modal-title"
+        className={`modal-content modern-popup download-crop-modal download-crop-modal--wide download-crop-modal--image-first${
+          isStandalone ? " download-crop-modal--standalone-window" : ""
+        }`}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="download-crop-shell download-crop-shell--crop download-crop-shell--dense">
+          {isStandalone ? (
+            <h2 id="crop-modal-title" className="download-crop-sr-only">
+              Cắt ảnh
+            </h2>
+          ) : (
+            <div className="download-crop-header download-crop-header--toolbar">
+              <h2 id="crop-modal-title">Cắt ảnh</h2>
+              <button
+                type="button"
+                className="close-btn close-btn--compact"
+                onClick={requestClose}
+                aria-label="Đóng cửa sổ"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          {error ? <div className="download-crop-banner error">{error}</div> : null}
+          {successMessage ? (
+            <div className="download-crop-banner success">
+              <strong>{successMessage}</strong>
+              {finalizeResultPath ? <span>{formatPath(finalizeResultPath)}</span> : null}
+            </div>
+          ) : null}
+
+          {loadError && !session ? <div className="download-crop-banner error">{loadError}</div> : null}
+
+          {showSpinner ? <div className="download-crop-banner">{spinnerLabel}</div> : null}
+
+          {showImportGate && isStandalone ? (
+            <div className="download-crop-banner download-crop-standalone-no-session">
+              <p className="download-crop-standalone-no-session-text">
+                Cửa sổ này không có phiên làm việc. Hãy đóng và mở «Cắt ảnh» từ cửa sổ chính — chọn thư mục ảnh trước, sau đó công cụ cắt sẽ mở.
+              </p>
+              <button type="button" className="download-crop-primary" onClick={() => window.close()}>
+                Đóng cửa sổ
+              </button>
+            </div>
+          ) : null}
+
+          {step === "crop" && session ? (
+            <div className="download-crop-content download-crop-content--crop download-crop-content--fill">
+              <div className="download-crop-canvas-panel download-crop-crop-focus download-crop-canvas-panel--flush">
+                <div className="download-crop-crop-top-row">
+                  <div className="download-crop-crop-bar-actions" role="group" aria-label="Lưu hoặc đóng">
+                    <button
+                      type="button"
+                      className="download-crop-primary download-crop-btn--crop-bar"
+                      onClick={() => void handleSaveCrop()}
+                      disabled={busyState !== "idle"}
+                    >
+                      {busyState === "crop"
+                        ? "Đang xử lý..."
+                        : launchOrigin === "editor" && session.has_open_project
+                          ? "Lưu cắt & thêm vào dự án"
+                          : "Lưu bản cắt"}
+                    </button>
+                    <button
+                      type="button"
+                      className="download-crop-secondary download-crop-btn--crop-bar"
+                      onClick={requestClose}
+                    >
+                      Đóng
+                    </button>
+                  </div>
+                  <div className="download-crop-toolbar download-crop-toolbar--crop">
+                    <div className="download-crop-toolbar-crop-row download-crop-toolbar-crop-row--main">
+                      <div className="download-crop-toolbar-crop-left">
+                        <label className="download-crop-zoom-inline download-crop-blur-radius-inline">
+                          <span className="download-crop-zoom-label" aria-hidden>
+                            Mờ
+                          </span>
+                          <input
+                            id="crop-modal-blur-radius"
+                            type="range"
+                            min={24}
+                            max={180}
+                            step={4}
+                            value={blurRadius}
+                            onChange={(event) => setBlurRadius(Number(event.target.value))}
+                            aria-label="Bán kính vùng mờ (Ctrl + chuột phải kéo)"
+                          />
+                        </label>
+                      </div>
+                      <div className="download-crop-toolbar-crop-right">
+                        <div
+                          className="download-crop-zoom-stepper"
+                          role="group"
+                          aria-label="Thu phóng ảnh"
+                          title="Ctrl + cuộn chuột: thu phóng nhanh"
+                        >
+                          <span className="download-crop-zoom-label">Thu phóng</span>
+                          <button
+                            type="button"
+                            className="download-crop-zoom-btn"
+                            onClick={() => setPreviewZoom((z) => clampPreviewZoom(z - PREVIEW_ZOOM_STEP))}
+                            aria-label="Thu nhỏ"
+                          >
+                            −
+                          </button>
+                          <span className="download-crop-zoom-value" aria-live="polite">
+                            {Math.round(previewZoom * 100)}%
+                          </span>
+                          <button
+                            type="button"
+                            className="download-crop-zoom-btn"
+                            onClick={() => setPreviewZoom((z) => clampPreviewZoom(z + PREVIEW_ZOOM_STEP))}
+                            aria-label="Phóng to"
+                          >
+                            +
+                          </button>
+                        </div>
+                        <div className="download-crop-toolbar-actions" role="group" aria-label="Thao tác nhanh">
+                          <button
+                            type="button"
+                            className="download-crop-ghost download-crop-ghost--compact"
+                            onClick={() => setCuts([])}
+                            title="Xóa hết đường cắt"
+                          >
+                            Bỏ cắt
+                          </button>
+                          <button
+                            type="button"
+                            className="download-crop-ghost download-crop-ghost--compact"
+                            onClick={() => setBlurAreas([])}
+                            title="Xóa hết vùng mờ"
+                          >
+                            Bỏ mờ
+                          </button>
+                          <button
+                            type="button"
+                            className="download-crop-secondary download-crop-ghost--compact"
+                            onClick={() => void handleSuggestCrop()}
+                            disabled={busyState !== "idle"}
+                            title="Gợi ý đường cắt từ khe trắng; nếu đã cấu hình API + model Crop agent trong Cài đặt AI thì thêm gợi ý loại khúc."
+                          >
+                            {busyState === "suggest" ? "Đang gợi ý…" : "Generator"}
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          className="download-crop-help-btn"
+                          title={CROP_TOOLTIP}
+                          aria-label={CROP_TOOLTIP}
+                        >
+                          ?
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  ref={previewScrollRef}
+                  className="download-crop-preview-scroll download-crop-preview--crop"
+                  title="Ctrl + chuột phải kéo: bôi mờ. Ctrl + cuộn: thu phóng."
+                >
+                  <div
+                    className="download-crop-preview download-crop-preview--blur-brush"
+                    style={{
+                      width: `${layoutCanvasW * previewScale}px`,
+                      height: `${session.stitched_height * previewScale}px`,
+                    }}
+                    onClick={handlePreviewClick}
+                    onPointerDown={handlePreviewPointerDown}
+                    onPointerMove={handlePreviewPointerMove}
+                    onPointerUp={handlePreviewPointerUp}
+                    onPointerCancel={handlePreviewPointerCancel}
+                    onLostPointerCapture={handlePreviewLostPointerCapture}
+                    onContextMenu={handlePreviewContextMenu}
+                    role="application"
+                    aria-label="Ảnh ghép: trái thêm đường cắt; phải trên đường cam xóa đường; phải trên ảnh loại khúc; Ctrl và chuột phải kéo để mờ"
+                  >
+                    {fileLayouts.map((file) => {
+                      const canvasW = layoutCanvasW;
+                      const leftPx = Math.max(0, ((canvasW - file.width) / 2) * previewScale);
+                      return (
+                        <img
+                          key={`${file.index}-${file.name}`}
+                          src={workflowAssetUrl(file.asset_url)}
+                          alt=""
+                          className="download-crop-preview-image"
+                          style={{
+                            top: `${file.top * previewScale}px`,
+                            left: `${leftPx}px`,
+                            width: `${file.width * previewScale}px`,
+                            height: `${file.height * previewScale}px`,
+                          }}
+                        />
+                      );
+                    })}
+
+                    {normalizeCuts(cuts, session.stitched_height).map((cut) => {
+                      const band = contentBandAtStitchedY(cut, fileLayouts, layoutCanvasW);
+                      const leftPx = band.left * previewScale;
+                      const widthPx = band.width * previewScale;
+                      const hitTop = cut * previewScale - 14;
+                      return (
+                        <div
+                          key={`cut-${cut}`}
+                          className="download-crop-cut-line"
+                          style={{
+                            top: `${hitTop}px`,
+                            left: `${leftPx}px`,
+                            width: `${widthPx}px`,
+                            right: "auto",
+                          }}
+                          role="separator"
+                          aria-label={`Đường cắt ${cut}px. Chuột phải để xóa.`}
+                          title="Chuột phải: xóa đường cắt này"
+                          onClick={(event) => event.stopPropagation()}
+                          onContextMenu={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            removeCutByNormalizedValue(cut);
+                          }}
+                        >
+                          <span className="download-crop-cut-line-bar" aria-hidden />
+                        </div>
+                      );
+                    })}
+
+                    {sections
+                      .filter((section) => excludedSections.includes(section.index))
+                      .flatMap((section) => {
+                        return splitHorizontalBandsForYRange(
+                          section.start,
+                          section.end,
+                          fileLayouts,
+                          layoutCanvasW,
+                        ).map((band, bandIndex) => (
+                          <div
+                            key={`excluded-${section.index}-${bandIndex}`}
+                            className="download-crop-excluded-overlay"
+                            style={{
+                              top: `${band.top * previewScale}px`,
+                              left: `${band.left * previewScale}px`,
+                              width: `${band.width * previewScale}px`,
+                              height: `${band.height * previewScale}px`,
+                              right: "auto",
+                            }}
+                            aria-hidden="true"
+                          />
+                        ));
+                      })}
+
+                    {blurAreas.map((area, index) => (
+                      <div
+                        key={`blur-${index}-${area.x}-${area.y}`}
+                        className="download-crop-blur-dot"
+                        style={{
+                          left: `${(area.x - area.radius) * previewScale}px`,
+                          top: `${(area.y - area.radius) * previewScale}px`,
+                          width: `${area.radius * 2 * previewScale}px`,
+                          height: `${area.radius * 2 * previewScale}px`,
+                        }}
+                        title="Chuột phải: xóa vùng mờ này"
+                        onClick={(event) => event.stopPropagation()}
+                        onContextMenu={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setBlurAreas((current) => current.filter((_, itemIndex) => itemIndex !== index));
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {step === "finish" && session ? (
+            <div className="download-crop-content download-crop-content--finish-wrap">
+              <div className="download-crop-form download-crop-form--compact">
+                <div className="input-group-modern">
+                  <label>Hoàn tất</label>
+                  <div className="download-crop-option-grid">
+                    {[
+                      { id: "save_only" as const, title: "Lưu ra thư mục", copy: "Xuất ảnh đã cắt." },
+                      { id: "create_project" as const, title: "Tạo dự án mới", copy: "Tạo dự án và nhập batch." },
+                      {
+                        id: "open_existing_project" as const,
+                        title: "Nhập vào dự án có sẵn",
+                        copy: "Mở file dự án rồi nối vào cuối.",
+                      },
+                    ].map((option) => (
+                      <button
+                        key={option.id}
+                        type="button"
+                        className={`download-crop-option-card ${finalizeMode === option.id ? "active" : ""}`}
+                        onClick={() => setFinalizeMode(option.id)}
+                      >
+                        <strong>{option.title}</strong>
+                        <span>{option.copy}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {finalizeMode === "save_only" || finalizeMode === "create_project" ? (
+                  <div className="input-group-modern">
+                    <label htmlFor="crop-modal-save-dir">Thư mục đích</label>
+                    <div className="download-crop-inline">
+                      <input
+                        id="crop-modal-save-dir"
+                        type="text"
+                        placeholder="Chọn thư mục lưu"
+                        value={saveDir}
+                        onChange={(event) => setSaveDir(event.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="download-crop-ghost"
+                        onClick={() => void handleBrowseDirectory("save")}
+                      >
+                        Duyệt
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {finalizeMode === "create_project" ? (
+                  <div className="input-group-modern">
+                    <label htmlFor="crop-modal-project-name">Tên dự án mới</label>
+                    <input
+                      id="crop-modal-project-name"
+                      type="text"
+                      placeholder="Tên dự án"
+                      value={projectName}
+                      onChange={(event) => setProjectName(event.target.value)}
+                    />
+                  </div>
+                ) : null}
+
+                {finalizeMode === "open_existing_project" ? (
+                  <div className="input-group-modern">
+                    <label htmlFor="crop-modal-project-path">Dự án có sẵn</label>
+                    <div className="download-crop-inline">
+                      <input
+                        id="crop-modal-project-path"
+                        type="text"
+                        placeholder="Chọn file dự án"
+                        value={projectPath}
+                        onChange={(event) => setProjectPath(event.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="download-crop-ghost"
+                        onClick={() => void handleBrowseProject()}
+                      >
+                        Duyệt
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="download-crop-actions">
+                  <button
+                    type="button"
+                    className="download-crop-primary"
+                    onClick={() => void handleFinalize()}
+                    disabled={busyState !== "idle" || !canFinalize}
+                  >
+                    {busyState === "finalize" ? "Đang hoàn tất..." : "Hoàn tất"}
+                  </button>
+                  <button
+                    type="button"
+                    className="download-crop-secondary"
+                    onClick={() => setStep("crop")}
+                  >
+                    Quay lại cắt
+                  </button>
+                </div>
+              </div>
+
+              <div className="download-crop-sidecard">
+                <span className="download-crop-side-title">Kết quả</span>
+                <strong>{session.cropped_count} ảnh đã cắt</strong>
+                <div className="download-crop-side-row">
+                  <span>Thư mục đã cắt</span>
+                  <span>{formatPath(session.cropped_dir)}</span>
+                </div>
+                {session.cropped_files.length > 0 ? (
+                  <div className="download-crop-thumb-list">
+                    {session.cropped_files.slice(0, 3).map((file) => (
+                      <img
+                        key={file.path}
+                        src={workflowAssetUrl(file.asset_url)}
+                        alt=""
+                      />
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+    {showImportFolderPopup ? (
+      <CropImportFolderModal onPickFolder={() => void handleImportFromFolder()} onCancel={requestClose} />
+    ) : null}
+    </>
+  );
+}

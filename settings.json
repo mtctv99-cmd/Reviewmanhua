@@ -1,0 +1,31 @@
+{
+  "recent_files": [
+    "C:\\Users\\MaiThanhChu\\Downloads\\123123\\123123123\\test.mk\\project.mk",
+    "C:\\Users\\MaiThanhChu\\Downloads\\123123\\123123123\\test\\project.mk",
+    "C:\\Users\\MaiThanhChu\\Downloads\\newtest\\test.mk",
+    "C:\\Users\\MaiThanhChu\\Downloads\\123123\\123123123\\project.mk",
+    "C:\\Users\\MaiThanhChu\\Downloads\\test\\test\\project.mk"
+  ],
+  "window_state": {
+    "width": 1536,
+    "height": 827,
+    "x": 0,
+    "y": 0
+  },
+  "ai/settings_json": {
+    "provider": "openai_compatible",
+    "provider_name": "OpenAI Compatible",
+    "base_url": "http://192.168.0.130:20128/v1",
+    "api_key": "sk-918a5a8f98897acf-g9beua-5ec2eb84",
+    "preset": "fast",
+    "auto_fallback": true,
+    "fallback_model": "github/gpt-5-mini",
+    "models": {
+      "vision_facts": "cx/gpt-5.2",
+      "text_filter_translate": "cx/gpt-5.2",
+      "narrator": "github/gpt-5-mini",
+      "chapter_writer": "github/gpt-5-mini",
+      "embedding": "github/gpt-5-mini"
+    }
+  }
+}

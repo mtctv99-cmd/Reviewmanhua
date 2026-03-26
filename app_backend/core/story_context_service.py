@@ -1,0 +1,290 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import dataclass
+from typing import Any
+
+from app_backend.core.domain.story_context_models import (
+    ProjectStoryBinding,
+    StoryMemoryHit,
+    StoryRecord,
+)
+from app_backend.core.adapters.story_db import StoryContextSQLiteAdapter
+
+
+@dataclass(slots=True)
+class RetrievalDoc:
+    doc_id: int
+    content_text: str
+    doc_type: str
+    metadata: dict[str, Any]
+    bm25_norm: float
+    vector_norm: float
+    final_score: float
+
+
+class StoryContextService:
+    _instance = None
+
+    @classmethod
+    def get_instance(cls) -> "StoryContextService":
+        if cls._instance is None:
+            # Dữ liệu sẽ được lưu trong thư mục .data ở gốc dự án
+            repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            db_root = os.path.join(repo_root, "data", "story_context")
+            os.makedirs(db_root, exist_ok=True)
+            db_path = os.path.join(db_root, "story_context.db")
+            cls._instance = cls(StoryContextSQLiteAdapter(db_path))
+        return cls._instance
+
+    def __init__(self, adapter: StoryContextSQLiteAdapter):
+        self.adapter = adapter
+
+    # story APIs --------------------------------------------------------------
+    def list_stories(self) -> list[StoryRecord]:
+        return self.adapter.list_stories()
+
+    def create_story(
+        self, story_name: str, style_profile: dict[str, Any] | None = None
+    ) -> StoryRecord:
+        return self.adapter.upsert_story(
+            story_name=story_name, style_profile=style_profile
+        )
+
+    def bind_project_to_story(
+        self,
+        *,
+        project_uid: str,
+        project_name: str,
+        story_id: str,
+        legacy_project_path: str | None,
+    ) -> ProjectStoryBinding:
+        return self.adapter.bind_project(
+            project_uid=project_uid,
+            project_name=project_name,
+            story_id=story_id,
+            legacy_project_path=legacy_project_path,
+        )
+
+    def get_project_story_binding(self, project_uid: str) -> ProjectStoryBinding | None:
+        return self.adapter.get_project_binding(project_uid)
+
+    def ensure_default_story_for_project(
+        self, project_uid: str, project_name: str, legacy_project_path: str | None
+    ) -> ProjectStoryBinding:
+        binding = self.adapter.get_project_binding(project_uid)
+        if binding is not None:
+            return binding
+        story = self.adapter.upsert_story(story_name=f"{project_name} (legacy)")
+        return self.adapter.bind_project(
+            project_uid=project_uid,
+            project_name=project_name,
+            story_id=story.story_id,
+            legacy_project_path=legacy_project_path,
+        )
+
+    # chapter/frame APIs ------------------------------------------------------
+    def ensure_chapter(
+        self, project_uid: str, story_id: str, chapter_index: int
+    ) -> str:
+        return self.adapter.ensure_chapter(
+            project_uid=project_uid, story_id=story_id, chapter_index=chapter_index
+        )
+
+    def compute_image_hash(self, image_path: str) -> str:
+        h = hashlib.sha256()
+        with open(image_path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def get_idempotency_hit(
+        self, frame_id: str, image_hash: str, pipeline_version: str
+    ) -> dict[str, Any] | None:
+        return self.adapter.find_frame_by_idempotency(
+            frame_id, image_hash, pipeline_version
+        )
+
+    def get_frame_result(self, frame_id: str) -> dict[str, Any] | None:
+        raw = self.adapter.get_frame(frame_id)
+        if raw is None:
+            return None
+        payload = dict(raw)
+        try:
+            payload["vision_json"] = json.loads(payload.get("vision_json") or "{}")
+        except Exception:
+            payload["vision_json"] = {}
+        payload["needs_human_review"] = bool(payload.get("needs_human_review"))
+        return payload
+
+    def upsert_frame_result(
+        self,
+        *,
+        frame_id: str,
+        chapter_id: str,
+        story_id: str,
+        frame_index: int,
+        image_path: str,
+        image_hash: str,
+        pipeline_version: str,
+        status: str,
+        vision_json: dict[str, Any] | None,
+        output_text: str | None,
+        reasoning_short: str | None,
+        needs_human_review: bool,
+        error_code: str | None = None,
+    ) -> None:
+        self.adapter.upsert_frame(
+            frame_id=frame_id,
+            chapter_id=chapter_id,
+            story_id=story_id,
+            frame_index=frame_index,
+            image_path=image_path,
+            image_hash=image_hash,
+            pipeline_version=pipeline_version,
+            status=status,
+            vision_json=vision_json,
+            output_text=output_text,
+            reasoning_short=reasoning_short,
+            needs_human_review=needs_human_review,
+            error_code=error_code,
+        )
+
+    def update_rolling_summary(self, chapter_id: str, summary: str) -> None:
+        self.adapter.update_chapter_rolling_summary(chapter_id, summary)
+
+    def get_rolling_summary(self, chapter_id: str) -> str:
+        return self.adapter.get_chapter_rolling_summary(chapter_id)
+
+    # retrieval APIs ----------------------------------------------------------
+    def add_story_memory_doc(
+        self,
+        story_id: str,
+        doc_type: str,
+        content_text: str,
+        metadata: dict[str, Any] | None = None,
+        frame_id: str | None = None,
+    ) -> int:
+        return self.adapter.add_memory_doc(
+            story_id=story_id,
+            doc_type=doc_type,
+            content_text=content_text,
+            metadata=metadata,
+            frame_id=frame_id,
+        )
+
+    def upsert_vector_for_doc(
+        self,
+        *,
+        story_id: str,
+        doc_id: int,
+        chunk_text: str,
+        embedding: list[float],
+        chunk_meta: dict[str, Any] | None = None,
+    ) -> str:
+        return self.adapter.upsert_vector_chunk(
+            story_id=story_id,
+            doc_id=doc_id,
+            chunk_text=chunk_text,
+            embedding=embedding,
+            chunk_meta=chunk_meta,
+        )
+
+    def delete_memory_docs_by_frame(
+        self, story_id: str, frame_id: str, doc_type: str = "frame_caption"
+    ) -> int:
+        return self.adapter.delete_memory_docs_by_frame(
+            story_id=story_id, frame_id=frame_id, doc_type=doc_type
+        )
+
+    @staticmethod
+    def _norm_bm25(hits: list[StoryMemoryHit]) -> dict[int, float]:
+        if not hits:
+            return {}
+        vals = [h.fts_score for h in hits if h.fts_score is not None]
+        if not hits or not vals:
+            return {}
+        lo, hi = min(vals), max(vals)
+        if hi == lo:
+            return {h.doc_id: 1.0 for h in hits}
+        out: dict[int, float] = {}
+        for h in hits:
+            v = h.fts_score if h.fts_score is not None else hi
+            out[h.doc_id] = max(0.0, min(1.0, 1.0 - ((v - lo) / (hi - lo))))
+        return out
+
+    @staticmethod
+    def _norm_vector(hits: list[StoryMemoryHit]) -> dict[int, float]:
+        if not hits:
+            return {}
+        vals = [h.vector_score for h in hits if h.vector_score is not None]
+        if not hits or not vals:
+            return {}
+        lo, hi = min(vals), max(vals)
+        if hi == lo:
+            return {h.doc_id: 1.0 for h in hits}
+        out: dict[int, float] = {}
+        for h in hits:
+            v = h.vector_score if h.vector_score is not None else lo
+            out[h.doc_id] = max(0.0, min(1.0, (v - lo) / (hi - lo)))
+        return out
+
+    def hybrid_retrieve(
+        self,
+        *,
+        story_id: str,
+        query_text: str,
+        query_embedding: list[float],
+        top_k_fts: int = 8,
+        top_k_vector: int = 8,
+        top_k_final: int = 8,
+        allowed_doc_types: tuple[str, ...] | None = None,
+    ) -> list[RetrievalDoc]:
+        fts_hits = self.adapter.query_fts(
+            story_id=story_id,
+            query_text=query_text,
+            top_k=top_k_fts,
+            allowed_doc_types=allowed_doc_types,
+        )
+        vector_hits = self.adapter.query_vector_chunks(
+            story_id=story_id,
+            embedding_query=query_embedding,
+            top_k=top_k_vector,
+            allowed_doc_types=allowed_doc_types,
+        )
+
+        bm25_norm = self._norm_bm25(fts_hits)
+        vec_norm = self._norm_vector(vector_hits)
+
+        merged: dict[int, StoryMemoryHit] = {}
+        for hit in fts_hits + vector_hits:
+            merged[hit.doc_id] = hit
+
+        docs: list[RetrievalDoc] = []
+        for doc_id, hit in merged.items():
+            b = bm25_norm.get(doc_id, 0.0)
+            v = vec_norm.get(doc_id, 0.0)
+            final_score = 0.45 * b + 0.55 * v
+            docs.append(
+                RetrievalDoc(
+                    doc_id=doc_id,
+                    content_text=hit.content_text,
+                    doc_type=hit.doc_type,
+                    metadata=hit.metadata or {},
+                    bm25_norm=b,
+                    vector_norm=v,
+                    final_score=final_score,
+                )
+            )
+        docs.sort(key=lambda d: d.final_score, reverse=True)
+        return docs[: max(1, int(top_k_final))]
+
+    @staticmethod
+    def get_project_uid(project_file_path: str | None, project_name: str) -> str:
+        if project_file_path:
+            stable = os.path.abspath(project_file_path).lower()
+        else:
+            stable = project_name.strip().lower()
+        return hashlib.md5(stable.encode("utf-8")).hexdigest()

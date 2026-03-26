@@ -1,0 +1,7 @@
+PyQt5
+requests
+pillow
+psutil
+fastapi
+uvicorn
+playwright

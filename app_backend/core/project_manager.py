@@ -206,17 +206,20 @@ class ProjectManager:
         if isinstance(item, dict):
             return (item.get("image"), item.get("video_reup"), item.get("text") or "", item.get("text_export") or "", item.get("zin"))
         
-        l = list(item)
-        if len(l) == 2: return (l[0], None, l[1] or "", "", None)
-        if len(l) == 3: return (l[0], None, l[1] or "", "", l[2])
-        if len(l) == 4: return (l[0], l[1], l[2] or "", "", l[3])
-        
+        item_list = list(item)
+        if len(item_list) == 2:
+            return (item_list[0], None, item_list[1] or "", "", None)
+        if len(item_list) == 3:
+            return (item_list[0], None, item_list[1] or "", "", item_list[2])
+        if len(item_list) == 4:
+            return (item_list[0], item_list[1], item_list[2] or "", "", item_list[3])
+
         # New canonical 5 elements
-        return (l[0] if len(l)>0 else None, 
-                l[1] if len(l)>1 else None, 
-                l[2] if len(l)>2 else "", 
-                l[3] if len(l)>3 else "", 
-                l[4] if len(l)>4 else None)
+        return (item_list[0] if len(item_list) > 0 else None,
+                item_list[1] if len(item_list) > 1 else None,
+                item_list[2] if len(item_list) > 2 else "",
+                item_list[3] if len(item_list) > 3 else "",
+                item_list[4] if len(item_list) > 4 else None)
 
     def get_project_data(self):
         return [self.normalize_row(item) for item in self.data]
@@ -327,7 +330,7 @@ class ProjectManager:
     def get_latest_frame_states_by_row(self):
         pipeline = self.project_settings.get("pipeline", {}) or {}
         frames = pipeline.get("frames", {}) or {}
-        return frames # Simplified for now
+        return frames  # Simplified for now
 
     def _save_state(self):
         if self._history_index < len(self._history_stack) - 1:
@@ -348,7 +351,8 @@ class ProjectManager:
         try:
             from app_backend.core.settings import Settings
             return Settings.get_recent()
-        except: return []
+        except Exception:
+            return []
 
     def get_frame_pipeline_state_by_row(self, index):
         pipeline = self.project_settings.get("pipeline", {}) or {}

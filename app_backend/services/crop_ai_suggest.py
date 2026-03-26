@@ -198,7 +198,7 @@ def _extract_json_object(text: str) -> dict[str, Any]:
         start = raw.find("{")
         end = raw.rfind("}")
         if start >= 0 and end > start:
-            out = json.loads(raw[start : end + 1])
+            out = json.loads(raw[start:end + 1])
             return out if isinstance(out, dict) else {}
         raise
 

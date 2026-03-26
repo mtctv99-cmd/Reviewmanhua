@@ -1,18 +1,21 @@
 # MK Studio
 
-PyQt5 desktop app for media editing and AI-assisted comic/manhwa workflow automation.
+Electron + React + FastAPI desktop app for media editing and AI-assisted comic/manhwa workflow automation.
 
 ## What It Does
 
-- Manage projects and media assets in a desktop UI.
-- Run image-to-text and caption composition flows with OpenAI-compatible providers.
-- Configure AI models, prompts, and provider credentials from the app.
-- Support local/external TTS workflow setup from the TTS tool dialog.
+- Manage projects and media assets in a modern desktop UI
+- Run image-to-text and caption composition flows with OpenAI-compatible providers
+- Configure AI models, prompts, and provider credentials from the app
+- Support download & crop workflow with AI-assisted suggestions
+- Background job processing with real-time status updates
+- Service container architecture with dependency injection
 
 ## Requirements
 
 - Python 3.11+
-- Windows recommended
+- Node.js 20+ (for Electron frontend)
+- Windows recommended (full support)
 
 ## Quick Start
 
@@ -30,7 +33,7 @@ python -m venv venv
 .\venv\Scripts\activate
 ```
 
-### 3. Install dependencies
+### 3. Install Python dependencies
 
 ```bash
 pip install -r requirements.txt
@@ -53,33 +56,48 @@ Fill in the provider values you actually use, for example:
 
 ### 5. Run the app
 
+**Development mode:**
 ```bash
-python launcher.py
+run.bat dev
 ```
 
-Or on Windows:
-
+**Production mode:**
 ```bash
 run.bat
+```
+
+**Backend only:**
+```bash
+python app_backend/server_entry.py
 ```
 
 ## Project Layout
 
 ```text
-src/
-|-- common/             # Shared utilities
-|-- core/               # Domain models and services
-|-- infrastructure/     # AI adapters, config, persistence, media helpers
-`-- ui/                 # Main window, dialogs, viewmodels, design system
+app_backend/            # FastAPI backend (Python 3.11+)
+|-- api/              # REST endpoints (health, projects, pipeline, jobs, settings, assets, tools, download_crop)
+|-- core/             # Domain models, ports, project manager, story context service
+|-- services/         # Business logic (pipeline, story agent runtime, project service, download_crop)
+|-- adapters/         # AI adapters (OpenAI-compatible), story database (SQLite)
+|-- jobs/             # Background job manager
+|-- events/           # Event hub for real-time updates
+|-- main.py           # FastAPI app factory
+|-- server_entry.py   # Entry point running uvicorn server
 
-app_backend/            # FastAPI backend for Electron rewrite
-app_desktop/            # Electron + React desktop shell rewrite
+app_desktop/          # Electron + React frontend
+|-- src/main.tsx      # React entry point
+|-- src/pages/        # Start screen and Editor
+|-- src/features/     # Feature modules (editor, start-screen, settings, download-crop)
+|-- src/components/   # Reusable UI components
+|-- src/api/          # Backend API client
+|-- electron/main.ts  # Electron main process
+|-- dist-electron/    # Compiled Electron code
+|-- dist/             # Built renderer assets
 
-tests/                  # Main automated test suite
-scripts/                # Local benchmark and smoke-test helpers
-docs/                   # Plans and technical notes
-launcher.py             # Desktop app entrypoint
-run.bat                 # Windows launcher helper
+tests/                # Main automated test suite (99 tests, 47% coverage)
+scripts/              # Performance profiling and utility scripts
+docs/                 # Comprehensive documentation and reports
+run.bat               # Windows unified launcher
 ```
 
 ## Configuration Notes

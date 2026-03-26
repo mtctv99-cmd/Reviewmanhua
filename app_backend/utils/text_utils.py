@@ -3,6 +3,7 @@ from PyQt5.QtGui import QPixmap
 from pathlib import Path
 import sys
 
+
 def get_base_path() -> Path:
     """
     Get the base path of the application.
@@ -17,15 +18,17 @@ def get_base_path() -> Path:
         # We want the root directory containing story_editor package
         return Path(__file__).parent.parent.parent
 
+
 def get_resource_path(relative_path: str) -> str:
     """
     Get absolute path to a resource.
-    
+
     Args:
         relative_path: Path relative to the base path (e.g., 'story_editor/resources/icon.png')
     """
     base_path = get_base_path()
     return str(base_path / relative_path)
+
 
 def load_pixmap_scaled(path: str | Path, max_width: int = 260, max_height: int = None, cache=None, scale_percent: int = None) -> QPixmap:
     """Tải ảnh với cache support và nhiều tùy chọn scaling."""
@@ -69,6 +72,7 @@ def load_pixmap_scaled(path: str | Path, max_width: int = 260, max_height: int =
     
     return pix
 
+
 def parse_srt_to_text_blocks(srt_content: str) -> list[str]:
     blocks = []
     current_block = []
@@ -86,6 +90,7 @@ def parse_srt_to_text_blocks(srt_content: str) -> list[str]:
         blocks.append(" ".join(current_block))
     return blocks
 
+
 def split_txt_to_paragraphs(txt_content: str) -> list[str]:
     paragraphs = []
     current_paragraph = []
@@ -101,14 +106,17 @@ def split_txt_to_paragraphs(txt_content: str) -> list[str]:
         paragraphs.append(" ".join(current_paragraph))
     return paragraphs
 
+
 def clear_pixmap_cache(cache):
     """Xóa cache ảnh để giải phóng bộ nhớ."""
     if cache:
         cache.clear()
 
+
 def get_cache_size(cache):
     """Lấy kích thước cache."""
     return len(cache) if cache else 0
+
 
 def validate_and_fix_punctuation(text: str) -> str:
     """
@@ -140,6 +148,7 @@ def validate_and_fix_punctuation(text: str) -> str:
             text += '.'
     
     return text
+
 
 def validate_text_content(text: str) -> dict:
     """

@@ -456,7 +456,7 @@ export function usePipelineJobs({
     };
 
     refresh();
-    const intervalId = window.setInterval(refresh, 1500);
+    const intervalId = window.setInterval(refresh, 5000); // Reduced from 1500ms to 5000ms - SSE already provides realtime updates
     return () => {
       cancelled = true;
       window.clearInterval(intervalId);

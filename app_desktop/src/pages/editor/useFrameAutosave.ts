@@ -183,7 +183,8 @@ export function useFrameAutosave({ setFrames, setProject, setStatusText }: UseFr
     lastAutosaveSucceededRef.current = true;
     setProjectDirtyState(true);
     draftTextsRef.current.set(frameIndex, text);
-    touchDraftTexts();
+    // ❌ Removed touchDraftTexts() - causes typing lag by triggering re-renders on every keystroke
+    // touchDraftTexts() is now only called when autosave completes (line 143)
 
     cancelPendingFrameAutosave(frameIndex);
     const timerId = window.setTimeout(() => {
@@ -191,7 +192,7 @@ export function useFrameAutosave({ setFrames, setProject, setStatusText }: UseFr
       queueFrameTextAutosave(frameIndex, text, revision);
     }, 300);
     frameAutosaveTimerRef.current.set(frameIndex, timerId);
-  }, [cancelPendingFrameAutosave, queueFrameTextAutosave, setProjectDirtyState, touchDraftTexts]);
+  }, [cancelPendingFrameAutosave, queueFrameTextAutosave, setProjectDirtyState]);
 
   const flushPendingAutosaves = useCallback(async () => {
     const pending = Array.from(frameAutosaveQueueRef.current.values());

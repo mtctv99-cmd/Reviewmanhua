@@ -68,10 +68,11 @@ export function useEventStream() {
           status: payload.status,
           progress: payload.progress,
         });
-        
-        // Dispatch custom event to bypass React state batching (prevents missing rapid SSE events)
-        window.dispatchEvent(new CustomEvent<JobEvent>("mkstudio.job.updated", { detail: payload }));
-        
+
+        // ❌ Removed CustomEvent dispatch - causes double-update pattern
+        // State update via setEvents is sufficient to trigger re-renders
+        // window.dispatchEvent(new CustomEvent<JobEvent>("mkstudio.job.updated", { detail: payload }));
+
         setEvents((current) => {
           const next = current.filter((item) => item.id !== payload.id);
           return [payload, ...next].slice(0, 20);

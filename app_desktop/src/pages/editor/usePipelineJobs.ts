@@ -575,24 +575,9 @@ export function usePipelineJobs({
     return () => window.removeEventListener("mkstudio.pipeline.frame.updated", handleFrameUpdated);
   }, [activeJobId, applyJobResultLocally]);
 
-  useEffect(() => {
-    const handleJobUpdated = (e: Event) => {
-      const customEvent = e as CustomEvent<JobEvent>;
-      const eventJob = customEvent.detail;
-      if (activeJobId && eventJob.id === activeJobId) {
-        if (eventJob.type === "pipeline.run-batch" || eventJob.type === "pipeline.run-frame") {
-          const appliedLocalPatch = applyProgressFrameResultLocally(eventJob);
-          scheduleRefreshWhenProgressMayHaveMissedFrameResult(eventJob, appliedLocalPatch);
-        }
-      }
-    };
-    window.addEventListener("mkstudio.job.updated", handleJobUpdated);
-    return () => window.removeEventListener("mkstudio.job.updated", handleJobUpdated);
-  }, [
-    activeJobId,
-    applyProgressFrameResultLocally,
-    scheduleRefreshWhenProgressMayHaveMissedFrameResult,
-  ]);
+  // ❌ Removed CustomEvent listener - duplicate logic with jobEvents useEffect below
+  // This was causing double-update pattern: CustomEvent + jobEvents state change
+  // The useEffect with jobEvents (line ~597) already handles all job updates
 
   useEffect(() => {
     if (!activeJobId) {

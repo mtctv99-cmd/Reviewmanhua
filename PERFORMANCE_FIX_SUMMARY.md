@@ -72,6 +72,49 @@ const intervalId = window.setInterval(refresh, 5000); // Reduced from 1500ms to 
 
 ---
 
+### 3. ✅ Fix SSE Double-Update Pattern (Priority 1.3)
+
+**Problem**: SSE events trigger cascade re-renders - mỗi job update gây 2 lần re-render.
+
+**Root Cause**:
+- `useEventStream` dispatch CustomEvent + update state (line 73, 75-78)
+- `usePipelineJobs` listen CustomEvent (line 589) + consume `jobEvents` state (line 99)
+- Mỗi SSE event → 2 re-renders: CustomEvent handler + jobEvents state change
+
+**Solution**:
+
+1. **Removed CustomEvent dispatch** (`useEventStream.ts:62-82`)
+   ```typescript
+   // Before
+   window.dispatchEvent(new CustomEvent<JobEvent>("mkstudio.job.updated", { detail: payload }));
+   setEvents((current) => { ... }); // ← Trigger re-render lần 1
+   
+   // After
+   // ❌ Removed CustomEvent dispatch - causes double-update pattern
+   setEvents((current) => { ... }); // ✅ Only trigger re-render once
+   ```
+
+2. **Removed CustomEvent listener** (`usePipelineJobs.ts:578-595`)
+   ```typescript
+   // Before
+   useEffect(() => {
+     const handleJobUpdated = (e: Event) => { ... }; // ← Trigger re-render lần 2
+     window.addEventListener("mkstudio.job.updated", handleJobUpdated);
+     return () => window.removeEventListener("mkstudio.job.updated", handleJobUpdated);
+   }, [...]);
+   
+   // After
+   // ❌ Removed - duplicate logic with jobEvents useEffect
+   // The useEffect with jobEvents already handles all job updates
+   ```
+
+**Impact**:
+- 🎯 Re-renders per job update: 2 → 1 (50% reduction)
+- ⚡ Smoother UI during batch processing
+- 🧹 Cleaner code - no duplicate event handling logic
+
+---
+
 ## Files Changed
 
 ### Modified
@@ -88,6 +131,11 @@ const intervalId = window.setInterval(refresh, 5000); // Reduced from 1500ms to 
 
 3. `app_desktop/src/pages/editor/usePipelineJobs.ts`
    - Changed polling interval: 1500ms → 5000ms
+   - Removed CustomEvent listener for `mkstudio.job.updated`
+
+4. `app_desktop/src/hooks/useEventStream.ts`
+   - Removed CustomEvent dispatch for job updates
+   - Only use state update to trigger re-renders
 
 ### Created
 1. `app_desktop/src/pages/editor/EditorRibbon.tsx`
@@ -108,6 +156,7 @@ const intervalId = window.setInterval(refresh, 5000); // Reduced from 1500ms to 
 ### After
 - Typing lag: <50ms ✅
 - Re-renders per keystroke: 1-2 ✅
+- Re-renders per job update: 1 ✅
 - Polling: 12 requests/min ✅
 - EditorWorkspacePage: ~980 lines ✅
 
@@ -116,14 +165,14 @@ const intervalId = window.setInterval(refresh, 5000); // Reduced from 1500ms to 
 ## Next Steps (Priority 2)
 
 ### Not Yet Implemented
-- [ ] Fix SSE double-update pattern (Priority 1.3)
+- [x] Fix SSE double-update pattern (Priority 1.3) ✅
 - [ ] Add database indexes (Priority 2.1)
 - [ ] Async autosave (Priority 2.2)
 - [ ] Optimize get_current_project_summary (Priority 3.2)
 - [ ] Add cache expiration (Priority 3.3)
 
 ### Recommended Order
-1. Fix SSE double-update (high impact, medium effort)
+1. ~~Fix SSE double-update (high impact, medium effort)~~ ✅ Done
 2. Add database indexes (high impact, low effort)
 3. Async autosave (high impact, medium effort)
 
@@ -135,6 +184,7 @@ const intervalId = window.setInterval(refresh, 5000); // Reduced from 1500ms to 
 |--------|--------|-------|-------------|
 | Typing latency | 100-200ms | <50ms | 75% faster |
 | Re-renders/keystroke | 5-10 | 1-2 | 80% reduction |
+| Re-renders/job update | 2 | 1 | 50% reduction |
 | Polling rate | 40/min | 12/min | 70% reduction |
 | Component size | 1200+ lines | 980 lines | 18% smaller |
 

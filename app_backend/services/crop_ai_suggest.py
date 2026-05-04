@@ -3,15 +3,214 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import re
+import sqlite3
+from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
 from PIL import Image
 
-from app_backend.adapters.ai.openai_compatible_adapter import AIProviderError, OpenAICompatibleClient
+from app_backend.adapters.ai.openai_compatible_adapter import (
+    AIProviderError,
+    OpenAICompatibleClient,
+)
+from app_backend.bootstrap import CONFIG
+
+# Vision cache database
+_VISION_CACHE_DB: sqlite3.Connection | None = None
+_VISION_CACHE_ENABLED = True
+
+
+def _get_vision_cache_db() -> sqlite3.Connection:
+    """Get or create vision cache database connection."""
+    global _VISION_CACHE_DB
+    if _VISION_CACHE_DB is None:
+        cache_dir = CONFIG.workspace_root / "data" / "cache" / "crop_vision"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        db_path = cache_dir / "vision_cache.db"
+        _VISION_CACHE_DB = sqlite3.connect(str(db_path), check_same_thread=False)
+        _init_vision_cache_db(_VISION_CACHE_DB)
+    return _VISION_CACHE_DB
+
+
+def _init_vision_cache_db(conn: sqlite3.Connection) -> None:
+    """Initialize vision cache database schema."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS vision_cache (
+            cache_key TEXT PRIMARY KEY,
+            excluded_indices TEXT,
+            confidence_scores TEXT,
+            reasons TEXT,
+            unsure_indices TEXT,
+            notes TEXT,
+            created_at TEXT,
+            model TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT,
+            image_signature TEXT,
+            ai_excluded TEXT,
+            user_excluded TEXT,
+            false_positives TEXT,
+            false_negatives TEXT,
+            created_at TEXT
+        )
+    """)
+    conn.commit()
+
+
+def _get_cache_key(image_signature: str, cuts: tuple[int, ...], model: str) -> str:
+    """Generate cache key from image signature and cuts."""
+    cuts_hash = hashlib.sha256(str(cuts).encode()).hexdigest()[:16]
+    return f"v_{image_signature}_{cuts_hash}_{model}"
+
+
+def _compute_image_signature(image: Image.Image) -> str:
+    """Compute a small hash of the image for cache key."""
+    # Sample pixels at regular intervals for a fast, stable signature
+    w, h = image.size
+    sample_size = 16
+    if w < sample_size or h < sample_size:
+        sample_size = min(w, h)
+    small = image.resize((sample_size, sample_size), Image.Resampling.LANCZOS).convert("RGB")
+    arr = np.array(small)
+    # Compute hash of pixel values
+    return hashlib.md5(arr.tobytes(), usedforsecurity=False).hexdigest()[:12]
+
+
+def get_vision_cache(
+    image_signature: str, cuts: tuple[int, ...], model: str
+) -> dict[str, Any] | None:
+    """Get cached vision result if available."""
+    if not _VISION_CACHE_ENABLED:
+        return None
+    try:
+        conn = _get_vision_cache_db()
+        cache_key = _get_cache_key(image_signature, cuts, model)
+        cursor = conn.execute(
+            "SELECT excluded_indices, confidence_scores, reasons, unsure_indices, notes FROM vision_cache WHERE cache_key = ?",
+            (cache_key,),
+        )
+        row = cursor.fetchone()
+        if row:
+            return {
+                "excluded_indices": json.loads(row[0]),
+                "confidence_scores": json.loads(row[1]) if row[1] else [],
+                "reasons": json.loads(row[2]) if row[2] else [],
+                "unsure_indices": json.loads(row[3]) if row[3] else [],
+                "notes": row[4],
+            }
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def save_vision_cache(
+    image_signature: str,
+    cuts: tuple[int, ...],
+    model: str,
+    excluded_indices: list[int],
+    confidence_scores: list[float],
+    reasons: list[str],
+    unsure_indices: list[int],
+    notes: str,
+) -> None:
+    """Save vision result to cache."""
+    if not _VISION_CACHE_ENABLED:
+        return
+    try:
+        conn = _get_vision_cache_db()
+        cache_key = _get_cache_key(image_signature, cuts, model)
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO vision_cache
+            (cache_key, excluded_indices, confidence_scores, reasons, unsure_indices, notes, created_at, model)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                cache_key,
+                json.dumps(excluded_indices),
+                json.dumps(confidence_scores),
+                json.dumps(reasons),
+                json.dumps(unsure_indices),
+                notes,
+                datetime.now(timezone.utc).isoformat(),
+                model,
+            ),
+        )
+        conn.commit()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def record_user_feedback(
+    session_id: str,
+    image_signature: str,
+    ai_excluded: list[int],
+    user_excluded: list[int],
+) -> None:
+    """Record user corrections for learning."""
+    try:
+        conn = _get_vision_cache_db()
+        false_positives = sorted(set(ai_excluded) - set(user_excluded))
+        false_negatives = sorted(set(user_excluded) - set(ai_excluded))
+        conn.execute(
+            "DELETE FROM user_feedback WHERE session_id = ? AND image_signature = ?",
+            (session_id, image_signature),
+        )
+        conn.execute(
+            """
+            INSERT INTO user_feedback
+            (session_id, image_signature, ai_excluded, user_excluded, false_positives, false_negatives, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                image_signature,
+                json.dumps(ai_excluded),
+                json.dumps(user_excluded),
+                json.dumps(false_positives),
+                json.dumps(false_negatives),
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+        conn.commit()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def get_user_feedback_stats(image_signature: str | None = None) -> dict[str, Any]:
+    """Get feedback statistics for prompt optimization."""
+    try:
+        conn = _get_vision_cache_db()
+        if image_signature:
+            cursor = conn.execute(
+                "SELECT false_positives, false_negatives FROM user_feedback WHERE image_signature = ?",
+                (image_signature,),
+            )
+        else:
+            cursor = conn.execute("SELECT false_positives, false_negatives FROM user_feedback")
+        false_positives = []
+        false_negatives = []
+        for row in cursor.fetchall():
+            false_positives.extend(json.loads(row[0]))
+            false_negatives.extend(json.loads(row[1]))
+        # Count occurrences
+        from collections import Counter
+
+        return {
+            "common_false_positives": dict(Counter(false_positives).most_common(10)),
+            "common_false_negatives": dict(Counter(false_negatives).most_common(10)),
+        }
+    except Exception:  # noqa: BLE001
+        return {"common_false_positives": {}, "common_false_negatives": {}}
 
 
 def compute_row_means_gray(image: Image.Image) -> list[float]:
@@ -187,24 +386,107 @@ def _resize_long_side(image: Image.Image, max_side: int) -> Image.Image:
 
 
 def _extract_json_object(text: str) -> dict[str, Any]:
+    from app_backend.adapters.ai.openai_compatible_adapter import _parse_first_json_value
+
     raw = text.strip()
     fence = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", raw, re.IGNORECASE)
     if fence:
         raw = fence.group(1).strip()
     try:
-        out = json.loads(raw)
-        return out if isinstance(out, dict) else {}
-    except json.JSONDecodeError:
-        start = raw.find("{")
-        end = raw.rfind("}")
-        if start >= 0 and end > start:
-            out = json.loads(raw[start:end + 1])
-            return out if isinstance(out, dict) else {}
-        raise
+        out = _parse_first_json_value(raw)
+        if isinstance(out, dict):
+            return out
+    except (json.JSONDecodeError, ValueError):
+        pass
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            out = _parse_first_json_value(raw[start : end + 1])
+            if isinstance(out, dict):
+                return out
+        except (json.JSONDecodeError, ValueError):
+            pass
+    raise ValueError("no JSON object in model text")
 
 
-# Số ảnh mỗi lần gọi (tránh payload quá lớn / giới hạn provider)
-_VISION_BATCH_SIZE = 8
+def get_adaptive_batch_size(section_heights: list[int]) -> int:
+    """Tính batch size thích hợp dựa trên độ dài trung bình của section."""
+    if not section_heights:
+        return 8
+    avg_height = np.mean(section_heights)
+    if avg_height < 500:
+        return 12  # section nhỏ → batch lớn hơn
+    elif avg_height > 1500:
+        return 4  # section lớn → batch nhỏ hơn
+    return 8
+
+
+def detect_suspicious_sections(points: list[int], row_means: list[float]) -> list[int]:
+    """Phát hiện section có vẻ đáng ngờ cần AI review."""
+    suspicious = []
+    for i in range(len(points) - 1):
+        y0, y1 = points[i], points[i + 1]
+        height = y1 - y0
+        # Section quá ngắn hoặc quá dài
+        if height < 150 or height > 3000:
+            suspicious.append(i)
+            continue
+        # Section có content density thấp (nhiều trắng)
+        section_means = row_means[y0:y1]
+        white_ratio = sum(1 for m in section_means if m > 240) / len(section_means)
+        if white_ratio > 0.3:
+            suspicious.append(i)
+    return suspicious
+
+
+def _build_vision_prompt(
+    batch_start: int,
+    batch_end: int,
+    points: list[int],
+    feedback_stats: dict[str, Any] | None = None,
+) -> str:
+    """Build vision prompt với optional feedback context."""
+    lines = []
+    user_intro = (
+        "Đây là các khúc ảnh cắt từ một trang ghép dọc (webtoon/comic). "
+        f"Lô này gồm các khúc index TOÀN CỤC từ {batch_start} đến {batch_end - 1} (theo thứ tự từ trên xuống). "
+        "Mỗi ảnh đính kèm theo đúng thứ tự sau đoạn text. "
+        "Nhiệm vụ: chọn các index cần LOẠI (không xuất file): quảng cáo, trang trống, recap-only, credit-only, "
+        "khung site, trùng bìa. Giữ nội dung truyện chính. Nếu không chắc, không loại.\n\n"
+    )
+
+    # Thêm feedback context nếu có
+    if feedback_stats:
+        fp = feedback_stats.get("common_false_positives", {})
+        fn = feedback_stats.get("common_false_negatives", {})
+        if fp:
+            top_fp = list(fp.keys())[:3]
+            user_intro += f"LƯU Ý: User thường KHÔNG loại các section có pattern: {', '.join(map(str, top_fp))}.\n"
+        if fn:
+            top_fn = list(fn.keys())[:3]
+            user_intro += (
+                f"LƯU Ý: User thường LOẠI các section có pattern: {', '.join(map(str, top_fn))}.\n"
+            )
+        user_intro += "\n"
+
+    user_intro += "Danh sách khúc trong lô:\n"
+    for i in range(batch_start, batch_end):
+        y0, y1 = points[i], points[i + 1]
+        lines.append(f"- Index {i}: chiều cao khúc {y1 - y0}px (Y gốc [{y0}, {y1}))")
+    user_intro += "\n".join(lines)
+    user_intro += (
+        "\n\nTrả về JSON duy nhất với format:\n"
+        "{\n"
+        '  "excluded_indices": [1, 3, ...],\n'
+        '  "confidence": [0.95, 0.72, ...],  // 0-1 cho mỗi excluded index\n'
+        '  "reasons": ["quảng cáo", "credit page", ...],  // lý do cho mỗi excluded index\n'
+        '  "unsure_indices": [5, 7, ...],  // các index không chắc chắn\n'
+        '  "notes": "ghi chú ngắn (tiếng Việt, tùy chọn)"\n'
+        "}\n"
+        f"trong đó excluded_indices chỉ chứa số trong khoảng [{batch_start}, {batch_end - 1}]."
+    )
+    return user_intro
 
 
 def suggest_excluded_via_vision(
@@ -213,40 +495,53 @@ def suggest_excluded_via_vision(
     stitched: Image.Image,
     cuts: list[int],
     stitched_height: int,
-) -> tuple[list[int], str]:
+    *,
+    session_id: str | None = None,
+    use_cache: bool = True,
+) -> dict[str, Any]:
     """
     Gửi từng lô ảnh: mỗi ảnh là một khúc đã crop (đủ lớn để đọc, không còn một dải cực dài).
+    Trả về dict với excluded_indices, confidence_scores, reasons, unsure_indices, notes.
     """
-    sorted_cuts = sorted({int(c) for c in cuts if 0 < c < stitched_height})
+    # Check cache
+    image_signature = _compute_image_signature(stitched)
+    cuts_tuple = tuple(sorted({int(c) for c in cuts if 0 < c < stitched_height}))
+    if use_cache:
+        cached = get_vision_cache(image_signature, cuts_tuple, model)
+        if cached:
+            cached["from_cache"] = True
+            return cached
+
+    sorted_cuts = list(cuts_tuple)
     points = [0] + sorted_cuts + [stitched_height]
     num_sections = len(points) - 1
     if num_sections == 0:
-        return [], ""
+        return {
+            "excluded_indices": [],
+            "confidence_scores": [],
+            "reasons": [],
+            "unsure_indices": [],
+            "notes": "",
+        }
+
+    # Get feedback stats for prompt optimization
+    feedback_stats = get_user_feedback_stats(image_signature) if session_id else None
+
+    # Adaptive batch size
+    section_heights = [points[i + 1] - points[i] for i in range(num_sections)]
+    batch_size = get_adaptive_batch_size(section_heights)
 
     w = stitched.width
     all_excluded: list[int] = []
+    all_confidence: list[float] = []
+    all_reasons: list[str] = []
+    all_unsure: list[int] = []
     note_parts: list[str] = []
 
-    for batch_start in range(0, num_sections, _VISION_BATCH_SIZE):
-        batch_end = min(batch_start + _VISION_BATCH_SIZE, num_sections)
-        lines = []
+    for batch_start in range(0, num_sections, batch_size):
+        batch_end = min(batch_start + batch_size, num_sections)
         content: list[dict[str, Any]] = []
-        user_intro = (
-            "Đây là các khúc ảnh cắt từ một trang ghép dọc (webtoon/comic). "
-            f"Lô này gồm các khúc index TOÀN CỤC từ {batch_start} đến {batch_end - 1} (theo thứ tự từ trên xuống). "
-            "Mỗi ảnh đính kèm theo đúng thứ tự sau đoạn text. "
-            "Nhiệm vụ: chọn các index cần LOẠI (không xuất file): quảng cáo, trang trống, recap-only, credit-only, "
-            "khung site, trùng bìa. Giữ nội dung truyện chính. Nếu không chắc, không loại.\n\n"
-            "Danh sách khúc trong lô:\n"
-        )
-        for i in range(batch_start, batch_end):
-            y0, y1 = points[i], points[i + 1]
-            lines.append(f"- Index {i}: chiều cao khúc {y1 - y0}px (Y gốc [{y0}, {y1}))")
-        user_intro += "\n".join(lines)
-        user_intro += (
-            '\n\nTrả về JSON duy nhất: {"excluded_indices":[...], "notes":"tiếng Việt ngắn (tuỳ chọn)"} '
-            f"trong đó excluded_indices chỉ chứa số trong khoảng [{batch_start}, {batch_end - 1}]."
-        )
+        user_intro = _build_vision_prompt(batch_start, batch_end, points, feedback_stats)
         content.append({"type": "text", "text": user_intro})
 
         for i in range(batch_start, batch_end):
@@ -267,13 +562,14 @@ def suggest_excluded_via_vision(
                     "role": "system",
                     "content": (
                         "Bạn hỗ trợ biên tập truyện/manhwa dọc. "
-                        "Chỉ trả về một JSON hợp lệ, không bọc markdown."
+                        "Chỉ trả về một JSON hợp lệ, không bọc markdown. "
+                        "Confidence score từ 0.0 (không chắc) đến 1.0 (rất chắc)."
                     ),
                 },
                 {"role": "user", "content": content},
             ],
             "temperature": 0.1,
-            "max_tokens": 1024,
+            "max_tokens": 2048,
         }
 
         try:
@@ -293,7 +589,9 @@ def suggest_excluded_via_vision(
         try:
             parsed = _extract_json_object(str(msg))
         except (json.JSONDecodeError, ValueError) as exc:
-            raise ValueError(f"Model không trả JSON hợp lệ (lô {batch_start}-{batch_end}): {exc}") from exc
+            raise ValueError(
+                f"Model không trả JSON hợp lệ (lô {batch_start}-{batch_end}): {exc}"
+            ) from exc
 
         raw_ex = parsed.get("excluded_indices") or parsed.get("excluded_sections")
         if raw_ex is None:
@@ -301,16 +599,55 @@ def suggest_excluded_via_vision(
         if not isinstance(raw_ex, list):
             raw_ex = []
 
-        for item in raw_ex:
+        raw_conf = parsed.get("confidence") or []
+        raw_reasons = parsed.get("reasons") or []
+        raw_unsure = parsed.get("unsure_indices") or []
+
+        for idx, item in enumerate(raw_ex):
             try:
-                idx = int(item)
+                i = int(item)
             except (TypeError, ValueError):
                 continue
-            if batch_start <= idx < batch_end:
-                all_excluded.append(idx)
+            if batch_start <= i < batch_end:
+                all_excluded.append(i)
+                # Get confidence and reason for this index
+                conf = raw_conf[idx] if idx < len(raw_conf) else 0.5
+                reason = raw_reasons[idx] if idx < len(raw_reasons) else "unknown"
+                all_confidence.append(float(conf) if isinstance(conf, (int, float)) else 0.5)
+                all_reasons.append(str(reason))
+
+        # Process unsure indices
+        for item in raw_unsure:
+            try:
+                i = int(item)
+            except (TypeError, ValueError):
+                continue
+            if batch_start <= i < batch_end:
+                all_unsure.append(i)
 
         bn = str(parsed.get("notes") or "").strip()
         if bn:
             note_parts.append(bn)
 
-    return sorted(set(all_excluded)), " | ".join(note_parts).strip()
+    result = {
+        "excluded_indices": sorted(set(all_excluded)),
+        "confidence_scores": all_confidence,
+        "reasons": all_reasons,
+        "unsure_indices": sorted(set(all_unsure)),
+        "notes": " | ".join(note_parts).strip(),
+        "from_cache": False,
+    }
+
+    # Save to cache
+    save_vision_cache(
+        image_signature,
+        cuts_tuple,
+        model,
+        result["excluded_indices"],
+        result["confidence_scores"],
+        result["reasons"],
+        result["unsure_indices"],
+        result["notes"],
+    )
+
+    return result

@@ -22,6 +22,8 @@ class Job:
     finished_at: str | None = None
     error: str | None = None
     result: Any = None
+    cancel_requested: bool = False
+    progress_detail: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -35,4 +37,6 @@ class Job:
             "error": self.error,
             "payload": self.payload,
             "result": self.result,
+            "cancel_requested": self.cancel_requested,
+            "progress_detail": self.progress_detail,
         }

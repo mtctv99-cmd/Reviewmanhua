@@ -1,67 +1,75 @@
 # MK Studio
 
-Electron + React + FastAPI desktop app for media editing and AI-assisted comic/manhwa workflow automation.
+Electron + React + FastAPI desktop app cho media editing và workflow AI-assisted comic/manhwa.
 
 ## What It Does
 
-- Manage projects and media assets in a modern desktop UI
-- Run image-to-text and caption composition flows with OpenAI-compatible providers
-- Configure AI models, prompts, and provider credentials from the app
-- Support download & crop workflow with AI-assisted suggestions
-- Background job processing with real-time status updates
-- Service container architecture with dependency injection
+- Quản lý project và media assets trong desktop app
+- Chạy workflow viết frame theo hướng 1-call với OpenAI-compatible providers, RAG context, và project memory
+- Cấu hình `main_model`, `embedding`, `crop_model`, cùng provider credentials ngay trong app
+- Hỗ trợ download & crop workflow với AI-assisted suggestions
+- Chạy background jobs, cập nhật trạng thái realtime qua SSE, resume TTS/render từ audio đã có
+
+## Current docs
+
+- [`docs/current-logic-build.md`](docs/current-logic-build.md): logic batch/story-agent/TTS/render và cách build Windows portable zip hiện tại.
+- [`docs/changes.md`](docs/changes.md): changelog lịch sử.
 
 ## Requirements
 
 - Python 3.11+
-- Node.js 20+ (for Electron frontend)
-- Windows recommended (full support)
+- Node.js 20+
+- Windows là môi trường được hỗ trợ đầy đủ nhất
 
 ## Quick Start
 
-### 1. Clone the repository
+### 1. Clone repository
 
 ```bash
 git clone https://github.com/YOUR_ORG/mk-studio.git
 cd mk-studio
 ```
 
-### 2. Create a virtual environment
+### 2. Tạo virtual environment
 
 ```bash
 python -m venv venv
-.\venv\Scripts\activate
+./venv/Scripts/activate
 ```
 
-### 3. Install Python dependencies
+### 3. Cài Python dependencies
 
 ```bash
 pip install -r requirements.txt
 pip install black flake8 mypy isort pytest build
 ```
 
-### 4. Configure environment variables
+### 4. Tạo file môi trường
 
 ```bash
 copy .env.example .env
 ```
 
-Fill in the provider values you actually use, for example:
+Điền các giá trị AI mà bạn thực sự dùng, ví dụ:
 
+- `OPENAI_BASE_URL`
 - `OPENAI_API_KEY`
-- `GPT_API_KEY`
-- `GITHUB_COPILOT_API_KEY`
-- `PERPLEXITY_API_KEY`
-- `KILO_API_KEY`
+- `MAIN_MODEL`
+- `CROP_MODEL`
 
-### 5. Run the app
+### 5. Chạy app
 
-**Development mode:**
+**Dev mode:**
 ```bash
 run.bat dev
 ```
 
-**Production mode:**
+**Run build hiện có:**
+```bash
+run.bat fast
+```
+
+**Normal run:**
 ```bash
 run.bat
 ```
@@ -74,69 +82,128 @@ python app_backend/server_entry.py
 ## Project Layout
 
 ```text
-app_backend/            # FastAPI backend (Python 3.11+)
-|-- api/              # REST endpoints (health, projects, pipeline, jobs, settings, assets, tools, download_crop)
-|-- core/             # Domain models, ports, project manager, story context service
-|-- services/         # Business logic (pipeline, story agent runtime, project service, download_crop)
-|-- adapters/         # AI adapters (OpenAI-compatible), story database (SQLite)
+app_backend/            # FastAPI backend
+|-- api/              # Routes: bootstrap, projects, pipeline, jobs, settings, assets, download/crop, events
+|-- core/             # Domain models, settings, project manager, story context
+|-- services/         # Business logic services and service container
+|-- adapters/         # AI adapters and persistence adapters
 |-- jobs/             # Background job manager
-|-- events/           # Event hub for real-time updates
+|-- events/           # Event hub / SSE support
+|-- pipeline/         # Frame/batch writing pipeline and prompt stages
 |-- main.py           # FastAPI app factory
-|-- server_entry.py   # Entry point running uvicorn server
+|-- server_entry.py   # Backend entry point
 
-app_desktop/          # Electron + React frontend
-|-- src/main.tsx      # React entry point
-|-- src/pages/        # Start screen and Editor
-|-- src/features/     # Feature modules (editor, start-screen, settings, download-crop)
+app_desktop/          # Electron + React desktop app
+|-- electron/         # Main process, backend spawn, preload bridge
+|-- src/app/          # App shell and workflow orchestration
+|-- src/features/     # Feature modules
 |-- src/components/   # Reusable UI components
 |-- src/api/          # Backend API client
-|-- electron/main.ts  # Electron main process
-|-- dist-electron/    # Compiled Electron code
-|-- dist/             # Built renderer assets
+|-- src/main.tsx      # Renderer entry point
+|-- dist/             # Built renderer output
+|-- dist-electron/    # Built Electron main output
 
-tests/                # Main automated test suite (99 tests, 47% coverage)
-scripts/              # Performance profiling and utility scripts
-docs/                 # Comprehensive documentation and reports
-run.bat               # Windows unified launcher
+tests/                # Python test suite
+scripts/              # Utility scripts
+docs/                 # Historical docs, plans, and change log
+run.bat               # Windows launcher
 ```
 
 ## Configuration Notes
 
-- Runtime app settings are stored locally in `settings.json` when needed.
-- Local cache, logs, benchmark output, DB files, and virtualenv folders are ignored by `.gitignore`.
-- The repository does not bundle the external F5 TTS repository anymore; set it up separately from the TTS dialog if you need local TTS.
+- Runtime app settings được lưu trong `settings.json` khi cần.
+- `.env.example` phản ánh naming AI settings hiện tại: `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `MAIN_MODEL`, `CROP_MODEL`.
+- Repo không bundle external F5 TTS repository nữa; nếu cần local TTS thì cấu hình riêng từ dialog tương ứng.
+
+## Desktop Build
+
+### Build portable Windows release
+
+Từ repo root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-portable-win.ps1
+```
+
+Output hợp lệ hiện tại là:
+
+```text
+app_desktop\release\MK Studio-<version>-win.zip
+```
+
+Giải nén zip rồi chạy `MK Studio.exe`. Không dùng `Setup.exe`; target NSIS đã tắt vì installer cài thiếu app executable với bundle lớn hiện tại.
+
+### Build/dev trong `app_desktop/`
+
+**Build renderer + Electron main:**
+```bash
+cd app_desktop
+npm run desktop:build
+```
+
+**Dev mode:**
+```bash
+cd app_desktop
+npm run desktop:dev
+```
+
+**Renderer only:**
+```bash
+cd app_desktop
+npm run renderer:build
+```
+
+**Electron main only:**
+```bash
+cd app_desktop
+npm run electron:build
+```
+
+**Windows packaging:**
+```bash
+cd app_desktop
+npm run pack:win
+```
+
+Output chính:
+
+- Renderer: `app_desktop/dist/`
+- Electron main: `app_desktop/dist-electron/`
+- Release zip: `app_desktop/release/MK Studio-<version>-win.zip`
+
+`run.bat` vẫn là entry point tiện nhất trên Windows nếu muốn app tự bootstrap backend.
 
 ## Testing
 
-Run the main test suite only:
+Chạy test suite chính:
 
 ```bash
 python -m pytest tests -q
 ```
 
-Useful checks before pushing:
+Các check hữu ích trước khi push:
 
 ```bash
-python -m isort src tests launcher.py
-python -m black src tests launcher.py
-python -m flake8 src tests launcher.py
-python -m mypy src
+python -m isort app_backend tests
+python -m black app_backend tests
+python -m flake8 app_backend tests
+python -m mypy app_backend
 python -m pytest tests -q
 ```
 
-## Packaging
+## Python Packaging
+
+Nếu bạn cần Python source distributions hoặc wheels riêng cho phần backend:
 
 ```bash
 python -m build
 ```
 
-Build artifacts are written to `dist/`.
-
 ## GitHub Upload Checklist
 
-- Do not commit `.env` or local API keys.
-- Do not commit `venv/`, logs, caches, benchmark outputs, or local DB files.
-- Review `git status` before the first push.
+- Không commit `.env` hoặc API keys local
+- Không commit `venv/`, logs, caches, benchmark outputs, hoặc DB files local
+- Kiểm tra `git status` trước khi push lần đầu
 
 ## License
 

@@ -2,10 +2,12 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 
 import { App } from "./app/App";
+import { ThemeProvider } from "./theme/ThemeContext";
 import { CropToolWindowRoot } from "./app/CropToolWindowRoot";
 import type { DownloadCropLaunchOrigin } from "./features/downloadCrop/downloadCropShared";
 import "./styles/index.css";
 
+/** Entry cửa sổ tool riêng (cropTool=1). Tool mới: thêm query + root tương ứng; Electron dùng createToolBrowserWindow trong main.ts. */
 function parseCropToolParams(): { sessionId: string | null; launchOrigin: DownloadCropLaunchOrigin } | null {
   const params = new URLSearchParams(window.location.search);
   if (params.get("cropTool") !== "1") {
@@ -24,7 +26,9 @@ const rootEl = document.getElementById("root")!;
 if (cropTool) {
   ReactDOM.createRoot(rootEl).render(
     <React.StrictMode>
-      <CropToolWindowRoot sessionId={cropTool.sessionId} launchOrigin={cropTool.launchOrigin} />
+      <ThemeProvider>
+        <CropToolWindowRoot sessionId={cropTool.sessionId} launchOrigin={cropTool.launchOrigin} />
+      </ThemeProvider>
     </React.StrictMode>,
   );
 } else {

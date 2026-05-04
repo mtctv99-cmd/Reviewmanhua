@@ -50,10 +50,55 @@ def test_cors_headers(client):
         headers={
             "Origin": "http://localhost:5173",
             "Access-Control-Request-Method": "GET",
-        }
+        },
     )
     assert response.status_code == 200
     assert "access-control-allow-origin" in response.headers
+
+
+def test_cors_allows_packaged_electron_origins(client):
+    """Packaged Electron can use file://, app://, or null origins."""
+    for origin in (
+        "file://",
+        "file:///D:/MK%20Studio%20v1%20-%20Copy/app_desktop/dist/index.html",
+        "null",
+        "app://mk-studio",
+    ):
+        response = client.options(
+            "/health",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "content-type,x-request-id",
+            },
+        )
+        assert response.status_code == 200, origin
+        assert response.headers["access-control-allow-origin"] == origin
+
+
+def test_cors_allows_local_backend_ports(client):
+    """Desktop/dev requests may come from local ports other than Vite's 5173."""
+    response = client.options(
+        "/health",
+        headers={
+            "Origin": "http://127.0.0.1:8765",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://127.0.0.1:8765"
+
+
+def test_cors_rejects_untrusted_origin(client):
+    response = client.options(
+        "/health",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert response.status_code == 400
+    assert "access-control-allow-origin" not in response.headers
 
 
 def test_invalid_endpoint(client):

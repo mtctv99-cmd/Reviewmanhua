@@ -530,3 +530,240 @@ class NarrationMixin:
                 )
 
         return errors
+
+    def _run_batch_narration_writer(
+        self,
+        *,
+        frames_data: list[dict],
+        chapter_rag: list[dict],
+        chapter_outline: dict,
+        chapter_reference_lock: dict,
+        batch_size: int,
+        story_name: str,
+        story_context: dict,
+        project_context: dict,
+        identity_sheet: dict,
+        working_state: dict,
+    ) -> dict[str, Any]:
+        """
+        Write narration for N frames at once using batch processing.
+
+        Args:
+            frames_data: List of frame data dicts with vision results
+            chapter_rag: RAG context for chapter
+            chapter_outline: Chapter outline with scenes
+            chapter_reference_lock: Character reference lock
+            batch_size: Number of frames to process (25/50/75/100)
+            story_name: Story name
+            story_context: Story context
+            project_context: Project context
+            identity_sheet: Identity sheet with character info
+            working_state: Working state
+
+        Returns:
+            Dict with results and missing_frames:
+            {
+                "results": [
+                    {
+                        "frame_index": 0,
+                        "narration_text": "...",
+                        "chapter_line": "...",
+                        "episodic_fact": "...",
+                        "validation_errors": [],
+                    }
+                ],
+                "missing_frames": [5, 10],
+            }
+        """
+        # Build batch prompt with all frames
+        frames_payload = []
+        for frame_data in frames_data:
+            frame_index = frame_data.get('frame_index', 0)
+            page_visual = frame_data.get('page_visual_reading', {})
+            classified_blocks = frame_data.get('classified_text_blocks', [])
+
+            # Get scene info
+            scene_index = -1
+            is_scene_start = False
+            if hasattr(self, '_get_scene_index'):
+                scene_index = self._get_scene_index(frame_index, chapter_outline)
+            if hasattr(self, '_is_scene_start'):
+                is_scene_start = self._is_scene_start(frame_index, chapter_outline)
+
+            scene_info = {}
+            if scene_index >= 0:
+                scenes = chapter_outline.get('scenes', [])
+                if scene_index < len(scenes):
+                    scene_info = scenes[scene_index]
+
+            frames_payload.append({
+                'frame_index': frame_index,
+                'visual_summary': _safe_text(page_visual.get('visual_summary', '')),
+                'setting': _safe_text(page_visual.get('setting', '')),
+                'mood': _safe_text(page_visual.get('mood', '')),
+                'characters_visible': page_visual.get('characters_visible', []),
+                'focus_point': _safe_text(page_visual.get('focus_point', '')),
+                'text_blocks': [
+                    {
+                        'raw': _safe_text(b.get('raw_text', '')),
+                        'translated': _safe_text(b.get('translated_text', '')),
+                        'role': _safe_text(b.get('story_role', '')),
+                    }
+                    for b in classified_blocks
+                    if isinstance(b, dict)
+                ],
+                'is_scene_start': is_scene_start,
+                'scene_setting': _safe_text(scene_info.get('setting', '')),
+            })
+
+        # Build system prompt with quality rules
+        system = (
+            "Bạn là AI writer chuyên viết narration cho video truyện tranh/manhwa. "
+            "Nhiệm vụ: Viết narration cho NHIỀU frames cùng lúc, đảm bảo nhất quán và mượt mà.\n\n"
+            "QUY TẮC QUAN TRỌNG:\n"
+            "1. CHARACTER NAMING: Dùng đúng cách gọi đã khóa trong character_reference_lock. "
+            "Không dùng forbidden_refs. Nhất quán xuyên suốt.\n"
+            "2. COHERENCE: Frame sau nối mượt với frame trước. "
+            "Nếu is_scene_start=true thì thêm transition cue như 'Lúc này...', 'Cùng lúc đó...'.\n"
+            "3. LENGTH: Mỗi frame = 1-2 câu ngắn. Tối đa 150 chars/frame. "
+            "Chọn 1-2 detail quan trọng nhất, bỏ chi tiết phụ.\n"
+            "4. TEXT COVERAGE: Bắt buộc giữ nguyên văn text từ text_blocks (dialogue, thought). "
+            "Không được bỏ sót hoặc thay đổi.\n"
+            "5. PROPER NAMES: Tên tiếng Anh/Latin giữ nguyên. "
+            "Tên CJK chuyển Hán Việt sát nhất.\n\n"
+            "OUTPUT: Trả JSON array với đúng số lượng frames. "
+            "Mỗi frame phải có frame_index, narration_text, chapter_line, episodic_fact."
+        )
+
+        # Build user payload
+        payload = {
+            'task': f'Viết narration cho {len(frames_data)} frames',
+            'story_name': story_name,
+            'story_context': story_context,
+            'chapter_rag_context': [
+                {
+                    'content': _safe_text(doc.get('content_text', '')),
+                    'type': _safe_text(doc.get('doc_type', '')),
+                }
+                for doc in chapter_rag[:10]  # Top 10 RAG docs
+            ],
+            'character_reference_lock': chapter_reference_lock,
+            'frames': frames_payload,
+            'quality_rules': {
+                'character_naming': 'Dùng đúng first_reference hoặc short_reference từ lock. Không dùng forbidden_refs.',
+                'coherence': 'Frame sau nối mượt với frame trước. Scene start cần transition cue.',
+                'length': 'Mỗi frame 1-2 câu ngắn, tối đa 150 chars. Chọn detail quan trọng nhất.',
+                'text_coverage': 'Giữ nguyên văn text từ text_blocks. Không bỏ sót.',
+            },
+            'output_schema': {
+                'frames': [
+                    {
+                        'frame_index': 'int - frame index',
+                        'narration_text': 'str - câu narration cuối cùng',
+                        'chapter_line': 'str - câu để nối chapter',
+                        'episodic_fact': 'str - fact ngắn để lưu RAG',
+                        'selected_text_extracts': ['list - text blocks đã dùng'],
+                    }
+                ]
+            },
+        }
+
+        # Call AI with retry
+        max_retries = 3
+        for attempt in range(1, max_retries + 1):
+            try:
+                raw_response = self._chat_json(
+                    tool_name='batch_narration_writer',
+                    system=system,
+                    user_payload=payload,
+                    temperature=0.3 if attempt == 1 else 0.15,
+                    max_tokens=batch_size * 100,  # ~100 tokens per frame
+                    allow_fallback=True,
+                )
+
+                # Parse response
+                frames_output = raw_response.get('frames', [])
+                if not isinstance(frames_output, list):
+                    continue
+
+                # Validate and collect results
+                results = []
+                received_indices = set()
+
+                for frame_result in frames_output:
+                    if not isinstance(frame_result, dict):
+                        continue
+
+                    frame_index = frame_result.get('frame_index')
+                    if frame_index is None:
+                        continue
+
+                    narration_text = _clean_narration_text(
+                        frame_result.get('narration_text', '')
+                    )
+                    if not narration_text:
+                        continue
+
+                    # Validate this frame
+                    validation_errors = []
+
+                    # Validate character references
+                    if hasattr(self, '_validate_character_reference_consistency'):
+                        char_errors = self._validate_character_reference_consistency(
+                            narration_text=narration_text,
+                            character_reference_lock=chapter_reference_lock,
+                            frame_index=frame_index,
+                        )
+                        validation_errors.extend(char_errors)
+
+                    # Validate length
+                    if hasattr(self, '_validate_narration_length'):
+                        required_texts = frame_result.get('selected_text_extracts', [])
+                        length_errors = self._validate_narration_length(
+                            narration_text=narration_text,
+                            max_chars=150,
+                            required_texts=required_texts,
+                        )
+                        validation_errors.extend(length_errors)
+
+                    results.append({
+                        'frame_index': frame_index,
+                        'narration_text': narration_text,
+                        'chapter_line': _clean_narration_text(
+                            frame_result.get('chapter_line', narration_text)
+                        ),
+                        'episodic_fact': _safe_text(frame_result.get('episodic_fact', '')),
+                        'selected_text_extracts': frame_result.get('selected_text_extracts', []),
+                        'validation_errors': validation_errors,
+                    })
+                    received_indices.add(frame_index)
+
+                # Check for missing frames
+                expected_indices = {f['frame_index'] for f in frames_data}
+                missing_frames = sorted(expected_indices - received_indices)
+
+                # If we got all frames or this is last retry, return
+                if not missing_frames or attempt == max_retries:
+                    return {
+                        'results': results,
+                        'missing_frames': missing_frames,
+                    }
+
+                # Retry with only missing frames
+                frames_data = [f for f in frames_data if f['frame_index'] in missing_frames]
+
+            except Exception as exc:
+                if hasattr(self, 'logger'):
+                    self.logger.warning(
+                        f"batch_writer:attempt_{attempt}_failed error={exc}"
+                    )
+                if attempt == max_retries:
+                    return {
+                        'results': [],
+                        'missing_frames': [f['frame_index'] for f in frames_data],
+                    }
+
+        return {
+            'results': [],
+            'missing_frames': [f['frame_index'] for f in frames_data],
+        }

@@ -47,14 +47,15 @@ class ProjectService:
 
     def get_tool_catalog(self) -> list[dict[str, Any]]:
         return [
-            {"id": "ai-settings", "title": "AI Settings", "kind": "global"},
-            {"id": "text-validation", "title": "Text Validation", "kind": "contextual"},
-            {"id": "download-images", "title": "Download images", "kind": "contextual"},
-            {"id": "crop-images", "title": "Crop images", "kind": "contextual"},
+            {"id": "ai-settings", "title": "Cài đặt AI", "kind": "global"},
+            {"id": "download-images", "title": "Tải ảnh chương", "kind": "contextual"},
+            {"id": "crop-images", "title": "Cắt ảnh ghép", "kind": "contextual"},
+            {"id": "tts", "title": "TTS (giọng đọc)", "kind": "contextual"},
         ]
 
     def get_current_project_summary(self) -> dict[str, Any]:
         frames = self.list_frames()
+        pl = self.manager.get_pipeline_settings()
         return {
             "name": self.manager.project_name or "",
             "path": self.manager.file_path,
@@ -63,10 +64,72 @@ class ProjectService:
             "story": self.manager.get_story_context(),
             "dirty": bool(self.manager.has_unsaved_changes()),
             "mode": Settings.load_app_mode() if hasattr(Settings, "load_app_mode") else "generator",
+            "can_undo": self.manager.can_undo(),
+            "can_redo": self.manager.can_redo(),
+            "tts": pl.get("tts") or {},
         }
 
     def get_recent_projects(self) -> list[dict[str, Any]]:
         return self.manager.get_recent_projects()
+
+    def get_context_settings(self) -> dict[str, Any]:
+        pipeline = self.manager.get_pipeline_settings() or {}
+        raw = pipeline.get("session_window_size", 10)
+        try:
+            session_window_size = int(raw)
+        except (TypeError, ValueError):
+            session_window_size = 10
+        session_window_size = max(1, min(20, session_window_size))
+        return {
+            "session_window_size": session_window_size,
+        }
+
+    def update_context_settings(self, *, session_window_size: int) -> dict[str, Any]:
+        safe_size = max(1, min(20, int(session_window_size)))
+        self.manager.update_pipeline_settings(session_window_size=safe_size)
+        self._autosave_current_project()
+        return self.get_context_settings()
+
+    def update_current_project_story_context(self, story_id: str) -> dict[str, Any]:
+        clean_story_id = story_id.strip()
+        if not clean_story_id:
+            raise ValueError("Chọn một ngữ cảnh hợp lệ.")
+        if not (self.manager.file_path or self.manager.project_name):
+            raise ValueError("Mở hoặc tạo project trước khi đổi ngữ cảnh.")
+
+        from app_backend.core.story_context_service import StoryContextService
+
+        svc = StoryContextService.get_instance()
+        story_record = svc.get_story(clean_story_id)
+        if story_record is None:
+            raise ValueError("Không tìm thấy ngữ cảnh đã chọn.")
+
+        project_path = (
+            str(Path(self.manager.file_path).resolve()) if self.manager.file_path else None
+        )
+        project_name = (
+            self.manager.project_name
+            or (Path(self.manager.file_path).stem if self.manager.file_path else "")
+            or "Project hiện tại"
+        )
+        self.manager.set_story_context(
+            {
+                "story_id": story_record.story_id,
+                "story_name": story_record.story_name,
+                "locked": True,
+                "migration_version": 2,
+            },
+            record_history=False,
+            emit_change=False,
+        )
+        svc.bind_project_to_story(
+            project_uid=self.manager.get_project_uid(),
+            project_name=project_name,
+            story_id=story_record.story_id,
+            project_path=project_path,
+        )
+        self._autosave_current_project()
+        return self.get_current_project_summary()
 
     def open_project(self, path: str) -> dict[str, Any]:
         if not self.manager.load_project(path):
@@ -98,7 +161,7 @@ class ProjectService:
         filename = f"{display_name}.mk"
         return display_name, filename
 
-    def create_project(self, name: str, path: str) -> dict[str, Any]:
+    def create_project(self, name: str, path: str, story_id: str | None = None) -> dict[str, Any]:
         validated_name = self._validate_project_name(name)
         clean_name, project_filename = self._normalize_project_filename(validated_name)
         self.manager.new_project()
@@ -113,10 +176,13 @@ class ProjectService:
 
         project_dir = target_path
         project_file = project_dir / project_filename
-        self.logger.info("create_project:resolved_dir=%s project_file=%s", project_dir, project_file)
+        self.logger.info(
+            "create_project:resolved_dir=%s project_file=%s", project_dir, project_file
+        )
         if project_file.exists():
             raise ValueError(
-                f"File project `{project_filename}` đã tồn tại trong thư mục đã chọn. Hãy dùng Open Project hoặc chọn tên khác."
+                f"File project `{project_filename}` đã tồn tại trong thư mục đã chọn. "
+                "Hãy dùng Open Project hoặc chọn tên khác."
             )
 
         try:
@@ -133,6 +199,38 @@ class ProjectService:
 
         self.logger.info("create_project:success file=%s", project_file)
 
+        if story_id:
+            try:
+                from app_backend.core.story_context_service import StoryContextService
+
+                svc = StoryContextService.get_instance()
+                matching_story = next(
+                    (story for story in svc.list_stories() if story.story_id == story_id),
+                    None,
+                )
+                if matching_story is not None:
+                    self.manager.set_story_context(
+                        {
+                            "story_id": matching_story.story_id,
+                            "story_name": matching_story.story_name,
+                            "locked": True,
+                            "migration_version": 2,
+                        },
+                        record_history=False,
+                        emit_change=False,
+                    )
+                    svc.bind_project_to_story(
+                        project_uid=self.manager.get_project_uid(),
+                        project_name=clean_name,
+                        story_id=story_id,
+                        project_path=str(project_file.resolve()),
+                    )
+                    self.manager.save_project(str(project_file))
+                else:
+                    self.logger.warning("create_project:unknown_story_id id=%s", story_id)
+            except Exception as exc:
+                self.logger.warning("create_project:story_bind_failed: %s", exc)
+
         return self.get_current_project_summary()
 
     def save_project(self, path: str | None) -> dict[str, Any]:
@@ -142,28 +240,112 @@ class ProjectService:
         self.manager.save_project(path)
         return self.get_current_project_summary()
 
-    def close_project(self) -> dict[str, Any]:
-        self.manager.close_project()
+    def record_last_render_video(self, relative_path: str, stamp: str) -> None:
+        """Ghi đường dẫn file MP4 render cuối vào pipeline (cùng file .mk)."""
+        self.manager.update_pipeline_settings(
+            last_render_video={"relative_path": relative_path, "stamp": stamp}
+        )
+        self._autosave_current_project()
+
+    def close_project(self, save_changes: bool = True) -> dict[str, Any]:
+        try:
+            self.manager.close_project()
+
+            # Clear image optimizer cache to free memory when closing large projects
+            from app_backend.services.image_optimizer import get_image_optimizer
+
+            optimizer = get_image_optimizer()
+            cleared = optimizer.clear_cache()
+            self.logger.info(f"Cleared {cleared} thumbnail caches on project close")
+        except Exception as exc:
+            self.logger.warning(f"Failed to clear cache on project close: {exc}")
+
         return self.get_current_project_summary()
 
     def _row_to_frame(self, row_index: int, row: tuple[Any, Any, Any, Any, Any]) -> dict[str, Any]:
         image_new, video_reup, text_reup, text_export, zin = row
+        pipeline_state = self.manager.get_frame_pipeline_state_by_row(row_index)
+        display_text = (
+            text_reup or pipeline_state.get("narration_text") or pipeline_state.get("caption") or ""
+        )
         return {
             "id": row_index,
             "index": row_index,
             "image": image_new,
             "video_reup": video_reup,
-            "text": text_reup or "",
+            "text": display_text,
             "text_export": text_export or "",
             "zin": zin,
-            "pipeline_state": self.manager.get_frame_pipeline_state_by_row(row_index),
+            "pipeline_state": pipeline_state,
         }
+
+    def _remap_pipeline_frame_states(self, mapper) -> None:
+        pipeline = self.manager.get_pipeline_settings()
+        frames = pipeline.get("frames")
+        if not isinstance(frames, dict) or not frames:
+            return
+
+        remapped: dict[str, Any] = {}
+        for raw_key, state in frames.items():
+            try:
+                old_index = int(raw_key)
+            except (TypeError, ValueError):
+                remapped[str(raw_key)] = state
+                continue
+
+            next_index = mapper(old_index)
+            if next_index is None:
+                continue
+            remapped[str(next_index)] = state
+
+        pipeline["frames"] = remapped
+        self.manager.project_settings["pipeline"] = pipeline
+        self.manager.mark_as_modified()
+
+    def _shift_pipeline_frame_states_after_insert(self, insert_at: int) -> None:
+        self._remap_pipeline_frame_states(
+            lambda old_index: old_index + 1 if old_index >= insert_at else old_index
+        )
+
+    def _shift_pipeline_frame_states_after_delete(self, deleted_index: int) -> None:
+        def mapper(old_index: int) -> int | None:
+            if old_index == deleted_index:
+                return None
+            return old_index - 1 if old_index > deleted_index else old_index
+
+        self._remap_pipeline_frame_states(mapper)
+
+    def _move_pipeline_frame_states(self, from_index: int, to_index: int) -> None:
+        if from_index == to_index:
+            return
+
+        def mapper(old_index: int) -> int:
+            if old_index == from_index:
+                return to_index
+            if from_index < to_index and from_index < old_index <= to_index:
+                return old_index - 1
+            if to_index <= old_index < from_index:
+                return old_index + 1
+            return old_index
+
+        self._remap_pipeline_frame_states(mapper)
 
     def list_frames(self) -> list[dict[str, Any]]:
         return [
             self._row_to_frame(index, row)
             for index, row in enumerate(self.manager.get_project_data())
         ]
+
+    def list_frames_paginated(self, skip: int, limit: int) -> dict[str, Any]:
+        frames = self.list_frames()
+        safe_skip = max(0, int(skip))
+        safe_limit = max(1, int(limit))
+        return {
+            "frames": frames[safe_skip : safe_skip + safe_limit],
+            "total": len(frames),
+            "skip": safe_skip,
+            "limit": safe_limit,
+        }
 
     def get_frame(self, frame_index: int) -> dict[str, Any] | None:
         frames = self.manager.get_project_data()
@@ -175,7 +357,19 @@ class ProjectService:
         existing_frame = self.get_frame(frame_index)
         if existing_frame is None:
             return None
-        changed = self.manager.update_row_data(
+        changed = False
+        if "render_zoom" in payload:
+            rz = payload.get("render_zoom")
+            if rz is None:
+                self.manager.clear_frame_render_zoom(frame_index)
+            else:
+                self.manager.set_frame_render_zoom(
+                    frame_index,
+                    float(rz["center_x"]),
+                    float(rz["center_y"]),
+                )
+            changed = True
+        row_changed = self.manager.update_row_data(
             frame_index,
             image_path=payload.get("image"),
             text=payload.get("text"),
@@ -183,10 +377,24 @@ class ProjectService:
             text_export=payload.get("text_export"),
             zin_coordinates=payload.get("zin"),
         )
+        if row_changed:
+            changed = True
         if changed:
             self.manager.save_project()
             return self.get_frame(frame_index)
         return existing_frame
+
+    def insert_frame(self, insert_at: int) -> dict[str, Any]:
+        rows = list(self.manager.get_project_data())
+        safe_index = max(0, min(int(insert_at), len(rows)))
+        rows.insert(safe_index, (None, None, "", "", None))
+        self.manager.set_project_data(rows)
+        self._shift_pipeline_frame_states_after_insert(safe_index)
+        self._autosave_current_project()
+        inserted = self.get_frame(safe_index)
+        if inserted is None:
+            raise ValueError("Không chèn được dòng.")
+        return inserted
 
     def import_media(
         self,
@@ -198,7 +406,9 @@ class ProjectService:
             self.manager.clear_all_data()
         rows = []
         for path in file_paths:
-            rows.append((None, path, "", "", None) if is_reup_target else (path, None, "", "", None))
+            rows.append(
+                (None, path, "", "", None) if is_reup_target else (path, None, "", "", None)
+            )
         added = self.manager.add_rows(rows)
         if added:
             self._autosave_current_project()
@@ -208,7 +418,10 @@ class ProjectService:
         }
 
     def import_text(self, file_path: str, append_mode: bool) -> dict[str, Any]:
-        from app_backend.utils.text_utils import parse_srt_to_text_blocks, split_txt_to_paragraphs
+        from app_backend.utils.text_import import (
+            parse_srt_to_text_blocks,
+            split_txt_to_paragraphs,
+        )
 
         if not append_mode:
             self.manager.clear_all_data()
@@ -219,7 +432,9 @@ class ProjectService:
             if file_path.lower().endswith(".srt")
             else split_txt_to_paragraphs(content)
         )
-        rows = [(None, None, block.strip(), "", None) for block in blocks if block and block.strip()]
+        rows = [
+            (None, None, block.strip(), "", None) for block in blocks if block and block.strip()
+        ]
         added = self.manager.add_rows(rows)
         if added:
             self._autosave_current_project()
@@ -232,27 +447,47 @@ class ProjectService:
         if from_index == to_index:
             return {"ok": True, "frame_count": len(self.manager.get_project_data())}
         frames = list(self.manager.get_project_data())
-        if (
-            from_index < 0
-            or to_index < 0
-            or from_index >= len(frames)
-            or to_index >= len(frames)
-        ):
+        if from_index < 0 or to_index < 0 or from_index >= len(frames) or to_index >= len(frames):
             raise ValueError("reorder_out_of_bounds")
         item = frames.pop(from_index)
         frames.insert(to_index, item)
         self.manager.set_project_data(frames)
+        self._move_pipeline_frame_states(from_index, to_index)
         self._autosave_current_project()
         return {"ok": True, "frame_count": len(frames)}
 
     def delete_frame(self, frame_index: int) -> dict[str, Any]:
         deleted = bool(self.manager.remove_row_at(frame_index))
         if deleted:
+            self._shift_pipeline_frame_states_after_delete(frame_index)
             self._autosave_current_project()
         return {
             "deleted": deleted,
             "frame_count": len(self.manager.get_project_data()),
         }
+
+    def undo(self) -> dict[str, Any]:
+        if not self.manager.undo():
+            return {
+                "applied": False,
+                "frame_count": len(self.manager.get_project_data()),
+            }
+        self._autosave_current_project()
+        return {"applied": True, "frame_count": len(self.manager.get_project_data())}
+
+    def redo(self) -> dict[str, Any]:
+        if not self.manager.redo():
+            return {
+                "applied": False,
+                "frame_count": len(self.manager.get_project_data()),
+            }
+        self._autosave_current_project()
+        return {"applied": True, "frame_count": len(self.manager.get_project_data())}
+
+    def clear_all_frames(self) -> dict[str, Any]:
+        self.manager.clear_all_data()
+        self._autosave_current_project()
+        return {"ok": True, "frame_count": len(self.manager.get_project_data())}
 
     def get_pipeline_states(self) -> dict[str, Any]:
         return {

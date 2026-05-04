@@ -16,12 +16,13 @@
 
 .input {
   width: 100%;
-  padding: 10px 14px;
+  padding: 12px 14px;
   background: var(--bg-input);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   color: var(--text-primary);
   font-size: var(--text-base);
+  font-weight: var(--font-medium);
   font-family: var(--font-sans);
   transition: all var(--duration-base) var(--ease-in-out);
 }
@@ -53,6 +54,10 @@
 
 .input-group-error .input:focus {
   box-shadow: 0 0 0 3px var(--error-bg);
+}
+
+.input-group-modern.input-group-error .modern-select {
+  border-color: var(--error);
 }
 
 .input-hint-error {

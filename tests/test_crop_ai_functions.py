@@ -3,19 +3,21 @@ Tests for crop AI suggest functionality.
 
 Tests crop suggestion algorithms.
 """
+
 from PIL import Image
+
 from app_backend.services.crop_ai_suggest import (
+    _default_max_section_px,
+    _default_min_section_px,
     compute_row_means_gray,
     find_whitespace_cut_ys,
-    _default_min_section_px,
-    _default_max_section_px
 )
 
 
 def test_compute_row_means_gray():
     """Test computing row means from grayscale image."""
     # Create a simple test image
-    img = Image.new('RGB', (10, 10), color='white')
+    img = Image.new("RGB", (10, 10), color="white")
 
     row_means = compute_row_means_gray(img)
 
@@ -64,7 +66,7 @@ def test_default_max_section_px():
 
 def test_crop_ai_all_black_image():
     """Test with all black image."""
-    img = Image.new('RGB', (100, 100), color='black')
+    img = Image.new("RGB", (100, 100), color="black")
     row_means = compute_row_means_gray(img)
 
     # All values should be near 0
@@ -73,9 +75,8 @@ def test_crop_ai_all_black_image():
 
 def test_crop_ai_all_white_image():
     """Test with all white image."""
-    img = Image.new('RGB', (100, 100), color='white')
+    img = Image.new("RGB", (100, 100), color="white")
     row_means = compute_row_means_gray(img)
 
     # All values should be near 255
     assert all(x > 245 for x in row_means)
-

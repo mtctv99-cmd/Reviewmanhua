@@ -31,7 +31,7 @@
 }
 
 .btn-primary:hover:not(:disabled) {
-  transform: translateY(-2px);
+  transform: translateY(-1px);
   box-shadow: var(--shadow-accent-strong);
 }
 
@@ -77,9 +77,13 @@
 }
 
 .btn-md {
-  padding: 10px 20px;
+  padding: 0 16px;
   font-size: var(--text-base);
-  min-height: 36px;
+  font-weight: var(--font-semibold);
+  min-height: var(--control-height-tool);
+  height: var(--control-height-tool);
+  border-radius: var(--control-radius-tool);
+  box-sizing: border-box;
 }
 
 .btn-lg {

@@ -1,11 +1,11 @@
 import os
-import psutil
 from datetime import datetime, timezone
 
+import psutil
 from fastapi import APIRouter, Depends
 
+from app_backend.api.deps import get_job_manager
 from app_backend.api.schemas.common import ApiResponse
-from app_backend.dependencies import get_job_manager
 from app_backend.jobs.manager import JobManager
 
 router = APIRouter(tags=["health"])

@@ -3,6 +3,7 @@ Integration tests for pipeline workflows.
 
 Tests complete pipeline execution from start to finish.
 """
+
 import pytest
 
 
@@ -54,10 +55,7 @@ async def test_pipeline_frame_execution_workflow(client):
 def test_pipeline_error_handling(client):
     """Test pipeline error handling when no project is loaded."""
     # Ensure no project is loaded
-    response = client.post(
-        "/projects/close",
-        json={"save_changes": False}
-    )
+    response = client.post("/projects/close", json={"save_changes": False})
 
     # Try to run pipeline without project - should handle gracefully
     response = client.get("/projects/current/frames")

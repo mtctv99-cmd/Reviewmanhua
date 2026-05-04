@@ -26,5 +26,6 @@ def get_bootstrap(
             },
             "project": project,
             "tools": container.project_service.get_tool_catalog(),
+            "capabilities_endpoint": "/system/capabilities",
         }
     )

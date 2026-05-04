@@ -1,8 +1,61 @@
 {
   "name": "mk-studio-desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.17",
   "main": "dist-electron/main.js",
+  "build": {
+    "appId": "com.mkstudio.desktop",
+    "productName": "MK Studio",
+    "directories": {
+      "output": "release"
+    },
+    "icon": "build/icon.ico",
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "**/node_modules/ffmpeg-static/**/*",
+      "**/node_modules/ffprobe-static/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "backend-bundle",
+        "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "ffmpeg-bundle",
+        "to": "ffmpeg",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "f5-vivoice-bundle",
+        "to": "f5-vivoice",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "extraFiles": [
+      {
+        "from": "portable-settings/settings.json",
+        "to": "settings.json"
+      }
+    ],
+    "win": {
+      "target": [
+        "zip"
+      ],
+      "signAndEditExecutable": false
+    }
+  },
   "scripts": {
     "dev": "npm run renderer:dev",
     "build": "npm run desktop:build",
@@ -13,20 +66,33 @@
     "electron:run": "electron dist-electron/main.js",
     "desktop:dev": "npm run electron:clean && npm run electron:build && node scripts/dev.mjs",
     "desktop:build": "npm run electron:clean && npm run renderer:build && npm run electron:build",
-    "desktop:run": "npm run desktop:build && npm run electron:run"
+    "desktop:run": "npm run desktop:build && npm run electron:run",
+    "icons": "node scripts/generate-app-icon.mjs",
+    "pack:win": "node scripts/bump-build-version.mjs && npm run icons && npm run desktop:build && node scripts/prepare-portable-settings.mjs && electron-builder --win"
   },
   "dependencies": {
+    "ffmpeg-static": "^5.2.0",
+    "ffprobe-static": "^3.1.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-hot-toast": "^2.6.0"
+    "react-hot-toast": "^2.6.0",
+    "react-window": "^2.2.7"
   },
   "devDependencies": {
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.2",
     "@types/node": "^22.10.2",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
+    "@types/react-window": "^1.8.8",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "jsdom": "^29.0.2",
+    "sharp": "^0.33.5",
+    "to-ico": "^1.1.5",
     "typescript": "^5.7.2",
-    "vite": "^6.0.5"
+    "vite": "^6.0.5",
+    "vitest": "^4.1.4"
   }
 }

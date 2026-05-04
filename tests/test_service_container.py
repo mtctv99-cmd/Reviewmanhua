@@ -3,6 +3,7 @@ Tests for service container functionality.
 
 Tests service initialization and dependency injection.
 """
+
 from app_backend.services.service_container import ServiceContainer
 
 
@@ -18,11 +19,11 @@ def test_service_container_has_services():
     """Test that container has all required services."""
     container = ServiceContainer.get_instance()
 
-    assert hasattr(container, 'event_hub')
-    assert hasattr(container, 'project_service')
-    assert hasattr(container, 'pipeline_service')
-    assert hasattr(container, 'download_crop_service')
-    assert hasattr(container, 'job_manager')
+    assert hasattr(container, "event_hub")
+    assert hasattr(container, "project_service")
+    assert hasattr(container, "pipeline_service")
+    assert hasattr(container, "download_crop_service")
+    assert hasattr(container, "job_manager")
 
 
 def test_service_container_event_hub():

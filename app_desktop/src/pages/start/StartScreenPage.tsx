@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
-import { fetchJson } from "../../api/client";
-import { useDialogA11y } from "../../hooks/useDialogA11y";
+import { fetchJson, getDesktopBridge, maximizeDesktopWindow } from "../../api/client";
+import { Button, Input, Modal, Skeleton, EmptyState, showToast, ThemeToggle } from "../../components/ui";
+import { StoryMemoryModal } from "../../features/storyMemory/StoryMemoryModal";
 
 type ApiResponse<T> = {
   ok: boolean;
@@ -10,6 +11,7 @@ type ApiResponse<T> = {
 };
 
 type RecentProject = {
+  id?: string;
   name: string;
   path: string;
   last_modified: string;
@@ -31,36 +33,36 @@ type StartScreenProps = {
   onOpenEditor: () => void;
   onOpenDownload: () => void;
   onOpenCrop: () => void;
+  onOpenMemory?: () => void;
   hasCropSession: boolean;
 };
 
 const START_SCREEN_FETCH_RETRY_MS = 600;
 const START_SCREEN_FETCH_MAX_ATTEMPTS = 6;
 const FALLBACK_TOOLS: ToolItem[] = [
-  { id: "ai-settings", title: "Cài đặt AI", kind: "global" },
-  { id: "text-validation", title: "Kiểm tra văn bản", kind: "contextual" },
-  { id: "download-images", title: "Tải ảnh", kind: "contextual" },
-  { id: "crop-images", title: "Cắt ảnh", kind: "contextual" },
+  { id: "download-images", title: "Tải ảnh chương", kind: "contextual" },
+  { id: "crop-images", title: "Cắt ảnh ghép", kind: "contextual" },
+  { id: "story-memory", title: "Sổ tay cốt truyện", kind: "global" },
 ];
 
 function toolSubtitle(tool: ToolItem): string {
   switch (tool.id) {
     case "ai-settings":
-      return "API, model và chế độ chạy.";
-    case "text-validation":
-      return "Kiểm tra theo frame đang chọn.";
+      return "API và gán model cho agent.";
     case "download-images":
-      return "Tải chapter / comic về máy.";
+      return "Tải chương truyện về máy.";
     case "crop-images":
-      return "Cắt ảnh đã tải (đúng thứ tự ghép).";
+      return "Cắt ảnh ghép theo thứ tự.";
+    case "story-memory":
+      return "Quản lý trí nhớ AI cho câu chuyện.";
     default:
-      return "Công cụ workflow.";
+      return "Công cụ hỗ trợ.";
   }
 }
 
 function toolBadgeLabel(kind: string): string {
-  if (kind === "global") return "Toàn cục";
-  if (kind === "contextual") return "Theo ngữ cảnh";
+  if (kind === "global") return "Chung";
+  if (kind === "contextual") return "Ngữ cảnh";
   return "Công cụ";
 }
 const INVALID_PROJECT_NAME_CHARS = /[<>:"/\\|?*\x00-\x1F]/;
@@ -92,16 +94,16 @@ const RESERVED_WINDOWS_NAMES = new Set([
 function validateProjectName(name: string) {
   const trimmed = name.trim();
   if (!trimmed) {
-    return "Hãy nhập tên dự án.";
+    return "Nhập tên dự án.";
   }
   if (INVALID_PROJECT_NAME_CHARS.test(trimmed)) {
-    return 'Tên dự án không được chứa các ký tự <>:"/\\|?*';
+    return 'Tên dự án không được chứa ký tự <>:"/\\|?*';
   }
   if (trimmed.endsWith(".") || trimmed.endsWith(" ")) {
     return "Tên dự án không được kết thúc bằng dấu chấm hoặc khoảng trắng.";
   }
   if (RESERVED_WINDOWS_NAMES.has(trimmed.toUpperCase())) {
-    return "Tên dự án đang trùng với tên hệ thống của Windows.";
+    return "Tên này là tên dành riêng trên Windows.";
   }
   return "";
 }
@@ -121,18 +123,18 @@ function formatProjectPath(path: string) {
 }
 
 function isWorkflowTool(id: string) {
-  return id === "download-images" || id === "crop-images";
+  return id === "download-images" || id === "crop-images" || id === "story-memory";
 }
 
 export function StartScreenPage({
   onOpenEditor,
   onOpenDownload,
   onOpenCrop,
+  onOpenMemory,
   hasCropSession,
 }: StartScreenProps) {
   const [recentProjects, setRecentProjects] = useState<RecentProject[]>([]);
   const [tools, setTools] = useState<ToolItem[]>(FALLBACK_TOOLS);
-  const [error, setError] = useState("");
   const [createName, setCreateName] = useState("");
   const [createPath, setCreatePath] = useState("");
   const [showNewDialog, setShowNewDialog] = useState(false);
@@ -140,16 +142,11 @@ export function StartScreenPage({
   const [selectedStoryContextId, setSelectedStoryContextId] = useState("");
   const [showInlineContextCreate, setShowInlineContextCreate] = useState(false);
   const [newStoryContextName, setNewStoryContextName] = useState("");
-  const newProjectDialogRef = useRef<HTMLDivElement>(null);
-
-  useDialogA11y({
-    open: showNewDialog,
-    onClose: () => setShowNewDialog(false),
-    containerRef: newProjectDialogRef,
-  });
+  const [error, setError] = useState("");
+  const [showMemoryModal, setShowMemoryModal] = useState(false);
 
   useEffect(() => {
-    void window.mkStudioDesktop?.windowAction("reset-start");
+    void getDesktopBridge()?.windowAction("reset-start");
     let disposed = false;
 
     async function fetchWithRetry<T>(
@@ -183,7 +180,7 @@ export function StartScreenPage({
       "/projects/recent",
       [],
       (value) => setRecentProjects(value),
-      (reason) => setError(reason.message),
+      (reason) => showToast.error(reason.message),
     );
 
     void fetchWithRetry<ToolItem[]>(
@@ -199,10 +196,10 @@ export function StartScreenPage({
   }, []);
 
   async function handleBrowseDirectory() {
-    const desktopApi = window.mkStudioDesktop;
+    const desktopApi = getDesktopBridge();
 
     if (!desktopApi) {
-      alert("Lỗi: Desktop API chưa được nạp. Hãy khởi động lại ứng dụng.");
+      showToast.error("API desktop không khả dụng. Hãy khởi động lại ứng dụng.");
       return;
     }
 
@@ -210,28 +207,25 @@ export function StartScreenPage({
       const resp = await desktopApi.browseDirectory();
       if (resp.ok && resp.path) {
         setCreatePath(resp.path);
-        setError("");
       }
     } catch {
-      setError("Không thể mở hộp thoại chọn thư mục.");
+      showToast.error("Không mở được hộp thoại chọn thư mục.");
     }
   }
 
   async function handleOpen(path?: string) {
-    const desktopApi = window.mkStudioDesktop;
+    const desktopApi = getDesktopBridge();
     let targetPath = path;
-
-    setError("");
 
     if (!targetPath) {
       if (!desktopApi) {
-        alert("Lỗi: Không tìm thấy Desktop API. Hãy thử Alt+R để tải lại trang.");
+        showToast.error("Không tìm thấy API desktop. Thử tải lại (ví dụ Alt+R).");
         return;
       }
 
       try {
         const resp = await desktopApi.browseFile({
-          filters: [{ name: "MK Project", extensions: ["mk", "json"] }],
+          filters: [{ name: "Dự án MK", extensions: ["mk", "json"] }],
         });
 
         if (resp.ok && resp.path) {
@@ -240,7 +234,7 @@ export function StartScreenPage({
           return;
         }
       } catch {
-        setError("Không thể mở hộp thoại chọn file.");
+        showToast.error("Không mở được hộp thoại chọn file.");
         return;
       }
     }
@@ -250,21 +244,51 @@ export function StartScreenPage({
         method: "POST",
         body: JSON.stringify({ path: targetPath }),
       });
-      await window.mkStudioDesktop.windowAction("maximize");
+      await maximizeDesktopWindow();
       onOpenEditor();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Mở dự án thất bại.");
+      showToast.error(reason instanceof Error ? reason.message : "Không mở được dự án.");
     }
   }
+
+  useEffect(() => {
+    if (!showNewDialog) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetchJson<ApiResponse<StoryContextOption[]>>("/story/stories");
+        if (cancelled) {
+          return;
+        }
+        const list = res.data ?? [];
+        setStoryContexts(list);
+        setSelectedStoryContextId((prev) => {
+          if (prev && list.some((x) => x.id === prev)) {
+            return prev;
+          }
+          return list[0]?.id ?? "";
+        });
+      } catch {
+        if (!cancelled) {
+          showToast.error("Không tải được danh sách story arc.");
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [showNewDialog]);
 
   async function handleCreate() {
     const nameError = validateProjectName(createName);
     if (nameError) {
-      setError(nameError);
+      showToast.error(nameError);
       return;
     }
     if (!createPath.trim()) {
-      setError("Hãy chọn thư mục lưu trữ.");
+      showToast.error("Chọn thư mục lưu.");
       return;
     }
 
@@ -273,47 +297,56 @@ export function StartScreenPage({
     try {
       await fetchJson<ApiResponse<unknown>>("/projects/create", {
         method: "POST",
-        body: JSON.stringify({ name: createName.trim(), path: createPath.trim() }),
+        body: JSON.stringify({
+          name: createName.trim(),
+          path: createPath.trim(),
+          ...(selectedStoryContextId.trim() ? { story_id: selectedStoryContextId.trim() } : {}),
+        }),
       });
-      await window.mkStudioDesktop.windowAction("maximize");
+      await maximizeDesktopWindow();
+      showToast.success("Đã tạo dự án.");
       onOpenEditor();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Tạo dự án thất bại.");
+      const errorMsg = reason instanceof Error ? reason.message : "Không tạo được dự án.";
+      showToast.error(errorMsg);
+      setError(errorMsg);
     }
   }
 
-  function handleCreateStoryContextPreview() {
+  async function handleCreateStoryContext() {
     const trimmed = newStoryContextName.trim();
     if (!trimmed) {
-      setError("Hãy nhập tên mạch truyện.");
+      showToast.error("Nhập tên story arc.");
       return;
     }
 
-    const duplicated = storyContexts.some(
-      (context) => context.name.trim().toLowerCase() === trimmed.toLowerCase(),
-    );
-    if (duplicated) {
-      setError("Mạch truyện này đã có trong danh sách tạm.");
-      return;
+    try {
+      const res = await fetchJson<ApiResponse<StoryContextOption>>("/story/stories", {
+        method: "POST",
+        body: JSON.stringify({ name: trimmed }),
+      });
+      if (res.data) {
+        setStoryContexts((current) => {
+          if (current.some((c) => c.id === res.data!.id)) {
+            return current;
+          }
+          return [...current, res.data!];
+        });
+        setSelectedStoryContextId(res.data.id);
+      }
+      setNewStoryContextName("");
+      setShowInlineContextCreate(false);
+      showToast.success("Đã thêm story arc.");
+    } catch (reason) {
+      showToast.error(reason instanceof Error ? reason.message : "Không tạo được story arc.");
     }
-
-    const storyContextId = `draft-${Date.now()}`;
-    setStoryContexts((current) => [
-      ...current,
-      { id: storyContextId, name: trimmed, profileCount: 0 },
-    ]);
-    setSelectedStoryContextId(storyContextId);
-    setNewStoryContextName("");
-    setShowInlineContextCreate(false);
-    setError("");
   }
 
   return (
     <section className="page page-start">
       <div className="start-hero-container">
-        <div className="start-drag-strip" aria-hidden="true">
-          <div className="start-drag-pill" />
-          <span className="start-drag-caption">MK Studio</span>
+        <div className="start-top-bar">
+          <ThemeToggle />
         </div>
 
         <div className="start-content-frame">
@@ -347,10 +380,10 @@ export function StartScreenPage({
           <div className="action-grid-hero">
             <button
               type="button"
-              className="action-card-hero primary-btn"
+              className="action-card-hero ui-surface-row ui-focus-ring primary-btn"
               onClick={() => setShowNewDialog(true)}
             >
-              <div className="card-icon-modern">
+              <div className="card-icon-modern ui-icon-chip">
                 <svg
                   viewBox="0 0 24 24"
                   fill="none"
@@ -369,10 +402,10 @@ export function StartScreenPage({
 
             <button
               type="button"
-              className="action-card-hero secondary-btn"
+              className="action-card-hero ui-surface-row ui-focus-ring secondary-btn"
               onClick={() => void handleOpen("")}
             >
-              <div className="card-icon-modern">
+              <div className="card-icon-modern ui-icon-chip">
                 <svg
                   viewBox="0 0 24 24"
                   fill="none"
@@ -391,12 +424,12 @@ export function StartScreenPage({
           </div>
 
           <section className="start-lower-grid">
-            <div className="start-recent-section start-info-panel" aria-labelledby="recent-projects-title">
+            <div className="start-recent-section start-info-panel ui-surface-panel" aria-labelledby="recent-projects-title">
               <div className="start-panel-head">
                 <h2 id="recent-projects-title" className="recent-section-title">
                   Gần đây
                 </h2>
-                <span className="section-meta">{recentProjects.length} mục</span>
+                <span className="section-meta ui-meta-pill">{recentProjects.length} mục</span>
               </div>
 
               <div className="recent-list-container">
@@ -405,7 +438,7 @@ export function StartScreenPage({
                     {recentProjects.map((project) => (
                       <button
                         type="button"
-                        className="recent-row-item"
+                        className="recent-row-item ui-surface-row ui-focus-ring"
                         key={project.path}
                         onClick={() => void handleOpen(project.path)}
                       >
@@ -418,40 +451,62 @@ export function StartScreenPage({
                       </button>
                     ))}
                   </div>
+                ) : recentProjects.length === 0 ? (
+                  <>
+                    <Skeleton height={48} />
+                    <Skeleton height={48} />
+                    <Skeleton height={48} />
+                  </>
                 ) : (
-                  <div className="recent-empty-placeholder">
-                    <strong>Chưa có dự án gần đây</strong>
-                    <span>Tạo dự án mới hoặc mở một file để thấy danh sách tại đây.</span>
-                  </div>
+                  <EmptyState
+                    title="Chưa có dự án gần đây"
+                    description="Tạo dự án mới hoặc mở file để thấy danh sách tại đây."
+                    icon={
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                        <path d="M3 7V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2" />
+                        <path d="M8 5V7" />
+                        <path d="M16 5V7" />
+                        <rect x="5" y="9" width="14" height="10" rx="2" />
+                      </svg>
+                    }
+                  />
                 )}
               </div>
             </div>
 
-            <div className="start-info-panel start-tool-section" aria-labelledby="tool-section-title">
+            <div className="start-info-panel start-tool-section ui-surface-panel" aria-labelledby="tool-section-title">
               <div className="start-panel-head">
                 <h2 id="tool-section-title" className="recent-section-title">
                   Công cụ
                 </h2>
-                <span className="section-meta">{tools.length} mục</span>
+                <span className="section-meta ui-meta-pill">
+                  {tools.filter((t) => t.id !== "tts").length} mục
+                </span>
               </div>
 
               <div className="tool-list-start">
                 {tools.length > 0 ? (
-                  tools.map((tool) => (
+                  tools
+                    .filter((tool) => tool.id !== "tts" && tool.id !== "ai-settings")
+                    .map((tool) => (
                     <div
-                      className={`tool-row-start ${isWorkflowTool(tool.id) ? "is-actionable" : ""}${tool.id === "crop-images" && !hasCropSession ? " tool-row-needs-prep" : ""}`}
+                      className={`tool-row-start ui-surface-row ${isWorkflowTool(tool.id) ? "is-actionable ui-focus-ring" : ""}${tool.id === "crop-images" && !hasCropSession ? " tool-row-needs-prep" : ""}`}
                       key={tool.id}
                       title={
                         tool.id === "crop-images" && !hasCropSession
-                          ? "Chưa có ảnh đã tải — dùng «Tải ảnh» trước"
-                          : undefined
+                          ? "Chưa có ảnh đã tải — hãy dùng Tải ảnh trước"
+                          : !isWorkflowTool(tool.id)
+                            ? "Công cụ này chưa được triển khai"
+                            : undefined
                       }
                       onClick={
                         tool.id === "download-images"
                           ? onOpenDownload
                           : tool.id === "crop-images"
                             ? onOpenCrop
-                            : undefined
+                            : tool.id === "story-memory"
+                              ? () => setShowMemoryModal(true)
+                              : undefined
                       }
                       role={isWorkflowTool(tool.id) ? "button" : undefined}
                       tabIndex={isWorkflowTool(tool.id) ? 0 : undefined}
@@ -466,12 +521,15 @@ export function StartScreenPage({
                                 if (tool.id === "crop-images") {
                                   onOpenCrop();
                                 }
+                                if (tool.id === "story-memory") {
+                                  setShowMemoryModal(true);
+                                }
                               }
                             }
                           : undefined
                       }
                     >
-                      <div className={`tool-row-icon ${tool.kind}`}>
+                      <div className={`tool-row-icon ui-icon-chip ${tool.kind}`}>
                         {tool.kind === "global" ? (
                           <svg
                             viewBox="0 0 24 24"
@@ -500,17 +558,35 @@ export function StartScreenPage({
                         )}
                       </div>
                       <div className="tool-row-copy">
-                        <span className="tool-row-title">{tool.title}</span>
-                        <span className="tool-row-subtitle">{toolSubtitle(tool)}</span>
+                        <span className="tool-row-title ui-title-row">{tool.title}</span>
+                        <span className="tool-row-subtitle ui-copy-meta">{toolSubtitle(tool)}</span>
                       </div>
-                      <span className={`tool-row-badge ${tool.kind}`}>{toolBadgeLabel(tool.kind)}</span>
+                      <span className={`tool-row-badge ui-badge ${tool.kind}`}>{toolBadgeLabel(tool.kind)}</span>
                     </div>
                   ))
+                ) : tools.length === 0 ? (
+                  <>
+                    <Skeleton height={64} />
+                    <Skeleton height={64} />
+                  </>
                 ) : (
-                  <div className="recent-empty-placeholder">
-                    <strong>Chưa có công cụ</strong>
-                    <span>Danh sách sẽ hiện khi backend sẵn sàng.</span>
-                  </div>
+                  <EmptyState
+                    title="Chưa có công cụ"
+                    description="Danh sách sẽ hiện khi backend sẵn sàng."
+                    icon={
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                        <path d="M12 2v4" />
+                        <path d="M3.64 6.36L6 8" />
+                        <path d="M2 12h4" />
+                        <path d="M6 16l-2.36 1.64" />
+                        <path d="M12 22v-4" />
+                        <path d="M16 8l2.36-1.64" />
+                        <path d="M22 12h-4" />
+                        <path d="M18 16l2.36 1.64" />
+                        <circle cx="12" cy="12" r="2" />
+                      </svg>
+                    }
+                  />
                 )}
               </div>
             </div>
@@ -519,7 +595,7 @@ export function StartScreenPage({
           <div className="start-footer-exit">
             <button
               type="button"
-              className="exit-btn-minimal"
+              className="exit-btn-minimal ui-focus-ring"
               onClick={() => window.close()}
               title="Thoát MK Studio"
             >
@@ -534,148 +610,131 @@ export function StartScreenPage({
                 <line x1="18" y1="6" x2="6" y2="18" />
                 <line x1="6" y1="6" x2="18" y2="18" />
               </svg>
-              <span>Thoát ứng dụng</span>
+              <span>Thoát</span>
             </button>
           </div>
         </div>
 
-        {showNewDialog && (
-          <div
-            className="modal-overlay"
-            role="presentation"
-            onClick={() => setShowNewDialog(false)}
-          >
-            <div
-              ref={newProjectDialogRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="new-project-title"
-              className="modal-content modern-popup"
-              onClick={(event) => event.stopPropagation()}
-            >
-              <div className="modal-header">
-                <div>
-                  <p className="section-label">Dự án mới</p>
-                  <h2 id="new-project-title">Tạo dự án</h2>
-                </div>
-                <button
-                  type="button"
-                  className="close-btn"
-                  onClick={() => setShowNewDialog(false)}
-                  aria-label="Đóng hộp thoại"
-                >
-                  &times;
-                </button>
-              </div>
-
-              <div className="modal-body">
-                <div className="input-group-modern">
-                  <label htmlFor="project-name">Tên dự án</label>
-                  <input
-                    id="project-name"
-                    placeholder="Nhập tên dự án..."
-                    value={createName}
-                    onChange={(event) => setCreateName(event.target.value)}
-                  />
-                </div>
-
-                <div className="input-group-modern">
-                  <label htmlFor="project-path">Thư mục lưu</label>
-                  <div className="input-with-action">
-                    <input
-                      id="project-path"
-                      readOnly
-                      placeholder="Chọn thư mục..."
-                      value={createPath}
-                    />
-                    <button
-                      type="button"
-                      className="action-small-btn"
-                      onClick={() => void handleBrowseDirectory()}
-                    >
-                      Duyệt
-                    </button>
-                  </div>
-                </div>
-
-                <div className="input-group-modern">
-                  <label htmlFor="project-story-context">Mạch truyện</label>
-                  <div className="input-with-action context-picker-row">
-                    <select
-                      id="project-story-context"
-                      className="modern-select context-select"
-                      value={selectedStoryContextId}
-                      onChange={(event) => setSelectedStoryContextId(event.target.value)}
-                    >
-                      <option value="">Chọn mạch truyện có sẵn...</option>
-                      {storyContexts.map((context) => (
-                        <option key={context.id} value={context.id}>
-                          {context.name}
-                          {context.profileCount > 0 ? ` (${context.profileCount} hồ sơ)` : ""}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      className="action-small-btn"
-                      onClick={() => {
-                        setShowInlineContextCreate((current) => !current);
-                        setError("");
-                      }}
-                    >
-                      Mới
-                    </button>
-                  </div>
-                  <span className="context-helper-text">
-                    Sau này dự án sẽ gắn với mạch truyện bạn chọn ở đây.
-                  </span>
-                </div>
-
-                {showInlineContextCreate && (
-                  <div className="context-inline-create">
-                    <div className="input-group-modern compact">
-                      <label htmlFor="new-story-context-name">Tên mạch truyện mới</label>
-                      <div className="input-with-action">
-                        <input
-                          id="new-story-context-name"
-                          placeholder="Ví dụ: Đấu La Đại Lục"
-                          value={newStoryContextName}
-                          onChange={(event) => setNewStoryContextName(event.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="action-small-btn"
-                          onClick={handleCreateStoryContextPreview}
-                        >
-                          Thêm
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn-cancel"
-                  onClick={() => setShowNewDialog(false)}
-                >
-                  Hủy
-                </button>
-                <button
-                  type="button"
-                  className="btn-primary-gradient"
-                  onClick={() => void handleCreate()}
-                >
-                  Tạo dự án
-                </button>
-              </div>
+        <Modal
+          open={showNewDialog}
+          onClose={() => setShowNewDialog(false)}
+          panelClassName="ui-surface-modal"
+          ariaLabelledBy="new-project-title"
+        >
+          <div className="modal-header">
+            <div>
+              <p className="section-label">Dự án mới</p>
+              <h2 id="new-project-title">Tạo dự án</h2>
             </div>
+            <button
+              type="button"
+              className="close-btn modal-close"
+              onClick={() => setShowNewDialog(false)}
+              aria-label="Đóng hộp thoại"
+            >
+              &times;
+            </button>
           </div>
-        )}
 
-        {error && <div className="error-banner-minimal">{error}</div>}
+          <div className="modal-body">
+            <Input
+              label="Tên dự án"
+              placeholder="Nhập tên dự án…"
+              value={createName}
+              onChange={(event) => setCreateName(event.target.value)}
+            />
+
+            <div className="input-with-action">
+              <Input
+                label="Thư mục lưu"
+                id="project-path"
+                readOnly
+                placeholder="Chọn thư mục…"
+                value={createPath}
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                className="ui-inline-action"
+                onClick={() => void handleBrowseDirectory()}
+              >
+                Duyệt
+              </Button>
+            </div>
+
+            <div className="input-with-action context-picker-row">
+              <div className="ui-field-span">
+                <label htmlFor="project-story-context" className="input-label">
+                  Story arc
+                </label>
+                <select
+                  id="project-story-context"
+                  className="modern-select"
+                  value={selectedStoryContextId}
+                  onChange={(event) => setSelectedStoryContextId(event.target.value)}
+                >
+                  <option value="">Chọn story arc có sẵn…</option>
+                  {storyContexts.map((context) => (
+                    <option key={context.id} value={context.id}>
+                      {context.name}
+                      {context.profileCount > 0 ? ` (${context.profileCount} hồ sơ)` : ""}
+                    </option>
+                  ))}
+                </select>
+                <span className="input-hint">
+                  Dự án sẽ dùng story arc này từ giờ trở đi.
+                </span>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="ui-inline-action"
+                onClick={() => {
+                  setShowInlineContextCreate((current) => !current);
+                }}
+              >
+                Mới
+              </Button>
+            </div>
+
+            {showInlineContextCreate && (
+              <div className="context-inline-create">
+                <div className="input-with-action">
+                  <Input
+                    label="Tên story arc mới"
+                    id="new-story-context-name"
+                    placeholder="Ví dụ: Tên bộ truyện"
+                    value={newStoryContextName}
+                    onChange={(event) => setNewStoryContextName(event.target.value)}
+                  />
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="ui-inline-action"
+                    onClick={() => void handleCreateStoryContext()}
+                  >
+                    Thêm
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="modal-footer">
+            <Button variant="ghost" onClick={() => setShowNewDialog(false)}>
+              Hủy
+            </Button>
+            <Button variant="primary" onClick={() => void handleCreate()}>
+              Tạo
+            </Button>
+          </div>
+        </Modal>
+
+        <StoryMemoryModal
+          open={showMemoryModal}
+          onClose={() => setShowMemoryModal(false)}
+          availableProjects={recentProjects}
+        />
       </div>
     </section>
   );

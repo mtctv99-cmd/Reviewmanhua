@@ -1,20 +1,90 @@
+import asyncio
 import os
+from collections.abc import Callable
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
+# HF cache cho local embedding — phải chạy trước khi tải model embedding.
+import app_backend.bootstrap  # noqa: F401
+from app_backend.adapters.ai.embedding_factory import ensure_local_embedding_warmup
 from app_backend.api.routes import (
     assets,
     bootstrap,
     download_crop,
+    events,
     health,
     jobs,
+    memory,
     pipeline,
     projects,
     settings,
+    story,
+    system,
     tools,
+    tts,
 )
+
+_DEFAULT_ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
+_DEFAULT_ALLOWED_ORIGIN_REGEX = (
+    r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|file://.*|app://.*|null)$"
+)
+
+
+def _split_env_list(raw: str) -> list[str]:
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+async def _run_embedding_warmup_background() -> None:
+    try:
+        await asyncio.to_thread(ensure_local_embedding_warmup)
+    except Exception:
+        # Warmup chỉ để tối ưu độ trễ lần đầu, không được làm sập backend.
+        pass
+
+
+def _is_windows_client_disconnect(exc: BaseException | None) -> bool:
+    return isinstance(exc, ConnectionResetError) and (
+        getattr(exc, "winerror", None) == 10054 or getattr(exc, "errno", None) == 10054
+    )
+
+
+def _client_disconnect_exception_handler(
+    previous_handler: Callable | None,
+) -> Callable:
+    def handle(loop: asyncio.AbstractEventLoop, context: dict) -> None:
+        exc = context.get("exception")
+        if _is_windows_client_disconnect(exc):
+            return
+        if previous_handler is not None:
+            previous_handler(loop, context)
+            return
+        loop.default_exception_handler(context)
+
+    return handle
+
+
+@asynccontextmanager
+async def _app_lifespan(app: FastAPI):
+    loop = asyncio.get_running_loop()
+    previous_exception_handler = loop.get_exception_handler()
+    loop.set_exception_handler(_client_disconnect_exception_handler(previous_exception_handler))
+    # Không block startup vì warmup local embedding có thể mất rất lâu lần đầu.
+    app.state.embedding_warmup_task = asyncio.create_task(_run_embedding_warmup_background())
+    try:
+        yield
+    finally:
+        loop.set_exception_handler(previous_exception_handler)
+        task = getattr(app.state, "embedding_warmup_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
 
 def create_app() -> FastAPI:
@@ -23,21 +93,44 @@ def create_app() -> FastAPI:
         version="0.1.0",
         docs_url="/docs",
         redoc_url="/redoc",
+        lifespan=_app_lifespan,
     )
 
-    # CORS configuration - restrict to specific origins for security
-    allowed_origins = os.getenv(
-        "ALLOWED_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173,file://"
-    ).split(",")
+    # Restrict CORS to local dev and trusted Electron desktop origins.
+    # Packaged Electron can send either a full file:// URL or Origin: null.
+    allowed_origins = _split_env_list(os.getenv("ALLOWED_ORIGINS", _DEFAULT_ALLOWED_ORIGINS))
+    allowed_origin_regex = (
+        os.getenv("ALLOWED_ORIGIN_REGEX", _DEFAULT_ALLOWED_ORIGIN_REGEX).strip() or None
+    )
 
+    # Middleware order matters: GZip first, then CORS
+    app.add_middleware(GZipMiddleware, minimum_size=500)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
+        allow_origin_regex=allowed_origin_regex,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
     )
+
+    # Cache Control middleware for static assets
+    @app.middleware("http")
+    async def add_cache_headers(request: Request, call_next):
+        response = await call_next(request)
+
+        # Add cache headers for asset endpoints (images, thumbnails)
+        if request.url.path.startswith("/assets/"):
+            # Cache for 30 days (2592000 seconds)
+            response.headers["Cache-Control"] = "public, max-age=2592000, immutable"
+        elif (
+            request.url.path.startswith("/projects/current/frames/paginated")
+            or request.url.path == "/projects/current"
+        ):
+            # Cache project/frame list for 5 seconds to prevent duplicate requests
+            response.headers["Cache-Control"] = "private, max-age=5"
+
+        return response
 
     @app.exception_handler(ValueError)
     async def handle_value_error(_request: Request, exc: ValueError) -> JSONResponse:
@@ -59,6 +152,11 @@ def create_app() -> FastAPI:
     app.include_router(settings.router)
     app.include_router(tools.router)
     app.include_router(download_crop.router)
+    app.include_router(tts.router)
+    app.include_router(story.router)
+    app.include_router(system.router)
+    app.include_router(memory.router)
+    app.include_router(events.router)
     return app
 
 

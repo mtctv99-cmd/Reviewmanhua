@@ -3,18 +3,16 @@ Integration tests for project lifecycle workflows.
 
 Tests complete workflows from project creation to closing.
 """
-import tempfile
+
 import os
+import tempfile
 
 
 def test_project_lifecycle_create_save_close(client):
     """Test complete project lifecycle: create → save → close."""
     with tempfile.TemporaryDirectory() as tmpdir:
         # Create project - path should be directory, not file
-        response = client.post(
-            "/projects/create",
-            json={"name": "Test Project", "path": tmpdir}
-        )
+        response = client.post("/projects/create", json={"name": "Test Project", "path": tmpdir})
         assert response.status_code == 200
         data = response.json()
         assert data["ok"] is True
@@ -29,10 +27,7 @@ def test_project_lifecycle_create_save_close(client):
         assert data["data"]["name"] == "Test Project"
 
         # Save project
-        response = client.post(
-            "/projects/save",
-            json={"path": None}
-        )
+        response = client.post("/projects/save", json={"path": None})
         assert response.status_code == 200
         data = response.json()
         assert data["ok"] is True
@@ -42,10 +37,7 @@ def test_project_lifecycle_create_save_close(client):
         assert os.path.exists(project_file)
 
         # Close project
-        response = client.post(
-            "/projects/close",
-            json={"save_changes": False}
-        )
+        response = client.post("/projects/close", json={"save_changes": False})
         assert response.status_code == 200
         data = response.json()
         assert data["ok"] is True
@@ -62,15 +54,11 @@ def test_project_open_existing(client):
     with tempfile.TemporaryDirectory() as tmpdir:
         # Create and save a project first
         response = client.post(
-            "/projects/create",
-            json={"name": "Existing Project", "path": tmpdir}
+            "/projects/create", json={"name": "Existing Project", "path": tmpdir}
         )
         assert response.status_code == 200
 
-        response = client.post(
-            "/projects/save",
-            json={"path": None}
-        )
+        response = client.post("/projects/save", json={"path": None})
         assert response.status_code == 200
 
         # Get the actual project file path
@@ -78,17 +66,11 @@ def test_project_open_existing(client):
         assert os.path.exists(project_file)
 
         # Close it
-        response = client.post(
-            "/projects/close",
-            json={"save_changes": False}
-        )
+        response = client.post("/projects/close", json={"save_changes": False})
         assert response.status_code == 200
 
         # Now open the existing project
-        response = client.post(
-            "/projects/open",
-            json={"path": project_file}
-        )
+        response = client.post("/projects/open", json={"path": project_file})
         assert response.status_code == 200
         data = response.json()
         assert data["ok"] is True
@@ -106,10 +88,7 @@ def test_project_recent_list_updates(client):
     """Test that recent projects list updates correctly."""
     with tempfile.TemporaryDirectory() as tmpdir:
         # Create first project
-        response = client.post(
-            "/projects/create",
-            json={"name": "Project 1", "path": tmpdir}
-        )
+        response = client.post("/projects/create", json={"name": "Project 1", "path": tmpdir})
         assert response.status_code == 200
 
         response = client.post("/projects/save", json={"path": None})

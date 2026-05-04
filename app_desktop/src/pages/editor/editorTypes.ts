@@ -1,0 +1,142 @@
+import type { JobEvent } from "../../hooks/useEventStream";
+
+export type ApiResponse<T> = {
+  ok: boolean;
+  data: T;
+  error: string | null;
+};
+
+export type PipelineState = {
+  status?: string;
+  stage?: string;
+  pipeline_version?: string;
+  error?: string;
+  caption?: string;
+  retrieved_context_count?: number;
+  needs_review?: boolean;
+  render_zoom?: { center_x: number; center_y: number } | null;
+  tts?: {
+    audio_path?: string;
+    engine?: string;
+    voice?: string;
+  };
+  composition_mode?: string | null;
+  writer_confidence?: string | null;
+  narration_text?: string | null;
+};
+
+export type Frame = {
+  id: number;
+  index: number;
+  image: string | null;
+  video_reup: string | null;
+  text: string;
+  text_export: string;
+  pipeline_state: PipelineState;
+};
+
+export type ProjectSummary = {
+  name: string;
+  path: string | null;
+  has_project: boolean;
+  frame_count: number;
+  dirty: boolean;
+  can_undo?: boolean;
+  can_redo?: boolean;
+  tts?: {
+    combined?: {
+      audio_path?: string;
+      char_count?: number;
+      truncated?: boolean;
+      engine?: string;
+      voice?: string;
+    };
+  };
+};
+
+export type ToolItem = {
+  id: string;
+  title: string;
+  kind: string;
+};
+
+export type MemoryRagSettings = {
+  top_k: number;
+};
+
+export type AIModelRoles = {
+  main_model: string;
+  crop_model: string;
+};
+
+export type AISettings = {
+  provider: string;
+  provider_name: string;
+  base_url: string;
+  api_key: string;
+  transport_override: string;
+  auto_fallback: boolean;
+  fallback_model: string;
+  reviewer_max_chars: number;
+  memory_rag: MemoryRagSettings;
+  models: AIModelRoles;
+  transport_profile?: string;
+  transport_profile_label?: string;
+  transport_profile_note?: string;
+};
+
+export type AIModelCatalog = {
+  models: string[];
+  count: number;
+  transport_profile?: string;
+  transport_profile_label?: string;
+  transport_profile_note?: string;
+};
+
+export type AISettingsTestItem = {
+  ok: boolean;
+  model?: string;
+  message: string;
+};
+
+export type AISettingsTestResult = {
+  connection: {
+    ok: boolean;
+    message: string;
+  };
+  roles: {
+    main_model: AISettingsTestItem;
+    crop_model: AISettingsTestItem;
+  };
+  all_ok: boolean;
+  transport_profile?: string;
+  transport_profile_label?: string;
+  transport_profile_note?: string;
+};
+
+export type FrameContextMenuState = {
+  x: number;
+  y: number;
+  frameIndex: number;
+  canProcess: boolean;
+  canDelete: boolean;
+};
+
+export type RibbonTab = "home" | "import" | "tool" | "settings";
+
+export type EditorWorkspaceProps = {
+  onBack?: () => void;
+  onOpenDownload: () => void;
+  onOpenCrop: () => void;
+  hasCropSession: boolean;
+  refreshToken?: number;
+};
+
+export type FramePatchPayload = Record<string, unknown>;
+
+export type JobFramePatch = {
+  rowIndex: number;
+  patch: Partial<Frame>;
+};
+
+export type TrackedJobEvent = JobEvent | null;

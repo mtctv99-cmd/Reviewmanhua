@@ -1,75 +1,249 @@
 from __future__ import annotations
 
+import asyncio
+import base64
 import hashlib
 import json
 import logging
-from typing import Any
+import re
+import threading
+import time
+from io import BytesIO
+from typing import Any, Callable
 
-from app_backend.adapters.ai.openai_compatible_adapter import (
-    OpenAICompatibleClient,
-    OpenAICompatibleEmbeddingAdapter,
-)
+from PIL import Image, ImageDraw, ImageFont
+
+from app_backend.adapters.ai.embedding_factory import build_embedding_model
+from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
 from app_backend.core.settings import Settings
 from app_backend.core.story_context_service import StoryContextService
+from app_backend.events.hub import EventHub
 from app_backend.services.story_agent_runtime import StoryAgentRuntime
+
+AI_PREFLIGHT_TIMEOUT_SEC = 120
+AI_RUNTIME_TIMEOUT_SEC = 300
+AI_PREFLIGHT_VISION_TOKEN = "MK42"
+AI_PREFLIGHT_VISION_ACCEPT_TOKENS = ("MK42", "MK", "42")
+
+
+def _assistant_content_to_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        chunks: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                chunks.append(str(item.get("text") or item.get("content") or ""))
+            elif item:
+                chunks.append(str(item))
+        return " ".join(chunks)
+    if isinstance(content, dict):
+        return str(content.get("text") or content.get("content") or "")
+    return ""
+
+
+def _normalize_vision_probe_response(text: str) -> str:
+    return re.sub(r"[^A-Z0-9]+", "", str(text or "").upper())
+
+
+def _is_vision_probe_response_acceptable(text: str) -> bool:
+    normalized = _normalize_vision_probe_response(text)
+    return any(token in normalized for token in AI_PREFLIGHT_VISION_ACCEPT_TOKENS)
+
+
+def _build_preflight_vision_probe_data_url() -> str:
+    probe = Image.new("RGB", (512, 256), "white")
+    draw = ImageDraw.Draw(probe)
+    try:
+        font = ImageFont.truetype("arial.ttf", 96)
+    except Exception:
+        font = ImageFont.load_default()
+    draw.rectangle([20, 20, 492, 236], outline="black", width=8)
+    draw.text((126, 72), AI_PREFLIGHT_VISION_TOKEN, fill="black", font=font)
+    probe_buf = BytesIO()
+    probe.save(probe_buf, format="JPEG", quality=90)
+    return "data:image/jpeg;base64," + base64.b64encode(probe_buf.getvalue()).decode("ascii")
 
 
 class PipelineService:
-    def __init__(self, project_service: Any):
+    def __init__(self, project_service: Any, event_hub: EventHub | None = None):
         self.logger = logging.getLogger("MKStudio.PipelineService")
         self.project_service = project_service
-        self._pipeline_instance: StoryAgentRuntime | None = None
+        self._event_hub = event_hub
+        self._pipeline: StoryAgentRuntime | None = None
         self._last_config_hash: str | None = None
+        self._last_preflight_hash: str | None = None
+        self._last_preflight_ok_at: float = 0.0
+        self._init_lock = threading.Lock()
 
     def _get_config_hash(self, runtime: dict) -> str:
-        return hashlib.md5(json.dumps(runtime, sort_keys=True).encode("utf-8")).hexdigest()
+        return hashlib.md5(
+            json.dumps(runtime, sort_keys=True).encode(), usedforsecurity=False
+        ).hexdigest()
+
+    def _ensure_supported(self, dry_run: bool) -> None:
+        if dry_run:
+            raise ValueError("dry_run chưa được hỗ trợ trong pipeline hiện tại.")
+
+    def validate_ai_runtime_ready(self) -> None:
+        runtime = Settings.resolve_ai_runtime()
+        config_hash = self._get_config_hash(runtime)
+        if (
+            self._last_preflight_hash == config_hash
+            and time.monotonic() - self._last_preflight_ok_at < 300
+        ):
+            return
+
+        models = runtime.get("models", {})
+        narrator_model = str(models.get("narrator") or "").strip()
+        if not narrator_model:
+            raise ValueError("Chưa chọn model AI chính để chạy pipeline.")
+
+        client = OpenAICompatibleClient(
+            base_url=runtime["base_url"],
+            api_key=runtime["api_key"],
+            transport_profile=str(runtime.get("transport_override") or "").strip() or "auto",
+            timeout_sec=AI_PREFLIGHT_TIMEOUT_SEC,
+            max_retries=1,
+        )
+        payload = {
+            "model": narrator_model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are a health check. Reply with exactly: ok",
+                },
+                {"role": "user", "content": "ok"},
+            ],
+            "temperature": 0,
+            "max_tokens": 8,
+        }
+        try:
+            client.post_json("/chat/completions", payload)
+        except Exception as exc:
+            error_text = str(exc)
+            if StoryAgentRuntime._is_provider_blocking_error(error_text):
+                raise ValueError(StoryAgentRuntime._provider_blocked_message(error_text)) from exc
+            raise ValueError(
+                "Không kiểm tra được provider AI trước khi chạy pipeline. "
+                f"Chi tiết: {error_text}"
+            ) from exc
+        vision_model = str(models.get("unified_vision_analyzer") or narrator_model).strip()
+        vision_payload = {
+            "model": vision_model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "Bạn là endpoint test vision. Hãy đọc mã trong ảnh và chỉ trả lời mã đó.",
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Trong ảnh có một mã. Chỉ trả lời đúng mã đó, không thêm chữ.",
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": _build_preflight_vision_probe_data_url()},
+                        },
+                    ],
+                },
+            ],
+            "temperature": 0,
+            "max_tokens": 32,
+        }
+        try:
+            vision_response = client.post_json("/chat/completions", vision_payload)
+            choices = vision_response.get("choices") if isinstance(vision_response, dict) else None
+            message = choices[0].get("message") if isinstance(choices, list) and choices else {}
+            content = message.get("content") if isinstance(message, dict) else ""
+            content_text = _assistant_content_to_text(content).strip()
+            if not _is_vision_probe_response_acceptable(content_text):
+                response_snippet = content_text[:160]
+                self.logger.warning(
+                    "vision_preflight_probe_weak model=%s expected=%s received=%s",
+                    vision_model,
+                    AI_PREFLIGHT_VISION_TOKEN,
+                    response_snippet or "<empty>",
+                )
+        except Exception as exc:
+            error_text = str(exc)
+            if StoryAgentRuntime._is_provider_blocking_error(error_text):
+                raise ValueError(StoryAgentRuntime._provider_blocked_message(error_text)) from exc
+            self.logger.warning(
+                "vision_preflight_probe_failed model=%s error=%s", vision_model, error_text
+            )
+        self._last_preflight_hash = config_hash
+        self._last_preflight_ok_at = time.monotonic()
 
     def get_pipeline(self) -> StoryAgentRuntime:
         runtime = Settings.resolve_ai_runtime()
         config_hash = self._get_config_hash(runtime)
-        if self._pipeline_instance and self._last_config_hash == config_hash:
-            return self._pipeline_instance
+        with self._init_lock:
+            if self._pipeline and self._last_config_hash == config_hash:
+                return self._pipeline
 
-        self.logger.info(
-            "Initializing StoryAgentRuntime preset=%s provider=%s",
-            runtime["preset"],
-            runtime["provider"],
-        )
-        client = OpenAICompatibleClient(
-            base_url=runtime["base_url"],
-            api_key=runtime["api_key"],
-        )
-        embedding_model = None
-        embedding_name = str(runtime["models"].get("embedding") or "").strip()
-        if embedding_name:
-            embedding_model = OpenAICompatibleEmbeddingAdapter(client=client, model=embedding_name)
+            client = OpenAICompatibleClient(
+                base_url=runtime["base_url"],
+                api_key=runtime["api_key"],
+                transport_profile=str(runtime.get("transport_override") or "").strip() or "auto",
+                timeout_sec=AI_RUNTIME_TIMEOUT_SEC,
+                max_retries=2,
+            )
+            embedding_model = build_embedding_model(
+                embedding_field="local",
+                client=client,
+            )
+            self._pipeline = StoryAgentRuntime(
+                client=client,
+                project_manager=self.project_service.manager,
+                story_context_service=StoryContextService.get_instance(),
+                embedding_model=embedding_model,
+                runtime_config=runtime,
+            )
+            self._last_config_hash = config_hash
+            self.logger.info("StoryAgentRuntime initialized preset=%s", runtime.get("preset"))
+            return self._pipeline
 
-        self._pipeline_instance = StoryAgentRuntime(
-            project_manager=self.project_service.manager,
-            story_context_service=StoryContextService.get_instance(),
-            client=client,
-            runtime_config=runtime,
-            embedding_model=embedding_model,
-        )
-        self._last_config_hash = config_hash
-        return self._pipeline_instance
-
-    async def run_frame(self, frame_index: int, force: bool = False, on_progress=None):
+    async def run_frame(
+        self,
+        frame_index: int,
+        force: bool = False,
+        dry_run: bool = False,
+        on_progress: Callable | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> dict:
+        self._ensure_supported(dry_run=dry_run)
         pipeline = self.get_pipeline()
-        import asyncio
-
-        loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(
-            None,
-            lambda: pipeline.run_frame(frame_index=frame_index, force=force, progress_callback=on_progress),
+        return await asyncio.to_thread(
+            pipeline.run_frame,
+            frame_index=frame_index,
+            force=force,
+            progress_callback=on_progress,
+            cancel_check=cancel_check,
         )
 
-    async def run_batch(self, force: bool = False, on_progress=None):
+    async def run_batch(
+        self,
+        force: bool = False,
+        dry_run: bool = False,
+        on_progress: Callable | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+        start_frame_index: int = 0,
+    ) -> dict:
+        self._ensure_supported(dry_run=dry_run)
         pipeline = self.get_pipeline()
-        import asyncio
-
-        loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(
-            None,
-            lambda: pipeline.run_batch(force=force, progress_callback=on_progress),
+        return await asyncio.to_thread(
+            pipeline.run_batch,
+            force=force,
+            progress_callback=on_progress,
+            start_frame_index=start_frame_index,
+            cancel_check=cancel_check,
         )
+
+    def get_error_frames(self) -> list[int]:
+        return self.get_pipeline().get_error_frames()
+
+    def find_continue_review_start_index(self) -> int | None:
+        return self.get_pipeline().find_continue_review_start_index()

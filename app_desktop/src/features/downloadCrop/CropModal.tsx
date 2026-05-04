@@ -1,6 +1,7 @@
 import {
   type MouseEvent,
   type PointerEvent,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -9,8 +10,10 @@ import {
   useState,
 } from "react";
 
-import { fetchJson } from "../../api/client";
+import { fetchJson, maximizeDesktopWindow, requireDesktopBridge } from "../../api/client";
+import { showToast } from "../../components/ui";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
+import { SessionManager } from "../../services/SessionManager";
 
 import {
   CROP_PREVIEW_FIT_WIDTH,
@@ -26,7 +29,7 @@ import {
   splitHorizontalBandsForYRange,
 } from "./downloadCropShared";
 import { CropImportFolderModal } from "./CropImportFolderModal";
-import { workflowAssetUrl } from "./workflowAsset";
+import { workflowAssetUrl, workflowAssetPreviewUrl } from "./workflowAsset";
 
 type ApiResponse<T> = {
   ok: boolean;
@@ -50,6 +53,46 @@ const PREVIEW_SCALE_MAX = 2.8;
 function clampPreviewZoom(value: number) {
   return Math.min(PREVIEW_ZOOM_MAX, Math.max(PREVIEW_ZOOM_MIN, value));
 }
+
+/** Memoized preview image component to prevent unnecessary re-renders during zoom. */
+const CropPreviewImage = memo(function CropPreviewImage({
+  assetUrl,
+  name,
+  index,
+  top,
+  width,
+  height,
+  scale,
+  canvasW,
+}: {
+  assetUrl: string;
+  name: string;
+  index: number;
+  top: number;
+  width: number;
+  height: number;
+  scale: number;
+  canvasW: number;
+}) {
+  const leftPx = Math.max(0, ((canvasW - width) / 2) * scale);
+  return (
+    <img
+      key={`${index}-${name}`}
+      src={workflowAssetPreviewUrl(assetUrl, 400)}
+      alt=""
+      className="download-crop-preview-image"
+      loading="lazy"
+      decoding="async"
+      style={{
+        position: "absolute",
+        top: `${top * scale}px`,
+        left: `${leftPx}px`,
+        width: `${width * scale}px`,
+        height: `${height * scale}px`,
+      }}
+    />
+  );
+});
 
 /** Các điểm cách đều trên đoạn (ax,ay)→(bx,by) để bôi mờ liên tục khi kéo. */
 function stampsAlongSegment(ax: number, ay: number, bx: number, by: number, step: number): { x: number; y: number }[] {
@@ -124,6 +167,9 @@ export function CropModal({
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const blurBrushActiveRef = useRef(false);
   const blurLastStampRef = useRef<{ x: number; y: number } | null>(null);
+  const draftSaveRequestIdRef = useRef(0);
+  const suggestRequestIdRef = useRef(0);
+  const saveCropRequestIdRef = useRef(0);
 
   const requestClose = useCallback(() => {
     if (busyState === "idle") {
@@ -156,6 +202,8 @@ export function CropModal({
           setSession(null);
         } else {
           setSession(data);
+          // Save to SessionManager
+          SessionManager.saveSession(data);
         }
         setBusyState("idle");
       } catch (reason) {
@@ -257,8 +305,18 @@ export function CropModal({
       setBlurRadius(DEFAULT_BLUR_RADIUS);
       setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
       setStep("crop");
+      setFinalizeMode("save_only");
+      setSaveDir("");
+      setProjectName("");
+      setProjectPath("");
+      setFinalizeResultPath("");
     }
   }, [sessionId, session]);
+
+  const previewZoomRef = useRef(previewZoom);
+  useEffect(() => {
+    previewZoomRef.current = previewZoom;
+  }, [previewZoom]);
 
   useEffect(() => {
     const sid = session?.session_id;
@@ -276,26 +334,35 @@ export function CropModal({
     }
 
     const handle = window.setTimeout(() => {
+      const requestId = draftSaveRequestIdRef.current + 1;
+      draftSaveRequestIdRef.current = requestId;
+      const draftPayload = {
+        cuts: normalizeCuts(cuts, session.stitched_height),
+        excluded_sections: excludedSections,
+        blur_areas: blurAreas,
+        blur_radius: blurRadius,
+        preview_zoom: previewZoomRef.current,
+        step,
+        finalize_mode: finalizeMode,
+        save_dir: saveDir || null,
+        project_name: projectName.trim() || null,
+        project_path: projectPath || null,
+      };
       void (async () => {
         try {
           await fetchJson<ApiResponse<DownloadCropSession>>(
             `/workflows/download-crop/${sid}/crop/draft`,
             {
               method: "POST",
-              body: JSON.stringify({
-                cuts: normalizeCuts(cuts, session.stitched_height),
-                excluded_sections: excludedSections,
-                blur_areas: blurAreas,
-                blur_radius: blurRadius,
-                preview_zoom: previewZoom,
-                step,
-                finalize_mode: finalizeMode,
-                save_dir: saveDir || null,
-                project_name: projectName.trim() || null,
-                project_path: projectPath || null,
-              }),
+              body: JSON.stringify(draftPayload),
             },
           );
+
+          if (draftSaveRequestIdRef.current !== requestId) {
+            return;
+          }
+
+          SessionManager.updateSessionDraft(sid, draftPayload);
         } catch {
           /* không chặn UI */
         }
@@ -313,7 +380,6 @@ export function CropModal({
     excludedSections,
     blurAreas,
     blurRadius,
-    previewZoom,
     step,
     finalizeMode,
     saveDir,
@@ -398,7 +464,7 @@ export function CropModal({
 
   async function handleImportFromFolder() {
     try {
-      const pick = await window.mkStudioDesktop.browseDirectory();
+      const pick = await requireDesktopBridge("Nhập ảnh từ thư mục").browseDirectory();
       if (!pick.ok || !pick.path) {
         return;
       }
@@ -421,7 +487,13 @@ export function CropModal({
       setCuts([]);
       setExcludedSections([]);
       setBlurAreas([]);
+      setBlurRadius(DEFAULT_BLUR_RADIUS);
+      setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
       setStep("crop");
+      setFinalizeMode("save_only");
+      setSaveDir("");
+      setProjectName("");
+      setProjectPath("");
       setSuccessMessage("");
       setFinalizeResultPath("");
       setBusyState("idle");
@@ -434,12 +506,14 @@ export function CropModal({
 
   async function handleBrowseDirectory(target: "save" | "project") {
     try {
-      const result = await window.mkStudioDesktop.browseDirectory();
+      const result = await requireDesktopBridge("Chọn thư mục").browseDirectory();
       if (!result.ok || !result.path) {
         return;
       }
-      if (target === "save" || target === "project") {
+      if (target === "save") {
         setSaveDir(result.path);
+      } else {
+        setProjectPath(result.path);
       }
     } catch {
       setError("Không mở được hộp thoại chọn thư mục.");
@@ -448,7 +522,7 @@ export function CropModal({
 
   async function handleBrowseProject() {
     try {
-      const result = await window.mkStudioDesktop.browseFile({
+      const result = await requireDesktopBridge("Chọn project").browseFile({
         filters: [{ name: "MK Project", extensions: ["mk", "json"] }],
       });
       if (result.ok && result.path) {
@@ -484,6 +558,7 @@ export function CropModal({
       );
 
       if (targetMode === "append_current_project") {
+        showToast.success("Đã thêm ảnh đã cắt vào project hiện tại.");
         onProjectChanged();
         onWorkflowFinished?.();
         onClose();
@@ -491,7 +566,8 @@ export function CropModal({
       }
 
       if (targetMode === "create_project" || targetMode === "open_existing_project") {
-        await window.mkStudioDesktop.windowAction("maximize");
+        showToast.success("Đã hoàn tất ảnh cắt và chuyển sang trình soạn thảo.");
+        await maximizeDesktopWindow();
         onOpenEditor();
         onProjectChanged();
         onWorkflowFinished?.();
@@ -500,7 +576,8 @@ export function CropModal({
       }
 
       setFinalizeResultPath(response.data?.saved_dir ?? saveDir);
-      setSuccessMessage("Đã lưu ảnh đã cắt ra thư mục đã chọn.");
+      showToast.success(`Đã lưu ảnh đã cắt vào thư mục: ${formatPath(response.data?.saved_dir ?? saveDir)}`);
+      setSuccessMessage("");
       onWorkflowFinished?.();
       onClose();
     } catch (reason) {
@@ -514,6 +591,10 @@ export function CropModal({
     if (!session) {
       return;
     }
+    const requestId = suggestRequestIdRef.current + 1;
+    suggestRequestIdRef.current = requestId;
+    const currentSessionId = session.session_id;
+
     try {
       setBusyState("suggest");
       setError("");
@@ -531,17 +612,25 @@ export function CropModal({
         };
       };
       const response = await fetchJson<ApiResponse<SuggestPayload>>(
-        `/workflows/download-crop/${session.session_id}/suggest`,
+        `/workflows/download-crop/${currentSessionId}/suggest`,
         { method: "POST" },
       );
+
+      if (suggestRequestIdRef.current !== requestId) {
+        return;
+      }
+
       const data = response.data;
+      if (session.session_id !== currentSessionId) {
+        return;
+      }
       setCuts(normalizeCuts(data.cuts, session.stitched_height));
       setExcludedSections(
-        [...new Set(data.excluded_sections.map((n) => Number(n)))].sort((a, b) => a - b),
+        [...new Set(data.excluded_sections.map((n: number) => Number(n)))].sort((a: number, b: number) => a - b),
       );
       const prefix =
         data.source === "cv+vision"
-          ? "Đã áp gợi ý (khe trắng + vision)."
+          ? "Đã áp gợi ý (khe trắng + AI phân tích ảnh)."
           : "Đã áp gợi ý (chỉ khe trắng).";
       const metaHint =
         data.meta != null
@@ -551,9 +640,14 @@ export function CropModal({
         data.notes ? `${prefix}${metaHint} ${data.notes}` : `${prefix}${metaHint}`,
       );
     } catch (reason) {
+      if (suggestRequestIdRef.current !== requestId) {
+        return;
+      }
       setError(reason instanceof Error ? reason.message : "Gợi ý cắt thất bại.");
     } finally {
-      setBusyState("idle");
+      if (suggestRequestIdRef.current === requestId) {
+        setBusyState("idle");
+      }
     }
   }
 
@@ -561,22 +655,38 @@ export function CropModal({
     if (!session) {
       return;
     }
+    const requestId = saveCropRequestIdRef.current + 1;
+    saveCropRequestIdRef.current = requestId;
+    const currentSessionId = session.session_id;
+    const currentCuts = cuts;
+    const currentExcludedSections = excludedSections;
+    const currentBlurAreas = blurAreas;
+    const currentStitchedHeight = session.stitched_height;
+
     try {
       setBusyState("crop");
       setError("");
       setSuccessMessage("");
       const response = await fetchJson<ApiResponse<DownloadCropSession>>(
-        `/workflows/download-crop/${session.session_id}/crop/save`,
+        `/workflows/download-crop/${currentSessionId}/crop/save`,
         {
           method: "POST",
           body: JSON.stringify({
-            cuts: normalizeCuts(cuts, session.stitched_height),
-            excluded_sections: excludedSections,
-            blur_areas: blurAreas,
+            cuts: normalizeCuts(currentCuts, currentStitchedHeight),
+            excluded_sections: currentExcludedSections,
+            blur_areas: currentBlurAreas,
           }),
         },
       );
+
+      if (saveCropRequestIdRef.current !== requestId) {
+        return;
+      }
+
       const nextSession = response.data;
+      if (session.session_id !== currentSessionId) {
+        return;
+      }
       setSession(nextSession);
 
       if (launchOrigin === "editor" && nextSession.has_open_project) {
@@ -587,9 +697,14 @@ export function CropModal({
       setFinalizeMode("save_only");
       setStep("finish");
     } catch (reason) {
+      if (saveCropRequestIdRef.current !== requestId) {
+        return;
+      }
       setError(reason instanceof Error ? reason.message : "Lưu crop thất bại.");
     } finally {
-      setBusyState("idle");
+      if (saveCropRequestIdRef.current === requestId) {
+        setBusyState("idle");
+      }
     }
   }
 
@@ -806,123 +921,125 @@ export function CropModal({
           {showImportGate && isStandalone ? (
             <div className="download-crop-banner download-crop-standalone-no-session">
               <p className="download-crop-standalone-no-session-text">
-                Cửa sổ này không có phiên làm việc. Hãy đóng và mở «Cắt ảnh» từ cửa sổ chính — chọn thư mục ảnh trước, sau đó công cụ cắt sẽ mở.
+                Chưa có phiên làm việc. Hãy chọn thư mục ảnh để bắt đầu cắt ngay trong cửa sổ này.
               </p>
-              <button type="button" className="download-crop-primary" onClick={() => window.close()}>
-                Đóng cửa sổ
-              </button>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <button type="button" className="download-crop-primary" onClick={() => void handleImportFromFolder()}>
+                  Chọn thư mục ảnh
+                </button>
+                <button type="button" className="download-crop-ghost" onClick={() => window.close()}>
+                  Đóng cửa sổ
+                </button>
+              </div>
             </div>
           ) : null}
 
           {step === "crop" && session ? (
             <div className="download-crop-content download-crop-content--crop download-crop-content--fill">
               <div className="download-crop-canvas-panel download-crop-crop-focus download-crop-canvas-panel--flush">
-                <div className="download-crop-crop-top-row">
-                  <div className="download-crop-crop-bar-actions" role="group" aria-label="Lưu hoặc đóng">
+                <div className="download-crop-crop-top-row download-crop-flat-header" style={{ display: 'flex', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'space-between', gap: '16px', padding: '10px 16px', background: 'var(--surface-default)', borderBottom: '1px solid var(--border-default)', overflowX: 'auto', whiteSpace: 'nowrap' }}>
+                  {/* LEFT: ZOOM & BLUR — icon-only compact row */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                    {/* Zoom stepper */}
                     <button
                       type="button"
-                      className="download-crop-primary download-crop-btn--crop-bar"
-                      onClick={() => void handleSaveCrop()}
-                      disabled={busyState !== "idle"}
+                      className="download-crop-zoom-btn"
+                      onClick={() => setPreviewZoom((z) => clampPreviewZoom(z - PREVIEW_ZOOM_STEP))}
+                      title="Thu nhỏ (Ctrl+cuộn)"
+                      aria-label="Thu nhỏ"
+                    >−</button>
+                    <span
+                      title={`Zoom: ${Math.round(previewZoom * 100)}%`}
+                      aria-live="polite"
+                      style={{ fontSize: '11px', minWidth: '32px', textAlign: 'center', opacity: 0.75, userSelect: 'none' }}
                     >
-                      {busyState === "crop"
-                        ? "Đang xử lý..."
-                        : launchOrigin === "editor" && session.has_open_project
-                          ? "Lưu cắt & thêm vào dự án"
-                          : "Lưu bản cắt"}
-                    </button>
+                      🔍{Math.round(previewZoom * 100)}%
+                    </span>
                     <button
                       type="button"
-                      className="download-crop-secondary download-crop-btn--crop-bar"
-                      onClick={requestClose}
+                      className="download-crop-zoom-btn"
+                      onClick={() => setPreviewZoom((z) => clampPreviewZoom(z + PREVIEW_ZOOM_STEP))}
+                      title="Phóng to (Ctrl+cuộn)"
+                      aria-label="Phóng to"
+                    >+</button>
+
+                    <span style={{ width: '1px', height: '14px', background: 'var(--border-default)', opacity: 0.4, margin: '0 4px' }} />
+
+                    {/* Blur stepper */}
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={() => setBlurRadius((r) => Math.max(24, r - 4))}
+                      title="Giảm bán kính mờ"
+                      aria-label="Giảm blur"
+                    >−</button>
+                    <span
+                      title={`Blur radius: ${blurRadius}px`}
+                      style={{ fontSize: '11px', minWidth: '28px', textAlign: 'center', opacity: 0.75, userSelect: 'none' }}
                     >
-                      Đóng
-                    </button>
+                      💧{blurRadius}
+                    </span>
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={() => setBlurRadius((r) => Math.min(180, r + 4))}
+                      title="Tăng bán kính mờ"
+                      aria-label="Tăng blur"
+                    >+</button>
                   </div>
-                  <div className="download-crop-toolbar download-crop-toolbar--crop">
-                    <div className="download-crop-toolbar-crop-row download-crop-toolbar-crop-row--main">
-                      <div className="download-crop-toolbar-crop-left">
-                        <label className="download-crop-zoom-inline download-crop-blur-radius-inline">
-                          <span className="download-crop-zoom-label" aria-hidden>
-                            Mờ
-                          </span>
-                          <input
-                            id="crop-modal-blur-radius"
-                            type="range"
-                            min={24}
-                            max={180}
-                            step={4}
-                            value={blurRadius}
-                            onChange={(event) => setBlurRadius(Number(event.target.value))}
-                            aria-label="Bán kính vùng mờ (Ctrl + chuột phải kéo)"
-                          />
-                        </label>
-                      </div>
-                      <div className="download-crop-toolbar-crop-right">
-                        <div
-                          className="download-crop-zoom-stepper"
-                          role="group"
-                          aria-label="Thu phóng ảnh"
-                          title="Ctrl + cuộn chuột: thu phóng nhanh"
-                        >
-                          <span className="download-crop-zoom-label">Thu phóng</span>
-                          <button
-                            type="button"
-                            className="download-crop-zoom-btn"
-                            onClick={() => setPreviewZoom((z) => clampPreviewZoom(z - PREVIEW_ZOOM_STEP))}
-                            aria-label="Thu nhỏ"
-                          >
-                            −
-                          </button>
-                          <span className="download-crop-zoom-value" aria-live="polite">
-                            {Math.round(previewZoom * 100)}%
-                          </span>
-                          <button
-                            type="button"
-                            className="download-crop-zoom-btn"
-                            onClick={() => setPreviewZoom((z) => clampPreviewZoom(z + PREVIEW_ZOOM_STEP))}
-                            aria-label="Phóng to"
-                          >
-                            +
-                          </button>
-                        </div>
-                        <div className="download-crop-toolbar-actions" role="group" aria-label="Thao tác nhanh">
-                          <button
-                            type="button"
-                            className="download-crop-ghost download-crop-ghost--compact"
-                            onClick={() => setCuts([])}
-                            title="Xóa hết đường cắt"
-                          >
-                            Bỏ cắt
-                          </button>
-                          <button
-                            type="button"
-                            className="download-crop-ghost download-crop-ghost--compact"
-                            onClick={() => setBlurAreas([])}
-                            title="Xóa hết vùng mờ"
-                          >
-                            Bỏ mờ
-                          </button>
-                          <button
-                            type="button"
-                            className="download-crop-secondary download-crop-ghost--compact"
-                            onClick={() => void handleSuggestCrop()}
-                            disabled={busyState !== "idle"}
-                            title="Gợi ý đường cắt từ khe trắng; nếu đã cấu hình API + model Crop agent trong Cài đặt AI thì thêm gợi ý loại khúc."
-                          >
-                            {busyState === "suggest" ? "Đang gợi ý…" : "Generator"}
-                          </button>
-                        </div>
-                        <button
-                          type="button"
-                          className="download-crop-help-btn"
-                          title={CROP_TOOLTIP}
-                          aria-label={CROP_TOOLTIP}
-                        >
-                          ?
-                        </button>
-                      </div>
-                    </div>
+
+                  {/* RIGHT: COMPACT TOOLS & MAIN ACTIONS */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                    {/* Icon-only utility buttons */}
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={() => setCuts([])}
+                      title="Xóa hết đường cắt"
+                      aria-label="Bỏ cắt"
+                    >✂</button>
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={() => setBlurAreas([])}
+                      title="Xóa hết vùng mờ"
+                      aria-label="Bỏ mờ"
+                    >💧</button>
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={() => void handleSuggestCrop()}
+                      disabled={busyState !== 'idle'}
+                      title="Gợi ý cắt tự động"
+                      aria-label="Gợi ý cắt"
+                      style={{ minWidth: '28px', fontSize: '11px', opacity: busyState === 'suggest' ? 0.5 : 1 }}
+                    >{busyState === 'suggest' ? '…' : '✨'}</button>
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      title={CROP_TOOLTIP}
+                      aria-label="Hướng dẫn"
+                    >?</button>
+
+                    <span style={{ width: '1px', height: '14px', background: 'var(--border-default)', opacity: 0.4, margin: '0 2px' }} />
+
+                    {/* Thoát + Export */}
+                    <button
+                      type="button"
+                      className="download-crop-ghost"
+                      onClick={onClose}
+                      disabled={busyState !== 'idle'}
+                      title="Đóng [Esc]"
+                      style={{ height: '26px', padding: '0 10px', fontSize: '12px', borderRadius: '6px' }}
+                    >Thoát</button>
+                    <button
+                      type="button"
+                      className="download-crop-primary"
+                      onClick={() => void handleSaveCrop()}
+                      disabled={busyState !== 'idle'}
+                      title="Lưu & xuất [Ctrl+S]"
+                      style={{ height: '26px', padding: '0 14px', fontSize: '12px', borderRadius: '6px', fontWeight: 600 }}
+                    >{busyState === 'crop' ? '…' : 'Export'}</button>
                   </div>
                 </div>
 
@@ -947,24 +1064,19 @@ export function CropModal({
                     role="application"
                     aria-label="Ảnh ghép: trái thêm đường cắt; phải trên đường cam xóa đường; phải trên ảnh loại khúc; Ctrl và chuột phải kéo để mờ"
                   >
-                    {fileLayouts.map((file) => {
-                      const canvasW = layoutCanvasW;
-                      const leftPx = Math.max(0, ((canvasW - file.width) / 2) * previewScale);
-                      return (
-                        <img
-                          key={`${file.index}-${file.name}`}
-                          src={workflowAssetUrl(file.asset_url)}
-                          alt=""
-                          className="download-crop-preview-image"
-                          style={{
-                            top: `${file.top * previewScale}px`,
-                            left: `${leftPx}px`,
-                            width: `${file.width * previewScale}px`,
-                            height: `${file.height * previewScale}px`,
-                          }}
-                        />
-                      );
-                    })}
+                    {fileLayouts.map((file) => (
+                      <CropPreviewImage
+                        key={`${file.index}-${file.name}`}
+                        assetUrl={file.asset_url}
+                        name={file.name}
+                        index={file.index}
+                        top={file.top}
+                        width={file.width}
+                        height={file.height}
+                        scale={previewScale}
+                        canvasW={layoutCanvasW}
+                      />
+                    ))}
 
                     {normalizeCuts(cuts, session.stitched_height).map((cut) => {
                       const band = contentBandAtStitchedY(cut, fileLayouts, layoutCanvasW);

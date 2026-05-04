@@ -1,9 +1,195 @@
 import type { Rectangle } from "electron";
-import { app, BrowserWindow, ipcMain, dialog, screen } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, nativeTheme, screen } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { startBackend } from "./backend-process";
+import { startBackend, waitForBackendReady, type BackendHandle } from "./backend-process";
+import type { NotifyMainWindowPayload } from "./ipc-types";
+
+let diagnosticLogFile: string | null = null;
+const pendingDiagnosticLines: string[] = [];
+const MAX_DIAGNOSTIC_LOG_BYTES = 20 * 1024 * 1024;
+const MAX_DIAGNOSTIC_QUEUE_BYTES = 512 * 1024;
+const MAX_DIAGNOSTIC_LINE_CHARS = 12_000;
+let diagnosticLogBytes = 0;
+let diagnosticWriteQueue = "";
+let diagnosticWriteQueueBytes = 0;
+let diagnosticFlushScheduled = false;
+let diagnosticWriteInFlight = false;
+const originalConsole = {
+  log: console.log.bind(console),
+  info: console.info.bind(console),
+  warn: console.warn.bind(console),
+  error: console.error.bind(console),
+};
+const rendererConsoleThrottle = new Map<string, { count: number; firstAt: number; lastLoggedAt: number }>();
+
+function serializeDiagnosticPart(value: unknown): string {
+  if (value instanceof Error) {
+    return `${value.name}: ${value.message}\n${value.stack ?? ""}`;
+  }
+  if (typeof value === "string") {
+    return value;
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function appendDiagnosticLine(level: string, parts: unknown[]): void {
+  let line = `${new Date().toISOString()} [${level}] ${parts.map(serializeDiagnosticPart).join(" ")}\n`;
+  if (line.length > MAX_DIAGNOSTIC_LINE_CHARS) {
+    line = `${line.slice(0, MAX_DIAGNOSTIC_LINE_CHARS)}... [truncated]\n`;
+  }
+  if (!diagnosticLogFile) {
+    pendingDiagnosticLines.push(line);
+    return;
+  }
+  queueDiagnosticLine(line);
+}
+
+function rotateDiagnosticLogIfNeeded(nextBytes: number): void {
+  if (!diagnosticLogFile || diagnosticLogBytes + nextBytes <= MAX_DIAGNOSTIC_LOG_BYTES) {
+    return;
+  }
+  try {
+    const rotated = `${diagnosticLogFile}.1`;
+    if (fs.existsSync(rotated)) {
+      fs.unlinkSync(rotated);
+    }
+    if (fs.existsSync(diagnosticLogFile)) {
+      fs.renameSync(diagnosticLogFile, rotated);
+    }
+    const header = `${new Date().toISOString()} [INFO] diagnostic_log_rotated max_bytes=${MAX_DIAGNOSTIC_LOG_BYTES}\n`;
+    fs.writeFileSync(diagnosticLogFile, header, "utf-8");
+    diagnosticLogBytes = Buffer.byteLength(header, "utf-8");
+  } catch {
+    diagnosticLogBytes = 0;
+  }
+}
+
+function scheduleDiagnosticFlush(): void {
+  if (diagnosticFlushScheduled || diagnosticWriteInFlight) {
+    return;
+  }
+  diagnosticFlushScheduled = true;
+  setTimeout(flushDiagnosticQueue, 75);
+}
+
+function queueDiagnosticLine(line: string): void {
+  if (!diagnosticLogFile) {
+    return;
+  }
+  const bytes = Buffer.byteLength(line, "utf-8");
+  if (diagnosticWriteQueueBytes + bytes > MAX_DIAGNOSTIC_QUEUE_BYTES) {
+    const dropped = `${new Date().toISOString()} [WARN] diagnostic_log_queue_full dropped_line_bytes=${bytes}\n`;
+    diagnosticWriteQueue = dropped;
+    diagnosticWriteQueueBytes = Buffer.byteLength(dropped, "utf-8");
+    scheduleDiagnosticFlush();
+    return;
+  }
+  diagnosticWriteQueue += line;
+  diagnosticWriteQueueBytes += bytes;
+  scheduleDiagnosticFlush();
+}
+
+function flushDiagnosticQueue(): void {
+  diagnosticFlushScheduled = false;
+  if (!diagnosticLogFile || diagnosticWriteInFlight || !diagnosticWriteQueue) {
+    return;
+  }
+  const chunk = diagnosticWriteQueue;
+  const bytes = diagnosticWriteQueueBytes;
+  diagnosticWriteQueue = "";
+  diagnosticWriteQueueBytes = 0;
+  rotateDiagnosticLogIfNeeded(bytes);
+  diagnosticWriteInFlight = true;
+  fs.appendFile(diagnosticLogFile, chunk, "utf-8", () => {
+    diagnosticWriteInFlight = false;
+    diagnosticLogBytes += bytes;
+    if (diagnosticWriteQueue) {
+      scheduleDiagnosticFlush();
+    }
+  });
+}
+
+function normalizeRendererConsoleMessage(message: string): string {
+  return message
+    .replace(/\[\d{4}-\d{2}-\d{2}T[^"\]]+\]\s*/g, "")
+    .replace(/req_\d+_[a-z0-9]+/gi, "req_*")
+    .replace(/"stack":"[^"]+"/g, '"stack":"*"')
+    .replace(/line":\d+/g, "line:*")
+    .slice(0, 1000);
+}
+
+function shouldLogRendererConsole(level: number, message: string): boolean {
+  if (level < 2) {
+    return false;
+  }
+  const key = normalizeRendererConsoleMessage(message);
+  const now = Date.now();
+  const current = rendererConsoleThrottle.get(key);
+  if (!current || now - current.firstAt > 30_000) {
+    rendererConsoleThrottle.set(key, { count: 1, firstAt: now, lastLoggedAt: now });
+    return true;
+  }
+  current.count += 1;
+  if (current.count <= 3 || now - current.lastLoggedAt > 10_000) {
+    current.lastLoggedAt = now;
+    return true;
+  }
+  return false;
+}
+
+function installConsoleFileLogging(): void {
+  console.log = (...args: unknown[]) => {
+    originalConsole.log(...args);
+    appendDiagnosticLine("INFO", args);
+  };
+  console.info = (...args: unknown[]) => {
+    originalConsole.info(...args);
+    appendDiagnosticLine("INFO", args);
+  };
+  console.warn = (...args: unknown[]) => {
+    originalConsole.warn(...args);
+    appendDiagnosticLine("WARN", args);
+  };
+  console.error = (...args: unknown[]) => {
+    originalConsole.error(...args);
+    appendDiagnosticLine("ERROR", args);
+  };
+
+  process.on("uncaughtException", (error) => {
+    console.error("electron_uncaught_exception", error);
+  });
+  process.on("unhandledRejection", (reason) => {
+    console.error("electron_unhandled_rejection", reason);
+  });
+}
+
+function initializeDiagnosticLogging(): void {
+  try {
+    const logDir = path.join(app.getPath("userData"), "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    diagnosticLogFile = path.join(logDir, "main.log");
+    const header = `${new Date().toISOString()} [INFO] MK Studio main process starting\n`;
+    fs.writeFileSync(diagnosticLogFile, header, "utf-8");
+    diagnosticLogBytes = Buffer.byteLength(header, "utf-8");
+    if (pendingDiagnosticLines.length > 0) {
+      const pending = pendingDiagnosticLines.join("");
+      fs.appendFileSync(diagnosticLogFile, pending, "utf-8");
+      diagnosticLogBytes += Buffer.byteLength(pending, "utf-8");
+      pendingDiagnosticLines.length = 0;
+    }
+    console.log("diagnostic_log_file", diagnosticLogFile);
+  } catch (error) {
+    originalConsole.error("diagnostic_log_init_failed", error);
+  }
+}
+
+installConsoleFileLogging();
 
 // SỬA QUAN TRỌNG: Tắt tăng tốc GPU trên Windows để Transparency ổn định nhất
 if (process.platform === "win32") {
@@ -12,6 +198,14 @@ if (process.platform === "win32") {
 
 // __filename và __dirname có sẵn trong CommonJS
 // Không cần define lại từ import.meta.url
+
+function resolveAppIconPath(): string | undefined {
+  const candidate = path.join(__dirname, "..", "build", "icon.png");
+  if (fs.existsSync(candidate)) {
+    return candidate;
+  }
+  return undefined;
+}
 
 function getWindowStateSnapshot(win: BrowserWindow) {
   const bounds = win.getBounds();
@@ -144,6 +338,14 @@ ipcMain.handle("system:browse-files", async (_event, options) => {
   }
 });
 
+/** Khớp nền cửa sổ native với token sáng/tối (tránh viền/client lệch màu). */
+const THEME_BG = { dark: "#0f0e0c", light: "#e8e4dc" } as const;
+
+ipcMain.handle("system:sync-theme-background", (_event, theme: unknown) => {
+  applyNativeThemeToWindows(theme);
+  return undefined;
+});
+
 ipcMain.handle("system:window-action", (event, { action }) => {
   try {
     console.log("ipc_window_action_received", {
@@ -189,7 +391,38 @@ ipcMain.handle("system:window-action", (event, { action }) => {
   }
 });
 
-const SETTINGS_FILE = path.resolve(__dirname, "..", "..", "settings.json");
+function getMkStudioWorkspaceRoot(): string {
+  try {
+    if (app.isPackaged) {
+      return path.dirname(process.execPath);
+    }
+  } catch {
+    /* ignore */
+  }
+  return path.resolve(__dirname, "..", "..");
+}
+
+const SETTINGS_FILE = path.join(getMkStudioWorkspaceRoot(), "settings.json");
+
+function seedPortableSettingsFromUserData(): void {
+  if (!app.isPackaged) {
+    return;
+  }
+  try {
+    const portableSettings = path.join(getMkStudioWorkspaceRoot(), "settings.json");
+    const appDataSettings = path.join(app.getPath("userData"), "settings.json");
+    if (fs.existsSync(portableSettings) || !fs.existsSync(appDataSettings)) {
+      return;
+    }
+    fs.copyFileSync(appDataSettings, portableSettings);
+    console.log("portable_settings_seeded", {
+      from: appDataSettings,
+      to: portableSettings,
+    });
+  } catch (error) {
+    console.warn("portable_settings_seed_failed", error);
+  }
+}
 
 function loadWindowState() {
   try {
@@ -224,7 +457,117 @@ function saveWindowState(win: BrowserWindow) {
 
 let mainWindow: BrowserWindow | null = null;
 let cropToolWindow: BrowserWindow | null = null;
-const backendProcess = startBackend();
+let backendHandle: BackendHandle | null = null;
+
+/** Dừng Python backend: SIGTERM trên macOS/Linux (uvicorn thoát gọn), kill trực tiếp trên Windows. */
+function shutdownBackend(handle: BackendHandle | null): void {
+  if (!handle) {
+    return;
+  }
+  const child = handle.process;
+  if (child.exitCode !== null) {
+    return;
+  }
+  try {
+    if (process.platform === "win32") {
+      child.kill();
+    } else {
+      child.kill("SIGTERM");
+      const t = setTimeout(() => {
+        if (child.exitCode === null) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            /* ignore */
+          }
+        }
+      }, 3000);
+      child.once("exit", () => clearTimeout(t));
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function applyNativeThemeToWindows(theme: unknown): void {
+  const t = theme === "light" || theme === "dark" ? theme : "dark";
+  const color = THEME_BG[t];
+  try {
+    nativeTheme.themeSource = t === "light" ? "light" : "dark";
+  } catch {
+    /* ignore */
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBackgroundColor(color);
+  }
+  if (cropToolWindow && !cropToolWindow.isDestroyed()) {
+    cropToolWindow.setBackgroundColor(color);
+  }
+}
+
+const PRELOAD_SCRIPT = path.join(__dirname, "preload.js");
+
+/**
+ * Cửa sổ tool (crop, tool sau này): luôn thanh tiêu đề Windows gốc — frame, không frameless/transparent.
+ * Khi thêm tool mới: tạo BrowserWindow chỉ qua hàm này để đồng bộ hành vi.
+ */
+type ToolBrowserWindowOptions = {
+  title: string;
+  width: number;
+  height: number;
+  minWidth?: number;
+  minHeight?: number;
+  backgroundColor?: string;
+};
+
+function createToolBrowserWindow(options: ToolBrowserWindowOptions): BrowserWindow {
+  const appIcon = resolveAppIconPath();
+  return new BrowserWindow({
+    title: options.title,
+    width: options.width,
+    height: options.height,
+    minWidth: options.minWidth ?? 400,
+    minHeight: options.minHeight ?? 300,
+    show: false,
+    frame: true,
+    transparent: false,
+    backgroundColor: options.backgroundColor ?? THEME_BG.dark,
+    ...(appIcon ? { icon: appIcon } : {}),
+    webPreferences: {
+      preload: PRELOAD_SCRIPT,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+}
+
+const THEME_STORAGE_SCRIPT = `(() => { try { const t = localStorage.getItem("mk-studio-theme"); return t === "light" || t === "dark" ? t : "dark"; } catch (e) { return "dark"; } })()`;
+
+function syncBrowserWindowBackgroundFromThemeStorage(win: BrowserWindow): void {
+  win.webContents.once("did-finish-load", async () => {
+    if (win.isDestroyed()) {
+      return;
+    }
+    try {
+      const raw = await win.webContents.executeJavaScript(THEME_STORAGE_SCRIPT);
+      const t: "light" | "dark" = raw === "light" || raw === "dark" ? raw : "dark";
+      win.setBackgroundColor(THEME_BG[t]);
+    } catch {
+      win.setBackgroundColor(THEME_BG.dark);
+    }
+  });
+}
+
+function setupToolWindowChrome(win: BrowserWindow): void {
+  win.once("ready-to-show", () => {
+    if (win.isDestroyed()) {
+      return;
+    }
+    win.setMenu(null);
+    win.show();
+  });
+  syncBrowserWindowBackgroundFromThemeStorage(win);
+}
 
 function buildCropToolQuery(payload: { sessionId: string | null; launchOrigin: string }): Record<string, string> {
   const query: Record<string, string> = {
@@ -261,26 +604,15 @@ ipcMain.handle(
       return;
     }
 
-    cropToolWindow = new BrowserWindow({
+    cropToolWindow = createToolBrowserWindow({
+      title: "Cắt ảnh — MK Studio",
       width: 1040,
       height: 780,
       minWidth: 520,
       minHeight: 400,
-      show: false,
-      frame: true,
-      title: "Cắt ảnh — MK Studio",
-      backgroundColor: "#181a1f",
-      webPreferences: {
-        preload: path.join(__dirname, "preload.js"),
-        contextIsolation: true,
-        nodeIntegration: false,
-      },
     });
 
-    cropToolWindow.once("ready-to-show", () => {
-      cropToolWindow?.setMenu(null);
-      cropToolWindow?.show();
-    });
+    setupToolWindowChrome(cropToolWindow);
 
     cropToolWindow.on("closed", () => {
       cropToolWindow = null;
@@ -289,12 +621,6 @@ ipcMain.handle(
     loadCropToolWindowContents(cropToolWindow, payload);
   },
 );
-
-type NotifyMainWindowPayload =
-  | { type: "open-editor" }
-  | { type: "project-changed" }
-  | { type: "workflow-finished" }
-  | { type: "session-registered"; sessionId: string };
 
 ipcMain.handle("system:notify-main-window", (event, payload: NotifyMainWindowPayload) => {
   const sender = BrowserWindow.fromWebContents(event.sender);
@@ -313,32 +639,123 @@ ipcMain.handle("system:notify-main-window", (event, payload: NotifyMainWindowPay
   }
 });
 
+function getVisibleWorkAreaForBounds(bounds: Rectangle): Rectangle | null {
+  const displays = screen.getAllDisplays();
+  return (
+    displays.find(({ workArea }) => {
+      const overlapX = Math.max(
+        0,
+        Math.min(bounds.x + bounds.width, workArea.x + workArea.width) - Math.max(bounds.x, workArea.x),
+      );
+      const overlapY = Math.max(
+        0,
+        Math.min(bounds.y + bounds.height, workArea.y + workArea.height) - Math.max(bounds.y, workArea.y),
+      );
+      return overlapX >= 80 && overlapY >= 80;
+    })?.workArea ?? null
+  );
+}
+
+function resolveMainWindowBounds(state: { width?: number; height?: number; x?: number; y?: number }) {
+  const primaryWorkArea = screen.getPrimaryDisplay().workArea;
+  const width =
+    Number.isFinite(state.width) && (state.width ?? 0) > 0
+      ? Math.min(Number(state.width), primaryWorkArea.width)
+      : 920;
+  const height =
+    Number.isFinite(state.height) && (state.height ?? 0) > 0
+      ? Math.min(Number(state.height), primaryWorkArea.height)
+      : 640;
+  const bounds: Electron.BrowserWindowConstructorOptions = {
+    width,
+    height,
+  };
+  if (Number.isFinite(state.x) && Number.isFinite(state.y)) {
+    const savedBounds = {
+      x: Number(state.x),
+      y: Number(state.y),
+      width,
+      height,
+    };
+    const visibleWorkArea = getVisibleWorkAreaForBounds(savedBounds);
+    if (visibleWorkArea) {
+      bounds.x = Math.min(Math.max(savedBounds.x, visibleWorkArea.x), visibleWorkArea.x + visibleWorkArea.width - width);
+      bounds.y = Math.min(Math.max(savedBounds.y, visibleWorkArea.y), visibleWorkArea.y + visibleWorkArea.height - height);
+    } else {
+      console.warn("window_state_offscreen_ignored", savedBounds);
+    }
+  }
+  return bounds;
+}
+
+function revealWindow(win: BrowserWindow, reason: string): void {
+  if (win.isDestroyed() || win.isVisible()) {
+    return;
+  }
+  console.log("browser_window_show", { reason, state: getWindowStateSnapshot(win) });
+  win.setMenu(null);
+  win.show();
+}
+
 function createWindow() {
-  const preloadPath = path.join(__dirname, "preload.js");
   const distHtmlPath = path.resolve(__dirname, "..", "dist", "index.html");
   const devUrl = process.env.MK_STUDIO_RENDERER_URL;
   const state = loadWindowState();
+  const appIcon = resolveAppIconPath();
+  const persistedBounds = resolveMainWindowBounds(state);
 
   mainWindow = new BrowserWindow({
-    width: 920,
-    height: 640,
+    title: "MK Studio",
+    ...persistedBounds,
     minWidth: 760,
     minHeight: 560,
     show: false,
-    frame: false,
-    transparent: true, // Cực kỳ quan trọng
-    hasShadow: false, // Tắt bóng mặc định của Windows nếu có
-    backgroundColor: "#00000000", // Trong suốt hoàn toàn
+    frame: true,
+    transparent: false,
+    backgroundColor: THEME_BG.dark,
+    ...(appIcon ? { icon: appIcon } : {}),
     webPreferences: {
-      preload: preloadPath,
+      preload: PRELOAD_SCRIPT,
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
 
+  if (!("x" in persistedBounds) || !("y" in persistedBounds)) {
+    mainWindow.center();
+  }
+
+  mainWindow.setMinimumSize(760, 560);
+
+
+  mainWindow.webContents.once("did-finish-load", async () => {
+    try {
+      const raw = await mainWindow!.webContents.executeJavaScript(
+        `(() => { try { const t = localStorage.getItem("mk-studio-theme"); return t === "light" || t === "dark" ? t : "dark"; } catch (e) { return "dark"; } })()`,
+      );
+      applyNativeThemeToWindows(raw);
+    } catch {
+      applyNativeThemeToWindows("dark");
+    }
+  });
+
   mainWindow.once("ready-to-show", () => {
-    mainWindow?.setMenu(null);
-    mainWindow?.show();
+    if (mainWindow) {
+      revealWindow(mainWindow, "ready-to-show");
+    }
+  });
+
+  const showFallbackTimer = setTimeout(() => {
+    if (mainWindow) {
+      revealWindow(mainWindow, "fallback-timeout");
+    }
+  }, 5000);
+
+  mainWindow.webContents.once("did-finish-load", () => {
+    clearTimeout(showFallbackTimer);
+    if (mainWindow) {
+      revealWindow(mainWindow, "did-finish-load");
+    }
   });
 
   mainWindow.on("maximize", () => {
@@ -369,12 +786,16 @@ function createWindow() {
   });
 
   mainWindow.on("closed", () => {
+    clearTimeout(showFallbackTimer);
     mainWindow = null;
   });
 
   mainWindow.webContents.on(
     "did-fail-load",
     (_event, errorCode, errorDescription, validatedUrl) => {
+      if (mainWindow) {
+        revealWindow(mainWindow, "did-fail-load");
+      }
       console.error("electron_did_fail_load", {
         errorCode,
         errorDescription,
@@ -383,7 +804,27 @@ function createWindow() {
     },
   );
 
+  mainWindow.webContents.on("console-message", (_event, level, message, line, sourceId) => {
+    if (!shouldLogRendererConsole(level, message)) {
+      return;
+    }
+    const compactMessage =
+      message.length > 4000 ? `${message.slice(0, 4000)}... [truncated]` : message;
+    console.log("renderer_console_message", { level, message: compactMessage, line, sourceId });
+  });
+
+  mainWindow.webContents.on("did-fail-provisional-load", (_event, errorCode, errorDescription, validatedUrl) => {
+    console.error("electron_did_fail_provisional_load", {
+      errorCode,
+      errorDescription,
+      validatedUrl,
+    });
+  });
+
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    if (mainWindow) {
+      revealWindow(mainWindow, "render-process-gone");
+    }
     console.error("electron_render_process_gone", details);
   });
 
@@ -394,13 +835,43 @@ function createWindow() {
   }
 }
 
-app.whenReady().then(createWindow).catch((error) => {
-  console.error("electron_window_boot_failed", error);
+app
+  .whenReady()
+  .then(async () => {
+    initializeDiagnosticLogging();
+    seedPortableSettingsFromUserData();
+    process.env.MK_STUDIO_WORKSPACE_ROOT = getMkStudioWorkspaceRoot();
+    if (app.isPackaged) {
+      process.env.MK_STUDIO_RESOURCES_PATH = process.resourcesPath;
+    }
+    console.log("electron_boot_context", {
+      isPackaged: app.isPackaged,
+      appPath: app.getAppPath(),
+      userData: app.getPath("userData"),
+      resourcesPath: process.resourcesPath,
+      platform: process.platform,
+      versions: process.versions,
+    });
+    backendHandle = await startBackend();
+    createWindow();
+    void waitForBackendReady(backendHandle.url)
+      .then(() => {
+        console.log("backend_health_ready", backendHandle?.url);
+      })
+      .catch((err) => {
+        console.error("backend_health_wait_failed", err);
+      });
+  })
+  .catch((error) => {
+    console.error("electron_window_boot_failed", error);
+  });
+
+app.on("before-quit", () => {
+  shutdownBackend(backendHandle);
 });
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
-    backendProcess.process.kill();
     app.quit();
   }
 });

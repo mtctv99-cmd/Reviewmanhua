@@ -12,10 +12,7 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Any
 
-from app_backend.adapters.ai.openai_compatible_adapter import (
-    AIProviderError,
-    OpenAICompatibleClient,
-)
+from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
 from app_backend.core.ports.ai_ports import EmbeddingModelPort
 from app_backend.core.project_manager import ProjectManager
 from app_backend.core.story_context_service import StoryContextService
@@ -1045,8 +1042,6 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
         Returns:
             List of all vision results sorted by frame_index
         """
-        import time
-
         # Prepare all frames
         frames_data = []
         for row_index, row in enumerate(rows):
@@ -1299,3 +1294,173 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
                 return True
 
         return False
+
+    async def _run_writer_phase_batch(
+        self,
+        *,
+        vision_results: list[dict],
+        story_runtime: dict,
+        registry: dict,
+        project_context: dict,
+        working_state: dict,
+        progress_callback=None,
+    ) -> list[dict]:
+        """
+        Writer phase với dynamic batch size.
+
+        Args:
+            vision_results: List of vision results from vision phase
+            story_runtime: Story runtime context
+            registry: Character registry
+            project_context: Project context
+            working_state: Working state
+            progress_callback: Progress callback function
+
+        Returns:
+            List of writer results
+        """
+        if not vision_results:
+            return []
+
+        # Get batch size from settings (default 25)
+        from app_backend.core.settings import Settings
+        batch_size = Settings.get_writer_batch_size() if hasattr(Settings, 'get_writer_batch_size') else 25
+
+        self.logger.info(
+            f"writer_phase_batch:start total_frames={len(vision_results)} "
+            f"batch_size={batch_size}"
+        )
+
+        # Build chapter outline
+        chapter_outline = self._build_chapter_outline(vision_results)
+
+        # Build character reference lock
+        chapter_reference_lock = self._build_chapter_reference_lock(
+            vision_results=vision_results,
+            registry=registry,
+        )
+
+        # Query RAG for entire chapter
+        story_id = story_runtime.get('story_id', '')
+        chapter_rag = self._retrieve_memory(
+            story_id=story_id,
+            query_text="",
+            top_k=50,
+            include_frame_vision=True,
+        ) if story_id else []
+
+        # Split into batches
+        batches = [
+            vision_results[i:i + batch_size]
+            for i in range(0, len(vision_results), batch_size)
+        ]
+
+        self.logger.info(
+            f"writer_phase_batch:batches total_batches={len(batches)} "
+            f"batch_size={batch_size}"
+        )
+
+        # Process each batch
+        all_results = []
+        identity_sheet = self._build_identity_sheet(registry, project_context)
+
+        for batch_index, batch_frames in enumerate(batches):
+            if progress_callback:
+                progress_callback(
+                    f"Đang xử lý batch {batch_index + 1}/{len(batches)}...",
+                    int(((batch_index) / len(batches)) * 100),
+                    {
+                        "phase": "writer_batch",
+                        "stage": "processing_batch",
+                        "batch_index": batch_index,
+                        "total_batches": len(batches),
+                    },
+                )
+
+            # Prepare frames data for batch
+            frames_data = []
+            for vision_result in batch_frames:
+                frame_index = vision_result.get('frame_index', 0)
+                page_visual_reading = vision_result.get('page_visual_reading', {})
+                classified_text_blocks = vision_result.get('classified_text_blocks', [])
+
+                frames_data.append({
+                    'frame_index': frame_index,
+                    'page_visual_reading': page_visual_reading,
+                    'classified_text_blocks': classified_text_blocks,
+                })
+
+            # Run batch writer with retry
+            max_retries = 3
+            batch_results = []  # Accumulate results across retries
+
+            for attempt in range(1, max_retries + 1):
+                try:
+                    batch_result = self._run_batch_narration_writer(
+                        frames_data=frames_data,
+                        chapter_rag=chapter_rag,
+                        chapter_outline=chapter_outline,
+                        chapter_reference_lock=chapter_reference_lock,
+                        batch_size=len(frames_data),
+                        story_name=story_runtime.get('story_name', ''),
+                        story_context=story_runtime,
+                        project_context=project_context,
+                        identity_sheet=identity_sheet,
+                        working_state=working_state,
+                    )
+
+                    # Accumulate successful results
+                    batch_results.extend(batch_result.get('results', []))
+
+                    # Check for missing frames
+                    missing_frames = batch_result.get('missing_frames', [])
+                    if missing_frames and attempt < max_retries:
+                        self.logger.warning(
+                            f"writer_phase_batch:missing_frames batch={batch_index} "
+                            f"attempt={attempt} missing={missing_frames}"
+                        )
+
+                        # Retry only missing frames
+                        frames_data = [
+                            fd for fd in frames_data
+                            if fd['frame_index'] in missing_frames
+                        ]
+                        continue
+
+                    # Success - all frames processed
+                    break
+
+                except Exception as e:
+                    self.logger.error(
+                        f"writer_phase_batch:batch_failed batch={batch_index} "
+                        f"attempt={attempt} error={e}"
+                    )
+
+                    if attempt >= max_retries:
+                        break
+
+            # Collect all accumulated results
+            all_results.extend(batch_results)
+
+            if progress_callback:
+                progress_callback(
+                    f"Đã xử lý batch {batch_index + 1}/{len(batches)}",
+                    int(((batch_index + 1) / len(batches)) * 100),
+                    {
+                        "phase": "writer_batch",
+                        "stage": "batch_completed",
+                        "batch_index": batch_index,
+                        "total_batches": len(batches),
+                        "results_count": len(all_results),
+                    },
+                )
+
+        # Sort by frame_index
+        all_results.sort(key=lambda x: x.get('frame_index', 0))
+
+        self.logger.info(
+            f"writer_phase_batch:complete total_frames={len(vision_results)} "
+            f"results={len(all_results)}"
+        )
+
+        return all_results

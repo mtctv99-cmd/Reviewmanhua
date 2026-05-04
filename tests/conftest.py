@@ -4,6 +4,7 @@ Test configuration and fixtures for MK Studio backend.
 This module provides pytest configuration and common fixtures
 for testing backend services.
 """
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -44,7 +45,7 @@ def mock_settings(tmp_path):
         ...     pass
     """
     settings_file = tmp_path / "settings.json"
-    settings_file.write_text('{}')
+    settings_file.write_text("{}")
     return str(settings_file)
 
 
@@ -63,14 +64,6 @@ def sample_project_data():
     """
     return {
         "name": "Test Project",
-        "frames": [
-            {
-                "image": "test_image.jpg",
-                "text": "Test text",
-                "status": "pending"
-            }
-        ],
-        "metadata": {
-            "created_at": "2026-03-26T03:30:00Z"
-        }
+        "frames": [{"image": "test_image.jpg", "text": "Test text", "status": "pending"}],
+        "metadata": {"created_at": "2026-03-26T03:30:00Z"},
     }

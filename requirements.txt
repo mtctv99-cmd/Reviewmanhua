@@ -1,7 +1,30 @@
-PyQt5
-requests
-pillow
-psutil
-fastapi
-uvicorn
-playwright
+# MK Studio — backend Python 3.11+
+# Khuyến nghị: python -m venv .venv  rồi cài trong venv để tránh xung đột với gói global.
+# pip install -r requirements.txt
+# playwright install chromium
+
+# --- API ---
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.0.0
+
+# --- HTTP / client ---
+requests>=2.31.0
+
+# --- Ảnh & xử lý số (crop AI, ghép ảnh) ---
+pillow>=10.0.0
+numpy>=1.26.0
+
+# --- Hệ thống ---
+psutil>=5.9.0
+
+# --- Tải chương (headless browser) ---
+playwright>=1.49.0
+DrissionPage>=4.1.0
+
+# --- Embedding local (theo cài đặt AI; tải ONNX lần đầu) ---
+fastembed>=0.4.0
+
+# --- TTS (VBee / Edge / Google — khi bật tính năng) ---
+edge-tts
+gTTS

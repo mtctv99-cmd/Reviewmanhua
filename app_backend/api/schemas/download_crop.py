@@ -9,16 +9,33 @@ class CreateDownloadCropSessionRequest(BaseModel):
     launch_origin: Literal["start_screen", "editor"] = "start_screen"
 
 
+class CreateDownloadSeriesRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=512)
+    source_url: str = Field(..., min_length=1)
+
+
+class UpdateDownloadSeriesLinkRequest(BaseModel):
+    source_url: str = Field(..., min_length=1)
+
+
 class DownloadCropLoadFromDirRequest(BaseModel):
     source_dir: str = Field(..., min_length=1)
 
 
+class CreateProjectDownloadCropSessionRequest(BaseModel):
+    launch_origin: Literal["start_screen", "editor"] = "editor"
+    source_dir: str = Field(..., min_length=1)
+    save_dir: str = Field(..., min_length=1)
+
+
 class DownloadCropDownloadRequest(BaseModel):
     source_url: str = Field(..., min_length=1)
+    series_id: str | None = None
     auto_next: int = Field(default=0, ge=0, le=50)
     headless: bool = False
     allow_url_increment: bool = True
-    advanced_mode: bool = False
+    # Dán chuỗi Cookie từ trình duyệt (sau khi đã tick Cloudflare trên Chrome) — áp dụng cho happymh.com
+    browser_cookie_header: str | None = Field(default=None, max_length=16384)
 
 
 class DownloadCropBlurArea(BaseModel):
@@ -31,6 +48,15 @@ class DownloadCropSaveRequest(BaseModel):
     cuts: list[int] = Field(default_factory=list)
     excluded_sections: list[int] = Field(default_factory=list)
     blur_areas: list[DownloadCropBlurArea] = Field(default_factory=list)
+
+
+class DownloadCropSaveDirRequest(BaseModel):
+    save_dir: str = Field(..., min_length=1)
+
+
+class LinkProjectDownloadCropSessionRequest(BaseModel):
+    save_dir: str | None = None
+    session_name: str | None = None
 
 
 class DownloadCropDraftRequest(BaseModel):
@@ -67,3 +93,13 @@ class DownloadCropFinalizeRequest(BaseModel):
     save_dir: str | None = None
     project_name: str | None = None
     project_path: str | None = None
+    story_id: str | None = None
+
+
+class DownloadCropFeedbackRequest(BaseModel):
+    """User feedback về AI suggestions để cải thiện model."""
+
+    ai_excluded: list[int] = Field(default_factory=list, description="Sections mà AI gợi ý loại bỏ")
+    user_excluded: list[int] = Field(
+        default_factory=list, description="Sections mà user thực tế loại bỏ"
+    )

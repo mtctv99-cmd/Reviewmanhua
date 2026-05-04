@@ -1,17 +1,21 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app_backend.api.deps import get_container
 from app_backend.api.schemas.common import ApiResponse
 from app_backend.api.schemas.projects import (
     CloseProjectRequest,
     CreateProjectRequest,
+    InsertFrameRequest,
     ImportMediaRequest,
     ImportTextRequest,
     OpenProjectRequest,
     ReorderFramesRequest,
     SaveProjectRequest,
+    UpdateCurrentProjectStoryRequest,
     UpdateFrameRequest,
+    UpdateProjectContextSettingsRequest,
 )
+from app_backend.services.image_optimizer import get_image_optimizer
 from app_backend.services.service_container import ServiceContainer
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -31,6 +35,37 @@ def get_current_project(
     return ApiResponse(data=container.project_service.get_current_project_summary())
 
 
+@router.get("/current/context-settings", response_model=ApiResponse)
+def get_current_project_context_settings(
+    container: ServiceContainer = Depends(get_container),
+) -> ApiResponse:
+    return ApiResponse(data=container.project_service.get_context_settings())
+
+
+@router.patch("/current/context-settings", response_model=ApiResponse)
+def update_current_project_context_settings(
+    payload: UpdateProjectContextSettingsRequest,
+    container: ServiceContainer = Depends(get_container),
+) -> ApiResponse:
+    return ApiResponse(
+        data=container.project_service.update_context_settings(
+            session_window_size=payload.session_window_size
+        )
+    )
+
+
+@router.patch("/current/story-context", response_model=ApiResponse)
+def update_current_project_story_context(
+    payload: UpdateCurrentProjectStoryRequest,
+    container: ServiceContainer = Depends(get_container),
+) -> ApiResponse:
+    return ApiResponse(
+        data=container.project_service.update_current_project_story_context(
+            story_id=payload.story_id
+        )
+    )
+
+
 @router.post("/open", response_model=ApiResponse)
 def open_project(
     payload: OpenProjectRequest,
@@ -45,7 +80,11 @@ def create_project(
     payload: CreateProjectRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
-    project = container.project_service.create_project(payload.name, payload.path)
+    project = container.project_service.create_project(
+        payload.name,
+        payload.path,
+        story_id=(payload.story_id or "").strip() or None,
+    )
     return ApiResponse(data=project)
 
 
@@ -62,9 +101,22 @@ def close_project(
     payload: CloseProjectRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
-    if payload.save_changes:
-        container.project_service.save_project(None)
-    return ApiResponse(data=container.project_service.close_project())
+    return ApiResponse(
+        data=container.project_service.close_project(save_changes=payload.save_changes)
+    )
+
+
+@router.post("/cleanup-cache", response_model=ApiResponse)
+def cleanup_cache(
+    container: ServiceContainer = Depends(get_container),
+) -> ApiResponse:
+    """Clear thumbnail and optimization cache to free up memory."""
+    try:
+        optimizer = get_image_optimizer()
+        cleared = optimizer.clear_cache()
+        return ApiResponse(data={"cleared_items": cleared, "status": "success"})
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Cleanup failed: {str(e)}")
 
 
 @router.get("/current/frames", response_model=ApiResponse)
@@ -72,6 +124,16 @@ def list_frames(
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
     return ApiResponse(data=container.project_service.list_frames())
+
+
+@router.get("/current/frames/paginated", response_model=ApiResponse)
+def list_frames_paginated(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=500),
+    container: ServiceContainer = Depends(get_container),
+) -> ApiResponse:
+    """Lấy frames với pagination support"""
+    return ApiResponse(data=container.project_service.list_frames_paginated(skip, limit))
 
 
 @router.get("/current/frames/{frame_index}", response_model=ApiResponse)
@@ -85,13 +147,23 @@ def get_frame(
     return ApiResponse(data=frame)
 
 
+@router.post("/current/frames", response_model=ApiResponse)
+def insert_frame(
+    payload: InsertFrameRequest,
+    container: ServiceContainer = Depends(get_container),
+) -> ApiResponse:
+    return ApiResponse(data=container.project_service.insert_frame(payload.insert_at))
+
+
 @router.patch("/current/frames/{frame_index}", response_model=ApiResponse)
 def update_frame(
     frame_index: int,
     payload: UpdateFrameRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
-    frame = container.project_service.update_frame(frame_index, payload.model_dump())
+    frame = container.project_service.update_frame(
+        frame_index, payload.model_dump(exclude_unset=True)
+    )
     if frame is None:
         raise HTTPException(status_code=404, detail="frame_not_found")
     return ApiResponse(data=frame)
@@ -155,3 +227,24 @@ def delete_frame(
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
     return ApiResponse(data=container.project_service.delete_frame(frame_index))
+
+
+@router.post("/current/frames/clear-all", response_model=ApiResponse)
+def clear_all_frames(
+    container: ServiceContainer = Depends(get_container),
+) -> ApiResponse:
+    return ApiResponse(data=container.project_service.clear_all_frames())
+
+
+@router.post("/current/undo", response_model=ApiResponse)
+def undo_project(
+    container: ServiceContainer = Depends(get_container),
+) -> ApiResponse:
+    return ApiResponse(data=container.project_service.undo())
+
+
+@router.post("/current/redo", response_model=ApiResponse)
+def redo_project(
+    container: ServiceContainer = Depends(get_container),
+) -> ApiResponse:
+    return ApiResponse(data=container.project_service.redo())

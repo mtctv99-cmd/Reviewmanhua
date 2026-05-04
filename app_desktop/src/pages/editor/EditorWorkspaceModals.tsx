@@ -1,0 +1,393 @@
+import { Button, ConfirmModal, Modal } from "../../components/ui";
+import { RenderSettingsModal } from "../../features/render/RenderSettingsModal";
+import { StoryMemoryModal } from "../../features/storyMemory/StoryMemoryModal";
+import { TtsModal } from "../../features/tts/TtsModal";
+import type { Frame, AISettings, AIModelRoles, AISettingsTestResult, MemoryRagSettings } from "./editorTypes";
+import { EditorAISettingsModal } from "./EditorAISettingsModal";
+
+type RenderVideoProgressDetail = {
+  current?: number;
+  total_frames?: number;
+  frame_index?: number;
+  reused_existing?: number;
+  generated?: number;
+  skipped?: number;
+  tts_action?: string;
+  tts_attempt?: number;
+  tts_max_attempts?: number;
+  phase?: string;
+  stage?: string;
+  message?: string;
+  audio_path?: string;
+  segments?: number;
+};
+
+type RenderVideoJobState = {
+  pct: number;
+  message: string;
+  detail?: RenderVideoProgressDetail | null;
+  error?: string | null;
+};
+
+type EditorWorkspaceModalsProps = {
+  showTtsModal: boolean;
+  setShowTtsModal: React.Dispatch<React.SetStateAction<boolean>>;
+  showStoryMemoryModal: boolean;
+  setShowStoryMemoryModal: React.Dispatch<React.SetStateAction<boolean>>;
+  showRenderSettingsModal: boolean;
+  setShowRenderSettingsModal: React.Dispatch<React.SetStateAction<boolean>>;
+  frames: Frame[];
+  refreshWorkspaceState: (forceFresh?: boolean, clearDrafts?: boolean) => Promise<void>;
+  canRenderVideo: boolean;
+  handleRenderVideo: () => Promise<void>;
+  renderVideoJob: RenderVideoJobState | null;
+  setRenderVideoJob: React.Dispatch<React.SetStateAction<RenderVideoJobState | null>>;
+  renderVideoJobIdRef: React.MutableRefObject<string | null>;
+  showAISettingsModal: boolean;
+  closeAISettingsModal: () => void;
+  aiSettings: AISettings;
+  availableModels: string[];
+  aiSettingsLoading: boolean;
+  aiSettingsSaving: boolean;
+  aiSettingsTesting: boolean;
+  aiTransportInfo: string | null;
+  aiModelsStatus: string;
+  aiModelsStatusTone: "neutral" | "success" | "error";
+  aiConnecting: boolean;
+  aiTestResult: AISettingsTestResult | null;
+  aiSettingsSaveBlockReason: string | null;
+  handleAISettingsFieldChange: <K extends "provider_name" | "base_url" | "api_key" | "transport_override" | "fallback_model" | "auto_fallback" | "reviewer_max_chars">(field: K, value: AISettings[K]) => void;
+  handleMemoryRagFieldChange: <K extends keyof MemoryRagSettings>(field: K, value: MemoryRagSettings[K]) => void;
+  handleAIModelFieldChange: (field: keyof AIModelRoles, value: string) => void;
+  handleConnectProvider: () => Promise<void>;
+  handleSaveAISettings: (saveBlockReason: string | null) => Promise<void>;
+  handleTestAISettings: () => Promise<void>;
+  frameDeletePending: number | null;
+  setFrameDeletePending: React.Dispatch<React.SetStateAction<number | null>>;
+  confirmDeleteFrame: () => Promise<void>;
+  clearAllPending: boolean;
+  setClearAllPending: React.Dispatch<React.SetStateAction<boolean>>;
+  confirmClearAllFrames: () => Promise<void>;
+  closeProjectDiscardPending: boolean;
+  setCloseProjectDiscardPending: React.Dispatch<React.SetStateAction<boolean>>;
+  handleDiscardCloseProject: () => Promise<void>;
+  setStatusText: React.Dispatch<React.SetStateAction<string>>;
+  showBatchRunChoiceModal: boolean;
+  setShowBatchRunChoiceModal: React.Dispatch<React.SetStateAction<boolean>>;
+  batchRunChoiceAutoRender: boolean;
+  continueReviewStartIndex: number | null;
+  queueBatchRun: (options?: {
+    continueReview?: boolean;
+    force?: boolean;
+    startFrameIndex?: number;
+    renderAfterComplete?: boolean;
+  }) => Promise<void>;
+};
+
+function getRenderFrameNumber(detail: RenderVideoProgressDetail): number | null {
+  if (typeof detail.current === "number" && detail.current > 0) {
+    return detail.current;
+  }
+  if (typeof detail.frame_index === "number" && detail.frame_index >= 0) {
+    return detail.frame_index + 1;
+  }
+  return null;
+}
+
+function formatTtsCounters(detail: RenderVideoProgressDetail): string | null {
+  const hasCounters =
+    typeof detail.reused_existing === "number" ||
+    typeof detail.generated === "number" ||
+    typeof detail.skipped === "number";
+  if (!hasCounters) {
+    return null;
+  }
+  return `dùng lại ${detail.reused_existing ?? 0}, tạo mới ${detail.generated ?? 0}, bỏ qua ${
+    detail.skipped ?? 0
+  }`;
+}
+
+export function buildRenderVideoProgressDetailText(detail: RenderVideoProgressDetail | null | undefined): string {
+  if (!detail) {
+    return "";
+  }
+
+  const frameNumber = getRenderFrameNumber(detail);
+  const frameText = frameNumber
+    ? `frame ${frameNumber}${detail.total_frames ? `/${detail.total_frames}` : ""}`
+    : "";
+  const counters = formatTtsCounters(detail);
+  const action = detail.tts_action ?? detail.phase ?? detail.stage ?? "";
+
+  if (action === "generating") {
+    const attempts =
+      detail.tts_attempt && detail.tts_max_attempts
+        ? ` lần ${detail.tts_attempt}/${detail.tts_max_attempts}`
+        : "";
+    return `Đang tạo audio ${frameText || "hiện tại"}${attempts}. ${
+      counters ? `Đã ${counters}; ` : ""
+    }file mới sẽ hiện sau khi frame này xong.`;
+  }
+
+  if (action === "generated") {
+    return `Đã tạo audio ${frameText || "hiện tại"}. ${counters ? `Tổng: ${counters}.` : ""}`;
+  }
+
+  if (action === "reused") {
+    return `Đã có audio ${frameText || "hiện tại"}. ${counters ? `Tổng: ${counters}.` : ""}`;
+  }
+
+  if (action === "tts_completed") {
+    return `TTS xong${detail.total_frames ? ` ${detail.total_frames} frame` : ""}. ${
+      counters ? `Tổng: ${counters}.` : ""
+    }`;
+  }
+
+  if (action.includes("concat") || action.includes("render")) {
+    const segments = typeof detail.segments === "number" ? detail.segments : detail.total_frames;
+    return `Đang ghép video${segments ? ` từ ${segments} đoạn` : ""}${
+      typeof detail.skipped === "number" ? `, bỏ qua ${detail.skipped}` : ""
+    }.`;
+  }
+
+  if (frameText || counters) {
+    return `${frameText ? `Đang xử lý ${frameText}. ` : ""}${counters ? `TTS: ${counters}.` : ""}`;
+  }
+
+  return detail.message ?? "";
+}
+
+export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
+  const {
+    showTtsModal,
+    setShowTtsModal,
+    showStoryMemoryModal,
+    setShowStoryMemoryModal,
+    showRenderSettingsModal,
+    setShowRenderSettingsModal,
+    frames,
+    refreshWorkspaceState,
+    canRenderVideo,
+    handleRenderVideo,
+    renderVideoJob,
+    setRenderVideoJob,
+    renderVideoJobIdRef,
+    showAISettingsModal,
+    closeAISettingsModal,
+    aiSettings,
+    availableModels,
+    aiSettingsLoading,
+    aiSettingsSaving,
+    aiSettingsTesting,
+    aiTransportInfo,
+    aiModelsStatus,
+    aiModelsStatusTone,
+    aiConnecting,
+    aiTestResult,
+    aiSettingsSaveBlockReason,
+    handleAISettingsFieldChange,
+    handleMemoryRagFieldChange,
+    handleAIModelFieldChange,
+    handleConnectProvider,
+    handleSaveAISettings,
+    handleTestAISettings,
+    frameDeletePending,
+    setFrameDeletePending,
+    confirmDeleteFrame,
+    clearAllPending,
+    setClearAllPending,
+    confirmClearAllFrames,
+    closeProjectDiscardPending,
+    setCloseProjectDiscardPending,
+    handleDiscardCloseProject,
+    setStatusText,
+    showBatchRunChoiceModal,
+    setShowBatchRunChoiceModal,
+    batchRunChoiceAutoRender,
+    continueReviewStartIndex,
+    queueBatchRun,
+  } = props;
+
+  const runBatchFromChoice = (options: { continueReview?: boolean; force?: boolean; startFrameIndex?: number }) => {
+    setShowBatchRunChoiceModal(false);
+    void queueBatchRun({ ...options, renderAfterComplete: batchRunChoiceAutoRender });
+  };
+  const renderVideoDetailText = buildRenderVideoProgressDetailText(renderVideoJob?.detail);
+
+  return (
+    <>
+      <TtsModal
+        open={showTtsModal}
+        onClose={() => setShowTtsModal(false)}
+        frames={frames.map((f) => ({ index: f.index, text: f.text }))}
+        onCompleted={() => void refreshWorkspaceState()}
+      />
+
+      <StoryMemoryModal
+        open={showStoryMemoryModal}
+        onClose={() => setShowStoryMemoryModal(false)}
+        useCurrentProject
+      />
+
+      <RenderSettingsModal
+        open={showRenderSettingsModal}
+        onClose={() => setShowRenderSettingsModal(false)}
+        frames={frames.map((f) => ({ index: f.index, text: f.text }))}
+        canRender={canRenderVideo}
+        onRenderStarted={() => void handleRenderVideo()}
+        onOpenTtsSettings={async () => {
+          setShowRenderSettingsModal(false);
+          setShowTtsModal(true);
+        }}
+      />
+
+      <Modal
+        open={renderVideoJob !== null}
+        onClose={() => {
+          setRenderVideoJob(null);
+          renderVideoJobIdRef.current = null;
+        }}
+        panelClassName="render-video-progress-modal"
+        closeOnBackdropClick={(renderVideoJob?.pct ?? 0) >= 100 || Boolean(renderVideoJob?.error)}
+        ariaLabelledBy="render-video-progress-title"
+        canClose={() => (renderVideoJob?.pct ?? 0) >= 100 || Boolean(renderVideoJob?.error)}
+      >
+        <div className="modal-header render-video-progress-header">
+          <h2 id="render-video-progress-title" className="render-video-progress-title">
+            Đang render video
+          </h2>
+        </div>
+        <div className="modal-body render-video-progress-body">
+          {renderVideoJob?.error ? (
+            <p className="render-video-progress-err" role="alert">
+              {renderVideoJob.error}
+            </p>
+          ) : null}
+          <p className="render-video-progress-msg">{renderVideoJob?.message ?? "…"}</p>
+          {renderVideoDetailText ? (
+            <p className="render-video-progress-msg">
+              {renderVideoDetailText}
+            </p>
+          ) : null}
+          <progress
+            className="render-video-progress-bar"
+            max={100}
+            value={renderVideoJob?.pct ?? 0}
+            aria-valuenow={renderVideoJob?.pct ?? 0}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          />
+          <p className="render-video-progress-pct">{Math.round(renderVideoJob?.pct ?? 0)}%</p>
+        </div>
+      </Modal>
+
+      <EditorAISettingsModal
+        open={showAISettingsModal}
+        onClose={closeAISettingsModal}
+        aiSettings={aiSettings}
+        availableModels={availableModels}
+        aiSettingsLoading={aiSettingsLoading}
+        aiSettingsSaving={aiSettingsSaving}
+        aiSettingsTesting={aiSettingsTesting}
+        aiTransportInfo={aiTransportInfo}
+        aiModelsStatus={aiModelsStatus}
+        aiModelsStatusTone={aiModelsStatusTone}
+        aiConnecting={aiConnecting}
+        aiTestResult={aiTestResult}
+        aiSettingsSaveBlockReason={aiSettingsSaveBlockReason}
+        onFieldChange={handleAISettingsFieldChange}
+        onMemoryRagFieldChange={handleMemoryRagFieldChange}
+        onModelFieldChange={handleAIModelFieldChange}
+        onConnectProvider={() => void handleConnectProvider()}
+        onSave={() => void handleSaveAISettings(aiSettingsSaveBlockReason)}
+        onTest={() => void handleTestAISettings()}
+      />
+
+      <ConfirmModal
+        open={frameDeletePending !== null}
+        title="Xóa dòng"
+        message="Xóa dòng này?"
+        confirmLabel="Xóa"
+        cancelLabel="Hủy"
+        danger
+        onConfirm={() => void confirmDeleteFrame()}
+        onCancel={() => setFrameDeletePending(null)}
+      />
+
+      <ConfirmModal
+        open={clearAllPending}
+        title="Xóa nội dung dự án"
+        message="Xóa toàn bộ dòng (mọi ảnh và văn bản) khỏi dự án này?"
+        confirmLabel="Xóa hết"
+        cancelLabel="Hủy"
+        danger
+        onConfirm={() => void confirmClearAllFrames()}
+        onCancel={() => setClearAllPending(false)}
+      />
+
+      <ConfirmModal
+        open={closeProjectDiscardPending}
+        title="Đóng project chưa lưu"
+        message="Project này chưa có file .mk để lưu. Bạn có muốn đóng và bỏ các thay đổi hiện tại không?"
+        confirmLabel="Đóng không lưu"
+        cancelLabel="Ở lại"
+        danger
+        onConfirm={() => void handleDiscardCloseProject()}
+        onCancel={() => {
+          setCloseProjectDiscardPending(false);
+          setStatusText("Đã hủy đóng project.");
+        }}
+      />
+
+      <Modal
+        open={showBatchRunChoiceModal}
+        onClose={() => setShowBatchRunChoiceModal(false)}
+        panelClassName="confirm-modal-panel"
+        ariaLabelledBy="batch-run-choice-title"
+      >
+        <div className="modal-header">
+          <h2 id="batch-run-choice-title">
+            {batchRunChoiceAutoRender ? "Run all với project đã có dữ liệu" : "Project đã có dữ liệu"}
+          </h2>
+          <button
+            type="button"
+            className="close-btn modal-close"
+            onClick={() => setShowBatchRunChoiceModal(false)}
+            aria-label="Đóng"
+          >
+            ×
+          </button>
+        </div>
+        <div className="modal-body">
+          <p className="confirm-modal-message">Project này đã có text ở một hoặc nhiều frame.</p>
+          <p className="confirm-modal-message">
+            {continueReviewStartIndex !== null
+              ? `Bạn muốn chạy các frame chưa xử lý từ frame ${continueReviewStartIndex + 1}, hay chạy lại toàn bộ từ đầu?`
+              : "Hiện không còn frame có ảnh và ô chữ trống để tiếp tục, nên bạn chỉ có thể chạy lại toàn bộ từ đầu."}
+          </p>
+          {batchRunChoiceAutoRender ? (
+            <p className="confirm-modal-message">
+              Sau khi batch hoàn tất, app sẽ tự render video bằng thiết lập render/TTS đã lưu.
+            </p>
+          ) : null}
+        </div>
+        <div className="modal-footer">
+          <Button variant="ghost" onClick={() => setShowBatchRunChoiceModal(false)}>
+            Hủy
+          </Button>
+          {continueReviewStartIndex !== null ? (
+            <Button
+              variant="secondary"
+              onClick={() => runBatchFromChoice({ continueReview: true, force: false })}
+            >
+              {batchRunChoiceAutoRender ? "Chạy tiếp rồi render" : "Chạy frame chưa xử lý"}
+            </Button>
+          ) : null}
+          <Button variant="primary" onClick={() => runBatchFromChoice({ force: true, startFrameIndex: 0 })}>
+            {batchRunChoiceAutoRender ? "Chạy lại rồi render" : "Chạy lại từ đầu"}
+          </Button>
+        </div>
+      </Modal>
+    </>
+  );
+}

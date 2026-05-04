@@ -1,5 +1,8 @@
 ## AI Settings Modal
 
+> Historical note: tài liệu này đã cũ và bị supersede bởi AI settings mental model hiện tại (`main_model`, `embedding`, `crop_model`). Chỉ giữ lại để tham chiếu lịch sử refactor.
+
+
 Date: 2026-03-22
 
 ### Goal

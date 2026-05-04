@@ -1,0 +1,647 @@
+# PHÂN TÍCH SỐ BƯỚC TRONG BATCH PROCESSING - MK STUDIO
+
+## TÓM TẮT NHANH
+Batch processing có **11 BƯỚC CHÍNH** (stages) cho mỗi frame, được thực thi tuần tự.
+
+---
+
+## CÁC BƯỚC CHI TIẾT
+
+### BƯỚC 0: INITIALIZATION (Trước khi xử lý frames)
+**Mục đích:** Chuẩn bị môi trường và dữ liệu cần thiết
+
+**Các thao tác:**
+1. Load toàn bộ frames từ project
+   ```python
+   rows = self.project_manager.get_project_data()
+   total = len(rows)
+   ```
+
+2. Kiểm tra cancel request
+   ```python
+   if callable(cancel_check) and cancel_check():
+       return cancelled_result
+   ```
+
+3. Ensure story binding
+   ```python
+   story_runtime = self._ensure_story_binding()
+   # - Tạo/bind story context
+   # - Ensure chapter exists
+   # - Link project với story database
+   ```
+
+4. Build character registry (QUAN TRỌNG)
+   ```python
+   character_registry = self._ensure_character_registry(
+       rows=rows,
+       story_runtime=story_runtime,
+       force=force,
+       progress_callback=progress_callback,
+   )
+   ```
+   - Phân tích toàn bộ frames để detect characters
+   - Xây dựng character database
+   - Nếu provider blocked ở đây → dừng toàn bộ batch
+
+**Thời gian ước tính:** 5-30 giây (tùy số lượng frames)
+
+---
+
+### BƯỚC 1: frame_gatekeeper
+**Stage:** `frame_gatekeeper`
+**Mục đích:** Kiểm tra điều kiện cơ bản của frame
+
+**Các thao tác:**
+- Kiểm tra có image không
+  ```python
+  if not image_path:
+      return skipped_no_image
+  ```
+- Kiểm tra đã có text chưa (nếu không force)
+  ```python
+  if existing_text and not force:
+      return skipped_completed
+  ```
+- Load working state và context window
+- Build session window (5 frames trước đó)
+- Build recent narrations (8 narrations gần nhất)
+
+**Output:** Quyết định có xử lý frame này không
+
+**Thời gian:** < 0.1 giây
+
+---
+
+### BƯỚC 2: page_visual_reader
+**Stage:** `page_visual_reader`
+**Mục đích:** Đọc và hiểu nội dung hình ảnh
+
+**AI Model:** Vision model (main_model)
+
+**Input:**
+- Image path
+- Story context
+- Working state
+- Character registry
+- Session window
+- Recent narrations
+
+**Xử lý:**
+```python
+page_visual_reading = self._run_page_visual_reader(
+    image_path=image_path,
+    story_name=story_runtime["story_name"],
+    frame_index=row_index,
+    total_frames=len(rows),
+    story_context=story_runtime["story_context"],
+    working_state=working_state,
+    registry=registry,
+    session_window=session_window,
+    recent_narrations=recent_narrations,
+)
+```
+
+**Output:**
+```python
+{
+    "visual_reading": "Mô tả chi tiết cảnh",
+    "panel_walkthrough": [...],
+    "visual_entities": [...],
+    "story_interpretation": {
+        "what_is_happening": "...",
+        "focus": "...",
+        "main_visible": bool,
+        "confidence": float
+    }
+}
+```
+
+**Thời gian:** 2-5 giây (AI call)
+
+---
+
+### BƯỚC 3: text_classifier
+**Stage:** `text_classifier`
+**Mục đích:** Phân loại và dịch text trong ảnh
+
+**AI Model:** Vision model (main_model)
+
+**Input:**
+- Image path
+- Page visual reading
+- Character registry
+
+**Xử lý:**
+```python
+classified_text_blocks = self._run_text_classifier(
+    image_path=image_path,
+    story_name=story_runtime["story_name"],
+    frame_index=row_index,
+    total_frames=len(rows),
+    registry=registry,
+    page_visual_reading=page_visual_reading,
+)
+```
+
+**Output:**
+```python
+[
+    {
+        "block_type": "speech_bubble" | "thought_bubble" | "narration_box" | ...,
+        "raw_text": "Text gốc",
+        "translated_text": "Text đã dịch",
+        "story_role": "dialogue" | "thought" | "narration" | ...,
+        "tts_include": bool,
+        "keep_as_quote": bool
+    },
+    ...
+]
+```
+
+**Thời gian:** 2-5 giây (AI call)
+
+---
+
+### BƯỚC 4: frame_evidence_extractor
+**Stage:** `frame_evidence_extractor`
+**Mục đích:** Trích xuất evidence và context từ frame
+
+**AI Model:** Vision model (main_model)
+
+**Sub-steps:**
+1. Build retrieval query từ visual reading + text blocks
+2. Retrieve memory documents (nếu enabled)
+   ```python
+   retrieved_docs_for_evidence = self._retrieve_memory(
+       story_id=story_runtime["story_id"],
+       query_text=evidence_retrieval_query,
+       stage="frame_evidence_extractor",
+       frame_index=row_index,
+   )
+   ```
+3. Run evidence extractor
+   ```python
+   evidence_packet = self._run_frame_evidence_extractor(
+       image_path=image_path,
+       story_name=story_runtime["story_name"],
+       frame_index=row_index,
+       total_frames=len(rows),
+       story_context=story_runtime["story_context"],
+       working_state=working_state,
+       registry=registry,
+       classified_text_blocks=classified_text_blocks,
+       recent_evidence=self._recent_evidence_packets(rows, row_index),
+       retrieved_docs=retrieved_docs_for_evidence,
+       page_visual_reading=page_visual_reading,
+   )
+   ```
+
+**Output:**
+```python
+{
+    "scene": "Mô tả scene",
+    "key_event": "Sự kiện chính",
+    "episodic_fact": "Fact để lưu vào memory",
+    "characters_present": [
+        {
+            "char_id": "...",
+            "action": "...",
+            "emotion": "..."
+        }
+    ],
+    "visual_entities": [...],
+    "confidence": float,
+    "uncertainty_notes": [...]
+}
+```
+
+**Thời gian:** 3-6 giây (AI call + memory retrieval)
+
+---
+
+### BƯỚC 5: continuity_resolver
+**Stage:** `continuity_resolver`
+**Mục đích:** Giải quyết continuity và enrich evidence
+
+**AI Model:** Main model (text-only)
+
+**Input:**
+- Evidence packet
+- Working state
+- Character registry
+- Recent narrations
+
+**Xử lý:**
+```python
+enriched_evidence, continuity_state = self._run_continuity_resolver(
+    evidence=evidence_packet,
+    working_state=working_state,
+    registry=registry,
+    recent_narrations=recent_narrations,
+)
+```
+
+**Output:**
+```python
+enriched_evidence = {
+    ...evidence_packet,
+    "continuity_hint": "Gợi ý về continuity",
+    "tension_shift": "...",
+    "pacing_note": "..."
+}
+
+continuity_state = {
+    ...working_state,
+    "current_plot": "Updated plot",
+    "active_characters": [...],
+    "tension_level": int
+}
+```
+
+**Thời gian:** 2-4 giây (AI call)
+
+---
+
+### BƯỚC 6: story_narration_writer
+**Stage:** `story_narration_writer`
+**Mục đích:** Viết narration text cho frame
+
+**AI Model:** Main model (narrator)
+
+**Sub-steps:**
+1. Derive frame facts từ evidence
+2. Derive story text payload
+3. Resolve character aliases
+4. Build retrieval query cho narration
+5. Retrieve memory documents
+   ```python
+   retrieved_docs_for_narration = self._retrieve_memory(
+       story_id=story_runtime["story_id"],
+       query_text=narration_retrieval_query,
+       stage="story_narration_writer",
+       frame_index=row_index,
+   )
+   ```
+6. Run narration writer
+   ```python
+   narration_packet_raw = self._run_story_narration_writer(
+       enriched_evidence=enriched_evidence,
+       story_name=story_runtime["story_name"],
+       frame_index=row_index,
+       total_frames=len(rows),
+       story_context=story_runtime["story_context"],
+       working_state=continuity_state,
+       recent_narrations=recent_narrations,
+       retrieved_docs=retrieved_docs_for_narration,
+   )
+   ```
+
+**Output:**
+```python
+{
+    "narration_text": "Text narration chính",
+    "composition_mode": "narration_only" | "quote_only" | "blended",
+    "chapter_line": "Dòng cho chapter script",
+    "episodic_fact": "Fact để lưu",
+    "style_notes": "...",
+    "recap_intent": "...",
+    "selected_text_extracts": [...],
+    "character_reference_policy": "..."
+}
+```
+
+**Thời gian:** 3-6 giây (AI call + memory retrieval)
+
+---
+
+### BƯỚC 7: tts_guard
+**Stage:** `tts_guard`
+**Mục đích:** Kiểm tra và clean narration text cho TTS
+
+**AI Model:** Main model (nếu cần)
+
+**Xử lý:**
+```python
+tts_guard = self._run_tts_guard(
+    narration_packet_raw.get("narration_text") or "",
+    narration_packet=narration_packet_raw,
+)
+```
+
+**Các kiểm tra:**
+- Remove CJK/Hangul characters
+- Remove machine labels
+- Check length (max reviewer_max_chars)
+- Check repeated openers
+- Validate composition mode
+- Clean và normalize text
+
+**Output:**
+```python
+{
+    "text": "Cleaned narration text",
+    "ai_used": bool,
+    "issues": [...],
+    "fixes_applied": [...]
+}
+```
+
+**Thời gian:** 0.5-3 giây (tùy có dùng AI không)
+
+---
+
+### BƯỚC 8: before_save (Validation)
+**Stage:** `before_save`
+**Mục đích:** Validate và prepare data trước khi save
+
+**Xử lý:**
+- Clean narration text
+  ```python
+  narration_text = _clean_narration_text(
+      tts_guard.get("text") or 
+      narration_packet_raw.get("narration_text") or ""
+  )
+  ```
+- Validate không empty
+- Build final narration packet
+- Build frame output object
+
+**Thời gian:** < 0.1 giây
+
+---
+
+### BƯỚC 9: save_results
+**Stage:** Không có stage riêng, là phần của completion
+**Mục đích:** Lưu kết quả vào database và cache
+
+**Xử lý:**
+1. Save cached frame agent result
+   ```python
+   self._save_cached_frame_agent_result(
+       row_index,
+       image_signature=image_signature,
+       evidence_packet=evidence_packet,
+       narration_packet=narration_packet,
+   )
+   ```
+
+2. Update row text
+   ```python
+   self._update_row_text(row_index, narration_text)
+   ```
+
+3. Update working state
+   ```python
+   next_state = self._update_working_state(
+       continuity_state,
+       row_index=row_index,
+       frame_facts=frame_facts,
+       frame_output=frame_output,
+       character_aliases=character_aliases,
+   )
+   ```
+
+4. Store chapter line
+   ```python
+   chapter_script, chapter_lines = self._store_chapter_line(
+       row_index,
+       frame_output.get("chapter_line") or narration_text,
+       next_state,
+       finalize=finalize_chapter,
+   )
+   ```
+
+5. Save episodic fact to memory
+   ```python
+   self._save_episodic_fact(
+       story_id=story_runtime["story_id"],
+       frame_id=frame_id,
+       fact_text=frame_output.get("episodic_fact") or narration_text,
+       metadata={...}
+   )
+   ```
+
+**Thời gian:** 0.5-1 giây
+
+---
+
+### BƯỚC 10: mark_completed
+**Stage:** `completed`
+**Mục đích:** Mark frame state as completed
+
+**Xử lý:**
+```python
+pipeline_state = {
+    "status": "completed",
+    "caption": narration_text,
+    "narration_text": narration_text,
+    "error": "",
+    "stage": "completed",
+    "pipeline_version": self.PIPELINE_VERSION,
+    "used_skills": used_skills,
+    "character_registry_snapshot": registry,
+    "page_visual_reading": page_visual_reading,
+    "classified_text_blocks": classified_text_blocks,
+    "enriched_evidence": enriched_evidence,
+    "evidence_packet": evidence_packet,
+    "narration_packet": narration_packet,
+    "tts_guard": tts_guard,
+    "retrieved_context_count": frame_output["retrieved_context_count"],
+    "frame_facts": frame_facts,
+    "story_text_payload": story_text_payload,
+    "character_aliases": character_aliases,
+    "working_state": next_state,
+    "chapter_script": chapter_script,
+    "chapter_script_line": frame_output.get("chapter_line") or narration_text,
+    "updated_at": _utc_now(),
+}
+self._mark_frame_state(row_index, pipeline_state)
+```
+
+**Thời gian:** < 0.1 giây
+
+---
+
+### BƯỚC 11: finalize_chapter (Sau khi xử lý tất cả frames)
+**Stage:** Không có stage riêng
+**Mục đích:** Finalize chapter script
+
+**Điều kiện:**
+```python
+should_finalize_chapter = (
+    completed > 0 and 
+    not cancelled and 
+    not provider_blocked_error
+)
+```
+
+**Xử lý:**
+```python
+if should_finalize_chapter:
+    self._finalize_chapter_script(working_state)
+```
+
+**Thời gian:** 0.5-2 giây
+
+---
+
+## TỔNG KẾT
+
+### Số bước cho MỖI FRAME:
+**11 bước chính:**
+1. frame_gatekeeper (< 0.1s)
+2. page_visual_reader (2-5s) ← AI
+3. text_classifier (2-5s) ← AI
+4. frame_evidence_extractor (3-6s) ← AI + Memory
+5. continuity_resolver (2-4s) ← AI
+6. story_narration_writer (3-6s) ← AI + Memory
+7. tts_guard (0.5-3s) ← AI optional
+8. before_save (< 0.1s)
+9. save_results (0.5-1s)
+10. mark_completed (< 0.1s)
+11. finalize_chapter (0.5-2s) ← Chỉ frame cuối
+
+### Thời gian ước tính cho 1 frame:
+- **Minimum:** ~13 giây (fast preset, no memory)
+- **Average:** ~20-30 giây (normal preset, with memory)
+- **Maximum:** ~45 giây (slow provider, retries)
+
+### Thời gian cho batch 100 frames:
+- **Sequential (hiện tại):** 33-75 phút
+- **Parallel 3 workers (đề xuất):** 11-25 phút
+- **Parallel 5 workers (đề xuất):** 7-15 phút
+
+### AI Calls per frame:
+- **Minimum:** 5 calls (no memory, no tts_guard AI)
+- **Average:** 7 calls (with memory, with tts_guard AI)
+- **Maximum:** 9 calls (with retries)
+
+### Memory Retrievals per frame:
+- **0-2 retrievals** (tùy memory_rag settings)
+- Evidence stage: 0-1 retrieval
+- Narration stage: 0-1 retrieval
+
+---
+
+## RETRY LOGIC
+
+### Frame-level retry:
+```python
+max_retries = self._max_frame_error_retries()  # Default: 1
+max_attempts = max_retries + 1  # Default: 2
+```
+
+**Retry flow:**
+1. Attempt 1: Normal processing
+2. If failed → Check if should retry
+3. If yes → Wait (exponential backoff)
+4. Attempt 2: Force=True processing
+5. If still failed → Mark as failed
+
+**Wait time:**
+- Rate limit: 30s base, max 120s
+- Other errors: 10s base, max 120s
+- Exponential: wait * retry_attempt
+
+### JSON repair retry:
+```python
+max_json_repair_attempts = 1  # Default
+```
+
+**Repair flow:**
+1. Parse JSON
+2. If truncated → Double token budget
+3. Retry with larger budget
+4. If still failed → Try salvage partial JSON
+
+---
+
+## CANCELLATION POINTS
+
+Cancel check được thực hiện tại **MỖI STAGE**:
+1. Before frame_gatekeeper
+2. Before page_visual_reader
+3. Before text_classifier
+4. Before frame_evidence_extractor
+5. Before continuity_resolver
+6. Before story_narration_writer
+7. Before tts_guard
+8. Before save
+
+**Total:** 8 cancellation points per frame
+
+---
+
+## PROGRESS REPORTING
+
+### Throttling:
+```python
+_PROGRESS_PUBLISH_INTERVAL_SEC = 1.0
+```
+
+### Progress structure:
+```python
+{
+    "phase": "running" | "failed" | "completed" | "cancelled",
+    "current": row_index + 1,
+    "current_frame": row_index + 1,
+    "frame_index": row_index,
+    "total_frames": total,
+    "stage": "stage_name",
+    "message": "descriptive message",
+    "provider_blocked": bool,
+    "error": "error message if any"
+}
+```
+
+### Update frequency:
+- Normal stages: Max 1 update/second
+- Terminal stages: Immediate update
+- Retry stages: Immediate update
+
+---
+
+## SKILLS TRACKING
+
+Mỗi frame track các skills đã sử dụng:
+```python
+used_skills = [
+    "page_visual_reader",
+    "text_classifier",
+    "memory_retriever",  # Optional
+    "frame_evidence_extractor",
+    "continuity_resolver",
+    "memory_retriever_writer",  # Optional
+    "story_narration_writer",
+    "tts_guard_ai",  # Or "tts_guard"
+    "chapter_writer"  # Only if finalize_chapter=True
+]
+```
+
+**Minimum skills:** 6
+**Maximum skills:** 9
+
+---
+
+## KẾT LUẬN
+
+Batch processing của MK Studio là một **pipeline phức tạp với 11 bước chính**, mỗi bước có vai trò rõ ràng:
+
+**Điểm mạnh:**
+- Separation of concerns tốt
+- Cancellation support ở mọi stage
+- Retry logic robust
+- Progress tracking chi tiết
+- Memory integration
+
+**Điểm yếu:**
+- Sequential processing → chậm
+- Nhiều AI calls → tốn thời gian
+- Không có checkpoint → không resume được
+
+**Khuyến nghị:**
+1. Implement parallel processing (3-5 workers)
+2. Add checkpoint system
+3. Optimize AI calls (batch/cache)
+4. Add progress estimation

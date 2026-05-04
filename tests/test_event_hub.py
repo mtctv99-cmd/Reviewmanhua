@@ -3,8 +3,11 @@ Tests for event hub functionality.
 
 Tests event publishing and streaming.
 """
-import pytest
+
 import asyncio
+
+import pytest
+
 from app_backend.events.hub import EventHub
 
 
@@ -12,7 +15,7 @@ def test_event_hub_initialization():
     """Test that EventHub initializes correctly."""
     hub = EventHub()
     assert hub is not None
-    assert hasattr(hub, '_subscribers')
+    assert hasattr(hub, "_subscribers")
 
 
 @pytest.mark.asyncio

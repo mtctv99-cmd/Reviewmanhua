@@ -1,12 +1,231 @@
 # Logic and Feature Changes
 
+> Note: đây là changelog lịch sử. Các entry cũ có thể chứa naming legacy đã bị supersede; khi cần current truth, ưu tiên code hiện tại, README, và `CLAUDE.md`.
+
+
 Keep entries short. Append one dated section whenever logic or features change.
+
+## 2026-05-03
+
+### Story Narration Length Guidance
+
+- Removed story-agent hard truncation by reviewer character budget. AI settings now only gives the writer/polish prompts a concise-length hint; backend keeps complete sentences and rejects overly expanded polish instead of cutting text mid-sentence.
+- Updated AI settings copy to show this as "gợi ý độ dài lời bình" so it no longer implies final frame text will be clipped by the app.
+
+### Editor Image Preview Loading
+
+- `/assets/preview` now runs in FastAPI's sync worker path instead of blocking the async event loop while PIL resizes images, so importing or scrolling many frames no longer stalls unrelated backend requests.
+- Editor frame media now uses original `/assets` files first and only falls back to `/assets/preview` if the original request fails, avoiding resize work on the first editor paint.
+- Large editor projects now use the existing `react-window` virtual frame list immediately, so only visible frame rows request image files instead of mounting hundreds of rows at once.
+- Visible virtualized images use eager loading and high fetch priority, while small non-virtual lists stay lazy.
+- Frame rows use `content-visibility: auto` to reduce offscreen layout/paint work.
+- The image optimizer no longer creates an extra child thread per resize and uses faster resize/save settings for preview fallbacks.
+
+## 2026-05-01
+
+### Legacy PyQt Cleanup
+
+- Removed unused PyQt error dialog/pixmap utilities and moved text import parsing into a pure backend module, so the desktop backend no longer depends on PyQt for `.txt`/`.srt` import.
+
+## 2026-04-28
+
+### Batch Run Stability
+
+- Delayed the frontend "run batch from start" reset until `/pipeline/run-batch` successfully enqueues, so a failed preflight or enqueue no longer wipes visible frame text and pipeline state.
+- Made `JobManager.retry()` reuse the current active pipeline job instead of spawning a second concurrent frame or batch retry against the shared pipeline runtime.
+- Batch now retries each failed frame up to 5 times by default, then stops the batch, marks remaining frames cancelled, and autosaves the project file when available.
+- Locked frame text editing while a pipeline job is active so live batch updates cannot race with user drafts and break the editor view.
+- Renamed the batch continue action to "Chạy frame chưa xử lý" to make rerunning only incomplete frames explicit.
+- Narrator now receives story state and recent chapter lines so later frames write as a connected video narration instead of isolated summaries.
+- Narration cleanup and prompts avoid generic "nhân vật" wording, preferring natural role/context terms such as "main", "thanh niên", "hắn ta", "cô ta", "ông ta", "ông lão", and "đối phương".
+- Backend lifespan now suppresses Windows client-disconnect `WinError 10054` tracebacks from SSE/browser resets while preserving other event-loop errors.
+- TTS generation now honors the selected engine strictly; unavailable F5/Edge/Google/Vbee setups fail with the selected engine's readiness reason instead of silently switching voices.
+- When F5 is selected and dependencies are missing, the backend now attempts to repair F5 inside the current app Python before failing, so installs target the same venv the backend actually uses.
+- F5 auto-repair first checks the base Python site-packages for an existing compatible F5 install before running pip, covering dev copies whose venv does not include packages already installed globally.
+- F5 ViVoice now reads reference audio through `soundfile` instead of `torchaudio`, avoiding TorchCodec/FFmpeg full-shared DLL failures on Windows while keeping the selected F5 engine.
+- F5 CLI fallback now runs through the project Python wrapper and patches F5's internal `torchaudio.load/info` calls to `soundfile`, preventing fallback from drifting to a global Python install and re-triggering TorchCodec.
+- F5 ViVoice now loads cached/local Vocos snapshots when present, so an existing `charactr/vocos-mel-24khz` cache is used without repeating the HuggingFace download path.
+- AI settings vision test now probes with a small real JPEG and a larger token budget instead of a 1x1 PNG, avoiding false failures from Gemini/Antigravity image validation.
+- Windows portable packaging now bumps the desktop patch version before every `pack:win` build, so each release artifact gets a distinct versioned filename.
+- Windows release builds now produce both portable and NSIS setup artifacts, giving clean Windows machines an installer with visible extraction/progress instead of a silent large portable startup.
+
+### Story Agent Frame Completion Fix
+
+- Removed the stale `story_text_payload` frame-state write left behind by refactoring the narration flow, so batch runs no longer crash with `NameError` after a frame finishes narration.
+
+## 2026-04-25
+
+### Story Narration Length Guard
+
+- Story-agent narration writer now soft-truncates overlong `narration_text` to the configured reviewer character limit before validation, so otherwise usable frame narration no longer fails hard on `narration_too_long` alone.
+- Added focused regression tests covering narration normalization and validation for this overlength case.
+
+## 2026-04-24
+
+### Editor Pipeline UI Sync Fixes
+
+- Editor frame patching now accepts `final_text` and `narration_text`, including fallback from nested `pipeline_state`, so completed pipeline jobs update the visible frame text more reliably.
+- Editor frame processing visuals now prefer the tracked processing index and fall back to only one backend `running` frame when live tracking is temporarily missing, preventing multiple rows from showing the batch-running effect at once.
+- Added focused frontend regression tests for editor frame patch extraction and single-row processing highlight behavior.
+
+## 2026-04-23
+
+### Editor And Story Agent Refactor
+
+- Split `EditorWorkspacePage.tsx` into focused editor modules for workspace data, autosave, pipeline jobs, project actions, AI settings, and modal composition so the page now acts primarily as a shell over editor-specific hooks and components.
+- Broke `StoryAgentRuntime` apart into domain mixins/modules for state, registry, text helpers, vision, evidence, narration, TTS guard, and cache/persistence while keeping the existing runtime contract and retry-oriented test coverage stable.
+
+### Refactor Verification Fixes
+
+- Fixed editor hook exports, desktop bridge guards, crop/download TypeScript contracts, and story-route ownership checks found during refactor review.
+- Made `app_backend` package import lazy so importing backend submodules no longer eagerly imports the FastAPI app factory and startup side effects.
+- Restored the editor batch-run choice flow so projects with existing text open the continue/rerun dialog instead of ignoring the button click.
+- Restored broken UI/backend contracts for TTS defaults and editor frame insertion, including safer frame selection after delete.
+- Fixed Story Memory tab reloads when switching story arcs and preserved the F5 ViVoice TTS engine through TTS/render settings.
+- Synced Electron's backend URL bridge with the actual spawned backend host/port so renderer fetches do not silently target the default port.
+- Removed the duplicate `/events/stream` registration so SSE lives in the dedicated events route only.
+
+## 2026-04-20
+
+### Story Agent Runtime Refactor
+
+- Extracted chapter-script state helpers from `story_agent_runtime.py` into `app_backend/services/story_agent/_state.py`, keeping `StoryAgentRuntime` as a compatibility façade with wrapper methods.
+- Added direct tests for chapter line loading/storing/finalization and chapter writer fallback behavior to keep the refactor safe and easier to extend.
+
+## 2026-04-20
+
+### Unified Story Runtime Naming
+
+- Removed the retired `app_backend.pipeline` pass-based prompt loader, old pass prompt files, stale BatchPipeline tests, and the unused `pipeline_engine.py` runtime so the active image-to-text flow has a single source of truth: `StoryAgentRuntime`.
+- Renamed active runtime/prompt preset labels to `story-agent-unified` / `*-unified-*` and changed default project pipeline settings away from old `*_v1` identifiers.
+- Renamed leftover runtime stage aliases away from `*_v2` wording so the active flow uses one canonical stage vocabulary.
+- Cleaned SQLite schema naming too: project bindings now use `project_path`, lore notes use `lore_docs`, and frame state uses `evidence_packet`; old local tables with retired column layouts are recreated cleanly on startup.
+- Upgraded the unified story runtime toward text-driven narration without adding new AI calls: text blocks now carry narrative weight/emotion/critical flags, evidence records text binding and usage strategy, the resolver builds a narration plan, and the writer must follow that plan while keeping the YouTube recap style.
+- Character registry bootstrap failures from temporary provider errors no longer stop the whole batch immediately; the run continues with an empty registry and only stops early if actual frame processing confirms the provider is blocked.
+
+### Story Agent Seven-stage Runtime
+
+- Upgraded the active StoryAgentRuntime from the two-pass flow to a seven-stage pipeline: character registry, frame gatekeeper, text classifier, evidence v2, continuity resolver, narration writer v2, and TTS guard.
+- Added v2 frame-state artifacts (`character_registry_snapshot`, `classified_text_blocks`, `evidence_packet_v2`, `enriched_evidence`, `narration_packet_v2`, `tts_guard`) while preserving legacy `caption`, `evidence_packet`, and `narration_packet` fields for the current editor UI.
+- Character registry is now built once per batch/single run before frame processing and reused across frames for stable names and safer speaker resolution.
+- Batch progress now reports per-frame stage names so the UI/job state can expose where the seven-stage run is currently working.
+- Added Story Memory RAG controls to AI settings and upgraded retrieval reranking with stage, frame proximity, character overlap, and doc-type weights.
+- Editor frame rows now show the active seven-stage step instead of a generic processing label.
+- Gemini native requests now map JSON mode to `responseMimeType: application/json` so structured story-agent stages do not fail on plain-text model output.
+- Removed the leftover mem0 startup/dependency path; editor memory controls now write manual notes into the built-in Story Memory RAG store.
+- Recent-project memory selection now passes stable project ids/paths so manual Story Memory notes bind to the right story arc.
+- Stage 1 character registry now reports `stage 1/7`, rehydrates its registry memory on reused runs, and falls back to an empty registry instead of failing the whole batch when registry JSON is unusable.
+- Story-agent image requests now compact panel images to bounded JPEG payloads, retry once with smaller image profiles on provider `413`, and sample only 8 registry frames by default to keep batch runs under router limits.
+- Auto transport detection now stops on non-retryable provider HTTP errors such as `413` instead of retrying the same GitHub/OpenAI model through Gemini-native endpoints.
+- JSON-mode chat requests now auto-inject a tiny `JSON object` instruction when prompts do not already contain the word `json`, matching strict GitHub/OpenAI-compatible router requirements.
+- Editor pipeline completion now refreshes frame rows from the backend after applying the quick job payload so generated text is not hidden by partial/stale local results.
+- Story-agent frame results now include `text` and `pipeline_state` in every completed, skipped, and failed branch; no-image frames are marked as skipped instead of lingering as running.
+- Narration writer output now targets action-first YouTube story recap prose: one smooth spoken paragraph, safer character references, selective quote/text extraction, and guards against analysis filler or label-style OCR output.
+- Narrative style validation now treats weak action-beat/quote-blending issues as repairable soft warnings after retry instead of failing otherwise usable frame narration.
+- Editor result text now auto-refreshes during and after batch/single-frame jobs by polling fresh frame rows, preferring terminal poll events over stale stream events, and clearing local draft text that could hide backend results.
+- Story-agent character references now prefer `thanh niên` over `chàng trai` in registry aliases, narration prompts, and final narration cleanup.
+
+### Pipeline Contract Cleanup
+
+- Removed legacy `polish_after_batch` from the public batch route/schema/job payload so the backend no longer accepts a flag that the runtime silently ignores.
+- Removed public `frames_per_vision_request` from AI settings load/save/test flows because the current story-agent runtime does not consume it anymore.
+- Kept backward compatibility for old persisted settings by stripping the retired field during normalization instead of crashing on older JSON.
+- Simplified the editor AI settings modal to expose only the AI options that still affect the active runtime.
+- Updated backend route/settings/job tests to match the cleaned contract and prevent the same UI/API drift from creeping back in.
+
+### AI/TTS Settings UI Cleanup
+
+- Moved Vbee API key editing out of AI settings and into the TTS tool where it is actually used.
+- Updated render settings so Vbee guidance opens the TTS tool instead of sending users back to AI settings.
+- Shortened AI settings copy and labels to focus on connection, model selection, crop model, and output length only.
+
+### Provider JSON Failure Handling
+
+- Stopped auto transport detection from switching to another provider profile after a real provider response fails JSON/content parsing.
+- The OpenAI-compatible client now records a transport as working only after the response body parses successfully.
+- Story-agent JSON parsing now accepts fenced or prefixed JSON so minor model formatting drift is repaired before a frame is marked failed.
+- Auto transport now resolves to one inferred API family per base URL, preventing GitHub/OpenAI-compatible rate limits from falling through to Gemini/Ollama endpoints.
+- Story-agent batch now fails fast on provider-blocking errors such as rate limit, quota, auth, missing model, and oversized payload instead of retrying every remaining frame.
+- Pipeline jobs now preserve failed runner results as failed jobs, so provider-blocked batches no longer appear as completed-with-empty-output.
+- Story-agent narration style now treats `main nhà ta` as the preferred recap phrase while filtering the meta phrase `nhân vật chính` out of final narration/caption text.
+
+## 2026-04-19
+
+### Story Agent Two-pass Narration
+
+- Refactored `StoryAgentRuntime` toward a two-pass quality-first flow: `evidence extractor -> narration writer` instead of the older one-shot narrator behavior.
+- Added validator-driven retries for both passes and explicitly disabled model fallback inside this runtime path so weak outputs now fail closed instead of silently degrading.
+- Standardized the new source-of-truth output as `narration_text`, while keeping legacy `caption` as a compatibility mirror for the current UI.
+- Added richer frame-state persistence with `evidence_packet` and `narration_packet`, while still deriving legacy-compatible `frame_facts` and `story_text_payload` for existing consumers.
+- Cleaned legacy naming in settings/UI/TTS paths so new flows now prefer `narration_writer` and `narration_text`, while older `final_text` / `caption` values remain read-only compatibility inputs.
+- Aligned the two-pass runtime with project context settings so `session_window_size` now truly controls short-term narration context, and clarified the AI settings copy to stop conflating context width with vision batch size.
+
+## 2026-04-09
+
+### AI Proxy Auto-Detect & Transport Override
+
+- AI settings now persist `transport_override` so the app can keep auto-detect by default and still let you force `OpenAI-compatible`, `Google Gemini`, or `Ollama` when a proxy needs manual help.
+- Upgraded the shared AI client to auto-try multiple transport styles for `load models`, `chat`, and `vision`, including native Gemini `generateContent` requests and Ollama `/api/chat` / `/api/tags` fallback.
+- Auto-detect now treats Google endpoints that expose an `/openai` path as OpenAI-compatible first, which keeps Google-hosted compatibility proxies and router layers from being misclassified as Gemini native.
+- AI settings UI now shows the latest detected proxy profile, sends the override on connect/save/test, and keeps the existing workflow of `URL + API key -> connect -> choose models -> test`.
+- Tightened connection testing so it reports detected transport capabilities instead of treating a plain root-path `HTTP 404` as a healthy provider.
+
+### Story Arc Management API
+
+- Added `PATCH /projects/current/story-context` so the currently open project can switch to an existing story arc and persist that binding back into the project file.
+- Added `DELETE /story/stories/{story_id}` with a safety check that refuses to delete a story arc while any project still binds to it.
+- Added SQLite cleanup for deleted story arcs so orphaned chapters, frames, memory docs, and vector chunks are removed together.
+- Added backend tests for switching the current project's story arc and for safe delete behavior when a story arc is bound versus unbound.
+
+### Context Settings UI Cleanup
+
+- Removed the duplicate `Thiết lập context` button from the editor `Công cụ` ribbon so context configuration now only appears under `Cài đặt`.
+- Refined the context modal into a single place for current-project short-term context settings, shared story arc selection, and deleting unused story arcs.
+
+### Vision-only Batch Setting
+
+- Added `frames_per_vision_request` to AI settings/runtime so vision analysis can run in chunks of `1|3|4|5` frames per request.
+- Kept narrator/output processing sequential per frame while adding batch-vision validation and per-chunk fallback to single-frame vision when a grouped response is invalid.
+- Updated versioning/caching so batch-vision runs invalidate stale output correctly and can reuse the right cache shape on reruns.
+
+## 2026-03-27
+
+### Card density & hover (desktop)
+
+- Tightened padding and gaps on start-screen rows, hero action cards, editor frame rows, settings/test cards, and shared `Card` / `EmptyState` components.
+- Richer hover feedback: subtle lift (`translateY`), accent-tinted borders, layered shadows, and icon-chip scale on interactive rows and primary/secondary hero buttons.
+
+### Modal / select UI primitives (desktop)
+
+- Added shared `Modal` (overlay + `useDialogA11y`), `ConfirmModal`, and `Select` (`modern-select`); global CSS aliases `modal-shell` / `modal-panel` / `modal-close` alongside existing `modal-overlay` / `close-btn`.
+- Refactored Start “Tạo dự án”, crop resume/import modals, and editor AI settings to use `Modal`; replaced `window.confirm` for frame delete with `ConfirmModal`; standardized download/crop actions on `Button`; removed unused duplicate `AISettingsModal.tsx`.
+
+### Story Review Balance Pass
+
+- Upgraded the story-agent narrator toward a stronger `caption kể chuyện` style so final frame text reads more like a short comic review caption and less like a dry OCR summary.
+- Added hidden runtime `prompt_versions` for analysis, narrator, and output composition so future prompt/style changes can invalidate stale AI output without breaking the visible settings UI.
+- Made frame analysis cache version-aware and made completed AI text skip logic smarter: current AI output is reused, older AI output can rerun automatically, and manual user edits are preserved instead of being overwritten.
+- Tightened final `caption + dialogue` composition so the caption stays in front and long translated dialogue is shortened before attachment, improving readability while keeping key story text.
+
+### Desktop UI Design System Pass
+
+- Added a small shared design-system layer for the desktop renderer with semantic surface, text, badge, focus, modal, and spacing tokens so new screens can reuse the same visual grammar instead of hard-coded one-off values.
+- Refined the Start screen to use the new card and typography system for hero actions, recent projects, tool rows, and the new-project modal so panel sizing, radius, spacing, and emphasis are visually consistent.
+- Refined the Editor ribbon, frame cards, AI settings modal, and context menu to follow the same tokenized surface, typography, and interaction rules while preserving the earlier frame-height guard that prevents image/text cells from collapsing.
+- Renamed an older duplicate ribbon style block to legacy-only selectors so it no longer overrides the active editor UI styles.
+
+## 2026-03-26
+
+### Editor Frame Height Guard
+
+- Added a stable minimum height for editor frame rows so image and text cells no longer collapse into thin horizontal strips when the editor grid recalculates layout.
+- Matched the media preview column and frame textarea with the same minimum-height floor to keep both sides visually aligned in the editor workspace.
 
 ## 2026-03-25
 
 ### Crop Generator (AI-assisted suggest)
 
-- Added `POST /workflows/download-crop/{session_id}/suggest`: heuristic cuts from thick horizontal whitespace, optional vision pass to suggest `excluded_sections` using configured API + **Crop agent** model.
+- Added `POST /workflows/download-crop/{session_id}/suggest`: heuristic cuts from thick horizontal whitespace, plus an optional AI-assisted analysis pass to suggest `excluded_sections`.
 - Settings: new model slot `crop_agent` (defaults to vision model); test connection includes vision check for this role.
 - Crop modal: **Generator** button applies suggested `cuts` and `excluded_sections` (user can still edit before save).
 - **Refine:** After whitespace detection, **merge** segments shorter than an adaptive min height and **split** oversized segments at internal whitespace (or midpoint). Vision runs in **batches of up to 8 section crops** (JPEG) instead of one shrunk full strip; response includes `meta` (`min_section_px`, `max_section_px`, `section_count`). Second **merge** pass after split avoids accidental tiny slices.
@@ -141,6 +360,11 @@ Keep entries short. Append one dated section whenever logic or features change.
 - The story agent now marks each frame as `running` and clears old `error/caption` state at the start of processing.
 - This prevents outdated failure badges from previous generator runs from lingering in the text column while a new batch is already using newer code or settings.
 
+### Editor Frame Height Guard
+
+- Added a stable minimum height for editor frame rows so image and text cells no longer collapse into thin horizontal strips when the editor grid recalculates layout.
+- Matched the media preview column and frame textarea with the same minimum-height floor to keep both sides visually aligned in the editor workspace.
+
 ### Backend Logging Visibility
 
 - Added global backend logging setup in `server_entry.py` so app/service logger output is consistently visible in the terminal.
@@ -200,3 +424,333 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Added runtime-level character aliases so repeated visual descriptors are mapped to more natural, stable Vietnamese names like `chàng trai tóc vàng` or `quỷ tóc đỏ`.
 - Tightened narrator instructions to stop emitting machine-like prefixes such as `Text truyện (dịch):`, `Nội dung truyện:`, or `Chữ trong truyện:`.
 - Final frame text is now composed locally from cleaned `narration + story_text_vi` so the UI no longer depends on the model to format the final sentence cleanly.
+
+### Batch Edit Job Wiring Fixes
+
+- Aligned text polish jobs to use the `pipeline.run-text-polish` event type that the desktop editor already listens for, so the polish spinner/toast/refresh flow works again.
+- Fixed the retry-errors action to call the dedicated retry pipeline instead of accidentally rerunning the normal batch job.
+- Passed cooperative `cancel_check` callbacks into frame, batch, polish, and retry jobs so the stop action can be honored deeper in the pipeline.
+
+### Batch Processing Returns To Sequential Frame Order
+
+- Restored batch generation to process exactly one frame at a time instead of running multiple frames in parallel.
+- This prevents story/chapter working state from being updated out of order and keeps the editor aligned with the expectation that one running batch step corresponds to one frame.
+
+### OCR Prompt Scaffold Port From Legacy Pipeline
+
+- Story narrator/text-polish prompt now asks the model for an explicit intermediate scaffold per frame: `speaker_anchor`, `continuity_line`, `core_message_vi`, and `speech_type`, adapted from the older OCR/story prompt flow.
+- Runtime now uses that scaffold as a fallback/stabilizer when reviewer caption output is weak or empty, instead of dropping straight to a thin key-event fallback.
+- Frame state now stores `intermediate_scaffold` so debug/replay can inspect how the model planned naming continuity and core message separately from the final caption.
+
+### Context Reliability Fixes
+
+- Session window context now prefers the stored reviewer caption from previous frames instead of reusing the full final output text, which previously polluted context with embedded dialogue.
+- Story runtime now reuses an existing project-to-story binding when local project story context is empty, instead of silently creating a brand new story arc.
+- Backend project manager update helpers now respect `record_history` and `emit_change` flags, so runtime-internal state updates no longer leak those flags into saved settings or spam history/change events.
+- Batch text polish now refreshes runtime context per chunk, so later chunks can see updated working state and story memory from earlier chunks in the same run.
+
+### Frame Context Menu Right-Click Fix
+
+- Removed the textarea-level `onContextMenu` blocker in both editor frame list variants so right-clicking inside a frame text box now opens the frame menu consistently.
+- This restores access to the `Chạy khung này` action from the area users most often right-click in the editor.
+
+### Continue Review Image Eligibility Fix
+
+- Aligned `continue review` detection with the actual Story Agent runtime so only frames with a real `image` are treated as text-generation candidates.
+- This avoids resuming on `video_reup`-only frames that the OCR/narrator pipeline would immediately skip, which left early frames looking like they were silently ignored.
+
+### Editor Job Polling Fallback
+
+- Added a `/jobs/{id}` polling fallback in the editor so long-running OCR/narrator jobs still update and refresh frames even when the SSE event stream misses or drops updates.
+- This prevents the UI from staying stuck on `Đang xử lý...` with empty text boxes after the backend job has already finished or failed.
+
+### Vision Batch Resume Stability
+
+- Fixed batch vision cache lookup so resume/retry now checks against the real chunk size instead of the temporary candidate count during chunk assembly.
+- When a grouped vision request fails, the runtime now degrades the remaining run to single-frame vision automatically instead of continuing to push the same unstable batch size.
+- Editor frame rows now show clearer empty-state notes such as `chưa được xử lý tới`, `đã bị dừng`, or `chỉ có video`, so blank text boxes no longer look random.
+
+### Mem0-First Context And Editor Memory Controls
+
+- The narrator path now prefers `mem0` as the primary long-term context source and only falls back to the older story-memory retrieval when `mem0` returns too little signal.
+- `mem0` writes now happen after a frame has a final narrator output, and the saved memory text is built from episodic fact / chapter line / scene / characters instead of a rough pre-narration string.
+- Batch text polish now also receives `mem0_context` so manual story-memory edits can influence rewrite quality without relying only on the old retrieval layer.
+- Added a `Thiết lập context` action inside the editor that opens the story-memory modal, where users can view, add, edit, delete, and clear saved long-term context for the current project.
+- The editor context modal now also exposes the project-level `session window size`, so you can tune how many recent frame captions are fed into each run without leaving the edit screen.
+- AI settings now describe the new `mem0-first` flow more clearly, add a global toggle for `Tự ghi nhớ sau mỗi frame`, and relabel embedding as the fallback retrieval layer instead of the primary memory path.
+
+### Batch Start Choice And Processing Focus
+
+- Removed the standalone `Resume` button from the editor ribbon.
+- `Chạy hàng loạt` now runs immediately for new projects without text, but opens a choice dialog for existing projects so users can either continue from the first empty frame or rerun from the beginning.
+- The editor now auto-focuses and scrolls to the frame currently being processed so the running highlight is easier to follow during batch and single-frame execution.
+- Added `Thiết lập context` back into the editor `Cài đặt` tab so project context controls remain discoverable without switching to the `Công cụ` tab.
+
+### Vision Batch Size Control
+
+- Added a new AI setting `frames_per_vision_request` with supported values `1 / 3 / 4 / 5`.
+- Batch runs can now group multiple frames into one vision/OCR request, while narrator/output generation still runs one frame at a time to preserve chapter state order.
+- Added strict validation for multi-frame vision output and a per-frame fallback path when a grouped vision response is incomplete or invalid.
+
+### Vision Batch Stability And Throughput Fixes
+
+- Batch autosave inside `StoryAgentRuntime` now uses the active `project_manager` instead of instantiating a fresh `ProjectService`, so autosave works on the real project state.
+- Added a lightweight autosave debounce during batch processing and a forced save at the end of the run to reduce repeated disk writes while keeping progress durable.
+- Frontend batch progress tracking now understands both `frame X/Y` and grouped `frame X-Z/Y` messages, so processing focus stays aligned when vision runs in multi-frame chunks.
+- `dry_run` is no longer silently dropped by job/pipeline layers; the active Story Agent runtime now rejects it explicitly until a true dry-run path is implemented.
+
+### Embedding Local Compatibility Fix
+
+- Legacy local embedding selections like `local:harrier-270m` are now normalized back to the supported default local model instead of crashing `fastembed` during pipeline startup.
+- The AI settings UI no longer suggests unsupported Harrier local embedding presets and now defaults to plain `local`.
+
+### OCR Prompt Continuity Upgrade
+
+- Ported deeper legacy prompt rules into the current OCR/story path so summary scaffolds now normalize speaker continuity, anti-noise cleanup, carry-forward naming, and one-core-message compression before forming the final caption.
+- Narrator runtime now receives a lightweight `legacy_summary_hints` bundle built from recent captions, known aliases, and current story text, helping it avoid repeated continuity openers and reducing regressions back to vague pronouns after names are already known.
+- Added a runtime guard that drops repeated continuity openers when the model tries to reuse the same lead-in from recent frames, reducing context poisoning across chapter-line and rolling-summary updates.
+
+### Story Agent Frame Retry
+
+- Story Agent frame processing now retries failed frames up to 3 extra times before marking them failed.
+- Retry progress is surfaced as a `retrying` frame state and the final frame state records attempt/retry metadata plus the collected error history.
+
+### Story Agent Legacy Runtime Cleanup
+
+## 2026-04-28
+
+### Desktop Typecheck Isolation
+
+- Tách kiểu `DesktopBridge` sang file type-only dùng chung để renderer không còn import trực tiếp từ `electron/preload.ts`, giảm xung đột type giữa browser, Node, và Electron trong IDE.
+- Giới hạn `app_desktop/tsconfig.json` về riêng `src/` và bỏ phụ thuộc `Node` types ở renderer; các utility frontend dùng `ReturnType<typeof setTimeout>` thay cho `NodeJS.Timeout`.
+- Chuẩn hóa truy cập desktop bridge qua helper `getDesktopBridge()` ở start screen, crop tool window, và theme sync để giảm cảnh báo `window.mkStudioDesktop` có thể `undefined`.
+
+- Removed the retired evidence/narration writer path from `StoryAgentRuntime` so the active flow no longer carries duplicate old extractor/writer code.
+- Renamed the active evidence and narration stages to `frame_evidence_extractor` and `story_narration_writer`, replacing leftover `v2` runtime naming with canonical stage names.
+- Dropped legacy cached frame-facts/story-payload fallback conversion; current frame state now uses `evidence_packet` and `narration_packet` as the canonical debug/output packets.
+
+### Page Visual Reader Grounding
+
+- Added a `page_visual_reader` stage before OCR/evidence so each frame first gets a flexible, detailed visual reading covering panels, setting, lighting, entities, effects, sound cues, important text, and do-not-assume notes.
+- `frame_evidence_extractor` now receives the detailed page visual reading and records `visual_entities`, `focus_entity`, `non_human_entities`, and context grounding, so monsters/objects/effects are no longer forced into character slots.
+- `story_narration_writer` now treats current-frame visuals as the source of truth, recent frames as continuity, and RAG as naming/lore support only when visual evidence matches.
+- Added a guard that rejects narration starting with human/main references when the current focus is a non-human entity and no human character is visible.
+- Centralized the JSON response contract in the shared story-agent chat helper so every structured model call satisfies providers that require the word `json` whenever `response_format=json_object` is used.
+
+### Provider Rate Limit Stability
+
+- Temporary provider failures such as 429/502 now get a frame-level wait window before the next retry, while permanent setup errors such as 404 model mismatch or 413 payload-too-large still stop quickly.
+- Character registry bootstrapping now uses the same wait-before-retry behavior, so stage 1 no longer fires repeated 5-attempt provider bursts back-to-back when the model is rate limited.
+- Auto transport now stops after real HTTP provider errors such as `429` instead of trying unrelated transport profiles like Gemini native for an OpenAI-compatible GitHub model.
+- Story-agent frame retry now separates temporary provider errors from permanent configuration errors, so rate-limit/quota responses can pause and retry without misclassifying the selected model as unusable.
+- Character registry bootstrapping also stops early on provider rate-limit/quota errors, preventing the batch from multiplying the same unavailable-provider call before frame processing starts.
+- Batch chapter finalization now skips when the provider is already blocked, cancelled, or no frame completed, preventing an extra `chapter_writer` request burst after rate-limit failure.
+- OpenAI-compatible transport now fails fast on HTTP 429 instead of doing its own 5-call burst, and batch execution stops at character-registry quota failure instead of continuing into frame processing.
+- Story-agent JSON parsing now tolerates router-style fenced JSON, trailing text, and literal newlines inside JSON strings; when a structured response is cut by token limits, the shared chat helper retries with a larger token budget and logs `finish_reason/raw_len/max_tokens` for diagnosis.
+- Story-agent JSON repair now salvages usable partial fields from truncated router responses, limits repair retries by default, and avoids whole-frame retries for repeated `invalid_json` model output so unstable JSON providers do not multiply calls.
+- Pipeline jobs now reuse an active frame/batch job instead of starting duplicate AI work, throttle progress/frame refresh traffic, reduce default retry bursts, and honor cancel requests before each story-agent AI stage.
+- AI settings tests now use the same short retry budget as the runtime and skip extra API role checks once the main provider/model is blocked, while job logs summarize failed batch results instead of dumping full runtime state.
+- Story-agent provider blocking now treats HTTP 400 unsupported-model/configuration errors as permanent, so an incompatible model such as Codex on an unsupported account stops the batch immediately instead of retrying each frame.
+- AI settings tests now classify unsupported-model HTTP 400 responses as provider-blocking, making bad model/provider selections visible before a large batch run.
+- Pipeline frame/batch routes now run a lightweight AI provider preflight before enqueueing jobs, so saved bad models such as unsupported Codex accounts are rejected before a 499-frame batch job starts.
+- AI settings saving now allows users to save a changed provider/model even when the previous saved model fails testing, clears stale test results after edits, and leaves batch/run preflight responsible for blocking invalid models before spending requests.
+- Page visual reader now downgrades low-confidence or entity-missing `main_visible` claims into `do_not_assume` warnings instead of failing the frame, while still passing high-confidence human main candidates through.
+
+## 2026-04-09
+
+[2026-05-01] Chan doan ban build Electron im lang
+- Electron packaged ghi log main/renderer/backend vao `%APPDATA%\MK Studio\logs\main.log` de may Windows 10 co loi se truy duoc nguyen nhan.
+- Cua so chinh tu hien thi sau `did-finish-load` hoac fallback timeout, khong bi treo vo hinh neu `ready-to-show` khong ban ra.
+- Cua so duoc tao ngay sau khi spawn backend; health check chay nen de app khong trong nhu bi tat trong luc PyInstaller/backend khoi dong cham.
+- Window state cu duoc kep lai trong man hinh hien tai; toa do off-screen se bi bo qua thay vi mo cua so ngoai vung nhin thay.
+
+### Unified story-agent batch runtime cleanup
+
+- Replaced the active backend batch execution path with StoryAgentRuntime as the single runtime source of truth.
+- Removed legacy batch-only API branches for caption polish and retry-errors, and simplified the desktop editor batch controls to match.
+- Simplified frontend progress/status handling away from old multi-pass running_pass1 / running_pass2 chunk semantics.
+- Removed the retired legacy batch_pipeline.py runtime file and cleaned remaining source references to the old flow.
+  
+[2026-04-28] Nang cap Vision Observer va Narrator pipeline  
+- Vision: prompt phan loai text chinh xac, mo ta canh chi tiet, truyen registry  
+- Narrator: storytelling cho TTS, viet khac nhau theo loai text, don dead code 
+
+[2026-04-28] Sua fallback encoder render video
+- Kiem tra encoder phan cung bang probe ffmpeg nho truoc khi chon NVENC/AMF/QSV.
+- Tu dong fallback ve libx264 khi ffmpeg co liet ke h264_nvenc nhung may khong co CUDA/GPU phu hop.
+
+[2026-04-28] Capability registry va fallback da thiet bi
+- Them `/system/capabilities` de backend bao cao runtime, ffmpeg, browser, embedding va TTS readiness.
+- Render video co timeout ffmpeg, retry CPU libx264 khi encoder phan cung fail va escape path concat an toan hon.
+- TTS options tra ve readiness tung engine; runtime tu fallback sang engine kha dung neu default khong san sang.
+- F5 ViVoice nhan ca layout model cu/moi, khong goi Vbee chi de liet ke voice va bao loi GPU/VRAM ro hon.
+- Build portable copy ro ffmpeg.exe/ffprobe.exe vao resources/ffmpeg de backend tim thay tren may sach.
+
+[2026-04-28] Render MP4 compatibility va frame silence
+- Ep video render ra H.264 yuv420p profile high level 4.0, AAC stereo 48k va faststart de de mo hon bang Windows Media Player.
+- Them setting `frame_silence_seconds` trong thiet lap render, mac dinh 0.35s, de chen khoang lang sau moi frame.
+- Sua normalize AI settings cu de giu embedding API va migrate alias local Harrier ve local on dinh.
+
+[2026-04-28] Dong goi F5 TTS cho ban cai dat
+- Electron packaged truyen `MK_STUDIO_F5_DATA_ROOT` toi backend va backend uu tien doc model/ref F5 tu resources app bundle.
+- Build Windows tao `f5-vivoice-bundle` gom model ViVoice va voice refs, dong goi chung vao installer/portable.
+- PyInstaller backend gom them F5/torch, Edge TTS, Google TTS, fastembed va playwright theo requirements de may sach khong bi thieu engine co ban.
+
+[2026-04-28] Tang timeout preflight AI pipeline
+- Pipeline preflight truoc khi chay batch cho provider OpenAI-compatible doi toi 120s thay vi 30s, tranh fail som voi model/proxy phan hoi cham.
+
+[2026-04-28] On dinh dong bo text frame sau pipeline
+- Frontend bo qua text rong trong job event neu `pipeline_state.narration_text/caption` co noi dung, tranh patch rong de len ket qua that.
+- API frames fallback text tu pipeline state khi row text stale/rong, giup refresh khong ghi de UI ve trang thai chua xu ly.
+- Batch UI tu refresh nhe khi progress cho thay da co frame xong nhung event khong apply duoc frame_result.
+- Backend phat event SSE rieng `pipeline.frame.updated` cho tung frame completed de frontend patch text realtime, khong phu thuoc event job chung.
+
+[2026-05-01] Story agent batch context va frame grounding
+- Runtime active dung facade unified moi va da cat bo class monolith cu khoi `story_agent_runtime.py`.
+- Batch moi nap project context, identity sheet, frame card va text route truoc khi viet draft/final narration, de moi frame bam sat anh/text hien tai nhung van noi mach chapter.
+- Narration prompt cam goi chung la `nhan vat`, uu tien `main/thanh nien/han ta/co ta/ong ta/ong lao` theo ngu canh, va validate grounded text truoc khi luu.
+- Retry frame ton trong cancel o cong frame, mac dinh gioi han toi da 5 lan va danh dau stage ro rang de UI khong bi stale khi dung/chay lai.
+
+[2026-05-01] Resume TTS tu audio da co
+- Render video/TTS per-frame gio thay `tts/frame_000xx.mp3` da ton tai va khong rong thi ghi lai metadata va bo qua frame do, tiep tuc synth cac frame sau.
+- Moi frame TTS thanh cong hoac reuse duoc autosave ngay, tranh loi giua chung lam mat metadata roi lan sau phai chay lai tu dau.
+- TTS output ghi qua file tam `.tmp.mp3` roi replace sang `.mp3`, tranh resume nham file dang ghi do.
+- Them sidecar `frame_000xx.mp3.json` de lan sau nhan audio da co nhanh hon ngay ca khi project metadata bi thieu.
+
+[2026-05-01] On dinh test AI settings khi provider loi
+- Neu model chinh/provider bi block trong `/settings/ai/test`, app bo qua ca embedding va crop probe de tranh dot them request phu.
+
+[2026-05-01] Hoan thien batch continuity va render/TTS resume
+- Batch story-agent them batch story brief va frame continuity context, giup narration tung frame noi mach voi cac frame gan ke nhung van bam anh/OCR frame hien tai.
+- Render video/TTS phat progress detail cho reuse/generate/skip audio theo tung frame, UI hien ro so audio da dung lai va audio moi dang tao.
+- F5 TTS moi frame co timeout/retry ngan gon va don dau cau lap de tranh treo lau o cac cau chi co cam than/ky hieu.
+- Don comment legacy story-agent cu, giu runtime facade sach hon cho import cu.
+
+[2026-05-01] Build Windows portable zip 0.1.8
+- Doi target portable sang zip + setup vi portable exe mot-file cua electron-builder thoat im lang voi bundle backend/model lon.
+- Tang thoi gian main process doi backend packaged len toi 120s, phu hop PyInstaller onefile bung runtime cham lan dau.
+- Script build portable bao ro output zip va installer, dong goi kem backend exe, ffmpeg/ffprobe, model F5 ViVoice, voice refs va Vocos.
+
+[2026-05-02] Tat installer NSIS, chi phat hanh portable zip
+- Tai hien loi Setup cai xong chi con uninstaller, shortcut tro toi `MK Studio.exe` bi thieu.
+- Bo target NSIS khoi build Windows de tranh sinh file Setup loi; ban phat hanh chuan la zip portable giai nen chay truc tiep.
+
+[2026-05-02] Cap nhat tai lieu current logic/build
+- Them `docs/current-logic-build.md` lam current guidance cho batch/story-agent, context/RAG, TTS resume, render va Windows portable zip.
+- Cap nhat README root/backend/desktop va CLAUDE de noi ro release hop le la zip, khong dung Setup/NSIS.
+- Don cac tham chieu docs cu khong con ton tai khoi `docs/README.md`.
+- Xoa thu muc rong `scripts/legacy_pipeline` va artifact cu `app_desktop/release.rar` khoi workspace.
+
+[2026-05-02] Sua F5 TTS CPU bi timeout/treo gia
+- Sua in-process F5 ViVoice khong truyen progress wrapper sai kieu vao `infer_batch_process`, tranh loi `'function' object has no attribute 'tqdm'` va fallback CLI khong can thiet.
+- Tang timeout CLI F5 len 1800s de phu hop may CPU cham; bo outer `asyncio.wait_for(to_thread)` vi timeout nay khong dung duoc thread dang inference va de lai cam giac treo nen.
+- Loi TTS frame timeout gio co message ro hon thay vi `TTS frame ... loi sau 2 lan:` rong.
+
+[2026-05-02] Sua mapping model cho story narration writer
+- Them runtime model key `story_narration_writer` tro ve model chinh, tranh loi `story_narration_writer failed: no_model_configured` khi chay pipeline moi.
+- Khoi phuc helper runtime `_cleanup_final_vietnamese` cho mixin memory/chapter state sau refactor, tranh frame tao duoc text nhung fail khi luu RAG.
+- Sua parser OpenAI-compatible khong nham markdown fence ```json nam ben trong `message.content` thanh fence cua toan bo HTTP body; loi nay lam Claude qua 9router fail pipeline vision.
+- Test Vision trong `/settings/ai/test` gio bat model doc dung ma probe trong anh, tranh model text-only/route khong nhan image van bao OK gia.
+- Preflight truoc khi chay pipeline cung test vision bang anh probe va dung som neu model khong doc duoc anh, tranh sinh narration sai frame.
+
+[2026-05-02] Nang cap two-pass final polish cho TTS
+- Them spec `docs/plans/2026-05-02-two-pass-tts-final-polish-design.md` cho flow draft tung frame roi polish final theo cum JSON.
+[2026-05-03] Khoa cach goi nhan vat trong chay hang loat
+- Them `character_reference_lock` cho story-agent: moi `char_id` co `first_label`, `short_label`, `pronoun`, danh sach ref duoc phep va ref bi cam.
+- Frame writer nhan `focus_reference` va bat buoc dung dung cach goi da khoa, tranh doi lung tung giua `ong ta`, `han ta`, `lao ta`.
+- Working state luu `character_reference_memory` de frame sau dung cach goi ngan/on dinh sau khi da dinh danh nhan vat.
+- Final polish chuyen ve copy-edit nhe: khong doi cach goi da khoa, khong mo rong cau qua muc, output vi pham thi giu draft.
+- Them regression tests cho reference lock, payload writer va polish qua dai.
+- Chuan hoa cach goi tuoi tac: khong cho dung `trung nien` nhu danh tu; normalize ve `nguoi dan ong`, `nguoi phu nu`, `thanh nien`, `co gai` roi moi rut gon thanh `ong ta/co ta/han ta`.
+
+[2026-05-03] Dong goi settings AI vao ban portable
+- Build portable tao `app_desktop/portable-settings/settings.json` tu `settings.json` repo root va electron-builder copy ra canh `MK Studio.exe`.
+- `npm run pack:win` cung tu prepare portable settings truoc khi goi electron-builder, tranh chi dung dung script PowerShell moi co cau hinh AI.
+- Tranh loi ban zip doc settings mac dinh/OpenAI key rong trong khi `run.bat` van dung provider/model da cau hinh.
+- Thu muc `app_desktop/portable-settings/` duoc ignore vi co the chua API key ca nhan.
+
+- Batch polish gio gui chunk context ro hon: project context, scene signals, previous tail, next preview, naming policy, hard facts tung frame, draft text va text route.
+- Prompt final editor nhan man muc tieu TTS, cam chuyen y giua frame, cam them tinh tiet va cam goi chung la `nhan vat`.
+- Output polish duoc validate lai tung frame; neu vi pham grounding thi giu draft va danh dau `polish_status`.
+
+[2026-05-02] Don workspace va artefact debug
+- Xoa cac file scratch/test tam o root, cache pytest/Hypothesis, `__pycache__`, project test model tam va thu muc `%SystemDrive%` bi tao nham trong repo.
+- Bo file preview HTML tinh cu cua renderer rewrite vi khong con duoc tham chieu trong app hien tai.
+- Adapter OpenAI-compatible khong ghi dump HTTP ra repo root nua; khi parse loi chi log content-type va body snippet ngan.
+- Lam sach `recent_files` trong `settings.json` de bo cac duong dan test/temp khong con ton tai.
+- Xoa cum CSS `.legacy-ribbon-*` / `.legacy-window-*` khong con component nao su dung.
+
+[2026-05-02] Lam vision preflight ro hon
+- Tang kich thuoc anh probe vision tu JPEG nho len anh 512x256 chu lon, giam false-negative voi provider route/OCR yeu.
+- Loi vision preflight gio ghi ro model tra snippet gi khi khong doc dung ma `MK42`, de phan biet model text-only voi provider tam unavailable.
+- Preflight chap nhan model doc duoc mot phan ma probe (`MK` hoac `42`) vi log thuc te cho thay 9router/Gemini co the thay anh nhung OCR thieu ky tu; chi chan khi response cho thay khong xu ly anh.
+- Pipeline run-batch khong con bi khoa boi vision probe rong/flaky; preflight chi chan loi provider/API key, con vision probe yeu duoc log warning de tranh chan nham model van co the doc anh truyen that.
+
+[2026-05-02] Chuan hoa dich ten rieng
+- Them proper-name policy dung chung cho vision OCR, narration writer va final polish.
+- Ten tieng Anh/Latin giu nguyen dang goc, khong phien am kieu Viet hoa am doc.
+- Ten Trung/Han/Nhat/CJK duoc yeu cau chuyen sang Han Viet sat nhat va uu tien ten da khai bao trong project context/character registry.
+
+[2026-05-02] Linh hoat duong dan anh khi doi may/OneDrive
+- Them resolver media dung chung de tim lai anh/video khi project cu luu duong dan tuyet doi theo may khac.
+- Route `/assets` va `/assets/preview` co the relocate anh theo vi tri file project hien tai, dac biet layout `project/...` va thu muc sibling `image/...` tren OneDrive.
+- Story-agent, character registry va render video dung resolver moi de AI/render khong bi fail khi path frame van la path cu.
+
+[2026-05-02] Tach gioi han ky tu phan mo ta va text trich xuat
+- `reviewer_max_chars` trong AI settings gio duoc hieu la ngan sach cho phan loi ke/mo ta AI viet them, khong tinh cac doan OCR/thoai/text anh bat buoc giu.
+- Narration writer va chapter polish editor deu nhan `description_budget_chars` cung `required_text_extracts/must_keep`, tranh cat mat text trich xuat khi tong final text dai.
+- Hau xu ly final text bao ve text trich xuat va chi rut ngan phan mo ta them neu model van tra qua dai.
+
+[2026-05-02] Sua loi portable thieu helper cleanup story-agent
+- Story memory va chapter-state mixin khong con goi `_cleanup_final_vietnamese` qua instance `StoryAgentRuntime`, tranh loi portable cu/le build bao object khong co attribute nay.
+- Them regression test cho memory save va chapter build khi runtime gia khong khai bao cleanup method.
+
+[2026-05-02] Sua CORS cho Electron packaged
+- CORS van chan origin ben ngoai, nhung mac dinh cho phep local dev/backend ports va cac origin desktop hop le `file://...`, `app://...`, `null`.
+- Them regression test cho preflight packaged Electron de tranh ban zip mo len bi browser chan request backend.
+
+[2026-05-02] Phuc hoi project bi cat cut va luu atomic
+- Phuc hoi `1-50.mk` tu backup hop le, giu lai 499 frame, 44 frame state moi con parse duoc va 476 audio TTS tu manifest.
+- `ProjectManager.save_project()` khong ghi truc tiep vao file goc nua; gio ghi file tam, validate JSON, fsync roi replace atomic, dong thoi giu ban `.bak` cua lan luu truoc.
+- Them test dam bao save lan sau co backup va loi serialize khong lam hong file project dang mo.
+
+[2026-05-02] Lam ro tien trinh F5 TTS va tranh backend cu
+- Electron dev/portable tu chon port backend trong neu `8765` dang bi process cu giu, tranh renderer bam nham backend stale sau cac lan build/test.
+- Thong bao TTS F5 noi ro luc CPU dang load/sinh audio frame dau co the mat vai phut, tranh cam giac job im lang.
+- Render video voi so frame lon bo qua xfade command qua dai va dung concat list truc tiep, tranh `WinError 206` khi co hang tram segment.
+
+[2026-05-02] Sua hien thi tien trinh render/TTS
+- Modal render video tach ro trang thai `dang tao audio` voi bo dem audio da xong, tranh hieu nham `tao moi 0` la TTS bi dung khi frame hien tai chua ghi file.
+- Khi render job moi con dang pending, frontend khong bam vao event render cu da completed/failed/cancelled nua.
+- Them regression test cho viec chon dung render event dang chay trong hook pipeline.
+- Modal render video dung ca polling `/jobs/{id}` lam fallback, nen neu SSE miss event `completed` sau buoc FFmpeg thi UI van len 100% va tu dong dong.
+
+[2026-05-02] Khong rewrite TTS manifest khi resume
+- Khi render lai voi audio `tts/frame_*.mp3` va sidecar `.mp3.json` da co, TTS resume chi doc metadata va khong ghi lai manifest neu noi dung khong doi.
+- Metadata TTS trong project chi mark dirty/save khi that su thay doi, tranh 499 lan ghi project/OneDrive trong buoc chuan bi render.
+- Them test dam bao audio+manifest da co khong bi cham lai timestamp va khong save project thua.
+
+[2026-05-02] Them auto zoom khi render frame
+- Render video van uu tien `render_zoom` thu cong neu frame co cham do.
+- Neu frame chua co toa do thu cong, backend neo zoom nhe ngay tam anh `(0.5, 0.5)`, khong goi AI va khong suy luan sai vung can zoom.
+- Them setting `auto_zoom_enabled` trong thiet lap render de bat/tat auto zoom va test cho manual zoom/auto focus.
+
+[2026-05-02] De settings portable nam canh file exe
+- Ban packaged dung thu muc chua `MK Studio.exe` lam workspace root, nen `settings.json`/AI provider di theo folder portable thay vi mac dinh vao AppData tren tung may.
+- Neu da co settings cu trong AppData va folder portable chua co, Electron tu copy sang folder exe lan dau de tranh mat cau hinh provider.
+- Giam loi model `ag/gemini-3-flash` tren may khac do ban exe doc nham settings mac dinh khong co Base URL/API key 9router.
+
+[2026-05-02] Them nut Run all
+- Them nut `Run all` canh nut render video: bam se chay batch text truoc, batch completed moi tu dong enqueue render video.
+- Neu project da co text, hop thoai lua chon batch van bao ve du lieu; lua chon tiep tuc/chay lai deu co che do tu render sau khi xong.
+- Them regression test cho luong run all: `/pipeline/run-batch` hoan tat thi frontend goi tiep `/pipeline/render-video`.
+
+[2026-05-02] Sua zoom render theo toan khung video
+- Render segment gio dung scene 1280x720 hoan chinh truoc roi moi zoompan, nen zoom tinh theo toan khung video thay vi chi zoom trong khung anh foreground contain.
+- Cham do thu cong van la toa do tren anh foreground, nhung backend map sang toa do canvas video truoc khi zoom.
+- Toc do zoom dat co dinh theo thoi gian o muc cham hon, khong ep zoom dat toi da theo do dai segment; segment chuyen luc nao thi zoom dung o muc hien tai luc do.
+
+[2026-05-03] Giam nghen log lam mat ket noi backend gia
+- Electron main khong con ghi diagnostic log bang `appendFileSync` cho moi dong; log duoc queue/flush bat dong bo va xoay vong o 20MB.
+- Renderer console warning/error bi cat ngan va throttle theo noi dung trung lap, tranh mot loi API lap lai lam `main.log` phinh hang tram MB/GB.
+- Backend access log 200 OK lap lai tu `/jobs`, `/health`, `/projects/current`... duoc gom thanh dong tong hop, trong khi loi provider/trace van duoc giu lai de debug.

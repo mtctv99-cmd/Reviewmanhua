@@ -1,0 +1,380 @@
+MK STUDIO
+Pipeline Specification v2.0
+Tài liệu kỹ thuật nội bộ
+Batch Processing — Recap Truyện Tranh / Manhwa cho YouTube
+
+
+Mục tiêu sản phẩm
+Tạo narration text chất lượng cao, đủ độ chính xác để ghép TTS trực tiếp mà không cần sửa tay, dùng cho video recap đăng YouTube.
+ 
+Mục Lục
+
+
+ 
+1. Tổng Quan Pipeline
+
+v2	Phiên bản này tách bước Vision và Text Classifier thành 2 API calls riêng biệt, bổ sung field narration_directive, và thêm cơ chế Auto-repair có giới hạn.
+
+1.1 Luồng Thực Thi
+Mỗi lần bấm Chạy Hàng Loạt, pipeline đi qua 7 bước theo thứ tự:
+
+[Bước 0]  Character Registry    1 lần/chapter + cập nhật incremental
+    |
+    v  (mỗi frame)
+[Bước 1]  Vision Analyzer       Nhìn ảnh → visual + OCR thô
+    |
+[Bước 2]  Text Classifier       Phân loại block → gán narration_directive
+    |
+[Bước 3]  Evidence Synthesis    RAG + char_id + narration_plan  (không gọi AI)
+    |
+[Bước 4]  Narration Writer      Viết text theo directive
+    |
+[Bước 5]  Validator + Repair    Kiểm duyệt, sửa lỗi tối đa 2 lần
+    |
+[Bước 6]  Chapter Finalizer     Đóng gói → xuất TTS
+
+Chi phí API mỗi frame: 2 calls chính (Vision + Narration) + tối đa 2 calls repair nếu cần.
+1.2 Thay Đổi So Với v1
+Vấn đề v1	Giải pháp v2
+Không phân biệt loại text box	Thêm Bước 2 — Text Classifier với 2 tầng tín hiệu
+Dẫn truyện bị mô tả lại (ngáo)	Field narration_directive: use_directly buộc dùng thẳng
+Character Registry không cập nhật	Thêm incremental update khi phát hiện nhân vật mới
+Auto-repair vòng lặp vô hạn	Hard-cap max_repair_attempts = 2, fallback placeholder
+RAG kéo context không giới hạn	Hard-cap: 3 frame gần + 2 key fact từ xa
+Không validate schema output	Schema validation (Pydantic/Zod) sau mỗi bước AI
+ 
+2. Chi Tiết Các Bước
+Bước 0 — Character Registry
+Chạy: 1 lần khi bắt đầu chapter. Tự cập nhật khi phát hiện nhân vật mới giữa chừng.
+
+Cấu trúc dữ liệu
+{
+  "char_id": "c1",
+  "display_name": "Kang Han-soo",
+  "aliases": ["thanh niên tóc đen", "main"],
+  "gender": "male",
+  "first_seen_frame": 1,
+  "needs_review": false
+}
+
+!	Incremental update: Khi Vision Analyzer trả về entity có is_main_candidate: true và char_id không tồn tại → tự động thêm vào registry với needs_review: true.
+
+Bước 1 — Vision Analyzer
+Mục tiêu: Nhìn ảnh một lần duy nhất. Mô tả visual và đọc OCR thô. KHÔNG phân loại text ở bước này (để Bước 2 làm).
+
+System Prompt
+Bạn là Vision Analyzer cho pipeline recap truyện tranh/manhwa tiếng Việt.
+Nhìn ảnh một lần và trả về hai phần: (A) mô tả visual, (B) đọc OCR thô.
+
+PHẦN A — visual_reading:
+Mô tả trang như biên tập viên: bối cảnh, panel, ánh sáng,
+sinh vật/người/vật thể, biểu cảm, tư thế, âm thanh, hiệu ứng.
+Ưu tiên saliency: hành động mạnh, biểu cảm rõ, vật thể bất thường.
+Không ép thực thể thành nhân vật. Ảnh hiện tại là sự thật số 1.
+Nếu chỉ thấy quái thú/vật thể → KHÔNG gọi là main/thanh niên/cô gái.
+
+PHẦN B — raw_text_blocks:
+Đọc MỌI chữ trong ảnh. Ghi lại nguyên văn (CHƯA dịch).
+Với mỗi block, ghi nhận:
+  - Vị trí: top/middle/bottom + left/center/right
+  - frame_shape: rectangular_box | speech_bubble | thought_bubble
+                 | no_frame | special_frame
+  - background: dark | light | colored | transparent
+  - border: solid | double | dashed | none
+  - has_tail: true/false + tail_direction nếu có
+  - font_style: bold | italic | decorative | normal
+KHÔNG dịch, KHÔNG phân loại ý nghĩa ở bước này.
+
+Output Schema
+{
+  "visual_reading": "string",
+  "visual_entities": [
+    {
+      "entity_id": "e1",
+      "label": "string",
+      "entity_type": "human | monster | object | effect",
+      "action": "string",
+      "role_in_frame": "protagonist | antagonist | bystander | threat | environment",
+      "is_human_character": true,
+      "is_main_candidate": false,
+      "char_id_match": "c1 | null",
+      "confidence": 0.95
+    }
+  ],
+  "raw_text_blocks": [
+    {
+      "block_id": "b1",
+      "raw_text": "string (nguyên văn, chưa dịch)",
+      "position": "top-center",
+      "frame_shape": "rectangular_box",
+      "frame_style": {
+        "background": "dark",
+        "border": "solid",
+        "has_tail": false,
+        "tail_direction": null
+      },
+      "font_style": "normal"
+    }
+  ]
+}
+
+ 
+Bước 2 — Text Classifier (Mới)
+Mục tiêu: Phân loại từng text block và gán narration_directive để Narration Writer biết chính xác phải xử lý như thế nào.
+
+Bảng Phân Loại 2 Tầng
+Tầng 1 — Visual Signal (nhìn hình dạng khung):
+Đặc điểm khung	Loại sơ bộ
+Hình chữ nhật, góc vuông, nền màu đặc, không có đuôi	narrative_box
+Viền đôi/đặc biệt, icon, font lạ, nền khác hẳn trang	system_box
+Bong bóng tròn/oval, CÓ đuôi chỉ nhân vật	speech_bubble
+Bong bóng viền đứt nét, hình mây	thought_bubble
+Không có khung, chữ to nghiêng bay	sfx
+Chữ nhỏ ở góc, URL, logo	watermark
+
+Tầng 2 — Text Signal (đọc nội dung để xác nhận hoặc đính chính):
+Đặc điểm nội dung	Kết quả
+Câu kể, không có chủ ngữ xưng hô trực tiếp	Xác nhận narrative_box
+Số liệu [STR +10], tên skill, EXP, quest	Đính chính → system_box
+Câu hỏi/cảm thán, có mày/tao/anh/em/tôi	Xác nhận speech_bubble
+"Tại sao mình...", "Không thể nào..."	Xác nhận thought_bubble
+Âm thanh thuần túy: "Bùm!", "Rầm!"	Xác nhận sfx
+
+!	Khi 2 tầng mâu thuẫn → luôn tin Tầng 2 (Text Signal), vì visual đôi khi bị style hóa theo truyện.
+
+Ví Dụ Edge Case Mâu Thuẫn
+Ví dụ 1 — Khung vuông nhưng nội dung là thoại:
+frame_shape: rectangular_box   → Tầng 1 muốn gán: narrative_box
+raw_text: "Mày nghĩ mày là ai?!" → Tầng 2 thấy câu hỏi + xưng hô trực tiếp
+KẾT QUẢ: speech_bubble, classification_basis: "text"
+
+Ví dụ 2 — Bong bóng nhưng nội dung là dẫn truyện:
+frame_shape: speech_bubble
+raw_text: "Đó là ngày định mệnh thay đổi tất cả."
+→ Tầng 2: câu kể, không xưng hô
+KẾT QUẢ: narrative_box, classification_basis: "text"
+
+Ví dụ 3 — Không đủ tín hiệu:
+frame_shape: special_frame
+raw_text: "..." hoặc âm thanh mơ hồ
+KẾT QUẢ: ambiguous, narration_directive: "describe_only"
+
+Bảng narration_directive
+block_type	narration_directive	Narration Writer phải làm gì
+narrative_box	use_directly	Dùng thẳng translated_text làm xương sống. KHÔNG mô tả lại.
+speech_bubble	embed_as_quote	Chèn qua động từ tự nhiên: quát, nói, thốt lên...
+thought_bubble	embed_as_quote	Chèn với: nghĩ thầm, thoáng qua trong đầu, tự nhủ...
+system_box	read_as_system	Đọc như thông báo game. Thêm "Thông báo bật lên..."
+sfx	skip	Bỏ qua. Ngoại lệ: SFX quan trọng → mô tả âm thanh ngắn.
+watermark	skip	Bỏ qua hoàn toàn.
+ambiguous	describe_only	Dựa vào visual_reading để mô tả ngắn.
+
+System Prompt
+Bạn là Text Classifier cho pipeline recap truyện tranh/manhwa tiếng Việt.
+Nhận vào raw_text_blocks từ Vision Analyzer.
+Nhiệm vụ: phân loại và gán narration_directive cho từng block.
+
+QUY TRÌNH BẮT BUỘC — thực hiện tuần tự cho TỪNG block:
+
+TẦNG 1 — VISUAL (nhìn frame_shape + frame_style):
+  rectangular_box, không đuôi, nền màu đặc       → sơ bộ: narrative_box
+  viền đôi / icon / font lạ / nền khác hẳn trang → sơ bộ: system_box
+  bong bóng oval/tròn, CÓ đuôi chỉ nhân vật      → sơ bộ: speech_bubble
+  bong bóng viền đứt / hình mây                   → sơ bộ: thought_bubble
+  no_frame, chữ to nghiêng bay                    → sơ bộ: sfx
+  chữ nhỏ góc / URL / logo                        → sơ bộ: watermark
+
+TẦNG 2 — TEXT (đọc nội dung để xác nhận hoặc đính chính):
+  Câu kể, không xưng hô trực tiếp     → xác nhận narrative_box
+  Số liệu [STR +10], skill, EXP, quest → đính chính → system_box
+  Câu hỏi/cảm thán, mày/tao/anh/em    → xác nhận speech_bubble
+  "Tại sao mình...", "Không thể nào" → xác nhận thought_bubble
+  Âm thanh thuần: "Bùm!", "Rầm!"    → xác nhận sfx
+
+KHI 2 TẦNG MÂU THUẪN → luôn tin Tầng 2.
+
+ĐẶC BIỆT:
+  has_system: false → tuyệt đối không gán system_box.
+  has_system: true  → kiểm tra Tầng 2 trước khi gán system_box.
+
+DỊCH THUẬT:
+  Dịch translated_text sang tiếng Việt văn nói tự nhiên.
+  Không giữ nguyên chữ nguồn (Hàn/Trung/Nhật).
+  Không bịa speaker nếu không có bằng chứng visual.
+
+ 
+Bước 3 — Evidence Synthesis
+Không gọi AI. Backend thực hiện 5 thao tác:
+
+1.	Schema validation — kiểm tra output Bước 1 và 2 đúng format. Nếu sai → trigger repair ngay tại đây, không đưa dữ liệu xấu vào Bước 4.
+2.	RAG vector search — tìm context liên quan. Hard-cap: 3 frame gần nhất + tối đa 2 key fact từ xa. Không kéo thêm.
+3.	Gắn char_id — khớp speaker_entity_id với Character Registry để lấy display_name.
+4.	Xây narration_plan — cấu trúc nhịp điệu: setup → action → text_insert → consequence.
+5.	Incremental registry update — nếu có entity mới is_main_candidate: true chưa có trong registry → thêm vào với needs_review: true.
+
+Bước 4 — Narration Writer
+Mục tiêu: Viết một đoạn văn liền mạch, tự nhiên, phù hợp TTS. Làm theo đúng narration_directive của từng block.
+
+System Prompt
+Bạn là Story Narration Writer cho video recap truyện tranh/manhwa
+tiếng Việt đăng YouTube.
+Chỉ viết từ enriched_evidence đã khóa.
+Không thêm fact mới, không suy diễn ngoài evidence.
+
+━━━ XỬ LÝ THEO narration_directive — QUY TẮC CAO NHẤT ━━━
+
+use_directly:
+  Lấy translated_text làm xương sống. Không viết lại bằng lời khác.
+  Chỉ được thêm tối đa 3-4 từ nối mạch ở đầu hoặc cuối.
+  ĐÚNG: "Ba năm sau ngày hắn biến mất, thế giới vẫn chưa quên."
+  SAI:  "Có dòng chữ nhắc lại rằng ba năm đã trôi qua..."
+  SAI:  "Câu chuyện bắt đầu từ ba năm trước, khi hắn đột ngột biến mất."
+
+embed_as_quote:
+  Chèn translated_text qua động từ nói/nghĩ phù hợp.
+  speech_bubble  → quát, nói, thốt lên, la hét, hỏi lại, vọng tới...
+  thought_bubble → nghĩ thầm, thoáng qua trong đầu, tự nhủ...
+  ĐÚNG: "Thanh niên nghiến răng: 'Tao sẽ không tha mày lần nữa.'"
+  SAI:  "Thanh niên nói rằng tao sẽ không tha mày lần nữa."
+
+read_as_system:
+  ĐÚNG: "Thông báo bật lên: hắn vừa đạt cấp 50, nhận 500 EXP."
+  SAI:  "Có khung xuất hiện trên màn hình cho biết hắn lên cấp."
+
+skip:
+  Bỏ qua hoàn toàn.
+  Ngoại lệ: SFX quan trọng → 2-3 từ mô tả ngắn, không quote.
+  ĐÚNG: "...kèm theo tiếng nổ chát chúa vang khắp nơi."
+  SAI:  "Có âm thanh 'Bùm!' vang lên."
+
+describe_only:
+  ĐÚNG: "Cả căn phòng chìm trong im lặng, chỉ còn ánh nến leo lắt."
+  SAI:  "Trang này không có text, chỉ có hình ảnh mô tả cảnh..."
+
+━━━ STYLE CONTRACT ━━━
+- Một đoạn văn liền mạch, không xuống dòng, không nhãn.
+- Động từ mạnh, câu ngắn khi có hành động.
+- Không bình luận rác: "khiến tình hình căng thẳng", "leo thang"...
+- Không viết "nhân vật chính". Nếu đúng chất recap: "main nhà ta".
+- Nam chưa rõ tên → "thanh niên". Tuyệt đối không "chàng trai".
+- Không ký tự đặc biệt, không markdown — output thẳng vào TTS.
+
+━━━ ĐỘ DÀI ━━━
+- Mục tiêu: 1-2 câu.
+- Giới hạn cứng: 200 ký tự.
+- Ngoại lệ use_directly với text gốc dài: cho phép đến 280 ký tự.
+
+ 
+Bước 5 — Validator + Auto-repair
+
+Validators Tự Động
+Validator Vision (sau Bước 1):
+•	Schema đúng format
+•	raw_text không rỗng nếu có text trong ảnh
+
+Validator Classifier (sau Bước 2):
+•	Mọi block_id từ Bước 1 đều có trong classified_text_blocks
+•	narration_directive là một trong 5 giá trị hợp lệ
+•	translated_text không giữ nguyên chữ nguồn (Hàn/Trung/Nhật)
+•	Truyện has_system: false → không có block nào block_type: system_box
+
+Validator Narration (sau Bước 4):
+•	narration_text không vượt 280 ký tự (cứng)
+•	Không còn chữ nguồn chưa dịch
+•	Không có nhân vật không xuất hiện trong visual_entities
+•	Block use_directly → narration_text phải chứa ít nhất 60% từ ngữ của translated_text gốc
+•	Không có từ khóa cấm: "nhân vật chính", "chàng trai", chữ ngoại ngữ chưa dịch
+
+Auto-repair Logic
+max_repair_attempts = 2
+
+if validator.fail():
+    attempt 1 → gọi AI repair với error_code + hướng dẫn cụ thể
+    attempt 2 → gọi AI repair lần 2 nếu vẫn fail
+    attempt 3 → KHÔNG gọi AI nữa
+               → dùng fallback_narration (text weight cao nhất)
+               → ghi log để review thủ công
+
+!	Fallback narration: Lấy translated_text của block có narrative_weight cao nhất, ghép thành 1 câu ngắn. Không để frame bị trống.
+
+Repair Prompts Mẫu
+Lỗi use_directly_ignored:
+Lỗi 'use_directly_ignored': Block b1 có narration_directive là use_directly
+nhưng narration_text không dùng nội dung từ translated_text của block đó.
+Hãy viết lại, đặt nội dung của block b1 làm xương sống câu chính.
+Không thêm dữ kiện mới.
+
+Lỗi untranslated_foreign:
+Lỗi 'untranslated_foreign': narration_text còn chứa chữ nước ngoài chưa dịch.
+Hãy dịch sang tiếng Việt tự nhiên và viết lại đoạn đó.
+
+Lỗi non_human_focus_called_as_human:
+Lỗi 'non_human_focus_called_as_human': Entity trong frame là monster/object
+nhưng narration_text gọi là "thanh niên" hoặc "cô gái".
+Hãy đổi chủ ngữ theo đúng entity_type. Không thêm dữ kiện mới.
+
+ 
+Bước 6 — Chapter Finalizer
+Chạy một lần sau khi xử lý xong toàn bộ frame của chapter.
+
+Output field	Mô tả
+narration_text[]	Danh sách theo thứ tự frame → đưa vào TTS
+chapter_summary	Tổng hợp từ các chapter_line của từng frame
+character_appearances	Thống kê số lần xuất hiện của từng char_id
+repair_log	Danh sách frame cần review thủ công (đã dùng fallback)
+needs_review_characters	Nhân vật mới phát hiện giữa chừng chưa đặt tên chính thức
+
+ 
+3. Ví Dụ Đầu Ra Hoàn Chỉnh
+3.1 Frame: Khung Vuông Dẫn Truyện + 1 Thoại
+
+Input (từ Bước 2)
+{
+  "classified_text_blocks": [
+    {
+      "block_id": "b1",
+      "translated_text": "Ba năm sau ngày hắn biến mất, thế giới vẫn chưa quên.",
+      "block_type": "narrative_box",
+      "narration_directive": "use_directly",
+      "classification_basis": "both"
+    },
+    {
+      "block_id": "b2",
+      "translated_text": "Tao sẽ không để mày trốn lần nữa.",
+      "block_type": "speech_bubble",
+      "narration_directive": "embed_as_quote",
+      "speaker_entity_id": "e1",
+      "classification_basis": "both"
+    }
+  ]
+}
+
+Output Narration Writer
+{
+  "narration_text": "Ba năm sau ngày hắn biến mất, thế giới vẫn chưa quên.
+   Người đàn ông đứng trước mặt hắn nghiến răng:
+   'Tao sẽ không để mày trốn lần nữa.'"
+  "composition_mode": "mixed",
+  "dominant_block_id": "b1",
+  "chapter_line": "Cuộc đối đầu sau ba năm.",
+  "tts_risk_flags": []
+}
+
+So Sánh v1 vs v2
+Phiên bản	Kết quả
+v1 (ngáo)	Cảnh hồi tưởng xuất hiện, có dòng chữ nhắc lại rằng ba năm đã trôi qua kể từ khi hắn biến mất, thế giới vẫn chưa quên điều đó...
+v2 (đúng)	Ba năm sau ngày hắn biến mất, thế giới vẫn chưa quên. Người đàn ông đứng trước mặt hắn nghiến răng: 'Tao sẽ không để mày trốn lần nữa.'
+
+ 
+4. Checklist Triển Khai
+
+□	Tách Vision Analyzer (Bước 1) và Text Classifier (Bước 2) thành 2 API calls riêng biệt
+□	Thêm field has_system vào metadata chapter, truyền vào context của Bước 2
+□	Implement schema validation (Pydantic/Zod) sau Bước 1 và Bước 2
+□	Hard-cap RAG: 3 frame gần + 2 key fact từ xa
+□	Auto-repair: max_repair_attempts = 2, fallback placeholder nếu vẫn fail
+□	Incremental registry update khi phát hiện entity mới is_main_candidate: true
+□	chapter_line field được Chapter Finalizer thu thập để tạo summary
+□	Log tất cả frame dùng fallback để review thủ công
+□	Test edge case: khung vuông có thoại bên trong (mâu thuẫn 2 tầng)
+□	Test truyện has_system: false với frame có số liệu dạng stat

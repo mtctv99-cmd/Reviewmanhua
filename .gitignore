@@ -14,6 +14,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.hypothesis/
 
 # Build artifacts
 build/
@@ -22,10 +23,24 @@ dist/
 app_desktop/node_modules/
 app_desktop/dist/
 app_desktop/dist-electron/
+app_desktop/release/
+app_desktop/backend-bundle/*.exe
+app_desktop/backend-bundle/
+app_desktop/ffmpeg-bundle/
+app_desktop/f5-vivoice-bundle/
+app_desktop/portable-settings/
+app_desktop/*.tsbuildinfo
+
+# Coverage reports
+.coverage
+coverage.json
+htmlcov/
 
 # IDE and Editor
 .idea/
 .vscode/
+.cursor/
+.claude/
 *.swp
 *.swo
 .DS_Store
@@ -35,9 +50,23 @@ app_desktop/dist-electron/
 *.db
 tests/proxy_*.json
 tests/tmp_*.json
+tmp_*.json
+tmp_*.png
+_tmp_*
 debug_*.png
+test_*.mp3
+bandit_report.txt
+raw_http_dump.txt
+tmp_model_tests/
+*_analysis.txt
+_check.py
+check_file.py
+/test_*.py
+/New Text Document.txt
+*.spec
 
 # Project-specific local data
+data/tool_sessions/
 config/path_configs.json
 config/dialog_memory*.json
 config/prompts*.json
@@ -47,3 +76,7 @@ path_memory.json
 
 # External local clones
 external/
+
+# Temporary directories
+NẮC NẮC DẠO/
+*.rar

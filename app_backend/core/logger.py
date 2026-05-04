@@ -3,15 +3,14 @@ Structured logging module for MK Studio backend.
 
 Provides consistent logging format across all backend services.
 """
+
 import logging
 import sys
 from typing import Optional
 
 
 def setup_logger(
-    name: str,
-    level: str = "INFO",
-    format_string: Optional[str] = None
+    name: str, level: str = "INFO", format_string: Optional[str] = None
 ) -> logging.Logger:
     """
     Setup structured logger with consistent format.
@@ -30,9 +29,7 @@ def setup_logger(
     """
     if format_string is None:
         format_string = (
-            "%(asctime)s | %(levelname)-8s | "
-            "%(name)s:%(funcName)s:%(lineno)d | "
-            "%(message)s"
+            "%(asctime)s | %(levelname)-8s | " "%(name)s:%(funcName)s:%(lineno)d | " "%(message)s"
         )
 
     logger = logging.getLogger(name)

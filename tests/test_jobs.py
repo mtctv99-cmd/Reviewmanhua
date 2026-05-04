@@ -3,6 +3,7 @@ Tests for jobs API endpoints.
 
 Tests job listing, retrieval, and management operations.
 """
+
 import pytest
 
 

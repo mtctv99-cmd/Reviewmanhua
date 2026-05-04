@@ -1,37 +1,65 @@
 {
-  "recent_files": [
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp8mmdhnmh\\test_project.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpwt_4yxoq\\Project 1.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpc0v8al_0\\Existing Project.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp56youlcu\\Test Project.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp1m8bu400\\Test Project.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpuh46x4ja\\test_project.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpwcq96kf6\\Project 1.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp_t3_lzpp\\Existing Project.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmprfaurhui\\Test Project.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpzec0xkxj\\Test Project.mk"
-  ],
-  "window_state": {
-    "width": 1536,
-    "height": 827,
-    "x": 0,
-    "y": 0
-  },
   "ai/settings_json": {
     "provider": "openai_compatible",
     "provider_name": "OpenAI Compatible",
-    "base_url": "http://192.168.0.130:20128/v1",
-    "api_key": "sk-918a5a8f98897acf-g9beua-5ec2eb84",
-    "preset": "balanced",
+    "base_url": "https://api.openai.com/v1",
+    "api_key": "",
+    "transport_override": "",
+    "preset": "agent",
     "auto_fallback": true,
-    "fallback_model": "github/gpt-5-mini",
+    "fallback_model": "",
+    "reviewer_max_chars": 180,
+    "memory_rag": {
+      "enabled": true,
+      "mode": "story",
+      "top_k": 5,
+      "prefer_recent_frames": true
+    },
+    "writer_batch_size": 75,
+    "prompt_versions": {
+      "analysis": "story-analysis-unified-2026-04-21",
+      "narrator": "story-caption-unified-2026-04-21",
+      "output": "story-output-unified-2026-04-21"
+    },
     "models": {
-      "vision_facts": "cx/gpt-5.2",
-      "text_filter_translate": "cx/gpt-5.2",
-      "narrator": "github/gpt-5-mini",
-      "chapter_writer": "github/gpt-5-mini",
-      "embedding": "github/gpt-5-mini",
-      "crop_agent": "gpt-5-mini"
+      "main_model": "gpt-5.4",
+      "embedding": "local",
+      "crop_model": "gpt-5-mini"
     }
+  },
+  "recent_files": [
+    "C:\\Users\\MaiThanhChu\\AppData\\Local\\Temp\\pytest-of-MaiThanhChu\\pytest-285\\test_story_delete_rejected_whe0\\project\\Bound Project.mk",
+    "C:\\Users\\MaiThanhChu\\AppData\\Local\\Temp\\pytest-of-MaiThanhChu\\pytest-285\\test_update_current_project_st0\\project\\Project Switch.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp5t82798j\\test_project.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpv395o4_1\\test_project.mk.bak",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpv395o4_1\\test_project.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmphe3f777s\\test_project.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpjqmyox16\\Project 1.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp4bf66aom\\Existing Project.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp59zjq_n8\\Test Project.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpllqx82vl\\Test Project.mk"
+  ],
+  "tts_tool_defaults": {
+    "engine": "f5_vivoice",
+    "voice_id": "ngoc_huyen",
+    "mode": "per_frame",
+    "f5_model_dir": "",
+    "f5_ref_audio_path": "",
+    "f5_ref_text": ""
+  },
+  "render_tool_defaults": {
+    "logo_enabled": true,
+    "logo_file_path": "D:\\OneDrive - MSFT\\3. ảnh\\1.png",
+    "logo_position": "tr",
+    "logo_margin_px": 16,
+    "logo_max_width_pct": 12,
+    "frame_silence_seconds": 0.35,
+    "auto_zoom_enabled": true
+  },
+  "window_state": {
+    "width": 920,
+    "height": 641,
+    "x": 308,
+    "y": 92
   }
 }

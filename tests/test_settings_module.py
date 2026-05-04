@@ -3,24 +3,71 @@ Tests for settings module.
 
 Tests settings loading, saving, and validation.
 """
+
+import pytest
+
 from app_backend.core.settings import Settings
 
 
-def test_settings_load_ai_settings():
+@pytest.fixture(autouse=True)
+def isolated_settings_file(tmp_path, monkeypatch):
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setattr(Settings, "_json_file", str(settings_path))
+    yield
+    monkeypatch.setattr(Settings, "_json_file", None)
+
+
+@pytest.fixture
+def seeded_ai_settings():
+    current = Settings._default_ai_settings()
+    Settings.save_ai_settings(current)
+    return current
+
+
+def test_settings_load_ai_settings(seeded_ai_settings):
     """Test loading AI settings."""
     settings = Settings.load_ai_settings()
     assert isinstance(settings, dict)
     assert "provider" in settings
     assert "preset" in settings
+    assert "frames_per_vision_request" not in settings
 
 
-def test_settings_preset_values():
-    """Test that preset has valid values."""
+def test_tts_tool_defaults_roundtrip():
+    cur = Settings.load_tts_tool_defaults()
+    assert cur["engine"] in ("edge", "google", "vbee", "f5_vivoice")
+    assert cur["mode"] in ("all", "per_frame")
+    saved = Settings.save_tts_tool_defaults(
+        engine="edge", voice_id=cur["voice_id"], mode="per_frame"
+    )
+    assert saved["mode"] == "per_frame"
+
+
+def test_render_tool_defaults_roundtrip():
+    cur = Settings.load_render_tool_defaults()
+    assert "logo_position" in cur
+    assert cur["logo_position"] in ("br", "bl", "tr", "tl")
+    saved = Settings.save_render_tool_defaults(
+        logo_enabled=False,
+        logo_file_path=cur.get("logo_file_path") or "",
+        logo_position="br",
+        logo_margin_px=16,
+        logo_max_width_pct=float(cur.get("logo_max_width_pct") or 12.0),
+        frame_silence_seconds=0.45,
+        auto_zoom_enabled=False,
+    )
+    assert saved["logo_margin_px"] == 16
+    assert saved["frame_silence_seconds"] == 0.45
+    assert saved["auto_zoom_enabled"] is False
+
+
+def test_settings_preset_values(seeded_ai_settings):
+    """Một chế độ duy nhất: agent."""
     settings = Settings.load_ai_settings()
-    assert settings["preset"] in ["fast", "balanced", "best_quality"]
+    assert settings["preset"] == "agent"
 
 
-def test_settings_save_ai_settings():
+def test_settings_save_ai_settings(seeded_ai_settings):
     """Test saving AI settings."""
     # Get current settings
     current = Settings.load_ai_settings()
@@ -31,34 +78,128 @@ def test_settings_save_ai_settings():
 
     Settings.save_ai_settings(modified)
 
-    # Load and verify
+    # Load and verify — giá trị cũ được chuẩn hóa thành agent
     loaded = Settings.load_ai_settings()
-    assert loaded["preset"] == "balanced"
+    assert loaded["preset"] == "agent"
 
 
 def test_settings_build_preset_models():
     """Test preset model building."""
     test_settings = {
-        "preset": "balanced",
+        "preset": "agent",
         "models": {
-            "vision_facts": "custom-vision",
-            "text_filter_translate": "",
-            "narrator": "",
-            "chapter_writer": "",
+            "main_model": "custom-main",
             "embedding": "",
-            "crop_agent": ""
-        }
+            "crop_model": "",
+        },
     }
 
-    # Build preset models
     effective = Settings._build_preset_models(test_settings)
 
-    # Should return dict with all model keys
     assert isinstance(effective, dict)
     assert "vision_facts" in effective
+    assert "text_filter_translate" in effective
     assert "narrator" in effective
     assert "embedding" in effective
-    assert len(effective) == 6
+    assert len(effective) >= 6
+    assert effective["vision_facts"] == "custom-main"
+    assert effective["narrator"] == "custom-main"
+    assert effective["embedding"] == "local"
 
-    # Custom model should be preserved
-    assert effective["vision_facts"] == "custom-vision"
+
+def test_settings_build_preset_models_keeps_gemini_alias_for_runtime():
+    test_settings = {
+        "preset": "agent",
+        "models": {
+            "main_model": "gemini-3-flash",
+            "embedding": "local",
+            "crop_model": "gemini-3-flash",
+        },
+    }
+
+    effective = Settings._build_preset_models(test_settings)
+
+    assert effective["narrator"] == "ag/gemini-3-flash"
+    assert effective["crop_agent"] == "ag/gemini-3-flash"
+
+
+def test_normalize_ai_settings_preserves_api_embedding():
+    """Model embedding gọi qua /embeddings của provider được giữ, không ép về local."""
+    raw = {
+        "provider_name": "Test",
+        "base_url": "https://api.openai.com/v1",
+        "api_key": "",
+        "models": {
+            "main_model": "main",
+            "embedding": "text-embedding-3-small",
+            "crop_model": "crop",
+        },
+    }
+    out = Settings._normalize_ai_settings(raw)
+    assert out["models"]["embedding"] == "text-embedding-3-small"
+
+
+def test_normalize_ai_settings_rewrites_previous_harrier_local_embedding():
+    raw = {
+        "provider_name": "Test",
+        "base_url": "https://api.openai.com/v1",
+        "api_key": "",
+        "models": {
+            "main_model": "main",
+            "embedding": "local:harrier-270m",
+            "crop_model": "crop",
+        },
+    }
+    out = Settings._normalize_ai_settings(raw)
+    assert out["models"]["embedding"] == "local"
+
+
+def test_agent_models_never_inject_fallback_model():
+    """fallback_model không nằm trong _build_preset_models — chỉ dùng khi gọi API lỗi."""
+    test_settings = {
+        "preset": "agent",
+        "fallback_model": "cheap-fallback",
+        "models": {
+            "main_model": "main-m",
+            "embedding": "emb-m",
+            "crop_model": "crop-m",
+        },
+    }
+    effective = Settings._build_preset_models(test_settings)
+    assert effective["narrator"] == "main-m"
+    assert effective["vision_facts"] == "main-m"
+    assert effective["crop_agent"] == "crop-m"
+    assert "cheap-fallback" not in effective.values()
+
+
+def test_normalize_ai_settings_drops_frames_per_vision_request():
+    out = Settings._normalize_ai_settings(
+        {
+            "frames_per_vision_request": 4,
+            "models": {
+                "main_model": "main-m",
+                "embedding": "local",
+                "crop_model": "crop-m",
+            },
+        }
+    )
+    assert "frames_per_vision_request" not in out
+
+
+def test_resolve_ai_runtime_drops_frames_per_vision_request(seeded_ai_settings):
+    runtime = Settings.resolve_ai_runtime()
+    assert "frames_per_vision_request" not in runtime
+
+
+def test_normalize_ai_settings_keeps_transport_override():
+    out = Settings._normalize_ai_settings(
+        {
+            "transport_override": "ollama",
+            "models": {
+                "main_model": "main-m",
+                "embedding": "local",
+                "crop_model": "crop-m",
+            },
+        }
+    )
+    assert out["transport_override"] == "ollama"

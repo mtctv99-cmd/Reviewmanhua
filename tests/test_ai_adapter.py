@@ -4,15 +4,18 @@ Tests for OpenAI compatible adapter functionality.
 Tests AI adapter initialization and API calls.
 """
 
+import json
+from unittest.mock import MagicMock
+
+import pytest
+
 
 def test_openai_client_init():
     """Test OpenAI client initialization."""
     from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
 
     client = OpenAICompatibleClient(
-        base_url="https://api.openai.com/v1",
-        api_key="test-key",
-        timeout_sec=30
+        base_url="https://api.openai.com/v1", api_key="test-key", timeout_sec=30
     )
 
     assert client.base_url == "https://api.openai.com/v1"
@@ -24,10 +27,7 @@ def test_openai_client_headers():
     """Test OpenAI client headers generation."""
     from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
 
-    client = OpenAICompatibleClient(
-        base_url="https://api.openai.com/v1",
-        api_key="test-key"
-    )
+    client = OpenAICompatibleClient(base_url="https://api.openai.com/v1", api_key="test-key")
 
     headers = client._headers()
     assert "Authorization" in headers
@@ -39,10 +39,7 @@ def test_endpoint_candidates():
     """Test endpoint candidate generation."""
     from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
 
-    client = OpenAICompatibleClient(
-        base_url="https://api.openai.com",
-        api_key="test-key"
-    )
+    client = OpenAICompatibleClient(base_url="https://api.openai.com", api_key="test-key")
 
     # Test with /v1/ prefix
     candidates = client._endpoint_candidates("/v1/chat/completions")
@@ -58,18 +55,287 @@ def test_base_has_v1_prefix():
     from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
 
     # With /v1
-    client = OpenAICompatibleClient(
-        base_url="https://api.openai.com/v1",
-        api_key="test-key"
-    )
+    client = OpenAICompatibleClient(base_url="https://api.openai.com/v1", api_key="test-key")
     assert client._base_has_v1_prefix() is True
 
     # Without /v1
-    client = OpenAICompatibleClient(
-        base_url="https://api.openai.com",
-        api_key="test-key"
-    )
+    client = OpenAICompatibleClient(base_url="https://api.openai.com", api_key="test-key")
     assert client._base_has_v1_prefix() is False
+
+
+def test_infer_transport_profile():
+    from app_backend.adapters.ai.openai_compatible_adapter import (
+        TRANSPORT_PROFILE_GEMINI,
+        TRANSPORT_PROFILE_OLLAMA,
+        TRANSPORT_PROFILE_OPENAI,
+        infer_transport_profile,
+    )
+
+    assert (
+        infer_transport_profile("https://generativelanguage.googleapis.com")
+        == TRANSPORT_PROFILE_GEMINI
+    )
+    assert (
+        infer_transport_profile("https://generativelanguage.googleapis.com/v1beta/openai")
+        == TRANSPORT_PROFILE_OPENAI
+    )
+    assert infer_transport_profile("http://127.0.0.1:11434") == TRANSPORT_PROFILE_OLLAMA
+    assert infer_transport_profile("https://openrouter.ai/api/v1") == TRANSPORT_PROFILE_OPENAI
+
+
+def test_auto_transport_uses_single_inferred_profile():
+    from app_backend.adapters.ai.openai_compatible_adapter import (
+        TRANSPORT_PROFILE_GEMINI,
+        TRANSPORT_PROFILE_OPENAI,
+        OpenAICompatibleClient,
+    )
+
+    router_client = OpenAICompatibleClient(
+        base_url="https://models.inference.ai.azure.com",
+        api_key="test-key",
+        transport_profile="auto",
+    )
+    gemini_client = OpenAICompatibleClient(
+        base_url="https://generativelanguage.googleapis.com",
+        api_key="test-key",
+        transport_profile="auto",
+    )
+
+    assert router_client._transport_candidates() == [TRANSPORT_PROFILE_OPENAI]
+    assert gemini_client._transport_candidates() == [TRANSPORT_PROFILE_GEMINI]
+
+
+def test_strip_model_prefix_handles_gemini_alias_prefix():
+    from app_backend.adapters.ai.openai_compatible_adapter import _strip_model_prefix
+
+    assert _strip_model_prefix("models/gemini-3-flash") == "gemini-3-flash"
+    assert _strip_model_prefix("ag/gemini-3-flash") == "gemini-3-flash"
+    assert _strip_model_prefix("gemini-3-flash") == "gemini-3-flash"
+
+
+def test_gemini_generate_content_endpoint_strips_ag_prefix():
+    from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
+
+    client = OpenAICompatibleClient(
+        base_url="https://generativelanguage.googleapis.com",
+        api_key="test-key",
+    )
+
+    assert (
+        client._gemini_generate_content_endpoint("ag/gemini-3-flash")
+        == "/v1beta/models/gemini-3-flash:generateContent"
+    )
+
+
+def test_gemini_native_maps_json_object_response_format_to_mime_type(monkeypatch):
+    from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
+
+    captured = {}
+    client = OpenAICompatibleClient(
+        base_url="https://generativelanguage.googleapis.com",
+        api_key="test-key",
+        transport_profile="gemini_native",
+    )
+
+    def fake_request_json_with_variants(**kwargs):
+        captured.update(kwargs)
+        return {"choices": [{"message": {"content": '{"ok": true}'}}]}
+
+    monkeypatch.setattr(client, "_request_json_with_variants", fake_request_json_with_variants)
+
+    client.post_json(
+        "/chat/completions",
+        {
+            "model": "ag/gemini-3-flash",
+            "response_format": {"type": "json_object"},
+            "messages": [{"role": "user", "content": "return json"}],
+        },
+    )
+
+    assert captured["payload"]["generationConfig"]["responseMimeType"] == "application/json"
+
+
+def test_json_object_response_format_adds_json_word_hint(monkeypatch):
+    from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
+
+    captured = {}
+    client = OpenAICompatibleClient(
+        base_url="https://router.example/api",
+        api_key="test-key",
+        transport_profile="openai_compatible",
+    )
+
+    def fake_request_json_with_variants(**kwargs):
+        captured.update(kwargs)
+        return {"choices": [{"message": {"content": '{"ok": true}'}}]}
+
+    monkeypatch.setattr(client, "_request_json_with_variants", fake_request_json_with_variants)
+
+    client.post_json(
+        "/chat/completions",
+        {
+            "model": "gh/gpt-5-mini",
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": "Bạn là bộ phân tích ảnh."},
+                {"role": "user", "content": "Trả về object hợp lệ."},
+            ],
+        },
+    )
+
+    messages = captured["payload"]["messages"]
+    assert "JSON object" in messages[0]["content"]
+
+
+def test_auto_transport_does_not_switch_after_invalid_model_json(monkeypatch):
+    import app_backend.adapters.ai.openai_compatible_adapter as adapter
+    from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
+    from app_backend.core.ports.ai_ports import AIProviderError
+
+    calls = []
+
+    class _Response:
+        status_code = 200
+        headers = {"content-type": "text/plain"}
+        content = b"model ignored json mode"
+        encoding = "utf-8"
+
+    def fake_post(url, **_kwargs):
+        calls.append(url)
+        return _Response()
+
+    monkeypatch.setattr(adapter.requests, "post", fake_post)
+    client = OpenAICompatibleClient(
+        base_url="https://router.example/api",
+        api_key="test-key",
+        transport_profile="auto",
+        max_retries=1,
+    )
+
+    with pytest.raises(AIProviderError) as exc:
+        client.post_json(
+            "/chat/completions",
+            {
+                "model": "ag/gemini-3-flash",
+                "messages": [{"role": "user", "content": "return json"}],
+            },
+        )
+
+    assert exc.value.error_code == "invalid_json"
+    assert len(calls) == 1
+    assert calls[0].endswith("/v1/chat/completions")
+
+
+def test_auto_transport_does_not_switch_after_non_retryable_http_error(monkeypatch):
+    import app_backend.adapters.ai.openai_compatible_adapter as adapter
+    from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
+    from app_backend.core.ports.ai_ports import AIProviderError
+
+    calls = []
+
+    class _Response:
+        status_code = 413
+        headers = {"content-type": "application/json"}
+        content = b'{"error":{"message":"Request Entity Too Large"}}'
+        encoding = "utf-8"
+
+    def fake_post(url, **_kwargs):
+        calls.append(url)
+        return _Response()
+
+    monkeypatch.setattr(adapter.requests, "post", fake_post)
+    client = OpenAICompatibleClient(
+        base_url="https://router.example/api",
+        api_key="test-key",
+        transport_profile="auto",
+        max_retries=1,
+    )
+
+    with pytest.raises(AIProviderError) as exc:
+        client.post_json(
+            "/chat/completions",
+            {
+                "model": "gh/gpt-5-mini",
+                "messages": [{"role": "user", "content": "return json"}],
+            },
+        )
+
+    assert exc.value.error_code == "http_413"
+    assert len(calls) == 1
+    assert calls[0].endswith("/v1/chat/completions")
+
+
+def test_auto_transport_does_not_switch_after_retryable_http_error(monkeypatch):
+    import app_backend.adapters.ai.openai_compatible_adapter as adapter
+    from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
+    from app_backend.core.ports.ai_ports import AIProviderError
+
+    calls = []
+
+    class _Response:
+        status_code = 429
+        headers = {"content-type": "application/json"}
+        content = b'{"error":{"message":"Rate limit"}}'
+        encoding = "utf-8"
+
+    def fake_post(url, **_kwargs):
+        calls.append(url)
+        return _Response()
+
+    monkeypatch.setattr(adapter.requests, "post", fake_post)
+    client = OpenAICompatibleClient(
+        base_url="https://router.example/api",
+        api_key="test-key",
+        transport_profile="auto",
+        max_retries=5,
+    )
+
+    with pytest.raises(AIProviderError) as exc:
+        client.post_json(
+            "/chat/completions",
+            {
+                "model": "gh/gpt-5-mini",
+                "messages": [{"role": "user", "content": "return json"}],
+            },
+        )
+
+    assert exc.value.error_code == "http_429"
+    assert len(calls) == 1
+    assert calls[0].endswith("/v1/chat/completions")
+
+
+def test_endpoint_candidates_for_ollama_models():
+    from app_backend.adapters.ai.openai_compatible_adapter import (
+        TRANSPORT_PROFILE_OLLAMA,
+        OpenAICompatibleClient,
+    )
+
+    client = OpenAICompatibleClient(
+        base_url="http://127.0.0.1:11434",
+        api_key="",
+        transport_profile=TRANSPORT_PROFILE_OLLAMA,
+    )
+
+    assert client._endpoint_candidates("/models", TRANSPORT_PROFILE_OLLAMA)[0] == "/api/tags"
+
+
+def test_messages_to_ollama_payload_extracts_inline_images():
+    from app_backend.adapters.ai.openai_compatible_adapter import _message_content_to_ollama_payload
+
+    text, images = _message_content_to_ollama_payload(
+        [
+            {"type": "text", "text": "Xin chao"},
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": "data:image/png;base64,abc123",
+                },
+            },
+        ]
+    )
+
+    assert text == "Xin chao"
+    assert images == ["abc123"]
 
 
 def test_text_lang_hint():
@@ -112,6 +378,22 @@ def test_safe_block_type():
     assert _safe_block_type("Speech Bubble") == "unknown"
 
 
+def test_parse_first_json_value_tolerates_extra_data():
+    """Model sometimes returns one JSON object then more text — avoid Extra data error."""
+    from app_backend.adapters.ai.openai_compatible_adapter import (
+        _parse_first_json_value,
+        _parse_json_object_from_model_text,
+    )
+
+    payload = '{"caption": "ok", "needs_human_review": false}\n\n(Giải thích thêm không phải JSON.)'
+    obj = _parse_json_object_from_model_text(payload)
+    assert obj["caption"] == "ok"
+    assert _parse_first_json_value(payload) == obj
+
+    two = '{"a": 1}\n{"b": 2}'
+    assert _parse_first_json_value(two) == {"a": 1}
+
+
 def test_take_max_sentences():
     """Test sentence truncation."""
     from app_backend.adapters.ai.openai_compatible_adapter import _take_max_sentences
@@ -123,22 +405,96 @@ def test_take_max_sentences():
     assert "Third sentence" not in result
 
 
+def test_normalize_intermediate_scaffold_prefers_context_name_and_cleans_noise():
+    from app_backend.adapters.ai.openai_compatible_adapter import (
+        _normalize_intermediate_scaffold,
+    )
+    from app_backend.core.ports.ai_models import (
+        ContextPacket,
+        ResolvedEntity,
+        SummaryInput,
+        VisionOutput,
+    )
+
+    payload = SummaryInput(
+        vision=VisionOutput(
+            characters=["thanh niên áo đen"],
+            actions=[],
+            scene="",
+            ocr_text="",
+            emotion="",
+            objects=[],
+            confidence=0.0,
+            uncertainty_notes="",
+        ),
+        session_window=["Dương Trần vẫn giữ im lặng."],
+        chapter_rolling_summary="",
+        retrieved_docs=[],
+        context_packet=ContextPacket(
+            panel_id="p1",
+            resolved_entities=[
+                ResolvedEntity(
+                    local_ref="char_1",
+                    entity_id="e1",
+                    reference_level="proper_name",
+                    preferred_ref="Dương Trần",
+                )
+            ],
+        ),
+    )
+
+    scaffold = _normalize_intermediate_scaffold(
+        payload,
+        {
+            "speaker_anchor": "hihi Dương Trần",
+            "continuity_line": "Haha vừa nghe tới đây,",
+            "core_message_vi": "Tiểu tử này còn mạnh hơn Thiên Bá năm đó thật sự quá đáng",
+            "speech_type": "quote",
+            "carry_name_next": "Dương Trần",
+            "tone_hint": "ừm lạnh",
+        },
+    )
+
+    assert scaffold["speaker_anchor"] == "Dương Trần"
+    assert scaffold["continuity_line"].startswith("vừa nghe tới đây")
+    assert "haha" not in scaffold["continuity_line"].lower()
+    assert len(scaffold["core_message_vi"].split()) <= 18
+
+
+def test_compose_scaffold_caption_uses_continuity_and_core_message():
+    from app_backend.adapters.ai.openai_compatible_adapter import _compose_scaffold_caption
+
+    caption = _compose_scaffold_caption(
+        scaffold={
+            "speaker_anchor": "Tiêu Huyền",
+            "continuity_line": "Vừa nghe tới đây,",
+            "core_message_vi": "hắn càng lúc càng dữ dằn",
+            "speech_type": "reaction",
+            "carry_name_next": "Tiêu Huyền",
+            "tone_hint": "",
+            "emotion": "lạnh tanh",
+        },
+        description_text="",
+        extracted_text="",
+        has_previous_context=True,
+    )
+
+    assert "Vừa nghe tới đây" in caption
+    assert "Tiêu Huyền" in caption
+    assert "hắn càng lúc càng dữ dằn" in caption
+
+
 def test_vision_adapter_init():
     """Test vision adapter initialization."""
     from app_backend.adapters.ai.openai_compatible_adapter import (
         OpenAICompatibleClient,
-        OpenAICompatibleVisionAdapter
+        OpenAICompatibleVisionAdapter,
     )
 
-    client = OpenAICompatibleClient(
-        base_url="https://api.openai.com/v1",
-        api_key="test-key"
-    )
+    client = OpenAICompatibleClient(base_url="https://api.openai.com/v1", api_key="test-key")
 
     adapter = OpenAICompatibleVisionAdapter(
-        client=client,
-        model="gpt-4o-mini",
-        instruction_prompt="Test prompt"
+        client=client, model="gpt-4o-mini", instruction_prompt="Test prompt"
     )
 
     assert adapter.client == client
@@ -150,18 +506,13 @@ def test_summary_adapter_init():
     """Test summary adapter initialization."""
     from app_backend.adapters.ai.openai_compatible_adapter import (
         OpenAICompatibleClient,
-        OpenAICompatibleSummaryAdapter
+        OpenAICompatibleSummaryAdapter,
     )
 
-    client = OpenAICompatibleClient(
-        base_url="https://api.openai.com/v1",
-        api_key="test-key"
-    )
+    client = OpenAICompatibleClient(base_url="https://api.openai.com/v1", api_key="test-key")
 
     adapter = OpenAICompatibleSummaryAdapter(
-        client=client,
-        model="gpt-4o-mini",
-        instruction_prompt="Test prompt"
+        client=client, model="gpt-4o-mini", instruction_prompt="Test prompt"
     )
 
     assert adapter.client == client
@@ -169,22 +520,143 @@ def test_summary_adapter_init():
     assert adapter.instruction_prompt == "Test prompt"
 
 
+def test_summary_adapter_preserves_intermediate_scaffold_metadata():
+    from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleSummaryAdapter
+    from app_backend.core.ports.ai_models import SummaryInput, VisionOutput
+
+    class _FakeClient:
+        base_url = "https://fake.local/v1"
+
+        def post_json(self, *_args, **_kwargs):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "speaker_anchor": "Tiêu Huyền",
+                                    "continuity_line": "Vừa nghe tới đây,",
+                                    "core_message_vi": "hắn vẫn lạnh giọng đáp trả",
+                                    "speech_type": "quote",
+                                    "caption": "Vừa nghe tới đây, Tiêu Huyền lạnh giọng đáp trả.",
+                                    "reasoning_short": "ok",
+                                    "needs_human_review": False,
+                                },
+                                ensure_ascii=False,
+                            )
+                        }
+                    }
+                ],
+                "usage": {},
+            }
+
+    adapter = OpenAICompatibleSummaryAdapter(
+        client=_FakeClient(),
+        model="gpt-4o-mini",
+    )
+    summary, _meta = adapter.summarize(
+        SummaryInput(
+            vision=VisionOutput(
+                characters=[],
+                actions=[],
+                scene="",
+                ocr_text="Ta sẽ không lùi bước.",
+                speech_and_narration="Ta sẽ không lùi bước.",
+                emotion="",
+                objects=[],
+                confidence=1.0,
+                uncertainty_notes="",
+            ),
+            session_window=["Khung trước vừa chùng xuống."],
+            chapter_rolling_summary="",
+            retrieved_docs=[],
+        )
+    )
+
+    assert summary.caption_packet is not None
+    assert (
+        summary.caption_packet.metadata["intermediate_scaffold"]["speaker_anchor"] == "Tiêu Huyền"
+    )
+    assert summary.caption_packet.metadata["intermediate_scaffold"]["speech_type"] == "quote"
+
+
 def test_embedding_adapter_init():
     """Test embedding adapter initialization."""
     from app_backend.adapters.ai.openai_compatible_adapter import (
         OpenAICompatibleClient,
-        OpenAICompatibleEmbeddingAdapter
+        OpenAICompatibleEmbeddingAdapter,
     )
 
-    client = OpenAICompatibleClient(
-        base_url="https://api.openai.com/v1",
-        api_key="test-key"
-    )
+    client = OpenAICompatibleClient(base_url="https://api.openai.com/v1", api_key="test-key")
 
-    adapter = OpenAICompatibleEmbeddingAdapter(
-        client=client,
-        model="text-embedding-3-small"
-    )
+    adapter = OpenAICompatibleEmbeddingAdapter(client=client, model="text-embedding-3-small")
 
     assert adapter.client == client
     assert adapter.model == "text-embedding-3-small"
+
+
+def test_parse_first_json_value_two_objects():
+    """Model đôi khi trả hai JSON nối nhau — chỉ lấy object đầu."""
+    from app_backend.adapters.ai.openai_compatible_adapter import _parse_first_json_value
+
+    assert _parse_first_json_value('{"a": 1}\n{"b": 2}') == {"a": 1}
+    assert _parse_first_json_value('{"x": true} {"y": false}') == {"x": True}
+
+
+def test_parse_first_json_value_extra_data_json_loads_style():
+    """Chuỗi khiến json.loads báo Extra data — vẫn parse được object đầu."""
+    from app_backend.adapters.ai.openai_compatible_adapter import _parse_first_json_value
+
+    blob = '{"scene": "ok", "confidence": 0.9}\n{"duplicate": true}'
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(blob)
+    assert _parse_first_json_value(blob)["scene"] == "ok"
+
+
+def test_parse_http_response_json_dict_extra_data():
+    """Body HTTP giống resp.json() báo Extra data — vẫn lấy object OpenAI đầu tiên."""
+    from app_backend.adapters.ai.openai_compatible_adapter import _parse_http_response_json_dict
+
+    resp = MagicMock()
+    resp.text = '{"choices": [], "id": "x"}\n{"garbage": true}'
+    resp.content = resp.text.encode("utf-8")
+    assert _parse_http_response_json_dict(resp) == {"choices": [], "id": "x"}
+
+
+def test_parse_http_response_keeps_fenced_json_inside_message_content():
+    """Fence markdown trong content của OpenAI response không phải fence của HTTP body."""
+    from app_backend.adapters.ai.openai_compatible_adapter import _parse_http_response_json_dict
+
+    resp = MagicMock()
+    resp.headers = {"content-type": "application/json"}
+    resp.text = json.dumps(
+        {
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": '```json\n{"ok": true}\n```',
+                    }
+                }
+            ],
+        }
+    )
+    resp.content = resp.text.encode("utf-8")
+
+    parsed = _parse_http_response_json_dict(resp)
+
+    assert parsed["id"] == "chatcmpl-test"
+    assert parsed["choices"][0]["message"]["content"].startswith("```json")
+
+
+def test_response_text_utf8_decodes_from_content_not_latin1():
+    """UTF-8 bytes phải ra đúng tiếng Việt; không phụ thuộc resp.text (Latin-1 fallback)."""
+    from app_backend.adapters.ai.openai_compatible_adapter import _response_text_utf8
+
+    resp = MagicMock()
+    resp.encoding = "ISO-8859-1"
+    resp.content = "Thế giới đã diệt vong.".encode("utf-8")
+    resp.text = resp.content.decode("latin-1")  # sai như requests khi không set charset
+    assert _response_text_utf8(resp) == "Thế giới đã diệt vong."

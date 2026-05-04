@@ -1,17 +1,17 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 from dataclasses import dataclass
 from typing import Any
 
+from app_backend.adapters.ai.openai_compatible_adapter import _parse_first_json_value
+from app_backend.core.adapters.story_db import StoryContextSQLiteAdapter
 from app_backend.core.domain.story_context_models import (
     ProjectStoryBinding,
     StoryMemoryHit,
     StoryRecord,
 )
-from app_backend.core.adapters.story_db import StoryContextSQLiteAdapter
 
 
 @dataclass(slots=True)
@@ -46,12 +46,16 @@ class StoryContextService:
     def list_stories(self) -> list[StoryRecord]:
         return self.adapter.list_stories()
 
+    def get_story(self, story_id: str) -> StoryRecord | None:
+        return self.adapter.get_story(story_id)
+
+    def count_project_bindings_for_story(self, story_id: str) -> int:
+        return self.adapter.count_project_bindings_for_story(story_id)
+
     def create_story(
         self, story_name: str, style_profile: dict[str, Any] | None = None
     ) -> StoryRecord:
-        return self.adapter.upsert_story(
-            story_name=story_name, style_profile=style_profile
-        )
+        return self.adapter.upsert_story(story_name=story_name, style_profile=style_profile)
 
     def bind_project_to_story(
         self,
@@ -59,36 +63,42 @@ class StoryContextService:
         project_uid: str,
         project_name: str,
         story_id: str,
-        legacy_project_path: str | None,
+        project_path: str | None,
     ) -> ProjectStoryBinding:
         return self.adapter.bind_project(
             project_uid=project_uid,
             project_name=project_name,
             story_id=story_id,
-            legacy_project_path=legacy_project_path,
+            project_path=project_path,
         )
+
+    def delete_story(self, story_id: str) -> bool:
+        binding_count = self.count_project_bindings_for_story(story_id)
+        if binding_count > 0:
+            raise ValueError(
+                f"Ngữ cảnh này đang được dùng bởi {binding_count} project, hãy đổi ngữ cảnh trước khi xóa."
+            )
+        return self.adapter.delete_story(story_id)
 
     def get_project_story_binding(self, project_uid: str) -> ProjectStoryBinding | None:
         return self.adapter.get_project_binding(project_uid)
 
     def ensure_default_story_for_project(
-        self, project_uid: str, project_name: str, legacy_project_path: str | None
+        self, project_uid: str, project_name: str, project_path: str | None
     ) -> ProjectStoryBinding:
         binding = self.adapter.get_project_binding(project_uid)
         if binding is not None:
             return binding
-        story = self.adapter.upsert_story(story_name=f"{project_name} (legacy)")
+        story = self.adapter.upsert_story(story_name=f"{project_name} (imported)")
         return self.adapter.bind_project(
             project_uid=project_uid,
             project_name=project_name,
             story_id=story.story_id,
-            legacy_project_path=legacy_project_path,
+            project_path=project_path,
         )
 
     # chapter/frame APIs ------------------------------------------------------
-    def ensure_chapter(
-        self, project_uid: str, story_id: str, chapter_index: int
-    ) -> str:
+    def ensure_chapter(self, project_uid: str, story_id: str, chapter_index: int) -> str:
         return self.adapter.ensure_chapter(
             project_uid=project_uid, story_id=story_id, chapter_index=chapter_index
         )
@@ -103,9 +113,7 @@ class StoryContextService:
     def get_idempotency_hit(
         self, frame_id: str, image_hash: str, pipeline_version: str
     ) -> dict[str, Any] | None:
-        return self.adapter.find_frame_by_idempotency(
-            frame_id, image_hash, pipeline_version
-        )
+        return self.adapter.find_frame_by_idempotency(frame_id, image_hash, pipeline_version)
 
     def get_frame_result(self, frame_id: str) -> dict[str, Any] | None:
         raw = self.adapter.get_frame(frame_id)
@@ -113,7 +121,9 @@ class StoryContextService:
             return None
         payload = dict(raw)
         try:
-            payload["vision_json"] = json.loads(payload.get("vision_json") or "{}")
+            raw_vj = str(payload.get("vision_json") or "{}")
+            parsed = _parse_first_json_value(raw_vj)
+            payload["vision_json"] = parsed if isinstance(parsed, dict) else {}
         except Exception:
             payload["vision_json"] = {}
         payload["needs_human_review"] = bool(payload.get("needs_human_review"))
@@ -199,6 +209,22 @@ class StoryContextService:
             story_id=story_id, frame_id=frame_id, doc_type=doc_type
         )
 
+    def list_recent_memory_docs(
+        self, story_id: str, doc_type: str | None = None, limit: int = 12
+    ) -> list[dict[str, Any]]:
+        return self.adapter.list_memory_docs(story_id, doc_type, limit)
+
+    def update_story_memory_doc(
+        self, story_id: str, doc_id: int, content_text: str, metadata: dict[str, Any] | None = None
+    ) -> bool:
+        return self.adapter.update_memory_doc(story_id, doc_id, content_text, metadata)
+
+    def delete_story_memory_doc(self, story_id: str, doc_id: int) -> bool:
+        return self.adapter.delete_memory_doc(story_id, doc_id)
+
+    def clear_story_memory_docs_by_type(self, story_id: str, doc_type: str) -> int:
+        return self.adapter.delete_memory_docs_by_type(story_id, doc_type)
+
     @staticmethod
     def _norm_bm25(hits: list[StoryMemoryHit]) -> dict[int, float]:
         if not hits:
@@ -236,7 +262,7 @@ class StoryContextService:
         *,
         story_id: str,
         query_text: str,
-        query_embedding: list[float],
+        query_embedding: list[float] | None = None,
         top_k_fts: int = 8,
         top_k_vector: int = 8,
         top_k_final: int = 8,
@@ -248,12 +274,18 @@ class StoryContextService:
             top_k=top_k_fts,
             allowed_doc_types=allowed_doc_types,
         )
-        vector_hits = self.adapter.query_vector_chunks(
-            story_id=story_id,
-            embedding_query=query_embedding,
-            top_k=top_k_vector,
-            allowed_doc_types=allowed_doc_types,
-        )
+
+        vector_hits = []
+        if query_embedding:
+            vector_hits = self.adapter.query_vector_chunks(
+                story_id=story_id,
+                embedding_query=query_embedding,
+                top_k=top_k_vector,
+                allowed_doc_types=allowed_doc_types,
+            )
+
+        if not fts_hits and not vector_hits:
+            return []
 
         bm25_norm = self._norm_bm25(fts_hits)
         vec_norm = self._norm_vector(vector_hits)
@@ -281,10 +313,91 @@ class StoryContextService:
         docs.sort(key=lambda d: d.final_score, reverse=True)
         return docs[: max(1, int(top_k_final))]
 
+    def retrieve_story_context(
+        self,
+        *,
+        story_id: str,
+        query_text: str,
+        query_embedding: list[float] | None = None,
+        stage: str = "",
+        frame_index: int | None = None,
+        active_char_ids: list[str] | None = None,
+        top_k: int = 5,
+        prefer_recent_frames: bool = True,
+        allowed_doc_types: tuple[str, ...] | None = None,
+    ) -> list[RetrievalDoc]:
+        """Hybrid retrieval with story-specific rerank for frame-by-frame narration."""
+        base_top_k = max(4, min(24, int(top_k) * 3))
+        docs = self.hybrid_retrieve(
+            story_id=story_id,
+            query_text=query_text,
+            query_embedding=query_embedding,
+            top_k_fts=base_top_k,
+            top_k_vector=base_top_k,
+            top_k_final=base_top_k,
+            allowed_doc_types=allowed_doc_types,
+        )
+        if not docs:
+            return []
+
+        stage_key = str(stage or "").strip().lower()
+        active_chars = {str(item).strip() for item in (active_char_ids or []) if str(item).strip()}
+        doc_type_weights = {
+            "manual_note": 1.18,
+            "character_registry": 1.14,
+            "story_fact": 1.0,
+            "frame_caption": 0.92,
+        }
+        if stage_key == "character_registry":
+            doc_type_weights["character_registry"] = 1.35
+            doc_type_weights["manual_note"] = 1.25
+        elif stage_key in {"evidence", "frame_evidence_extractor"}:
+            doc_type_weights["story_fact"] = 1.15
+            doc_type_weights["frame_caption"] = 1.05
+        elif stage_key in {"writer", "story_narration_writer"}:
+            doc_type_weights["manual_note"] = 1.22
+            doc_type_weights["story_fact"] = 1.12
+
+        reranked: list[RetrievalDoc] = []
+        for doc in docs:
+            meta = doc.metadata or {}
+            score = float(doc.final_score)
+            score *= doc_type_weights.get(doc.doc_type, 1.0)
+            if prefer_recent_frames and frame_index is not None:
+                try:
+                    doc_frame = int(meta.get("frame_index"))
+                except (TypeError, ValueError):
+                    doc_frame = -1
+                if 0 <= doc_frame < frame_index:
+                    distance = max(0, frame_index - doc_frame)
+                    score += max(0.0, 0.16 - min(distance, 12) * 0.012)
+            doc_chars = {
+                str(item).strip()
+                for item in (meta.get("char_ids") or meta.get("characters") or [])
+                if str(item).strip()
+            }
+            if active_chars and doc_chars:
+                overlap = len(active_chars & doc_chars)
+                if overlap:
+                    score += min(0.18, 0.08 * overlap)
+            reranked.append(
+                RetrievalDoc(
+                    doc_id=doc.doc_id,
+                    content_text=doc.content_text,
+                    doc_type=doc.doc_type,
+                    metadata=doc.metadata,
+                    bm25_norm=doc.bm25_norm,
+                    vector_norm=doc.vector_norm,
+                    final_score=score,
+                )
+            )
+        reranked.sort(key=lambda d: d.final_score, reverse=True)
+        return reranked[: max(1, min(12, int(top_k)))]
+
     @staticmethod
     def get_project_uid(project_file_path: str | None, project_name: str) -> str:
         if project_file_path:
             stable = os.path.abspath(project_file_path).lower()
         else:
             stable = project_name.strip().lower()
-        return hashlib.md5(stable.encode("utf-8")).hexdigest()
+        return hashlib.md5(stable.encode("utf-8"), usedforsecurity=False).hexdigest()

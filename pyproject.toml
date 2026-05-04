@@ -12,7 +12,7 @@ license = {text = "MIT"}
 authors = [
     {name = "MK Studio Team"}
 ]
-keywords = ["pyqt5", "desktop", "ui", "media"]
+keywords = ["desktop", "ui", "media"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: End Users/Desktop",
@@ -22,9 +22,13 @@ classifiers = [
 
 [project.optional-dependencies]
 dev = [
-    "black>=23.7.0",
-    "flake8>=6.1.0",
-    "mypy>=1.5.0",
+    "black>=24.0.0",
+    "flake8>=7.0.0",
+    "isort>=5.13.0",
+    "mypy>=1.8.0",
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+    "build>=1.0.0",
 ]
 
 [tool.black]
@@ -40,8 +44,3 @@ python_version = "3.11"
 check_untyped_defs = true
 ignore_missing_imports = true
 
-[[tool.mypy.overrides]]
-module = [
-    "PyQt5.*",
-]
-ignore_missing_imports = true

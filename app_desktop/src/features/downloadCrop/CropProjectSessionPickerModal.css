@@ -1,0 +1,106 @@
+/* Crop Session Picker Modal */
+.crop-project-session-modal {
+  width: min(560px, calc(100vw - 48px));
+  max-width: min(560px, calc(100vw - 48px));
+  max-height: min(82vh, 720px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.crop-project-session-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.crop-project-session-lead {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.crop-project-session-path {
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--surface-sunken);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+
+.crop-project-session-error {
+  margin: 0;
+}
+
+.crop-project-session-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.crop-project-session-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.crop-project-session-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px;
+  background: var(--surface-default);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.15s ease;
+}
+
+.crop-project-session-item:hover:not(:disabled) {
+  background: var(--surface-sunken);
+  border-color: var(--brand-blue);
+}
+
+.crop-project-session-item.is-missing {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.crop-project-session-item-title {
+  font-weight: 500;
+  font-size: 14px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.crop-project-session-item-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.crop-project-session-item-warning {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--status-error);
+}
+
+.crop-project-session-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-default);
+  margin-top: 0;
+}

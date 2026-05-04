@@ -4,154 +4,204 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-MK Studio là ứng dụng desktop để tạo và chỉnh sửa media, tập trung vào quy trình tự động hóa comic/manhwa với AI. Dự án đang trong giai đoạn chuyển đổi từ PyQt5 sang Electron + React.
+MK Studio là ứng dụng desktop để tạo và chỉnh sửa media, tập trung vào quy trình tự động hóa comic/manhwa với AI. Kiến trúc hiện tại là Electron + React renderer ở frontend, FastAPI backend ở Python, và Electron main process chịu trách nhiệm khởi động backend nội bộ rồi bridge các khả năng native sang renderer.
 
 ## Architecture
 
-### Dual-Stack Structure
+### Runtime shape
 
-Dự án có hai phần chính:
+Ứng dụng chạy theo mô hình 3 phần:
 
-1. **app_backend/** - FastAPI backend (Python 3.11+)
-   - `main.py`: FastAPI app factory với CORS và error handling
-   - `server_entry.py`: Entry point chạy uvicorn server (mặc định port 8765)
-   - `api/routes/`: REST endpoints (health, projects, pipeline, jobs, settings, assets, tools, download_crop)
-   - `core/`: Domain models, ports, project manager, story context service
-   - `services/`: Business logic (pipeline, story agent runtime, project service, download_crop)
-   - `adapters/`: AI adapters (OpenAI-compatible), story database (SQLite)
-   - `jobs/`: Background job manager
-   - `events/`: Event hub cho real-time updates
+1. **Electron main process** (`app_desktop/electron/`)
+   - Tạo và quản lý cửa sổ desktop.
+   - Spawn backend Python bằng `backend-process.ts`.
+   - Expose IPC/preload bridge cho renderer qua `preload.ts`.
+   - Quản lý các cửa sổ tool riêng như crop tool; renderer không gọi Electron API trực tiếp.
 
-2. **app_desktop/** - Electron + React + Vite frontend
-   - `src/main.tsx`: React entry point
-   - `src/pages/`: Start screen và Editor
-   - `src/features/`: Feature modules (editor, start-screen, settings, download-crop)
-   - `src/components/`: Reusable UI components
-   - `src/api/`: Backend API client
-   - `electron/main.ts`: Electron main process
-   - `dist-electron/`: Compiled Electron code
-   - `dist/`: Built renderer assets
+2. **React renderer** (`app_desktop/src/`)
+   - `src/main.tsx` chọn root app chính hoặc tool window root dựa trên query params.
+   - `src/app/App.tsx` là app shell cấp cao, điều phối start screen, editor workspace, và các workflow modal/tool window.
+   - `src/api/client.ts` là lớp HTTP client tập trung; URL backend lấy từ `window.mkStudioDesktop.backendUrl` thay vì hardcode rải rác.
 
-### Key Workflows
+3. **FastAPI backend** (`app_backend/`)
+   - `main.py` là app factory, đăng ký middleware, exception handler, routers, và lifespan warmup.
+   - `server_entry.py` là entry point để chạy uvicorn.
+   - Backend giữ phần lớn business logic: project state, AI pipeline, jobs, events, settings, download/crop sessions, memory/story services.
 
-**Story Agent Runtime** (`services/story_agent_runtime.py`):
-- Sequential frame processing: vision facts → text filter/translate → memory retrieval → narrator writer
-- Episodic memory với embedding-based retrieval
-- Per-frame caching dựa trên image signature
-- Three presets: Fast (skip embeddings, merge vision+text), Balanced, Best Quality
-- Chapter writer chỉ chạy một lần ở cuối batch
+### Backend structure
 
-**Download & Crop Workflow**:
-- Session-based workflow: download → crop → finalize
-- AI-assisted crop suggestions với whitespace detection và optional vision pass
-- Auto-append vào project hiện tại khi chạy từ editor
+Các khối quan trọng ở backend:
 
-**AI Settings**:
-- Global settings trong `settings.json`
-- Fixed roles: chat/main, vision, summary, embedding
-- Hybrid presets + advanced per-tool mapping (Vision Facts, Text Filter & Translate, Narrator, Chapter Writer, Embedding)
-- Fallback model support
+- `api/routes/`: REST API cho bootstrap, projects, pipeline, jobs, settings, download/crop, story, memory, assets, events.
+- `services/`: business logic cấp ứng dụng. Điểm trung tâm là `ServiceContainer` (`app_backend/services/service_container.py`) tạo singleton cho `ProjectService`, `PipelineService`, `DownloadCropService`, `JobManager`, `EventHub`, `TtsService`, `RenderVideoService`, `MemoryService`.
+- `core/`: domain models, settings, project manager, story context.
+- `adapters/`: AI adapters OpenAI-compatible và persistence adapters.
+- `jobs/` + `events/`: background job execution và SSE event streaming.
+- `pipeline/`: batch/frame pipeline và các stage xử lý AI.
+
+### Frontend/backend interaction
+
+Luồng boot chính:
+
+1. Electron main khởi động backend Python.
+2. Renderer gọi `/bootstrap` để lấy backend/app/project summary và tool catalog.
+3. Renderer gọi API qua `fetchJson()` trong `app_desktop/src/api/client.ts`.
+4. Job progress và cập nhật trạng thái realtime đi qua SSE `/events/stream`.
+
+Các điểm cần nhớ:
+
+- `app_backend/api/routes/bootstrap.py` là entry API quan trọng khi app vừa mở.
+- `app_backend/api/routes/events.py` stream sự kiện realtime bằng `text/event-stream`.
+- `app_backend/jobs/manager.py` publish `job.updated` qua `EventHub` trong suốt vòng đời job.
+- Start screen có logic retry/chờ backend sẵn sàng; lỗi lúc mới boot không phải lúc nào cũng là bug ở UI.
+
+## Important Workflows
+
+### Project editing
+
+- `ProjectService` là mặt tiền chính cho thao tác project/frame.
+- Editor load project hiện tại qua backend, và nhiều thao tác frame được autosave.
+- Nếu dữ liệu tự cập nhật/lưu sau thao tác trong editor, đó thường là hành vi thiết kế sẵn chứ không phải side effect ngẫu nhiên.
+
+### AI pipeline
+
+- `PipelineService` (`app_backend/services/pipeline_service.py`) resolve runtime settings, tạo/reuse `BatchPipeline` theo config hash, và là cổng vào cho run frame/batch/retry-errors.
+- Pipeline model selection phụ thuộc `Settings.resolve_ai_runtime()`; thay đổi settings AI có thể làm pipeline được khởi tạo lại.
+- Luồng hiện tại lấy `main_model` làm nguồn chính cho per-frame writing, kết hợp context frame gần, story memory, và output composition nội bộ.
+- Khi debug pipeline, kiểm tra cả runtime settings, project state, job progress, và SSE update thay vì chỉ nhìn một endpoint.
+
+### Jobs + realtime events
+
+- Các tác vụ dài như pipeline batch, render video, download/crop chạy qua `JobManager`.
+- UI không poll liên tục; tiến độ chủ yếu dựa vào SSE `/events/stream`.
+- Nếu người dùng báo job đang chạy nhưng UI không đổi, cần kiểm tra cả `JobManager`, event publishing, lẫn phía subscribe stream ở frontend.
+
+### Download & crop workflow
+
+- Đây là workflow session-based riêng, không chỉ là vài modal UI.
+- Session download/crop có thể được mở từ start screen hoặc editor, và trong Electron thường chạy ở cửa sổ tool riêng.
+- `App.tsx` quản lý việc tiếp tục session gần nhất, import folder, link session vào project hiện tại, và fallback giữa tool window với modal nếu bridge không có sẵn.
+
+### Desktop bridge
+
+- Mọi thao tác native của renderer phải đi qua preload bridge `window.mkStudioDesktop`.
+- Các thao tác như browse file/folder, window control, open tool window, notify main window đều được expose ở `app_desktop/electron/preload.ts`.
+- Nếu đang sửa React code mà cần file system/window APIs, kiểm tra bridge trước khi thêm logic mới.
 
 ## Development Commands
 
 ### Backend
 
 ```bash
-# Chạy backend server
+# Chạy backend local
 python app_backend/server_entry.py
 
-# Hoặc với custom host/port
+# Chạy backend với host/port khác
 MK_STUDIO_BACKEND_HOST=0.0.0.0 MK_STUDIO_BACKEND_PORT=8000 python app_backend/server_entry.py
 
-# Run tests
+# Chạy toàn bộ test backend
 python -m pytest tests -q
 
-# Code quality checks
+# Chạy một file test
+python -m pytest tests/test_crop_ai_suggest.py -v
+
+# Chạy một test case cụ thể
+python -m pytest tests/test_jobs.py -k cancel -v
+
+# Coverage
+python -m pytest tests --cov=app_backend --cov-report=html
+
+# Format / lint / type-check
 python -m isort app_backend tests
 python -m black app_backend tests
 python -m flake8 app_backend tests
 python -m mypy app_backend
 ```
 
-### Frontend (Electron)
+### Frontend / Electron
 
 ```bash
 cd app_desktop
 
-# Install dependencies (chỉ lần đầu)
+# Cài dependencies
 npm install
 
-# Development mode (Vite + Electron hot reload)
+# Dev mode đầy đủ: build Electron main rồi chạy Vite + Electron
 npm run desktop:dev
 
-# Build và chạy production
+# Build renderer + Electron main
 npm run desktop:build
+
+# Chạy app desktop từ build hiện tại
 npm run electron:run
 
-# Chỉ build renderer (Vite)
+# Chỉ build renderer
 npm run renderer:build
 
-# Chỉ build Electron main process
+# Chỉ build Electron main
 npm run electron:build
+
+# Xóa dist-electron trước khi rebuild
+npm run electron:clean
+
+# Đóng gói Windows portable zip
+npm run pack:win
 ```
 
-### Unified Launcher (Windows)
+`pack:win` hiện chỉ tạo zip artifact (`release/MK Studio-<version>-win.zip`). Không dùng NSIS `Setup.exe`; installer target đã tắt vì bundle backend/model lớn từng cài thiếu app executable.
+
+### Windows launcher
 
 ```bash
-# Build và chạy (rebuild mỗi lần để lấy thay đổi mới nhất)
+# Build và chạy app
 run.bat
 
-# Chạy build hiện có (nhanh hơn, có thể cũ)
+# Chạy build hiện có
 run.bat fast
 
-# Development mode
+# Dev mode
 run.bat dev
 
 # Help
 run.bat help
 ```
 
-Script `run.bat` tự động:
-- Tìm Python trong venv/virtualenv hoặc system PATH
-- Kiểm tra npm và node_modules
-- Set `MK_STUDIO_PYTHON` env var cho Electron process
+`run.bat` là điểm vào tiện nhất trên Windows: tự tìm Python, kiểm tra npm/node_modules, và set `MK_STUDIO_PYTHON` cho Electron process.
+
+Để build bản phát hành cho máy Windows sạch, ưu tiên chạy từ repo root:
+
+```bash
+powershell -ExecutionPolicy Bypass -File scripts\build-portable-win.ps1
+```
+
+Script này build PyInstaller backend, copy ffmpeg/F5 assets, rồi tạo zip portable.
 
 ## Configuration
 
-### Environment Variables
+### Environment variables
 
-Copy `.env.example` thành `.env` và điền:
+Copy `.env.example` thành `.env` rồi cấu hình endpoint/model OpenAI-compatible đang dùng. Các biến quan trọng gồm:
 
-```bash
-# AI Provider (gpt, github_copilot, perplexity, kilo)
-AI_PROVIDER=gpt
+- `OPENAI_BASE_URL`
+- `OPENAI_API_KEY`
+- `MAIN_MODEL`
+- `CROP_MODEL`
 
-# OpenAI-compatible base config
-OPENAI_BASE_URL=https://api.openai.com/v1
-OPENAI_API_KEY=your_key_here
-VISION_MODEL=gpt-4o-mini
-SUMMARY_MODEL=gpt-4o-mini
-EMBEDDING_MODEL=text-embedding-3-small
+### Runtime settings
 
-# Provider-specific overrides
-GPT_BASE_URL=...
-GPT_API_KEY=...
-GITHUB_COPILOT_BASE_URL=...
-GITHUB_COPILOT_API_KEY=...
-```
+`settings.json` được dùng cho runtime app settings như:
 
-### Runtime Settings
-
-`settings.json` (auto-generated):
-- AI settings: presets, model mappings, fallback
-- Project settings: pipeline state, story context, frame data
-- Download & Crop sessions
+- AI settings, presets, model mappings, fallback
+- project/workflow state
+- window state của desktop app
+- download/crop sessions
 
 ## Important Patterns
 
-### API Response Format
+### API response shape
 
-Tất cả API responses theo format:
+Phần lớn API dùng format:
+
 ```json
 {
   "ok": true,
@@ -160,67 +210,41 @@ Tất cả API responses theo format:
 }
 ```
 
-### Job System
+### SSE over polling
 
-Background jobs (`jobs/manager.py`):
-- Job types: batch, frame, download, crop
-- Progress callbacks: `(message: str, percent: float)`
-- Event-driven updates qua `/events/stream` (SSE)
+- Realtime updates đi qua `/events/stream`.
+- Job status và progress được publish từ backend thay vì để frontend tự poll liên tục.
 
-### Frame Processing State
+### Backend URL source of truth
 
-Mỗi frame có state:
-- `pending`: chưa xử lý
-- `running`: đang xử lý
-- `completed`: hoàn thành
-- `error`: lỗi (kèm error message)
+- Renderer nên lấy backend URL từ `window.mkStudioDesktop.backendUrl` hoặc helper `getBackendUrl()` trong `app_desktop/src/api/client.ts`.
+- Không hardcode `http://127.0.0.1:8765` ở nhiều nơi mới.
 
-### Memory & Caching
+### Config-driven pipeline
 
-- Vision facts và text filter/translate được cache theo image signature
-- Episodic memory lưu compact story facts (không phải raw captions)
-- Fast preset bỏ qua embedding retrieval và vector upserts
+- AI runtime được resolve từ settings tại thời điểm chạy, không phải constant cố định trong code.
+- Nếu chỉnh model mapping/provider behavior, cần xem cả settings layer lẫn pipeline layer.
+- `pipeline_version` vẫn là một phần của idempotency/cache key ở backend; đổi tên mặc định cho project mới là được, nhưng không nên tự ý rewrite giá trị cũ của project đang tồn tại nếu chưa có alias/migration rõ ràng.
 
-## Testing
+## Testing Notes
 
-```bash
-# Run all tests
-python -m pytest tests -q
+- Test suite hiện tập trung ở `tests/` phía Python.
+- Có smoke, integration, pipeline, job, asset, event, download/crop, story/memory tests.
+- `app_desktop/package.json` có `vitest` trong devDependencies, nhưng hiện không thấy test frontend đang được dùng thường xuyên trong repo; đừng giả định có sẵn frontend test coverage nếu chưa kiểm tra.
 
-# Run specific test file
-python -m pytest tests/test_crop_ai_suggest.py -v
+## Sources of truth
 
-# Run with coverage
-python -m pytest tests --cov=app_backend --cov-report=html
-```
+Khi cần hiểu hành vi thực tế, ưu tiên đọc các file này trước:
 
-Test structure:
-- `tests/`: Main test suite
-- Crop AI suggest tests không cần API (heuristic only)
-
-## Code Style
-
-- Python: Black (line length 100), isort (black profile), flake8, mypy
-- TypeScript: Theo config mặc định của Vite + React
-- Commit messages: Tiếng Việt hoặc English đều được
-
-## Common Issues
-
-### Generator không chạy
-- Kiểm tra backend logs trong terminal chạy `server_entry.py`
-- Xem job events trong browser console
-- Verify AI settings đã được config đúng
-
-### Build errors
-- Xóa `dist-electron/` và rebuild: `npm run electron:clean && npm run desktop:build`
-- Xóa `node_modules/` và reinstall nếu cần
-
-### Frame errors hiển thị trong UI
-- Frame errors được show trực tiếp trong text column
-- Check backend logs để xem chi tiết lỗi từ AI adapter
-
-## Project File Format
-
-- New format: `.mk` files (JSON)
-- Legacy format: `.json` files (vẫn được support)
-- Project structure: frames array, metadata, pipeline settings, story context reference
+- `app_backend/main.py`
+- `app_backend/server_entry.py`
+- `app_backend/services/service_container.py`
+- `app_backend/services/pipeline_service.py`
+- `app_backend/jobs/manager.py`
+- `app_backend/api/routes/bootstrap.py`
+- `app_backend/api/routes/events.py`
+- `app_desktop/electron/main.ts`
+- `app_desktop/electron/preload.ts`
+- `app_desktop/src/main.tsx`
+- `app_desktop/src/app/App.tsx`
+- `app_desktop/src/api/client.ts`

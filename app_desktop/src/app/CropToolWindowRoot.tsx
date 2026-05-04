@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { getDesktopBridge } from "../api/client";
 import { CropModal } from "../features/downloadCrop/CropModal";
 import type { DownloadCropLaunchOrigin } from "../features/downloadCrop/downloadCropShared";
 
@@ -9,8 +10,8 @@ type CropToolWindowRootProps = {
 };
 
 export function CropToolWindowRoot({ sessionId, launchOrigin }: CropToolWindowRootProps) {
-  const desktop = window.mkStudioDesktop;
-  /** Đồng bộ khi tạo phiên mới từ «Chọn thư mục ảnh» trong cửa cắt (URL ban đầu có thể không có sessionId). */
+  const desktop = getDesktopBridge();
+  /** Sync when a new session is created from “pick image folder” in crop (initial URL may lack sessionId). */
   const [resolvedSessionId, setResolvedSessionId] = useState<string | null>(sessionId);
 
   useEffect(() => {

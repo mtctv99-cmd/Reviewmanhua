@@ -1,36 +1,66 @@
+import type { DesktopBridge } from "../../electron/desktop-bridge-types";
+
 import { createLogger } from '../lib/logger';
 
 const logger = createLogger('ApiClient');
 
-type NotifyMainWindowPayload =
-  | { type: "open-editor" }
-  | { type: "project-changed" }
-  | { type: "workflow-finished" }
-  | { type: "session-registered"; sessionId: string };
+export function getDesktopBridge(): DesktopBridge | null {
+  return typeof window === "undefined" ? null : window.mkStudioDesktop ?? null;
+}
 
-declare global {
-  interface Window {
-    mkStudioDesktop: {
-      backendUrl: string;
-      browseDirectory: () => Promise<{ ok: boolean; path: string }>;
-      browseFile: (options: any) => Promise<{ ok: boolean; path: string }>;
-      browseFiles: (options: any) => Promise<{ ok: boolean; paths: string[] }>;
-      windowAction: (action: string) => Promise<void>;
-      openCropToolWindow: (payload: {
-        sessionId: string | null;
-        launchOrigin: "start_screen" | "editor";
-      }) => Promise<void>;
-      notifyMainWindow: (payload: NotifyMainWindowPayload) => Promise<void>;
-    };
+export function requireDesktopBridge(actionLabel?: string): DesktopBridge {
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    return desktop;
   }
+  const prefix = actionLabel?.trim() ? `${actionLabel.trim()}: ` : "";
+  throw new Error(`${prefix}API desktop không khả dụng trong môi trường hiện tại.`);
+}
+
+export async function maximizeDesktopWindow(): Promise<void> {
+  await getDesktopBridge()?.windowAction?.("maximize");
 }
 
 export function getBackendUrl() {
-  return window.mkStudioDesktop?.backendUrl ?? "http://127.0.0.1:8765";
+  return getDesktopBridge()?.backendUrl ?? "http://127.0.0.1:8765";
+}
+
+/** Mở URL bằng trình duyệt hệ thống (Electron) hoặc tab mới (dev). Chỉ http(s). */
+export async function openExternalUrl(url: string): Promise<boolean> {
+  const trimmed = url.trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) {
+    return false;
+  }
+  try {
+    window.open(trimmed, "_blank", "noopener,noreferrer");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Default timeout: 30 seconds
 const DEFAULT_TIMEOUT_MS = 30000;
+
+/** Truyền vào `fetchJson(..., { timeout: NO_TIMEOUT })` cho tác vụ rất lâu (vd. tải chapter). */
+export const NO_TIMEOUT = 0;
+
+function normalizeFetchFailure(error: unknown): Error {
+  if (!(error instanceof Error)) {
+    return new Error(String(error));
+  }
+  const msg = (error.message || "").toLowerCase();
+  if (
+    msg === "failed to fetch" ||
+    msg.includes("networkerror when attempting to fetch resource") ||
+    msg === "load failed"
+  ) {
+    return new Error(
+      `Không kết nối được tới backend (${getBackendUrl()}). Hãy đảm bảo backend đã chạy (mở app qua MK Studio hoặc chạy python app_backend/server_entry.py) và terminal không báo lỗi.`,
+    );
+  }
+  return error;
+}
 
 export async function fetchJson<T>(
   path: string,
@@ -38,22 +68,25 @@ export async function fetchJson<T>(
 ): Promise<T> {
   const timeout = init?.timeout ?? DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeout);
+  const timeoutId =
+    timeout > 0 ? setTimeout(() => controller.abort(), timeout) : undefined;
 
-  const requestId = `req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
   logger.debug('API request started', { path, requestId, timeout });
 
   try {
     const response = await fetch(`${getBackendUrl()}${path}`, {
       ...init,
-      signal: controller.signal,
+      ...(timeout > 0 ? { signal: controller.signal } : {}),
       headers: {
         "Content-Type": "application/json",
         "X-Request-ID": requestId,
         ...(init?.headers ?? {}),
       },
     });
-    clearTimeout(timeoutId);
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
 
     const contentType = response.headers.get("content-type") ?? "";
     const payload = contentType.includes("application/json")
@@ -87,12 +120,19 @@ export async function fetchJson<T>(
     logger.debug('API request completed', { path, requestId, status: response.status });
     return payload as T;
   } catch (error: any) {
-    clearTimeout(timeoutId);
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
     if (error.name === 'AbortError') {
       logger.warn('API request timeout', { path, requestId, timeout });
-      throw new Error(`Request timeout after ${timeout}ms`);
+      throw new Error(
+        timeout > 0
+          ? `Request timeout after ${timeout}ms`
+          : 'Request aborted',
+      );
     }
-    logger.error('API request error', error, { path, requestId });
-    throw error;
+    const normalized = normalizeFetchFailure(error);
+    logger.error('API request error', normalized, { path, requestId });
+    throw normalized;
   }
 }

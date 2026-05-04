@@ -1,5 +1,25 @@
 export type DownloadCropLaunchOrigin = "start_screen" | "editor";
 
+export type CropSuggestionTier = "fast" | "balanced" | "best";
+
+export type CropSuggestionResult = {
+  cuts: number[];
+  excluded_sections: number[];
+  confidence_scores: number[];
+  reasons: string[];
+  unsure_indices: number[];
+  source: string;
+  notes: string;
+  stitched_height: number;
+  meta: {
+    min_section_px: number;
+    max_section_px: number;
+    section_count: number;
+    tier: CropSuggestionTier;
+    suspicious_count?: number;
+  };
+};
+
 export type DownloadCropFile = {
   index: number;
   name: string;
@@ -29,16 +49,29 @@ export type DownloadCropDraft = {
     | "create_project"
     | "open_existing_project"
     | null;
-  save_dir: string;
-  project_name: string;
-  project_path: string;
+  save_dir: string | null;
+  project_name: string | null;
+  project_path: string | null;
   updated_at?: string;
+};
+
+/** Tiến độ tải ảnh (đồng bộ session.json + poll GET khi đang tải). */
+export type DownloadCropDownloadProgress = {
+  phase?: string;
+  chapter_current?: number;
+  chapter_total?: number;
+  image_current?: number;
+  image_total?: number;
+  message?: string;
+  /** null / bỏ trống = chưa ước lượng được % (đang mở trang…) */
+  percent?: number | null;
 };
 
 export type DownloadCropSession = {
   session_id: string;
   status: string;
   launch_origin: DownloadCropLaunchOrigin;
+  series_id?: string | null;
   has_open_project: boolean;
   project_path: string | null;
   download_dir: string;
@@ -51,6 +84,32 @@ export type DownloadCropSession = {
   stitched_height: number;
   error: string | null;
   crop_draft?: DownloadCropDraft | null;
+  download_progress?: DownloadCropDownloadProgress | null;
+  file_size_bytes?: number | null;
+  source_dir?: string;
+  session_label?: string;
+  save_dir_locked?: boolean;
+  linked_project_path?: string | null;
+};
+
+export type CropSessionSummary = {
+  session_id: string;
+  name: string;
+  source_dir: string;
+  save_dir: string;
+  status: string;
+  downloaded_count: number;
+  cropped_count: number;
+  created_at?: string | null;
+  updated_at?: string | null;
+  missing?: boolean;
+  has_crop_draft?: boolean;
+};
+
+export type ProjectCropSessionList = {
+  has_project: boolean;
+  project_path: string | null;
+  sessions: CropSessionSummary[];
 };
 
 export type FinalizeMode =
@@ -156,3 +215,30 @@ export function formatPath(path: string | null) {
   }
   return `${path.slice(0, 28)}...${path.slice(-36)}`;
 }
+
+export type DownloadSeries = {
+  id: string;
+  name: string;
+  seed_url: string;
+  next_url: string;
+  last_source_url: string;
+  last_chapter_label: string;
+  last_chapter_number: number | null;
+  status: "ready" | "needs_link_update" | "error";
+  last_error: string;
+  chapter_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type DownloadSeriesChapter = {
+  id: string;
+  series_id: string;
+  chapter_label: string;
+  chapter_number: number | null;
+  source_url: string;
+  session_id: string;
+  image_count: number;
+  status: string;
+  created_at: string;
+};

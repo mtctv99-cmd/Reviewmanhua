@@ -4,28 +4,39 @@
  */
 
 :root {
+  color-scheme: dark;
+
   /* ========== Colors ========== */
 
-  /* Accent - Cam đất ấm */
+  /* Accent — Claude-like warm coral / terracotta */
   --accent-primary: #d97757;
   --accent-hover: #c26847;
   --accent-pressed: #a35b42;
   --accent-light: rgba(217, 119, 87, 0.15);
   --accent-rgb: 217, 119, 87;
 
-  /* Backgrounds - Tối sâu */
-  --bg-app: #0b0c0e;
-  --bg-surface: #111214;
-  --bg-elevated: #141518;
+  /* Backgrounds — warm charcoal (Claude dark) */
+  --bg-app: #0f0e0c;
+  --bg-surface: #171514;
+  --bg-elevated: #1c1a18;
   --bg-input: rgba(255, 255, 255, 0.03);
   --bg-hover: rgba(255, 255, 255, 0.06);
   --bg-active: rgba(255, 255, 255, 0.1);
+  --surface-panel: rgba(17, 18, 20, 0.88);
+  --surface-panel-soft: rgba(17, 18, 20, 0.72);
+  --surface-row: rgba(255, 255, 255, 0.035);
+  --surface-row-hover: rgba(255, 255, 255, 0.06);
+  --surface-row-active: rgba(255, 255, 255, 0.09);
+  --surface-modal: rgba(20, 21, 24, 0.96);
+  --surface-accent-soft: rgba(217, 119, 87, 0.12);
 
   /* Text Colors */
   --text-primary: #f3efe9;
   --text-secondary: #a8a29e;
   --text-tertiary: #666;
   --text-inverse: #0b0c0e;
+  --text-label: rgba(255, 255, 255, 0.36);
+  --text-subtle: rgba(255, 255, 255, 0.56);
 
   /* Semantic Colors */
   --success: #22c55e;
@@ -49,6 +60,7 @@
   --border-default: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.15);
   --border-accent: rgba(217, 119, 87, 0.5);
+  --border-soft: rgba(255, 255, 255, 0.12);
 
   /* ========== Typography ========== */
 
@@ -106,6 +118,9 @@
   --shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.3);
   --shadow-accent: 0 4px 20px rgba(217, 119, 87, 0.3);
   --shadow-accent-strong: 0 8px 32px rgba(217, 119, 87, 0.5);
+  --shadow-surface: 0 18px 42px rgba(0, 0, 0, 0.34);
+  --shadow-floating: 0 22px 56px rgba(0, 0, 0, 0.42);
+  --shadow-focus: 0 0 0 3px rgba(var(--accent-rgb), 0.2);
 
   /* ========== Transitions ========== */
 
@@ -134,6 +149,101 @@
   --scrollbar-width: 6px;
   --scrollbar-thumb: rgba(var(--accent-rgb), 0.38);
   --scrollbar-thumb-hover: rgba(var(--accent-rgb), 0.58);
+  --modal-max-sm: 420px;
+  --modal-max-md: 640px;
+
+  /* Dialog / popup chrome — chuẩn Tải ảnh / Cắt (trừ Start: dùng .ui-surface-modal) */
+  --modal-chrome-border: #2c313b;
+  --modal-chrome-radius: 10px;
+  --modal-chrome-shadow: 0 12px 40px rgba(0, 0, 0, 0.42);
+  /* Nút / control trong tool — đồng bộ .download-crop-primary */
+  --control-height-tool: 42px;
+  --control-radius-tool: 14px;
+  --tool-surface-muted: #181d25;
+  --tool-text-on-dark: #eef2fa;
+
+  /* Frame preview chrome */
+  --media-preview-bg: #151514;
+  --media-preview-border: rgba(255, 255, 255, 0.08);
+  --media-preview-placeholder: rgba(255, 255, 255, 0.42);
+}
+
+/**
+ * Light theme — dịu mắt: stone ấm, tránh trắng/giấy chói; accent terracotta nhạt.
+ */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --accent-primary: #a86b52;
+  --accent-hover: #955e48;
+  --accent-pressed: #82523f;
+  --accent-light: rgba(168, 107, 82, 0.12);
+  --accent-rgb: 168, 107, 82;
+
+  --bg-app: #e8e4dc;
+  --bg-surface: #e2ddd4;
+  --bg-elevated: #eeebe4;
+  --bg-input: rgba(45, 42, 38, 0.05);
+  --bg-hover: rgba(45, 42, 38, 0.06);
+  --bg-active: rgba(45, 42, 38, 0.09);
+  --surface-panel: rgba(241, 237, 230, 0.92);
+  --surface-panel-soft: rgba(241, 237, 230, 0.85);
+  --surface-row: rgba(45, 42, 38, 0.04);
+  --surface-row-hover: rgba(45, 42, 38, 0.06);
+  --surface-row-active: rgba(45, 42, 38, 0.09);
+  --surface-modal: rgba(244, 241, 235, 0.97);
+  --surface-accent-soft: rgba(168, 107, 82, 0.09);
+
+  --text-primary: #3d3a36;
+  --text-secondary: #5f5c56;
+  --text-tertiary: #7a7670;
+  --text-inverse: #f4f1eb;
+  --text-label: rgba(61, 58, 54, 0.48);
+  --text-subtle: rgba(61, 58, 54, 0.65);
+
+  --success: #15803d;
+  --success-bg: rgba(34, 197, 94, 0.12);
+  --success-border: rgba(34, 197, 94, 0.35);
+
+  --warning: #b45309;
+  --warning-bg: rgba(245, 158, 11, 0.12);
+  --warning-border: rgba(245, 158, 11, 0.35);
+
+  --error: #b91c1c;
+  --error-bg: rgba(239, 68, 68, 0.1);
+  --error-border: rgba(239, 68, 68, 0.35);
+
+  --info: #1d4ed8;
+  --info-bg: rgba(59, 130, 246, 0.1);
+  --info-border: rgba(59, 130, 246, 0.3);
+
+  --border-subtle: rgba(45, 42, 38, 0.07);
+  --border-default: rgba(45, 42, 38, 0.11);
+  --border-strong: rgba(45, 42, 38, 0.16);
+  --border-accent: rgba(168, 107, 82, 0.38);
+  --border-soft: rgba(45, 42, 38, 0.1);
+
+  --shadow-sm: 0 1px 3px rgba(45, 42, 38, 0.05);
+  --shadow-md: 0 4px 12px rgba(45, 42, 38, 0.06);
+  --shadow-lg: 0 10px 24px rgba(45, 42, 38, 0.07);
+  --shadow-xl: 0 16px 36px rgba(45, 42, 38, 0.08);
+  --shadow-accent: 0 4px 16px rgba(168, 107, 82, 0.14);
+  --shadow-accent-strong: 0 8px 24px rgba(168, 107, 82, 0.18);
+  --shadow-surface: 0 10px 28px rgba(45, 42, 38, 0.06);
+  --shadow-floating: 0 14px 34px rgba(45, 42, 38, 0.07);
+  --shadow-focus: 0 0 0 3px rgba(var(--accent-rgb), 0.18);
+
+  --scrollbar-thumb: rgba(var(--accent-rgb), 0.3);
+  --scrollbar-thumb-hover: rgba(var(--accent-rgb), 0.48);
+
+  --modal-chrome-border: var(--border-default);
+  --modal-chrome-shadow: var(--shadow-floating);
+  --tool-surface-muted: var(--bg-surface);
+  --tool-text-on-dark: var(--text-primary);
+
+  --media-preview-bg: #ded9d1;
+  --media-preview-border: rgba(45, 42, 38, 0.09);
+  --media-preview-placeholder: rgba(61, 58, 54, 0.45);
 }
 
 /* ========== Utility Classes ========== */

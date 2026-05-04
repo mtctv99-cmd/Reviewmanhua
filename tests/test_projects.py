@@ -40,3 +40,24 @@ def test_get_frame_not_found(client):
     response = client.get("/projects/current/frames/999")
     # Should return 404 or error when frame doesn't exist
     assert response.status_code in [404, 400]
+
+
+def test_list_frames_falls_back_to_pipeline_narration_when_row_text_empty():
+    from app_backend.services.project_service import ProjectService
+
+    service = ProjectService()
+    service.manager.new_project()
+    service.manager.add_rows([("frame.png", "", "", "", None)])
+    service.manager.update_frame_pipeline_state(
+        0,
+        {
+            "status": "completed",
+            "caption": "",
+            "narration_text": "Text đã sinh nhưng row text bị stale.",
+        },
+    )
+
+    frames = service.list_frames()
+
+    assert frames[0]["text"] == "Text đã sinh nhưng row text bị stale."
+    assert frames[0]["pipeline_state"]["status"] == "completed"

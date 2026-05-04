@@ -1,0 +1,183 @@
+/**
+ * Light theme: fix hardcoded dark-only surfaces (Claude-style warm paper).
+ */
+[data-theme="light"] .app-shell-start {
+  background: var(--bg-app);
+}
+
+/* Bỏ lớp gradient trắng mỏng trên grid editor — tránh chói trên nền sáng */
+[data-theme="light"] .editor-grid {
+  background: var(--bg-app);
+}
+
+[data-theme="light"] .start-top-bar {
+  color: var(--text-label);
+}
+
+[data-theme="light"] .ribbon-tab-strip,
+[data-theme="light"] .ribbon-tabs,
+[data-theme="light"] .ribbon-panel {
+  background: var(--bg-surface);
+}
+
+[data-theme="light"] .ribbon-tab:hover {
+  background: transparent;
+}
+
+[data-theme="light"] .ribbon-tab.active {
+  background: transparent;
+  box-shadow: inset 0 -2px 0 var(--accent-primary);
+}
+
+[data-theme="light"] .ribbon-button {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+[data-theme="light"] .ribbon-button.primary-accent {
+  color: var(--accent-primary);
+  background: transparent;
+  border-color: transparent;
+}
+
+[data-theme="light"] .ribbon-button.primary-accent:hover:not(:disabled) {
+  background: rgba(45, 42, 38, 0.05);
+  border-color: var(--border-subtle);
+  color: var(--accent-primary);
+}
+
+[data-theme="light"] .frame-image-aspect-warn {
+  background: rgba(45, 42, 38, 0.04);
+  border-color: var(--border-default);
+}
+
+[data-theme="light"] .modal-overlay.modal-shell {
+  background: rgba(45, 42, 38, 0.28);
+}
+
+[data-theme="light"] .download-crop-form,
+[data-theme="light"] .download-crop-sidecard,
+[data-theme="light"] .download-crop-canvas-panel {
+  border-color: var(--border-default);
+  background: var(--bg-elevated);
+}
+
+[data-theme="light"] .download-crop-toggle {
+  border-color: var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .download-crop-secondary,
+[data-theme="light"] .download-crop-ghost {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+[data-theme="light"] .download-crop-primary {
+  background: linear-gradient(180deg, #f0ebe4 0%, #e4ddd3 100%);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .download-crop-mode-switch {
+  background: var(--bg-surface);
+  border-color: var(--border-default);
+}
+
+[data-theme="light"] .download-crop-feature-pill {
+  border-color: var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+[data-theme="light"] .download-crop-side-title {
+  color: var(--text-label);
+}
+
+[data-theme="light"] .download-crop-side-row {
+  color: var(--text-secondary);
+}
+
+[data-theme="light"] .download-crop-banner.error {
+  color: #7f1d1d;
+}
+
+[data-theme="light"] .download-crop-banner.success {
+  color: #14532d;
+}
+
+[data-theme="light"] .download-crop-step {
+  border-color: var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+[data-theme="light"] .ui-meta-pill {
+  background: rgba(45, 42, 38, 0.05);
+  border-color: var(--border-default);
+}
+
+[data-theme="light"] .ui-icon-chip {
+  background: rgba(45, 42, 38, 0.05);
+  border-color: var(--border-default);
+}
+
+[data-theme="light"] .ai-settings-popup .modal-panel,
+[data-theme="light"] .modal-panel.modern-popup:not(.ui-surface-modal) {
+  border-color: var(--modal-chrome-border);
+  box-shadow: var(--modal-chrome-shadow);
+}
+
+/* Theme toggle (start screen + shared) */
+.theme-toggle-btn {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-label);
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.theme-toggle-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.theme-toggle-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .theme-toggle-btn {
+  color: rgba(61, 58, 54, 0.45);
+}
+
+[data-theme="light"] .theme-toggle-btn:hover {
+  color: var(--text-primary);
+}
+
+.titlebar-theme-toggle.theme-toggle-btn {
+  width: 28px;
+  height: 26px;
+  border-radius: 4px;
+  color: var(--text-label);
+}
+
+.titlebar-theme-toggle.theme-toggle-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .titlebar-theme-toggle.theme-toggle-btn:hover {
+  background: rgba(0, 0, 0, 0.05);
+}

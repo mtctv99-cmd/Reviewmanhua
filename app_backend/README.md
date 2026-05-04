@@ -1,6 +1,6 @@
 # app_backend
 
-FastAPI backend for MK Studio - complete and production ready.
+FastAPI backend for MK Studio.
 
 ## Architecture
 
@@ -21,9 +21,9 @@ FastAPI backend for MK Studio - complete and production ready.
 - `/projects/recent` - Get recent projects list
 - `/projects/current` - Get current project state
 
-### Pipeline Processing
-- `/pipeline/batch` - Run batch processing on all frames
-- `/pipeline/frame/{index}` - Process individual frame
+### Frame Writing Workflow
+- `/pipeline/run-batch` - Run the frame writing workflow on selected/all frames
+- `/pipeline/frame/{index}` - Process one frame with the current runtime settings
 - `/jobs` - List, get, cancel, retry background jobs
 
 ### AI & Settings
@@ -44,9 +44,11 @@ FastAPI backend for MK Studio - complete and production ready.
 - **ProjectService** - Project lifecycle management
 - **PipelineService** - Frame processing pipeline orchestration
 - **DownloadCropService** - Download and crop workflow management
+- **TtsService** - Per-frame TTS generation with existing-audio resume
+- **RenderVideoService** - Video rendering with bundled ffmpeg support
 
 ### AI Services
-- **StoryAgentRuntime** - Sequential frame processing with vision facts → text filter/translate → memory retrieval → narrator writer
+- **StoryAgentRuntime** - Runtime for current frame writing workflow, project memory/RAG, identity sheet, continuity context, and per-frame output generation
 - **OpenAICompatibleAdapter** - Unified interface for OpenAI-compatible providers
 
 ### Infrastructure
@@ -56,10 +58,18 @@ FastAPI backend for MK Studio - complete and production ready.
 
 ## Testing
 
-- **99 automated tests** covering all major functionality
-- **47% test coverage** with focus on critical paths
-- **Integration tests** for complete workflows
-- **Unit tests** for individual components
+Run focused tests while changing backend logic:
+
+```powershell
+python -m pytest tests -q
+```
+
+Common focused groups:
+
+```powershell
+python -m pytest tests\test_render_video_service.py tests\test_tts_soft_truncate.py -q
+python -m pytest tests\test_story_agent_narration.py tests\test_story_agent_runtime_retry.py -q
+```
 
 ## Performance
 
@@ -67,11 +77,6 @@ FastAPI backend for MK Studio - complete and production ready.
 - **Efficient memory usage** with proper caching
 - **Async job processing** to prevent UI blocking
 
-## Current Status
+## Current guidance
 
-✅ **Production Ready**
-- All core functionality implemented and tested
-- Performance optimized for real-world usage
-- Comprehensive error handling and logging
-- Full API documentation and examples
-- Complete test suite with 99 passing tests
+See `docs/current-logic-build.md` for current batch/story-agent/TTS/render behavior and release packaging.

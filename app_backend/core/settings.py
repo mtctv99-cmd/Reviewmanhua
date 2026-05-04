@@ -106,6 +106,7 @@ class Settings:
                 "prefer_recent_frames": True,
             },
             "writer_batch_size": 25,
+            "vision_chunk_size": 5,
             "prompt_versions": {
                 "analysis": "story-analysis-unified-2026-04-21",
                 "narrator": "story-caption-unified-2026-04-21",
@@ -242,6 +243,22 @@ class Settings:
             else:
                 size = 100
 
+        # Normalize vision_chunk_size
+        vision_chunk_size = merged.get("vision_chunk_size", defaults["vision_chunk_size"])
+        try:
+            chunk_size = int(vision_chunk_size)
+        except (TypeError, ValueError):
+            chunk_size = defaults["vision_chunk_size"]
+
+        # Clamp to allowed values [3, 5, 10]
+        if chunk_size not in [3, 5, 10]:
+            if chunk_size <= 3:
+                chunk_size = 3
+            elif chunk_size <= 7:
+                chunk_size = 5
+            else:
+                chunk_size = 10
+
         return {
             "provider": "openai_compatible",
             "provider_name": str(merged.get("provider_name") or defaults["provider_name"]).strip()
@@ -258,6 +275,7 @@ class Settings:
             ),
             "memory_rag": Settings._normalize_memory_rag(merged.get("memory_rag")),
             "writer_batch_size": size,
+            "vision_chunk_size": chunk_size,
             "prompt_versions": {
                 "analysis": str(
                     prompt_versions.get("analysis") or defaults["prompt_versions"]["analysis"]
@@ -639,6 +657,58 @@ class Settings:
 
         # Update batch size
         ai_settings["writer_batch_size"] = size
+
+        # Save settings
+        Settings.save_ai_settings(ai_settings)
+
+        return Settings.load_ai_settings()
+
+    @staticmethod
+    def get_vision_chunk_size() -> int:
+        """
+        Get vision chunk size from AI settings.
+
+        Returns:
+            Chunk size (3, 5, or 10)
+        """
+        ai_settings = Settings.load_ai_settings()
+        chunk_size = ai_settings.get("vision_chunk_size", 5)
+
+        # Validate and clamp to allowed values
+        try:
+            size = int(chunk_size)
+        except (TypeError, ValueError):
+            return 5
+
+        # Clamp to nearest allowed value [3, 5, 10]
+        if size <= 3:
+            return 3
+        elif size <= 7:  # midpoint between 5 and 10
+            return 5
+        else:
+            return 10
+
+    @staticmethod
+    def set_vision_chunk_size(size: int) -> dict:
+        """
+        Set vision chunk size in AI settings.
+
+        Args:
+            size: Chunk size (3, 5, or 10)
+
+        Returns:
+            Updated AI settings
+        """
+        # Validate size
+        allowed = [3, 5, 10]
+        if size not in allowed:
+            raise ValueError(f"Invalid chunk size {size}. Must be one of {allowed}")
+
+        # Load current settings
+        ai_settings = Settings.load_ai_settings()
+
+        # Update chunk size
+        ai_settings["vision_chunk_size"] = size
 
         # Save settings
         Settings.save_ai_settings(ai_settings)

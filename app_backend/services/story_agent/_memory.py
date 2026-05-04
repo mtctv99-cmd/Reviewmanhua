@@ -47,12 +47,20 @@ class MemoryMixin:
             or str(memory_rag.get("mode") or "story").lower() == "off"
         ):
             return []
-        if not clean_query or self.embedding_model is None or self._is_fast_preset():
+
+        # Allow empty query for recent context retrieval
+        # When query is empty, we rely on prefer_recent_frames heuristic
+        if self.embedding_model is None or self._is_fast_preset():
             return []
+
         try:
-            vectors = self.embedding_model.embed_texts([clean_query])
-            if not vectors:
-                return []
+            # Embed query if provided, otherwise use None for recency-based retrieval
+            query_embedding = None
+            if clean_query:
+                vectors = self.embedding_model.embed_texts([clean_query])
+                if vectors:
+                    query_embedding = vectors[0]
+
             top_k = int(memory_rag.get("top_k") or 5)
             mode = str(memory_rag.get("mode") or "story").strip().lower()
             allowed_doc_types: tuple[str, ...] | None = None
@@ -63,8 +71,8 @@ class MemoryMixin:
                 allowed_doc_types = ("manual_note", "character_registry", "story_fact", "frame_vision")
             docs = self.story_context.retrieve_story_context(
                 story_id=story_id,
-                query_text=clean_query,
-                query_embedding=vectors[0],
+                query_text=clean_query or "",  # Pass empty string for recency-based retrieval
+                query_embedding=query_embedding,
                 stage=stage,
                 frame_index=frame_index,
                 active_char_ids=active_char_ids or [],

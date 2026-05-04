@@ -13,6 +13,7 @@ import { fetchJsonCached, apiCache } from "../../utils/requestCache";
 import { EditorFrameList } from "../../features/editor/EditorFrameList";
 import { EditorFrameListVirtualized } from "../../features/editor/EditorFrameListVirtualized";
 import { BatchSizeSelector } from "../../features/editor/BatchSizeSelector";
+import { VisionChunkSelector } from "../../features/editor/VisionChunkSelector";
 import { ProcessingProgressBar } from "../../features/editor/ProcessingProgressBar";
 import { ttsAssetUrl } from "../../features/tts/TtsModal";
 import type { JobEvent } from "../../hooks/useEventStream";
@@ -63,6 +64,7 @@ export function EditorWorkspacePage({
   const [batchRunChoiceAutoRender, setBatchRunChoiceAutoRender] = useState(false);
   const [highlightedFrameIndex, setHighlightedFrameIndex] = useState<number | null>(null);
   const [writerBatchSize, setWriterBatchSize] = useState<25 | 50 | 75 | 100>(25);
+  const [visionChunkSize, setVisionChunkSize] = useState<3 | 5 | 10>(5);
   const editorGridRef = useRef<HTMLDivElement | null>(null);
   const [editorGridHeight, setEditorGridHeight] = useState(0);
   const {
@@ -301,6 +303,19 @@ export function EditorWorkspacePage({
       });
   }, []);
 
+  // Load vision chunk size on mount
+  useEffect(() => {
+    fetchJson<{ chunk_size: number }>("/settings/vision-chunk-size")
+      .then((res) => {
+        if (res && typeof res === 'object' && 'chunk_size' in res) {
+          setVisionChunkSize(res.chunk_size as 3 | 5 | 10);
+        }
+      })
+      .catch((err) => {
+        logger.warn("Failed to load vision chunk size:", err);
+      });
+  }, []);
+
 
   const handleSetRenderZoom = useCallback(async (frameIndex: number, centerX: number, centerY: number) => {
     try {
@@ -352,6 +367,25 @@ export function EditorWorkspacePage({
     } catch (err) {
       showToast.error("Không lưu được batch size");
       logger.error("Failed to save batch size:", err);
+    }
+  }, []);
+
+  const handleVisionChunkSizeChange = useCallback(async (size: 3 | 5 | 10) => {
+    try {
+      const res = await fetchJson<{ ok?: boolean; error?: string }>("/settings/vision-chunk-size", {
+        method: "POST",
+        body: JSON.stringify({ chunk_size: size }),
+      });
+      if (res && typeof res === 'object' && 'ok' in res && res.ok) {
+        setVisionChunkSize(size);
+        showToast.success(`Đã đặt vision chunk: ${size} ảnh`);
+      } else {
+        const errorMsg = (res && typeof res === 'object' && 'error' in res && res.error) || "Không lưu được vision chunk size";
+        showToast.error(errorMsg);
+      }
+    } catch (err) {
+      showToast.error("Không lưu được vision chunk size");
+      logger.error("Failed to save vision chunk size:", err);
     }
   }, []);
 
@@ -695,6 +729,16 @@ export function EditorWorkspacePage({
                 <span>{saveText}</span>
               </button>
             </div>
+          </div>
+          <div className="ribbon-group ribbon-group--compact">
+            <div className="ribbon-actions">
+              <VisionChunkSelector
+                currentSize={visionChunkSize}
+                onSelect={handleVisionChunkSizeChange}
+                disabled={generatorBusy}
+              />
+            </div>
+            <div className="ribbon-group-label">Vision Chunk</div>
           </div>
           <div className="ribbon-group ribbon-group--compact">
             <div className="ribbon-actions">

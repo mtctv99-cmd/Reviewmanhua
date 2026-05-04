@@ -505,3 +505,55 @@ async def set_writer_batch_size(payload: dict):
     except Exception as exc:
         logger.exception("set_writer_batch_size_failed")
         return ApiResponse(ok=False, error=f"Lỗi khi lưu batch size: {str(exc)}")
+
+
+@router.get("/vision-chunk-size")
+async def get_vision_chunk_size():
+    """
+    Get current vision chunk size.
+
+    Returns:
+        ApiResponse with chunk_size (3/5/10)
+    """
+    try:
+        chunk_size = Settings.get_vision_chunk_size()
+        return ApiResponse(data={"chunk_size": chunk_size})
+    except Exception as exc:
+        logger.exception("get_vision_chunk_size_failed")
+        return ApiResponse(ok=False, error=f"Lỗi khi lấy chunk size: {str(exc)}")
+
+
+@router.post("/vision-chunk-size")
+async def set_vision_chunk_size(payload: dict):
+    """
+    Set vision chunk size.
+
+    Args:
+        payload: {"chunk_size": 3 | 5 | 10}
+
+    Returns:
+        ApiResponse with updated chunk_size
+    """
+    try:
+        chunk_size = payload.get("chunk_size")
+
+        if chunk_size is None:
+            return ApiResponse(ok=False, error="Thiếu chunk_size trong request")
+
+        # Validate
+        if chunk_size not in [3, 5, 10]:
+            return ApiResponse(
+                ok=False,
+                error=f"Chunk size không hợp lệ: {chunk_size}. Phải là 3, 5 hoặc 10"
+            )
+
+        # Save
+        Settings.set_vision_chunk_size(chunk_size)
+
+        return ApiResponse(data={"chunk_size": chunk_size})
+
+    except ValueError as exc:
+        return ApiResponse(ok=False, error=str(exc))
+    except Exception as exc:
+        logger.exception("set_vision_chunk_size_failed")
+        return ApiResponse(ok=False, error=f"Lỗi khi lưu chunk size: {str(exc)}")

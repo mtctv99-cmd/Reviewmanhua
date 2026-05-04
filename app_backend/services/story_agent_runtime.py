@@ -237,7 +237,6 @@ from app_backend.services.story_agent._retry_policy import (
     _result_provider_blocked as shared_result_provider_blocked,
 )
 from app_backend.services.story_agent._state import WorkingStateMixin  # noqa: E402
-from app_backend.services.story_agent._tts_guard import TtsGuardMixin  # noqa: E402
 from app_backend.services.story_agent._vision import VisionMixin  # noqa: E402
 
 
@@ -249,7 +248,6 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
     EvidenceMixin,
     DirectorMixin,
     NarrationMixin,
-    TtsGuardMixin,
     CacheMixin,
 ):
     PIPELINE_VERSION = "comic-storytelling-unified-agent-2026-05-01"
@@ -532,11 +530,23 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
         )
 
     def _process_single_frame(self, **kwargs) -> dict[str, Any]:
+        """
+        Process a single frame (internal helper).
+
+        NOTE: Only used by run_frame() for retry errors.
+        For batch processing, use run_batch() instead.
+        """
         if not hasattr(self, "_frame_processor"):
             self._frame_processor = FrameProcessor(self)
         return self._frame_processor.process_single_frame(**kwargs)
 
     def _process_single_frame_with_retry(self, **kwargs) -> dict[str, Any]:
+        """
+        Process a single frame with retry logic (internal helper).
+
+        NOTE: Only used by run_frame() for retry errors.
+        For batch processing, use run_batch() instead.
+        """
         cancel_check = kwargs.get("cancel_check")
         if callable(cancel_check) and cancel_check():
             max_retries = self._max_frame_error_retries()
@@ -801,6 +811,10 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
             },
         )
 
+    # ========================================================================
+    # SINGLE FRAME PROCESSING (for retry errors or manual single frame run)
+    # ========================================================================
+
     def run_frame(
         self,
         *,
@@ -809,6 +823,11 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
         progress_callback=None,
         cancel_check=None,
     ) -> dict[str, Any]:
+        """
+        Process a single frame (used for retry errors or manual processing).
+
+        NOTE: For batch processing, use run_batch() instead.
+        """
         rows = self.project_manager.get_project_data()
         if frame_index < 0 or frame_index >= len(rows):
             raise ValueError("Frame index không hợp lệ.")
@@ -852,6 +871,10 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
             ),
         }
 
+    # ========================================================================
+    # BATCH PROCESSING (main pipeline entry point)
+    # ========================================================================
+
     def run_batch(
         self,
         *,
@@ -860,8 +883,29 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
         start_frame_index: int = 0,
         cancel_check=None,
     ) -> dict[str, Any]:
+        """
+        Run batch processing using streaming vision + batch writer.
+
+        Flow:
+        1. Vision phase: Process all frames concurrently
+        2. Writer phase: Process in batches (25/50/75/100)
+
+        NOTE: This is the main entry point for pipeline processing.
+        For single frame retry, use run_frame() instead.
+        """
         rows = self.project_manager.get_project_data()
         total = len(rows)
+
+        # Filter frames to process
+        rows_to_process = rows[max(0, start_frame_index):]
+        if not rows_to_process:
+            return {
+                "status": "completed",
+                "error": "",
+                "results": [],
+                "summary": {"total": 0, "completed": 0, "skipped": total},
+            }
+
         story_runtime = self._ensure_story_binding()
         registry = (
             self._ensure_character_registry(
@@ -874,129 +918,110 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
             else self._load_character_registry()
         )
         project_context = self._load_project_run_context(story_runtime)
-        identity_sheet = self._build_identity_sheet(registry, project_context)
-        project_context["batch_story_brief"] = self._build_batch_story_brief(
-            rows=rows,
-            start_frame_index=max(0, start_frame_index),
-            project_context=project_context,
-            identity_sheet=identity_sheet,
-        )
-        results: list[dict[str, Any]] = []
-        completed = failed = skipped = cancelled = 0
-        provider_blocked_error = ""
-        batch_error = ""
-        for row_index in range(max(0, start_frame_index), total):
-            if callable(cancel_check) and cancel_check():
-                cancelled = total - row_index
-                break
-            result = self._process_single_frame_with_retry(
-                row_index=row_index,
-                rows=rows,
-                story_runtime=story_runtime,
-                force=force,
-                character_registry=registry,
-                project_context=project_context,
-                identity_sheet=identity_sheet,
-                progress_callback=progress_callback,
-                finalize_chapter=False,
-                cancel_check=cancel_check,
-            )
-            results.append(result)
-            status = _safe_text(result.get("status"))
-            if status == "completed":
-                completed += 1
-            elif status.startswith("skipped"):
-                skipped += 1
-            elif status == "failed":
-                failed += 1
-                if self._result_provider_blocked(result):
-                    provider_blocked_error = _safe_text(
-                        result.get("provider_blocked_message")
-                        or result.get("error")
-                        or "Provider AI đang không khả dụng."
-                    )
-                    stage = "provider_blocked"
-                    progress_message = provider_blocked_error
-                else:
-                    retry_attempt = int(result.get("retry_attempt") or 0)
-                    max_retry_attempts = int(
-                        result.get("max_retry_attempts") or self._max_frame_error_retries()
-                    )
-                    error_text = _safe_text(result.get("error")) or "Model không trả nội dung."
-                    batch_error = (
-                        f"Frame {row_index + 1} lỗi sau "
-                        f"{retry_attempt}/{max_retry_attempts} lần retry: {error_text}"
-                    )
-                    stage = "frame_failed"
-                    progress_message = batch_error
-                cancelled = max(0, total - row_index - 1)
-                self._save_project_if_possible()
-                if progress_callback:
-                    progress_callback(
-                        "Batch đã dừng vì một frame vẫn lỗi sau khi retry.",
-                        int(((row_index + 1) / max(1, total)) * 100),
-                        {
-                            "phase": "failed",
-                            "stage": stage,
-                            "frame_index": row_index,
-                            "current": row_index + 1,
-                            "total_frames": total,
-                            "provider_blocked": bool(provider_blocked_error),
-                            "error": progress_message,
-                            "message": progress_message,
-                        },
-                    )
-                break
-            elif status == "cancelled":
-                cancelled = total - row_index
-                break
-            self._emit_frame_completed_progress(
-                progress_callback,
-                row_index=row_index,
-                total=total,
-                completed=completed,
-                failed=failed,
-                skipped=skipped,
-                cancelled=cancelled,
-                frame_result=result,
-            )
-            self._emit_progress(progress_callback, current=row_index + 1, total=total)
+        working_state = self._load_working_state()
 
-        if completed > 0 and not cancelled and not provider_blocked_error and not batch_error:
-            results = self._polish_batch_results(
-                results=results,
-                project_context=project_context,
-                identity_sheet=identity_sheet,
-                progress_callback=progress_callback,
-                total_frames=total,
+        try:
+            # Phase 1: Vision analysis (streaming concurrent)
+            import asyncio
+            vision_results = asyncio.run(
+                self._run_vision_phase_streaming(
+                    rows=rows_to_process,
+                    story_runtime=story_runtime,
+                    registry=registry,
+                    working_state=working_state,
+                    progress_callback=progress_callback,
+                )
             )
-            self._finalize_chapter_script(self._load_working_state())
 
-        runtime_payload = (
-            self.project_manager.get_pipeline_settings().get("agent_runtime_state", {}) or {}
-        )
-        summary = {
-            "total": max(0, total - max(0, start_frame_index)),
-            "completed": completed,
-            "failed": failed,
-            "skipped": skipped,
-            "cancelled": cancelled,
-            "provider_blocked": bool(provider_blocked_error),
-            "error": provider_blocked_error or batch_error,
-        }
-        result_status = (
-            "failed"
-            if provider_blocked_error or batch_error
-            else ("cancelled" if cancelled else "completed")
-        )
-        return {
-            "status": result_status,
-            "error": provider_blocked_error or batch_error,
-            "provider_blocked": bool(provider_blocked_error),
-            "results": results,
-            "summary": summary,
-            "agent_runtime_state": runtime_payload,
-        }
+            if not vision_results:
+                return {
+                    "status": "failed",
+                    "error": "Vision phase không trả về kết quả",
+                    "results": [],
+                    "summary": {"total": len(rows_to_process), "failed": len(rows_to_process)},
+                }
+
+            # Phase 2: Batch narration writer
+            writer_results = asyncio.run(
+                self._run_writer_phase_batch(
+                    vision_results=vision_results,
+                    story_runtime=story_runtime,
+                    registry=registry,
+                    project_context=project_context,
+                    working_state=working_state,
+                    progress_callback=progress_callback,
+                )
+            )
+
+            # Save results to project
+            completed = 0
+            for result in writer_results:
+                frame_index = result.get('frame_index', 0)
+                if frame_index >= len(rows):
+                    continue
+
+                row = rows[frame_index]
+                narration_text = result.get('narration_text', '')
+
+                if narration_text:
+                    # Update project data
+                    self.project_manager.update_frame_text(frame_index, narration_text)
+
+                    # Save episodic fact to RAG if exists
+                    story_id = story_runtime.get('story_id', '')
+                    episodic_fact = result.get('episodic_fact', '')
+                    if story_id and episodic_fact and hasattr(self, '_save_episodic_fact'):
+                        try:
+                            frame_id = self._compute_frame_id(frame_index, row)
+                            self._save_episodic_fact(
+                                story_id=story_id,
+                                frame_id=frame_id,
+                                fact_text=episodic_fact,
+                                metadata={'frame_index': frame_index},
+                            )
+                        except Exception as e:
+                            self.logger.warning(f"Failed to save episodic fact: {e}")
+
+                    completed += 1
+
+            # Finalize
+            self._finalize_chapter_script(working_state)
+            self._save_project_if_possible()
+
+            runtime_payload = (
+                self.project_manager.get_pipeline_settings().get("agent_runtime_state", {}) or {}
+            )
+
+            return {
+                "status": "completed",
+                "error": "",
+                "provider_blocked": False,
+                "results": writer_results,
+                "summary": {
+                    "total": len(rows_to_process),
+                    "completed": completed,
+                    "failed": 0,
+                    "skipped": max(0, start_frame_index),
+                    "cancelled": 0,
+                },
+                "agent_runtime_state": runtime_payload,
+            }
+
+        except Exception as e:
+            self.logger.error(f"run_batch:failed error={e}", exc_info=True)
+            return {
+                "status": "failed",
+                "error": str(e),
+                "provider_blocked": False,
+                "results": [],
+                "summary": {
+                    "total": len(rows_to_process),
+                    "completed": 0,
+                    "failed": len(rows_to_process),
+                    "skipped": max(0, start_frame_index),
+                    "cancelled": 0,
+                },
+            }
 
     def get_error_frames(self) -> list[int]:
         rows = self.project_manager.get_project_data()
@@ -1340,15 +1365,14 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
             registry=registry,
         )
 
-        # Query RAG for entire chapter - DISABLED per user request
-        # story_id = story_runtime.get('story_id', '')
-        # chapter_rag = self._retrieve_memory(
-        #     story_id=story_id,
-        #     query_text="",
-        #     top_k=50,
-        #     include_frame_vision=True,
-        # ) if story_id else []
-        chapter_rag = []  # RAG retrieval disabled
+        # Query RAG for chapter context
+        story_id = story_runtime.get('story_id', '')
+        chapter_rag = self._retrieve_memory(
+            story_id=story_id,
+            query_text="",
+            top_k=10,  # Chỉ lấy 10 docs gần nhất để không tốn nhiều token
+            include_frame_vision=True,
+        ) if story_id else []
 
         # Split into batches
         batches = [

@@ -268,6 +268,28 @@ class StoryContextService:
         top_k_final: int = 8,
         allowed_doc_types: tuple[str, ...] | None = None,
     ) -> list[RetrievalDoc]:
+        # If no query text and no embedding, use recency-based retrieval
+        if not query_text and not query_embedding:
+            recent_hits = self.adapter.get_recent_docs(
+                story_id=story_id,
+                top_k=top_k_final,
+                allowed_doc_types=allowed_doc_types,
+            )
+            docs: list[RetrievalDoc] = []
+            for hit in recent_hits:
+                docs.append(
+                    RetrievalDoc(
+                        doc_id=hit.doc_id,
+                        content_text=hit.content_text,
+                        doc_type=hit.doc_type,
+                        metadata=hit.metadata or {},
+                        bm25_norm=1.0,
+                        vector_norm=0.0,
+                        final_score=1.0,  # All equally relevant for recency
+                    )
+                )
+            return docs
+
         fts_hits = self.adapter.query_fts(
             story_id=story_id,
             query_text=query_text,

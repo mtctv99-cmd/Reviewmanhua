@@ -648,6 +648,44 @@ class StoryContextSQLiteAdapter:
             )
         return out
 
+    def get_recent_docs(
+        self, story_id: str, top_k: int, allowed_doc_types: tuple[str, ...] | None = None
+    ) -> list[StoryMemoryHit]:
+        """Get most recent documents without query, sorted by created_at DESC."""
+        type_filter = ""
+        params: list[Any] = [story_id]
+        if allowed_doc_types:
+            placeholders = ",".join(["?"] * len(allowed_doc_types))
+            type_filter = f" AND doc_type IN ({placeholders})"
+            params.extend(list(allowed_doc_types))
+        params.append(top_k)
+
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM memory_docs
+                WHERE story_id = ?{type_filter}
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                tuple(params),
+            ).fetchall()
+
+        out: list[StoryMemoryHit] = []
+        for r in rows:
+            out.append(
+                StoryMemoryHit(
+                    doc_id=r["doc_id"],
+                    story_id=r["story_id"],
+                    doc_type=r["doc_type"] or "",
+                    content_text=r["content_text"] or "",
+                    metadata=json.loads(r["metadata"] or "{}"),
+                    fts_score=1.0,  # No query, all docs equally relevant
+                    vector_score=None,
+                )
+            )
+        return out
+
     # ------------------------------------------------------------------
     # Task 3.1 — Character CRUD
     # ------------------------------------------------------------------

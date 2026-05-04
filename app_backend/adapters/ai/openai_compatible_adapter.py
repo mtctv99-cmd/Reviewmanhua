@@ -413,7 +413,7 @@ class OpenAICompatibleClient:
         base_url: str,
         api_key: str,
         transport_profile: str = TRANSPORT_PROFILE_AUTO,
-        timeout_sec: int = 60,
+        timeout_sec: int = 300,  # 5 minutes for batch processing
         max_retries: int = 5,
         backoff_sec: float = 1.0,
     ):

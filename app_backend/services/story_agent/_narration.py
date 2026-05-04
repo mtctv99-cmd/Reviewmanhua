@@ -13,6 +13,88 @@ from app_backend.services.story_agent._text_utils import (
 class NarrationMixin:
     """Final narration writer for the unified comic storytelling pipeline."""
 
+    def _get_current_model_name(self) -> str:
+        """Get current model name from runtime settings."""
+        try:
+            runtime = getattr(self, "runtime", {}) or {}
+            return str(runtime.get("main_model") or "gpt-4o")
+        except Exception:
+            return "gpt-4o"
+
+    def _validate_batch_size_for_model(self, batch_size: int, model: str) -> bool:
+        """Check if batch size is compatible with model context window."""
+        # Estimate total tokens
+        # Base: system prompt (400) + story context (150) + RAG (1500) + char lock (350)
+        base_tokens = 2400
+        # Per frame: ~200 tokens input + ~150 tokens output
+        per_frame_tokens = 350
+        total_tokens = base_tokens + (batch_size * per_frame_tokens)
+
+        # Model context window limits
+        model_limits = {
+            "gpt-4o": 128000,
+            "gpt-4o-mini": 128000,
+            "gpt-4": 8192,
+            "gpt-4-32k": 32768,
+            "gpt-3.5-turbo": 16385,
+            "claude-3-opus": 200000,
+            "claude-3-sonnet": 200000,
+            "claude-3-haiku": 200000,
+            "claude-sonnet-4": 200000,
+            "claude-opus-4": 200000,
+        }
+
+        # Find matching model limit (case insensitive, partial match)
+        model_lower = model.lower()
+        limit = 128000  # Default to GPT-4o limit
+        for model_key, model_limit in model_limits.items():
+            if model_key in model_lower:
+                limit = model_limit
+                break
+
+        # Use 90% of limit as safety margin
+        safe_limit = int(limit * 0.9)
+
+        return total_tokens <= safe_limit
+
+    def _get_safe_batch_size_for_model(self, model: str) -> int:
+        """Get maximum safe batch size for model."""
+        # Try batch sizes from largest to smallest
+        for batch_size in [100, 75, 50, 25, 10]:
+            if self._validate_batch_size_for_model(batch_size, model):
+                return batch_size
+        return 10  # Minimum safe size
+
+    @staticmethod
+    def _validate_chapter_line(chapter_line: str) -> list[str]:
+        """
+        Validate chapter_line format.
+
+        Args:
+            chapter_line: Chapter line text to validate
+
+        Returns:
+            List of validation error messages (empty if valid)
+        """
+        errors = []
+
+        if not chapter_line or not chapter_line.strip():
+            errors.append("chapter_line_empty")
+            return errors
+
+        # Check word count (should be 5-40 words)
+        words = chapter_line.split()
+        if len(words) < 5:
+            errors.append(f"chapter_line_too_short:{len(words)}_words")
+        elif len(words) > 40:
+            errors.append(f"chapter_line_too_long:{len(words)}_words")
+
+        # Check punctuation (should end with . ! ?)
+        if not chapter_line.rstrip().endswith(('.', '!', '?')):
+            errors.append("chapter_line_missing_punctuation")
+
+        return errors
+
     def _reviewer_description_budget_chars(self) -> int:
         try:
             limit = int((getattr(self, "runtime", {}) or {}).get("reviewer_max_chars") or 180)
@@ -566,6 +648,19 @@ class NarrationMixin:
                 "missing_frames": [5, 10],
             }
         """
+        # Validate batch size compatibility with model
+        model_name = self._get_current_model_name()
+        if not self._validate_batch_size_for_model(batch_size, model_name):
+            self.logger.warning(
+                f"batch_writer:batch_size_too_large "
+                f"batch_size={batch_size} model={model_name} "
+                f"reducing_to_safe_size"
+            )
+            # Reduce to safe size based on model
+            safe_batch_size = self._get_safe_batch_size_for_model(model_name)
+            frames_data = frames_data[:safe_batch_size]
+            batch_size = safe_batch_size
+
         # Build batch prompt with all frames
         frames_payload = []
         for frame_data in frames_data:
@@ -612,16 +707,20 @@ class NarrationMixin:
             "Bạn là AI writer chuyên viết narration cho video truyện tranh/manhwa. "
             "Nhiệm vụ: Viết narration cho NHIỀU frames cùng lúc, đảm bảo nhất quán và mượt mà.\n\n"
             "QUY TẮC QUAN TRỌNG:\n"
-            "1. CHARACTER NAMING: Dùng đúng cách gọi đã khóa trong character_reference_lock. "
-            "Không dùng forbidden_refs. Nhất quán xuyên suốt.\n"
+            "1. CHARACTER NAMING: Linh hoạt và tự nhiên theo ngữ cảnh.\n"
+            "   - Nhân vật chính: Xen kẽ giữa tên (first_reference) và đại từ phù hợp (anh ta, cô ấy, nhà ta).\n"
+            "   - Nhân vật phụ: Dùng mô tả vai trò (thanh niên, cô gái, ông lão) hoặc tên nếu đã giới thiệu.\n"
+            "   - TRÁNH lặp cùng một cách gọi liên tục - điều này rất chán và không tự nhiên.\n"
+            "   - Không dùng forbidden_refs trong character_reference_lock.\n"
+            "   - Ví dụ tốt: 'Thanh niên bước vào. Anh ta nhìn quanh. Main đứng dậy chào.'\n"
+            "   - Ví dụ tệ: 'Thanh niên bước vào. Thanh niên nhìn quanh. Thanh niên đứng dậy.'\n"
             "2. COHERENCE: Frame sau nối mượt với frame trước. "
             "Nếu is_scene_start=true thì thêm transition cue như 'Lúc này...', 'Cùng lúc đó...'.\n"
-            "3. LENGTH: Mỗi frame = 1-2 câu ngắn. Tối đa 150 chars/frame. "
-            "Chọn 1-2 detail quan trọng nhất, bỏ chi tiết phụ.\n"
-            "4. TEXT COVERAGE: Bắt buộc giữ nguyên văn text từ text_blocks (dialogue, thought). "
-            "Không được bỏ sót hoặc thay đổi.\n"
-            "5. PROPER NAMES: Tên tiếng Anh/Latin giữ nguyên. "
-            "Tên CJK chuyển Hán Việt sát nhất.\n\n"
+            "3. TEXT COVERAGE: Bắt buộc giữ nguyên văn text từ text_blocks (dialogue, thought). "
+            "Không được bỏ sót hoặc thay đổi. Kể đủ hành động và chi tiết quan trọng để câu chuyện liền mạch.\n"
+            "4. PROPER NAMES: Tên tiếng Anh/Latin giữ nguyên. Tên CJK chuyển Hán Việt sát nhất.\n"
+            "5. TTS QUALITY: Viết câu tự nhiên, dễ đọc. Tránh câu quá dài (>25 từ). "
+            "Không lặp từ liên tiếp. Dùng dấu câu đúng. Tránh viết tắt khó đọc.\n\n"
             "OUTPUT: Trả JSON array với đúng số lượng frames. "
             "Mỗi frame phải có frame_index, narration_text, chapter_line, episodic_fact."
         )
@@ -658,8 +757,10 @@ class NarrationMixin:
             },
         }
 
-        # Call AI with retry
+        # Call AI with retry and token limit handling
         max_retries = 3
+        current_batch_size = batch_size
+
         for attempt in range(1, max_retries + 1):
             try:
                 raw_response = self._chat_json(
@@ -667,7 +768,7 @@ class NarrationMixin:
                     system=system,
                     user_payload=payload,
                     temperature=0.3 if attempt == 1 else 0.15,
-                    max_tokens=batch_size * 100,  # ~100 tokens per frame
+                    max_tokens=current_batch_size * 150,  # ~150 tokens per frame (narration + chapter_line + episodic_fact)
                     allow_fallback=True,
                 )
 
@@ -716,12 +817,17 @@ class NarrationMixin:
                         )
                         validation_errors.extend(length_errors)
 
+                    # Validate chapter_line
+                    chapter_line = _clean_narration_text(
+                        frame_result.get('chapter_line', narration_text)
+                    )
+                    chapter_line_errors = self._validate_chapter_line(chapter_line)
+                    validation_errors.extend(chapter_line_errors)
+
                     results.append({
                         'frame_index': frame_index,
                         'narration_text': narration_text,
-                        'chapter_line': _clean_narration_text(
-                            frame_result.get('chapter_line', narration_text)
-                        ),
+                        'chapter_line': chapter_line,
                         'episodic_fact': _safe_text(frame_result.get('episodic_fact', '')),
                         'selected_text_extracts': frame_result.get('selected_text_extracts', []),
                         'validation_errors': validation_errors,
@@ -737,6 +843,84 @@ class NarrationMixin:
                     return {
                         'results': results,
                         'missing_frames': missing_frames,
+                    }
+
+            except Exception as exc:
+                error_msg = str(exc).lower()
+
+                # Check if this is a token limit error
+                is_token_limit = any(keyword in error_msg for keyword in [
+                    'token limit',
+                    'context length',
+                    'maximum context',
+                    'too many tokens',
+                    'context_length_exceeded',
+                ])
+
+                if is_token_limit and attempt < max_retries:
+                    # Reduce batch size by 50% and retry
+                    new_batch_size = max(10, current_batch_size // 2)
+                    self.logger.warning(
+                        f"batch_writer:token_limit_exceeded "
+                        f"attempt={attempt} batch_size={current_batch_size} "
+                        f"reducing_to={new_batch_size}"
+                    )
+
+                    # Split frames_data into smaller batch
+                    frames_data = frames_data[:new_batch_size]
+                    current_batch_size = new_batch_size
+
+                    # Rebuild payload with reduced frames
+                    frames_payload = []
+                    for frame_data in frames_data:
+                        frame_index = frame_data.get('frame_index', 0)
+                        page_visual = frame_data.get('page_visual_reading', {})
+                        classified_blocks = frame_data.get('classified_text_blocks', [])
+
+                        scene_index = -1
+                        is_scene_start = False
+                        if hasattr(self, '_get_scene_index'):
+                            scene_index = self._get_scene_index(frame_index, chapter_outline)
+                        if hasattr(self, '_is_scene_start'):
+                            is_scene_start = self._is_scene_start(frame_index, chapter_outline)
+
+                        scene_info = {}
+                        if scene_index >= 0:
+                            scenes = chapter_outline.get('scenes', [])
+                            if scene_index < len(scenes):
+                                scene_info = scenes[scene_index]
+
+                        frames_payload.append({
+                            'frame_index': frame_index,
+                            'visual_summary': _safe_text(page_visual.get('visual_summary', '')),
+                            'text_blocks': [
+                                {
+                                    'raw': _safe_text(b.get('raw_text', '')),
+                                    'translated': _safe_text(b.get('translated_text', '')),
+                                    'role': _safe_text(b.get('story_role', '')),
+                                }
+                                for b in classified_blocks
+                                if isinstance(b, dict)
+                            ],
+                            'is_scene_start': is_scene_start,
+                            'scene_setting': _safe_text(scene_info.get('setting', '')),
+                        })
+
+                    payload['frames'] = frames_payload
+                    payload['task'] = f'Viết narration cho {len(frames_data)} frames'
+
+                    continue  # Retry with smaller batch
+
+                # If not token limit error or last retry, log and continue
+                self.logger.warning(
+                    f"batch_writer:error attempt={attempt} error={exc}"
+                )
+
+                if attempt == max_retries:
+                    # Last retry failed, return empty
+                    return {
+                        'results': [],
+                        'missing_frames': [f['frame_index'] for f in frames_data],
                     }
 
                 # Retry with only missing frames

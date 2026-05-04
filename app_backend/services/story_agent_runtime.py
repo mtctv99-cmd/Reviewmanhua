@@ -1340,14 +1340,15 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
             registry=registry,
         )
 
-        # Query RAG for entire chapter
-        story_id = story_runtime.get('story_id', '')
-        chapter_rag = self._retrieve_memory(
-            story_id=story_id,
-            query_text="",
-            top_k=50,
-            include_frame_vision=True,
-        ) if story_id else []
+        # Query RAG for entire chapter - DISABLED per user request
+        # story_id = story_runtime.get('story_id', '')
+        # chapter_rag = self._retrieve_memory(
+        #     story_id=story_id,
+        #     query_text="",
+        #     top_k=50,
+        #     include_frame_vision=True,
+        # ) if story_id else []
+        chapter_rag = []  # RAG retrieval disabled
 
         # Split into batches
         batches = [

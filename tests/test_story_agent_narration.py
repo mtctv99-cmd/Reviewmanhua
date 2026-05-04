@@ -132,7 +132,7 @@ def test_story_narration_writer_sends_description_budget_separate_from_extracts(
     payload = runtime.payloads[-1]
     assert payload["description_budget_chars"] == 55
     assert payload["required_text_extracts"] == [extracted]
-    assert payload["length_policy"]["budget_applies_to"] == "prompt_guidance_only_no_hard_truncate"
+    # length_policy removed per user request
 
 
 def test_story_narration_writer_sends_continuity_payload():

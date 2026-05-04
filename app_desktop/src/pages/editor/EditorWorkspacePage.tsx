@@ -13,6 +13,7 @@ import { fetchJsonCached, apiCache } from "../../utils/requestCache";
 import { EditorFrameList } from "../../features/editor/EditorFrameList";
 import { EditorFrameListVirtualized } from "../../features/editor/EditorFrameListVirtualized";
 import { BatchSizeSelector } from "../../features/editor/BatchSizeSelector";
+import { ProcessingProgressBar } from "../../features/editor/ProcessingProgressBar";
 import { ttsAssetUrl } from "../../features/tts/TtsModal";
 import type { JobEvent } from "../../hooks/useEventStream";
 import { Button, EmptyState, showToast, ThemeToggle } from "../../components/ui";
@@ -1326,6 +1327,16 @@ export function EditorWorkspacePage({
         batchRunChoiceAutoRender={batchRunChoiceAutoRender}
         continueReviewStartIndex={continueReviewStartIndex}
         queueBatchRun={queueBatchRun}
+      />
+
+      <ProcessingProgressBar
+        progress={
+          totalProcessingFrames > 0
+            ? ((currentProcessingFrameIndex ?? 0) / totalProcessingFrames) * 100
+            : 0
+        }
+        message={statusText}
+        isActive={generatorBusy && statusText !== STATUS_IDLE}
       />
 
     </section>

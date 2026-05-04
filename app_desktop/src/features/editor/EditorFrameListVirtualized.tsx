@@ -7,6 +7,7 @@ import { memo, type CSSProperties, type MouseEvent, type SyntheticEvent, useEffe
 import { List, type ListImperativeAPI } from "react-window";
 
 import { FrameZoomableMedia } from "./FrameZoomableMedia";
+import { FrameStatusIndicator } from "./FrameStatusIndicator";
 import type { Frame } from "../../pages/editor/editorTypes";
 
 const STAGE_LABELS: Record<string, string> = {
@@ -157,12 +158,18 @@ const FrameRow = memo(function FrameRow({
       </div>
 
       <div className="frame-text frame-text-editor-wrap">
-        {isFrameRunning && (
-          <div className="frame-processing-badge" role="status">
-            <span className="frame-processing-dot" />
-            {formatPipelineStage(frame.pipeline_state?.stage)}
-          </div>
-        )}
+        <FrameStatusIndicator
+          status={
+            isFrameRunning
+              ? 'processing'
+              : frame.pipeline_state?.status === 'completed'
+              ? 'completed'
+              : frame.pipeline_state?.status === 'failed'
+              ? 'failed'
+              : 'idle'
+          }
+          show={isFrameRunning || frame.pipeline_state?.status === 'completed' || frame.pipeline_state?.status === 'failed'}
+        />
         {/* Task 20.3 — needs_review badge (Requirements: 21.2, 21.3) */}
         {frame.pipeline_state?.needs_review && frame.pipeline_state?.status !== "failed" && (
           <div className="frame-status-note warn frame-needs-review-badge" role="status" title="Cần xem lại">

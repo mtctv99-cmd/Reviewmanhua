@@ -1,0 +1,44 @@
+.frame-status-indicator {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 16px;
+  height: 16px;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.frame-status-processing {
+  color: var(--warning);
+}
+
+.frame-status-spinner {
+  animation: spin 1s linear infinite;
+  transform-origin: center;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.frame-status-completed {
+  color: var(--success);
+}
+
+.frame-status-failed {
+  color: var(--error);
+}
+
+/* Integration with frame card */
+.frame-card {
+  position: relative;
+}
+
+.frame-card .frame-status-indicator {
+  /* Positioned in top-right corner of frame text area */
+}

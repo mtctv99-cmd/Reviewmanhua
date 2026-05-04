@@ -335,15 +335,6 @@ class NarrationMixin:
             "proper_name_policy": _proper_name_translation_policy(),
             "description_budget_chars": description_budget_chars,
             "required_text_extracts": required_text_extracts,
-            "length_policy": {
-                "budget_applies_to": "prompt_guidance_only_no_hard_truncate",
-                "do_not_count": "required_text_extracts / OCR text / quoted dialogue",
-                "rule": (
-                    "AI settings chỉ là gợi ý độ dài để tránh lan man, không phải lý do "
-                    "cắt cụt câu. Hãy tự viết gọn, bỏ ý phụ nếu cần, nhưng phải kết thúc "
-                    "câu tự nhiên và giữ đúng text trích xuất từ ảnh."
-                ),
-            },
             "continuity_instruction": (
                 "Viết câu hiện tại như nhịp nối trực tiếp sau recent_context/chapter_lines; "
                 "chỉ dùng sự thật của frame_card hiện tại. Tránh tóm tắt lùi, "
@@ -652,7 +643,6 @@ class NarrationMixin:
             'quality_rules': {
                 'character_naming': 'Dùng đúng first_reference hoặc short_reference từ lock. Không dùng forbidden_refs.',
                 'coherence': 'Frame sau nối mượt với frame trước. Scene start cần transition cue.',
-                'length': 'Mỗi frame 1-2 câu ngắn, tối đa 150 chars. Chọn detail quan trọng nhất.',
                 'text_coverage': 'Giữ nguyên văn text từ text_blocks. Không bỏ sót.',
             },
             'output_schema': {

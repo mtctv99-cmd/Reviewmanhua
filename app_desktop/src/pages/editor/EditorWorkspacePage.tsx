@@ -13,6 +13,7 @@ import { fetchJsonCached, apiCache } from "../../utils/requestCache";
 import { EditorFrameList } from "../../features/editor/EditorFrameList";
 import { EditorFrameListVirtualized } from "../../features/editor/EditorFrameListVirtualized";
 import { ProcessingProgressBar } from "../../features/editor/ProcessingProgressBar";
+import { usePipelineProgress } from "../../hooks/usePipelineProgress";
 import { ttsAssetUrl } from "../../features/tts/TtsModal";
 import type { JobEvent } from "../../hooks/useEventStream";
 import { Button, EmptyState, showToast } from "../../components/ui";
@@ -65,6 +66,7 @@ export function EditorWorkspacePage({
   const [visionChunkSize, setVisionChunkSize] = useState<3 | 5 | 10>(5);
   const editorGridRef = useRef<HTMLDivElement | null>(null);
   const [editorGridHeight, setEditorGridHeight] = useState(0);
+
   const {
     frames,
     setFrames,
@@ -160,6 +162,13 @@ export function EditorWorkspacePage({
       return next >= 0 ? next : null;
     },
   });
+
+  // Pipeline progress tracking (after generatorBusy is defined)
+  const { progress: pipelineProgress } = usePipelineProgress(
+    generatorBusy, // Auto-refresh when processing
+    10000 // Refresh every 10 seconds (reduced from 2s to minimize polling overhead)
+  );
+
   const {
     frameDeletePending,
     setFrameDeletePending,
@@ -958,6 +967,7 @@ export function EditorWorkspacePage({
         message={statusText}
         isActive={generatorBusy && statusText !== STATUS_IDLE}
       />
+
 
     </section>
   );

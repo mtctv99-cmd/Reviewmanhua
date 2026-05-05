@@ -734,54 +734,120 @@ class RenderVideoService:
         }
 
     async def run(self, on_progress: ProgressCb | None = None, cancel_check=None) -> dict[str, Any]:
-        defaults = Settings.load_tts_tool_defaults()
-        engine = str(defaults.get("engine") or "edge")
-        voice_id = str(defaults.get("voice_id") or "").strip()
-        if engine == "vbee":
-            voice_id = voice_id or DEFAULT_VBEE_VOICE_CODE
-        elif not voice_id:
-            raise ValueError("Chưa có giọng mặc định TTS. Mở TTS → Lưu mặc định.")
+        from app_backend.core.project_state_manager import ProjectStateManager
 
-        if on_progress:
-            on_progress(
-                "Đang kiểm tra audio TTS đã có…",
-                5,
-                {"phase": "tts", "stage": "tts_scan", "message": "Đang kiểm tra audio TTS đã có…"},
-            )
-        tts_result = await self._tts.run(
-            mode="per_frame",
-            engine=engine,
-            voice_id=voice_id,
-            skip_existing_per_frame_files=True,
-            progress_callback=on_progress,
-            cancel_check=cancel_check,
-        )
-        if on_progress:
-            reused = int(tts_result.get("reused_existing") or 0)
-            generated = int(tts_result.get("generated") or 0)
-            skipped = int(tts_result.get("skipped") or 0)
-            tts_done_message = (
-                f"TTS xong: dùng lại {reused}, tạo mới {generated}, bỏ qua {skipped}."
-            )
-            on_progress(
-                tts_done_message,
-                32,
-                {
-                    "phase": "tts_completed",
-                    "stage": "tts_completed",
-                    "message": tts_done_message,
-                    "reused_existing": reused,
-                    "generated": generated,
-                    "skipped": skipped,
-                    "total_frames": len(self._ps.list_frames()),
-                },
-            )
+        # Initialize state manager
+        project_root = self._project_root()
+        state_manager = ProjectStateManager(project_root)
 
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        result = await asyncio.to_thread(self._ffmpeg_stages, stamp, engine, on_progress)
-        result["tts"] = {
-            "reused_existing": tts_result.get("reused_existing", 0),
-            "generated": tts_result.get("generated", 0),
-            "skipped": tts_result.get("skipped", 0),
+        # Check dependencies
+        frames = self._ps.list_frames()
+        total_frames = len(frames)
+        state = state_manager.load_state()
+
+        # Verify all phases are completed
+        deps_ready = {
+            "vision": True,
+            "writer": True,
+            "zoom": True,
+            "tts": True,
         }
-        return result
+        for phase in ["vision", "writer", "zoom", "tts"]:
+            summary = state.get("summary", {}).get(phase, {})
+            completed = summary.get("completed", 0)
+            if completed < total_frames:
+                deps_ready[phase] = False
+                logger.warning(
+                    f"render:dependency_not_ready phase={phase} "
+                    f"completed={completed}/{total_frames}"
+                )
+
+        # Start render tracking
+        render_id = f"render_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        render_settings = {
+            "resolution": f"{OUT_W}x{OUT_H}",
+            "fps": FPS,
+            "codec": "h264",
+            "engine": "ffmpeg",
+        }
+
+        state_manager.start_render(render_id, render_settings, total_frames)
+
+        try:
+            defaults = Settings.load_tts_tool_defaults()
+            engine = str(defaults.get("engine") or "edge")
+            voice_id = str(defaults.get("voice_id") or "").strip()
+            if engine == "vbee":
+                voice_id = voice_id or DEFAULT_VBEE_VOICE_CODE
+            elif not voice_id:
+                raise ValueError("Chưa có giọng mặc định TTS. Mở TTS → Lưu mặc định.")
+
+            if on_progress:
+                on_progress(
+                    "Đang kiểm tra audio TTS đã có…",
+                    5,
+                    {"phase": "tts", "stage": "tts_scan", "message": "Đang kiểm tra audio TTS đã có…"},
+                )
+            tts_result = await self._tts.run(
+                mode="per_frame",
+                engine=engine,
+                voice_id=voice_id,
+                skip_existing_per_frame_files=True,
+                progress_callback=on_progress,
+                cancel_check=cancel_check,
+            )
+            if on_progress:
+                reused = int(tts_result.get("reused_existing") or 0)
+                generated = int(tts_result.get("generated") or 0)
+                skipped = int(tts_result.get("skipped") or 0)
+                tts_done_message = (
+                    f"TTS xong: dùng lại {reused}, tạo mới {generated}, bỏ qua {skipped}."
+                )
+                on_progress(
+                    tts_done_message,
+                    32,
+                    {
+                        "phase": "tts_completed",
+                        "stage": "tts_completed",
+                        "message": tts_done_message,
+                        "reused_existing": reused,
+                        "generated": generated,
+                        "skipped": skipped,
+                        "total_frames": len(self._ps.list_frames()),
+                    },
+                )
+
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            result = await asyncio.to_thread(self._ffmpeg_stages, stamp, engine, on_progress)
+            result["tts"] = {
+                "reused_existing": tts_result.get("reused_existing", 0),
+                "generated": tts_result.get("generated", 0),
+                "skipped": tts_result.get("skipped", 0),
+            }
+
+            # Complete render tracking
+            output_path = result.get("output_path", "")
+            output_size = 0
+            output_duration = 0.0
+
+            if output_path:
+                output_file = Path(output_path)
+                if output_file.exists():
+                    output_size = output_file.stat().st_size
+                    # Get duration from result or estimate
+                    output_duration = result.get("duration_seconds", 0.0)
+
+            state_manager.complete_render(
+                render_id,
+                output_path,
+                output_size,
+                output_duration,
+            )
+
+            result["render_id"] = render_id
+            return result
+
+        except Exception as exc:
+            # Mark render as failed
+            state_manager.fail_render(render_id, str(exc))
+            raise

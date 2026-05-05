@@ -1,6 +1,8 @@
 /* Import design tokens */
 @import './tokens.css';
 @import './theme-claude-overrides.css';
+@import './ui-scale.css';
+@import './layout-fixes.css';
 @import '../components/ui/EmptyState.css';
 @import '../components/ui/TextArea.css';
 

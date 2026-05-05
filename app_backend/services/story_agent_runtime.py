@@ -1,203 +1,11 @@
 from __future__ import annotations
 
-import asyncio
-import base64
-import json
 import logging
-import mimetypes
-import os
 import re
 import time
-import unicodedata
-from datetime import datetime, timezone
 from typing import Any
 
-from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
-from app_backend.core.ports.ai_ports import EmbeddingModelPort
-from app_backend.core.project_manager import ProjectManager
-from app_backend.core.story_context_service import StoryContextService
-
-
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _safe_text(value: Any) -> str:
-    return " ".join(str(value or "").split()).strip()
-
-
-def _ascii_fold(value: str) -> str:
-    normalized = unicodedata.normalize("NFKD", str(value or ""))
-    return "".join(ch for ch in normalized if not unicodedata.combining(ch))
-
-
-def _safe_confidence(value: Any) -> float:
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return number / 100.0 if number > 1 else max(0.0, min(1.0, number))
-    raw = _safe_text(value).replace(",", ".")
-    if not raw:
-        return 0.0
-    if raw.endswith("%"):
-        raw = raw[:-1].strip()
-        try:
-            return max(0.0, min(1.0, float(raw) / 100.0))
-        except ValueError:
-            return 0.0
-    match = re.search(r"-?\d+(?:\.\d+)?", raw)
-    if not match:
-        return 0.0
-    try:
-        number = float(match.group(0))
-    except ValueError:
-        return 0.0
-    return number / 100.0 if number > 1 else max(0.0, min(1.0, number))
-
-
-def _json_loads_safe(text: str, default: Any):
-    try:
-        return json.loads(text)
-    except Exception:
-        return default
-
-
-def _canonical_character_key(value: str) -> str:
-    folded = _ascii_fold(_safe_text(value)).lower()
-    return re.sub(r"[^a-z0-9]+", " ", folded).strip()
-
-
-def _replace_case_insensitive(text: str, target: str, replacement: str) -> str:
-    if not text or not target:
-        return text
-    pattern = re.compile(re.escape(target), re.IGNORECASE)
-    return pattern.sub(replacement, text)
-
-
-def _strip_story_text_labels(text: Any) -> str:
-    value = _safe_text(text)
-    if not value:
-        return ""
-    label_patterns = [
-        r"^(?:text|story text|text truyện|nội dung truyện|chữ trong truyện|dòng chữ|khung thoại(?: [^:]+)?|lời thoại|thoại)"
-        r"(?:\s*\((?:dịch|đã dịch|dịch sang tiếng việt|tiếng việt)\))?\s*:\s*",
-        r"^(?:phần chữ|phần thoại|phần dẫn truyện)\s*:\s*",
-    ]
-    changed = True
-    while changed:
-        changed = False
-        for pattern in label_patterns:
-            next_value = re.sub(pattern, "", value, flags=re.IGNORECASE).strip()
-            if next_value != value:
-                value = next_value
-                changed = True
-    value = value.strip(" -:;,.")
-    value = re.sub(r"^['\"" "'']+|['\"" "'']+$", "", value).strip()
-    return value
-
-
-def _cleanup_final_vietnamese(text: str) -> str:
-    """Clean up Vietnamese text by removing non-Vietnamese characters."""
-    value = _safe_text(text)
-    value = re.sub(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+", "", value)
-    value = re.sub(r"\s{2,}", " ", value).strip(" ,.;")
-    if value and value[-1] not in ".!?":
-        value = f"{value}."
-    return value
-
-
-def _clean_story_text_value(text: Any) -> str:
-    return _strip_story_text_labels(_cleanup_final_vietnamese(text))
-
-
-def _clean_narration_text(text: Any) -> str:
-    value = _cleanup_final_vietnamese(text)
-    if not value:
-        return ""
-    banned_patterns = [
-        r"\b(?:text|story text|text truyện|nội dung truyện|chữ trong truyện|khung thoại(?: [^:]+)?|lời thoại|thoại)"
-        r"(?:\s*\((?:dịch|đã dịch|dịch sang tiếng việt|tiếng việt)\))?\s*:\s*",
-        r"\b(?:khung thoại gợi|khung thoại nhắc|dòng chữ nhắc|dòng chữ hiện lên)\b",
-        r"\b(?:chữ trong truyện|nội dung truyện|text truyện)\b",
-    ]
-    for pattern in banned_patterns:
-        value = re.sub(pattern, "", value, flags=re.IGNORECASE)
-    value = re.sub(r"\s{2,}", " ", value).strip(" ,.;")
-    if value and value[-1] not in ".!?":
-        value = f"{value}."
-    return value
-
-
-def _detect_character_color(descriptor: str) -> str:
-    folded = _canonical_character_key(descriptor)
-    color_map = {
-        "toc vang": "tóc vàng",
-        "vang": "tóc vàng",
-        "toc do": "tóc đỏ",
-        "do": "tóc đỏ",
-        "toc cam": "tóc cam",
-        "cam": "tóc cam",
-        "toc den": "tóc đen",
-        "den": "tóc đen",
-        "toc trang": "tóc trắng",
-        "trang": "tóc trắng",
-        "toc bac": "tóc bạc",
-        "bac": "tóc bạc",
-        "toc xanh": "tóc xanh",
-        "xanh": "tóc xanh",
-        "toc nau": "tóc nâu",
-        "nau": "tóc nâu",
-        "toc tim": "tóc tím",
-        "tim": "tóc tím",
-        "toc hong": "tóc hồng",
-        "hong": "tóc hồng",
-    }
-    for key, label in color_map.items():
-        if key in folded:
-            return label
-    return ""
-
-
-def _humanize_character_alias(descriptor: str) -> str:
-    raw = _safe_text(descriptor)
-    if not raw:
-        return ""
-    folded = _canonical_character_key(raw)
-    color = _detect_character_color(raw)
-    if any(
-        token in folded
-        for token in ["ac quy", "quy vat", "quai vat", "monster", "demon", "beast", "evil"]
-    ):
-        return f"quỷ {color}" if color else "quỷ vật"
-    if any(
-        token in folded
-        for token in ["co gai", "nu chien binh", "nu nhan", "girl", "woman", "female"]
-    ):
-        return f"cô gái {color}" if color else "cô gái"
-    if any(
-        token in folded
-        for token in [
-            "chien binh",
-            "kiem si",
-            "chang trai",
-            "thieu nien",
-            "nam nhan",
-            "nguoi dan ong",
-            "boy",
-            "man",
-            "warrior",
-            "swordsman",
-            "male",
-        ]
-    ):
-        return f"chàng trai {color}" if color else "chàng trai"
-    if color:
-        return f"người {color}"
-    return raw
-
-
-# Active runtime facade. The implementation lives in story_agent/* mixins; this
-# module keeps the historical import path stable for routes/tests.
-from app_backend.services.story_agent._ai_client import (  # noqa: E402
+from app_backend.services.story_agent._ai_client import (
     _ai_image_profiles as shared_ai_image_profiles,
 )
 from app_backend.services.story_agent._ai_client import (
@@ -207,15 +15,20 @@ from app_backend.services.story_agent._ai_client import _chat_json as shared_cha
 from app_backend.services.story_agent._ai_client import (
     _fallback_candidates as shared_fallback_candidates,
 )
+from app_backend.services.story_agent._ai_client import (
+    _prepare_image_data_url as shared_prepare_image_data_url,
+)
 from app_backend.services.story_agent._ai_client import _tool_model as shared_tool_model
-from app_backend.services.story_agent._cache import CacheMixin  # noqa: E402
-from app_backend.services.story_agent._director import DirectorMixin  # noqa: E402
-from app_backend.services.story_agent._evidence import EvidenceMixin  # noqa: E402
-from app_backend.services.story_agent._frame import FrameProcessor, FrameRetryRunner  # noqa: E402
-from app_backend.services.story_agent._memory import MemoryMixin  # noqa: E402
-from app_backend.services.story_agent._narration import NarrationMixin  # noqa: E402
-from app_backend.services.story_agent._registry import CharacterRegistryMixin  # noqa: E402
-from app_backend.services.story_agent._retry_policy import (  # noqa: E402
+from app_backend.services.story_agent._cache import CacheMixin
+from app_backend.services.story_agent._evidence import EvidenceMixin
+from app_backend.services.story_agent._frame import FrameProcessor, FrameRetryRunner
+from app_backend.services.story_agent._image_utils import _image_signature as shared_image_signature
+from app_backend.services.story_agent._image_utils import _infer_mime_type as shared_infer_mime_type
+from app_backend.services.story_agent._image_utils import _read_image_b64 as shared_read_image_b64
+from app_backend.services.story_agent._memory import MemoryMixin
+from app_backend.services.story_agent._narration import NarrationMixin
+from app_backend.services.story_agent._registry import CharacterRegistryMixin
+from app_backend.services.story_agent._retry_policy import (
     _attach_retry_metadata as shared_attach_retry_metadata,
 )
 from app_backend.services.story_agent._retry_policy import (
@@ -236,21 +49,53 @@ from app_backend.services.story_agent._retry_policy import (
 from app_backend.services.story_agent._retry_policy import (
     _result_provider_blocked as shared_result_provider_blocked,
 )
-from app_backend.services.story_agent._state import WorkingStateMixin  # noqa: E402
-from app_backend.services.story_agent._vision import VisionMixin  # noqa: E402
+from app_backend.services.story_agent._state import (
+    WorkingStateMixin,
+    _build_chapter_script as shared_build_chapter_script,
+)
+from app_backend.services.story_agent._state import (
+    _finalize_chapter_script as shared_finalize_chapter_script,
+)
+from app_backend.services.story_agent._state import _load_chapter_lines as shared_load_chapter_lines
+from app_backend.services.story_agent._state import _store_chapter_line as shared_store_chapter_line
+from app_backend.services.story_agent._text_utils import (
+    _canonical_character_key,
+    _clean_narration_text,
+    _clean_story_text_value,
+    _cleanup_final_vietnamese,
+    _humanize_character_alias,
+    _replace_case_insensitive,
+    _replace_meta_protagonist_reference,
+    _safe_text,
+    _utc_now,
+)
+from app_backend.services.story_agent._tts_guard import TtsGuardMixin
+from app_backend.services.story_agent._vision import VisionMixin
+
+try:
+    from PIL import Image
+except Exception:  # pragma: no cover - Pillow is an optional runtime guard here.
+    Image = None  # type: ignore[assignment]
+
+from app_backend.adapters.ai.openai_compatible_adapter import (
+    OpenAICompatibleClient,
+)
+from app_backend.core.ports.ai_ports import EmbeddingModelPort
+from app_backend.core.project_manager import ProjectManager
+from app_backend.core.story_context_service import StoryContextService
 
 
-class StoryAgentRuntime(  # type: ignore[no-redef]
+class StoryAgentRuntime(
     WorkingStateMixin,
     CharacterRegistryMixin,
     MemoryMixin,
     VisionMixin,
     EvidenceMixin,
-    DirectorMixin,
     NarrationMixin,
+    TtsGuardMixin,
     CacheMixin,
 ):
-    PIPELINE_VERSION = "comic-storytelling-unified-agent-2026-05-01"
+    PIPELINE_VERSION = "story-agent-unified-2026-04-22"
 
     def __init__(
         self,
@@ -275,26 +120,24 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
 
     @staticmethod
     def _image_signature(image_path: str | None) -> str:
-        if not image_path:
-            return ""
-        try:
-            stat = os.stat(image_path)
-            return f"{os.path.abspath(image_path).lower()}::{stat.st_size}::{stat.st_mtime_ns}"
-        except OSError:
-            return os.path.abspath(image_path).lower()
+        return shared_image_signature(image_path)
 
     @staticmethod
     def _infer_mime_type(image_path: str) -> str:
-        guessed, _ = mimetypes.guess_type(image_path)
-        return guessed or "image/jpeg"
+        return shared_infer_mime_type(image_path)
 
     @staticmethod
     def _read_image_b64(image_path: str) -> str:
-        with open(image_path, "rb") as handle:
-            return base64.b64encode(handle.read()).decode("utf-8")
+        return shared_read_image_b64(image_path)
 
     @staticmethod
-    def _safe_runtime_int(value: Any, *, default: int, min_value: int, max_value: int) -> int:
+    def _safe_runtime_int(
+        value: Any,
+        *,
+        default: int,
+        min_value: int,
+        max_value: int,
+    ) -> int:
         try:
             number = int(value)
         except (TypeError, ValueError):
@@ -304,9 +147,9 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
     def _max_frame_error_retries(self) -> int:
         return self._safe_runtime_int(
             self.runtime.get("frame_error_retry_attempts"),
-            default=5,
+            default=1,
             min_value=0,
-            max_value=5,
+            max_value=3,
         )
 
     def _quality_retry_attempts(self) -> int:
@@ -316,13 +159,6 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
             min_value=1,
             max_value=3,
         )
-
-    def _save_project_if_possible(self) -> None:
-        try:
-            if getattr(self.project_manager, "file_path", None):
-                self.project_manager.save_project()
-        except Exception as exc:
-            self.logger.warning("story_agent_rebuild:autosave_failed error=%s", exc)
 
     def _provider_retry_wait_seconds(self, *, retry_attempt: int, error: str) -> int:
         lower = _safe_text(error).lower()
@@ -336,149 +172,68 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
         max_wait = self._safe_runtime_int(
             self.runtime.get("provider_retry_max_wait_sec"),
             default=120,
-            min_value=1,
+            min_value=0,
             max_value=600,
         )
-        return max(0, min(max_wait, base_wait * max(1, retry_attempt)))
+        if base_wait <= 0 or max_wait <= 0:
+            return 0
+        return min(max_wait, base_wait * max(1, retry_attempt))
 
-    @staticmethod
-    def _sleep_for_provider_retry(wait_seconds: int, *, cancel_check=None) -> bool:
-        deadline = time.monotonic() + max(0, wait_seconds)
+    def _sleep_for_provider_retry(self, wait_seconds: int, cancel_check=None) -> bool:
+        if wait_seconds <= 0:
+            return False
+        deadline = time.monotonic() + wait_seconds
         while time.monotonic() < deadline:
             if callable(cancel_check) and cancel_check():
                 return True
-            time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
-        return False
+            time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+        return bool(callable(cancel_check) and cancel_check())
 
-    @staticmethod
-    def _safe_string_list(value: Any) -> list[str]:
-        if not isinstance(value, list):
-            return []
-        return [_safe_text(item) for item in value if _safe_text(item)]
+    def _ai_image_profiles(self) -> list[tuple[int, int]]:
+        return shared_ai_image_profiles(self.runtime, self._safe_runtime_int)
 
-    @staticmethod
-    def _merge_unique_strings(*values: Any, limit: int = 12) -> list[str]:
-        merged: list[str] = []
-        for value in values:
-            items = value if isinstance(value, list) else [value]
-            for item in items:
-                text = _safe_text(item)
-                if text and text not in merged:
-                    merged.append(text)
-        return merged[: max(1, limit)]
-
-    @staticmethod
-    def _truncate(value: Any, limit: int = 160) -> str:
-        text = _safe_text(value)
-        return text if len(text) <= limit else text[: max(0, limit - 1)].rstrip() + "…"
-
-    @staticmethod
-    def _contains_cjk_or_hangul(text: str) -> bool:
-        return bool(
-            re.search(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]", text or "")
+    def _prepare_image_data_url(self, image_path: str, *, max_side: int, quality: int) -> str:
+        return shared_prepare_image_data_url(
+            image_path,
+            max_side=max_side,
+            quality=quality,
+            logger=self.logger,
         )
 
     @staticmethod
-    def _cleanup_final_vietnamese(text: Any) -> str:
-        return _cleanup_final_vietnamese(text)
+    def _take_max_sentences(text: str, max_sentences: int = 2) -> str:
+        cleaned = _safe_text(text)
+        if not cleaned:
+            return ""
+        normalized = cleaned.replace("!", ".").replace("?", ".")
+        parts = [part.strip(" .") for part in normalized.split(".") if part.strip(" .")]
+        if not parts:
+            return cleaned
+        return ". ".join(parts[: max(1, max_sentences)]).strip()
 
     @staticmethod
-    def _normalize_block_type(value: Any) -> str:
-        allowed = {
-            "speech_bubble",
-            "thought_bubble",
-            "narration_box",
-            "system_ui",
-            "sign_text",
-            "sfx",
-            "decorative",
-            "watermark",
-            "unknown",
-        }
-        raw = _canonical_character_key(_safe_text(value)).replace(" ", "_")
-        aliases = {
-            "speech": "speech_bubble",
-            "dialogue": "speech_bubble",
-            "thought": "thought_bubble",
-            "narration": "narration_box",
-            "system": "system_ui",
-            "sign": "sign_text",
-        }
-        normalized = aliases.get(raw, raw)
-        return normalized if normalized in allowed else "unknown"
+    def _contains_cjk_or_hangul(text: str) -> bool:
+        return bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", str(text or "")))
 
     @staticmethod
-    def _normalize_story_role(value: Any) -> str:
-        allowed = {
-            "dialogue",
-            "thought",
-            "narration",
-            "system",
-            "sign",
-            "sfx",
-            "decorative",
-            "watermark",
-            "unknown",
-        }
-        raw = _canonical_character_key(_safe_text(value)).replace(" ", "_")
-        aliases = {
-            "inner_monologue": "thought",
-            "narration_box": "narration",
-            "system_ui": "system",
-            "sign_text": "sign",
-            "sfx_important": "sfx",
-        }
-        normalized = aliases.get(raw, raw)
-        return normalized if normalized in allowed else "unknown"
+    def _cleanup_final_vietnamese(text: str) -> str:
+        value = _safe_text(text)
+        value = re.sub(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+", "", value)
+        value = _replace_meta_protagonist_reference(value)
+        value = re.sub(r"\s{2,}", " ", value).strip(" ,.;")
+        if value and value[-1] not in ".!?":
+            value = f"{value}."
+        return value
 
     @staticmethod
-    def _normalize_speech_type(value: Any) -> str:
-        allowed = {"quote", "thought", "narration", "system", "silence"}
-        raw = _canonical_character_key(_safe_text(value)).replace(" ", "_")
-        aliases = {
-            "dialogue": "quote",
-            "speech": "quote",
-            "inner_monologue": "thought",
-            "narration_box": "narration",
-            "system_ui": "system",
-        }
-        normalized = aliases.get(raw, raw)
-        return normalized if normalized in allowed else "silence"
-
-    @staticmethod
-    def _resolve_character_aliases(
-        registry_labels: list[str],
-        working_state: dict[str, Any],
-    ) -> dict[str, str]:
-        aliases: dict[str, str] = {}
-        existing = working_state.get("character_aliases") if isinstance(working_state, dict) else {}
-        if isinstance(existing, dict):
-            aliases.update(
-                {
-                    _canonical_character_key(_safe_text(key)): _safe_text(value)
-                    for key, value in existing.items()
-                    if _canonical_character_key(_safe_text(key)) and _safe_text(value)
-                }
-            )
-        for label in registry_labels:
-            clean = _safe_text(label)
-            key = _canonical_character_key(clean)
-            if key and clean and key not in aliases:
-                aliases[key] = clean
-        return aliases
-
-    def _character_display_name(self, char_id: str, registry: dict[str, Any]) -> str:
-        item = self._character_registry_map(registry).get(_safe_text(char_id)) or {}
-        return _safe_text(item.get("canonical_name") or item.get("alias_safe") or char_id)
+    def _clean_narration_text(text: Any) -> str:
+        return _clean_narration_text(text)
 
     def _tool_model(self, tool_name: str) -> str:
         return shared_tool_model(self.runtime, tool_name)
 
     def _fallback_candidates(self, tool_name: str) -> list[str]:
         return shared_fallback_candidates(self.runtime, tool_name)
-
-    def _ai_image_profiles(self) -> list[tuple[int, int]]:
-        return shared_ai_image_profiles(self.runtime, self._safe_runtime_int)
 
     def _build_chat_content(
         self,
@@ -526,45 +281,489 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
             tool_model_fn=self._tool_model,
             fallback_candidates_fn=self._fallback_candidates,
             ai_image_profiles_fn=self._ai_image_profiles,
-            build_chat_content_fn=self._build_chat_content,
+            build_chat_content_fn=lambda payload, paths, *, max_side, quality: self._build_chat_content(
+                payload,
+                paths,
+                max_side=max_side,
+                quality=quality,
+            ),
         )
 
-    def _process_single_frame(self, **kwargs) -> dict[str, Any]:
-        """
-        Process a single frame (internal helper).
+    @staticmethod
+    def _safe_string_list(values: Any) -> list[str]:
+        if not isinstance(values, list):
+            return []
+        return [_safe_text(item) for item in values if _safe_text(item)]
 
-        NOTE: Only used by run_frame() for retry errors.
-        For batch processing, use run_batch() instead.
-        """
+    def _merge_unique_strings(self, *values: Any, limit: int = 8) -> list[str]:
+        merged: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            for item in self._safe_string_list(value if isinstance(value, list) else [value]):
+                if item in seen:
+                    continue
+                seen.add(item)
+                merged.append(item)
+                if len(merged) >= limit:
+                    return merged
+        return merged
+
+    @staticmethod
+    def _truncate(value: str, limit: int = 180) -> str:
+        clean = _safe_text(value)
+        if len(clean) <= limit:
+            return clean
+        return clean[: max(0, limit - 1)].rstrip() + "…"
+
+    def _progress_stage(self, progress_callback, *, row_index: int, total: int, stage: str) -> None:
+        self._mark_frame_state(
+            row_index,
+            {
+                "status": "running",
+                "stage": stage,
+                "stage_started_at": _utc_now(),
+                "updated_at": _utc_now(),
+            },
+        )
+        if not progress_callback:
+            return
+        safe_total = max(1, total)
+        percent = int((row_index / safe_total) * 100)
+        progress_callback(
+            f"frame {row_index + 1}/{safe_total} - {stage}",
+            percent,
+            {
+                "phase": "running",
+                "current": row_index + 1,
+                "current_frame": row_index + 1,
+                "frame_index": row_index,
+                "total_frames": safe_total,
+                "stage": stage,
+                "message": f"frame {row_index + 1}/{safe_total} - {stage}",
+            },
+        )
+
+    def _emit_frame_completed_progress(
+        self,
+        progress_callback,
+        *,
+        row_index: int,
+        total: int,
+        completed: int,
+        failed: int,
+        skipped: int,
+        cancelled: int,
+        frame_result: dict[str, Any],
+    ) -> None:
+        if not progress_callback:
+            return
+        safe_total = max(1, total)
+        progress_callback(
+            f"frame {row_index + 1}/{safe_total} - completed",
+            int(((row_index + 1) / safe_total) * 100),
+            {
+                "phase": "completed",
+                "stage": "frame_completed",
+                "current": row_index + 1,
+                "current_frame": row_index + 1,
+                "frame_index": row_index,
+                "total_frames": safe_total,
+                "completed": completed,
+                "failed": failed,
+                "skipped": skipped,
+                "cancelled": cancelled,
+                "frame_result": frame_result,
+                "message": f"frame {row_index + 1}/{safe_total} completed",
+            },
+        )
+
+    def _resolve_character_aliases(
+        self, characters: list[str], current_state: dict[str, Any]
+    ) -> dict[str, str]:
+        aliases: dict[str, str] = {}
+        existing = current_state.get("character_aliases") if isinstance(current_state, dict) else {}
+        if isinstance(existing, dict):
+            aliases.update(
+                {
+                    _canonical_character_key(key): _safe_text(value)
+                    for key, value in existing.items()
+                    if _canonical_character_key(key) and _safe_text(value)
+                }
+            )
+        for item in characters:
+            clean_item = _safe_text(item)
+            key = _canonical_character_key(clean_item)
+            if not key or key in aliases:
+                continue
+            aliases[key] = _humanize_character_alias(clean_item)
+        return aliases
+
+    def _apply_character_aliases(
+        self, text: str, aliases: dict[str, str], characters: list[str]
+    ) -> str:
+        output = _safe_text(text)
+        if not output:
+            return ""
+        for item in characters:
+            clean_item = _safe_text(item)
+            key = _canonical_character_key(clean_item)
+            alias = _safe_text(aliases.get(key))
+            if not alias:
+                continue
+            output = _replace_case_insensitive(output, clean_item, alias)
+        return _safe_text(output)
+
+    def _compose_final_output(self, narration: str, story_text_vi: str) -> str:
+        clean_narration = _clean_narration_text(self._take_max_sentences(narration, 2))
+        clean_story_text = _clean_story_text_value(story_text_vi)
+        if clean_story_text and clean_story_text.lower() in clean_narration.lower():
+            clean_story_text = ""
+        if clean_narration and clean_story_text:
+            return _cleanup_final_vietnamese(f"{clean_narration} {clean_story_text}")
+        if clean_story_text:
+            return _cleanup_final_vietnamese(clean_story_text)
+        return _cleanup_final_vietnamese(clean_narration)
+
+    @staticmethod
+    def _normalize_block_type(value: Any) -> str:
+        allowed = {
+            "speech_bubble",
+            "thought_bubble",
+            "narration_box",
+            "system_ui",
+            "sign_text",
+            "sfx",
+            "decorative",
+            "watermark",
+            "unknown",
+        }
+        raw = _canonical_character_key(_safe_text(value)).replace(" ", "_")
+        if raw in allowed:
+            return raw
+        aliases = {
+            "speech": "speech_bubble",
+            "dialogue": "speech_bubble",
+            "thought": "thought_bubble",
+            "narration": "narration_box",
+            "system": "system_ui",
+            "sign": "sign_text",
+        }
+        return aliases.get(raw, "unknown")
+
+    @staticmethod
+    def _normalize_story_role(value: Any) -> str:
+        allowed = {
+            "dialogue",
+            "thought",
+            "narration",
+            "system",
+            "sign",
+            "sfx",
+            "decorative",
+            "watermark",
+            "unknown",
+        }
+        raw = _canonical_character_key(_safe_text(value)).replace(" ", "_")
+        aliases = {
+            "inner_monologue": "thought",
+            "narration_box": "narration",
+            "system_ui": "system",
+            "sign_text": "sign",
+            "sfx_important": "sfx",
+        }
+        normalized = aliases.get(raw, raw)
+        return normalized if normalized in allowed else "unknown"
+
+    @staticmethod
+    def _normalize_speech_type(value: Any) -> str:
+        allowed = {"quote", "thought", "narration", "system", "silence"}
+        raw = _canonical_character_key(_safe_text(value)).replace(" ", "_")
+        aliases = {
+            "dialogue": "quote",
+            "speech": "quote",
+            "inner_monologue": "thought",
+            "narration_box": "narration",
+            "system_ui": "system",
+        }
+        normalized = aliases.get(raw, raw)
+        return normalized if normalized in allowed else "silence"
+
+    def _retrieve_memory(
+        self,
+        *,
+        story_id: str,
+        query_text: str,
+        stage: str = "",
+        frame_index: int | None = None,
+        active_char_ids: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        clean_query = _safe_text(query_text)
+        memory_rag = (
+            self.runtime.get("memory_rag")
+            if isinstance(self.runtime.get("memory_rag"), dict)
+            else {}
+        )
+        if not memory_rag:
+            memory_rag = {
+                "enabled": True,
+                "mode": "story",
+                "top_k": 5,
+                "prefer_recent_frames": True,
+            }
+        if (
+            not memory_rag.get("enabled", True)
+            or str(memory_rag.get("mode") or "story").lower() == "off"
+        ):
+            return []
+        if not clean_query or self.embedding_model is None or self._is_fast_preset():
+            return []
+        try:
+            vectors = self.embedding_model.embed_texts([clean_query])
+            if not vectors:
+                return []
+            top_k = int(memory_rag.get("top_k") or 5)
+            mode = str(memory_rag.get("mode") or "story").strip().lower()
+            allowed_doc_types: tuple[str, ...] | None = None
+            if mode == "strict":
+                allowed_doc_types = ("manual_note", "character_registry", "story_fact")
+            docs = self.story_context.retrieve_story_context(
+                story_id=story_id,
+                query_text=clean_query,
+                query_embedding=vectors[0],
+                stage=stage,
+                frame_index=frame_index,
+                active_char_ids=active_char_ids or [],
+                top_k=top_k,
+                prefer_recent_frames=bool(memory_rag.get("prefer_recent_frames", True)),
+                allowed_doc_types=allowed_doc_types,
+            )
+        except Exception as exc:
+            self.logger.warning(
+                "story_memory_retrieve_failed query=%s error=%s", clean_query[:100], exc
+            )
+            return []
+        formatted: list[dict[str, Any]] = []
+        for doc in docs:
+            formatted.append(
+                {
+                    "doc_type": doc.doc_type,
+                    "content_text": doc.content_text,
+                    "metadata": doc.metadata,
+                    "score": doc.final_score,
+                    "bm25_norm": doc.bm25_norm,
+                    "vector_norm": doc.vector_norm,
+                }
+            )
+        return formatted
+
+    def _update_working_state(
+        self,
+        current_state: dict[str, Any],
+        *,
+        row_index: int,
+        frame_facts: dict[str, Any],
+        frame_output: dict[str, Any],
+        character_aliases: dict[str, str],
+    ) -> dict[str, Any]:
+        next_state = dict(self._default_working_state())
+        next_state.update(current_state or {})
+        update = (
+            frame_output.get("working_state_update")
+            if isinstance(frame_output.get("working_state_update"), dict)
+            else {}
+        )
+
+        next_state["current_plot"] = _safe_text(
+            update.get("current_plot")
+            or frame_output.get("episodic_fact")
+            or next_state.get("current_plot")
+        )
+        next_state["current_scene"] = _safe_text(
+            update.get("current_scene")
+            or frame_facts.get("scene")
+            or next_state.get("current_scene")
+        )
+        next_state["emotional_tone"] = _safe_text(
+            update.get("emotional_tone")
+            or frame_facts.get("emotion")
+            or next_state.get("emotional_tone")
+        )
+        next_state["current_conflict"] = _safe_text(
+            update.get("current_conflict") or next_state.get("current_conflict")
+        )
+        active_characters: list[str] = []
+        for item in update.get("active_characters") or frame_facts.get("characters") or []:
+            clean_item = _safe_text(item)
+            if not clean_item:
+                continue
+            alias = _safe_text(character_aliases.get(_canonical_character_key(clean_item)))
+            active_characters.append(alias or clean_item)
+        next_state["active_characters"] = active_characters[:6]
+        next_state["character_aliases"] = dict(character_aliases)
+        next_state["open_loops"] = [
+            _safe_text(item)
+            for item in (update.get("open_loops") or next_state.get("open_loops") or [])
+            if _safe_text(item)
+        ][:6]
+        recent_events = [
+            _safe_text(item) for item in next_state.get("recent_events", []) if _safe_text(item)
+        ]
+        latest_event = _safe_text(update.get("latest_event") or frame_output.get("episodic_fact"))
+        if latest_event:
+            recent_events.append(latest_event)
+        next_state["recent_events"] = recent_events[-8:]
+        next_state["last_frame_index"] = row_index + 1
+        return next_state
+
+    def _build_chapter_script(
+        self,
+        *,
+        chapter_lines: list[dict[str, Any]],
+    ) -> tuple[str, list[dict[str, Any]]]:
+        return shared_build_chapter_script(
+            chapter_lines=chapter_lines,
+            is_fast_preset_fn=self._is_fast_preset,
+            chat_json_fn=self._chat_json,
+            cleanup_final_vietnamese_fn=self._cleanup_final_vietnamese,
+            logger=self.logger,
+        )
+
+    def _save_episodic_fact(
+        self,
+        *,
+        story_id: str,
+        frame_id: str,
+        fact_text: str,
+        metadata: dict[str, Any] | None = None,
+    ):
+        clean_fact = self._cleanup_final_vietnamese(fact_text)
+        if not clean_fact:
+            return
+        self.story_context.delete_memory_docs_by_frame(
+            story_id=story_id, frame_id=frame_id, doc_type="story_fact"
+        )
+        meta = {"source": self.PIPELINE_VERSION}
+        if isinstance(metadata, dict):
+            meta.update(metadata)
+        doc_id = self.story_context.add_story_memory_doc(
+            story_id=story_id,
+            doc_type="story_fact",
+            content_text=clean_fact,
+            metadata=meta,
+            frame_id=frame_id,
+        )
+        if self.embedding_model is None or self._is_fast_preset():
+            return
+        try:
+            vectors = self.embedding_model.embed_texts([clean_fact])
+            if vectors:
+                self.story_context.upsert_vector_for_doc(
+                    story_id=story_id,
+                    doc_id=doc_id,
+                    chunk_text=clean_fact,
+                    embedding=vectors[0],
+                    chunk_meta=meta,
+                )
+        except Exception as exc:
+            self.logger.warning("episodic_embedding_failed frame_id=%s error=%s", frame_id, exc)
+
+    def _wait_before_character_registry_retry(
+        self,
+        progress_callback,
+        *,
+        attempt: int,
+        max_attempts: int,
+        error: str,
+    ) -> None:
+        wait_seconds = self._provider_retry_wait_seconds(retry_attempt=attempt, error=error)
+        if wait_seconds <= 0:
+            return
+        retry_attempt = min(max(1, attempt), max(1, max_attempts - 1))
+        self.logger.warning(
+            "character_registry_retry_wait retry=%s/%s wait=%ss error=%s",
+            retry_attempt,
+            max(1, max_attempts - 1),
+            wait_seconds,
+            error,
+        )
+        if progress_callback:
+            message = (
+                f"stage 1/7 - chờ {wait_seconds}s rồi retry registry "
+                f"{retry_attempt}/{max(1, max_attempts - 1)}"
+            )
+            progress_callback(
+                message,
+                1,
+                {
+                    "phase": "retry_waiting",
+                    "current": 0,
+                    "total_frames": 0,
+                    "stage": "character_registry_retry_waiting",
+                    "retry_attempt": retry_attempt,
+                    "max_retry_attempts": max(1, max_attempts - 1),
+                    "wait_seconds": wait_seconds,
+                    "error": error,
+                    "message": message,
+                },
+            )
+        self._sleep_for_provider_retry(wait_seconds)
+
+    def _load_chapter_lines(self) -> list[dict[str, Any]]:
+        return shared_load_chapter_lines(self.project_manager)
+
+    def _store_chapter_line(
+        self, row_index: int, line_text: str, working_state: dict[str, Any], *, finalize: bool
+    ) -> tuple[str, list[dict[str, Any]]]:
+        return shared_store_chapter_line(
+            self.project_manager,
+            row_index=row_index,
+            line_text=line_text,
+            working_state=working_state,
+            finalize=finalize,
+            load_chapter_lines_fn=self._load_chapter_lines,
+            build_chapter_script_fn=lambda *, chapter_lines: self._build_chapter_script(
+                chapter_lines=chapter_lines
+            ),
+            save_working_state_fn=self._save_working_state,
+        )
+
+    def _finalize_chapter_script(
+        self, working_state: dict[str, Any]
+    ) -> tuple[str, list[dict[str, Any]]]:
+        return shared_finalize_chapter_script(
+            project_manager=self.project_manager,
+            working_state=working_state,
+            load_chapter_lines_fn=self._load_chapter_lines,
+            build_chapter_script_fn=lambda *, chapter_lines: self._build_chapter_script(
+                chapter_lines=chapter_lines
+            ),
+            save_working_state_fn=self._save_working_state,
+        )
+
+    def _process_single_frame(
+        self,
+        *,
+        row_index: int,
+        rows: list[tuple[Any, ...]],
+        story_runtime: dict[str, Any],
+        force: bool,
+        character_registry: dict[str, Any] | None = None,
+        progress_callback=None,
+        finalize_chapter: bool = False,
+        cancel_check=None,
+    ) -> dict[str, Any]:
         if not hasattr(self, "_frame_processor"):
             self._frame_processor = FrameProcessor(self)
-        return self._frame_processor.process_single_frame(**kwargs)
-
-    def _process_single_frame_with_retry(self, **kwargs) -> dict[str, Any]:
-        """
-        Process a single frame with retry logic (internal helper).
-
-        NOTE: Only used by run_frame() for retry errors.
-        For batch processing, use run_batch() instead.
-        """
-        cancel_check = kwargs.get("cancel_check")
-        if callable(cancel_check) and cancel_check():
-            max_retries = self._max_frame_error_retries()
-            result = self._cancelled_frame_result(
-                row_index=int(kwargs.get("row_index") or 0),
-                attempt=1,
-                max_attempts=max_retries + 1,
-                max_retries=max_retries,
-                retry_errors=[],
-            )
-            pipeline_state = result.get("pipeline_state")
-            if isinstance(pipeline_state, dict):
-                pipeline_state["stage"] = "frame_gatekeeper"
-                self._mark_frame_state(int(kwargs.get("row_index") or 0), pipeline_state)
-            return result
-        if not hasattr(self, "_frame_retry_runner"):
-            self._frame_retry_runner = FrameRetryRunner(self)
-        return self._frame_retry_runner.process_single_frame_with_retry(**kwargs)
+        return self._frame_processor.process_single_frame(
+            row_index=row_index,
+            rows=rows,
+            story_runtime=story_runtime,
+            force=force,
+            character_registry=character_registry,
+            progress_callback=progress_callback,
+            finalize_chapter=finalize_chapter,
+            cancel_check=cancel_check,
+        )
 
     def _emit_frame_retry_progress(
         self,
@@ -581,13 +780,15 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
         if not progress_callback:
             return
         safe_total = max(1, total)
+        percent = int((row_index / safe_total) * 100)
         message = f"frame {row_index + 1}/{safe_total} - retry {retry_attempt}/{max_retries}"
         progress_callback(
             message,
-            int((row_index / safe_total) * 100),
+            percent,
             {
                 "phase": "retrying",
                 "current": row_index + 1,
+                "current_frame": row_index + 1,
                 "frame_index": row_index,
                 "total_frames": safe_total,
                 "stage": "retrying",
@@ -614,16 +815,18 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
         if not progress_callback:
             return
         safe_total = max(1, total)
+        percent = int((row_index / safe_total) * 100)
         message = (
             f"frame {row_index + 1}/{safe_total} - chờ {wait_seconds}s "
             f"rồi retry {retry_attempt}/{max_retries}"
         )
         progress_callback(
             message,
-            int((row_index / safe_total) * 100),
+            percent,
             {
                 "phase": "retry_waiting",
                 "current": row_index + 1,
+                "current_frame": row_index + 1,
                 "frame_index": row_index,
                 "total_frames": safe_total,
                 "stage": "retry_waiting",
@@ -652,6 +855,14 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
         )
         if wait_seconds <= 0:
             return False
+        self.logger.warning(
+            "story_agent_rebuild:provider_retry_wait row=%s retry=%s/%s wait=%ss error=%s",
+            row_index,
+            retry_attempt,
+            max_retries,
+            wait_seconds,
+            error,
+        )
         self._mark_frame_state(
             row_index,
             {
@@ -758,62 +969,48 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
             "retry_errors": retry_errors[:],
         }
 
-    @staticmethod
-    def _progress_stage(progress_callback, *, row_index: int, total: int, stage: str) -> None:
-        if not progress_callback:
-            return
-        safe_total = max(1, total)
-        message = f"frame {row_index + 1}/{safe_total} - {stage}"
-        progress_callback(
-            message,
-            int((row_index / safe_total) * 100),
-            {
-                "phase": "running",
-                "current": row_index + 1,
-                "frame_index": row_index,
-                "total_frames": safe_total,
-                "stage": stage,
-                "message": message,
-            },
-        )
-
-    @staticmethod
-    def _emit_frame_completed_progress(
-        progress_callback,
+    def _process_single_frame_with_retry(
+        self,
         *,
         row_index: int,
-        total: int,
-        completed: int,
-        failed: int,
-        skipped: int,
-        cancelled: int,
-        frame_result: dict[str, Any],
-    ) -> None:
-        if not progress_callback:
-            return
-        safe_total = max(1, total)
-        message = f"frame {row_index + 1}/{safe_total} - completed"
-        progress_callback(
-            message,
-            int(((row_index + 1) / safe_total) * 100),
-            {
-                "phase": "running",
-                "stage": "frame_completed",
-                "current": row_index + 1,
-                "frame_index": row_index,
-                "total_frames": safe_total,
-                "completed": completed,
-                "failed": failed,
-                "skipped": skipped,
-                "cancelled": cancelled,
-                "frame_result": frame_result,
-                "message": message,
-            },
+        rows: list[tuple[Any, ...]],
+        story_runtime: dict[str, Any],
+        force: bool,
+        character_registry: dict[str, Any] | None = None,
+        progress_callback=None,
+        finalize_chapter: bool = False,
+        cancel_check=None,
+    ) -> dict[str, Any]:
+        if not hasattr(self, "_frame_retry_runner"):
+            self._frame_retry_runner = FrameRetryRunner(self)
+        return self._frame_retry_runner.process_single_frame_with_retry(
+            row_index=row_index,
+            rows=rows,
+            story_runtime=story_runtime,
+            force=force,
+            character_registry=character_registry,
+            progress_callback=progress_callback,
+            finalize_chapter=finalize_chapter,
+            cancel_check=cancel_check,
         )
 
-    # ========================================================================
-    # SINGLE FRAME PROCESSING (for retry errors or manual single frame run)
-    # ========================================================================
+    def get_error_frames(self) -> list[int]:
+        rows = self.project_manager.get_project_data()
+        results: list[int] = []
+        for row_index in range(len(rows)):
+            frame_state = self.project_manager.get_frame_pipeline_state_by_row(row_index)
+            if isinstance(frame_state, dict) and _safe_text(frame_state.get("status")) == "failed":
+                results.append(row_index)
+        return results
+
+    def find_continue_review_start_index(self) -> int | None:
+        rows = self.project_manager.get_project_data()
+        for row_index, row in enumerate(rows):
+            image_path = _safe_text(row[0] if len(row) > 0 else "")
+            text_value = _safe_text(row[2] if len(row) > 2 else "")
+            if image_path and not text_value:
+                return row_index
+        return None
 
     def run_frame(
         self,
@@ -823,41 +1020,34 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
         progress_callback=None,
         cancel_check=None,
     ) -> dict[str, Any]:
-        """
-        Process a single frame (used for retry errors or manual processing).
-
-        NOTE: For batch processing, use run_batch() instead.
-        """
         rows = self.project_manager.get_project_data()
         if frame_index < 0 or frame_index >= len(rows):
             raise ValueError("Frame index không hợp lệ.")
-        story_runtime = self._ensure_story_binding()
-        registry = (
-            self._ensure_character_registry(
-                rows=rows,
-                story_runtime=story_runtime,
-                force=force,
-                progress_callback=progress_callback,
+        if callable(cancel_check) and cancel_check():
+            max_retries = self._max_frame_error_retries()
+            result = self._cancelled_frame_result(
+                row_index=frame_index,
+                attempt=1,
+                max_attempts=max_retries + 1,
+                max_retries=max_retries,
+                retry_errors=[],
             )
-            if hasattr(self, "client")
-            else self._load_character_registry()
-        )
-        project_context = self._load_project_run_context(story_runtime)
-        identity_sheet = self._build_identity_sheet(registry, project_context)
-        project_context["batch_story_brief"] = self._build_batch_story_brief(
-            rows=rows,
-            start_frame_index=frame_index,
-            project_context=project_context,
-            identity_sheet=identity_sheet,
-        )
+            return {
+                "status": "cancelled",
+                "frame_result": result,
+                "agent_runtime_state": self.project_manager.get_pipeline_settings().get(
+                    "agent_runtime_state", {}
+                ),
+            }
+        story_runtime = self._ensure_story_binding()
+        # Registry removed - using Context RAG + recent_narrations
+        character_registry: dict[str, Any] = {"characters": []}
         result = self._process_single_frame_with_retry(
             row_index=frame_index,
             rows=rows,
             story_runtime=story_runtime,
             force=force,
-            character_registry=registry,
-            project_context=project_context,
-            identity_sheet=identity_sheet,
+            character_registry=character_registry,
             progress_callback=progress_callback,
             finalize_chapter=True,
             cancel_check=cancel_check,
@@ -871,10 +1061,6 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
             ),
         }
 
-    # ========================================================================
-    # BATCH PROCESSING (main pipeline entry point)
-    # ========================================================================
-
     def run_batch(
         self,
         *,
@@ -883,609 +1069,141 @@ class StoryAgentRuntime(  # type: ignore[no-redef]
         start_frame_index: int = 0,
         cancel_check=None,
     ) -> dict[str, Any]:
-        """
-        Run batch processing using streaming vision + batch writer.
-
-        Flow:
-        1. Vision phase: Process all frames concurrently
-        2. Writer phase: Process in batches (25/50/75/100)
-
-        NOTE: This is the main entry point for pipeline processing.
-        For single frame retry, use run_frame() instead.
-        """
         rows = self.project_manager.get_project_data()
         total = len(rows)
-
-        # Filter frames to process
-        rows_to_process = rows[max(0, start_frame_index):]
-        if not rows_to_process:
-            return {
-                "status": "completed",
-                "error": "",
-                "results": [],
-                "summary": {"total": 0, "completed": 0, "skipped": total},
-            }
-
-        story_runtime = self._ensure_story_binding()
-        registry = (
-            self._ensure_character_registry(
-                rows=rows,
-                story_runtime=story_runtime,
-                force=force,
-                progress_callback=progress_callback,
-            )
-            if hasattr(self, "client")
-            else self._load_character_registry()
-        )
-        project_context = self._load_project_run_context(story_runtime)
-        working_state = self._load_working_state()
-
-        try:
-            # Phase 1: Vision analysis (streaming concurrent)
-            import asyncio
-            vision_results = asyncio.run(
-                self._run_vision_phase_streaming(
-                    rows=rows_to_process,
-                    story_runtime=story_runtime,
-                    registry=registry,
-                    working_state=working_state,
-                    progress_callback=progress_callback,
-                )
-            )
-
-            if not vision_results:
-                return {
-                    "status": "failed",
-                    "error": "Vision phase không trả về kết quả",
-                    "results": [],
-                    "summary": {"total": len(rows_to_process), "failed": len(rows_to_process)},
-                }
-
-            # Phase 2: Batch narration writer
-            writer_results = asyncio.run(
-                self._run_writer_phase_batch(
-                    vision_results=vision_results,
-                    story_runtime=story_runtime,
-                    registry=registry,
-                    project_context=project_context,
-                    working_state=working_state,
-                    progress_callback=progress_callback,
-                )
-            )
-
-            # Save results to project
-            completed = 0
-            for result in writer_results:
-                frame_index = result.get('frame_index', 0)
-                if frame_index >= len(rows):
-                    continue
-
-                row = rows[frame_index]
-                narration_text = result.get('narration_text', '')
-
-                if narration_text:
-                    # Update project data
-                    self.project_manager.update_frame_text(frame_index, narration_text)
-
-                    # Save episodic fact to RAG if exists
-                    story_id = story_runtime.get('story_id', '')
-                    episodic_fact = result.get('episodic_fact', '')
-                    if story_id and episodic_fact and hasattr(self, '_save_episodic_fact'):
-                        try:
-                            frame_id = self._compute_frame_id(frame_index, row)
-                            self._save_episodic_fact(
-                                story_id=story_id,
-                                frame_id=frame_id,
-                                fact_text=episodic_fact,
-                                metadata={'frame_index': frame_index},
-                            )
-                        except Exception as e:
-                            self.logger.warning(f"Failed to save episodic fact: {e}")
-
-                    completed += 1
-
-            # Finalize
-            self._finalize_chapter_script(working_state)
-            self._save_project_if_possible()
-
+        if callable(cancel_check) and cancel_check():
             runtime_payload = (
                 self.project_manager.get_pipeline_settings().get("agent_runtime_state", {}) or {}
             )
-
+            summary = {
+                "total": max(0, total - max(0, start_frame_index)),
+                "completed": 0,
+                "failed": 0,
+                "skipped": 0,
+                "cancelled": max(0, total - max(0, start_frame_index)),
+                "provider_blocked": False,
+                "error": "",
+            }
             return {
-                "status": "completed",
+                "status": "cancelled",
                 "error": "",
                 "provider_blocked": False,
-                "results": writer_results,
-                "summary": {
-                    "total": len(rows_to_process),
-                    "completed": completed,
-                    "failed": 0,
-                    "skipped": max(0, start_frame_index),
-                    "cancelled": 0,
-                },
+                "results": [],
+                "summary": summary,
                 "agent_runtime_state": runtime_payload,
             }
-
-        except Exception as e:
-            self.logger.error(f"run_batch:failed error={e}", exc_info=True)
-            return {
-                "status": "failed",
-                "error": str(e),
-                "provider_blocked": False,
-                "results": [],
-                "summary": {
-                    "total": len(rows_to_process),
-                    "completed": 0,
-                    "failed": len(rows_to_process),
-                    "skipped": max(0, start_frame_index),
-                    "cancelled": 0,
-                },
-            }
-
-    def get_error_frames(self) -> list[int]:
-        rows = self.project_manager.get_project_data()
-        return [
-            row_index
-            for row_index in range(len(rows))
-            if isinstance(self.project_manager.get_frame_pipeline_state_by_row(row_index), dict)
-            and _safe_text(
-                self.project_manager.get_frame_pipeline_state_by_row(row_index).get("status")
+        story_runtime = self._ensure_story_binding()
+        # Registry removed - using Context RAG + recent_narrations
+        character_registry: dict[str, Any] = {"characters": []}
+        results: list[dict[str, Any]] = []
+        completed = 0
+        failed = 0
+        skipped = 0
+        cancelled = 0
+        provider_blocked_error = ""
+        self.logger.info(
+            "story_agent_rebuild:batch_start total=%s force=%s start=%s",
+            total,
+            force,
+            start_frame_index,
+        )
+        for row_index in range(max(0, start_frame_index), total):
+            if callable(cancel_check) and cancel_check():
+                cancelled = total - row_index
+                break
+            result = self._process_single_frame_with_retry(
+                row_index=row_index,
+                rows=rows,
+                story_runtime=story_runtime,
+                force=force,
+                character_registry=character_registry,
+                progress_callback=progress_callback,
+                finalize_chapter=False,
+                cancel_check=cancel_check,
             )
-            == "failed"
-        ]
-
-    def find_continue_review_start_index(self) -> int | None:
-        rows = self.project_manager.get_project_data()
-        for row_index, row in enumerate(rows):
-            image_path = _safe_text(row[0] if len(row) > 0 else "")
-            text_value = _safe_text(row[2] if len(row) > 2 else "")
-            if image_path and not text_value:
-                return row_index
-        return None
-
-    async def _run_vision_phase_streaming(
-        self,
-        *,
-        rows: list,
-        story_runtime: dict,
-        registry: dict,
-        working_state: dict,
-        progress_callback=None,
-    ) -> list[dict]:
-        """
-        Gửi tất cả chunks liên tục với delay 500ms, không chờ response.
-        Xử lý song song để tăng tốc độ.
-
-        Args:
-            rows: List of frame rows
-            story_runtime: Story runtime context
-            registry: Character registry
-            working_state: Working state
-            progress_callback: Progress callback function
-
-        Returns:
-            List of all vision results sorted by frame_index
-        """
-        # Prepare all frames
-        frames_data = []
-        for row_index, row in enumerate(rows):
-            image_path = row[0] if len(row) > 0 else None
-            if not image_path:
-                continue
-            frames_data.append({
-                'frame_index': row_index,
-                'image_path': image_path,
-                'story_name': story_runtime.get('story_name', ''),
-                'total_frames': len(rows),
-            })
-
-        if not frames_data:
-            return []
-
-        # Split into chunks of 5
-        chunk_size = 5
-        chunks = [
-            frames_data[i:i + chunk_size]
-            for i in range(0, len(frames_data), chunk_size)
-        ]
-
-        self.logger.info(
-            f"vision_streaming:start total_frames={len(frames_data)} "
-            f"chunks={len(chunks)}"
-        )
-
-        # Send all chunks with 500ms delay between sends
-        tasks = []
-        for chunk_index, chunk in enumerate(chunks):
-            # Delay before sending (except first chunk)
-            if chunk_index > 0:
-                await asyncio.sleep(0.5)
-
-            # Create task for this chunk
-            task = asyncio.create_task(
-                self._process_vision_chunk_with_retry(
-                    chunk=chunk,
-                    story_runtime=story_runtime,
-                    registry=registry,
-                    working_state=working_state,
-                    max_retries=3,
-                )
-            )
-            tasks.append(task)
-
-            # Progress callback
-            if progress_callback:
-                progress_callback(
-                    f"Đang gửi chunk {chunk_index + 1}/{len(chunks)}...",
-                    int(((chunk_index + 1) / len(chunks)) * 30),  # 0-30% for sending
-                    {
-                        "phase": "vision_streaming",
-                        "stage": "sending_chunks",
-                        "chunk_index": chunk_index,
-                        "total_chunks": len(chunks),
-                    },
-                )
-
-        # Wait for all chunks to complete
-        self.logger.info(f"vision_streaming:waiting chunks={len(chunks)}")
-
-        all_chunk_results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        # Collect all results
-        all_results = []
-        for chunk_index, chunk_result in enumerate(all_chunk_results):
-            if isinstance(chunk_result, Exception):
-                self.logger.error(
-                    f"vision_streaming:chunk_failed chunk={chunk_index} error={chunk_result}"
-                )
-                continue
-            if isinstance(chunk_result, list):
-                all_results.extend(chunk_result)
-
-            # Progress callback
-            if progress_callback:
-                progress_callback(
-                    f"Đã xử lý chunk {chunk_index + 1}/{len(chunks)}",
-                    30 + int(((chunk_index + 1) / len(chunks)) * 70),  # 30-100%
-                    {
-                        "phase": "vision_streaming",
-                        "stage": "processing_chunks",
-                        "chunk_index": chunk_index,
-                        "total_chunks": len(chunks),
-                        "results_count": len(all_results),
-                    },
-                )
-
-        # Sort by frame_index
-        all_results.sort(key=lambda x: x.get('frame_index', 0))
-
-        self.logger.info(
-            f"vision_streaming:complete total_frames={len(frames_data)} "
-            f"results={len(all_results)}"
-        )
-
-        return all_results
-
-    def _build_chapter_outline(
-        self,
-        vision_results: list[dict],
-    ) -> dict:
-        """
-        Build chapter outline from vision results with scene detection.
-
-        Args:
-            vision_results: List of vision results
-
-        Returns:
-            Dict with chapter outline:
-            {
-                "total_frames": 100,
-                "total_scenes": 5,
-                "scenes": [
-                    {
-                        "start_frame": 0,
-                        "end_frame": 20,
-                        "setting": "phòng khách",
-                        "characters": ["char_1", "char_2"],
-                        "key_events": [...],
-                    }
-                ]
-            }
-        """
-        if not vision_results:
-            return {
-                "total_frames": 0,
-                "total_scenes": 0,
-                "scenes": [],
-            }
-
-        scenes = []
-        current_scene = None
-
-        for vision_data in vision_results:
-            frame_index = vision_data.get('frame_index', 0)
-            page_visual = vision_data.get('page_visual_reading', {})
-
-            if not isinstance(page_visual, dict):
-                continue
-
-            setting = _safe_text(page_visual.get('setting', ''))
-            mood = _safe_text(page_visual.get('mood', ''))
-            visual_summary = _safe_text(page_visual.get('visual_summary', ''))
-            characters_visible = page_visual.get('characters_visible', [])
-
-            # Detect scene change
-            scene_changed = False
-
-            if current_scene is None:
-                # First frame - start new scene
-                scene_changed = True
-            else:
-                # Check if setting changed significantly
-                prev_setting = current_scene.get('setting', '').lower()
-                curr_setting = setting.lower()
-
-                if prev_setting and curr_setting and prev_setting != curr_setting:
-                    # Setting changed - new scene
-                    scene_changed = True
-
-            if scene_changed:
-                # Close previous scene
-                if current_scene is not None:
-                    current_scene['end_frame'] = frame_index - 1
-                    scenes.append(current_scene)
-
-                # Start new scene
-                current_scene = {
-                    'start_frame': frame_index,
-                    'end_frame': frame_index,
-                    'setting': setting,
-                    'mood': mood,
-                    'characters': list(characters_visible) if isinstance(characters_visible, list) else [],
-                    'key_events': [visual_summary] if visual_summary else [],
-                }
-            else:
-                # Continue current scene
-                if current_scene is not None:
-                    current_scene['end_frame'] = frame_index
-
-                    # Add new characters
-                    if isinstance(characters_visible, list):
-                        for char in characters_visible:
-                            char_clean = _safe_text(char)
-                            if char_clean and char_clean not in current_scene['characters']:
-                                current_scene['characters'].append(char_clean)
-
-                    # Add key event
-                    if visual_summary and visual_summary not in current_scene['key_events']:
-                        current_scene['key_events'].append(visual_summary)
-
-        # Close last scene
-        if current_scene is not None:
-            scenes.append(current_scene)
-
-        return {
-            "total_frames": len(vision_results),
-            "total_scenes": len(scenes),
-            "scenes": scenes,
-        }
-
-    def _get_scene_index(
-        self,
-        frame_index: int,
-        chapter_outline: dict,
-    ) -> int:
-        """
-        Get scene index for frame.
-
-        Args:
-            frame_index: Frame index
-            chapter_outline: Chapter outline
-
-        Returns:
-            Scene index (0-based), or -1 if not found
-        """
-        scenes = chapter_outline.get('scenes', [])
-
-        for scene_index, scene in enumerate(scenes):
-            start = scene.get('start_frame', 0)
-            end = scene.get('end_frame', 0)
-
-            if start <= frame_index <= end:
-                return scene_index
-
-        return -1
-
-    def _is_scene_start(
-        self,
-        frame_index: int,
-        chapter_outline: dict,
-    ) -> bool:
-        """
-        Check if frame is scene start.
-
-        Args:
-            frame_index: Frame index
-            chapter_outline: Chapter outline
-
-        Returns:
-            True if frame is scene start
-        """
-        scenes = chapter_outline.get('scenes', [])
-
-        for scene in scenes:
-            if scene.get('start_frame', -1) == frame_index:
-                return True
-
-        return False
-
-    async def _run_writer_phase_batch(
-        self,
-        *,
-        vision_results: list[dict],
-        story_runtime: dict,
-        registry: dict,
-        project_context: dict,
-        working_state: dict,
-        progress_callback=None,
-    ) -> list[dict]:
-        """
-        Writer phase với dynamic batch size.
-
-        Args:
-            vision_results: List of vision results from vision phase
-            story_runtime: Story runtime context
-            registry: Character registry
-            project_context: Project context
-            working_state: Working state
-            progress_callback: Progress callback function
-
-        Returns:
-            List of writer results
-        """
-        if not vision_results:
-            return []
-
-        # Get batch size from settings (default 25)
-        from app_backend.core.settings import Settings
-        batch_size = Settings.get_writer_batch_size() if hasattr(Settings, 'get_writer_batch_size') else 25
-
-        self.logger.info(
-            f"writer_phase_batch:start total_frames={len(vision_results)} "
-            f"batch_size={batch_size}"
-        )
-
-        # Build chapter outline
-        chapter_outline = self._build_chapter_outline(vision_results)
-
-        # Build character reference lock
-        chapter_reference_lock = self._build_chapter_reference_lock(
-            vision_results=vision_results,
-            registry=registry,
-        )
-
-        # Query RAG for chapter context
-        story_id = story_runtime.get('story_id', '')
-        chapter_rag = self._retrieve_memory(
-            story_id=story_id,
-            query_text="",
-            top_k=10,  # Chỉ lấy 10 docs gần nhất để không tốn nhiều token
-            include_frame_vision=True,
-        ) if story_id else []
-
-        # Split into batches
-        batches = [
-            vision_results[i:i + batch_size]
-            for i in range(0, len(vision_results), batch_size)
-        ]
-
-        self.logger.info(
-            f"writer_phase_batch:batches total_batches={len(batches)} "
-            f"batch_size={batch_size}"
-        )
-
-        # Process each batch
-        all_results = []
-        identity_sheet = self._build_identity_sheet(registry, project_context)
-
-        for batch_index, batch_frames in enumerate(batches):
-            if progress_callback:
-                progress_callback(
-                    f"Đang xử lý batch {batch_index + 1}/{len(batches)}...",
-                    int(((batch_index) / len(batches)) * 100),
-                    {
-                        "phase": "writer_batch",
-                        "stage": "processing_batch",
-                        "batch_index": batch_index,
-                        "total_batches": len(batches),
-                    },
-                )
-
-            # Prepare frames data for batch
-            frames_data = []
-            for vision_result in batch_frames:
-                frame_index = vision_result.get('frame_index', 0)
-                page_visual_reading = vision_result.get('page_visual_reading', {})
-                classified_text_blocks = vision_result.get('classified_text_blocks', [])
-
-                frames_data.append({
-                    'frame_index': frame_index,
-                    'page_visual_reading': page_visual_reading,
-                    'classified_text_blocks': classified_text_blocks,
-                })
-
-            # Run batch writer with retry
-            max_retries = 3
-            batch_results = []  # Accumulate results across retries
-
-            for attempt in range(1, max_retries + 1):
-                try:
-                    batch_result = self._run_batch_narration_writer(
-                        frames_data=frames_data,
-                        chapter_rag=chapter_rag,
-                        chapter_outline=chapter_outline,
-                        chapter_reference_lock=chapter_reference_lock,
-                        batch_size=len(frames_data),
-                        story_name=story_runtime.get('story_name', ''),
-                        story_context=story_runtime,
-                        project_context=project_context,
-                        identity_sheet=identity_sheet,
-                        working_state=working_state,
+            results.append(result)
+            status = _safe_text(result.get("status"))
+            if status == "completed":
+                completed += 1
+            elif status.startswith("skipped"):
+                skipped += 1
+            elif status == "failed":
+                failed += 1
+                if self._result_provider_blocked(result):
+                    provider_blocked_error = _safe_text(
+                        result.get("provider_blocked_message")
+                        or result.get("error")
+                        or "Provider AI đang không khả dụng."
                     )
-
-                    # Accumulate successful results
-                    batch_results.extend(batch_result.get('results', []))
-
-                    # Check for missing frames
-                    missing_frames = batch_result.get('missing_frames', [])
-                    if missing_frames and attempt < max_retries:
-                        self.logger.warning(
-                            f"writer_phase_batch:missing_frames batch={batch_index} "
-                            f"attempt={attempt} missing={missing_frames}"
+                    cancelled = max(0, total - row_index - 1)
+                    self.logger.warning(
+                        "story_agent_rebuild:batch_provider_blocked row=%s error=%s",
+                        row_index,
+                        provider_blocked_error,
+                    )
+                    if progress_callback:
+                        progress_callback(
+                            "Provider AI đang bị chặn, đã dừng batch.",
+                            int(((row_index + 1) / max(1, total)) * 100),
+                            {
+                                "phase": "failed",
+                                "stage": "provider_blocked",
+                                "frame_index": row_index,
+                                "current": row_index + 1,
+                                "total_frames": total,
+                                "provider_blocked": True,
+                                "error": provider_blocked_error,
+                                "message": provider_blocked_error,
+                            },
                         )
-
-                        # Retry only missing frames
-                        frames_data = [
-                            fd for fd in frames_data
-                            if fd['frame_index'] in missing_frames
-                        ]
-                        continue
-
-                    # Success - all frames processed
                     break
-
-                except Exception as e:
-                    self.logger.error(
-                        f"writer_phase_batch:batch_failed batch={batch_index} "
-                        f"attempt={attempt} error={e}"
-                    )
-
-                    if attempt >= max_retries:
-                        break
-
-            # Collect all accumulated results
-            all_results.extend(batch_results)
-
-            if progress_callback:
-                progress_callback(
-                    f"Đã xử lý batch {batch_index + 1}/{len(batches)}",
-                    int(((batch_index + 1) / len(batches)) * 100),
-                    {
-                        "phase": "writer_batch",
-                        "stage": "batch_completed",
-                        "batch_index": batch_index,
-                        "total_batches": len(batches),
-                        "results_count": len(all_results),
-                    },
-                )
-
-        # Sort by frame_index
-        all_results.sort(key=lambda x: x.get('frame_index', 0))
-
-        self.logger.info(
-            f"writer_phase_batch:complete total_frames={len(vision_results)} "
-            f"results={len(all_results)}"
+            elif status == "cancelled":
+                cancelled = total - row_index
+                break
+            self._emit_frame_completed_progress(
+                progress_callback,
+                row_index=row_index,
+                total=total,
+                completed=completed,
+                failed=failed,
+                skipped=skipped,
+                cancelled=cancelled,
+                frame_result=result,
+            )
+            self._emit_progress(progress_callback, current=row_index + 1, total=total)
+        working_state = self._load_working_state()
+        should_finalize_chapter = completed > 0 and not cancelled and not provider_blocked_error
+        if should_finalize_chapter:
+            self._finalize_chapter_script(working_state)
+        else:
+            self.logger.info(
+                "story_agent_rebuild:chapter_finalize_skipped completed=%s "
+                "cancelled=%s provider_blocked=%s",
+                completed,
+                cancelled,
+                bool(provider_blocked_error),
+            )
+        runtime_payload = (
+            self.project_manager.get_pipeline_settings().get("agent_runtime_state", {}) or {}
         )
-
-        return all_results
+        summary = {
+            "total": max(0, total - max(0, start_frame_index)),
+            "completed": completed,
+            "failed": failed,
+            "skipped": skipped,
+            "cancelled": cancelled,
+            "provider_blocked": bool(provider_blocked_error),
+            "error": provider_blocked_error,
+        }
+        self.logger.info("story_agent_rebuild:batch_completed summary=%s", summary)
+        result_status = (
+            "failed" if provider_blocked_error else ("cancelled" if cancelled else "completed")
+        )
+        return {
+            "status": result_status,
+            "error": provider_blocked_error,
+            "provider_blocked": bool(provider_blocked_error),
+            "results": results,
+            "summary": summary,
+            "agent_runtime_state": runtime_payload,
+        }

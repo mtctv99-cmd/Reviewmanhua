@@ -1,0 +1,198 @@
+/* Global UI Scale Reduction - 75% of original size */
+
+/* Base font size reduction */
+body,
+#root {
+  font-size: 13px !important;
+}
+
+/* Reduce all text elements */
+p,
+span,
+div,
+a {
+  font-size: inherit;
+}
+
+/* Reduce all buttons */
+button {
+  font-size: 12px !important;
+  padding: 4px 10px !important;
+  min-height: 28px !important;
+}
+
+/* Reduce all inputs */
+input,
+textarea,
+select {
+  font-size: 12px !important;
+  padding: 4px 8px !important;
+  min-height: 28px !important;
+}
+
+/* Reduce all headings */
+h1 { font-size: 20px !important; }
+h2 { font-size: 16px !important; }
+h3 { font-size: 14px !important; }
+h4 { font-size: 13px !important; }
+h5 { font-size: 12px !important; }
+h6 { font-size: 11px !important; }
+
+/* Reduce all labels */
+label {
+  font-size: 12px !important;
+}
+
+/* Reduce all icons */
+.icon,
+[class*="icon-"],
+svg:not([class*="logo"]) {
+  width: 16px !important;
+  height: 16px !important;
+}
+
+/* Reduce modal headers */
+.modal-header,
+[class*="modal-header"],
+[class*="Modal-header"] {
+  padding: 10px 12px !important;
+  font-size: 14px !important;
+}
+
+/* Reduce modal content */
+.modal-content,
+[class*="modal-content"],
+[class*="Modal-content"] {
+  padding: 12px !important;
+  font-size: 12px !important;
+}
+
+/* Reduce card components */
+.card,
+[class*="card-"],
+[class*="Card-"] {
+  padding: 10px !important;
+  font-size: 12px !important;
+}
+
+/* TOOLBAR - Make even smaller (50% of original) */
+header,
+[class*="header"]:not([class*="modal-header"]),
+[class*="Header"]:not([class*="Modal-header"]),
+[class*="toolbar"],
+[class*="Toolbar"] {
+  padding: 4px 8px !important;
+  font-size: 11px !important;
+  min-height: 32px !important;
+  max-height: 32px !important;
+}
+
+/* Toolbar buttons even smaller */
+header button,
+[class*="toolbar"] button,
+[class*="Toolbar"] button {
+  font-size: 11px !important;
+  padding: 2px 8px !important;
+  min-height: 24px !important;
+}
+
+/* Toolbar icons even smaller */
+header svg,
+[class*="toolbar"] svg,
+[class*="Toolbar"] svg {
+  width: 14px !important;
+  height: 14px !important;
+}
+
+/* Reduce navigation */
+nav,
+[class*="nav-"],
+[class*="Nav-"] {
+  padding: 4px !important;
+  font-size: 12px !important;
+}
+
+/* Reduce tabs */
+[role="tab"],
+.tab,
+[class*="tab-"],
+[class*="Tab-"] {
+  padding: 4px 10px !important;
+  font-size: 12px !important;
+  min-height: 28px !important;
+}
+
+/* Reduce badges */
+.badge,
+[class*="badge-"],
+[class*="Badge-"],
+[class*="status-badge"] {
+  font-size: 9px !important;
+  padding: 2px 6px !important;
+  line-height: 1.2 !important;
+}
+
+/* Reduce tooltips */
+.tooltip,
+[class*="tooltip-"],
+[class*="Tooltip-"] {
+  font-size: 11px !important;
+  padding: 4px 6px !important;
+}
+
+/* Reduce list items */
+li {
+  font-size: 12px !important;
+}
+
+/* Reduce table cells */
+td,
+th {
+  font-size: 12px !important;
+  padding: 6px 8px !important;
+}
+
+/* Reduce form groups */
+.form-group,
+[class*="form-group"],
+[class*="Form-group"] {
+  margin-bottom: 10px !important;
+}
+
+/* Reduce spacing between elements */
+.gap-1 { gap: 3px !important; }
+.gap-2 { gap: 6px !important; }
+.gap-3 { gap: 9px !important; }
+.gap-4 { gap: 12px !important; }
+
+/* Reduce margins */
+.m-1 { margin: 3px !important; }
+.m-2 { margin: 6px !important; }
+.m-3 { margin: 9px !important; }
+.m-4 { margin: 12px !important; }
+
+/* Reduce paddings */
+.p-1 { padding: 3px !important; }
+.p-2 { padding: 6px !important; }
+.p-3 { padding: 9px !important; }
+.p-4 { padding: 12px !important; }
+
+/* Reduce border radius for consistency */
+button,
+input,
+textarea,
+select,
+.card,
+[class*="card-"],
+[class*="modal"],
+[class*="Modal"] {
+  border-radius: 4px !important;
+}
+
+/* Reduce line height for tighter text */
+body,
+p,
+div,
+span {
+  line-height: 1.4 !important;
+}

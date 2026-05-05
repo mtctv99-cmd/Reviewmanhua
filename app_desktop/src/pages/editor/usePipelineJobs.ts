@@ -461,7 +461,8 @@ export function usePipelineJobs({
       cancelled = true;
       window.clearInterval(intervalId);
     };
-  }, [activeFrameRefreshJobId, refreshWorkspaceState]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeFrameRefreshJobId]);
 
   useEffect(() => {
     void fetchErrorFrameCount();

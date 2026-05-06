@@ -617,9 +617,15 @@ export function usePipelineJobs({
         }
       }
       const progressDetail = trackedJobEvent.progress_detail;
-      if (progressDetail && typeof progressDetail.completed === "number") {
+      if (trackedJobEvent.status === "running" && progressDetail && typeof progressDetail.completed === "number") {
+        const currentFrameNumber =
+          typeof progressDetail.frame_index === "number"
+            ? progressDetail.frame_index + 1
+            : typeof progressDetail.current_frame === "number"
+              ? progressDetail.current_frame
+              : progressDetail.completed + 1;
         setStatusText(
-          `Đang xử lý khung ${progressDetail.completed + 1}/${progressDetail.total_frames ?? totalProcessingFrames ?? "?"}…`,
+          `Đang xử lý khung ${currentFrameNumber}/${progressDetail.total_frames ?? totalProcessingFrames ?? "?"}…`,
         );
       }
     }

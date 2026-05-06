@@ -532,133 +532,106 @@ class VisionMixin:
 
         return {}, [], {}
 
-    async def _process_vision_chunk_with_retry(
+    def _run_comic_ocr_vision(
         self,
         *,
-        chunk: list[dict],
-        story_runtime: dict,
-        registry: dict,
-        working_state: dict,
-        max_retries: int = 3,
-    ) -> list[dict]:
-        """
-        Process 5 frames concurrently with auto-retry.
-
-        Args:
-            chunk: List of 5 frame dicts with {frame_index, image_path, story_name, ...}
-            story_runtime: Story runtime context
-            registry: Character registry
-            working_state: Working state
-            max_retries: Maximum retry attempts
-
-        Returns:
-            List of vision results with frame_index, page_visual_reading, classified_blocks, evidence_packet
-        """
-        all_results = []
-        remaining_chunk = list(chunk)
-
-        for attempt in range(1, max_retries + 1):
-            if not remaining_chunk:
-                break
-
-            try:
-                # Process all frames in chunk concurrently
-                tasks = []
-                for frame_data in remaining_chunk:
-                    task = asyncio.create_task(
-                        self._process_single_vision_frame(
-                            frame_data=frame_data,
-                            story_runtime=story_runtime,
-                            registry=registry,
-                            working_state=working_state,
-                        )
-                    )
-                    tasks.append(task)
-
-                # Wait for all tasks to complete
-                chunk_results = await asyncio.gather(*tasks, return_exceptions=True)
-
-                # Collect successful results and track failures
-                successful_results = []
-                failed_frames = []
-
-                for i, result in enumerate(chunk_results):
-                    if isinstance(result, Exception):
-                        self.logger.warning(
-                            f"vision_chunk:frame_error frame={remaining_chunk[i]['frame_index']} "
-                            f"attempt={attempt} error={result}"
-                        )
-                        failed_frames.append(remaining_chunk[i])
-                        continue
-                    if result:
-                        successful_results.append(result)
-
-                # Add successful results to all_results
-                all_results.extend(successful_results)
-
-                # Check if we got all frames
-                if not failed_frames:
-                    return all_results
-
-                # Retry missing frames
-                if attempt < max_retries:
-                    self.logger.info(
-                        f"vision_chunk:retry_missing attempt={attempt + 1} "
-                        f"missing={[f['frame_index'] for f in failed_frames]}"
-                    )
-                    remaining_chunk = failed_frames
-                else:
-                    # Max retries reached, return what we have
-                    return all_results
-
-            except Exception as exc:
-                self.logger.error(
-                    f"vision_chunk:chunk_error attempt={attempt} error={exc}"
-                )
-                if attempt == max_retries:
-                    return all_results
-
-        return all_results
-
-    async def _process_single_vision_frame(
-        self,
-        *,
-        frame_data: dict,
-        story_runtime: dict,
-        registry: dict,
-        working_state: dict,
-    ) -> dict:
-        """
-        Process single frame vision analysis.
-
-        Returns:
-            Dict with frame_index, page_visual_reading, classified_blocks, evidence_packet
-        """
-        frame_index = frame_data['frame_index']
-        image_path = frame_data['image_path']
-        story_name = frame_data.get('story_name', story_runtime.get('story_name', ''))
-        total_frames = frame_data.get('total_frames', 0)
-
-        # Run vision analyzer
-        page_visual_reading, classified_blocks, evidence_packet = (
-            self._run_unified_vision_analyzer(
-                image_path=image_path,
-                story_name=story_name,
-                frame_index=frame_index,
-                total_frames=total_frames,
-                story_context=story_runtime.get('story_context', {}),
-                working_state=working_state,
-                registry=registry,
-                session_window=[],
-                recent_narrations=[],
-                recent_evidence=[],
-                retrieved_docs=[],
-            )
+        image_path: str,
+        frame_index: int,
+        total_frames: int,
+    ) -> dict[str, Any]:
+        system = (
+            "Bạn là OCR/Vision agent cho manhua đã cắt thành từng frame. "
+            "Nhiệm vụ chính là trích toàn bộ chữ trong ảnh, dịch/chuẩn hóa sang tiếng Việt, "
+            "và mô tả rất ngắn cảnh để writer tạo text final TTS. "
+            "Không bịa nội dung ngoài ảnh. Nếu chữ mờ, vẫn trả phần đọc được và đánh dấu OCR_LOW_CONF."
         )
-
+        payload = {
+            "task": "OCR + dịch tiếng Việt + mô tả ngắn frame truyện",
+            "frame_info": f"Frame {frame_index + 1}/{total_frames}",
+            "reading_direction": "manhua_frame",
+            "requirements": [
+                "Trích text trong ảnh theo thứ tự đọc tự nhiên của trang manhua đã cắt.",
+                "raw_text giữ gần nguyên văn nguồn; translated_text là tiếng Việt tự nhiên.",
+                "Nếu không chắc, vẫn đưa best_effort text và confidence thấp.",
+            ],
+            "schema_output": {
+                "visual_summary": "Một câu tiếng Việt ngắn mô tả hành động/cảm xúc chính.",
+                "setting": "Bối cảnh nếu nhìn thấy, có thể rỗng.",
+                "ocr_blocks": [
+                    {
+                        "raw_text": "Text gốc đọc được trong ảnh.",
+                        "translated_text": "Bản tiếng Việt để đọc TTS/trích OCR.",
+                        "type": "dialogue|caption|thought|system|sfx|other",
+                        "confidence": 0.0,
+                        "order": 1,
+                    }
+                ],
+                "flags": ["OCR_OK hoặc OCR_LOW_CONF"],
+            },
+        }
+        data = self._chat_json(
+            tool_name="unified_vision_analyzer",
+            system=system,
+            user_payload=payload,
+            image_path=image_path,
+            temperature=0.1,
+            max_tokens=1800,
+        )
+        blocks_raw = data.get("ocr_blocks") or data.get("text_blocks") or data.get("classified_text_blocks") or []
+        ocr_blocks: list[dict[str, Any]] = []
+        for index, block in enumerate(blocks_raw if isinstance(blocks_raw, list) else []):
+            if not isinstance(block, dict):
+                continue
+            raw_text = _safe_text(block.get("raw_text") or block.get("raw") or block.get("text"))
+            translated_text = _safe_text(
+                block.get("translated_text") or block.get("content") or block.get("translated") or raw_text
+            )
+            if not raw_text and not translated_text:
+                continue
+            block_type = _safe_text(block.get("type") or block.get("story_role") or "dialogue").lower()
+            if block_type not in {"dialogue", "caption", "thought", "system", "sfx", "other"}:
+                block_type = "other"
+            try:
+                confidence = float(block.get("confidence", 0.75))
+            except (TypeError, ValueError):
+                confidence = 0.75
+            ocr_blocks.append(
+                {
+                    "raw_text": raw_text or translated_text,
+                    "translated_text": translated_text or raw_text,
+                    "type": block_type,
+                    "confidence": max(0.0, min(1.0, confidence)),
+                    "order": int(block.get("order") or index + 1),
+                }
+            )
+        visual_summary = _safe_text(data.get("visual_summary") or data.get("scene_context") or data.get("focus_point"))
+        flags = [_safe_text(item) for item in data.get("flags", []) if _safe_text(item)] if isinstance(data.get("flags"), list) else []
+        if not ocr_blocks:
+            fallback = visual_summary or "Không đọc rõ chữ trong frame này."
+            ocr_blocks.append(
+                {
+                    "raw_text": fallback,
+                    "translated_text": fallback,
+                    "type": "other",
+                    "confidence": 0.0,
+                    "order": 1,
+                }
+            )
+            flags.append("OCR_LOW_CONF")
+        elif not flags:
+            min_conf = min(block.get("confidence", 0.0) for block in ocr_blocks)
+            flags.append("OCR_LOW_CONF" if min_conf < 0.45 else "OCR_OK")
+        ocr_blocks.sort(key=lambda item: int(item.get("order") or 0))
+        quotes = [
+            _safe_text(block.get("translated_text") or block.get("raw_text"))
+            for block in ocr_blocks
+            if _safe_text(block.get("translated_text") or block.get("raw_text"))
+        ]
         return {
-            'frame_index': frame_index,
-            'page_visual_reading': page_visual_reading,
-            'classified_text_blocks': classified_blocks,
-            'evidence_packet': evidence_packet,
+            "visual_summary": visual_summary,
+            "setting": _safe_text(data.get("setting")),
+            "ocr_blocks": ocr_blocks,
+            "ocr_quotes": quotes,
+            "flags": flags,
+            "raw_response": data,
         }

@@ -21,50 +21,6 @@ class NarrationMixin:
         except Exception:
             return "gpt-4o"
 
-    def _validate_batch_size_for_model(self, batch_size: int, model: str) -> bool:
-        """Check if batch size is compatible with model context window."""
-        # Estimate total tokens
-        # Base: system prompt (400) + story context (150) + RAG (1500) + char lock (350)
-        base_tokens = 2400
-        # Per frame: ~200 tokens input + ~150 tokens output
-        per_frame_tokens = 350
-        total_tokens = base_tokens + (batch_size * per_frame_tokens)
-
-        # Model context window limits
-        model_limits = {
-            "gpt-4o": 128000,
-            "gpt-4o-mini": 128000,
-            "gpt-4": 8192,
-            "gpt-4-32k": 32768,
-            "gpt-3.5-turbo": 16385,
-            "claude-3-opus": 200000,
-            "claude-3-sonnet": 200000,
-            "claude-3-haiku": 200000,
-            "claude-sonnet-4": 200000,
-            "claude-opus-4": 200000,
-        }
-
-        # Find matching model limit (case insensitive, partial match)
-        model_lower = model.lower()
-        limit = 128000  # Default to GPT-4o limit
-        for model_key, model_limit in model_limits.items():
-            if model_key in model_lower:
-                limit = model_limit
-                break
-
-        # Use 90% of limit as safety margin
-        safe_limit = int(limit * 0.9)
-
-        return total_tokens <= safe_limit
-
-    def _get_safe_batch_size_for_model(self, model: str) -> int:
-        """Get maximum safe batch size for model."""
-        # Try batch sizes from largest to smallest
-        for batch_size in [100, 75, 50, 25, 10]:
-            if self._validate_batch_size_for_model(batch_size, model):
-                return batch_size
-        return 10  # Minimum safe size
-
     @staticmethod
     def _validate_chapter_line(chapter_line: str) -> list[str]:
         """
@@ -509,6 +465,121 @@ class NarrationMixin:
             last_packet["validation_errors"] = ["empty_writer_result"]
         return last_packet
 
+    def _run_comic_text_final_writer(
+        self,
+        *,
+        frame_index: int,
+        total_frames: int,
+        vision_packet: dict[str, Any],
+        previous_state: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        ocr_blocks = vision_packet.get("ocr_blocks") if isinstance(vision_packet.get("ocr_blocks"), list) else []
+        ocr_payload = [
+            {
+                "text": _safe_text(block.get("translated_text") or block.get("raw_text")),
+                "raw_text": _safe_text(block.get("raw_text")),
+                "type": _safe_text(block.get("type") or "other"),
+                "confidence": block.get("confidence", 0.0),
+                "order": block.get("order", index + 1),
+            }
+            for index, block in enumerate(ocr_blocks)
+            if isinstance(block, dict) and _safe_text(block.get("translated_text") or block.get("raw_text"))
+        ]
+        system = (
+            "Bạn là writer tạo Text Final tiếng Việt cho TTS video kể truyện manhua. "
+            "Mỗi frame phải ngắn, rõ, có nhịp, và bắt buộc giữ OCR dưới dạng trích dẫn tiếng Việt. "
+            "Không bỏ OCR, không bịa chi tiết quan trọng ngoài ảnh/OCR."
+        )
+        payload = {
+            "frame": frame_index + 1,
+            "total_frames": total_frames,
+            "visual_summary": _safe_text(vision_packet.get("visual_summary")),
+            "ocr_blocks_sorted": ocr_payload,
+            "previous_state": previous_state if isinstance(previous_state, dict) else {},
+            "constraints": {
+                "language": "vi",
+                "narration_sentences": "1-2",
+                "bridge_sentences": "0-1",
+                "ocr_quotes": "giữ theo lượng text trong frame; tối thiểu 1",
+                "tts_style": "review/kể chuyện mượt, dễ đọc, không dài dòng",
+            },
+            "schema_output": {
+                "narration": "1-2 câu kể tiếng Việt, nối được với frame trước.",
+                "ocr_quotes": ["Các câu OCR tiếng Việt đã chọn, giữ đủ ý chính của trang."],
+                "bridge": "0-1 câu nối nhịp, có thể rỗng.",
+                "updated_state": {
+                    "characters": [],
+                    "setting": "",
+                    "open_loops": [],
+                    "last_event": "",
+                },
+                "flags": [],
+            },
+        }
+        raw = self._chat_json(
+            tool_name="story_narration_writer",
+            system=system,
+            user_payload=payload,
+            temperature=0.25,
+            max_tokens=900,
+            allow_fallback=True,
+        )
+        quotes = raw.get("ocr_quotes") if isinstance(raw.get("ocr_quotes"), list) else []
+        normalized_quotes = self._unique_texts(quotes)
+        if not normalized_quotes:
+            normalized_quotes = self._unique_texts([item.get("text") for item in ocr_payload])
+        flags = raw.get("flags") if isinstance(raw.get("flags"), list) else []
+        return {
+            "narration": _clean_narration_text(raw.get("narration") or raw.get("narration_text") or vision_packet.get("visual_summary")),
+            "ocr_quotes": normalized_quotes,
+            "bridge": _clean_narration_text(raw.get("bridge") or ""),
+            "updated_state": raw.get("updated_state") if isinstance(raw.get("updated_state"), dict) else {},
+            "flags": [_safe_text(item) for item in flags if _safe_text(item)],
+            "raw_response": raw,
+        }
+
+    def _format_comic_text_final(
+        self,
+        *,
+        frame_index: int,
+        narration: Any,
+        ocr_quotes: Any,
+        bridge: Any,
+        fallback_quotes: Any = None,
+    ) -> str:
+        clean_narration = _clean_narration_text(narration) or "Khung truyện tiếp tục với một diễn biến mới."
+        quotes_source = ocr_quotes if isinstance(ocr_quotes, list) else []
+        if not quotes_source and isinstance(fallback_quotes, list):
+            quotes_source = fallback_quotes
+        quotes = self._unique_texts([_safe_text(item) for item in quotes_source])
+        if not quotes:
+            quotes = ["Không đọc rõ chữ trong frame này."]
+        quote_text = " / ".join(f"“{quote}”" for quote in quotes)
+        clean_bridge = _clean_narration_text(bridge)
+        result = f"[F{frame_index + 1}] Kể: {clean_narration}. OCR: {quote_text}."
+        if clean_bridge:
+            result = f"{result} Nối: {clean_bridge}."
+        else:
+            result = f"{result} Nối:"
+        return re.sub(r"\s+", " ", result).replace("..", ".").strip()
+
+    def _validate_comic_text_final(self, text_final: str) -> list[str]:
+        errors: list[str] = []
+        value = _safe_text(text_final)
+        if not value.startswith("[F"):
+            errors.append("missing_frame_prefix")
+        if "Kể:" not in value:
+            errors.append("missing_ke_section")
+        if "OCR:" not in value:
+            errors.append("missing_ocr_section")
+        after_ocr = value.split("OCR:", 1)[1] if "OCR:" in value else ""
+        if "“" not in after_ocr or "”" not in after_ocr:
+            errors.append("missing_ocr_quote")
+        narration_part = value.split("OCR:", 1)[0]
+        if self._contains_cjk_or_hangul(narration_part):
+            errors.append("narration_contains_cjk_or_hangul")
+        return errors
+
     def _validate_character_reference_consistency(
         self,
         narration_text: str,
@@ -603,341 +674,3 @@ class NarrationMixin:
                 )
 
         return errors
-
-    def _run_batch_narration_writer(
-        self,
-        *,
-        frames_data: list[dict],
-        chapter_rag: list[dict],
-        chapter_outline: dict,
-        chapter_reference_lock: dict,
-        batch_size: int,
-        story_name: str,
-        story_context: dict,
-        project_context: dict,
-        identity_sheet: dict,
-        working_state: dict,
-    ) -> dict[str, Any]:
-        """
-        Write narration for N frames at once using batch processing.
-
-        Args:
-            frames_data: List of frame data dicts with vision results
-            chapter_rag: RAG context for chapter
-            chapter_outline: Chapter outline with scenes
-            chapter_reference_lock: Character reference lock
-            batch_size: Number of frames to process (25/50/75/100)
-            story_name: Story name
-            story_context: Story context
-            project_context: Project context
-            identity_sheet: Identity sheet with character info
-            working_state: Working state
-
-        Returns:
-            Dict with results and missing_frames:
-            {
-                "results": [
-                    {
-                        "frame_index": 0,
-                        "narration_text": "...",
-                        "chapter_line": "...",
-                        "episodic_fact": "...",
-                        "validation_errors": [],
-                    }
-                ],
-                "missing_frames": [5, 10],
-            }
-        """
-        # Validate batch size compatibility with model
-        model_name = self._get_current_model_name()
-        if not self._validate_batch_size_for_model(batch_size, model_name):
-            self.logger.warning(
-                f"batch_writer:batch_size_too_large "
-                f"batch_size={batch_size} model={model_name} "
-                f"reducing_to_safe_size"
-            )
-            # Reduce to safe size based on model
-            safe_batch_size = self._get_safe_batch_size_for_model(model_name)
-            frames_data = frames_data[:safe_batch_size]
-            batch_size = safe_batch_size
-
-        # Build batch prompt with all frames
-        frames_payload = []
-        for frame_data in frames_data:
-            frame_index = frame_data.get('frame_index', 0)
-            page_visual = frame_data.get('page_visual_reading', {})
-            classified_blocks = frame_data.get('classified_text_blocks', [])
-
-            # Get scene info
-            scene_index = -1
-            is_scene_start = False
-            if hasattr(self, '_get_scene_index'):
-                scene_index = self._get_scene_index(frame_index, chapter_outline)
-            if hasattr(self, '_is_scene_start'):
-                is_scene_start = self._is_scene_start(frame_index, chapter_outline)
-
-            scene_info = {}
-            if scene_index >= 0:
-                scenes = chapter_outline.get('scenes', [])
-                if scene_index < len(scenes):
-                    scene_info = scenes[scene_index]
-
-            frames_payload.append({
-                'frame_index': frame_index,
-                'visual_summary': _safe_text(page_visual.get('visual_summary', '')),
-                'setting': _safe_text(page_visual.get('setting', '')),
-                'mood': _safe_text(page_visual.get('mood', '')),
-                'characters_visible': page_visual.get('characters_visible', []),
-                'focus_point': _safe_text(page_visual.get('focus_point', '')),
-                'text_blocks': [
-                    {
-                        'raw': _safe_text(b.get('raw_text', '')),
-                        'translated': _safe_text(b.get('translated_text', '')),
-                        'role': _safe_text(b.get('story_role', '')),
-                    }
-                    for b in classified_blocks
-                    if isinstance(b, dict)
-                ],
-                'is_scene_start': is_scene_start,
-                'scene_setting': _safe_text(scene_info.get('setting', '')),
-            })
-
-        # Build system prompt with quality rules
-        system = (
-            "Bạn là AI writer chuyên viết narration cho video truyện tranh/manhwa. "
-            "Nhiệm vụ: Viết narration cho NHIỀU frames cùng lúc, đảm bảo nhất quán và mượt mà.\n\n"
-            "QUY TẮC QUAN TRỌNG:\n"
-            "1. CHARACTER NAMING: Linh hoạt và tự nhiên theo ngữ cảnh.\n"
-            "   - Nhân vật chính: Xen kẽ giữa tên (first_reference) và đại từ phù hợp (anh ta, cô ấy, nhà ta).\n"
-            "   - Nhân vật phụ: Dùng mô tả vai trò (thanh niên, cô gái, ông lão) hoặc tên nếu đã giới thiệu.\n"
-            "   - TRÁNH lặp cùng một cách gọi liên tục - điều này rất chán và không tự nhiên.\n"
-            "   - Không dùng forbidden_refs trong character_reference_lock.\n"
-            "   - Ví dụ tốt: 'Thanh niên bước vào. Anh ta nhìn quanh. Main đứng dậy chào.'\n"
-            "   - Ví dụ tệ: 'Thanh niên bước vào. Thanh niên nhìn quanh. Thanh niên đứng dậy.'\n"
-            "2. COHERENCE: Frame sau nối mượt với frame trước. "
-            "Nếu is_scene_start=true thì thêm transition cue như 'Lúc này...', 'Cùng lúc đó...'.\n"
-            "3. TEXT COVERAGE: Bắt buộc giữ nguyên văn text từ text_blocks (dialogue, thought). "
-            "Không được bỏ sót hoặc thay đổi. Kể đủ hành động và chi tiết quan trọng để câu chuyện liền mạch.\n"
-            "4. PROPER NAMES: Tên tiếng Anh/Latin giữ nguyên. Tên CJK chuyển Hán Việt sát nhất.\n"
-            "5. TTS QUALITY: Viết câu tự nhiên, dễ đọc. Tránh câu quá dài (>25 từ). "
-            "Không lặp từ liên tiếp. Dùng dấu câu đúng. Tránh viết tắt khó đọc.\n\n"
-            "OUTPUT: Trả JSON array với đúng số lượng frames. "
-            "Mỗi frame phải có frame_index, narration_text, chapter_line, episodic_fact."
-        )
-
-        # Build user payload
-        payload = {
-            'task': f'Viết narration cho {len(frames_data)} frames',
-            'story_name': story_name,
-            'story_context': story_context,
-            'chapter_rag_context': [
-                {
-                    'content': _safe_text(doc.get('content_text', '')),
-                    'type': _safe_text(doc.get('doc_type', '')),
-                }
-                for doc in chapter_rag[:10]  # Top 10 RAG docs
-            ],
-            'character_reference_lock': chapter_reference_lock,
-            'frames': frames_payload,
-            'quality_rules': {
-                'character_naming': 'Dùng đúng first_reference hoặc short_reference từ lock. Không dùng forbidden_refs.',
-                'coherence': 'Frame sau nối mượt với frame trước. Scene start cần transition cue.',
-                'text_coverage': 'Giữ nguyên văn text từ text_blocks. Không bỏ sót.',
-            },
-            'output_schema': {
-                'frames': [
-                    {
-                        'frame_index': 'int - frame index',
-                        'narration_text': 'str - câu narration cuối cùng',
-                        'chapter_line': 'str - câu để nối chapter',
-                        'episodic_fact': 'str - fact ngắn để lưu RAG',
-                        'selected_text_extracts': ['list - text blocks đã dùng'],
-                    }
-                ]
-            },
-        }
-
-        # Call AI with retry and token limit handling
-        max_retries = 3
-        current_batch_size = batch_size
-
-        for attempt in range(1, max_retries + 1):
-            try:
-                raw_response = self._chat_json(
-                    tool_name='batch_narration_writer',
-                    system=system,
-                    user_payload=payload,
-                    temperature=0.3 if attempt == 1 else 0.15,
-                    max_tokens=current_batch_size * 150,  # ~150 tokens per frame (narration + chapter_line + episodic_fact)
-                    allow_fallback=True,
-                )
-
-                # Parse response
-                frames_output = raw_response.get('frames', [])
-                if not isinstance(frames_output, list):
-                    continue
-
-                # Validate and collect results
-                results = []
-                received_indices = set()
-
-                for frame_result in frames_output:
-                    if not isinstance(frame_result, dict):
-                        continue
-
-                    frame_index = frame_result.get('frame_index')
-                    if frame_index is None:
-                        continue
-
-                    narration_text = _clean_narration_text(
-                        frame_result.get('narration_text', '')
-                    )
-                    if not narration_text:
-                        continue
-
-                    # Validate this frame
-                    validation_errors = []
-
-                    # Validate character references
-                    if hasattr(self, '_validate_character_reference_consistency'):
-                        char_errors = self._validate_character_reference_consistency(
-                            narration_text=narration_text,
-                            character_reference_lock=chapter_reference_lock,
-                            frame_index=frame_index,
-                        )
-                        validation_errors.extend(char_errors)
-
-                    # Validate length
-                    if hasattr(self, '_validate_narration_length'):
-                        required_texts = frame_result.get('selected_text_extracts', [])
-                        length_errors = self._validate_narration_length(
-                            narration_text=narration_text,
-                            max_chars=150,
-                            required_texts=required_texts,
-                        )
-                        validation_errors.extend(length_errors)
-
-                    # Validate chapter_line
-                    chapter_line = _clean_narration_text(
-                        frame_result.get('chapter_line', narration_text)
-                    )
-                    chapter_line_errors = self._validate_chapter_line(chapter_line)
-                    validation_errors.extend(chapter_line_errors)
-
-                    results.append({
-                        'frame_index': frame_index,
-                        'narration_text': narration_text,
-                        'chapter_line': chapter_line,
-                        'episodic_fact': _safe_text(frame_result.get('episodic_fact', '')),
-                        'selected_text_extracts': frame_result.get('selected_text_extracts', []),
-                        'validation_errors': validation_errors,
-                    })
-                    received_indices.add(frame_index)
-
-                # Check for missing frames
-                expected_indices = {f['frame_index'] for f in frames_data}
-                missing_frames = sorted(expected_indices - received_indices)
-
-                # If we got all frames or this is last retry, return
-                if not missing_frames or attempt == max_retries:
-                    return {
-                        'results': results,
-                        'missing_frames': missing_frames,
-                    }
-
-            except Exception as exc:
-                error_msg = str(exc).lower()
-
-                # Check if this is a token limit error
-                is_token_limit = any(keyword in error_msg for keyword in [
-                    'token limit',
-                    'context length',
-                    'maximum context',
-                    'too many tokens',
-                    'context_length_exceeded',
-                ])
-
-                if is_token_limit and attempt < max_retries:
-                    # Reduce batch size by 50% and retry
-                    new_batch_size = max(10, current_batch_size // 2)
-                    self.logger.warning(
-                        f"batch_writer:token_limit_exceeded "
-                        f"attempt={attempt} batch_size={current_batch_size} "
-                        f"reducing_to={new_batch_size}"
-                    )
-
-                    # Split frames_data into smaller batch
-                    frames_data = frames_data[:new_batch_size]
-                    current_batch_size = new_batch_size
-
-                    # Rebuild payload with reduced frames
-                    frames_payload = []
-                    for frame_data in frames_data:
-                        frame_index = frame_data.get('frame_index', 0)
-                        page_visual = frame_data.get('page_visual_reading', {})
-                        classified_blocks = frame_data.get('classified_text_blocks', [])
-
-                        scene_index = -1
-                        is_scene_start = False
-                        if hasattr(self, '_get_scene_index'):
-                            scene_index = self._get_scene_index(frame_index, chapter_outline)
-                        if hasattr(self, '_is_scene_start'):
-                            is_scene_start = self._is_scene_start(frame_index, chapter_outline)
-
-                        scene_info = {}
-                        if scene_index >= 0:
-                            scenes = chapter_outline.get('scenes', [])
-                            if scene_index < len(scenes):
-                                scene_info = scenes[scene_index]
-
-                        frames_payload.append({
-                            'frame_index': frame_index,
-                            'visual_summary': _safe_text(page_visual.get('visual_summary', '')),
-                            'text_blocks': [
-                                {
-                                    'raw': _safe_text(b.get('raw_text', '')),
-                                    'translated': _safe_text(b.get('translated_text', '')),
-                                    'role': _safe_text(b.get('story_role', '')),
-                                }
-                                for b in classified_blocks
-                                if isinstance(b, dict)
-                            ],
-                            'is_scene_start': is_scene_start,
-                            'scene_setting': _safe_text(scene_info.get('setting', '')),
-                        })
-
-                    payload['frames'] = frames_payload
-                    payload['task'] = f'Viết narration cho {len(frames_data)} frames'
-
-                    continue  # Retry with smaller batch
-
-                # If not token limit error or last retry, log and continue
-                self.logger.warning(
-                    f"batch_writer:error attempt={attempt} error={exc}"
-                )
-
-                if attempt == max_retries:
-                    # Last retry failed, return empty
-                    return {
-                        'results': [],
-                        'missing_frames': [f['frame_index'] for f in frames_data],
-                    }
-
-                # Retry with only missing frames
-                frames_data = [f for f in frames_data if f['frame_index'] in missing_frames]
-
-            except Exception as exc:
-                if hasattr(self, 'logger'):
-                    self.logger.warning(
-                        f"batch_writer:attempt_{attempt}_failed error={exc}"
-                    )
-                if attempt == max_retries:
-                    return {
-                        'results': [],
-                        'missing_frames': [f['frame_index'] for f in frames_data],
-                    }
-
-        return {
-            'results': [],
-            'missing_frames': [f['frame_index'] for f in frames_data],
-        }

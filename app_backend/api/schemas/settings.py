@@ -21,7 +21,6 @@ class SaveAISettingsRequest(BaseModel):
     auto_fallback: bool = True
     fallback_model: str = ""
     reviewer_max_chars: Optional[int] = 180
-    frames_per_request: Optional[int] = 1
     memory_rag: MemoryRagSettings = Field(default_factory=MemoryRagSettings)
     models: AgentModelMapping = Field(default_factory=AgentModelMapping)
 

@@ -158,6 +158,49 @@ describe("usePipelineJobs", () => {
     expect(refreshWorkspaceState).toHaveBeenCalledWith(true, false);
   });
 
+  it("khong hien dang xu ly frame tiep theo khi batch da completed", async () => {
+    vi.useFakeTimers();
+    fetchJsonMock.mockResolvedValueOnce({
+      data: {
+        id: "job-completed-progress",
+        type: "pipeline.run-batch",
+        status: "queued",
+        progress: 0,
+      },
+    });
+
+    const { result } = renderHook(() => useHarness([createFrame()]));
+
+    await act(async () => {
+      await result.current.queueBatchRun({ force: false, startFrameIndex: 0 });
+    });
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("mkstudio.job.updated", {
+          detail: {
+            id: "job-completed-progress",
+            type: "pipeline.run-batch",
+            status: "completed",
+            progress: 100,
+            message: "Hoàn tất batch: 1/1 khung thành công, 0 lỗi, 0 bỏ qua.",
+            result: {
+              summary: { completed: 1, failed: 0, skipped: 0, total: 1 },
+            },
+            progress_detail: {
+              phase: "completed",
+              completed: 1,
+              total_frames: 1,
+            },
+          },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.statusText).not.toContain("Đang xử lý khung 2/1");
+  });
+
   it("run all enqueue render video sau khi batch completed", async () => {
     fetchJsonMock.mockImplementation(async (path: string) => {
       if (path === "/pipeline/run-batch") {

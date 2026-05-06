@@ -20,7 +20,7 @@ from app_backend.core.story_context_service import StoryContextService
 from app_backend.events.hub import EventHub
 from app_backend.services.story_agent_runtime import StoryAgentRuntime
 
-AI_PREFLIGHT_TIMEOUT_SEC = 120
+AI_PREFLIGHT_TIMEOUT_SEC = 30
 AI_RUNTIME_TIMEOUT_SEC = 300
 AI_PREFLIGHT_VISION_TOKEN = "MK42"
 AI_PREFLIGHT_VISION_ACCEPT_TOKENS = ("MK42", "MK", "42")
@@ -85,6 +85,21 @@ class PipelineService:
         if dry_run:
             raise ValueError("dry_run chưa được hỗ trợ trong pipeline hiện tại.")
 
+    def _build_preflight_error_message(self, *, model: str, error: str) -> str:
+        runtime = Settings.resolve_ai_runtime()
+        base_url = str(runtime.get("base_url") or "").strip() or "chưa cấu hình"
+        detail = str(error or "").strip()
+        lower = detail.lower()
+        if "read timed out" in lower or "timeout" in lower or "timed out" in lower:
+            return (
+                f"Provider AI không phản hồi sau {AI_PREFLIGHT_TIMEOUT_SEC} giây. "
+                f"Kiểm tra provider {base_url} và model {model}. Chi tiết: {detail}"
+            )
+        return (
+            f"Không kiểm tra được provider AI trước khi chạy pipeline. "
+            f"Provider: {base_url}; model: {model}. Chi tiết: {detail}"
+        )
+
     def validate_ai_runtime_ready(self) -> None:
         runtime = Settings.resolve_ai_runtime()
         config_hash = self._get_config_hash(runtime)
@@ -122,11 +137,8 @@ class PipelineService:
             client.post_json("/chat/completions", payload)
         except Exception as exc:
             error_text = str(exc)
-            if StoryAgentRuntime._is_provider_blocking_error(error_text):
-                raise ValueError(StoryAgentRuntime._provider_blocked_message(error_text)) from exc
             raise ValueError(
-                "Không kiểm tra được provider AI trước khi chạy pipeline. "
-                f"Chi tiết: {error_text}"
+                self._build_preflight_error_message(model=narrator_model, error=error_text)
             ) from exc
         vision_model = str(models.get("unified_vision_analyzer") or narrator_model).strip()
         vision_payload = {
@@ -169,8 +181,6 @@ class PipelineService:
                 )
         except Exception as exc:
             error_text = str(exc)
-            if StoryAgentRuntime._is_provider_blocking_error(error_text):
-                raise ValueError(StoryAgentRuntime._provider_blocked_message(error_text)) from exc
             self.logger.warning(
                 "vision_preflight_probe_failed model=%s error=%s", vision_model, error_text
             )

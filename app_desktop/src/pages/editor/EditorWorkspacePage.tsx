@@ -13,7 +13,6 @@ import { fetchJsonCached, apiCache } from "../../utils/requestCache";
 import { EditorFrameList } from "../../features/editor/EditorFrameList";
 import { EditorFrameListVirtualized } from "../../features/editor/EditorFrameListVirtualized";
 import { ProcessingProgressBar } from "../../features/editor/ProcessingProgressBar";
-import { usePipelineProgress } from "../../hooks/usePipelineProgress";
 import { ttsAssetUrl } from "../../features/tts/TtsModal";
 import type { JobEvent } from "../../hooks/useEventStream";
 import { Button, EmptyState, showToast } from "../../components/ui";
@@ -62,8 +61,6 @@ export function EditorWorkspacePage({
   const [showBatchRunChoiceModal, setShowBatchRunChoiceModal] = useState(false);
   const [batchRunChoiceAutoRender, setBatchRunChoiceAutoRender] = useState(false);
   const [highlightedFrameIndex, setHighlightedFrameIndex] = useState<number | null>(null);
-  const [writerBatchSize, setWriterBatchSize] = useState<25 | 50 | 75 | 100>(25);
-  const [visionChunkSize, setVisionChunkSize] = useState<3 | 5 | 10>(5);
   const editorGridRef = useRef<HTMLDivElement | null>(null);
   const [editorGridHeight, setEditorGridHeight] = useState(0);
 
@@ -162,12 +159,6 @@ export function EditorWorkspacePage({
       return next >= 0 ? next : null;
     },
   });
-
-  // Pipeline progress tracking (after generatorBusy is defined)
-  const { progress: pipelineProgress } = usePipelineProgress(
-    generatorBusy, // Auto-refresh when processing
-    10000 // Refresh every 10 seconds (reduced from 2s to minimize polling overhead)
-  );
 
   const {
     frameDeletePending,
@@ -297,32 +288,6 @@ export function EditorWorkspacePage({
     return () => window.clearTimeout(timeoutId);
   }, [highlightedFrameIndex]);
 
-  // Load writer batch size on mount
-  useEffect(() => {
-    fetchJson<{ batch_size: number }>("/settings/writer-batch-size")
-      .then((res) => {
-        if (res && typeof res === 'object' && 'batch_size' in res) {
-          setWriterBatchSize(res.batch_size as 25 | 50 | 75 | 100);
-        }
-      })
-      .catch((err) => {
-        logger.warn("Failed to load writer batch size:", err);
-      });
-  }, []);
-
-  // Load vision chunk size on mount
-  useEffect(() => {
-    fetchJson<{ chunk_size: number }>("/settings/vision-chunk-size")
-      .then((res) => {
-        if (res && typeof res === 'object' && 'chunk_size' in res) {
-          setVisionChunkSize(res.chunk_size as 3 | 5 | 10);
-        }
-      })
-      .catch((err) => {
-        logger.warn("Failed to load vision chunk size:", err);
-      });
-  }, []);
-
 
   const handleSetRenderZoom = useCallback(async (frameIndex: number, centerX: number, centerY: number) => {
     try {
@@ -355,44 +320,6 @@ export function EditorWorkspacePage({
       setProjectDirtyState(true);
     } catch (reason) {
       showToast.error(reason instanceof Error ? reason.message : "Không xóa được điểm zoom.");
-    }
-  }, []);
-
-  const handleBatchSizeChange = useCallback(async (size: 25 | 50 | 75 | 100) => {
-    try {
-      const res = await fetchJson<{ ok?: boolean; error?: string }>("/settings/writer-batch-size", {
-        method: "POST",
-        body: JSON.stringify({ batch_size: size }),
-      });
-      if (res && typeof res === 'object' && 'ok' in res && res.ok) {
-        setWriterBatchSize(size);
-        showToast.success(`Đã đặt batch size: ${size} frames`);
-      } else {
-        const errorMsg = (res && typeof res === 'object' && 'error' in res && res.error) || "Không lưu được batch size";
-        showToast.error(errorMsg);
-      }
-    } catch (err) {
-      showToast.error("Không lưu được batch size");
-      logger.error("Failed to save batch size:", err);
-    }
-  }, []);
-
-  const handleVisionChunkSizeChange = useCallback(async (size: 3 | 5 | 10) => {
-    try {
-      const res = await fetchJson<{ ok?: boolean; error?: string }>("/settings/vision-chunk-size", {
-        method: "POST",
-        body: JSON.stringify({ chunk_size: size }),
-      });
-      if (res && typeof res === 'object' && 'ok' in res && res.ok) {
-        setVisionChunkSize(size);
-        showToast.success(`Đã đặt vision chunk: ${size} ảnh`);
-      } else {
-        const errorMsg = (res && typeof res === 'object' && 'error' in res && res.error) || "Không lưu được vision chunk size";
-        showToast.error(errorMsg);
-      }
-    } catch (err) {
-      showToast.error("Không lưu được vision chunk size");
-      logger.error("Failed to save vision chunk size:", err);
     }
   }, []);
 
@@ -716,8 +643,6 @@ export function EditorWorkspacePage({
         jobLaunchPending={jobLaunchPending}
         currentProcessingFrameIndex={currentProcessingFrameIndex}
         totalProcessingFrames={totalProcessingFrames}
-        visionChunkSize={visionChunkSize}
-        writerBatchSize={writerBatchSize}
         batchRunLabel={batchRunLabel}
         hasAnyFrameText={hasAnyFrameText}
         canRenderVideo={canRenderVideo}
@@ -725,8 +650,6 @@ export function EditorWorkspacePage({
         isPreviewMode={isPreviewMode}
         tools={tools}
         onSaveProject={() => void handleSaveProject()}
-        onVisionChunkSizeChange={handleVisionChunkSizeChange}
-        onWriterBatchSizeChange={handleBatchSizeChange}
         onImportFiles={(type) => void handleImportFiles(type)}
         onOpenAISettings={() => void openAISettingsModal()}
         onOpenStoryMemory={() => setShowStoryMemoryModal(true)}

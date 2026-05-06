@@ -1,650 +1,70 @@
-/* Layout Fixes - Fix overlapping and alignment issues */
+/* Layout helpers that do not override the editor/ribbon frame layout. */
 
-/* ===== RIBBON FIXES ===== */
-
-/* Reduce ribbon tab strip height */
-.ribbon-tab-strip {
-  min-height: 28px !important;
-  padding: 0 8px !important;
-}
-
-/* Reduce ribbon tabs height */
-.ribbon-tabs {
-  min-height: 28px !important;
-}
-
-.ribbon-tab {
-  height: 24px !important;
-  padding: 0 8px !important;
-  font-size: 10px !important;
-}
-
-.ribbon-tab svg {
-  width: 11px !important;
-  height: 11px !important;
-}
-
-/* Reduce ribbon panel height */
-.ribbon-panel {
-  padding: 6px 10px !important;
-  min-height: 64px !important;
-  gap: 6px !important;
-}
-
-/* Reduce ribbon group padding */
-.ribbon-group {
-  min-height: 48px !important;
-  padding: 0 8px 6px 0 !important;
-  gap: 5px !important;
-}
-
-.ribbon-group-intro {
-  min-width: 140px !important;
-  max-width: 180px !important;
-  padding-right: 5px !important;
-  gap: 2px !important;
-}
-
-.ribbon-group-kicker {
-  font-size: 9px !important;
-}
-
-.ribbon-group-intro strong {
-  font-size: 11px !important;
-}
-
-.ribbon-group-intro p {
-  font-size: 10px !important;
-  line-height: 1.35 !important;
-}
-
-.ribbon-group-label {
-  font-size: 9px !important;
-}
-
-/* Reduce ribbon button size */
-.ribbon-button {
-  width: 46px !important;
-  min-height: 46px !important;
-  gap: 3px !important;
-  padding: 3px !important;
-  font-size: 9px !important;
-}
-
-.ribbon-button--wide {
-  width: 64px !important;
-}
-
-.ribbon-button svg {
-  width: 13px !important;
-  height: 13px !important;
-  margin-bottom: 0 !important;
-}
-
-.ribbon-button span {
-  line-height: 1.2 !important;
-}
-
-/* ===== EDITOR GRID FIXES ===== */
-
-/* Reduce editor grid padding and ensure proper spacing */
-.editor-grid {
-  padding: 10px 12px 20px !important;
-  gap: 8px !important;
-  /* Ensure content doesn't get hidden behind fixed elements */
-  padding-bottom: 20px !important;
-}
-
-/* Reduce frame row min height and fix spacing */
-.frame-row {
-  --frame-card-min-height: clamp(150px, 16vw, 240px) !important;
-  min-height: var(--frame-card-min-height) !important;
-  border-radius: 8px !important;
-  margin-bottom: 0 !important;
-}
-
-/* Fix frame media container - ensure proper centering */
-.frame-media {
-  padding: 8px !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  overflow: hidden !important;
-  background: var(--bg-app) !important;
-  position: relative !important;
-}
-
-/* Fix frame image sizing - prevent distortion */
-.frame-media img {
-  max-width: 100% !important;
-  max-height: 100% !important;
-  width: auto !important;
-  height: auto !important;
-  object-fit: contain !important;
-  display: block !important;
-  margin: 0 auto !important;
-}
-
-/* Fix frame text area - ensure proper layout */
-.frame-text {
-  padding: 10px !important;
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 8px !important;
-  overflow-y: auto !important;
-  background: var(--bg-surface) !important;
-}
-
-/* Fix frame header */
-.frame-header {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  gap: 8px !important;
-  flex-shrink: 0 !important;
-  padding-bottom: 6px !important;
-  border-bottom: 1px solid var(--border-subtle) !important;
-}
-
-.frame-index {
-  font-size: 11px !important;
-  font-weight: 600 !important;
-  color: var(--text-secondary) !important;
-}
-
-/* Fix frame textarea */
-.frame-textarea {
-  flex: 1 1 auto !important;
-  min-height: 80px !important;
-  resize: vertical !important;
-  font-size: 12px !important;
-  line-height: 1.5 !important;
-  padding: 8px !important;
-}
-
-/* Fix frame footer/actions */
-.frame-actions {
-  display: flex !important;
-  align-items: center !important;
-  gap: 6px !important;
-  flex-shrink: 0 !important;
-  padding-top: 6px !important;
-  border-top: 1px solid var(--border-subtle) !important;
-}
-
-/* ===== PROGRESS BAR FIXES ===== */
-
-/* Fix processing progress bar positioning - change from fixed bottom to sticky top */
-.processing-progress-bar {
-  position: sticky !important;
-  top: 0 !important;
-  bottom: auto !important;
-  left: auto !important;
-  right: auto !important;
-  z-index: 90 !important;
-  background: var(--bg-elevated) !important;
-  border-top: none !important;
-  border-bottom: 1px solid var(--border-default) !important;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1) !important;
-  margin: 0 !important;
-}
-
-.processing-progress-content {
-  padding: 6px 12px !important;
-  font-size: 11px !important;
-}
-
-.processing-progress-message {
-  font-size: 11px !important;
-}
-
-.processing-progress-percent {
-  font-size: 11px !important;
-  min-width: 40px !important;
-}
-
-.processing-progress-track {
-  height: 3px !important;
-}
-
-/* Fix pipeline phase progress */
-.pipeline-phase-progress {
-  margin: 0 0 8px 0 !important;
-  padding: 6px !important;
-  border-radius: 4px !important;
-}
-
-/* ===== WORKSPACE CONTENT FIXES ===== */
-
-/* Fix workspace content layout */
 .workspace-content {
-  display: flex !important;
-  flex-direction: column !important;
-  flex: 1 1 auto !important;
-  min-height: 0 !important;
-  overflow: hidden !important;
-  background: transparent !important;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: transparent;
 }
 
-/* ===== MODAL FIXES ===== */
-
-/* Fix modal overlay - ensure proper centering */
 .modal-overlay {
-  position: fixed !important;
-  inset: 0 !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  padding: 20px !important;
-  background: rgba(0, 0, 0, 0.6) !important;
-  backdrop-filter: blur(4px) !important;
-  z-index: 1000 !important;
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(4px);
+  z-index: 1000;
 }
 
-/* Fix modal content - prevent overflow */
 .modal-content {
-  max-width: 90vw !important;
-  max-height: 90vh !important;
-  overflow: auto !important;
-  background: var(--bg-elevated) !important;
-  border-radius: 12px !important;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4) !important;
+  max-width: 90vw;
+  max-height: 90vh;
+  overflow: auto;
 }
 
-/* Fix modal header */
-.modal-header {
-  padding: 12px 16px !important;
-  border-bottom: 1px solid var(--border-subtle) !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  gap: 12px !important;
-}
-
-.modal-header h2,
-.modal-header h3 {
-  margin: 0 !important;
-  font-size: 14px !important;
-  font-weight: 600 !important;
-}
-
-/* Fix modal body */
 .modal-body {
-  padding: 16px !important;
-  overflow-y: auto !important;
-  max-height: calc(90vh - 120px) !important;
+  overflow-y: auto;
+  max-height: calc(90vh - 120px);
 }
 
-/* Fix modal footer */
-.modal-footer {
-  padding: 12px 16px !important;
-  border-top: 1px solid var(--border-subtle) !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: flex-end !important;
-  gap: 8px !important;
-}
-
-/* ===== STATUS INDICATOR FIXES ===== */
-
-/* Fix frame status indicator positioning */
-.frame-status-indicator {
-  position: absolute !important;
-  top: 8px !important;
-  right: 8px !important;
-  z-index: 10 !important;
-  pointer-events: none !important;
-}
-
-/* Fix status badge sizing */
-.status-badge {
-  font-size: 9px !important;
-  padding: 2px 6px !important;
-  border-radius: 10px !important;
-  font-weight: 600 !important;
-  letter-spacing: 0.3px !important;
-  text-transform: uppercase !important;
-  white-space: nowrap !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 4px !important;
-}
-
-/* Fix icon sizing in badges */
-.status-badge svg,
-.status-badge .icon {
-  width: 10px !important;
-  height: 10px !important;
-  flex-shrink: 0 !important;
-}
-
-/* ===== TOOLTIP FIXES ===== */
-
-/* Fix tooltip positioning */
-.tooltip {
-  position: absolute !important;
-  z-index: 2000 !important;
-  pointer-events: none !important;
-  max-width: 250px !important;
-}
-
-.tooltip-content {
-  background: var(--bg-elevated) !important;
-  border: 1px solid var(--border-subtle) !important;
-  border-radius: 6px !important;
-  padding: 6px 8px !important;
-  font-size: 11px !important;
-  line-height: 1.4 !important;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3) !important;
-}
-
-/* ===== DROPDOWN FIXES ===== */
-
-/* Fix dropdown menu positioning */
 .dropdown-menu {
-  position: absolute !important;
-  z-index: 1500 !important;
-  background: var(--bg-elevated) !important;
-  border: 1px solid var(--border-subtle) !important;
-  border-radius: 8px !important;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3) !important;
-  padding: 4px !important;
-  min-width: 160px !important;
-  max-width: 300px !important;
+  position: absolute;
+  z-index: 1500;
 }
 
-.dropdown-item {
-  padding: 6px 10px !important;
-  font-size: 12px !important;
-  border-radius: 4px !important;
-  cursor: pointer !important;
-  display: flex !important;
-  align-items: center !important;
-  gap: 8px !important;
-  white-space: nowrap !important;
-}
-
-.dropdown-item:hover {
-  background: var(--surface-row-hover) !important;
-}
-
-.dropdown-divider {
-  height: 1px !important;
-  background: var(--border-subtle) !important;
-  margin: 4px 0 !important;
-}
-
-/* Ensure buttons don't overlap */
-button {
-  flex-shrink: 0 !important;
-}
-
-/* Fix button groups */
-.button-group {
-  display: flex !important;
-  gap: 6px !important;
-  align-items: center !important;
-  flex-wrap: wrap !important;
-}
-
-/* ===== SPACING FIXES ===== */
-
-/* Fix gap utilities */
-.gap-1 { gap: 4px !important; }
-.gap-2 { gap: 8px !important; }
-.gap-3 { gap: 12px !important; }
-.gap-4 { gap: 16px !important; }
-
-/* Fix margin utilities */
-.m-0 { margin: 0 !important; }
-.m-1 { margin: 4px !important; }
-.m-2 { margin: 8px !important; }
-.m-3 { margin: 12px !important; }
-.m-4 { margin: 16px !important; }
-
-/* Fix padding utilities */
-.p-0 { padding: 0 !important; }
-.p-1 { padding: 4px !important; }
-.p-2 { padding: 8px !important; }
-.p-3 { padding: 12px !important; }
-.p-4 { padding: 16px !important; }
-
-/* ===== ALIGNMENT FIXES ===== */
-
-/* Fix flex alignment */
-.flex-center {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-}
-
-.flex-between {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-}
-
-.flex-start {
-  display: flex !important;
-  align-items: flex-start !important;
-  justify-content: flex-start !important;
-}
-
-.flex-end {
-  display: flex !important;
-  align-items: flex-end !important;
-  justify-content: flex-end !important;
-}
-
-/* ===== OVERFLOW FIXES ===== */
-
-/* Prevent text overflow */
-.text-ellipsis {
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
-}
-
-/* Fix scrollable containers */
-.scrollable {
-  overflow-y: auto !important;
-  overflow-x: hidden !important;
-}
-
-/* ===== Z-INDEX FIXES ===== */
-
-/* Fix z-index layering */
-.ribbon-shell {
-  z-index: 100 !important;
-}
-
-.processing-progress-bar {
-  z-index: 90 !important;
-}
-
-.modal-overlay {
-  z-index: 1000 !important;
-}
-
-.toast-container {
-  z-index: 2000 !important;
-}
-
-/* ===== RESPONSIVE FIXES ===== */
-
-/* Fix layout on smaller screens */
-@media (max-width: 1200px) {
-  .ribbon-group-intro {
-    min-width: 120px !important;
-    max-width: 150px !important;
-  }
-
-  .ribbon-button {
-    width: 42px !important;
-    min-height: 42px !important;
-  }
-
-  .ribbon-button--wide {
-    width: 56px !important;
-  }
-}
-
-@media (max-width: 900px) {
-  .frame-row {
-    grid-template-columns: 1fr !important;
-    --frame-card-min-height: auto !important;
-  }
-
-  .frame-media {
-    min-height: 200px !important;
-  }
-}
-
-/* ===== CONTEXT MENU FIXES ===== */
-
-/* Fix context menu positioning */
 .context-menu {
-  position: fixed !important;
-  z-index: 2000 !important;
-  background: var(--bg-elevated) !important;
-  border: 1px solid var(--border-subtle) !important;
-  border-radius: 8px !important;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4) !important;
-  padding: 4px !important;
-  min-width: 180px !important;
-  max-width: 320px !important;
+  position: fixed;
+  z-index: 2000;
 }
 
-.context-menu-item {
-  padding: 7px 12px !important;
-  font-size: 12px !important;
-  border-radius: 4px !important;
-  cursor: pointer !important;
-  display: flex !important;
-  align-items: center !important;
-  gap: 10px !important;
-  white-space: nowrap !important;
-  color: var(--text-primary) !important;
-}
-
-.context-menu-item:hover:not(.disabled) {
-  background: var(--surface-row-hover) !important;
-}
-
-.context-menu-item.disabled {
-  opacity: 0.5 !important;
-  cursor: not-allowed !important;
-}
-
-.context-menu-item svg {
-  width: 14px !important;
-  height: 14px !important;
-  flex-shrink: 0 !important;
-}
-
-.context-menu-divider {
-  height: 1px !important;
-  background: var(--border-subtle) !important;
-  margin: 4px 0 !important;
-}
-
-/* ===== TOAST FIXES ===== */
-
-/* Fix toast container positioning */
 .toast-container {
-  position: fixed !important;
-  top: 16px !important;
-  right: 16px !important;
-  z-index: 3000 !important;
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 8px !important;
-  pointer-events: none !important;
-  max-width: 400px !important;
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 3000;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+  max-width: 400px;
 }
 
 .toast {
-  pointer-events: auto !important;
-  background: var(--bg-elevated) !important;
-  border: 1px solid var(--border-subtle) !important;
-  border-radius: 8px !important;
-  padding: 12px 16px !important;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3) !important;
-  display: flex !important;
-  align-items: flex-start !important;
-  gap: 10px !important;
-  min-width: 280px !important;
-  max-width: 400px !important;
+  pointer-events: auto;
 }
 
-.toast-icon {
-  flex-shrink: 0 !important;
-  width: 16px !important;
-  height: 16px !important;
-  margin-top: 2px !important;
+.text-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.toast-content {
-  flex: 1 !important;
-  min-width: 0 !important;
-}
-
-.toast-title {
-  font-size: 12px !important;
-  font-weight: 600 !important;
-  margin-bottom: 2px !important;
-  color: var(--text-primary) !important;
-}
-
-.toast-message {
-  font-size: 11px !important;
-  line-height: 1.4 !important;
-  color: var(--text-secondary) !important;
-}
-
-.toast-close {
-  flex-shrink: 0 !important;
-  width: 16px !important;
-  height: 16px !important;
-  padding: 0 !important;
-  border: none !important;
-  background: transparent !important;
-  cursor: pointer !important;
-  opacity: 0.6 !important;
-}
-
-.toast-close:hover {
-  opacity: 1 !important;
-}
-
-/* ===== SCROLLBAR FIXES ===== */
-
-/* Ensure scrollbars don't overlap content */
-.editor-grid::-webkit-scrollbar {
-  width: 8px !important;
-}
-
-.editor-grid::-webkit-scrollbar-track {
-  background: transparent !important;
-}
-
-.editor-grid::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb) !important;
-  border-radius: 4px !important;
-}
-
-.editor-grid::-webkit-scrollbar-thumb:hover {
-  background: var(--scrollbar-thumb-hover) !important;
-}
-
-/* Fix scrollable areas */
-.frame-text::-webkit-scrollbar,
-.modal-body::-webkit-scrollbar {
-  width: 6px !important;
-}
-
-.frame-text::-webkit-scrollbar-thumb,
-.modal-body::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb) !important;
-  border-radius: 3px !important;
+.scrollable {
+  overflow-y: auto;
+  overflow-x: hidden;
 }

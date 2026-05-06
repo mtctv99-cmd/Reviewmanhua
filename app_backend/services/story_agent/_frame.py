@@ -8,8 +8,6 @@ from app_backend.utils.media_path_resolver import resolve_media_path
 
 
 class FrameProcessor:
-    """Orchestrates end-to-end processing for a single frame."""
-
     def __init__(self, runtime: Any) -> None:
         self.runtime = runtime
 
@@ -26,22 +24,24 @@ class FrameProcessor:
         progress_callback=None,
         finalize_chapter: bool = False,
         cancel_check=None,
+        continuity_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         runtime = self.runtime
         image_path = rows[row_index][0] if len(rows[row_index]) > 0 else None
-        runtime.logger.info(
-            "story_agent_rebuild:frame_start row=%s image=%s force=%s", row_index, image_path, force
-        )
+        runtime.logger.info("comic_narrate:frame_start row=%s image=%s force=%s", row_index, image_path, force)
         runtime._mark_frame_state(
-            row_index, {"status": "running", "error": "", "caption": "", "updated_at": _utc_now()}
+            row_index,
+            {"status": "running", "error": "", "stage": "starting", "updated_at": _utc_now()},
         )
 
         if not image_path:
             pipeline_state = {
                 "status": "skipped_no_image",
                 "caption": "",
+                "text_final": "",
                 "error": "",
                 "stage": "skipped_no_image",
+                "flags": ["NO_IMAGE"],
                 "updated_at": _utc_now(),
             }
             runtime._mark_frame_state(row_index, pipeline_state)
@@ -59,6 +59,7 @@ class FrameProcessor:
             pipeline_state = {
                 "status": "skipped_completed",
                 "caption": existing_text,
+                "text_final": existing_text,
                 "narration_text": existing_text,
                 "error": "",
                 "stage": "skipped_completed",
@@ -83,61 +84,39 @@ class FrameProcessor:
             )
             if resolved_image is None:
                 pipeline_state = {
-                    "status": "error",
+                    "status": "failed",
                     "caption": "",
-                    "narration_text": "",
+                    "text_final": "",
                     "error": f"image_not_found: {image_path}",
                     "stage": "missing_image",
+                    "flags": ["IMAGE_NOT_FOUND"],
                     "updated_at": _utc_now(),
                 }
                 runtime._mark_frame_state(row_index, pipeline_state)
                 return {
                     "row_index": row_index,
-                    "status": "error",
+                    "status": "failed",
                     "caption": "",
                     "text": "",
                     "error": pipeline_state["error"],
                     "pipeline_state": pipeline_state,
                     "used_skills": [],
                 }
-            if str(resolved_image) != str(image_path):
-                runtime.logger.info(
-                    "story_agent_rebuild:relocated_image row=%s old=%s new=%s",
-                    row_index,
-                    image_path,
-                    resolved_image,
-                )
             image_path = str(resolved_image)
 
-        working_state = runtime._load_working_state()
-        context_window_size = runtime._load_context_window_size()
-        session_window = runtime._build_session_window(rows, row_index, context_window_size)
-        recent_narrations = runtime._build_recent_narrations(rows, row_index, context_window_size)
         used_skills: list[str] = []
-        frame_id = f"{story_runtime['project_uid']}:frame:{row_index}"
-        _, _, image_signature = runtime._load_cached_frame_agent_result(row_index, image_path)
-        registry = (
-            character_registry
-            if character_registry is not None
-            else runtime._load_character_registry()
-        )
-        project_context = project_context or runtime._load_project_run_context(story_runtime)
-        identity_sheet = identity_sheet or runtime._build_identity_sheet(registry, project_context)
 
         def cancelled_result(stage: str) -> dict[str, Any]:
             pipeline_state = {
                 "status": "cancelled",
                 "caption": "",
-                "narration_text": "",
+                "text_final": "",
                 "error": "cancelled",
                 "stage": stage,
                 "used_skills": used_skills[:],
                 "updated_at": _utc_now(),
             }
             runtime._mark_frame_state(row_index, pipeline_state)
-            runtime.logger.info(
-                "story_agent_rebuild:frame_cancelled row=%s stage=%s", row_index, stage
-            )
             return {
                 "row_index": row_index,
                 "status": "cancelled",
@@ -154,344 +133,103 @@ class FrameProcessor:
             return None
 
         try:
-            runtime._progress_stage(
-                progress_callback, row_index=row_index, total=len(rows), stage="frame_gatekeeper"
-            )
-            cancelled = cancel_if_requested("frame_gatekeeper")
+            runtime._progress_stage(progress_callback, row_index=row_index, total=len(rows), stage="comic_ocr_vision")
+            cancelled = cancel_if_requested("comic_ocr_vision")
             if cancelled:
                 return cancelled
 
-            registry_labels = [
-                _safe_text(item.get("canonical_name") or item.get("alias_safe"))
-                for item in registry.get("characters", [])
-                if isinstance(item, dict)
-                and _safe_text(item.get("canonical_name") or item.get("alias_safe"))
-            ]
-            character_aliases = runtime._resolve_character_aliases(registry_labels, working_state)
-
-            evidence_retrieval_query = " ".join(
-                filter(
-                    None,
-                    [
-                        working_state.get("current_plot", ""),
-                        working_state.get("current_scene", ""),
-                        " ".join(working_state.get("active_characters", [])),
-                        " ".join(session_window),
-                        " ".join(registry_labels),
-                    ],
-                )
-            )
-            retrieved_docs_for_evidence = runtime._retrieve_memory(
-                story_id=story_runtime["story_id"],
-                query_text=evidence_retrieval_query,
-                stage="unified_vision_analyzer",
-                frame_index=row_index,
-                active_char_ids=working_state.get("active_chars") or [],
-            )
-            if retrieved_docs_for_evidence:
-                used_skills.append("memory_retriever")
-
-            runtime._progress_stage(
-                progress_callback,
-                row_index=row_index,
-                total=len(rows),
-                stage="unified_vision_analyzer",
-            )
-            cancelled = cancel_if_requested("unified_vision_analyzer")
-            if cancelled:
-                return cancelled
-
-            page_visual_reading, classified_text_blocks, evidence_packet = (
-                runtime._run_unified_vision_analyzer(
-                    image_path=image_path,
-                    story_name=story_runtime["story_name"],
-                    frame_index=row_index,
-                    total_frames=len(rows),
-                    story_context=story_runtime["story_context"],
-                    working_state=working_state,
-                    registry=registry,
-                    session_window=session_window,
-                    recent_narrations=recent_narrations,
-                    recent_evidence=runtime._recent_evidence_packets(rows, row_index),
-                    retrieved_docs=retrieved_docs_for_evidence,
-                )
-            )
-            used_skills.append("vision_observer")
-
-            continuity_context = (
-                runtime._build_frame_continuity_context(
-                    rows=rows,
-                    row_index=row_index,
-                    project_context=project_context,
-                )
-                if hasattr(runtime, "_build_frame_continuity_context")
-                else {}
-            )
-            frame_card = runtime._build_frame_card(
-                row_index=row_index,
-                page_visual_reading=page_visual_reading,
-                classified_text_blocks=classified_text_blocks,
-                evidence_packet=evidence_packet,
-                continuity_context=continuity_context,
-            )
-            character_reference_lock = identity_sheet.get("character_reference_lock") or {}
-            focus_reference = runtime._select_frame_focus_reference(
-                frame_card=frame_card,
-                evidence_packet=evidence_packet,
-                working_state=working_state,
-                identity_sheet=identity_sheet,
-            )
-            frame_card["character_reference_lock"] = character_reference_lock
-            frame_card["focus_reference"] = focus_reference
-            text_route = runtime._route_frame_text(
-                frame_card=frame_card,
-                evidence_packet=evidence_packet,
-            )
-            text_route["character_reference_lock"] = character_reference_lock
-            text_route["focus_reference"] = focus_reference
-            evidence_packet = dict(evidence_packet)
-            evidence_packet["frame_card"] = frame_card
-            evidence_packet["text_route"] = text_route
-            evidence_packet["character_reference_lock"] = character_reference_lock
-            evidence_packet["focus_reference"] = focus_reference
-            evidence_packet["frame_writing_mode"] = text_route.get("writing_mode")
-            evidence_packet["rewrite_policy"] = text_route.get("rewrite_policy")
-            used_skills.append("text_story_router")
-
-            # Derive frame facts from evidence packet for later use
-            frame_facts = runtime._derive_frame_facts_from_evidence(evidence_packet, registry)
-            working_state_update = runtime._derive_working_state_update_from_evidence(
-                evidence_packet,
-                registry,
-            )
-            continuity_state = runtime._update_working_state(
-                working_state,
-                row_index=row_index,
-                frame_facts=frame_facts,
-                frame_output={
-                    "working_state_update": working_state_update,
-                    "episodic_fact": evidence_packet.get("episodic_fact")
-                    or evidence_packet.get("key_event"),
-                },
-                character_aliases=character_aliases,
-            )
-
-            runtime._progress_stage(
-                progress_callback,
-                row_index=row_index,
-                total=len(rows),
-                stage="story_narration_writer",
-            )
-            cancelled = cancel_if_requested("story_narrator")
-            if cancelled:
-                return cancelled
-
-            narration_packet_raw = runtime._run_story_narration_writer(
-                enriched_evidence=evidence_packet,
-                story_name=story_runtime["story_name"],
+            vision_packet = runtime._run_comic_ocr_vision(
+                image_path=image_path,
                 frame_index=row_index,
                 total_frames=len(rows),
-                story_context=story_runtime["story_context"],
-                project_context=project_context,
-                identity_sheet=identity_sheet,
-                frame_card=frame_card,
-                text_route=text_route,
-                working_state=continuity_state,
-                recent_narrations=recent_narrations,
-                retrieved_docs=retrieved_docs_for_evidence,
             )
-            used_skills.append("story_narrator")
+            used_skills.append("comic_ocr_vision")
 
-            narration_text = narration_packet_raw.get("narration_text") or ""
-            if not narration_text:
+            runtime._progress_stage(progress_callback, row_index=row_index, total=len(rows), stage="comic_text_final_writer")
+            cancelled = cancel_if_requested("comic_text_final_writer")
+            if cancelled:
+                return cancelled
+
+            text_packet = runtime._run_comic_text_final_writer(
+                frame_index=row_index,
+                total_frames=len(rows),
+                vision_packet=vision_packet,
+                previous_state=continuity_state or {},
+            )
+            used_skills.append("comic_text_final_writer")
+
+            text_final = runtime._format_comic_text_final(
+                frame_index=row_index,
+                narration=text_packet.get("narration"),
+                ocr_quotes=text_packet.get("ocr_quotes"),
+                bridge=text_packet.get("bridge"),
+                fallback_quotes=vision_packet.get("ocr_quotes"),
+            )
+            validation_errors = runtime._validate_comic_text_final(text_final)
+            if validation_errors:
                 from app_backend.adapters.ai.openai_compatible_adapter import AIProviderError
 
                 raise AIProviderError(
-                    "Narration writer không trả ra narration_text hợp lệ.",
-                    error_code="empty_output",
+                    "Text final không hợp lệ: " + " | ".join(validation_errors),
+                    error_code="text_final_validation_failed",
                     retryable=False,
                 )
-            grounding_errors = runtime._validate_frame_grounding(
-                narration_text=narration_text,
-                frame_card=frame_card,
-                text_route=text_route,
-                identity_sheet=identity_sheet,
-            )
-            hard_grounding_errors = [
-                item
-                for item in grounding_errors
-                if item
-                not in {
-                    "missing_required_frame_text",
-                }
-            ]
-            if hard_grounding_errors:
-                from app_backend.adapters.ai.openai_compatible_adapter import AIProviderError
 
-                raise AIProviderError(
-                    "Frame grounding lỗi: " + " | ".join(hard_grounding_errors),
-                    error_code="frame_grounding_validation_failed",
-                    retryable=False,
-                )
             cancelled = cancel_if_requested("before_save")
             if cancelled:
                 return cancelled
-            narration_packet = {
-                "narration_text": narration_text,
-                "composition_mode": narration_packet_raw.get("composition_mode")
-                or "narration_only",
-                "chapter_line": narration_packet_raw.get("chapter_line") or narration_text,
-                "episodic_fact": narration_packet_raw.get("episodic_fact")
-                or evidence_packet.get("episodic_fact")
-                or narration_text,
-                "style_notes": narration_packet_raw.get("style_notes") or "",
-                "references_used": narration_packet_raw.get("references_used") or {},
-                "grounding_errors": grounding_errors,
-                "recap_intent": narration_packet_raw.get("recap_intent") or "",
-                "selected_text_extracts": narration_packet_raw.get("selected_text_extracts") or [],
-                "character_reference_policy": narration_packet_raw.get("character_reference_policy")
-                or "",
-                "model": narration_packet_raw.get("model") or "",
-            }
-            frame_output = {
-                "evidence_packet": evidence_packet,
-                "page_visual_reading": page_visual_reading,
-                "classified_text_blocks": classified_text_blocks,
-                "frame_card": frame_card,
-                "text_route": text_route,
-                "narration_packet": narration_packet,
-                "retrieved_context_count": len(retrieved_docs_for_evidence),
-                "narration_text": narration_text,
-                "draft_narration_text": narration_text,
-                "final_narration_text": narration_text,
-                "chapter_line": narration_packet.get("chapter_line") or narration_text,
-                "episodic_fact": narration_packet.get("episodic_fact")
-                or evidence_packet.get("episodic_fact")
-                or narration_text,
-                "working_state_update": working_state_update,
-                "frame_writing_mode": evidence_packet.get("frame_writing_mode", "mixed"),
-                "rewrite_policy": evidence_packet.get("rewrite_policy", "light_tts_smoothing"),
-                "trace_metadata": evidence_packet.get("trace_metadata", {}),
-                "used_character_refs": narration_packet_raw.get("used_character_refs") or {},
-                "focus_reference": focus_reference,
-            }
 
-            runtime._save_cached_frame_agent_result(
-                row_index,
-                image_signature=image_signature,
-                evidence_packet=evidence_packet,
-                narration_packet=narration_packet,
-            )
-
-            runtime._update_row_text(row_index, narration_text)
+            runtime._update_row_text(row_index, text_final)
             rows[row_index] = runtime.project_manager.get_project_data()[row_index]
 
-            next_state = runtime._update_working_state(
-                working_state,
-                row_index=row_index,
-                frame_facts=frame_facts,
-                frame_output=frame_output,
-                character_aliases=character_aliases,
-            )
-
-            opener_history = [
-                _safe_text(item)
-                for item in next_state.get("opener_history", [])
-                if _safe_text(item)
-            ]
-            opener_used = _safe_text(narration_packet_raw.get("opener_used"))
-            if opener_used:
-                opener_history.append(opener_used)
-            next_state["opener_history"] = opener_history[-10:]
-            chapter_script, chapter_lines = runtime._store_chapter_line(
-                row_index,
-                frame_output.get("chapter_line") or narration_text,
-                next_state,
-                finalize=finalize_chapter,
-            )
-            if finalize_chapter:
-                used_skills.append("chapter_writer")
-            runtime._save_episodic_fact(
-                story_id=story_runtime["story_id"],
-                frame_id=frame_id,
-                fact_text=frame_output.get("episodic_fact") or narration_text,
-                metadata={
-                    "frame_index": row_index,
-                    "frame_number": row_index + 1,
-                    "scene": evidence_packet.get("scene", ""),
-                    "key_event": evidence_packet.get("key_event", ""),
-                    "char_ids": [
-                        _safe_text(item.get("char_id"))
-                        for item in evidence_packet.get("characters_present", [])
-                        if isinstance(item, dict) and _safe_text(item.get("char_id"))
-                    ],
-                    "characters": frame_facts.get("characters", []),
-                    "stage_source": "story_narration_writer",
-                },
-            )
+            updated_state = text_packet.get("updated_state") if isinstance(text_packet.get("updated_state"), dict) else {}
+            flags = []
+            for value in [*(vision_packet.get("flags") or []), *(text_packet.get("flags") or [])]:
+                clean = _safe_text(value)
+                if clean and clean not in flags:
+                    flags.append(clean)
 
             pipeline_state = {
                 "status": "completed",
-                "caption": narration_text,
-                "narration_text": narration_text,
+                "caption": text_final,
+                "narration_text": text_final,
+                "text_final": text_final,
                 "error": "",
                 "stage": "completed",
                 "pipeline_version": runtime.PIPELINE_VERSION,
                 "used_skills": used_skills,
-                "character_registry_snapshot": registry,
-                "project_context_snapshot": runtime._build_project_context_prompt(
-                    project_context, identity_sheet
-                ),
-                "identity_sheet": identity_sheet,
-                "character_reference_lock": character_reference_lock,
-                "focus_reference": focus_reference,
-                "page_visual_reading": page_visual_reading,
-                "classified_text_blocks": classified_text_blocks,
-                "frame_card": frame_card,
-                "text_story_router_decision": text_route,
-                "enriched_evidence": evidence_packet,
-                "evidence_packet": evidence_packet,
-                "narration_packet": narration_packet,
-                "draft_narration_text": narration_text,
-                "final_narration_text": narration_text,
-                "polish_status": "draft",
-                "validation_errors": grounding_errors,
-                "tts_guard": {},
-                "retrieved_context_count": frame_output["retrieved_context_count"],
-                "frame_facts": frame_facts,
-                "character_aliases": character_aliases,
-                "working_state": next_state,
-                "chapter_script": chapter_script,
-                "chapter_script_line": frame_output.get("chapter_line") or narration_text,
+                "visual_summary": vision_packet.get("visual_summary") or "",
+                "ocr_blocks": vision_packet.get("ocr_blocks") or [],
+                "ocr_quotes": text_packet.get("ocr_quotes") or vision_packet.get("ocr_quotes") or [],
+                "bridge": text_packet.get("bridge") or "",
+                "continuity_state": updated_state,
+                "flags": flags,
+                "word_count": len(text_final.split()),
                 "updated_at": _utc_now(),
             }
             runtime._mark_frame_state(row_index, pipeline_state)
-            runtime.logger.info(
-                "story_agent_rebuild:frame_completed row=%s used_skills=%s", row_index, used_skills
-            )
+            runtime.logger.info("comic_narrate:frame_completed row=%s", row_index)
             return {
                 "row_index": row_index,
                 "status": "completed",
-                "caption": narration_text,
-                "text": narration_text,
+                "caption": text_final,
+                "text": text_final,
                 "pipeline_state": pipeline_state,
+                "continuity_state": updated_state,
                 "used_skills": used_skills,
             }
         except Exception as exc:
-            runtime.logger.exception(
-                "story_agent_rebuild:frame_failed row=%s error=%s", row_index, exc
-            )
+            runtime.logger.exception("comic_narrate:frame_failed row=%s error=%s", row_index, exc)
             error_text = str(exc)
             error_code = _safe_text(getattr(exc, "error_code", ""))
-            provider_blocking = runtime._is_provider_blocking_error(
-                f"{error_code} {error_text}".strip()
-            )
+            provider_blocking = runtime._is_provider_blocking_error(f"{error_code} {error_text}".strip())
             pipeline_state = {
                 "status": "failed",
                 "error": error_text,
                 "error_code": error_code,
                 "provider_blocked": provider_blocking,
                 "caption": "",
+                "text_final": "",
                 "stage": "failed",
                 "updated_at": _utc_now(),
             }
@@ -510,8 +248,6 @@ class FrameProcessor:
 
 
 class FrameRetryRunner:
-    """Handles retry/wait/cancel policy around frame processing."""
-
     def __init__(self, runtime: Any) -> None:
         self.runtime = runtime
         self.processor = FrameProcessor(runtime)
@@ -529,6 +265,7 @@ class FrameRetryRunner:
         progress_callback=None,
         finalize_chapter: bool = False,
         cancel_check=None,
+        continuity_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         runtime = self.runtime
         max_retries = runtime._max_frame_error_retries()
@@ -540,18 +277,10 @@ class FrameRetryRunner:
             if attempt > 1:
                 retry_attempt = attempt - 1
                 previous_error = retry_errors[-1] if retry_errors else "unknown_error"
-                runtime.logger.warning(
-                    "story_agent_rebuild:frame_retry row=%s retry=%s/%s attempt=%s/%s error=%s",
-                    row_index,
-                    retry_attempt,
-                    max_retries,
-                    attempt,
-                    max_attempts,
-                    previous_error,
-                )
                 retry_state = {
                     "status": "retrying",
                     "caption": "",
+                    "text_final": "",
                     "error": previous_error,
                     "stage": "retrying",
                     "attempt": attempt,
@@ -593,6 +322,7 @@ class FrameRetryRunner:
                 progress_callback=progress_callback,
                 finalize_chapter=finalize_chapter,
                 cancel_check=cancel_check,
+                continuity_state=continuity_state,
             )
             last_result = result
             status = _safe_text(result.get("status"))
@@ -612,11 +342,6 @@ class FrameRetryRunner:
                 error = _safe_text(pipeline_state.get("error"))
             retry_errors.append(error or "unknown_error")
             if not runtime._frame_error_should_retry(error):
-                runtime.logger.warning(
-                    "story_agent_rebuild:frame_retry_skipped row=%s error=%s",
-                    row_index,
-                    error,
-                )
                 result["provider_blocked"] = runtime._is_provider_blocking_error(error)
                 result["provider_blocked_message"] = runtime._provider_blocked_message(error)
                 if isinstance(pipeline_state, dict):
@@ -637,9 +362,7 @@ class FrameRetryRunner:
                     result["provider_blocked_message"] = runtime._provider_blocked_message(error)
                     if isinstance(pipeline_state, dict):
                         pipeline_state["provider_blocked"] = True
-                        pipeline_state["provider_blocked_message"] = result[
-                            "provider_blocked_message"
-                        ]
+                        pipeline_state["provider_blocked_message"] = result["provider_blocked_message"]
                 return runtime._attach_retry_metadata(
                     row_index=row_index,
                     result=result,
@@ -649,12 +372,11 @@ class FrameRetryRunner:
                     retry_errors=retry_errors,
                 )
             if runtime._is_temporary_provider_error(error):
-                retry_attempt = attempt
                 cancelled = runtime._wait_before_provider_retry(
                     progress_callback=progress_callback,
                     row_index=row_index,
                     total=len(rows),
-                    retry_attempt=retry_attempt,
+                    retry_attempt=attempt,
                     max_retries=max_retries,
                     error=error,
                     cancel_check=cancel_check,

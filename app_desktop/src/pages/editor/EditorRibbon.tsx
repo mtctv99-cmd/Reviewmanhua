@@ -1,6 +1,4 @@
 import React from "react";
-import { BatchSizeSelector } from "../../features/editor/BatchSizeSelector";
-import { VisionChunkSelector } from "../../features/editor/VisionChunkSelector";
 import { ThemeToggle } from "../../components/ui";
 import { RIBBON_TAB_LABELS } from "./editorUtils";
 import type { RibbonTab, ProjectSummary, Frame } from "./editorTypes";
@@ -17,8 +15,6 @@ interface EditorRibbonProps {
   jobLaunchPending: boolean;
   currentProcessingFrameIndex: number | null;
   totalProcessingFrames: number;
-  visionChunkSize: 3 | 5 | 10;
-  writerBatchSize: 25 | 50 | 75 | 100;
   batchRunLabel: string;
   hasAnyFrameText: boolean;
   canRenderVideo: boolean;
@@ -26,8 +22,6 @@ interface EditorRibbonProps {
   isPreviewMode: boolean;
   tools: any[];
   onSaveProject: () => void;
-  onVisionChunkSizeChange: (size: 3 | 5 | 10) => void;
-  onWriterBatchSizeChange: (size: 25 | 50 | 75 | 100) => void;
   onImportFiles: (type: "images" | "text") => void;
   onOpenAISettings: () => void;
   onOpenStoryMemory: () => void;
@@ -58,8 +52,6 @@ export const EditorRibbon = React.memo(function EditorRibbon({
   jobLaunchPending,
   currentProcessingFrameIndex,
   totalProcessingFrames,
-  visionChunkSize,
-  writerBatchSize,
   batchRunLabel,
   hasAnyFrameText,
   canRenderVideo,
@@ -67,8 +59,6 @@ export const EditorRibbon = React.memo(function EditorRibbon({
   isPreviewMode,
   tools,
   onSaveProject,
-  onVisionChunkSizeChange,
-  onWriterBatchSizeChange,
   onImportFiles,
   onOpenAISettings,
   onOpenStoryMemory,
@@ -123,23 +113,11 @@ export const EditorRibbon = React.memo(function EditorRibbon({
           </div>
           <div className="ribbon-group ribbon-group--compact">
             <div className="ribbon-actions">
-              <VisionChunkSelector
-                currentSize={visionChunkSize}
-                onSelect={onVisionChunkSizeChange}
-                disabled={generatorBusy}
-              />
+              <button className="ribbon-button" type="button" disabled title="Chạy hàng loạt dùng pipeline Text Final + OCR bắt buộc">
+                <span>Text Final OCR</span>
+              </button>
             </div>
-            <div className="ribbon-group-label">Vision Chunk</div>
-          </div>
-          <div className="ribbon-group ribbon-group--compact">
-            <div className="ribbon-actions">
-              <BatchSizeSelector
-                currentSize={writerBatchSize}
-                onSelect={onWriterBatchSizeChange}
-                disabled={generatorBusy}
-              />
-            </div>
-            <div className="ribbon-group-label">Writer Batch</div>
+            <div className="ribbon-group-label">Comic2Narrate</div>
           </div>
         </>
       );
@@ -427,7 +405,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                         ? "Chưa có khung nào để chạy."
                         : hasAnyFrameText
                           ? "Project đã có text: bấm để chọn tiếp tục hoặc chạy lại từ đầu."
-                          : "Chạy hàng loạt tạo caption (Ctrl/Cmd+Shift+Enter)"
+                          : "Chạy hàng loạt tạo Text Final TTS + OCR bắt buộc (Ctrl/Cmd+Shift+Enter)"
                   }
                   onClick={onRunBatch}
                 >

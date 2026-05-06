@@ -147,9 +147,9 @@ class StoryAgentRuntime(
     def _max_frame_error_retries(self) -> int:
         return self._safe_runtime_int(
             self.runtime.get("frame_error_retry_attempts"),
-            default=1,
+            default=5,
             min_value=0,
-            max_value=3,
+            max_value=5,
         )
 
     def _quality_retry_attempts(self) -> int:
@@ -358,12 +358,14 @@ class StoryAgentRuntime(
         if not progress_callback:
             return
         safe_total = max(1, total)
+        result_status = _safe_text(frame_result.get("status")) or "completed"
+        phase = "failed" if result_status in {"failed", "error"} else result_status
         progress_callback(
-            f"frame {row_index + 1}/{safe_total} - completed",
+            f"frame {row_index + 1}/{safe_total} - {result_status}",
             int(((row_index + 1) / safe_total) * 100),
             {
-                "phase": "completed",
-                "stage": "frame_completed",
+                "phase": phase,
+                "stage": f"frame_{result_status}",
                 "current": row_index + 1,
                 "current_frame": row_index + 1,
                 "frame_index": row_index,
@@ -373,7 +375,7 @@ class StoryAgentRuntime(
                 "skipped": skipped,
                 "cancelled": cancelled,
                 "frame_result": frame_result,
-                "message": f"frame {row_index + 1}/{safe_total} completed",
+                "message": f"frame {row_index + 1}/{safe_total} {result_status}",
             },
         )
 
@@ -748,9 +750,12 @@ class StoryAgentRuntime(
         story_runtime: dict[str, Any],
         force: bool,
         character_registry: dict[str, Any] | None = None,
+        project_context: dict[str, Any] | None = None,
+        identity_sheet: dict[str, Any] | None = None,
         progress_callback=None,
         finalize_chapter: bool = False,
         cancel_check=None,
+        continuity_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not hasattr(self, "_frame_processor"):
             self._frame_processor = FrameProcessor(self)
@@ -760,9 +765,12 @@ class StoryAgentRuntime(
             story_runtime=story_runtime,
             force=force,
             character_registry=character_registry,
+            project_context=project_context,
+            identity_sheet=identity_sheet,
             progress_callback=progress_callback,
             finalize_chapter=finalize_chapter,
             cancel_check=cancel_check,
+            continuity_state=continuity_state,
         )
 
     def _emit_frame_retry_progress(
@@ -980,6 +988,7 @@ class StoryAgentRuntime(
         progress_callback=None,
         finalize_chapter: bool = False,
         cancel_check=None,
+        continuity_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not hasattr(self, "_frame_retry_runner"):
             self._frame_retry_runner = FrameRetryRunner(self)
@@ -992,6 +1001,7 @@ class StoryAgentRuntime(
             progress_callback=progress_callback,
             finalize_chapter=finalize_chapter,
             cancel_check=cancel_check,
+            continuity_state=continuity_state,
         )
 
     def get_error_frames(self) -> list[int]:
@@ -1040,17 +1050,15 @@ class StoryAgentRuntime(
                 ),
             }
         story_runtime = self._ensure_story_binding()
-        # Registry removed - using Context RAG + recent_narrations
-        character_registry: dict[str, Any] = {"characters": []}
         result = self._process_single_frame_with_retry(
             row_index=frame_index,
             rows=rows,
             story_runtime=story_runtime,
             force=force,
-            character_registry=character_registry,
             progress_callback=progress_callback,
-            finalize_chapter=True,
+            finalize_chapter=False,
             cancel_check=cancel_check,
+            continuity_state={},
         )
         self._emit_progress(progress_callback, current=frame_index + 1, total=len(rows))
         return {
@@ -1093,14 +1101,14 @@ class StoryAgentRuntime(
                 "agent_runtime_state": runtime_payload,
             }
         story_runtime = self._ensure_story_binding()
-        # Registry removed - using Context RAG + recent_narrations
-        character_registry: dict[str, Any] = {"characters": []}
         results: list[dict[str, Any]] = []
+        continuity_state: dict[str, Any] = {}
         completed = 0
         failed = 0
         skipped = 0
         cancelled = 0
         provider_blocked_error = ""
+        batch_error = ""
         self.logger.info(
             "story_agent_rebuild:batch_start total=%s force=%s start=%s",
             total,
@@ -1116,23 +1124,27 @@ class StoryAgentRuntime(
                 rows=rows,
                 story_runtime=story_runtime,
                 force=force,
-                character_registry=character_registry,
                 progress_callback=progress_callback,
                 finalize_chapter=False,
                 cancel_check=cancel_check,
+                continuity_state=continuity_state,
             )
             results.append(result)
             status = _safe_text(result.get("status"))
             if status == "completed":
                 completed += 1
+                next_state = result.get("continuity_state")
+                if isinstance(next_state, dict):
+                    continuity_state = next_state
             elif status.startswith("skipped"):
                 skipped += 1
-            elif status == "failed":
+            elif status in {"failed", "error"}:
                 failed += 1
+                error_text = _safe_text(result.get("error")) or "Frame xử lý thất bại."
                 if self._result_provider_blocked(result):
                     provider_blocked_error = _safe_text(
                         result.get("provider_blocked_message")
-                        or result.get("error")
+                        or error_text
                         or "Provider AI đang không khả dụng."
                     )
                     cancelled = max(0, total - row_index - 1)
@@ -1157,6 +1169,28 @@ class StoryAgentRuntime(
                             },
                         )
                     break
+                retry_attempt = int(result.get("retry_attempt") or result.get("attempt") or 1)
+                max_retry_attempts = int(
+                    result.get("max_retry_attempts") or result.get("max_attempts") or retry_attempt
+                )
+                batch_error = (
+                    f"Frame {row_index + 1} lỗi sau {retry_attempt}/{max_retry_attempts} lần retry: "
+                    f"{error_text}"
+                )
+                cancelled = max(0, total - row_index - 1)
+                if hasattr(self.project_manager, "save_project"):
+                    self.project_manager.save_project()
+                self._emit_frame_completed_progress(
+                    progress_callback,
+                    row_index=row_index,
+                    total=total,
+                    completed=completed,
+                    failed=failed,
+                    skipped=skipped,
+                    cancelled=cancelled,
+                    frame_result=result,
+                )
+                break
             elif status == "cancelled":
                 cancelled = total - row_index
                 break
@@ -1171,18 +1205,13 @@ class StoryAgentRuntime(
                 frame_result=result,
             )
             self._emit_progress(progress_callback, current=row_index + 1, total=total)
-        working_state = self._load_working_state()
-        should_finalize_chapter = completed > 0 and not cancelled and not provider_blocked_error
-        if should_finalize_chapter:
-            self._finalize_chapter_script(working_state)
-        else:
-            self.logger.info(
-                "story_agent_rebuild:chapter_finalize_skipped completed=%s "
-                "cancelled=%s provider_blocked=%s",
-                completed,
-                cancelled,
-                bool(provider_blocked_error),
-            )
+        self.logger.info(
+            "comic_narrate:batch_finished completed=%s skipped=%s failed=%s cancelled=%s",
+            completed,
+            skipped,
+            failed,
+            cancelled,
+        )
         runtime_payload = (
             self.project_manager.get_pipeline_settings().get("agent_runtime_state", {}) or {}
         )
@@ -1193,15 +1222,17 @@ class StoryAgentRuntime(
             "skipped": skipped,
             "cancelled": cancelled,
             "provider_blocked": bool(provider_blocked_error),
-            "error": provider_blocked_error,
+            "error": provider_blocked_error or batch_error,
         }
         self.logger.info("story_agent_rebuild:batch_completed summary=%s", summary)
         result_status = (
-            "failed" if provider_blocked_error else ("cancelled" if cancelled else "completed")
+            "failed"
+            if provider_blocked_error or batch_error
+            else ("cancelled" if cancelled else "completed")
         )
         return {
             "status": result_status,
-            "error": provider_blocked_error,
+            "error": provider_blocked_error or batch_error,
             "provider_blocked": bool(provider_blocked_error),
             "results": results,
             "summary": summary,

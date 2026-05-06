@@ -411,7 +411,7 @@ def test_batch_ignores_legacy_registry_provider_block(monkeypatch):
     assert result["provider_blocked"] is False
     assert result["summary"]["completed"] == 2
     assert result["summary"]["cancelled"] == 0
-    assert finalize_calls["count"] == 1
+    assert finalize_calls["count"] == 0
     assert progress_events[-1][2]["phase"] == "running"
 
 
@@ -496,6 +496,66 @@ def test_batch_stops_after_frame_failure_and_autosaves(monkeypatch):
     assert "Frame 1 lỗi sau 5/5 lần retry" in result["error"]
     assert finalize_calls["count"] == 0
     assert progress_events[-1][2]["stage"] == "frame_failed"
+
+
+def test_batch_treats_error_status_as_failure(monkeypatch):
+    StoryAgentRuntime = _load_story_agent_runtime()
+    runtime = object.__new__(StoryAgentRuntime)
+    runtime.runtime = {}
+    runtime.logger = logging.getLogger("test.story_agent_runtime_retry")
+
+    class FakeProjectManager:
+        def get_project_data(self):
+            return [("missing.png", "", ""), ("frame-1.png", "", "")]
+
+        def get_pipeline_settings(self):
+            return {"agent_runtime_state": {}}
+
+    calls = {"count": 0}
+    progress_events = []
+
+    def process_single_frame_with_retry(**kwargs):
+        calls["count"] += 1
+        return {
+            "row_index": kwargs["row_index"],
+            "status": "error",
+            "caption": "",
+            "text": "",
+            "error": "image_not_found: missing.png",
+            "retry_attempt": 1,
+            "max_retry_attempts": 1,
+            "pipeline_state": {
+                "status": "error",
+                "error": "image_not_found: missing.png",
+            },
+            "used_skills": [],
+        }
+
+    runtime.project_manager = FakeProjectManager()
+    monkeypatch.setattr(
+        runtime,
+        "_ensure_story_binding",
+        lambda: {"story_id": "s1", "story_name": "Story", "project_uid": "p1"},
+    )
+    monkeypatch.setattr(
+        runtime, "_process_single_frame_with_retry", process_single_frame_with_retry
+    )
+    monkeypatch.setattr(runtime, "_load_working_state", lambda: {})
+    monkeypatch.setattr(runtime, "_finalize_chapter_script", lambda _state: None)
+
+    result = runtime.run_batch(
+        force=False,
+        progress_callback=lambda message, percent, detail=None: progress_events.append(
+            (message, percent, detail)
+        ),
+    )
+
+    assert calls["count"] == 1
+    assert result["status"] == "failed"
+    assert result["summary"]["failed"] == 1
+    assert result["summary"]["cancelled"] == 1
+    assert "Frame 1 lỗi sau 1/1 lần retry" in result["error"]
+    assert progress_events[-1][2]["stage"] == "frame_error"
 
 
 def test_character_registry_waits_between_temporary_provider_retries(monkeypatch):
@@ -752,7 +812,7 @@ def test_process_single_frame_honors_cancel_before_ai_stages(monkeypatch):
     )
 
     assert result["status"] == "cancelled"
-    assert result["pipeline_state"]["stage"] == "frame_gatekeeper"
+    assert result["pipeline_state"]["stage"] == "comic_ocr_vision"
     assert states[-1][1]["status"] == "cancelled"
 
 
@@ -776,48 +836,41 @@ def test_process_single_frame_completes_without_legacy_story_text_payload(monkey
     monkeypatch.setattr(
         runtime, "_mark_frame_state", lambda row, state: marked_states.append((row, state))
     )
-    monkeypatch.setattr(runtime, "_load_working_state", lambda: {})
-    monkeypatch.setattr(runtime, "_load_context_window_size", lambda: 3)
-    monkeypatch.setattr(runtime, "_build_session_window", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr(runtime, "_build_recent_narrations", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr(
-        runtime, "_load_cached_frame_agent_result", lambda *_args, **_kwargs: (None, None, "sig")
-    )
-    monkeypatch.setattr(runtime, "_load_character_registry", lambda: {})
-    monkeypatch.setattr(runtime, "_resolve_character_aliases", lambda *_args, **_kwargs: {})
-    monkeypatch.setattr(runtime, "_retrieve_memory", lambda **_kwargs: [])
     monkeypatch.setattr(runtime, "_progress_stage", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(runtime, "_recent_evidence_packets", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(
         runtime,
-        "_run_unified_vision_analyzer",
-        lambda **_kwargs: (
-            {"story_interpretation": {"do_not_assume": []}},
-            [],
-            {
-                "scene": "căn phòng tối",
-                "key_event": "nhân vật nhìn sang bên trái",
-                "characters_present": [],
-                "episodic_fact": "nhân vật phát hiện điều bất thường",
-            },
-        ),
-    )
-    monkeypatch.setattr(
-        runtime, "_derive_frame_facts_from_evidence", lambda *_args, **_kwargs: {"characters": []}
-    )
-    monkeypatch.setattr(
-        runtime,
-        "_run_story_narration_writer",
+        "_run_comic_ocr_vision",
         lambda **_kwargs: {
-            "narration_text": "Nhân vật khựng lại giữa căn phòng tối.",
-            "chapter_line": "Nhân vật khựng lại giữa căn phòng tối.",
-            "episodic_fact": "nhân vật khựng lại",
+            "visual_summary": "Nhân vật khựng lại giữa căn phòng tối.",
+            "ocr_blocks": [
+                {
+                    "raw_text": "Có ai ở đó?",
+                    "translated_text": "Có ai ở đó?",
+                    "type": "dialogue",
+                    "confidence": 0.9,
+                    "order": 1,
+                }
+            ],
+            "ocr_quotes": ["Có ai ở đó?"],
+            "flags": ["OCR_OK"],
         },
     )
-    monkeypatch.setattr(runtime, "_save_cached_frame_agent_result", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(runtime, "_update_row_text", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(runtime, "_store_chapter_line", lambda *_args, **_kwargs: ("", []))
-    monkeypatch.setattr(runtime, "_save_episodic_fact", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        runtime,
+        "_run_comic_text_final_writer",
+        lambda **_kwargs: {
+            "narration": "Nhân vật khựng lại giữa căn phòng tối.",
+            "ocr_quotes": ["Có ai ở đó?"],
+            "bridge": "Không gian im lặng khiến mọi thứ căng hơn",
+            "updated_state": {"last_event": "nhân vật khựng lại"},
+            "flags": [],
+        },
+    )
+    monkeypatch.setattr(
+        runtime,
+        "_update_row_text",
+        lambda row, text: runtime.project_manager.rows.__setitem__(row, ("frame-0.png", "", text)),
+    )
 
     result = runtime._process_single_frame(
         row_index=0,
@@ -833,8 +886,12 @@ def test_process_single_frame_completes_without_legacy_story_text_payload(monkey
     )
 
     assert result["status"] == "completed"
-    assert result["text"] == "Nhân vật khựng lại giữa căn phòng tối."
+    assert result["text"].startswith("[F1] Kể:")
+    assert "OCR:" in result["text"]
+    assert "“Có ai ở đó?”" in result["text"]
+    assert "Nối:" in result["text"]
     assert "story_text_payload" not in result["pipeline_state"]
+    assert result["pipeline_state"]["text_final"] == result["text"]
     assert marked_states[-1][1]["status"] == "completed"
 
 

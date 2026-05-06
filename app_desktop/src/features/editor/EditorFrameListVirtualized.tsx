@@ -129,6 +129,11 @@ const FrameRow = memo(function FrameRow({
     !displayText.trim() && pipelineStatus !== "failed" && !isFrameRunning
       ? getEmptyTextStatusMessage(frame, pipelineStatus)
       : null;
+  const hasTopOverlayStatus =
+    isFrameRunning ||
+    (frame.pipeline_state?.needs_review && frame.pipeline_state?.status !== "failed") ||
+    pipelineStatus === "failed" ||
+    Boolean(emptyTextStatusMessage);
 
   return (
     <div
@@ -241,7 +246,7 @@ const FrameRow = memo(function FrameRow({
           ×
         </button>
         <textarea
-          className="frame-editor-textarea"
+          className={`frame-editor-textarea ${hasTopOverlayStatus ? "has-overlay-status" : ""}`}
           placeholder="Nhập văn bản hoặc chờ AI…"
           value={displayText}
           readOnly={isFrameRunning || isEditingLocked}
@@ -290,7 +295,7 @@ const EditorFrameListVirtualizedComponent = (props: EditorFrameListVirtualizedPr
     }
   }, [selectedFrameIndex, frames.length]);
 
-  const FRAME_ROW_HEIGHT = 400;
+  const FRAME_ROW_HEIGHT = 300;
 
   const Row = ({ index, style }: { index: number; style: CSSProperties }) => {
     const frame = frames[index];

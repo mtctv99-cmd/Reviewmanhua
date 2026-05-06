@@ -28,7 +28,9 @@ class FrameProcessor:
     ) -> dict[str, Any]:
         runtime = self.runtime
         image_path = rows[row_index][0] if len(rows[row_index]) > 0 else None
-        runtime.logger.info("comic_narrate:frame_start row=%s image=%s force=%s", row_index, image_path, force)
+        runtime.logger.info(
+            "comic_narrate:frame_start row=%s image=%s force=%s", row_index, image_path, force
+        )
         runtime._mark_frame_state(
             row_index,
             {"status": "running", "error": "", "stage": "starting", "updated_at": _utc_now()},
@@ -133,7 +135,9 @@ class FrameProcessor:
             return None
 
         try:
-            runtime._progress_stage(progress_callback, row_index=row_index, total=len(rows), stage="comic_ocr_vision")
+            runtime._progress_stage(
+                progress_callback, row_index=row_index, total=len(rows), stage="comic_ocr_vision"
+            )
             cancelled = cancel_if_requested("comic_ocr_vision")
             if cancelled:
                 return cancelled
@@ -145,7 +149,12 @@ class FrameProcessor:
             )
             used_skills.append("comic_ocr_vision")
 
-            runtime._progress_stage(progress_callback, row_index=row_index, total=len(rows), stage="comic_text_final_writer")
+            runtime._progress_stage(
+                progress_callback,
+                row_index=row_index,
+                total=len(rows),
+                stage="comic_text_final_writer",
+            )
             cancelled = cancel_if_requested("comic_text_final_writer")
             if cancelled:
                 return cancelled
@@ -158,14 +167,20 @@ class FrameProcessor:
             )
             used_skills.append("comic_text_final_writer")
 
-            text_final = runtime._format_comic_text_final(
-                frame_index=row_index,
-                narration=text_packet.get("narration"),
-                ocr_quotes=text_packet.get("ocr_quotes"),
-                bridge=text_packet.get("bridge"),
-                fallback_quotes=vision_packet.get("ocr_quotes"),
+            used_ocr_quotes = (
+                text_packet.get("used_ocr_quotes") or vision_packet.get("ocr_quotes") or []
             )
-            validation_errors = runtime._validate_comic_text_final(text_final)
+            text_tts = runtime._compose_comic_text_tts(
+                narration=text_packet.get("text_tts"),
+                ocr_quotes=used_ocr_quotes,
+                text_roles=text_packet.get("text_roles"),
+            )
+            debug_text = runtime._format_comic_debug_text(
+                frame_index=row_index,
+                text_tts=text_tts,
+                used_ocr_quotes=used_ocr_quotes,
+            )
+            validation_errors = runtime._validate_comic_text_tts(text_tts, used_ocr_quotes)
             if validation_errors:
                 from app_backend.adapters.ai.openai_compatible_adapter import AIProviderError
 
@@ -179,10 +194,14 @@ class FrameProcessor:
             if cancelled:
                 return cancelled
 
-            runtime._update_row_text(row_index, text_final)
+            runtime._update_row_text(row_index, text_tts)
             rows[row_index] = runtime.project_manager.get_project_data()[row_index]
 
-            updated_state = text_packet.get("updated_state") if isinstance(text_packet.get("updated_state"), dict) else {}
+            updated_state = (
+                text_packet.get("updated_state")
+                if isinstance(text_packet.get("updated_state"), dict)
+                else {}
+            )
             flags = []
             for value in [*(vision_packet.get("flags") or []), *(text_packet.get("flags") or [])]:
                 clean = _safe_text(value)
@@ -191,20 +210,23 @@ class FrameProcessor:
 
             pipeline_state = {
                 "status": "completed",
-                "caption": text_final,
-                "narration_text": text_final,
-                "text_final": text_final,
+                "caption": text_tts,
+                "narration_text": text_tts,
+                "text_final": text_tts,
+                "text_tts": text_tts,
+                "debug_text": debug_text,
                 "error": "",
                 "stage": "completed",
                 "pipeline_version": runtime.PIPELINE_VERSION,
                 "used_skills": used_skills,
                 "visual_summary": vision_packet.get("visual_summary") or "",
                 "ocr_blocks": vision_packet.get("ocr_blocks") or [],
-                "ocr_quotes": text_packet.get("ocr_quotes") or vision_packet.get("ocr_quotes") or [],
-                "bridge": text_packet.get("bridge") or "",
+                "ocr_quotes": used_ocr_quotes,
+                "text_roles": text_packet.get("text_roles") or [],
+                "character_updates": text_packet.get("character_updates") or [],
                 "continuity_state": updated_state,
                 "flags": flags,
-                "word_count": len(text_final.split()),
+                "word_count": len(text_tts.split()),
                 "updated_at": _utc_now(),
             }
             runtime._mark_frame_state(row_index, pipeline_state)
@@ -212,8 +234,8 @@ class FrameProcessor:
             return {
                 "row_index": row_index,
                 "status": "completed",
-                "caption": text_final,
-                "text": text_final,
+                "caption": text_tts,
+                "text": text_tts,
                 "pipeline_state": pipeline_state,
                 "continuity_state": updated_state,
                 "used_skills": used_skills,
@@ -222,7 +244,9 @@ class FrameProcessor:
             runtime.logger.exception("comic_narrate:frame_failed row=%s error=%s", row_index, exc)
             error_text = str(exc)
             error_code = _safe_text(getattr(exc, "error_code", ""))
-            provider_blocking = runtime._is_provider_blocking_error(f"{error_code} {error_text}".strip())
+            provider_blocking = runtime._is_provider_blocking_error(
+                f"{error_code} {error_text}".strip()
+            )
             pipeline_state = {
                 "status": "failed",
                 "error": error_text,
@@ -362,7 +386,9 @@ class FrameRetryRunner:
                     result["provider_blocked_message"] = runtime._provider_blocked_message(error)
                     if isinstance(pipeline_state, dict):
                         pipeline_state["provider_blocked"] = True
-                        pipeline_state["provider_blocked_message"] = result["provider_blocked_message"]
+                        pipeline_state["provider_blocked_message"] = result[
+                            "provider_blocked_message"
+                        ]
                 return runtime._attach_retry_metadata(
                     row_index=row_index,
                     result=result,

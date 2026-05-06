@@ -46,7 +46,7 @@ class NarrationMixin:
             errors.append(f"chapter_line_too_long:{len(words)}_words")
 
         # Check punctuation (should end with . ! ?)
-        if not chapter_line.rstrip().endswith(('.', '!', '?')):
+        if not chapter_line.rstrip().endswith((".", "!", "?")):
             errors.append("chapter_line_missing_punctuation")
 
         return errors
@@ -473,22 +473,35 @@ class NarrationMixin:
         vision_packet: dict[str, Any],
         previous_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        ocr_blocks = vision_packet.get("ocr_blocks") if isinstance(vision_packet.get("ocr_blocks"), list) else []
+        ocr_blocks = (
+            vision_packet.get("ocr_blocks")
+            if isinstance(vision_packet.get("ocr_blocks"), list)
+            else []
+        )
         ocr_payload = [
             {
                 "text": _safe_text(block.get("translated_text") or block.get("raw_text")),
                 "raw_text": _safe_text(block.get("raw_text")),
                 "type": _safe_text(block.get("type") or "other"),
+                "speaker_hint": _safe_text(block.get("speaker_hint")),
+                "tone": _safe_text(block.get("tone")),
+                "importance": _safe_text(block.get("importance") or "medium"),
+                "writer_strategy": _safe_text(block.get("writer_strategy")),
                 "confidence": block.get("confidence", 0.0),
                 "order": block.get("order", index + 1),
             }
             for index, block in enumerate(ocr_blocks)
-            if isinstance(block, dict) and _safe_text(block.get("translated_text") or block.get("raw_text"))
+            if isinstance(block, dict)
+            and _safe_text(block.get("translated_text") or block.get("raw_text"))
         ]
         system = (
-            "Bạn là writer tạo Text Final tiếng Việt cho TTS video kể truyện manhua. "
-            "Mỗi frame phải ngắn, rõ, có nhịp, và bắt buộc giữ OCR dưới dạng trích dẫn tiếng Việt. "
-            "Không bỏ OCR, không bịa chi tiết quan trọng ngoài ảnh/OCR."
+            "Bạn là biên tập viên lời kể video truyện manhua tiếng Việt cho TTS. "
+            "Output cuối phải nghe như người kể chuyện tự nhiên, không phải log kỹ thuật. "
+            "Hòa OCR vào lời kể theo vai trò text: dialogue đọc như thoại, thought như nội tâm, "
+            "narration_box như mốc dẫn chuyện, system như thông báo hệ thống, sfx thành âm thanh/hành động, "
+            "skill_name làm nổi bật tên chiêu, sign_ui làm bối cảnh. "
+            "Giữ xưng hô nhất quán theo previous_state; tu tiên/huyền huyễn ưu tiên ta/ngươi, tiền bối, sư phụ, đạo hữu. "
+            "Không viết các nhãn OCR, Kể, Nối, [F], khung hình, trong ảnh vào text_tts."
         )
         payload = {
             "frame": frame_index + 1,
@@ -496,22 +509,56 @@ class NarrationMixin:
             "visual_summary": _safe_text(vision_packet.get("visual_summary")),
             "ocr_blocks_sorted": ocr_payload,
             "previous_state": previous_state if isinstance(previous_state, dict) else {},
+            "writer_strategy_by_type": {
+                "dialogue": "Đưa vào như lời thoại có người nói hoặc giọng vang lên.",
+                "thought": "Đưa vào như nội tâm hoặc kể gián tiếp.",
+                "narration_box": "Giữ nội dung chính như mốc dẫn chuyện, nối nhẹ nếu cần.",
+                "system": "Đọc như thông báo hệ thống/bảng trạng thái.",
+                "sfx": "Chuyển thành âm thanh/hành động, không lạm dụng quote.",
+                "skill_name": "Nhấn như tên chiêu/kỹ năng.",
+                "sign_ui": "Dùng làm bối cảnh, không đọc khô nếu không cần.",
+            },
             "constraints": {
                 "language": "vi",
-                "narration_sentences": "1-2",
-                "bridge_sentences": "0-1",
-                "ocr_quotes": "giữ theo lượng text trong frame; tối thiểu 1",
-                "tts_style": "review/kể chuyện mượt, dễ đọc, không dài dòng",
+                "text_tts_sentences": "2-4 câu ngắn, giàu nhịp kể",
+                "must_use_important_ocr": "Dùng đủ OCR high/medium importance; tối thiểu 1 quote nếu frame có chữ.",
+                "tts_style": "lời kể video truyện lôi cuốn, tự nhiên, không dài dòng",
+                "forbidden_text_tts_tokens": [
+                    "[F",
+                    "Kể:",
+                    "OCR:",
+                    "Nối:",
+                    "khung hình",
+                    "trong ảnh",
+                    "text",
+                ],
             },
             "schema_output": {
-                "narration": "1-2 câu kể tiếng Việt, nối được với frame trước.",
-                "ocr_quotes": ["Các câu OCR tiếng Việt đã chọn, giữ đủ ý chính của trang."],
-                "bridge": "0-1 câu nối nhịp, có thể rỗng.",
+                "text_tts": "Đoạn đọc TTS tự nhiên, hòa OCR vào thoại/nội tâm/hệ thống; không có nhãn kỹ thuật.",
+                "used_ocr_quotes": ["Các câu OCR tiếng Việt đã dùng trong text_tts."],
+                "text_roles": [
+                    {
+                        "text": "OCR đã dùng",
+                        "type": "dialogue|thought|narration_box|system|sfx|skill_name|sign_ui|other",
+                        "speaker": "speaker id/hint nếu có",
+                        "rendered_as": "spoken_dialogue|inner_thought|narration_cue|system_notice|action_sound|skill_call|setting_context",
+                    }
+                ],
+                "character_updates": [
+                    {
+                        "id": "character id tạm nếu có",
+                        "name": "tên/cách gọi ổn định",
+                        "narrator_ref_used": "cách gọi đã dùng trong text_tts",
+                        "speech_style": "phong cách nói/xưng hô",
+                    }
+                ],
                 "updated_state": {
-                    "characters": [],
+                    "characters": {},
+                    "relationships": [],
                     "setting": "",
-                    "open_loops": [],
                     "last_event": "",
+                    "tension": "low|medium|high",
+                    "pronoun_memory": {},
                 },
                 "flags": [],
             },
@@ -520,64 +567,113 @@ class NarrationMixin:
             tool_name="story_narration_writer",
             system=system,
             user_payload=payload,
-            temperature=0.25,
-            max_tokens=900,
+            temperature=0.3,
+            max_tokens=1000,
             allow_fallback=True,
         )
-        quotes = raw.get("ocr_quotes") if isinstance(raw.get("ocr_quotes"), list) else []
-        normalized_quotes = self._unique_texts(quotes)
+        quotes = raw.get("used_ocr_quotes") or raw.get("ocr_quotes")
+        normalized_quotes = self._unique_texts(quotes if isinstance(quotes, list) else [])
         if not normalized_quotes:
             normalized_quotes = self._unique_texts([item.get("text") for item in ocr_payload])
+        text_tts = _clean_narration_text(
+            raw.get("text_tts") or raw.get("narration") or raw.get("narration_text")
+        )
+        if not text_tts:
+            text_tts = self._compose_comic_text_tts(
+                narration=vision_packet.get("visual_summary"),
+                ocr_quotes=normalized_quotes,
+                text_roles=[],
+            )
         flags = raw.get("flags") if isinstance(raw.get("flags"), list) else []
+        text_roles = raw.get("text_roles") if isinstance(raw.get("text_roles"), list) else []
+        character_updates = (
+            raw.get("character_updates") if isinstance(raw.get("character_updates"), list) else []
+        )
         return {
-            "narration": _clean_narration_text(raw.get("narration") or raw.get("narration_text") or vision_packet.get("visual_summary")),
-            "ocr_quotes": normalized_quotes,
-            "bridge": _clean_narration_text(raw.get("bridge") or ""),
-            "updated_state": raw.get("updated_state") if isinstance(raw.get("updated_state"), dict) else {},
+            "text_tts": text_tts,
+            "used_ocr_quotes": normalized_quotes,
+            "text_roles": [item for item in text_roles if isinstance(item, dict)],
+            "character_updates": [item for item in character_updates if isinstance(item, dict)],
+            "updated_state": (
+                raw.get("updated_state") if isinstance(raw.get("updated_state"), dict) else {}
+            ),
             "flags": [_safe_text(item) for item in flags if _safe_text(item)],
             "raw_response": raw,
         }
 
-    def _format_comic_text_final(
+    def _compose_comic_text_tts(
         self,
         *,
-        frame_index: int,
         narration: Any,
         ocr_quotes: Any,
-        bridge: Any,
-        fallback_quotes: Any = None,
+        text_roles: Any = None,
     ) -> str:
-        clean_narration = _clean_narration_text(narration) or "Khung truyện tiếp tục với một diễn biến mới."
+        clean_narration = (
+            _clean_narration_text(narration) or "Diễn biến câu chuyện tiếp tục trở nên đáng chú ý."
+        )
         quotes_source = ocr_quotes if isinstance(ocr_quotes, list) else []
-        if not quotes_source and isinstance(fallback_quotes, list):
-            quotes_source = fallback_quotes
         quotes = self._unique_texts([_safe_text(item) for item in quotes_source])
         if not quotes:
             quotes = ["Không đọc rõ chữ trong frame này."]
-        quote_text = " / ".join(f"“{quote}”" for quote in quotes)
-        clean_bridge = _clean_narration_text(bridge)
-        result = f"[F{frame_index + 1}] Kể: {clean_narration}. OCR: {quote_text}."
-        if clean_bridge:
-            result = f"{result} Nối: {clean_bridge}."
-        else:
-            result = f"{result} Nối:"
-        return re.sub(r"\s+", " ", result).replace("..", ".").strip()
+        role_items = text_roles if isinstance(text_roles, list) else []
+        rendered: list[str] = []
+        for index, quote in enumerate(quotes):
+            role = (
+                role_items[index]
+                if index < len(role_items) and isinstance(role_items[index], dict)
+                else {}
+            )
+            role_type = _safe_text(role.get("type") or "dialogue")
+            speaker = _safe_text(role.get("speaker") or role.get("speaker_hint"))
+            if role_type == "system":
+                rendered.append(f"Một thông báo hệ thống vang lên: “{quote}”")
+            elif role_type == "thought":
+                rendered.append(f"Trong lòng nhân vật thoáng hiện lên ý nghĩ: “{quote}”")
+            elif role_type == "sfx":
+                rendered.append(f"Âm thanh “{quote}” bất ngờ vang lên, kéo căng bầu không khí")
+            elif speaker:
+                rendered.append(f"{speaker} cất giọng: “{quote}”")
+            else:
+                rendered.append(f"Một giọng nói vang lên: “{quote}”")
+        return re.sub(r"\s+", " ", f"{clean_narration} {' '.join(rendered)}").strip()
 
-    def _validate_comic_text_final(self, text_final: str) -> list[str]:
+    def _format_comic_debug_text(
+        self,
+        *,
+        frame_index: int,
+        text_tts: Any,
+        used_ocr_quotes: Any,
+    ) -> str:
+        quotes = self._unique_texts(used_ocr_quotes if isinstance(used_ocr_quotes, list) else [])
+        if not quotes:
+            quotes = ["Không đọc rõ chữ trong frame này."]
+        quote_text = " / ".join(f"“{quote}”" for quote in quotes)
+        return re.sub(
+            r"\s+",
+            " ",
+            f"[F{frame_index + 1}] TTS: {_safe_text(text_tts)} OCR_USED: {quote_text}",
+        ).strip()
+
+    def _validate_comic_text_tts(
+        self, text_tts: str, used_ocr_quotes: list[str] | None = None
+    ) -> list[str]:
         errors: list[str] = []
-        value = _safe_text(text_final)
-        if not value.startswith("[F"):
-            errors.append("missing_frame_prefix")
-        if "Kể:" not in value:
-            errors.append("missing_ke_section")
-        if "OCR:" not in value:
-            errors.append("missing_ocr_section")
-        after_ocr = value.split("OCR:", 1)[1] if "OCR:" in value else ""
-        if "“" not in after_ocr or "”" not in after_ocr:
+        value = _safe_text(text_tts)
+        if not value:
+            errors.append("missing_text_tts")
+            return errors
+        lowered = value.lower()
+        forbidden_tokens = ("[f", "kể:", "ocr:", "nối:", "khung hình", "trong ảnh")
+        for token in forbidden_tokens:
+            if token in lowered:
+                errors.append(f"forbidden_tts_label:{token}")
+        if self._contains_cjk_or_hangul(value):
+            errors.append("text_tts_contains_cjk_or_hangul")
+        quotes = self._unique_texts(used_ocr_quotes or [])
+        if quotes and not any(quote and quote in value for quote in quotes):
+            errors.append("missing_used_ocr_quote_in_tts")
+        if not quotes:
             errors.append("missing_ocr_quote")
-        narration_part = value.split("OCR:", 1)[0]
-        if self._contains_cjk_or_hangul(narration_part):
-            errors.append("narration_contains_cjk_or_hangul")
         return errors
 
     def _validate_character_reference_consistency(
@@ -605,7 +701,7 @@ class NarrationMixin:
                 continue
 
             # Check forbidden references
-            forbidden_refs = lock.get('forbidden_refs', [])
+            forbidden_refs = lock.get("forbidden_refs", [])
             if isinstance(forbidden_refs, list):
                 for forbidden in forbidden_refs:
                     forbidden_clean = _safe_text(forbidden).lower()
@@ -615,8 +711,8 @@ class NarrationMixin:
                         )
 
             # Check if using consistent reference
-            first_ref = _safe_text(lock.get('first_reference', '')).lower()
-            short_ref = _safe_text(lock.get('short_reference', '')).lower()
+            first_ref = _safe_text(lock.get("first_reference", "")).lower()
+            short_ref = _safe_text(lock.get("short_reference", "")).lower()
 
             # If character is mentioned, should use locked references
             if first_ref and first_ref in narration_lower:
@@ -654,23 +750,17 @@ class NarrationMixin:
         hard_limit = int(max_chars * 1.2)
 
         if actual_length > hard_limit:
-            errors.append(
-                f"too_long:{actual_length}/{hard_limit} chars (excluding required texts)"
-            )
+            errors.append(f"too_long:{actual_length}/{hard_limit} chars (excluding required texts)")
 
         # Check sentence structure
-        sentences = [s.strip() for s in re.split(r'[.!?]+', narration_text) if s.strip()]
+        sentences = [s.strip() for s in re.split(r"[.!?]+", narration_text) if s.strip()]
 
         if len(sentences) > 3:
-            errors.append(
-                f"too_many_sentences:{len(sentences)} (recommend max 2-3 per frame)"
-            )
+            errors.append(f"too_many_sentences:{len(sentences)} (recommend max 2-3 per frame)")
 
         # Check for overly long sentences
         for i, sentence in enumerate(sentences):
             if len(sentence) > 150:
-                errors.append(
-                    f"sentence_{i}_too_long:{len(sentence)} chars"
-                )
+                errors.append(f"sentence_{i}_too_long:{len(sentence)} chars")
 
         return errors

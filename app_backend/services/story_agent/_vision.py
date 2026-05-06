@@ -561,7 +561,11 @@ class VisionMixin:
                     {
                         "raw_text": "Text gốc đọc được trong ảnh.",
                         "translated_text": "Bản tiếng Việt để đọc TTS/trích OCR.",
-                        "type": "dialogue|caption|thought|system|sfx|other",
+                        "type": "dialogue|thought|narration_box|system|sfx|skill_name|sign_ui|other",
+                        "speaker_hint": "ai có khả năng đang nói, có thể rỗng",
+                        "tone": "cảm xúc/giọng điệu: đe dọa, hoảng hốt, lạnh lùng...",
+                        "importance": "high|medium|low",
+                        "writer_strategy": "render_as_spoken_dialogue|render_as_inner_thought|keep_as_narration_cue|render_as_system_notice|convert_sfx_to_action|highlight_skill_name|use_as_setting_context",
                         "confidence": 0.0,
                         "order": 1,
                     }
@@ -577,19 +581,46 @@ class VisionMixin:
             temperature=0.1,
             max_tokens=1800,
         )
-        blocks_raw = data.get("ocr_blocks") or data.get("text_blocks") or data.get("classified_text_blocks") or []
+        blocks_raw = (
+            data.get("ocr_blocks")
+            or data.get("text_blocks")
+            or data.get("classified_text_blocks")
+            or []
+        )
         ocr_blocks: list[dict[str, Any]] = []
         for index, block in enumerate(blocks_raw if isinstance(blocks_raw, list) else []):
             if not isinstance(block, dict):
                 continue
             raw_text = _safe_text(block.get("raw_text") or block.get("raw") or block.get("text"))
             translated_text = _safe_text(
-                block.get("translated_text") or block.get("content") or block.get("translated") or raw_text
+                block.get("translated_text")
+                or block.get("content")
+                or block.get("translated")
+                or raw_text
             )
             if not raw_text and not translated_text:
                 continue
-            block_type = _safe_text(block.get("type") or block.get("story_role") or "dialogue").lower()
-            if block_type not in {"dialogue", "caption", "thought", "system", "sfx", "other"}:
+            block_type = _safe_text(
+                block.get("type") or block.get("story_role") or "dialogue"
+            ).lower()
+            aliases = {
+                "caption": "narration_box",
+                "narration": "narration_box",
+                "skill": "skill_name",
+                "sign": "sign_ui",
+            }
+            block_type = aliases.get(block_type, block_type)
+            allowed_types = {
+                "dialogue",
+                "thought",
+                "narration_box",
+                "system",
+                "sfx",
+                "skill_name",
+                "sign_ui",
+                "other",
+            }
+            if block_type not in allowed_types:
                 block_type = "other"
             try:
                 confidence = float(block.get("confidence", 0.75))
@@ -600,12 +631,27 @@ class VisionMixin:
                     "raw_text": raw_text or translated_text,
                     "translated_text": translated_text or raw_text,
                     "type": block_type,
+                    "speaker_hint": _safe_text(
+                        block.get("speaker_hint") or block.get("speaker") or ""
+                    ),
+                    "tone": _safe_text(block.get("tone") or block.get("emotion") or ""),
+                    "importance": _safe_text(block.get("importance") or "medium").lower()
+                    or "medium",
+                    "writer_strategy": _safe_text(
+                        block.get("writer_strategy") or block.get("strategy") or ""
+                    ),
                     "confidence": max(0.0, min(1.0, confidence)),
                     "order": int(block.get("order") or index + 1),
                 }
             )
-        visual_summary = _safe_text(data.get("visual_summary") or data.get("scene_context") or data.get("focus_point"))
-        flags = [_safe_text(item) for item in data.get("flags", []) if _safe_text(item)] if isinstance(data.get("flags"), list) else []
+        visual_summary = _safe_text(
+            data.get("visual_summary") or data.get("scene_context") or data.get("focus_point")
+        )
+        flags = (
+            [_safe_text(item) for item in data.get("flags", []) if _safe_text(item)]
+            if isinstance(data.get("flags"), list)
+            else []
+        )
         if not ocr_blocks:
             fallback = visual_summary or "Không đọc rõ chữ trong frame này."
             ocr_blocks.append(
@@ -613,6 +659,10 @@ class VisionMixin:
                     "raw_text": fallback,
                     "translated_text": fallback,
                     "type": "other",
+                    "speaker_hint": "",
+                    "tone": "unclear",
+                    "importance": "low",
+                    "writer_strategy": "use_as_setting_context",
                     "confidence": 0.0,
                     "order": 1,
                 }

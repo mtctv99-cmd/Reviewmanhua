@@ -1,4 +1,5 @@
 """Quality validation tests for batch processing system."""
+
 from unittest.mock import MagicMock
 
 import pytest
@@ -21,11 +22,11 @@ def mock_runtime():
 def test_quality_character_naming_consistency(mock_runtime):
     """Test character naming consistency validation."""
     character_lock = {
-        'char_1': {
-            'first_reference': 'người đàn ông áo đen',
-            'short_reference': 'anh ta',
-            'forbidden_refs': ['hắn ta', 'lão ta', 'thằng này'],
-            'locked_at_frame': 0,
+        "char_1": {
+            "first_reference": "người đàn ông áo đen",
+            "short_reference": "anh ta",
+            "forbidden_refs": ["hắn ta", "lão ta", "thằng này"],
+            "locked_at_frame": 0,
         }
     }
 
@@ -91,7 +92,7 @@ def test_quality_narration_length_control(mock_runtime):
         required_texts=[],
     )
     assert len(errors) > 0
-    assert any('too_long' in err for err in errors)
+    assert any("too_long" in err for err in errors)
 
     # Test too many sentences
     many_sentences = "Câu một. Câu hai. Câu ba. Câu bốn. Câu năm."
@@ -101,11 +102,12 @@ def test_quality_narration_length_control(mock_runtime):
         required_texts=[],
     )
     assert len(errors) > 0
-    assert any('too_many_sentences' in err for err in errors)
+    assert any("too_many_sentences" in err for err in errors)
 
 
 def test_quality_text_coverage(mock_runtime):
     """Test that required texts are included in narration."""
+
     # Mock _description_char_count to simulate excluding required texts
     def mock_char_count(text, required):
         remaining = len(text)
@@ -127,7 +129,7 @@ def test_quality_text_coverage(mock_runtime):
     )
 
     # Should pass because required text is excluded from length check
-    assert len([e for e in errors if 'too_long' in e]) == 0
+    assert len([e for e in errors if "too_long" in e]) == 0
 
 
 def test_quality_validation_edge_cases(mock_runtime):
@@ -151,11 +153,11 @@ def test_quality_validation_edge_cases(mock_runtime):
 
     # Single character in lock
     single_char_lock = {
-        'char_1': {
-            'first_reference': 'Minh',
-            'short_reference': 'anh',
-            'forbidden_refs': ['hắn'],
-            'locked_at_frame': 0,
+        "char_1": {
+            "first_reference": "Minh",
+            "short_reference": "anh",
+            "forbidden_refs": ["hắn"],
+            "locked_at_frame": 0,
         }
     }
 
@@ -171,11 +173,11 @@ def test_quality_validation_summary(mock_runtime):
     """Summary test - verify all quality components work together."""
     # Character naming
     character_lock = {
-        'char_1': {
-            'first_reference': 'Minh',
-            'short_reference': 'anh ta',
-            'forbidden_refs': ['hắn ta'],
-            'locked_at_frame': 0,
+        "char_1": {
+            "first_reference": "Minh",
+            "short_reference": "anh ta",
+            "forbidden_refs": ["hắn ta"],
+            "locked_at_frame": 0,
         }
     }
 
@@ -196,16 +198,15 @@ def test_quality_validation_summary(mock_runtime):
     )
     assert len(errors) == 0
 
-    text_final = mock_runtime._format_comic_text_final(
-        frame_index=0,
+    text_tts = mock_runtime._compose_comic_text_tts(
         narration="Anh ta đứng im trong bóng tối.",
         ocr_quotes=["Có ai ở đó?"],
-        bridge="Không gian im lặng kéo dài",
-        fallback_quotes=[],
+        text_roles=[{"type": "dialogue", "speaker": "một giọng nói"}],
     )
-    assert not mock_runtime._validate_comic_text_final(text_final)
-    assert text_final.startswith("[F1] Kể:")
-    assert "OCR:" in text_final
-    assert "Nối:" in text_final
+    assert not mock_runtime._validate_comic_text_tts(text_tts, ["Có ai ở đó?"])
+    assert "“Có ai ở đó?”" in text_tts
+    assert "OCR:" not in text_tts
+    assert "Kể:" not in text_tts
+    assert "Nối:" not in text_tts
 
     print("\n[OK] All quality validation checks passed!")

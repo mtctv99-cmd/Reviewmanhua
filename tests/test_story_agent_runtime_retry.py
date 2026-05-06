@@ -859,9 +859,12 @@ def test_process_single_frame_completes_without_legacy_story_text_payload(monkey
         runtime,
         "_run_comic_text_final_writer",
         lambda **_kwargs: {
-            "narration": "Nhân vật khựng lại giữa căn phòng tối.",
-            "ocr_quotes": ["Có ai ở đó?"],
-            "bridge": "Không gian im lặng khiến mọi thứ căng hơn",
+            "text_tts": "Nhân vật khựng lại giữa căn phòng tối. Một giọng nói vang lên: “Có ai ở đó?” Không gian im lặng khiến mọi thứ căng hơn.",
+            "used_ocr_quotes": ["Có ai ở đó?"],
+            "text_roles": [
+                {"text": "Có ai ở đó?", "type": "dialogue", "rendered_as": "spoken_dialogue"}
+            ],
+            "character_updates": [],
             "updated_state": {"last_event": "nhân vật khựng lại"},
             "flags": [],
         },
@@ -886,12 +889,14 @@ def test_process_single_frame_completes_without_legacy_story_text_payload(monkey
     )
 
     assert result["status"] == "completed"
-    assert result["text"].startswith("[F1] Kể:")
-    assert "OCR:" in result["text"]
+    assert not result["text"].startswith("[F1]")
+    assert "OCR:" not in result["text"]
+    assert "Kể:" not in result["text"]
+    assert "Nối:" not in result["text"]
     assert "“Có ai ở đó?”" in result["text"]
-    assert "Nối:" in result["text"]
     assert "story_text_payload" not in result["pipeline_state"]
-    assert result["pipeline_state"]["text_final"] == result["text"]
+    assert result["pipeline_state"]["text_tts"] == result["text"]
+    assert result["pipeline_state"]["debug_text"].startswith("[F1] TTS:")
     assert marked_states[-1][1]["status"] == "completed"
 
 

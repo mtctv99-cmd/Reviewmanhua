@@ -177,11 +177,14 @@ class FrameProcessor:
             working_memory = continuity_state or {}
             character_registry_dict = character_registry or {}
 
+            hard_memory = [d for d in retrieved_docs if _safe_text(d.get("doc_type")).lower() == "story_fact"]
+            uncertain_memory = [d for d in retrieved_docs if _safe_text(d.get("doc_type")).lower() == "uncertain_fact"]
+
             context_packet = runtime._build_context_packet(
                 evidence_packet=evidence_packet,
                 working_memory=working_memory,
-                hard_memory=[],
-                uncertain_memory=[],
+                hard_memory=hard_memory,
+                uncertain_memory=uncertain_memory,
                 style_memory={},
                 retrieved_docs=retrieved_docs,
                 character_registry=character_registry_dict,

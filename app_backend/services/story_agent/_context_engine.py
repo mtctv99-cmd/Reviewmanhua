@@ -946,6 +946,131 @@ class ContextEngineMixin:
             flags.append("LOW_OCR_CONFIDENCE")
         return flags
 
+    # -- Must Include / Must Avoid ------------------------------------------
+
+    def _build_must_include(
+        self,
+        evidence_packet: dict[str, Any],
+        salience_threshold: int = 6,
+    ) -> list[str]:
+        results: list[str] = []
+        ocr_blocks = evidence_packet.get("ocr_blocks") or []
+        if isinstance(ocr_blocks, list):
+            for block in ocr_blocks:
+                if not isinstance(block, dict):
+                    continue
+                score = int(block.get("salience_score") or 0)
+                if score >= salience_threshold:
+                    text = _safe_text(block.get("translated_text") or block.get("raw_text", ""))
+                    if text:
+                        results.append(text)
+
+        visual_event = _safe_text(evidence_packet.get("visual_event", ""))
+        if visual_event and salience_threshold <= 5:
+            results.append(visual_event)
+
+        return results
+
+    def _build_must_avoid(
+        self,
+        evidence_packet: dict[str, Any],
+        uncertain_memory: list[dict[str, Any]],
+        resolved_characters: list[dict[str, Any]],
+    ) -> list[str]:
+        avoid: list[str] = []
+        do_not_assume = evidence_packet.get("do_not_assume") or []
+        if isinstance(do_not_assume, list):
+            for item in do_not_assume:
+                avoid.append(_safe_text(item))
+
+        for fact in uncertain_memory:
+            if isinstance(fact, dict):
+                content = _safe_text(fact.get("content", ""))
+                if content:
+                    avoid.append(content)
+
+        for char in resolved_characters:
+            if isinstance(char, dict) and char.get("usage_rule") == "describe_only":
+                name = _safe_text(char.get("display_name", ""))
+                if name:
+                    avoid.append(name)
+
+        return list(set(avoid))
+
+    # -- Continuity & Threads -----------------------------------------------
+
+    def _resolve_continuity_line(
+        self,
+        frame_role: str,
+        working_memory: dict[str, Any],
+        evidence_packet: dict[str, Any],
+    ) -> str:
+        last_event = _safe_text(working_memory.get("last_event", ""))
+        current_scene = _safe_text(working_memory.get("current_scene", ""))
+        visual_event = _safe_text(
+            evidence_packet.get("visual_event") or evidence_packet.get("key_event", "")
+        )
+
+        if not last_event:
+            return f"Bối cảnh tại {current_scene}. {visual_event}"
+
+        if frame_role == "transition":
+            return f"Chuyển cảnh từ {last_event} sang {visual_event}."
+
+        return f"Tiếp nối {last_event}, hiện tại {visual_event}."
+
+    def _update_open_threads(
+        self,
+        current_threads: list[str],
+        evidence_packet: dict[str, Any],
+        frame_role: str,
+    ) -> list[str]:
+        threads = list(current_threads)
+        visual_event = _safe_text(evidence_packet.get("visual_event", "")).lower()
+
+        if "?" in visual_event or "!" in visual_event or any(k in visual_event for k in ["bất ngờ", "bí ẩn", "lạ"]):
+            threads.append(visual_event[:60])
+
+        ocr_blocks = evidence_packet.get("ocr_blocks") or []
+        if isinstance(ocr_blocks, list):
+            for block in ocr_blocks:
+                if isinstance(block, dict):
+                    text = _safe_text(block.get("translated_text", "")).lower()
+                    if "?" in text:
+                        threads.append(text[:60])
+
+        if frame_role == "reveal":
+            if threads:
+                threads.pop(0)
+
+        # Cap at 6, unique
+        seen = set()
+        final_threads = []
+        for t in threads:
+            if t not in seen:
+                seen.add(t)
+                final_threads.append(t)
+
+        return final_threads[:6]
+
+    # -- Salience Scoring ---------------------------------------------------
+
+    def _assign_salience_scores(self, evidence_packet: dict[str, Any]) -> dict[str, Any]:
+        # Cập nhật salience scores cho ocr_blocks trong evidence_packet
+        ocr_blocks = evidence_packet.get("ocr_blocks") or []
+        if isinstance(ocr_blocks, list):
+            for block in ocr_blocks:
+                if not isinstance(block, dict):
+                    continue
+                btype = _safe_text(block.get("type", "")).lower()
+                score = _SALIENCE_MAP.get(btype, 3)
+                importance = _safe_text(block.get("importance", "")).lower()
+                if importance == "high":
+                    score += 2
+                block["salience_score"] = min(10, score)
+
+        return evidence_packet
+
 
 # ---------------------------------------------------------------------------
 # FinalCheckMixin

@@ -20,6 +20,7 @@ from app_backend.services.story_agent._ai_client import (
 )
 from app_backend.services.story_agent._ai_client import _tool_model as shared_tool_model
 from app_backend.services.story_agent._cache import CacheMixin
+from app_backend.services.story_agent._context_engine import ContextEngineMixin, FinalCheckMixin
 from app_backend.services.story_agent._evidence import EvidenceMixin
 from app_backend.services.story_agent._frame import FrameProcessor, FrameRetryRunner
 from app_backend.services.story_agent._image_utils import _image_signature as shared_image_signature
@@ -51,6 +52,8 @@ from app_backend.services.story_agent._retry_policy import (
 )
 from app_backend.services.story_agent._state import (
     WorkingStateMixin,
+)
+from app_backend.services.story_agent._state import (
     _build_chapter_script as shared_build_chapter_script,
 )
 from app_backend.services.story_agent._state import (
@@ -92,6 +95,8 @@ class StoryAgentRuntime(
     VisionMixin,
     EvidenceMixin,
     NarrationMixin,
+    ContextEngineMixin,
+    FinalCheckMixin,
     TtsGuardMixin,
     CacheMixin,
 ):
@@ -281,11 +286,10 @@ class StoryAgentRuntime(
             tool_model_fn=self._tool_model,
             fallback_candidates_fn=self._fallback_candidates,
             ai_image_profiles_fn=self._ai_image_profiles,
-            build_chat_content_fn=lambda payload, paths, *, max_side, quality: self._build_chat_content(
-                payload,
-                paths,
-                max_side=max_side,
-                quality=quality,
+            build_chat_content_fn=(
+                lambda payload, paths, *, max_side, quality: self._build_chat_content(
+                    payload, paths, max_side=max_side, quality=quality
+                )
             ),
         )
 
@@ -1102,7 +1106,7 @@ class StoryAgentRuntime(
             }
         story_runtime = self._ensure_story_binding()
         results: list[dict[str, Any]] = []
-        continuity_state: dict[str, Any] = {}
+        continuity_state: dict[str, Any] = self._load_working_state()
         completed = 0
         failed = 0
         skipped = 0
@@ -1133,9 +1137,20 @@ class StoryAgentRuntime(
             status = _safe_text(result.get("status"))
             if status == "completed":
                 completed += 1
-                next_state = result.get("continuity_state")
-                if isinstance(next_state, dict):
-                    continuity_state = next_state
+                # T7: Cập nhật full working_state sau mỗi frame
+                frame_output = result.get("pipeline_state") or {}
+                evidence_packet = frame_output.get("evidence_packet") or {}
+                character_aliases = continuity_state.get("character_aliases", {})
+                continuity_state = self._update_working_state(
+                    continuity_state,
+                    row_index=row_index,
+                    frame_facts=evidence_packet,
+                    frame_output=frame_output,
+                    character_aliases=character_aliases,
+                )
+                # Persist working state mỗi 5 frames
+                if completed % 5 == 0:
+                    self._save_working_state(continuity_state)
             elif status.startswith("skipped"):
                 skipped += 1
             elif status in {"failed", "error"}:
@@ -1173,10 +1188,8 @@ class StoryAgentRuntime(
                 max_retry_attempts = int(
                     result.get("max_retry_attempts") or result.get("max_attempts") or retry_attempt
                 )
-                batch_error = (
-                    f"Frame {row_index + 1} lỗi sau {retry_attempt}/{max_retry_attempts} lần retry: "
-                    f"{error_text}"
-                )
+                retry_info = f"{retry_attempt}/{max_retry_attempts} lần retry"
+                batch_error = f"Frame {row_index + 1} lỗi sau {retry_info}: {error_text}"
                 cancelled = max(0, total - row_index - 1)
                 if hasattr(self.project_manager, "save_project"):
                     self.project_manager.save_project()
@@ -1212,6 +1225,9 @@ class StoryAgentRuntime(
             failed,
             cancelled,
         )
+        # T7: Persist working_state cuối batch
+        if completed > 0:
+            self._save_working_state(continuity_state)
         runtime_payload = (
             self.project_manager.get_pipeline_settings().get("agent_runtime_state", {}) or {}
         )

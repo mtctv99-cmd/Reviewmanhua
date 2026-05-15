@@ -40,11 +40,14 @@ def _default_working_state() -> dict[str, Any]:
         "emotional_tone": "",
         "current_conflict": "",
         "open_loops": [],
+        "open_threads": [],          # T7: unresolved story threads, max 6
         "recent_events": [],
         "last_frame_index": 0,
         "current_arc": "",
         "active_chars": [],
         "tension_level": 4,
+        "tension_curve": [],         # T7: list[int] last 10 tension values
+        "consecutive_emphasis_count": 0,  # T7: for tempo anti-repeat logic
         "plot_threads": [],
         "chapter_mood": "building",
         "opener_history": [],
@@ -283,15 +286,19 @@ class WorkingStateMixin:
             "active_characters": [],
             "character_aliases": {},
             "character_reference_memory": {},
+            "character_reference_lock": {},
             "current_scene": "",
             "emotional_tone": "",
             "current_conflict": "",
             "open_loops": [],
+            "open_threads": [],          # T7: unresolved story threads, max 6
             "recent_events": [],
             "last_frame_index": 0,
             "current_arc": "",
             "active_chars": [],
             "tension_level": 4,
+            "tension_curve": [],         # T7: list[int] last 10 tension values
+            "consecutive_emphasis_count": 0,  # T7: for tempo anti-repeat logic
             "plot_threads": [],
             "chapter_mood": "building",
             "opener_history": [],
@@ -299,6 +306,9 @@ class WorkingStateMixin:
             "frames_since_dialogue": 0,
             "last_character_speaking": "",
             "last_key_event": "",
+            "failure_patterns": {},      # T7/Req29: adaptive failure tracking
+            "scene_memory_summary": "",  # T7/Req26: scene memory
+            "arc_memory_threads": [],    # T7/Req26: arc memory
         }
 
     def _load_working_state(self) -> dict[str, Any]:
@@ -352,6 +362,38 @@ class WorkingStateMixin:
                 state["tension_level"] = max(1, min(10, int(state.get("tension_level") or 4)))
             except (TypeError, ValueError):
                 state["tension_level"] = 4
+
+            # T7: Sanitize open_threads (max 6)
+            state["open_threads"] = [
+                _safe_text(item) for item in state.get("open_threads", []) if _safe_text(item)
+            ][:6]
+
+            # T7: Sanitize tension_curve (list[int], last 10)
+            raw_curve = state.get("tension_curve", [])
+            if isinstance(raw_curve, list):
+                sanitized_curve = []
+                for v in raw_curve:
+                    try:
+                        sanitized_curve.append(max(1, min(10, int(v))))
+                    except (TypeError, ValueError):
+                        pass
+                state["tension_curve"] = sanitized_curve[-10:]
+            else:
+                state["tension_curve"] = []
+
+            # T7: Sanitize consecutive_emphasis_count
+            try:
+                state["consecutive_emphasis_count"] = max(
+                    0, int(state.get("consecutive_emphasis_count", 0))
+                )
+            except (TypeError, ValueError):
+                state["consecutive_emphasis_count"] = 0
+
+            # T7/Req29: Sanitize failure_patterns
+            fp = state.get("failure_patterns")
+            if not isinstance(fp, dict):
+                state["failure_patterns"] = {}
+
             return state
         return self._default_working_state()
 
@@ -423,35 +465,24 @@ class WorkingStateMixin:
             active_characters.append(alias or clean_item)
         next_state["active_characters"] = active_characters[:6]
         next_state["character_aliases"] = dict(character_aliases)
-        reference_memory = (
-            next_state.get("character_reference_memory")
-            if isinstance(next_state.get("character_reference_memory"), dict)
-            else {}
-        )
-        focus_reference = (
-            frame_output.get("focus_reference")
-            if isinstance(frame_output.get("focus_reference"), dict)
-            else {}
-        )
-        focus_char_id = _safe_text(focus_reference.get("char_id"))
-        focus_label = _safe_text(
-            focus_reference.get("required_label")
-            or focus_reference.get("short_label")
-            or focus_reference.get("first_label")
-        )
-        if focus_char_id and focus_label:
-            reference_memory[focus_char_id] = focus_label
+
+        # Use _sync_referent_memory for prioritized label management (T10)
         used_character_refs = (
             frame_output.get("used_character_refs")
             if isinstance(frame_output.get("used_character_refs"), dict)
             else {}
         )
-        for char_id, label in used_character_refs.items():
-            clean_char_id = _safe_text(char_id)
-            clean_label = _safe_text(label)
-            if clean_char_id and clean_label:
-                reference_memory[clean_char_id] = clean_label
-        next_state["character_reference_memory"] = dict(reference_memory)
+        resolved_characters = (
+            frame_output.get("resolved_characters")
+            if isinstance(frame_output.get("resolved_characters"), list)
+            else frame_facts.get("resolved_characters", [])
+        )
+        synced_memory = self._sync_referent_memory(
+            working_state=next_state,
+            used_character_refs=used_character_refs,
+            resolved_characters=resolved_characters,
+        )
+        next_state["character_reference_memory"] = synced_memory
         next_state["open_loops"] = [
             _safe_text(item)
             for item in (update.get("open_loops") or next_state.get("open_loops") or [])
@@ -465,6 +496,53 @@ class WorkingStateMixin:
             recent_events.append(latest_event)
         next_state["recent_events"] = recent_events[-8:]
         next_state["last_frame_index"] = row_index + 1
+
+        # --- T7: Update open_threads từ context_packet ---
+        context_packet = (
+            frame_output.get("context_packet")
+            if isinstance(frame_output.get("context_packet"), dict)
+            else {}
+        )
+        if context_packet.get("open_threads"):
+            next_state["open_threads"] = [
+                _safe_text(t)
+                for t in context_packet["open_threads"]
+                if _safe_text(t)
+            ][:6]
+
+        # --- T7: Update tension_curve và consecutive_emphasis_count ---
+        continuity_update = context_packet.get("continuity_state_update", {})
+        if isinstance(continuity_update, dict):
+            new_tension = continuity_update.get("tension_level")
+            if new_tension is not None:
+                try:
+                    new_tension = max(1, min(10, int(new_tension)))
+                except (TypeError, ValueError):
+                    new_tension = next_state.get("tension_level", 4)
+                next_state["tension_level"] = new_tension
+                # Append vào tension_curve, giữ tối đa 10 entries
+                curve = list(next_state.get("tension_curve") or [])
+                curve.append(new_tension)
+                next_state["tension_curve"] = curve[-10:]
+
+        # Update consecutive_emphasis_count dựa trên tempo hiện tại
+        current_tempo = _safe_text(context_packet.get("tempo", ""))
+        if current_tempo == "emphasis":
+            next_state["consecutive_emphasis_count"] = (
+                int(next_state.get("consecutive_emphasis_count", 0)) + 1
+            )
+        else:
+            next_state["consecutive_emphasis_count"] = 0
+
+        # --- T7: Update last_key_event ---
+        main_event = _safe_text(
+            context_packet.get("main_event")
+            or frame_output.get("episodic_fact")
+            or ""
+        )
+        if main_event:
+            next_state["last_key_event"] = main_event[:120]
+
         return next_state
 
     def _build_session_window(
@@ -647,6 +725,85 @@ class WorkingStateMixin:
             self.logger.warning("chapter_writer_failed error=%s", exc)
         return joined_source, clean_lines
 
+    def _sync_referent_memory(
+        self,
+        working_state: dict[str, Any],
+        used_character_refs: dict[str, str],
+        resolved_characters: list[dict[str, Any]],
+    ) -> dict[str, str]:
+        """Đồng bộ character_reference_memory với used_character_refs từ WriterPacket.
+
+        - Nếu char_id đã có trong memory, ưu tiên stored label (không ghi đè).
+        - Nếu char_id chưa có nhưng usage_rule đã lên can_name, lưu narrator_ref.
+        - Nếu usage_rule thay đổi từ describe_only → can_name, update memory.
+        - Xóa refs cho char_id không còn active.
+
+        Args:
+            working_state: Working state hiện tại
+            used_character_refs: Dict char_id -> label từ WriterPacket
+            resolved_characters: Danh sách resolved character dicts từ ContextPacket
+
+        Returns:
+            Updated character_reference_memory dict
+        """
+        current_memory = dict(
+            working_state.get("character_reference_memory")
+            if isinstance(working_state.get("character_reference_memory"), dict)
+            else {}
+        )
+
+        # Build lookup: char_id -> resolved character info
+        resolved_map: dict[str, dict[str, Any]] = {}
+        for rc in resolved_characters:
+            if not isinstance(rc, dict):
+                continue
+            cid = rc.get("character_id") or rc.get("char_id", "")
+            if cid:
+                resolved_map[cid] = rc
+
+        # 1. Update từ used_character_refs (WriterPacket)
+        for char_id, label in used_character_refs.items():
+            clean_id = str(char_id).strip()
+            clean_label = str(label).strip()
+            if not clean_id or not clean_label:
+                continue
+
+            # Nếu đã có trong memory, giữ nguyên
+            if clean_id in current_memory:
+                continue
+
+            # Nếu chưa có, lưu label
+            current_memory[clean_id] = clean_label
+
+        # 2. Update từ resolved characters khi usage_rule thay đổi
+        for char_id, rc in resolved_map.items():
+            if not char_id:
+                continue
+            usage = str(rc.get("usage_rule", "describe_only"))
+            narrator_ref = str(rc.get("narrator_ref", ""))
+            display_name = str(rc.get("display_name", ""))
+
+            already_had = char_id in current_memory
+            if not already_had and usage == "can_name" and narrator_ref:
+                # Chưa có memory, lưu narrator_ref
+                current_memory[char_id] = narrator_ref
+            elif already_had and usage == "can_name" and display_name:
+                # Đã có memory, nhưng nếu memory cũ là describe_only label, upgrade
+                old_label = current_memory[char_id]
+                if (
+                    old_label == rc.get("first_label", old_label)
+                    and display_name
+                    and usage == "can_name"
+                ):
+                    current_memory[char_id] = narrator_ref or display_name
+
+        # 3. Giới hạn kích thước
+        if len(current_memory) > 20:
+            sorted_keys = sorted(current_memory.keys())
+            current_memory = {k: current_memory[k] for k in sorted_keys[-20:]}
+
+        return current_memory
+
     def _build_chapter_reference_lock(
         self,
         vision_results: list[dict],
@@ -674,15 +831,15 @@ class WorkingStateMixin:
         char_appearances = {}  # char_id -> list of descriptions
 
         for vision_data in vision_results:
-            page_visual = vision_data.get('page_visual_reading', {})
+            page_visual = vision_data.get("page_visual_reading", {})
             if not isinstance(page_visual, dict):
                 continue
 
-            characters_visible = page_visual.get('characters_visible', [])
+            characters_visible = page_visual.get("characters_visible", [])
             if not isinstance(characters_visible, list):
                 continue
 
-            frame_index = vision_data.get('frame_index', 0)
+            frame_index = vision_data.get("frame_index", 0)
 
             for char_desc in characters_visible:
                 char_desc_clean = _safe_text(char_desc)
@@ -697,10 +854,12 @@ class WorkingStateMixin:
                 if char_id not in char_appearances:
                     char_appearances[char_id] = []
 
-                char_appearances[char_id].append({
-                    'frame_index': frame_index,
-                    'description': char_desc_clean,
-                })
+                char_appearances[char_id].append(
+                    {
+                        "frame_index": frame_index,
+                        "description": char_desc_clean,
+                    }
+                )
 
         # Build reference lock for each character
         reference_lock = {}
@@ -710,11 +869,11 @@ class WorkingStateMixin:
                 continue
 
             # Sort by frame_index
-            appearances.sort(key=lambda x: x['frame_index'])
+            appearances.sort(key=lambda x: x["frame_index"])
 
             # First appearance description
             first_appearance = appearances[0]
-            first_reference = first_appearance['description']
+            first_reference = first_appearance["description"]
 
             # Generate short reference based on character type
             short_reference = self._generate_short_reference(first_reference, char_id, registry)
@@ -723,10 +882,10 @@ class WorkingStateMixin:
             forbidden_refs = self._generate_forbidden_references(first_reference, char_id, registry)
 
             reference_lock[char_id] = {
-                'first_reference': first_reference,
-                'short_reference': short_reference,
-                'forbidden_refs': forbidden_refs,
-                'locked_at_frame': first_appearance['frame_index'],
+                "first_reference": first_reference,
+                "short_reference": short_reference,
+                "forbidden_refs": forbidden_refs,
+                "locked_at_frame": first_appearance["frame_index"],
             }
 
         return reference_lock
@@ -738,18 +897,18 @@ class WorkingStateMixin:
 
         # Try exact match with canonical name
         for char_id, char_data in char_map.items():
-            canonical = _safe_text(char_data.get('canonical_name', '')).lower()
+            canonical = _safe_text(char_data.get("canonical_name", "")).lower()
             if canonical and canonical in desc_lower:
                 return char_id
 
         # Try match with visual signature keywords
         for char_id, char_data in char_map.items():
-            visual_sig = _safe_text(char_data.get('visual_signature', '')).lower()
+            visual_sig = _safe_text(char_data.get("visual_signature", "")).lower()
             if not visual_sig:
                 continue
 
             # Split visual signature into keywords
-            keywords = [kw.strip() for kw in visual_sig.replace(',', ' ').split() if kw.strip()]
+            keywords = [kw.strip() for kw in visual_sig.replace(",", " ").split() if kw.strip()]
 
             # Check if any keyword matches
             for keyword in keywords:
@@ -763,32 +922,34 @@ class WorkingStateMixin:
         first_ref_lower = first_reference.lower()
 
         # Detect gender/type from first reference
-        if any(word in first_ref_lower for word in ['cô gái', 'cô ấy', 'nữ', 'gái']):
-            return 'cô ấy'
-        elif any(word in first_ref_lower for word in ['chàng trai', 'anh', 'nam', 'trai']):
-            return 'anh ta'
-        elif any(word in first_ref_lower for word in ['người đàn ông', 'ông', 'đàn ông']):
-            return 'anh ta'
-        elif any(word in first_ref_lower for word in ['người phụ nữ', 'bà', 'phụ nữ']):
-            return 'cô ấy'
-        elif any(word in first_ref_lower for word in ['quỷ', 'ma', 'yêu', 'quái']):
-            return 'hắn'
+        if any(word in first_ref_lower for word in ["cô gái", "cô ấy", "nữ", "gái"]):
+            return "cô ấy"
+        elif any(word in first_ref_lower for word in ["chàng trai", "anh", "nam", "trai"]):
+            return "anh ta"
+        elif any(word in first_ref_lower for word in ["người đàn ông", "ông", "đàn ông"]):
+            return "anh ta"
+        elif any(word in first_ref_lower for word in ["người phụ nữ", "bà", "phụ nữ"]):
+            return "cô ấy"
+        elif any(word in first_ref_lower for word in ["quỷ", "ma", "yêu", "quái"]):
+            return "hắn"
         else:
-            return 'người đó'
+            return "người đó"
 
-    def _generate_forbidden_references(self, first_reference: str, char_id: str, registry: dict) -> list[str]:
+    def _generate_forbidden_references(
+        self, first_reference: str, char_id: str, registry: dict
+    ) -> list[str]:
         """Generate forbidden references for character."""
         forbidden = []
         first_ref_lower = first_reference.lower()
 
         # If using polite reference, forbid rude ones
-        if any(word in first_ref_lower for word in ['anh ta', 'cô ấy', 'người đó']):
-            forbidden.extend(['hắn ta', 'lão ta', 'con này', 'thằng này'])
+        if any(word in first_ref_lower for word in ["anh ta", "cô ấy", "người đó"]):
+            forbidden.extend(["hắn ta", "lão ta", "con này", "thằng này"])
 
         # If using specific title, forbid generic ones
-        if 'cô gái' in first_ref_lower:
-            forbidden.extend(['người phụ nữ', 'bà ấy'])
-        elif 'chàng trai' in first_ref_lower:
-            forbidden.extend(['người đàn ông', 'ông ấy'])
+        if "cô gái" in first_ref_lower:
+            forbidden.extend(["người phụ nữ", "bà ấy"])
+        elif "chàng trai" in first_ref_lower:
+            forbidden.extend(["người đàn ông", "ông ấy"])
 
         return forbidden[:6]  # Limit to 6 forbidden refs

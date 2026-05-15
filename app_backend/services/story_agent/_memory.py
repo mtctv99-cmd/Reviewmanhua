@@ -17,7 +17,168 @@ from app_backend.services.story_agent._text_utils import (
 
 
 class MemoryMixin:
-    """Mixin chứa toàn bộ logic memory retrieval và episodic fact storage cho StoryAgentRuntime."""
+    """Mixin chứa toàn bộ logic memory retrieval và episodic fact storage cho StoryAgentRuntime.
+
+    4-tier memory model:
+    - "hard" (memory_tier=hard): confidence >= 0.75, confirmed facts — doc_type story_fact
+    - "uncertain" (memory_tier=uncertain): confidence < 0.75, hypotheses — doc_type uncertain_fact
+    - "style" (memory_tier=style): narration style configuration — doc_type manual_note
+    - "ephemeral" (memory_tier=ephemeral): session-only, trong working_state — không lưu DB
+    """
+
+    _MEMORY_TIER_HARD = "hard"
+    _MEMORY_TIER_UNCERTAIN = "uncertain"
+    _MEMORY_TIER_STYLE = "style"
+    _MEMORY_TIER_EPHEMERAL = "ephemeral"
+    _MEMORY_TIER_CONFIDENCE_THRESHOLD = 0.75
+    _UNCERTAIN_PROMOTION_COUNT = 3
+
+    @staticmethod
+    def _classify_memory_tier(confidence: float) -> str:
+        """Phân loại memory tier dựa trên confidence.
+
+        Args:
+            confidence: Float 0.0-1.0
+
+        Returns:
+            "hard" nếu confidence >= 0.75, "uncertain" nếu 0 < confidence < 0.75,
+            "ephemeral" nếu confidence <= 0.
+        """
+        if confidence <= 0.0:
+            return "ephemeral"
+        if confidence >= MemoryMixin._MEMORY_TIER_CONFIDENCE_THRESHOLD:
+            return "hard"
+        return "uncertain"
+
+    @staticmethod
+    def _doc_type_for_tier(memory_tier: str) -> str:
+        """Map memory_tier -> doc_type cho RAG storage."""
+        mapping = {
+            "hard": "story_fact",
+            "uncertain": "uncertain_fact",
+            "style": "manual_note",
+            "ephemeral": "",  # Không lưu vào RAG
+        }
+        return mapping.get(memory_tier, "uncertain_fact")
+
+    def _save_and_embed(
+        self,
+        *,
+        story_id: str,
+        frame_id: str,
+        content_text: str,
+        memory_tier: str,
+        metadata: dict[str, Any] | None = None,
+        source_kind: str = "writer",
+        entities: list[str] | None = None,
+    ) -> str:
+        """Save memory doc với memory_tier classification + vector embedding.
+
+        memory_tier=ephemeral → skip hoàn toàn (không lưu DB).
+        Các tier khác → xóa doc cũ cùng frame_id+doc_type, lưu mới, embed vector.
+
+        Args:
+            story_id: Story ID
+            frame_id: Frame identifier
+            content_text: Nội dung fact
+            memory_tier: "hard" | "uncertain" | "style" | "ephemeral"
+            metadata: Extra metadata fields
+            source_kind: Nguồn của fact (vision, writer, user, inference)
+            entities: Danh sách entity IDs liên quan
+
+        Returns:
+            doc_id nếu lưu thành công, "" nếu skip hoặc lỗi
+        """
+        if not content_text or memory_tier == "ephemeral":
+            return ""
+
+        doc_type = self._doc_type_for_tier(memory_tier)
+        if not doc_type:
+            return ""
+
+        meta: dict[str, Any] = {
+            "source": self.PIPELINE_VERSION,
+            "memory_tier": memory_tier,
+            "source_kind": source_kind,
+        }
+        if isinstance(metadata, dict):
+            meta.update(metadata)
+
+        if entities:
+            meta["entities"] = [str(e) for e in entities if e]
+
+        try:
+            self.story_context.delete_memory_docs_by_frame(
+                story_id=story_id, frame_id=frame_id, doc_type=doc_type
+            )
+        except Exception as exc:
+            self.logger.warning(
+                "memory_delete_failed frame_id=%s doc_type=%s error=%s",
+                frame_id,
+                doc_type,
+                exc,
+            )
+
+        try:
+            doc_id = self.story_context.add_story_memory_doc(
+                story_id=story_id,
+                doc_type=doc_type,
+                content_text=content_text,
+                metadata=meta,
+                frame_id=frame_id,
+            )
+        except Exception as exc:
+            self.logger.warning("memory_save_failed frame_id=%s error=%s", frame_id, exc)
+            return ""
+
+        if self.embedding_model is None or self._is_fast_preset():
+            return doc_id
+
+        try:
+            vectors = self.embedding_model.embed_texts([content_text])
+            if vectors:
+                self.story_context.upsert_vector_for_doc(
+                    story_id=story_id,
+                    doc_id=doc_id,
+                    chunk_text=content_text,
+                    embedding=vectors[0],
+                    chunk_meta=meta,
+                )
+        except Exception as exc:
+            self.logger.warning("memory_embedding_failed frame_id=%s error=%s", frame_id, exc)
+
+        return doc_id
+
+    def _check_uncertain_promotion(
+        self,
+        *,
+        story_id: str,
+        content_text: str,
+    ) -> bool:
+        """Kiểm tra nếu uncertain fact xuất hiện đủ số lần để promote lên hard.
+
+        Đếm số lượng uncertain_fact docs có content_text tương tự.
+        Nếu >= _UNCERTAIN_PROMOTION_COUNT, trả về True.
+
+        Args:
+            story_id: Story ID
+            content_text: Nội dung fact cần kiểm tra
+
+        Returns:
+            True nên promote, False nếu không
+        """
+        if not content_text:
+            return False
+        try:
+            matching = self.story_context.count_memory_docs(
+                story_id=story_id,
+                doc_type="uncertain_fact",
+                content_contains=content_text[:100],
+            )
+            return matching >= self._UNCERTAIN_PROMOTION_COUNT
+        except Exception as exc:
+            self.logger.warning("uncertain_promotion_check_failed error=%s", exc)
+            return False
 
     def _retrieve_memory(
         self,
@@ -65,10 +226,28 @@ class MemoryMixin:
             mode = str(memory_rag.get("mode") or "story").strip().lower()
             allowed_doc_types: tuple[str, ...] | None = None
             if mode == "strict":
-                allowed_doc_types = ("manual_note", "character_registry", "story_fact")
+                allowed_doc_types = (
+                    "manual_note",
+                    "character_registry",
+                    "story_fact",
+                    "uncertain_fact",
+                )
             elif include_frame_vision:
                 # Include frame_vision docs when requested
-                allowed_doc_types = ("manual_note", "character_registry", "story_fact", "frame_vision")
+                allowed_doc_types = (
+                    "manual_note",
+                    "character_registry",
+                    "story_fact",
+                    "uncertain_fact",
+                    "frame_vision",
+                )
+            else:
+                allowed_doc_types = (
+                    "manual_note",
+                    "character_registry",
+                    "story_fact",
+                    "uncertain_fact",
+                )
             docs = self.story_context.retrieve_story_context(
                 story_id=story_id,
                 query_text=clean_query or "",  # Pass empty string for recency-based retrieval
@@ -106,37 +285,39 @@ class MemoryMixin:
         frame_id: str,
         fact_text: str,
         metadata: dict[str, Any] | None = None,
+        confidence: float = 0.8,
+        entities: list[str] | None = None,
     ):
         clean_fact = _cleanup_final_vietnamese(fact_text)
         if not clean_fact:
             return
-        self.story_context.delete_memory_docs_by_frame(
-            story_id=story_id, frame_id=frame_id, doc_type="story_fact"
-        )
-        meta = {"source": self.PIPELINE_VERSION}
+
+        memory_tier = self._classify_memory_tier(confidence)
+
+        # Kiểm tra promotion uncertain -> hard
+        if memory_tier == "uncertain":
+            if self._check_uncertain_promotion(story_id=story_id, content_text=clean_fact):
+                memory_tier = "hard"
+
+        meta = {}
         if isinstance(metadata, dict):
             meta.update(metadata)
-        doc_id = self.story_context.add_story_memory_doc(
-            story_id=story_id,
-            doc_type="story_fact",
-            content_text=clean_fact,
-            metadata=meta,
-            frame_id=frame_id,
-        )
-        if self.embedding_model is None or self._is_fast_preset():
+
+        # Ephemeral facts: chỉ lưu metadata, không vào RAG
+        if memory_tier == "ephemeral":
+            meta["memory_tier"] = "ephemeral"
+            meta["content_summary"] = clean_fact[:200]
             return
-        try:
-            vectors = self.embedding_model.embed_texts([clean_fact])
-            if vectors:
-                self.story_context.upsert_vector_for_doc(
-                    story_id=story_id,
-                    doc_id=doc_id,
-                    chunk_text=clean_fact,
-                    embedding=vectors[0],
-                    chunk_meta=meta,
-                )
-        except Exception as exc:
-            self.logger.warning("episodic_embedding_failed frame_id=%s error=%s", frame_id, exc)
+
+        self._save_and_embed(
+            story_id=story_id,
+            frame_id=frame_id,
+            content_text=clean_fact,
+            memory_tier=memory_tier,
+            metadata=meta,
+            source_kind="writer",
+            entities=entities,
+        )
 
     def _save_vision_to_rag(
         self,
@@ -151,18 +332,19 @@ class MemoryMixin:
         Args:
             story_id: Story ID
             frame_index: Frame index
-            vision_data: Vision result dict with page_visual_reading, classified_text_blocks, evidence_packet
+            vision_data: Vision result dict with page_visual_reading,
+                classified_text_blocks, evidence_packet
         """
-        page_visual = vision_data.get('page_visual_reading', {})
+        page_visual = vision_data.get("page_visual_reading", {})
         if not isinstance(page_visual, dict):
             return
 
         # Build content text from vision data
-        visual_summary = _safe_text(page_visual.get('visual_summary', ''))
-        setting = _safe_text(page_visual.get('setting', ''))
-        mood = _safe_text(page_visual.get('mood', ''))
-        characters_visible = page_visual.get('characters_visible', [])
-        focus_point = _safe_text(page_visual.get('focus_point', ''))
+        visual_summary = _safe_text(page_visual.get("visual_summary", ""))
+        setting = _safe_text(page_visual.get("setting", ""))
+        mood = _safe_text(page_visual.get("mood", ""))
+        characters_visible = page_visual.get("characters_visible", [])
+        focus_point = _safe_text(page_visual.get("focus_point", ""))
 
         content_parts = []
         if visual_summary:
@@ -222,9 +404,7 @@ class MemoryMixin:
                     chunk_meta=metadata,
                 )
         except Exception as exc:
-            self.logger.warning(
-                f"vision_embedding_failed frame={frame_index} error={exc}"
-            )
+            self.logger.warning(f"vision_embedding_failed frame={frame_index} error={exc}")
 
     async def _save_all_vision_to_rag(
         self,
@@ -248,7 +428,7 @@ class MemoryMixin:
         self.logger.info(f"rag_save:start total={total}")
 
         for i, vision_data in enumerate(vision_results):
-            frame_index = vision_data.get('frame_index', i)
+            frame_index = vision_data.get("frame_index", i)
 
             try:
                 self._save_vision_to_rag(
@@ -257,9 +437,7 @@ class MemoryMixin:
                     vision_data=vision_data,
                 )
             except Exception as exc:
-                self.logger.warning(
-                    f"rag_save:frame_failed frame={frame_index} error={exc}"
-                )
+                self.logger.warning(f"rag_save:frame_failed frame={frame_index} error={exc}")
 
             # Progress callback
             if progress_callback and (i + 1) % 10 == 0:

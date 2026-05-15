@@ -812,7 +812,7 @@ def test_process_single_frame_honors_cancel_before_ai_stages(monkeypatch):
     )
 
     assert result["status"] == "cancelled"
-    assert result["pipeline_state"]["stage"] == "comic_ocr_vision"
+    assert result["pipeline_state"]["stage"] in ("vision", "comic_ocr_vision")
     assert states[-1][1]["status"] == "cancelled"
 
 

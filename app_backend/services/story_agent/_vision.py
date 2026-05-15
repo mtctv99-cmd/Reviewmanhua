@@ -316,11 +316,13 @@ class VisionMixin:
         self,
         *,
         image_path: str,
-        story_name: str,
+        story_name: str = "",
+        genre: str = "",
         frame_index: int,
         total_frames: int,
         story_context: dict[str, Any],
-        working_state: dict[str, Any],
+        working_state: dict[str, Any] | None = None,
+        character_registry: dict[str, Any] | None = None,
         registry: dict[str, Any],
         session_window: list[str],
         recent_narrations: list[str],
@@ -333,13 +335,20 @@ class VisionMixin:
         max_attempts = self._quality_retry_attempts()
 
         # Trích danh sách nhân vật đã biết từ registry để AI nhận diện
+        # Ưu tiên character_registry (tham số mới) nếu có, fallback về registry cũ
+        _char_source = character_registry if character_registry else registry
         registry_hints: list[str] = []
-        for char in registry.get("characters", []):
+        for char in (_char_source or {}).get("characters", []):
             if isinstance(char, dict):
-                label = _safe_text(char.get("canonical_name") or char.get("alias_safe"))
+                label = _safe_text(char.get("alias_safe") or char.get("canonical_name"))
                 sig = _safe_text(char.get("visual_signature"))
                 if label:
                     registry_hints.append(f"{label}: {sig}" if sig else label)
+
+        # Trích current_scene và last_event từ working_state
+        _ws = working_state or {}
+        current_scene = _safe_text(_ws.get("current_scene"))
+        last_event = _safe_text(_ws.get("last_event"))
 
         system = (
             "Bạn là Vision Observer chuyên phân tích trang truyện tranh/manhwa.\n"
@@ -378,7 +387,11 @@ class VisionMixin:
             "stage": "vision_observer",
             "task": "Phân tích ảnh truyện tranh: mô tả cảnh + OCR + phân loại text",
             "frame_info": f"Frame {frame_index + 1}/{total_frames} - '{story_name}'",
+            "story_name": story_name,
+            "genre": genre,
             "known_characters": registry_hints[:8] if registry_hints else [],
+            "current_scene": current_scene,
+            "last_event": last_event,
             "proper_name_policy": _proper_name_translation_policy(),
             "schema_output": {
                 "scene_context": {
@@ -538,34 +551,72 @@ class VisionMixin:
         image_path: str,
         frame_index: int,
         total_frames: int,
+        story_name: str = "",
+        genre: str = "",
+        working_state: dict[str, Any] | None = None,
+        character_registry: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        # Trích known_characters từ character_registry
+        registry_hints: list[str] = []
+        for char in (character_registry or {}).get("characters", []):
+            if isinstance(char, dict):
+                label = _safe_text(char.get("alias_safe") or char.get("canonical_name"))
+                sig = _safe_text(char.get("visual_signature"))
+                if label:
+                    registry_hints.append(f"{label}: {sig}" if sig else label)
+
+        # Trích current_scene và last_event từ working_state
+        _ws = working_state or {}
+        current_scene = _safe_text(_ws.get("current_scene"))
+        last_event = _safe_text(_ws.get("last_event"))
+
         system = (
             "Bạn là OCR/Vision agent cho manhua đã cắt thành từng frame. "
             "Nhiệm vụ chính là trích toàn bộ chữ trong ảnh, dịch/chuẩn hóa sang tiếng Việt, "
             "và mô tả rất ngắn cảnh để writer tạo text final TTS. "
-            "Không bịa nội dung ngoài ảnh. Nếu chữ mờ, vẫn trả phần đọc được và đánh dấu OCR_LOW_CONF."
+            "Không bịa nội dung ngoài ảnh. Nếu chữ mờ, "
+            "vẫn trả phần đọc được và đánh dấu OCR_LOW_CONF."
         )
-        payload = {
+        payload: dict[str, Any] = {
             "task": "OCR + dịch tiếng Việt + mô tả ngắn frame truyện",
             "frame_info": f"Frame {frame_index + 1}/{total_frames}",
+            "story_name": story_name,
+            "genre": genre,
+            "known_characters": registry_hints[:8] if registry_hints else [],
+            "current_scene": current_scene,
+            "last_event": last_event,
             "reading_direction": "manhua_frame",
             "requirements": [
                 "Trích text trong ảnh theo thứ tự đọc tự nhiên của trang manhua đã cắt.",
                 "raw_text giữ gần nguyên văn nguồn; translated_text là tiếng Việt tự nhiên.",
                 "Nếu không chắc, vẫn đưa best_effort text và confidence thấp.",
+                "Xác định nhân vật xuất hiện trong frame (chỉ khi thấy rõ người).",
             ],
             "schema_output": {
                 "visual_summary": "Một câu tiếng Việt ngắn mô tả hành động/cảm xúc chính.",
                 "setting": "Bối cảnh nếu nhìn thấy, có thể rỗng.",
+                "characters_visible": [
+                    "Mô tả ngắn từng nhân vật thấy trong ảnh, "
+                    "VD: 'cô gái tóc tím', 'người đàn ông áo đen'"
+                ],
+                "mood": "Không khí cảnh: căng thẳng, hài hước, u ám...",
+                "focus_point": "Điểm nhấn quan trọng nhất trong frame",
                 "ocr_blocks": [
                     {
                         "raw_text": "Text gốc đọc được trong ảnh.",
                         "translated_text": "Bản tiếng Việt để đọc TTS/trích OCR.",
-                        "type": "dialogue|thought|narration_box|system|sfx|skill_name|sign_ui|other",
+                        "type": (
+                            "dialogue|thought|narration_box|"
+                            "system|sfx|skill_name|sign_ui|other"
+                        ),
                         "speaker_hint": "ai có khả năng đang nói, có thể rỗng",
                         "tone": "cảm xúc/giọng điệu: đe dọa, hoảng hốt, lạnh lùng...",
                         "importance": "high|medium|low",
-                        "writer_strategy": "render_as_spoken_dialogue|render_as_inner_thought|keep_as_narration_cue|render_as_system_notice|convert_sfx_to_action|highlight_skill_name|use_as_setting_context",
+                        "writer_strategy": (
+                            "render_as_spoken_dialogue|render_as_inner_thought|"
+                            "keep_as_narration_cue|render_as_system_notice|"
+                            "convert_sfx_to_action|highlight_skill_name|use_as_setting_context"
+                        ),
                         "confidence": 0.0,
                         "order": 1,
                     }
@@ -647,9 +698,31 @@ class VisionMixin:
         visual_summary = _safe_text(
             data.get("visual_summary") or data.get("scene_context") or data.get("focus_point")
         )
+        mood = _safe_text(
+            data.get("mood") or data.get("scene_context", {}).get("mood")
+            if isinstance(data.get("scene_context"), dict)
+            else ""
+        )
+        focus_point = _safe_text(data.get("focus_point") or "")
+        raw_characters = (
+            data.get("characters_visible")
+            or data.get("scene_context", {}).get("characters_visible")
+            if isinstance(data.get("scene_context"), dict)
+            else []
+        )
+        characters_visible: list[str] = []
+        if isinstance(raw_characters, list):
+            for c in raw_characters:
+                clean = _safe_text(c)
+                if clean:
+                    characters_visible.append(clean)
+        elif isinstance(raw_characters, str) and raw_characters.strip():
+            characters_visible = [raw_characters.strip()]
+
+        flags_raw = data.get("flags") or []
         flags = (
-            [_safe_text(item) for item in data.get("flags", []) if _safe_text(item)]
-            if isinstance(data.get("flags"), list)
+            [_safe_text(item) for item in flags_raw if _safe_text(item)]
+            if isinstance(flags_raw, list)
             else []
         )
         if not ocr_blocks:
@@ -667,7 +740,8 @@ class VisionMixin:
                     "order": 1,
                 }
             )
-            flags.append("OCR_LOW_CONF")
+            if "OCR_LOW_CONF" not in flags:
+                flags.append("OCR_LOW_CONF")
         elif not flags:
             min_conf = min(block.get("confidence", 0.0) for block in ocr_blocks)
             flags.append("OCR_LOW_CONF" if min_conf < 0.45 else "OCR_OK")
@@ -680,8 +754,12 @@ class VisionMixin:
         return {
             "visual_summary": visual_summary,
             "setting": _safe_text(data.get("setting")),
+            "mood": mood,
+            "focus_point": focus_point,
+            "characters_visible": characters_visible,
             "ocr_blocks": ocr_blocks,
             "ocr_quotes": quotes,
             "flags": flags,
+            "frame_index": frame_index,
             "raw_response": data,
         }

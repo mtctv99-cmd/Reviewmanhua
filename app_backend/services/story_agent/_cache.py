@@ -69,3 +69,42 @@ class CacheMixin:
                 "updated_at": _utc_now(),
             },
         )
+
+    # ------------------------------------------------------------------
+    # T9: Vision Cache by image_signature
+    # ------------------------------------------------------------------
+
+    def _get_vision_cache(
+        self, image_signature: str
+    ) -> dict[str, Any] | None:
+        if not image_signature:
+            return None
+        cache = getattr(self, "_vision_cache_store", None)
+        if isinstance(cache, dict):
+            return cache.get(image_signature)
+        return None
+
+    def _set_vision_cache(
+        self, image_signature: str, evidence_packet: dict[str, Any]
+    ) -> None:
+        if not image_signature:
+            return
+        if not hasattr(self, "_vision_cache_store"):
+            self._vision_cache_store = {}
+        self._vision_cache_store[image_signature] = evidence_packet
+
+    def _clear_vision_cache(self) -> None:
+        if hasattr(self, "_vision_cache_store"):
+            self._vision_cache_store = {}
+
+    @staticmethod
+    def _image_signature(image_path: str | None) -> str:
+        if not image_path:
+            return ""
+        try:
+            import hashlib
+
+            with open(image_path, "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+        except Exception:
+            return ""

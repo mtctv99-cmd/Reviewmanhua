@@ -1,3 +1,9 @@
+"""_frame.py — FrameProcessor với pipeline 5-stage: Vision → Context → Writer → FinalCheck → Save.
+
+Tích hợp: vision cache (T9), RAG retrieval (T8), Context Engine (T3),
+context-enriched Writer (T4), role-aware fallback (T5), FinalCheck (T3).
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -29,53 +35,27 @@ class FrameProcessor:
         runtime = self.runtime
         image_path = rows[row_index][0] if len(rows[row_index]) > 0 else None
         runtime.logger.info(
-            "comic_narrate:frame_start row=%s image=%s force=%s", row_index, image_path, force
+            "comic_narrate:frame_start row=%s image=%s force=%s",
+            row_index,
+            image_path,
+            force,
         )
         runtime._mark_frame_state(
             row_index,
-            {"status": "running", "error": "", "stage": "starting", "updated_at": _utc_now()},
+            {
+                "status": "running",
+                "error": "",
+                "stage": "starting",
+                "updated_at": _utc_now(),
+            },
         )
 
         if not image_path:
-            pipeline_state = {
-                "status": "skipped_no_image",
-                "caption": "",
-                "text_final": "",
-                "error": "",
-                "stage": "skipped_no_image",
-                "flags": ["NO_IMAGE"],
-                "updated_at": _utc_now(),
-            }
-            runtime._mark_frame_state(row_index, pipeline_state)
-            return {
-                "row_index": row_index,
-                "status": "skipped_no_image",
-                "caption": "",
-                "text": "",
-                "pipeline_state": pipeline_state,
-                "used_skills": [],
-            }
+            return self._skip_no_image(runtime, row_index)
 
         existing_text = _safe_text(rows[row_index][2] if len(rows[row_index]) > 2 else "")
         if existing_text and not force:
-            pipeline_state = {
-                "status": "skipped_completed",
-                "caption": existing_text,
-                "text_final": existing_text,
-                "narration_text": existing_text,
-                "error": "",
-                "stage": "skipped_completed",
-                "updated_at": _utc_now(),
-            }
-            runtime._mark_frame_state(row_index, pipeline_state)
-            return {
-                "row_index": row_index,
-                "status": "skipped_completed",
-                "caption": existing_text,
-                "text": existing_text,
-                "pipeline_state": pipeline_state,
-                "used_skills": [],
-            }
+            return self._skip_completed(runtime, row_index, existing_text)
 
         project_file = getattr(getattr(runtime, "project_manager", None), "file_path", None)
         if project_file:
@@ -85,31 +65,19 @@ class FrameProcessor:
                 workspace_root=CONFIG.workspace_root,
             )
             if resolved_image is None:
-                pipeline_state = {
-                    "status": "failed",
-                    "caption": "",
-                    "text_final": "",
-                    "error": f"image_not_found: {image_path}",
-                    "stage": "missing_image",
-                    "flags": ["IMAGE_NOT_FOUND"],
-                    "updated_at": _utc_now(),
-                }
-                runtime._mark_frame_state(row_index, pipeline_state)
-                return {
-                    "row_index": row_index,
-                    "status": "failed",
-                    "caption": "",
-                    "text": "",
-                    "error": pipeline_state["error"],
-                    "pipeline_state": pipeline_state,
-                    "used_skills": [],
-                }
+                return self._fail_image_not_found(runtime, row_index, image_path)
             image_path = str(resolved_image)
 
         used_skills: list[str] = []
+        flags: list[str] = []
+        evidence_packet: dict[str, Any] = {}
+        context_packet: dict[str, Any] = {}
+        writer_packet: dict[str, Any] = {}
+        final_check_result: dict[str, Any] = {}
+        text_tts = ""
 
         def cancelled_result(stage: str) -> dict[str, Any]:
-            pipeline_state = {
+            ps = {
                 "status": "cancelled",
                 "caption": "",
                 "text_final": "",
@@ -118,14 +86,14 @@ class FrameProcessor:
                 "used_skills": used_skills[:],
                 "updated_at": _utc_now(),
             }
-            runtime._mark_frame_state(row_index, pipeline_state)
+            runtime._mark_frame_state(row_index, ps)
             return {
                 "row_index": row_index,
                 "status": "cancelled",
                 "caption": "",
                 "text": "",
                 "error": "cancelled",
-                "pipeline_state": pipeline_state,
+                "pipeline_state": ps,
                 "used_skills": used_skills[:],
             }
 
@@ -135,61 +103,206 @@ class FrameProcessor:
             return None
 
         try:
-            runtime._progress_stage(
-                progress_callback, row_index=row_index, total=len(rows), stage="comic_ocr_vision"
-            )
-            cancelled = cancel_if_requested("comic_ocr_vision")
-            if cancelled:
-                return cancelled
-
-            vision_packet = runtime._run_comic_ocr_vision(
-                image_path=image_path,
-                frame_index=row_index,
-                total_frames=len(rows),
-            )
-            used_skills.append("comic_ocr_vision")
-
+            # ------------------------------------------------------------------
+            # Stage 1: Image Signature + Vision Cache Check (T9)
+            # ------------------------------------------------------------------
             runtime._progress_stage(
                 progress_callback,
                 row_index=row_index,
                 total=len(rows),
-                stage="comic_text_final_writer",
+                stage="vision",
             )
-            cancelled = cancel_if_requested("comic_text_final_writer")
+            cancelled = cancel_if_requested("vision")
             if cancelled:
                 return cancelled
 
-            text_packet = runtime._run_comic_text_final_writer(
+            image_signature = runtime._image_signature(image_path)
+            vision_cache_hit = False
+
+            if image_signature and not force:
+                cached = runtime._get_vision_cache(image_signature)
+                if cached:
+                    evidence_packet = cached
+                    vision_cache_hit = True
+                    flags.append("VISION_CACHE_HIT")
+                    runtime.logger.info(
+                        "vision_cache_hit row=%s sig=%s", row_index, image_signature[:12]
+                    )
+
+            if not vision_cache_hit:
+                vision_raw = runtime._run_comic_ocr_vision(
+                    image_path=image_path,
+                    frame_index=row_index,
+                    total_frames=len(rows),
+                )
+                used_skills.append("comic_ocr_vision")
+                evidence_packet = self._build_evidence_from_vision(
+                    vision_raw, row_index, image_signature
+                )
+                if image_signature:
+                    runtime._set_vision_cache(image_signature, evidence_packet)
+                flags.extend(vision_raw.get("flags") or [])
+
+            # ------------------------------------------------------------------
+            # Stage 2: RAG Retrieval (T8) + Context Engine (T3)
+            # ------------------------------------------------------------------
+            runtime._progress_stage(
+                progress_callback,
+                row_index=row_index,
+                total=len(rows),
+                stage="context_engine",
+            )
+            cancelled = cancel_if_requested("context_engine")
+            if cancelled:
+                return cancelled
+
+            retrieved_docs: list[dict[str, Any]] = []
+            if not runtime._is_fast_preset():
+                try:
+                    story_id = self._get_story_id(runtime)
+                    active_char_ids = self._get_active_char_ids(evidence_packet)
+                    query_text = _safe_text(
+                        evidence_packet.get("key_event") or evidence_packet.get("visual_event", "")
+                    )
+                    retrieved_docs = runtime._retrieve_memory(
+                        story_id=story_id,
+                        query_text=query_text,
+                        stage="frame_writer",
+                        frame_index=row_index,
+                        active_char_ids=active_char_ids,
+                    )
+                except Exception as exc:
+                    runtime.logger.warning("rag_retrieve_failed row=%s error=%s", row_index, exc)
+
+            working_memory = continuity_state or {}
+            character_registry_dict = character_registry or {}
+
+            context_packet = runtime._build_context_packet(
+                evidence_packet=evidence_packet,
+                working_memory=working_memory,
+                hard_memory=[],
+                uncertain_memory=[],
+                style_memory={},
+                retrieved_docs=retrieved_docs,
+                character_registry=character_registry_dict,
                 frame_index=row_index,
                 total_frames=len(rows),
-                vision_packet=vision_packet,
-                previous_state=continuity_state or {},
             )
-            used_skills.append("comic_text_final_writer")
+            used_skills.append("context_engine")
 
-            used_ocr_quotes = (
-                text_packet.get("used_ocr_quotes") or vision_packet.get("ocr_quotes") or []
+            # ------------------------------------------------------------------
+            # Stage 3: Writer (AI Call 2) with Context Packet (T4)
+            # ------------------------------------------------------------------
+            runtime._progress_stage(
+                progress_callback,
+                row_index=row_index,
+                total=len(rows),
+                stage="writer",
             )
-            text_tts = runtime._compose_comic_text_tts(
-                narration=text_packet.get("text_tts"),
-                ocr_quotes=used_ocr_quotes,
-                text_roles=text_packet.get("text_roles"),
-            )
-            debug_text = runtime._format_comic_debug_text(
+            cancelled = cancel_if_requested("writer")
+            if cancelled:
+                return cancelled
+
+            recent_narrations = self._get_recent_narrations(runtime, row_index, rows)
+            opener_history = self._build_opener_history(recent_narrations)
+
+            writer_packet = runtime._run_writer_with_context(
                 frame_index=row_index,
-                text_tts=text_tts,
-                used_ocr_quotes=used_ocr_quotes,
+                total_frames=len(rows),
+                evidence_packet=evidence_packet,
+                context_packet=context_packet,
+                retrieved_docs=retrieved_docs,
+                recent_narrations=recent_narrations,
+                opener_history=opener_history,
+                character_registry=character_registry_dict,
             )
-            validation_errors = runtime._validate_comic_text_tts(text_tts, used_ocr_quotes)
-            if validation_errors:
-                from app_backend.adapters.ai.openai_compatible_adapter import AIProviderError
+            used_skills.append("writer")
+            text_tts = writer_packet.get("text_tts", "")
 
-                raise AIProviderError(
-                    "Text final không hợp lệ: " + " | ".join(validation_errors),
-                    error_code="text_final_validation_failed",
-                    retryable=False,
+            # Fallback compose if Writer returned empty (T5)
+            if not text_tts:
+                frame_role = _safe_text(context_packet.get("frame_role", "action"))
+                text_tts = runtime._compose_text_by_role(
+                    frame_role=frame_role,
+                    evidence_packet=evidence_packet,
+                    context_packet=context_packet,
+                    recent_narrations=recent_narrations,
+                    opener_history=opener_history,
                 )
+                writer_packet["text_tts"] = text_tts
+                flags.append("FALLBACK_COMPOSE")
 
+            # ------------------------------------------------------------------
+            # Stage 4: FinalCheck (code-based, no AI)
+            # ------------------------------------------------------------------
+            runtime._progress_stage(
+                progress_callback,
+                row_index=row_index,
+                total=len(rows),
+                stage="final_check",
+            )
+            cancelled = cancel_if_requested("final_check")
+            if cancelled:
+                return cancelled
+
+            final_check_result = runtime._run_final_check(
+                text_tts=text_tts,
+                context_packet=context_packet,
+                opener_history=opener_history,
+                recent_narrations=recent_narrations,
+                repetition_window=8,
+            )
+            used_skills.append("final_check")
+
+            # ------------------------------------------------------------------
+            # Stage 5: AI Repair (AI Call 3) if repairable
+            # ------------------------------------------------------------------
+            repair_attempted = False
+            if final_check_result.get("repairable") and not runtime._is_fast_preset():
+                runtime.logger.info(
+                    "ai_repair:triggered row=%s errors=%s",
+                    row_index,
+                    final_check_result.get("errors", []),
+                )
+                repair_packet = runtime._run_writer_with_context(
+                    frame_index=row_index,
+                    total_frames=len(rows),
+                    evidence_packet=evidence_packet,
+                    context_packet=dict(
+                        context_packet,
+                        must_avoid=context_packet.get("must_avoid", [])
+                        + final_check_result.get("errors", []),
+                    ),
+                    retrieved_docs=retrieved_docs,
+                    recent_narrations=recent_narrations,
+                    opener_history=opener_history,
+                    character_registry=character_registry_dict,
+                )
+                repair_attempted = True
+                repair_text = repair_packet.get("text_tts", "")
+                if repair_text:
+                    repair_check = runtime._run_final_check(
+                        text_tts=repair_text,
+                        context_packet=context_packet,
+                        opener_history=opener_history,
+                        recent_narrations=recent_narrations,
+                        repetition_window=8,
+                    )
+                    if repair_check.get("valid"):
+                        text_tts = repair_text
+                        writer_packet = repair_packet
+                        final_check_result = repair_check
+                        flags.append("AI_REPAIR_SUCCEEDED")
+                    else:
+                        flags.append("AI_REPAIR_FAILED")
+                        final_check_result["needs_human_review"] = True
+
+            if final_check_result.get("needs_human_review"):
+                flags.append("NEEDS_HUMAN_REVIEW")
+
+            # ------------------------------------------------------------------
+            # Save
+            # ------------------------------------------------------------------
             cancelled = cancel_if_requested("before_save")
             if cancelled:
                 return cancelled
@@ -197,16 +310,9 @@ class FrameProcessor:
             runtime._update_row_text(row_index, text_tts)
             rows[row_index] = runtime.project_manager.get_project_data()[row_index]
 
-            updated_state = (
-                text_packet.get("updated_state")
-                if isinstance(text_packet.get("updated_state"), dict)
-                else {}
+            flags = self._dedup_flags(
+                flags + evidence_packet.get("flags", []) + writer_packet.get("flags", [])
             )
-            flags = []
-            for value in [*(vision_packet.get("flags") or []), *(text_packet.get("flags") or [])]:
-                clean = _safe_text(value)
-                if clean and clean not in flags:
-                    flags.append(clean)
 
             pipeline_state = {
                 "status": "completed",
@@ -214,32 +320,43 @@ class FrameProcessor:
                 "narration_text": text_tts,
                 "text_final": text_tts,
                 "text_tts": text_tts,
-                "debug_text": debug_text,
                 "error": "",
                 "stage": "completed",
                 "pipeline_version": runtime.PIPELINE_VERSION,
                 "used_skills": used_skills,
-                "visual_summary": vision_packet.get("visual_summary") or "",
-                "ocr_blocks": vision_packet.get("ocr_blocks") or [],
-                "ocr_quotes": used_ocr_quotes,
-                "text_roles": text_packet.get("text_roles") or [],
-                "character_updates": text_packet.get("character_updates") or [],
-                "continuity_state": updated_state,
+                "image_signature": image_signature or "",
+                "evidence_packet": evidence_packet,
+                "context_packet": context_packet,
+                "writer_packet": writer_packet,
+                "final_check": final_check_result,
+                "memory_updates": {"retrieved_docs_count": len(retrieved_docs)},
+                "visual_summary": evidence_packet.get("visual_event")
+                or evidence_packet.get("key_event", ""),
+                "ocr_blocks": evidence_packet.get("ocr_blocks") or [],
+                "composition_mode": context_packet.get("composition_mode", "narration_only"),
+                "needs_review": final_check_result.get("needs_human_review", False),
                 "flags": flags,
-                "word_count": len(text_tts.split()),
+                "word_count": len(text_tts.split()) if text_tts else 0,
+                "char_count": len(text_tts) if text_tts else 0,
+                "context_distilled": False,
+                "dropped_context_keys": [],
                 "updated_at": _utc_now(),
             }
             runtime._mark_frame_state(row_index, pipeline_state)
-            runtime.logger.info("comic_narrate:frame_completed row=%s", row_index)
+            runtime.logger.info(
+                "comic_narrate:frame_completed row=%s stage=5-stage",
+                row_index,
+            )
             return {
                 "row_index": row_index,
                 "status": "completed",
                 "caption": text_tts,
                 "text": text_tts,
                 "pipeline_state": pipeline_state,
-                "continuity_state": updated_state,
+                "continuity_state": context_packet.get("continuity_state_update", {}),
                 "used_skills": used_skills,
             }
+
         except Exception as exc:
             runtime.logger.exception("comic_narrate:frame_failed row=%s error=%s", row_index, exc)
             error_text = str(exc)
@@ -253,22 +370,271 @@ class FrameProcessor:
                 "error_code": error_code,
                 "provider_blocked": provider_blocking,
                 "caption": "",
-                "text_final": "",
+                "text_final": text_tts,
                 "stage": "failed",
+                "evidence_packet": evidence_packet,
+                "context_packet": context_packet,
+                "writer_packet": writer_packet,
+                "final_check": final_check_result,
+                "flags": flags,
                 "updated_at": _utc_now(),
             }
             runtime._mark_frame_state(row_index, pipeline_state)
             return {
                 "row_index": row_index,
                 "status": "failed",
-                "caption": "",
-                "text": "",
+                "caption": text_tts,
+                "text": text_tts,
                 "error": error_text,
                 "error_code": error_code,
                 "provider_blocked": provider_blocking,
                 "pipeline_state": pipeline_state,
                 "used_skills": used_skills,
             }
+
+    # -- Pipeline helpers ---------------------------------------------------
+
+    def _build_evidence_from_vision(
+        self,
+        vision_raw: dict[str, Any],
+        frame_index: int,
+        image_signature: str,
+    ) -> dict[str, Any]:
+        # Build typed SceneContext
+        scene = {
+            "setting": _safe_text(vision_raw.get("setting", "")),
+            "mood": _safe_text(vision_raw.get("mood", "")),
+            "camera_focus": _safe_text(vision_raw.get("focus_point", "")),
+        }
+
+        # Build typed OcrBlock objects
+        raw_ocr_blocks = vision_raw.get("ocr_blocks") or []
+        ocr_blocks: list[dict[str, Any]] = []
+        for i, block in enumerate(raw_ocr_blocks if isinstance(raw_ocr_blocks, list) else []):
+            if not isinstance(block, dict):
+                continue
+            btype = _safe_text(block.get("type") or block.get("story_role") or "other").lower()
+            ocr_blocks.append(
+                {
+                    "block_id": _safe_text(block.get("block_id")) or f"b{i + 1}",
+                    "raw_text": _safe_text(block.get("raw_text") or block.get("raw", "")),
+                    "translated_text": _safe_text(
+                        block.get("translated_text")
+                        or block.get("content")
+                        or block.get("translated", "")
+                    ),
+                    "type": btype,
+                    "speaker_visual_id": _safe_text(
+                        block.get("speaker_hint") or block.get("speaker", "")
+                    ),
+                    "speaker_character_id": "",
+                    "tone": _safe_text(block.get("tone") or block.get("emotion_cue", "")),
+                    "importance": _safe_text(block.get("importance") or "medium").lower()
+                    or "medium",
+                    "confidence": float(block.get("confidence", 0.75)),
+                    "order": int(block.get("order") or i + 1),
+                    "salience_score": int(block.get("salience_score", 0)),
+                }
+            )
+
+        # Build typed CharacterEvidence objects from raw characters_visible
+        raw_chars = vision_raw.get("characters_visible") or []
+        characters_visible: list[dict[str, Any]] = []
+        for i, char in enumerate(raw_chars if isinstance(raw_chars, list) else []):
+            if isinstance(char, dict):
+                characters_visible.append(
+                    {
+                        "visual_id": _safe_text(
+                            char.get("visual_id") or char.get("entity_id") or f"c{i + 1}"
+                        ),
+                        "matched_character_id": _safe_text(
+                            char.get("matched_character_id") or char.get("char_id", "")
+                        ),
+                        "display_hint": _safe_text(
+                            char.get("display_hint") or char.get("label", "")
+                        ),
+                        "appearance": _safe_text(char.get("appearance", "")),
+                        "action": _safe_text(char.get("action", "")),
+                        "emotion": _safe_text(char.get("emotion") or char.get("expression", "")),
+                        "match_confidence": float(
+                            char.get("match_confidence") or char.get("confidence", 0.0)
+                        ),
+                        "evidence": "",
+                    }
+                )
+            elif isinstance(char, str) and char.strip():
+                characters_visible.append(
+                    {
+                        "visual_id": f"c{i + 1}",
+                        "matched_character_id": "",
+                        "display_hint": char.strip(),
+                        "appearance": "",
+                        "action": "",
+                        "emotion": "",
+                        "match_confidence": 0.0,
+                        "evidence": "",
+                    }
+                )
+
+        flags = vision_raw.get("flags") or []
+        if isinstance(flags, list):
+            flags = [str(f) for f in flags if f]
+        else:
+            flags = []
+
+        visual_event = _safe_text(
+            vision_raw.get("visual_summary") or vision_raw.get("key_event", "")
+        )
+        visual_only_action = _safe_text(vision_raw.get("visual_only_action", ""))
+
+        return {
+            "schema_version": "1.0",
+            "target_key": f"frame-{frame_index}",
+            "frame_index": frame_index,
+            "image_signature": image_signature or "",
+            "visual_event": visual_event,
+            "scene": scene,
+            "characters_visible": characters_visible,
+            "ocr_blocks": ocr_blocks,
+            "visual_only_actions": [visual_only_action] if visual_only_action else [],
+            "uncertainties": [f for f in flags if f.startswith("OCR_LOW_CONF")],
+            "do_not_assume": [],
+            "confidence": 1.0,
+            "flags": flags,
+            "salience_scores": {},
+            "frame_weight": "normal",
+            "inference_level": "none",
+            "key_event": visual_event,
+        }
+
+    def _get_story_id(self, runtime: Any) -> str:
+        try:
+            ctx = runtime.story_context
+            if hasattr(ctx, "get_current_story_id"):
+                return ctx.get_current_story_id()
+            active = getattr(ctx, "_active_story_id", None)
+            if active:
+                return str(active)
+        except Exception:
+            pass
+        return ""
+
+    def _get_active_char_ids(self, evidence_packet: dict[str, Any]) -> list[str]:
+        chars = evidence_packet.get("characters_visible") or []
+        if not isinstance(chars, list):
+            return []
+        ids: list[str] = []
+        for c in chars:
+            if isinstance(c, dict):
+                cid = _safe_text(c.get("matched_character_id") or c.get("char_id", ""))
+                if cid and cid not in ids:
+                    ids.append(cid)
+        return ids
+
+    def _get_recent_narrations(
+        self,
+        runtime: Any,
+        current_index: int,
+        rows: list[tuple[Any, ...]],
+    ) -> list[str]:
+        narrations: list[str] = []
+        start = max(0, current_index - 8)
+        for i in range(start, current_index):
+            try:
+                ps = runtime.project_manager.get_frame_pipeline_state_by_row(i)
+                if isinstance(ps, dict):
+                    text = _safe_text(
+                        ps.get("text_tts") or ps.get("narration_text") or ps.get("caption", "")
+                    )
+                    if text:
+                        narrations.append(text)
+            except Exception:
+                continue
+        return narrations
+
+    def _build_opener_history(self, recent_narrations: list[str]) -> list[str]:
+        openers: list[str] = []
+        for text in recent_narrations:
+            words = text.split()
+            if words:
+                opener = " ".join(words[:4])
+                openers.append(opener)
+        return openers
+
+    @staticmethod
+    def _dedup_flags(flags: list[str]) -> list[str]:
+        seen: set[str] = set()
+        result: list[str] = []
+        for f in flags:
+            clean = _safe_text(f)
+            if clean and clean not in seen:
+                seen.add(clean)
+                result.append(clean)
+        return result
+
+    @staticmethod
+    def _skip_no_image(runtime: Any, row_index: int) -> dict[str, Any]:
+        ps = {
+            "status": "skipped_no_image",
+            "caption": "",
+            "text_final": "",
+            "error": "",
+            "stage": "skipped_no_image",
+            "flags": ["NO_IMAGE"],
+            "updated_at": _utc_now(),
+        }
+        runtime._mark_frame_state(row_index, ps)
+        return {
+            "row_index": row_index,
+            "status": "skipped_no_image",
+            "caption": "",
+            "text": "",
+            "pipeline_state": ps,
+            "used_skills": [],
+        }
+
+    @staticmethod
+    def _skip_completed(runtime: Any, row_index: int, text: str) -> dict[str, Any]:
+        ps = {
+            "status": "skipped_completed",
+            "caption": text,
+            "text_final": text,
+            "narration_text": text,
+            "error": "",
+            "stage": "skipped_completed",
+            "updated_at": _utc_now(),
+        }
+        runtime._mark_frame_state(row_index, ps)
+        return {
+            "row_index": row_index,
+            "status": "skipped_completed",
+            "caption": text,
+            "text": text,
+            "pipeline_state": ps,
+            "used_skills": [],
+        }
+
+    @staticmethod
+    def _fail_image_not_found(runtime: Any, row_index: int, image_path: str) -> dict[str, Any]:
+        ps = {
+            "status": "failed",
+            "caption": "",
+            "text_final": "",
+            "error": f"image_not_found: {image_path}",
+            "stage": "missing_image",
+            "flags": ["IMAGE_NOT_FOUND"],
+            "updated_at": _utc_now(),
+        }
+        runtime._mark_frame_state(row_index, ps)
+        return {
+            "row_index": row_index,
+            "status": "failed",
+            "caption": "",
+            "text": "",
+            "error": ps["error"],
+            "pipeline_state": ps,
+            "used_skills": [],
+        }
 
 
 class FrameRetryRunner:

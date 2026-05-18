@@ -6,7 +6,6 @@ from typing import Any
 from app_backend.services.story_agent._text_utils import (
     _clean_narration_text,
     _proper_name_translation_policy,
-    _safe_confidence,
     _safe_text,
 )
 
@@ -208,6 +207,7 @@ class NarrationMixin:
         packet: dict[str, Any],
         story_context: dict[str, Any] | None,
         recent_narrations: list[str] | None,
+        focus_reference: dict[str, Any] | None = None,
     ) -> list[str]:
         errors: list[str] = []
         narration = _safe_text(packet.get("narration_text"))
@@ -230,6 +230,17 @@ class NarrationMixin:
         for opener in opener_blacklist:
             if _safe_text(opener) and lowered.startswith(_safe_text(opener).lower()):
                 errors.append("blacklisted_opener")
+                break
+        focus = focus_reference if isinstance(focus_reference, dict) else {}
+        required_label = _safe_text(focus.get("required_label"))
+        if required_label and required_label.lower() not in lowered:
+            errors.append("missing_required_focus_reference")
+        forbidden_refs = (
+            focus.get("forbidden_refs") if isinstance(focus.get("forbidden_refs"), list) else []
+        )
+        for forbidden_ref in forbidden_refs:
+            if _safe_text(forbidden_ref) and _safe_text(forbidden_ref).lower() in lowered:
+                errors.append("forbidden_focus_reference")
                 break
         return errors
 
@@ -272,14 +283,13 @@ class NarrationMixin:
         if not must_use and isinstance(route.get("must_use"), list):
             must_use = route.get("must_use") or []
         folded = _safe_text(narration_text).lower()
-        if policy in {"quote_exact", "preserve"}:
-            missing = [
-                _safe_text(item)
-                for item in must_use
-                if _safe_text(item) and _safe_text(item).lower() not in folded
-            ]
-            if missing:
-                errors.append("missing_required_text")
+        missing = [
+            _safe_text(item)
+            for item in must_use
+            if _safe_text(item) and _safe_text(item).lower() not in folded
+        ]
+        if missing:
+            errors.append("missing_required_text")
         if self._non_human_focus_called_as_human(narration_text, enriched_evidence):
             errors.append("non_human_focus_called_as_human")
         return errors
@@ -390,12 +400,21 @@ class NarrationMixin:
                 "khi đọc thành video."
             ),
             "reference_rules": [
-                "Nếu focus_reference.required_label có giá trị, narration_text phải dùng đúng cụm đó.",
+                (
+                    "Nếu focus_reference.required_label có giá trị, narration_text phải dùng "
+                    "đúng cụm đó."
+                ),
                 "Nếu biết tên chắc trong lock thì gọi tên, không thay bằng đại từ.",
                 "Nếu chưa biết tên thì dùng short_label đã khóa sau lần định danh đầu.",
                 "Không dùng đại từ bị liệt kê trong forbidden_refs cho cùng char_id.",
-                "Không viết 'trung niên mặc áo...' mà viết 'người đàn ông áo...' hoặc 'người đàn ông mặc áo...'.",
-                "Có thể dùng móc nối ngắn như 'thấy vậy', 'lúc này', 'chưa dừng lại' nếu đúng mạch.",
+                (
+                    "Không viết 'trung niên mặc áo...' mà viết 'người đàn ông áo...' "
+                    "hoặc 'người đàn ông mặc áo...'."
+                ),
+                (
+                    "Có thể dùng móc nối ngắn như 'thấy vậy', 'lúc này', "
+                    "'chưa dừng lại' nếu đúng mạch."
+                ),
             ],
             "writing_strategy": {
                 "narration_led": "Giữ gần nguyên văn dẫn truyện, chỉ smooth cho TTS.",
@@ -448,7 +467,7 @@ class NarrationMixin:
             packet["writing_mode"] = writing_mode
             packet["rewrite_policy"] = rewrite_policy
             validation_errors = self._validate_story_narration_packet(
-                packet, story_context, recent_narrations
+                packet, story_context, recent_narrations, frame_card.get("focus_reference")
             )
             validation_errors.extend(
                 self._validate_fidelity_by_policy(
@@ -465,142 +484,6 @@ class NarrationMixin:
             last_packet = self._normalize_story_narration_packet({}, enriched_evidence)
             last_packet["validation_errors"] = ["empty_writer_result"]
         return last_packet
-
-    def _run_comic_text_final_writer(
-        self,
-        *,
-        frame_index: int,
-        total_frames: int,
-        vision_packet: dict[str, Any],
-        previous_state: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        ocr_blocks = (
-            vision_packet.get("ocr_blocks")
-            if isinstance(vision_packet.get("ocr_blocks"), list)
-            else []
-        )
-        ocr_payload = [
-            {
-                "text": _safe_text(block.get("translated_text") or block.get("raw_text")),
-                "raw_text": _safe_text(block.get("raw_text")),
-                "type": _safe_text(block.get("type") or "other"),
-                "speaker_hint": _safe_text(block.get("speaker_hint")),
-                "tone": _safe_text(block.get("tone")),
-                "importance": _safe_text(block.get("importance") or "medium"),
-                "writer_strategy": _safe_text(block.get("writer_strategy")),
-                "confidence": block.get("confidence", 0.0),
-                "order": block.get("order", index + 1),
-            }
-            for index, block in enumerate(ocr_blocks)
-            if isinstance(block, dict)
-            and _safe_text(block.get("translated_text") or block.get("raw_text"))
-        ]
-        system = (
-            "Bạn là biên tập viên lời kể video truyện manhua tiếng Việt cho TTS. "
-            "Output cuối phải nghe như người kể chuyện tự nhiên, không phải log kỹ thuật. "
-            "Hòa OCR vào lời kể theo vai trò text: dialogue đọc như thoại, thought như nội tâm, "
-            "narration_box như mốc dẫn chuyện, system như thông báo hệ thống, sfx thành âm thanh/hành động, "
-            "skill_name làm nổi bật tên chiêu, sign_ui làm bối cảnh. "
-            "Giữ xưng hô nhất quán theo previous_state; tu tiên/huyền huyễn ưu tiên ta/ngươi, tiền bối, sư phụ, đạo hữu. "
-            "Không viết các nhãn OCR, Kể, Nối, [F], khung hình, trong ảnh vào text_tts."
-        )
-        payload = {
-            "frame": frame_index + 1,
-            "total_frames": total_frames,
-            "visual_summary": _safe_text(vision_packet.get("visual_summary")),
-            "ocr_blocks_sorted": ocr_payload,
-            "previous_state": previous_state if isinstance(previous_state, dict) else {},
-            "writer_strategy_by_type": {
-                "dialogue": "Đưa vào như lời thoại có người nói hoặc giọng vang lên.",
-                "thought": "Đưa vào như nội tâm hoặc kể gián tiếp.",
-                "narration_box": "Giữ nội dung chính như mốc dẫn chuyện, nối nhẹ nếu cần.",
-                "system": "Đọc như thông báo hệ thống/bảng trạng thái.",
-                "sfx": "Chuyển thành âm thanh/hành động, không lạm dụng quote.",
-                "skill_name": "Nhấn như tên chiêu/kỹ năng.",
-                "sign_ui": "Dùng làm bối cảnh, không đọc khô nếu không cần.",
-            },
-            "constraints": {
-                "language": "vi",
-                "text_tts_sentences": "2-4 câu ngắn, giàu nhịp kể",
-                "must_use_important_ocr": "Dùng đủ OCR high/medium importance; tối thiểu 1 quote nếu frame có chữ.",
-                "tts_style": "lời kể video truyện lôi cuốn, tự nhiên, không dài dòng",
-                "forbidden_text_tts_tokens": [
-                    "[F",
-                    "Kể:",
-                    "OCR:",
-                    "Nối:",
-                    "khung hình",
-                    "trong ảnh",
-                    "text",
-                ],
-            },
-            "schema_output": {
-                "text_tts": "Đoạn đọc TTS tự nhiên, hòa OCR vào thoại/nội tâm/hệ thống; không có nhãn kỹ thuật.",
-                "used_ocr_quotes": ["Các câu OCR tiếng Việt đã dùng trong text_tts."],
-                "text_roles": [
-                    {
-                        "text": "OCR đã dùng",
-                        "type": "dialogue|thought|narration_box|system|sfx|skill_name|sign_ui|other",
-                        "speaker": "speaker id/hint nếu có",
-                        "rendered_as": "spoken_dialogue|inner_thought|narration_cue|system_notice|action_sound|skill_call|setting_context",
-                    }
-                ],
-                "character_updates": [
-                    {
-                        "id": "character id tạm nếu có",
-                        "name": "tên/cách gọi ổn định",
-                        "narrator_ref_used": "cách gọi đã dùng trong text_tts",
-                        "speech_style": "phong cách nói/xưng hô",
-                    }
-                ],
-                "updated_state": {
-                    "characters": {},
-                    "relationships": [],
-                    "setting": "",
-                    "last_event": "",
-                    "tension": "low|medium|high",
-                    "pronoun_memory": {},
-                },
-                "flags": [],
-            },
-        }
-        raw = self._chat_json(
-            tool_name="story_narration_writer",
-            system=system,
-            user_payload=payload,
-            temperature=0.3,
-            max_tokens=1000,
-            allow_fallback=True,
-        )
-        quotes = raw.get("used_ocr_quotes") or raw.get("ocr_quotes")
-        normalized_quotes = self._unique_texts(quotes if isinstance(quotes, list) else [])
-        if not normalized_quotes:
-            normalized_quotes = self._unique_texts([item.get("text") for item in ocr_payload])
-        text_tts = _clean_narration_text(
-            raw.get("text_tts") or raw.get("narration") or raw.get("narration_text")
-        )
-        if not text_tts:
-            text_tts = self._compose_comic_text_tts(
-                narration=vision_packet.get("visual_summary"),
-                ocr_quotes=normalized_quotes,
-                text_roles=[],
-            )
-        flags = raw.get("flags") if isinstance(raw.get("flags"), list) else []
-        text_roles = raw.get("text_roles") if isinstance(raw.get("text_roles"), list) else []
-        character_updates = (
-            raw.get("character_updates") if isinstance(raw.get("character_updates"), list) else []
-        )
-        return {
-            "text_tts": text_tts,
-            "used_ocr_quotes": normalized_quotes,
-            "text_roles": [item for item in text_roles if isinstance(item, dict)],
-            "character_updates": [item for item in character_updates if isinstance(item, dict)],
-            "updated_state": (
-                raw.get("updated_state") if isinstance(raw.get("updated_state"), dict) else {}
-            ),
-            "flags": [_safe_text(item) for item in flags if _safe_text(item)],
-            "raw_response": raw,
-        }
 
     def _compose_comic_text_tts(
         self,
@@ -660,28 +543,19 @@ class NarrationMixin:
             must_include = []
 
         visual_event = _safe_text(
-            evidence_packet.get("visual_event")
-            or evidence_packet.get("key_event", "")
+            evidence_packet.get("visual_event") or evidence_packet.get("key_event", "")
         )
         scene_raw = evidence_packet.get("scene", {})
         setting = _safe_text(
-            scene_raw.get("setting", "")
-            if isinstance(scene_raw, dict)
-            else scene_raw
+            scene_raw.get("setting", "") if isinstance(scene_raw, dict) else scene_raw
         )
 
         if frame_role == "dialogue":
-            return self._compose_dialogue_role(
-                must_include, ocr_blocks, visual_event
-            )
+            return self._compose_dialogue_role(must_include, ocr_blocks, visual_event)
         if frame_role == "action":
-            return self._compose_action_role(
-                visual_event, setting, ocr_blocks
-            )
+            return self._compose_action_role(visual_event, setting, ocr_blocks)
         if frame_role == "bridge":
-            return self._compose_bridge_role(
-                visual_event, setting, recent_narrations
-            )
+            return self._compose_bridge_role(visual_event, setting, recent_narrations)
         if frame_role == "reveal":
             return self._compose_reveal_role(visual_event, setting, ocr_blocks)
         if frame_role == "silence":
@@ -689,13 +563,9 @@ class NarrationMixin:
         if frame_role == "system":
             return self._compose_system_role(ocr_blocks)
         if frame_role == "transition":
-            return self._compose_transition_role(
-                visual_event, setting, evidence_packet
-            )
+            return self._compose_transition_role(visual_event, setting, evidence_packet)
         if frame_role == "reaction":
-            return self._compose_reaction_role(
-                visual_event, evidence_packet, setting
-            )
+            return self._compose_reaction_role(visual_event, evidence_packet, setting)
         return self._compose_action_role(visual_event, setting, ocr_blocks)
 
     def _compose_dialogue_role(
@@ -716,10 +586,7 @@ class NarrationMixin:
                     continue
                 btype = _safe_text(block.get("type", "")).lower()
                 if btype == "dialogue":
-                    quote = _safe_text(
-                        block.get("translated_text")
-                        or block.get("raw_text", "")
-                    )
+                    quote = _safe_text(block.get("translated_text") or block.get("raw_text", ""))
                     if quote:
                         break
 
@@ -740,11 +607,7 @@ class NarrationMixin:
             action_cue = self._action_cue_by_tone(
                 _safe_text(
                     next(
-                        (
-                            b.get("tone", "")
-                            for b in ocr_blocks
-                            if isinstance(b, dict)
-                        ),
+                        (b.get("tone", "") for b in ocr_blocks if isinstance(b, dict)),
                         "",
                     )
                 )
@@ -753,11 +616,7 @@ class NarrationMixin:
         action_cue = self._action_cue_by_tone(
             _safe_text(
                 next(
-                    (
-                        b.get("tone", "")
-                        for b in ocr_blocks
-                        if isinstance(b, dict)
-                    ),
+                    (b.get("tone", "") for b in ocr_blocks if isinstance(b, dict)),
                     "",
                 )
             )
@@ -788,7 +647,7 @@ class NarrationMixin:
             return f"Sau đó, {visual_event[:80].lower()}."
         last = recent_narrations[-1] if recent_narrations else ""
         if last:
-            return f"Sau đó, câu chuyện tiếp diễn."
+            return "Sau đó, câu chuyện tiếp diễn."
         return "Mạch truyện chuyển sang một diễn biến mới."
 
     def _compose_reveal_role(
@@ -802,33 +661,25 @@ class NarrationMixin:
         for block in ocr_blocks:
             if not isinstance(block, dict):
                 continue
-            text = _safe_text(
-                block.get("translated_text") or block.get("raw_text", "")
-            )
+            text = _safe_text(block.get("translated_text") or block.get("raw_text", ""))
             if text:
                 return f"Một sự thật bất ngờ hé lộ: {text[:120]}"
         return "Một thông tin quan trọng vừa được tiết lộ."
 
-    def _compose_silence_role(
-        self, visual_event: str, setting: str
-    ) -> str:
+    def _compose_silence_role(self, visual_event: str, setting: str) -> str:
         if not visual_event and not setting:
             return ""
         if setting:
             return f"{setting}."
         return f"{visual_event[:60]}." if visual_event else ""
 
-    def _compose_system_role(
-        self, ocr_blocks: list[dict[str, Any]]
-    ) -> str:
+    def _compose_system_role(self, ocr_blocks: list[dict[str, Any]]) -> str:
         for block in ocr_blocks:
             if not isinstance(block, dict):
                 continue
             btype = _safe_text(block.get("type", "")).lower()
             if btype == "system":
-                text = _safe_text(
-                    block.get("translated_text") or block.get("raw_text", "")
-                )
+                text = _safe_text(block.get("translated_text") or block.get("raw_text", ""))
                 if text:
                     return f"Hệ thống thông báo: {text[:120]}"
         return "Hệ thống hiện ra thông báo."
@@ -866,8 +717,7 @@ class NarrationMixin:
                     continue
                 emotion = _safe_text(char_data.get("emotion", "")).lower()
                 name = _safe_text(
-                    char_data.get("display_hint")
-                    or char_data.get("matched_character_id", "")
+                    char_data.get("display_hint") or char_data.get("matched_character_id", "")
                 )
                 if emotion and name:
                     emotion_vn = self._map_emotion(emotion)
@@ -925,6 +775,8 @@ class NarrationMixin:
         recent_narrations: list[str],
         opener_history: list[str],
         character_registry: dict[str, Any],
+        summary_payload: dict[str, Any] | None = None,
+        tool_name: str = "story_narration_writer",
     ) -> dict[str, Any]:
         frame_role = _safe_text(context_packet.get("frame_role", "action"))
         tempo = _safe_text(context_packet.get("tempo", "medium"))
@@ -933,29 +785,47 @@ class NarrationMixin:
         continuity_line = _safe_text(context_packet.get("continuity_line", ""))
         char_ref_lock = context_packet.get("character_reference_lock") or {}
         resolved_chars = context_packet.get("resolved_characters") or []
-        narrative_pressure = _safe_text(
-            context_packet.get("narrative_pressure", "medium")
-        )
+        narrative_pressure = _safe_text(context_packet.get("narrative_pressure", "medium"))
         energy_target = _safe_text(context_packet.get("energy_target", "hold"))
         target_shape = context_packet.get("target_text_shape") or {}
-        composition_mode = _safe_text(
-            context_packet.get("composition_mode", "narration_only")
-        )
+        composition_mode = _safe_text(context_packet.get("composition_mode", "narration_only"))
         focus_subject = _safe_text(context_packet.get("focus_subject", ""))
         avoid_absolute = context_packet.get("avoid_absolute_claims", False)
+        window_story_context = (
+            context_packet.get("window_story_context")
+            if isinstance(context_packet.get("window_story_context"), dict)
+            else {}
+        )
+        global_story_context = (
+            context_packet.get("global_story_context")
+            if isinstance(context_packet.get("global_story_context"), dict)
+            else {}
+        )
+        next_beats = (
+            context_packet.get("next_beats")
+            if isinstance(context_packet.get("next_beats"), list)
+            else []
+        )
+        style_contract = (
+            window_story_context.get("style_contract")
+            if isinstance(window_story_context.get("style_contract"), dict)
+            else {}
+        )
 
-        max_chars = int(target_shape.get("max_chars_soft", 150))
+        max_chars = int(target_shape.get("max_chars_soft", 115))
+        max_chars = min(max_chars, 135)
 
-        ocr_blocks = evidence_packet.get("ocr_blocks") or []
+        ocr_blocks = context_packet.get("ocr_blocks") or evidence_packet.get("ocr_blocks") or []
         if not isinstance(ocr_blocks, list):
             ocr_blocks = []
         ocr_payload = [
             {
-                "text": _safe_text(
-                    block.get("translated_text") or block.get("raw_text")
-                ),
+                "text": _safe_text(block.get("translated_text") or block.get("raw_text")),
                 "raw_text": _safe_text(block.get("raw_text")),
                 "type": _safe_text(block.get("type") or "other"),
+                "text_role": _safe_text(block.get("text_role") or block.get("type") or "unknown"),
+                "rewrite_policy": _safe_text(block.get("rewrite_policy") or "use_as_context_only"),
+                "writer_hint": _safe_text(block.get("writer_hint")),
                 "speaker_hint": _safe_text(block.get("speaker_hint")),
                 "tone": _safe_text(block.get("tone")),
                 "importance": _safe_text(block.get("importance") or "medium"),
@@ -967,10 +837,42 @@ class NarrationMixin:
             and _safe_text(block.get("translated_text") or block.get("raw_text"))
         ]
 
+        writer_instruction_block = (
+            "Viết 1 câu tiếng Việt thật ngắn cho video kể truyện, nghe mượt khi đọc TTS.\n"
+            "Giọng kể là manhua/tiên hiệp hiện đại pha YouTube drama nhẹ: có khí thế, "
+            "có cảm xúc ngầm, câu chữ mềm và giàu nhịp kể, không khô như mô tả ảnh.\n"
+            "Ưu tiên văn phong kể chuyện: dùng các nhịp như khí thế chợt trầm xuống, "
+            "sát ý dâng lên, thế cục xoay chiều, ánh mắt lạnh đi nếu đúng dữ kiện.\n"
+            "Có thể dùng slang Gen Z nhẹ khi hợp mood, tối đa 1 cụm/câu, nhưng slang chỉ là gia vị; "
+            "không thay cho nhịp văn manhua.\n"
+            "Công thức ưu tiên: một nhịp cảm xúc/manhua ngắn + text trích xuất/thoại quan trọng, "
+            "hòa thành 1 câu có lực.\n"
+            "Câu phải nối trực tiếp với recent_narrations và bám visual_event/summary_payload, "
+            "để khi đọc liên tục thành một mạch truyện liền, không thành caption rời.\n"
+            "Mỗi câu phải có nhịp nối mềm với câu trước: vì thế, ngay sau đó, thế nhưng, "
+            "chưa kịp bình tâm, bầu không khí vừa dịu xuống... chỉ dùng khi hợp mạch.\n"
+            "Nếu có core_message_vi hoặc ocr_blocks quan trọng, xem text đó để viết lời hay hơn; "
+            "luôn đọc text_role/rewrite_policy/writer_hint trước khi quyết định giữ nguyên hay viết lại.\n"
+            "Với dialogue, giữ ý thoại chính trong ngoặc kép nếu quan trọng; với thought, diễn thành nội tâm; "
+            "với narration, có thể viết lại như lời dẫn truyện hoặc chèn mô tả nhẹ; "
+            "với system, cô đọng thành thông tin truyện; với sfx, chỉ dùng làm nhịp.\n"
+            "Dùng đúng cách gọi trong character_reference_lock; nếu usage_rule là describe_only "
+            "thì chỉ dùng narrator_ref/short_label, không tự gọi tên thật/display_name.\n"
+            "Tránh đại từ mơ hồ như hắn, anh ta, cô ta khi có hơn một nhân vật hoặc khi lock "
+            "đã có cách gọi rõ.\n"
+            "Nếu không có thoại, chỉ kể hành động/cảm xúc chính theo chất manhua, không bịa quote.\n"
+            "Không nhắc OCR, Frame, khung hình, trong ảnh, text, nhân vật chính, nam chính, nữ chính.\n"
+            "Không lặp cách mở câu với các câu gần nhất."
+        )
+        if tool_name == "repair":
+            writer_instruction_block += (
+                "\nĐây là lượt sửa lỗi: chỉ sửa các lỗi trong previous_validation_errors/must_avoid, "
+                "giữ nguyên sự kiện, thoại và cách gọi nhân vật hợp lệ; không viết lại rộng."
+            )
         system = (
-            "Bạn là biên tập viên lời kể video truyện tranh cho TTS. "
-            "Output cuối phải nghe như người kể chuyện tự nhiên, không phải log kỹ thuật. "
-            "KHÔNG viết các nhãn: OCR, Frame, [F, khung hình, trong ảnh, text, nhân vật chính, nam chính, nữ chính. "
+            "Bạn là biên tập viên lời kể video truyện tranh cho TTS kiểu YouTube drama nhẹ. "
+            "Output cuối phải ngắn gọn, mạch lạc, cuốn hút, tự nhiên, không phải log kỹ thuật.\n"
+            f"{writer_instruction_block}"
         )
 
         char_ref_lock_clean = {}
@@ -984,9 +886,7 @@ class NarrationMixin:
                     "first_label": _safe_text(lock.get("first_label")),
                     "short_label": _safe_text(lock.get("short_label")),
                     "forbidden_refs": [
-                        _safe_text(r)
-                        for r in (lock.get("forbidden_refs") or [])
-                        if _safe_text(r)
+                        _safe_text(r) for r in (lock.get("forbidden_refs") or []) if _safe_text(r)
                     ],
                 }
 
@@ -999,10 +899,77 @@ class NarrationMixin:
                     "character_id": _safe_text(c.get("character_id")),
                     "narrator_ref": _safe_text(c.get("narrator_ref")),
                     "usage_rule": _safe_text(c.get("usage_rule", "describe_only")),
+                    "confidence": c.get("confidence", 0.0),
                     "first_label": _safe_text(c.get("first_label")),
                     "short_label": _safe_text(c.get("short_label")),
                 }
             )
+
+        character_memory = {
+            "active_characters": [
+                {
+                    "character_id": ref.get("character_id", ""),
+                    "allowed_refs": [
+                        value
+                        for value in (
+                            ref.get("narrator_ref", ""),
+                            ref.get("short_label", ""),
+                            ref.get("first_label", ""),
+                        )
+                        if value
+                    ],
+                    "usage_rule": ref.get("usage_rule", "describe_only"),
+                    "confidence": ref.get("confidence", 0.0),
+                }
+                for ref in resolved_refs[:6]
+            ],
+            "avoid_generic_refs_when_locked": True,
+            "generic_refs_to_avoid": ["người đàn ông", "người này", "ông ta", "hắn ta"],
+        }
+
+        identity_policy = {
+            "use_locked_reference_first": True,
+            "describe_only_rule": (
+                "Nếu usage_rule=describe_only, dùng narrator_ref hoặc short_label; "
+                "không tự dùng display_name/tên thật."
+            ),
+            "ambiguous_pronoun_rule": (
+                "Không dùng hắn/anh ta/cô ta/người này/người đàn ông khi nhiều nhân vật có thể bị nhầm; "
+                "ưu tiên cách gọi đã khóa trong character_memory/character_reference_lock."
+            ),
+            "focus_subject_rule": (
+                "Nếu focus_subject có giá trị, câu phải đặt trọng tâm vào đối tượng đó "
+                "trừ khi summary_payload/thoại chỉ rõ người khác đang nói."
+            ),
+            "forbidden_reference_rule": "Không dùng bất kỳ forbidden_refs nào trong character_reference_lock.",
+        }
+
+        style_policy = {
+            "voice": "Manhua/tiên hiệp hiện đại pha YouTube drama nhẹ, cuốn nhưng không giật tít",
+            "manhua_texture_rule": (
+                "Câu chữ phải có chất truyện manhua: khí thế, sát ý, ánh mắt, thế cục, "
+                "uy áp, nhịp im lặng hoặc cảm xúc ngầm; chỉ dùng khi khớp visual_event."
+            ),
+            "prose_rule": (
+                "Viết mềm như lời kể, không cứng như bản tóm tắt; mỗi câu nên có động từ/cụm cảm xúc "
+                "tạo nhịp, ví dụ khựng lại, trầm xuống, siết chặt, lạnh đi, dâng lên."
+            ),
+            "flow_rule": (
+                "Mỗi câu phải đọc nối được với recent_narrations và window_story_context như cùng một người kể, "
+                "có từ nối hoặc nhịp nối cảm xúc tự nhiên, không đổi giọng đột ngột."
+            ),
+            "hook_rule": (
+                "Có thể dùng móc cảm xúc ngắn như thế nhưng, chưa kịp bình tâm, ngay khi đó, "
+                "bầu không khí vừa dịu xuống nếu đúng mạch; không lạm dụng."
+            ),
+            "gen_z_slang_rule": (
+                "Cho phép tối đa 1 cụm Gen Z nhẹ/câu khi hợp mood: toang, căng, gắt, "
+                "khét, bật mood, đỉnh điểm. Slang chỉ là gia vị, không thay văn phong manhua."
+            ),
+            "restraint_rule": (
+                "Không dùng câu cảm thán phóng đại, không thêm drama ngoài dữ kiện frame."
+            ),
+        }
 
         pressure_instruction = ""
         if narrative_pressure == "peak":
@@ -1027,6 +994,33 @@ class NarrationMixin:
         if focus_subject:
             continuity_instruction += f" Tập trung vào {focus_subject}."
 
+        writer_rules = [
+            "Mỗi frame chỉ viết 1 câu ngắn gọn, thường 70-115 ký tự, tối đa max_chars.",
+            "Giọng manhua/tiên hiệp hiện đại pha YouTube drama nhẹ: có khí thế, mềm và cuốn.",
+            "Câu chữ phải hay khi đọc lên: có nhịp cảm xúc, không khô như mô tả ảnh.",
+            "Có thể dùng tối đa 1 cụm Gen Z nhẹ/câu khi hợp mood; không biến lời kể thành meme.",
+            "Kết hợp mượt: một nhịp cảm xúc/manhua + text trích xuất/thoại quan trọng trong cùng một câu.",
+            "Đọc text_role/rewrite_policy của từng ocr_blocks để biết đoạn nào là thoại, nội tâm, dẫn truyện, hệ thống hoặc SFX.",
+            "Với narration text, được viết lại mềm như lời dẫn hoặc chèn mô tả nhẹ; không cần bê nguyên cứng.",
+            "Với system text, cô đọng thành thông tin truyện; không đọc như bảng chỉ số khô.",
+            "Nối câu với recent_narrations, window_story_context.beat_map và global_story_context để toàn bộ video đọc lên mạch lạc như một dòng kể.",
+            "Dùng main_characters/locked_characters làm nguồn gọi tên; không gọi chung nếu đã biết tên hoặc danh xưng.",
+            "Ưu tiên từ nối mềm hoặc nhịp chuyển cảnh tự nhiên, không xếp câu rời từng frame.",
+            "Tránh câu chung chung nếu visual_event có hành động cụ thể.",
+            (
+                "Nếu summary_payload.speech_type là quote, giữ core_message_vi "
+                "trong ngoặc kép nếu dùng thoại."
+            ),
+            "Nếu summary_payload.speech_type là thought, dùng cách diễn đạt nghĩ thầm tự nhiên.",
+            "Nếu không có thoại, chỉ kể hành động/cảm xúc chính theo chất manhua và không tự bịa quote.",
+            "Không thêm giải thích dài, không kể lại toàn cảnh, không nhồi nhiều mệnh đề.",
+            "Dùng identity_policy, character_memory và character_reference_lock để tránh gọi sai nhân vật.",
+            "Không dùng forbidden_refs hoặc display_name khi usage_rule là describe_only.",
+            "Không nhắc OCR/Frame/khung hình/trong ảnh/text.",
+            "Tránh lặp cách mở câu từ recent_narrations.",
+            "Tránh đại từ mơ hồ khi có tên/cách gọi đáng tin cậy.",
+        ]
+
         payload = {
             "stage": "context_engine_writer",
             "frame_index": frame_index + 1,
@@ -1034,6 +1028,8 @@ class NarrationMixin:
             "frame_role": frame_role,
             "tempo": tempo,
             "composition_mode": composition_mode,
+            "summary_payload": summary_payload or {},
+            "writer_rules": writer_rules,
             "max_chars": max_chars,
             "must_include": must_include[:6],
             "must_avoid": must_avoid[:6],
@@ -1042,12 +1038,41 @@ class NarrationMixin:
             "pressure_instruction": pressure_instruction,
             "energy_instruction": energy_instruction,
             "avoid_absolute_claims": avoid_absolute,
+            "style_policy": style_policy,
+            "identity_policy": identity_policy,
+            "character_memory": character_memory,
+            "window_story_context": {
+                "window_id": window_story_context.get("window_id"),
+                "frame_range": window_story_context.get("frame_range") or [],
+                "arc_summary": _safe_text(window_story_context.get("arc_summary")),
+                "current_conflict": _safe_text(window_story_context.get("current_conflict")),
+                "main_characters": window_story_context.get("main_characters") or [],
+                "relationship_map": window_story_context.get("relationship_map") or {},
+                "beat_map": window_story_context.get("beat_map") or [],
+                "tone_curve": window_story_context.get("tone_curve") or [],
+                "important_ocr": window_story_context.get("important_ocr") or [],
+                "open_threads": window_story_context.get("open_threads") or [],
+                "style_contract": style_contract,
+            },
+            "global_story_context": {
+                "last_completed_window": _safe_text(
+                    global_story_context.get("last_completed_window")
+                ),
+                "chapter_summary_so_far": _safe_text(
+                    global_story_context.get("chapter_summary_so_far")
+                ),
+                "current_conflict": _safe_text(global_story_context.get("current_conflict")),
+                "locked_characters": global_story_context.get("locked_characters") or {},
+                "relationship_map": global_story_context.get("relationship_map") or {},
+                "open_threads": global_story_context.get("open_threads") or [],
+                "style_memory": global_story_context.get("style_memory") or {},
+            },
+            "next_beats": next_beats[:5],
             "character_reference_lock": char_ref_lock_clean,
             "resolved_characters": resolved_refs[:6],
             "focus_subject": focus_subject,
             "visual_event": _safe_text(
-                evidence_packet.get("visual_event")
-                or evidence_packet.get("key_event", "")
+                evidence_packet.get("visual_event") or evidence_packet.get("key_event", "")
             ),
             "scene": _safe_text(
                 evidence_packet.get("scene", {}).get("setting", "")
@@ -1060,7 +1085,7 @@ class NarrationMixin:
             "retrieved_docs": retrieved_docs[:3] if retrieved_docs else [],
             "proper_name_policy": _proper_name_translation_policy(),
             "schema_output": {
-                "text_tts": "Câu TTS cuối cùng, đúng frame_role và tempo",
+                "text_tts": "Câu TTS cuối cùng: ngắn, mạch lạc, cuốn hút, kết hợp lời kể + text trích xuất nếu có",
                 "used_character_refs": {"char_id": "cụm gọi đã dùng"},
                 "composition_mode": composition_mode,
                 "writer_confidence": "high|medium|low",
@@ -1069,64 +1094,78 @@ class NarrationMixin:
             },
         }
 
-        raw = self._chat_json(
-            tool_name="story_narration_writer",
-            system=system,
-            user_payload=payload,
-            temperature=0.3,
-            max_tokens=800,
-            allow_fallback=True,
-        )
+        max_attempts = self._quality_retry_attempts()
+        last_packet: dict[str, Any] | None = None
+        validation_errors: list[str] = []
+        for attempt in range(1, max_attempts + 1):
+            if validation_errors:
+                payload["previous_validation_errors"] = validation_errors
+            raw = self._chat_json(
+                tool_name=tool_name,
+                system=system,
+                user_payload=payload,
+                temperature=0.3 if attempt == 1 else 0.15,
+                max_tokens=800,
+                allow_fallback=True,
+            )
 
-        text_tts = _clean_narration_text(
-            raw.get("text_tts")
-            or raw.get("narration")
-            or raw.get("narration_text")
-        )
-        used_refs = raw.get("used_character_refs") or raw.get("character_updates")
-        if isinstance(used_refs, list):
-            used_refs = {
-                _safe_text(item.get("id", "")): _safe_text(
-                    item.get("narrator_ref_used", "")
+            text_tts = _clean_narration_text(
+                raw.get("text_tts") or raw.get("narration") or raw.get("narration_text")
+            )
+            used_refs = raw.get("used_character_refs") or raw.get("character_updates")
+            if isinstance(used_refs, list):
+                used_refs = {
+                    _safe_text(item.get("id", "")): _safe_text(item.get("narrator_ref_used", ""))
+                    for item in used_refs
+                    if isinstance(item, dict) and item.get("id")
+                }
+
+            writer_confidence = _safe_text(raw.get("writer_confidence", "medium"))
+            validation_errors = []
+            if hasattr(self, "_run_final_check"):
+                check = self._run_final_check(
+                    text_tts=text_tts,
+                    context_packet=context_packet,
+                    opener_history=opener_history,
+                    recent_narrations=recent_narrations,
+                    repetition_window=8,
                 )
-                for item in used_refs
-                if isinstance(item, dict) and item.get("id")
+                if not check.get("valid", check.get("ok", False)):
+                    validation_errors = [
+                        _safe_text(item) for item in check.get("errors", []) if _safe_text(item)
+                    ] or ["writer_final_check_failed"]
+            elif not text_tts:
+                validation_errors = ["missing_text_tts"]
+
+            last_packet = {
+                "text_tts": text_tts,
+                "used_character_refs": used_refs if isinstance(used_refs, dict) else {},
+                "composition_mode": composition_mode,
+                "writer_confidence": writer_confidence,
+                "reasoning_short": _safe_text(raw.get("reasoning_short", "")),
+                "flags": [
+                    _safe_text(f)
+                    for f in (raw.get("flags") if isinstance(raw.get("flags"), list) else [])
+                    if _safe_text(f)
+                ],
+                "writer_attempt": attempt,
+                "raw_response": raw,
             }
-
-        writer_confidence = _safe_text(
-            raw.get("writer_confidence", "medium")
-        )
-
+            if not validation_errors:
+                return last_packet
+        if last_packet is not None:
+            last_packet["flags"] = list(last_packet.get("flags", [])) + validation_errors
+            return last_packet
         return {
-            "text_tts": text_tts,
-            "used_character_refs": used_refs if isinstance(used_refs, dict) else {},
+            "text_tts": "",
+            "used_character_refs": {},
             "composition_mode": composition_mode,
-            "writer_confidence": writer_confidence,
-            "reasoning_short": _safe_text(raw.get("reasoning_short", "")),
-            "flags": [
-                _safe_text(f)
-                for f in (raw.get("flags") if isinstance(raw.get("flags"), list) else [])
-                if _safe_text(f)
-            ],
-            "raw_response": raw,
+            "writer_confidence": "low",
+            "reasoning_short": "",
+            "flags": validation_errors or ["missing_text_tts"],
+            "writer_attempt": max_attempts,
+            "raw_response": {},
         }
-
-    def _format_comic_debug_text(
-        self,
-        *,
-        frame_index: int,
-        text_tts: Any,
-        used_ocr_quotes: Any,
-    ) -> str:
-        quotes = self._unique_texts(used_ocr_quotes if isinstance(used_ocr_quotes, list) else [])
-        if not quotes:
-            quotes = ["Không đọc rõ chữ trong frame này."]
-        quote_text = " / ".join(f"“{quote}”" for quote in quotes)
-        return re.sub(
-            r"\s+",
-            " ",
-            f"[F{frame_index + 1}] TTS: {_safe_text(text_tts)} OCR_USED: {quote_text}",
-        ).strip()
 
     def _validate_comic_text_tts(
         self, text_tts: str, used_ocr_quotes: list[str] | None = None

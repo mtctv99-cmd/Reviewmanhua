@@ -10,6 +10,106 @@ from unittest.mock import MagicMock
 import pytest
 
 
+def test_vision_context_hint_is_rendered_as_json_fence():
+    from app_backend.adapters.ai.openai_compatible_adapter import _format_context_hint_for_prompt
+
+    rendered = _format_context_hint_for_prompt(
+        json.dumps({"story_name": "test", "locked": True}, ensure_ascii=False)
+    )
+
+    assert rendered.startswith("```json\n")
+    assert '"story_name": "test"' in rendered
+    assert '"locked": true' in rendered
+    assert "'locked': True" not in rendered
+
+
+def test_writer_json_salvage_handles_unescaped_ocr_quote():
+    from app_backend.services.story_agent._ai_client import _salvage_writer_json
+
+    raw = 'Generating response {"text_tts":"Cô ta run lên khi tiếng quát vang tới: "Im miệng! Con yêu nữ này!"","used_character_refs":{},"composition_mode":"narration_plus_quote","writer_confidence":"high","reasoning_short":"ok","flags":[]}'
+
+    data = _salvage_writer_json(raw, "writer-m")
+
+    assert data["text_tts"] == 'Cô ta run lên khi tiếng quát vang tới: "Im miệng! Con yêu nữ này!"'
+    assert data["composition_mode"] == "narration_plus_quote"
+    assert data["writer_confidence"] == "high"
+    assert data["_model"] == "writer-m"
+
+
+def test_repair_chat_json_salvages_unescaped_ocr_quote():
+    from app_backend.services.story_agent._ai_client import _chat_json
+
+    class FakeClient:
+        def post_json(self, endpoint, payload):
+            return {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": '{"text_tts":"Một hộ vệ quát lớn: "Im miệng! Đồ yêu nữ!"","used_character_refs":{},"composition_mode":"narration_plus_quote","writer_confidence":"high","reasoning_short":"ok","flags":[]}'
+                        },
+                    }
+                ]
+            }
+
+    logger = MagicMock()
+    data = _chat_json(
+        runtime={"models": {"repair": "writer-m"}},
+        client=FakeClient(),
+        logger=logger,
+        safe_runtime_int=lambda value, default, min_value, max_value: default,
+        tool_name="repair",
+        system="return json",
+        user_payload={"text": "x"},
+    )
+
+    assert data["text_tts"] == 'Một hộ vệ quát lớn: "Im miệng! Đồ yêu nữ!"'
+    assert data["_model"] == "writer-m"
+
+
+def test_unified_vision_stage_pool_metadata_routes_to_copilot():
+    from app_backend.services.story_agent._ai_client import _stage_pool_metadata
+
+    runtime = {
+        "models": {"unified_vision_analyzer": "vision-m"},
+        "narration_pipeline": {
+            "browser_visible": True,
+            "stage_pools": {
+                "vision": {"model": "vision-m", "provider": "copilot"},
+            },
+        },
+    }
+
+    metadata = _stage_pool_metadata(runtime, "unified_vision_analyzer")
+
+    assert metadata == {
+        "stage": "vision",
+        "pool_key": "narration:vision",
+        "provider": "copilot",
+        "browser_visible": True,
+    }
+
+
+def test_repair_stage_inherits_copilot_provider_from_writer_model():
+    from app_backend.services.story_agent._ai_client import _stage_pool_metadata
+
+    runtime = {
+        "models": {"repair": "writer-m"},
+        "narration_pipeline": {
+            "browser_visible": True,
+            "stage_pools": {
+                "writer": {"model": "writer-m", "provider": "copilot"},
+                "repair": {"model": "", "provider": ""},
+            },
+        },
+    }
+
+    metadata = _stage_pool_metadata(runtime, "repair")
+
+    assert metadata["stage"] == "repair"
+    assert metadata["provider"] == "copilot"
+
+
 def test_openai_client_init():
     """Test OpenAI client initialization."""
     from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
@@ -185,6 +285,45 @@ def test_json_object_response_format_adds_json_word_hint(monkeypatch):
 
     messages = captured["payload"]["messages"]
     assert "JSON object" in messages[0]["content"]
+
+
+def test_post_json_sends_stage_pool_headers_and_strips_internal_payload(monkeypatch):
+    from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
+
+    captured = {}
+    client = OpenAICompatibleClient(
+        base_url="https://router.example/api",
+        api_key="test-key",
+        transport_profile="openai_compatible",
+    )
+
+    def fake_request_json_with_variants(**kwargs):
+        captured.update(kwargs)
+        return {"choices": [{"message": {"content": '{"ok": true}'}}]}
+
+    monkeypatch.setattr(client, "_request_json_with_variants", fake_request_json_with_variants)
+
+    client.post_json(
+        "/chat/completions",
+        {
+            "model": "n1",
+            "_mk_stage_pool": {
+                "stage": "writer",
+                "pool_key": "narration:writer",
+                "provider": "copilot",
+                "browser_visible": False,
+            },
+            "messages": [{"role": "user", "content": "return json"}],
+        },
+    )
+
+    assert "_mk_stage_pool" not in captured["payload"]
+    assert captured["extra_headers"] == {
+        "X-MK-Studio-Stage": "writer",
+        "X-MK-Studio-Pool-Key": "narration:writer",
+        "X-MK-Studio-Browser-Visible": "0",
+        "X-MK-Studio-Stage-Provider": "copilot",
+    }
 
 
 def test_auto_transport_does_not_switch_after_invalid_model_json(monkeypatch):

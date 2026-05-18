@@ -20,7 +20,10 @@ class VisionMixin:
         if not isinstance(item, dict):
             return None
         story_role = self._normalize_story_role(item.get("story_role"))
-        block_type = self._normalize_block_type(item.get("block_type"))
+        raw_block_type = item.get("block_type")
+        block_type = self._normalize_block_type(raw_block_type)
+        if block_type == "unknown":
+            story_role = "unknown"
         translated_text = _clean_story_text_value(
             item.get("translated_text") or item.get("translated") or ""
         )
@@ -38,10 +41,11 @@ class VisionMixin:
             "decorative",
         }:
             tts_include = True if "tts_include" not in item else tts_include
-        if story_role in {"sfx", "decorative", "watermark", "system"} or block_type in {
+        if story_role in {"sfx", "decorative", "watermark", "system", "unknown"} or block_type in {
             "sfx",
             "watermark",
             "decorative",
+            "unknown",
         }:
             tts_include = False
         default_weight = 1
@@ -473,10 +477,10 @@ class VisionMixin:
                     b.get("type") or b.get("story_role") or b.get("block_type")
                 ).lower()
                 if block_type not in _VALID_BLOCK_TYPES:
-                    block_type = "dialogue"
+                    block_type = "unknown"
 
-                # tts_include phụ thuộc loại text — sfx không đọc
-                tts_include = block_type in {"narration", "dialogue", "thought", "system"}
+                # tts_include phụ thuộc loại text — system/unknown chỉ làm context
+                tts_include = block_type in {"narration", "dialogue", "thought"}
 
                 importance = _safe_text(b.get("importance")).lower()
                 if importance not in {"high", "medium", "low"}:
@@ -516,14 +520,14 @@ class VisionMixin:
                             "block_id": "b1",
                             "raw_text": fallback_raw or fallback_translated,
                             "translated_text": fallback_translated or fallback_raw,
-                            "story_role": "dialogue",
+                            "story_role": "unknown",
                             "speaker_char_id": "",
                             "emotion_cue": "",
                             "importance": "medium",
-                            "narrative_weight": 3,
+                            "narrative_weight": 1,
                             "is_story_relevant": True,
-                            "keep_as_quote": True,
-                            "tts_include": True,
+                            "keep_as_quote": False,
+                            "tts_include": False,
                             "model": _safe_text(data.get("_model")),
                         }
                     )
@@ -606,8 +610,7 @@ class VisionMixin:
                         "raw_text": "Text gốc đọc được trong ảnh.",
                         "translated_text": "Bản tiếng Việt để đọc TTS/trích OCR.",
                         "type": (
-                            "dialogue|thought|narration_box|"
-                            "system|sfx|skill_name|sign_ui|other"
+                            "dialogue|thought|narration_box|" "system|sfx|skill_name|sign_ui|other"
                         ),
                         "speaker_hint": "ai có khả năng đang nói, có thể rỗng",
                         "tone": "cảm xúc/giọng điệu: đe dọa, hoảng hốt, lạnh lùng...",
@@ -624,142 +627,170 @@ class VisionMixin:
                 "flags": ["OCR_OK hoặc OCR_LOW_CONF"],
             },
         }
-        data = self._chat_json(
-            tool_name="unified_vision_analyzer",
-            system=system,
-            user_payload=payload,
-            image_path=image_path,
-            temperature=0.1,
-            max_tokens=1800,
-        )
-        blocks_raw = (
-            data.get("ocr_blocks")
-            or data.get("text_blocks")
-            or data.get("classified_text_blocks")
-            or []
-        )
-        ocr_blocks: list[dict[str, Any]] = []
-        for index, block in enumerate(blocks_raw if isinstance(blocks_raw, list) else []):
-            if not isinstance(block, dict):
-                continue
-            raw_text = _safe_text(block.get("raw_text") or block.get("raw") or block.get("text"))
-            translated_text = _safe_text(
-                block.get("translated_text")
-                or block.get("content")
-                or block.get("translated")
-                or raw_text
+        max_attempts = self._quality_retry_attempts()
+        last_result: dict[str, Any] | None = None
+        validation_errors: list[str] = []
+        for attempt in range(1, max_attempts + 1):
+            if validation_errors:
+                payload["previous_validation_errors"] = validation_errors
+            data = self._chat_json(
+                tool_name="unified_vision_analyzer",
+                system=system,
+                user_payload=payload,
+                image_path=image_path,
+                temperature=0.1 if attempt == 1 else 0.05,
+                max_tokens=1800,
             )
-            if not raw_text and not translated_text:
-                continue
-            block_type = _safe_text(
-                block.get("type") or block.get("story_role") or "dialogue"
-            ).lower()
-            aliases = {
-                "caption": "narration_box",
-                "narration": "narration_box",
-                "skill": "skill_name",
-                "sign": "sign_ui",
-            }
-            block_type = aliases.get(block_type, block_type)
-            allowed_types = {
-                "dialogue",
-                "thought",
-                "narration_box",
-                "system",
-                "sfx",
-                "skill_name",
-                "sign_ui",
-                "other",
-            }
-            if block_type not in allowed_types:
-                block_type = "other"
-            try:
-                confidence = float(block.get("confidence", 0.75))
-            except (TypeError, ValueError):
-                confidence = 0.75
-            ocr_blocks.append(
-                {
-                    "raw_text": raw_text or translated_text,
-                    "translated_text": translated_text or raw_text,
-                    "type": block_type,
-                    "speaker_hint": _safe_text(
-                        block.get("speaker_hint") or block.get("speaker") or ""
-                    ),
-                    "tone": _safe_text(block.get("tone") or block.get("emotion") or ""),
-                    "importance": _safe_text(block.get("importance") or "medium").lower()
-                    or "medium",
-                    "writer_strategy": _safe_text(
-                        block.get("writer_strategy") or block.get("strategy") or ""
-                    ),
-                    "confidence": max(0.0, min(1.0, confidence)),
-                    "order": int(block.get("order") or index + 1),
+            blocks_raw = (
+                data.get("ocr_blocks")
+                or data.get("text_blocks")
+                or data.get("classified_text_blocks")
+                or []
+            )
+            ocr_blocks: list[dict[str, Any]] = []
+            for index, block in enumerate(blocks_raw if isinstance(blocks_raw, list) else []):
+                if not isinstance(block, dict):
+                    continue
+                raw_text = _safe_text(
+                    block.get("raw_text") or block.get("raw") or block.get("text")
+                )
+                translated_text = _safe_text(
+                    block.get("translated_text")
+                    or block.get("content")
+                    or block.get("translated")
+                    or raw_text
+                )
+                if not raw_text and not translated_text:
+                    continue
+                block_type = _safe_text(
+                    block.get("type") or block.get("story_role") or "unknown"
+                ).lower()
+                aliases = {
+                    "caption": "narration_box",
+                    "narration": "narration_box",
+                    "skill": "skill_name",
+                    "sign": "sign_ui",
                 }
+                block_type = aliases.get(block_type, block_type)
+                allowed_types = {
+                    "dialogue",
+                    "thought",
+                    "narration_box",
+                    "system",
+                    "sfx",
+                    "skill_name",
+                    "sign_ui",
+                    "unknown",
+                }
+                if block_type not in allowed_types:
+                    block_type = "unknown"
+                try:
+                    confidence = float(block.get("confidence", 0.75))
+                except (TypeError, ValueError):
+                    confidence = 0.75
+                ocr_blocks.append(
+                    {
+                        "raw_text": raw_text or translated_text,
+                        "translated_text": translated_text or raw_text,
+                        "type": block_type,
+                        "speaker_hint": _safe_text(
+                            block.get("speaker_hint") or block.get("speaker") or ""
+                        ),
+                        "tone": _safe_text(block.get("tone") or block.get("emotion") or ""),
+                        "importance": _safe_text(block.get("importance") or "medium").lower()
+                        or "medium",
+                        "writer_strategy": _safe_text(
+                            block.get("writer_strategy") or block.get("strategy") or ""
+                        ),
+                        "confidence": max(0.0, min(1.0, confidence)),
+                        "order": int(block.get("order") or index + 1),
+                    }
+                )
+            visual_summary = _safe_text(
+                data.get("visual_summary") or data.get("scene_context") or data.get("focus_point")
             )
-        visual_summary = _safe_text(
-            data.get("visual_summary") or data.get("scene_context") or data.get("focus_point")
-        )
-        mood = _safe_text(
-            data.get("mood") or data.get("scene_context", {}).get("mood")
-            if isinstance(data.get("scene_context"), dict)
-            else ""
-        )
-        focus_point = _safe_text(data.get("focus_point") or "")
-        raw_characters = (
-            data.get("characters_visible")
-            or data.get("scene_context", {}).get("characters_visible")
-            if isinstance(data.get("scene_context"), dict)
-            else []
-        )
-        characters_visible: list[str] = []
-        if isinstance(raw_characters, list):
-            for c in raw_characters:
-                clean = _safe_text(c)
-                if clean:
-                    characters_visible.append(clean)
-        elif isinstance(raw_characters, str) and raw_characters.strip():
-            characters_visible = [raw_characters.strip()]
+            mood = _safe_text(
+                data.get("mood") or data.get("scene_context", {}).get("mood")
+                if isinstance(data.get("scene_context"), dict)
+                else ""
+            )
+            focus_point = _safe_text(data.get("focus_point") or "")
+            raw_characters = (
+                data.get("characters_visible")
+                or data.get("scene_context", {}).get("characters_visible")
+                if isinstance(data.get("scene_context"), dict)
+                else []
+            )
+            characters_visible: list[str] = []
+            if isinstance(raw_characters, list):
+                for c in raw_characters:
+                    clean = _safe_text(c)
+                    if clean:
+                        characters_visible.append(clean)
+            elif isinstance(raw_characters, str) and raw_characters.strip():
+                characters_visible = [raw_characters.strip()]
 
-        flags_raw = data.get("flags") or []
-        flags = (
-            [_safe_text(item) for item in flags_raw if _safe_text(item)]
-            if isinstance(flags_raw, list)
-            else []
-        )
-        if not ocr_blocks:
-            fallback = visual_summary or "Không đọc rõ chữ trong frame này."
-            ocr_blocks.append(
-                {
-                    "raw_text": fallback,
-                    "translated_text": fallback,
-                    "type": "other",
-                    "speaker_hint": "",
-                    "tone": "unclear",
-                    "importance": "low",
-                    "writer_strategy": "use_as_setting_context",
-                    "confidence": 0.0,
-                    "order": 1,
-                }
+            flags_raw = data.get("flags") or []
+            flags = (
+                [_safe_text(item) for item in flags_raw if _safe_text(item)]
+                if isinstance(flags_raw, list)
+                else []
             )
-            if "OCR_LOW_CONF" not in flags:
-                flags.append("OCR_LOW_CONF")
-        elif not flags:
-            min_conf = min(block.get("confidence", 0.0) for block in ocr_blocks)
-            flags.append("OCR_LOW_CONF" if min_conf < 0.45 else "OCR_OK")
-        ocr_blocks.sort(key=lambda item: int(item.get("order") or 0))
-        quotes = [
-            _safe_text(block.get("translated_text") or block.get("raw_text"))
-            for block in ocr_blocks
-            if _safe_text(block.get("translated_text") or block.get("raw_text"))
-        ]
-        return {
-            "visual_summary": visual_summary,
-            "setting": _safe_text(data.get("setting")),
-            "mood": mood,
-            "focus_point": focus_point,
-            "characters_visible": characters_visible,
-            "ocr_blocks": ocr_blocks,
-            "ocr_quotes": quotes,
-            "flags": flags,
+            validation_errors = []
+            if not visual_summary and not ocr_blocks:
+                validation_errors.append("vision_empty_output")
+            if validation_errors and attempt < max_attempts:
+                continue
+            if not ocr_blocks:
+                fallback = visual_summary or "Không đọc rõ chữ trong frame này."
+                ocr_blocks.append(
+                    {
+                        "raw_text": fallback,
+                        "translated_text": fallback,
+                        "type": "unknown",
+                        "speaker_hint": "",
+                        "tone": "unclear",
+                        "importance": "low",
+                        "writer_strategy": "use_as_setting_context",
+                        "confidence": 0.0,
+                        "order": 1,
+                    }
+                )
+                if "OCR_LOW_CONF" not in flags:
+                    flags.append("OCR_LOW_CONF")
+            elif not flags:
+                min_conf = min(block.get("confidence", 0.0) for block in ocr_blocks)
+                flags.append("OCR_LOW_CONF" if min_conf < 0.45 else "OCR_OK")
+            if validation_errors:
+                flags.extend(validation_errors)
+            ocr_blocks.sort(key=lambda item: int(item.get("order") or 0))
+            quotes = [
+                _safe_text(block.get("translated_text") or block.get("raw_text"))
+                for block in ocr_blocks
+                if _safe_text(block.get("translated_text") or block.get("raw_text"))
+            ]
+            last_result = {
+                "visual_summary": visual_summary,
+                "setting": _safe_text(data.get("setting")),
+                "mood": mood,
+                "focus_point": focus_point,
+                "characters_visible": characters_visible,
+                "ocr_blocks": ocr_blocks,
+                "ocr_quotes": quotes,
+                "flags": flags,
+                "frame_index": frame_index,
+                "vision_attempt": attempt,
+                "raw_response": data,
+            }
+            break
+        return last_result or {
+            "visual_summary": "",
+            "setting": "",
+            "mood": "",
+            "focus_point": "",
+            "characters_visible": [],
+            "ocr_blocks": [],
+            "ocr_quotes": [],
+            "flags": ["vision_empty_output"],
             "frame_index": frame_index,
-            "raw_response": data,
         }

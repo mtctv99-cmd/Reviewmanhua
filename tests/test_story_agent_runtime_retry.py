@@ -112,6 +112,54 @@ def test_process_single_frame_retries_failed_result(monkeypatch):
     assert any(state.get("status") == "retrying" for _row, state in states)
 
 
+def test_process_single_frame_retries_needs_review_final_check(monkeypatch):
+    StoryAgentRuntime = _load_story_agent_runtime()
+    runtime = object.__new__(StoryAgentRuntime)
+    runtime.runtime = {"frame_error_retry_attempts": 2}
+    runtime.logger = logging.getLogger("test.story_agent_runtime_retry")
+    states = []
+    attempts = {"count": 0}
+
+    def mark_frame_state(row_index, state):
+        states.append((row_index, dict(state)))
+
+    def process_single_frame(**_kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return {
+                "row_index": 0,
+                "status": "needs_review",
+                "caption": "bad",
+                "text": "bad",
+                "error": "final_check_failed",
+                "pipeline_state": {"status": "needs_review", "error": "final_check_failed"},
+                "used_skills": ["final_check"],
+            }
+        return {
+            "row_index": 0,
+            "status": "completed",
+            "caption": "ok",
+            "text": "ok",
+            "pipeline_state": {"status": "completed", "caption": "ok"},
+            "used_skills": ["story_narration_writer"],
+        }
+
+    monkeypatch.setattr(runtime, "_mark_frame_state", mark_frame_state)
+    monkeypatch.setattr(runtime, "_process_single_frame", process_single_frame)
+
+    result = runtime._process_single_frame_with_retry(
+        row_index=0,
+        rows=[("image.png", "", "")],
+        story_runtime={"story_id": "s1", "story_name": "Story", "project_uid": "p1"},
+        force=False,
+    )
+
+    assert attempts["count"] == 2
+    assert result["status"] == "completed"
+    assert result["retry_errors"] == ["final_check_failed"]
+    assert any(state.get("status") == "retrying" for _row, state in states)
+
+
 def test_process_single_frame_retries_rate_limit_after_wait(monkeypatch):
     StoryAgentRuntime = _load_story_agent_runtime()
     assert StoryAgentRuntime._frame_error_should_retry(
@@ -855,19 +903,33 @@ def test_process_single_frame_completes_without_legacy_story_text_payload(monkey
             "flags": ["OCR_OK"],
         },
     )
+    monkeypatch.setattr(runtime, "_image_signature", lambda _path: "sig-frame-0")
+    monkeypatch.setattr(runtime, "_set_vision_cache", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runtime, "_is_fast_preset", lambda: True)
     monkeypatch.setattr(
         runtime,
-        "_run_comic_text_final_writer",
+        "_build_context_packet",
+        lambda **_kwargs: {
+            "frame_role": "dialogue",
+            "continuity_state_update": {"last_event": "nhân vật khựng lại"},
+            "character_constraints": [],
+            "resolved_characters": [],
+        },
+    )
+    monkeypatch.setattr(
+        runtime,
+        "_run_writer_with_context",
         lambda **_kwargs: {
             "text_tts": "Nhân vật khựng lại giữa căn phòng tối. Một giọng nói vang lên: “Có ai ở đó?” Không gian im lặng khiến mọi thứ căng hơn.",
             "used_ocr_quotes": ["Có ai ở đó?"],
-            "text_roles": [
-                {"text": "Có ai ở đó?", "type": "dialogue", "rendered_as": "spoken_dialogue"}
-            ],
-            "character_updates": [],
-            "updated_state": {"last_event": "nhân vật khựng lại"},
+            "used_character_refs": {},
             "flags": [],
         },
+    )
+    monkeypatch.setattr(
+        runtime,
+        "_run_final_check",
+        lambda **_kwargs: {"valid": True, "errors": [], "flags": []},
     )
     monkeypatch.setattr(
         runtime,
@@ -896,7 +958,8 @@ def test_process_single_frame_completes_without_legacy_story_text_payload(monkey
     assert "“Có ai ở đó?”" in result["text"]
     assert "story_text_payload" not in result["pipeline_state"]
     assert result["pipeline_state"]["text_tts"] == result["text"]
-    assert result["pipeline_state"]["debug_text"].startswith("[F1] TTS:")
+    assert result["pipeline_state"]["summary_payload"]["speech_type"] == "quote"
+    assert result["pipeline_state"]["writer_packet"]["used_ocr_quotes"] == ["Có ai ở đó?"]
     assert marked_states[-1][1]["status"] == "completed"
 
 

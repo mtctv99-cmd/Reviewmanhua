@@ -40,13 +40,13 @@ def _default_working_state() -> dict[str, Any]:
         "emotional_tone": "",
         "current_conflict": "",
         "open_loops": [],
-        "open_threads": [],          # T7: unresolved story threads, max 6
+        "open_threads": [],  # T7: unresolved story threads, max 6
         "recent_events": [],
         "last_frame_index": 0,
         "current_arc": "",
         "active_chars": [],
         "tension_level": 4,
-        "tension_curve": [],         # T7: list[int] last 10 tension values
+        "tension_curve": [],  # T7: list[int] last 10 tension values
         "consecutive_emphasis_count": 0,  # T7: for tempo anti-repeat logic
         "plot_threads": [],
         "chapter_mood": "building",
@@ -138,6 +138,8 @@ def _build_session_window(
         if state_caption:
             session_window.append(state_caption)
             continue
+        if isinstance(frame_state, dict) and _safe_text(frame_state.get("status")):
+            continue
         row = rows[row_index]
         value = _safe_text(row[2] if len(row) > 2 else "")
         if value:
@@ -159,6 +161,8 @@ def _build_recent_narrations(
             )
         if state_narration:
             recent.append(state_narration)
+            continue
+        if isinstance(frame_state, dict) and _safe_text(frame_state.get("status")):
             continue
         row = rows[row_index]
         value = _safe_text(row[2] if len(row) > 2 else "")
@@ -291,13 +295,13 @@ class WorkingStateMixin:
             "emotional_tone": "",
             "current_conflict": "",
             "open_loops": [],
-            "open_threads": [],          # T7: unresolved story threads, max 6
+            "open_threads": [],  # T7: unresolved story threads, max 6
             "recent_events": [],
             "last_frame_index": 0,
             "current_arc": "",
             "active_chars": [],
             "tension_level": 4,
-            "tension_curve": [],         # T7: list[int] last 10 tension values
+            "tension_curve": [],  # T7: list[int] last 10 tension values
             "consecutive_emphasis_count": 0,  # T7: for tempo anti-repeat logic
             "plot_threads": [],
             "chapter_mood": "building",
@@ -306,9 +310,9 @@ class WorkingStateMixin:
             "frames_since_dialogue": 0,
             "last_character_speaking": "",
             "last_key_event": "",
-            "failure_patterns": {},      # T7/Req29: adaptive failure tracking
+            "failure_patterns": {},  # T7/Req29: adaptive failure tracking
             "scene_memory_summary": "",  # T7/Req26: scene memory
-            "arc_memory_threads": [],    # T7/Req26: arc memory
+            "arc_memory_threads": [],  # T7/Req26: arc memory
         }
 
     def _load_working_state(self) -> dict[str, Any]:
@@ -467,15 +471,70 @@ class WorkingStateMixin:
         next_state["character_aliases"] = dict(character_aliases)
 
         # Use _sync_referent_memory for prioritized label management (T10)
-        used_character_refs = (
-            frame_output.get("used_character_refs")
-            if isinstance(frame_output.get("used_character_refs"), dict)
+        writer_packet = (
+            frame_output.get("writer_packet")
+            if isinstance(frame_output.get("writer_packet"), dict)
             else {}
         )
+        context_packet = (
+            frame_output.get("context_packet")
+            if isinstance(frame_output.get("context_packet"), dict)
+            else {}
+        )
+        summary_payload = (
+            frame_output.get("summary_payload")
+            if isinstance(frame_output.get("summary_payload"), dict)
+            else {}
+        )
+        used_refs = (
+            writer_packet.get("used_character_refs")
+            or frame_output.get("used_character_refs")
+            or {}
+        )
+        used_character_refs: dict[str, str] = {}
+        if isinstance(used_refs, dict):
+            used_character_refs.update(used_refs)
+        elif isinstance(used_refs, list):
+            for item in used_refs:
+                if not isinstance(item, dict):
+                    continue
+                char_id = _safe_text(
+                    item.get("character_id") or item.get("char_id") or item.get("id")
+                )
+                label = _safe_text(
+                    item.get("narrator_ref")
+                    or item.get("label")
+                    or item.get("display_name")
+                    or item.get("canonical_name")
+                    or item.get("name")
+                )
+                if char_id and label:
+                    used_character_refs[char_id] = label
+        summary_refs = summary_payload.get("character_refs") or []
+        if isinstance(summary_refs, list):
+            for item in summary_refs:
+                if not isinstance(item, dict):
+                    continue
+                char_id = _safe_text(
+                    item.get("character_id") or item.get("char_id") or item.get("id")
+                )
+                label = _safe_text(
+                    item.get("narrator_ref")
+                    or item.get("label")
+                    or item.get("display_name")
+                    or item.get("canonical_name")
+                    or item.get("name")
+                )
+                if char_id and label and char_id not in used_character_refs:
+                    used_character_refs[char_id] = label
         resolved_characters = (
-            frame_output.get("resolved_characters")
-            if isinstance(frame_output.get("resolved_characters"), list)
-            else frame_facts.get("resolved_characters", [])
+            context_packet.get("resolved_characters")
+            if isinstance(context_packet.get("resolved_characters"), list)
+            else (
+                frame_output.get("resolved_characters")
+                if isinstance(frame_output.get("resolved_characters"), list)
+                else frame_facts.get("resolved_characters", [])
+            )
         )
         synced_memory = self._sync_referent_memory(
             working_state=next_state,
@@ -498,16 +557,9 @@ class WorkingStateMixin:
         next_state["last_frame_index"] = row_index + 1
 
         # --- T7: Update open_threads từ context_packet ---
-        context_packet = (
-            frame_output.get("context_packet")
-            if isinstance(frame_output.get("context_packet"), dict)
-            else {}
-        )
         if context_packet.get("open_threads"):
             next_state["open_threads"] = [
-                _safe_text(t)
-                for t in context_packet["open_threads"]
-                if _safe_text(t)
+                _safe_text(t) for t in context_packet["open_threads"] if _safe_text(t)
             ][:6]
 
         # --- T7: Update tension_curve và consecutive_emphasis_count ---
@@ -536,9 +588,7 @@ class WorkingStateMixin:
 
         # --- T7: Update last_key_event ---
         main_event = _safe_text(
-            context_packet.get("main_event")
-            or frame_output.get("episodic_fact")
-            or ""
+            context_packet.get("main_event") or frame_output.get("episodic_fact") or ""
         )
         if main_event:
             next_state["last_key_event"] = main_event[:120]
@@ -563,6 +613,8 @@ class WorkingStateMixin:
             if state_caption:
                 session_window.append(state_caption)
                 continue
+            if isinstance(frame_state, dict) and _safe_text(frame_state.get("status")):
+                continue
             row = rows[row_index]
             value = _safe_text(row[2] if len(row) > 2 else "")
             if value:
@@ -586,6 +638,8 @@ class WorkingStateMixin:
                 )
             if state_narration:
                 recent.append(state_narration)
+                continue
+            if isinstance(frame_state, dict) and _safe_text(frame_state.get("status")):
                 continue
             row = rows[row_index]
             value = _safe_text(row[2] if len(row) > 2 else "")

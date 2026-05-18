@@ -162,24 +162,26 @@ def test_tempo_not_emphasis_when_consecutive_emphasis():
 # -- _resolve_continuity_line tests -----------------------------------------
 
 
-def test_continuity_line_action_is_empty():
+def test_continuity_line_action_describes_current_visual_context():
     engine = DummyContextEngine()
     line = engine._resolve_continuity_line(
         frame_role="action",
-        working_memory=_make_working(),
+        working_memory=_make_working(current_scene="trong rừng"),
         evidence_packet=_make_evidence(),
     )
-    assert line == ""
+    assert "trong rừng" in line
+    assert "Hai bên lao vào giao chiến" in line
 
 
-def test_continuity_line_transition_uses_setting():
+def test_continuity_line_transition_uses_last_event_when_available():
     engine = DummyContextEngine()
     line = engine._resolve_continuity_line(
         frame_role="transition",
-        working_memory=_make_working(),
-        evidence_packet=_make_evidence(scene={"setting": "Một lâu đài cổ kính"}),
+        working_memory=_make_working(last_event="trận chiến trong rừng"),
+        evidence_packet=_make_evidence(visual_event="cả nhóm tiến vào lâu đài"),
     )
-    assert "lâu đài" in line
+    assert "trận chiến trong rừng" in line
+    assert "cả nhóm tiến vào lâu đài" in line
 
 
 def test_continuity_line_bridge_uses_last_event():
@@ -242,12 +244,12 @@ def test_open_threads_capped_at_6():
     assert len(threads) <= 6
 
 
-def test_open_threads_cleared_on_transition():
+def test_open_threads_reveal_resolves_oldest_thread():
     engine = DummyContextEngine()
     threads = engine._update_open_threads(
         current_threads=["ai là thủ phạm?"],
         evidence_packet=_make_evidence(),
-        frame_role="transition",
+        frame_role="reveal",
     )
     assert len(threads) == 0
 
@@ -261,7 +263,7 @@ def test_open_threads_adds_question():
         ),
         frame_role="action",
     )
-    assert any("Ai đó" in t for t in threads)
+    assert any("ai đó" in t for t in threads)
 
 
 # -- _determine_composition_mode tests --------------------------------------
@@ -277,3 +279,23 @@ def test_composition_mode_reveal_for_reveal():
     engine = DummyContextEngine()
     mode = engine._determine_composition_mode("reveal", _make_evidence())
     assert mode == "reveal"
+
+
+def test_text_context_blocks_classify_roles_and_rewrite_policy():
+    engine = DummyContextEngine()
+
+    blocks = engine._build_text_context_blocks(
+        [
+            {"type": "narration_box", "translated_text": "Ba năm sau, tại Vân Lam Tông."},
+            {"type": "system", "translated_text": "Cấp độ tăng lên."},
+            {"type": "thought_bubble", "translated_text": "Ta tuyệt đối không thể thua."},
+        ]
+    )
+
+    assert blocks[0]["text_role"] == "narration"
+    assert blocks[0]["rewrite_policy"] == "rewrite_or_lightly_extend"
+    assert "lời dẫn truyện" in blocks[0]["writer_hint"]
+    assert blocks[1]["text_role"] == "system"
+    assert blocks[1]["rewrite_policy"] == "compress_as_story_info"
+    assert blocks[2]["text_role"] == "thought"
+    assert blocks[2]["rewrite_policy"] == "paraphrase_as_inner_voice"

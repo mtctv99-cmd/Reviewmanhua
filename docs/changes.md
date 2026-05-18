@@ -2,8 +2,71 @@
 
 > Note: đây là changelog lịch sử. Các entry cũ có thể chứa naming legacy đã bị supersede; khi cần current truth, ưu tiên code hiện tại, README, và `CLAUDE.md`.
 
-
 Keep entries short. Append one dated section whenever logic or features change.
+
+## 2026-05-15
+
+### Review Agent Narrative Context Pipeline
+
+- Review Agent gio co pipeline rieng trong `services/review_agent`: Vision/OCR evidence -> ContextPacket -> Writer -> FinalCheck -> save segment.
+- Them context engine rule-based de giu `frame_role`, `tempo`, `recent_narrations`, `opener_history`, `character_reference_lock`, `must_include` va `must_avoid` cho tung frame.
+- FinalCheck moi bat loi text rong, CJK/Hangul, token meta, vuot do dai, `must_avoid`, lap opener va cau kho doc TTS; ket qua duoc luu trong `critic_report.pipeline_state`.
+- Workflow van giu UI/API hien tai `/review-agent/run`, khong phu thuoc vao `story_agent` legacy dang bi delete trong worktree.
+- Xoa not module/test `story_agent` Narrative Context Engine cu con sot de runtime chi con mot duong Review Agent.
+
+## 2026-05-14
+
+### Review Agent Image Prompt Run
+
+- Review Agent hiện còn một luồng chính: mỗi frame gửi một prompt kèm một ảnh và lưu một segment có thể sửa.
+- Model role của Review Agent chỉ còn `image_prompt`; các tên planner cũ đã bị bỏ khỏi settings/schema.
+- Prompt gửi ảnh nằm trong `app_backend/services/review_agent/prompts.py`; engine chỉ còn orchestration.
+- Modal giữ `run_id` sau job completed, load đúng script theo run và gửi `run_id` khi lưu segment.
+- Apply dùng trực tiếp stored frame segments; nhánh apply đặc biệt cho flow cũ đã bị xóa.
+- Xóa các plan/spec/report Review Agent cũ khỏi `docs/` và thêm `docs/review-agent.md` làm current guidance.
+
+## 2026-05-13
+
+### Review Agent Run UI Feedback
+
+- Run ribbon now switches into active/Stop state immediately while Review Agent is launching, before the backend job id returns.
+- Restored Review Agent progress text in the ribbon as `Tên bước: đã làm/tổng frame`, including `0/0` fallback while backend progress is still warming up.
+
+### Ribbon Toolbar Consolidation
+
+- **Moved Run + View + Close to titlebar**: Run (play/stop), View (eye), và Close (X) buttons moved from bottom `ribbon-panel-fixed` to right side of `titlebar-quick-actions` trong ribbon meta bar, cạnh undo/redo/delete.
+- **Removed "Comic2Narrate" label**: Xóa text "Comic2Narrate" khỏi ribbon home tab.
+- **Merged Import into Home tab**: Nhập ảnh + Nhập text buttons now visible on Home tab; Import tab returns `null` (empty).
+- **Icon-only Close button**: Close button giờ chỉ hiện icon X với hover đỏ + scale animation, bỏ text "Đóng dự án".
+- **Added divider**: Visual separator (`titlebar-divider`) giữa delete và close buttons.
+- **Cleaned up dead CSS**: Removed orphaned `.review-agent-progress-panel`, `.review-agent-stage-list`, `.review-agent-stage-*` rules from `index.css` và `theme-claude-overrides.css`.
+- **New CSS classes**: `.titlebar-icon-btn--run`, `.titlebar-icon-btn--view`, `.titlebar-icon-btn--close`, `.titlebar-divider` với light theme overrides.
+
+### Multi-Account Copilot Pool
+
+- **Added Copilot account pool management**: Thay vì chỉ 1 tài khoản Copilot duy nhất, giờ có thể thêm nhiều tài khoản với email/password riêng.
+- **New backend API routes**: `GET /settings/copilot-accounts` và `POST /settings/copilot-accounts` để CRUD danh sách tài khoản.
+- **Updated `BuiltinCopilotClientPool`**: Pool giờ nhận danh sách `accounts`, mỗi browser instance trong pool có thể dùng credentials khác nhau (round-robin).
+- **New UI in AI Settings**: Section "Tài khoản Copilot" giờ là danh sách các account card với: label, email, password, toggle enabled/disable, nút xóa, nút thêm tài khoản mới, nút lưu danh sách.
+- **Auto-migration**: Nếu chưa có account nào trong pool, tự động migrate từ `copilot_email`/`copilot_password` cũ sang format mới.
+- **Per-account profile mapping**: Mỗi account được gán vào browser profile `pool-{N}` theo thứ tự round-robin.
+- **New types**: `CopilotAccount` trong `editorTypes.ts`, `CopilotAccountListResponse` trong backend schema.
+- **New CSS**: `.copilot-accounts-list`, `.copilot-account-card`, `.copilot-account-head`, `.copilot-account-fields`, `.copilot-account-toggle`, `.copilot-account-remove` với light theme overrides.
+
+## 2026-05-09
+
+### Batch Lookahead And Copilot Settings
+
+- Batch narration now prefetches Vision evidence through the configured Writer lookahead window instead of stopping at the current 3-frame group.
+- Role-based Copilot settings now keep the saved Copilot password when the UI sends a blank masked password field.
+
+## 2026-05-08
+
+### Role-Based AI Settings And Batch Pipeline
+
+- Added role-based AI settings so Vision and Writer can use separate provider/model configs, including Copilot, OpenAI-compatible, Ollama, and custom provider entries.
+- Batch narration now prefetches Vision evidence in small image groups, keeps a live context ledger, and passes that ledger plus lookahead evidence into the per-frame Writer.
+- The batch flow stays Story Bible/manual-notes oriented and does not re-enable vector RAG for comic narration.
 
 ## 2026-05-03
 
@@ -755,65 +818,8 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Renderer console warning/error bi cat ngan va throttle theo noi dung trung lap, tranh mot loi API lap lai lam `main.log` phinh hang tram MB/GB.
 - Backend access log 200 OK lap lai tu `/jobs`, `/health`, `/projects/current`... duoc gom thanh dong tong hop, trong khi loi provider/trace van duoc giu lai de debug.
 
-## 2026-05-04
-
-### Narrative Context Engine — Task 1: Packet Schemas và Serializers
-
-- Tạo `app_backend/services/story_agent/_schemas.py` với đầy đủ dataclass cho EvidencePacket (+ SceneContext, CharacterEvidence, OcrBlock), ContextPacket (+ ResolvedCharacter, CharacterRefLock, TargetTextShape, ContinuityStateUpdate), WriterPacket, và FinalCheckResult.
-- Mỗi class có `to_dict()` → JSON-compatible dict và `from_dict()` classmethod với graceful fallback: field ngoài allowed set được replace bằng default, không raise exception.
-- Round-trip `from_dict(packet.to_dict()) == packet` đảm bảo cho tất cả packet types.
-- Allowed sets: frame_role {action, dialogue, reaction, reveal, bridge, silence, system, transition}, tempo {short, medium, emphasis}, usage_rule {can_name, neutral_ref, describe_only}.
-- Tất cả string fields default="", list fields default=[], float fields default=0.0, bool fields default=False khi missing.
-- File pass isort, black, flake8, mypy (không có lỗi mới trong file này).
-
-## 2026-05-15
-
-### Narrative Context Engine — Task 3: ContextEngineMixin và FinalCheckMixin
-
-- Tạo `app_backend/services/story_agent/_context_engine.py` với hai mixin mới:
-  - `ContextEngineMixin`: rule-based context resolution — `_build_context_packet()`, `_resolve_frame_role()`, `_resolve_tempo()`, `_resolve_characters()`, `_build_must_include()`, `_build_must_avoid()`, `_resolve_continuity_line()`, `_update_open_threads()`, `_assign_salience_scores()`, `_determine_composition_mode()`, `_build_target_text_shape()`, `_derive_narrative_pressure()`, `_derive_energy_target()`, `_derive_focus_subject()`.
-  - `FinalCheckMixin`: code-based validator — `_run_final_check()` với 11 rules (non-empty, CJK/Hangul, technical tokens, 240 char limit, sentence count, quote balance, ellipsis end, opener history, connector repetition, must_avoid enforcement, describe_only name guard).
-- `_resolve_frame_role` map evidence (OCR block types, scene delta, visual event keywords) → 8 roles per spec.
-- `_resolve_tempo` tích hợp tension_curve flat detection, consecutive_emphasis cap, frame_role bias.
-- `_resolve_characters` áp dụng confidence thresholds (>=0.75→can_name, 0.55-0.75→neutral_ref, <0.55→describe_only) và ưu tiên `character_reference_memory`.
-- `_resolve_continuity_line` hoàn toàn rule-based (< 50ms), không AI call.
-- `_build_must_avoid` tổng hợp từ do_not_assume + uncertainties + uncertain_memory + describe_only/neutral_ref characters + forbidden_refs.
-- `_assign_salience_scores` gắn 1-10 cho visual_event, ocr_blocks, character_evidence.
-- `_derive_energy_target` dùng tension_curve để detect plateau và chọn spike/rise/hold/fall/release.
-- FinalCheck phân biệt repairable vs non-repairable errors: CJK/Hangul và empty không repair được.
-- `_count_connectors_in_window` kiểm tra connector words (ngay sau đó, lúc này, trong khi đó, etc.) không > 2 lần trong 8-frame window.
-- Thêm memory schemas vào `_schemas.py`: `MemorySource`, `HardMemoryFact`, `UncertainMemoryFact`, `StyleMemory` với to_dict/from_dict đầy đủ.
-- Thêm `ContextEngineMixin` + `FinalCheckMixin` vào MRO của `StoryAgentRuntime` trong `story_agent_runtime.py`.
-
-## 2026-05-16 (part 2)
-
-### T2 fix: `_build_evidence_from_vision` typed evidence
-- `_frame.py:_build_evidence_from_vision()`: chuyển raw OCR blocks → `OcrBlock`-compatible dicts (block_id, raw_text, translated_text, type, speaker_visual_id, tone, importance, confidence, order, salience_score).
-- Chuyển raw characters_visible strings → `CharacterEvidence`-compatible dicts (visual_id, matched_character_id, display_hint, appearance, action, emotion, match_confidence, evidence).
-- Scene dict now matches `SceneContext` schema (setting, mood, camera_focus).
-- `uncertainties` chỉ lấy flags bắt đầu với `OCR_LOW_CONF`.
-
-### T7 fix: 4-tier memory model
-- `_memory.py:MemoryMixin`: thêm `_classify_memory_tier(confidence)` → "hard" (>=0.75), "uncertain" (0.01-0.74), "ephemeral" (<=0.0).
-- `_save_and_embed()`: unified save method với memory_tier metadata, xóa doc cũ, lưu mới, embed vector.
-- `_save_episodic_fact()`: dùng confidence param để classify, auto-promote uncertain→hard nếu >= 3 occurrences cùng content.
-- `_retrieve_memory()`: thêm `uncertain_fact` vào allowed_doc_types cho tất cả modes.
-- `_check_uncertain_promotion()`: đếm số doc uncertain_fact cùng content, promote nếu >= threshold.
-
-### T10 fix: `_sync_referent_memory`
-- `_state.py:WorkingStateMixin._sync_referent_memory()`: đồng bộ character_reference_memory với used_character_refs từ WriterPacket. Ưu tiên stored labels, không ghi đè nếu đã có. Tự động thêm khi usage_rule lên can_name.
-- `_update_working_state()`: inline reference_memory update → gọi `_sync_referent_memory()` thay thế.
-
-### T11: Tests
-- `tests/test_narrative_context_engine_properties.py` — 9 property-based tests (schemas round-trip, valid enums, graceful fallback, open_threads size, confidence→usage_rule).
-- `tests/test_context_engine.py` — 17 unit tests (_resolve_frame_role x9, _resolve_tempo x3, _resolve_continuity_line x3, _build_must_avoid x3, _update_open_threads x3, _determine_composition_mode x2).
-- `tests/test_final_check.py` — 17 unit tests (11 rules + repairable + quality score).
-- `tests/test_memory_model.py` — 12 unit tests (classification, save/embed, promotion, doc_type mapping).
-- `tests/test_vision_cache.py` — 7 unit tests (hit/miss, overwrite, clear, signature, isolation).
-- All tests pass: 403 total, 0 new failures (3 pre-existing mock failures).
-
-### _vision.py enrich + property tests expansion
-
-- `_run_comic_ocr_vision()`: thêm `characters_visible` vào schema_output prompt + parse từ response. Thêm `mood`, `focus_point`, `frame_index` vào return dict.
-- 7 property tests mới: tempo max_chars (short/medium/emphasis), energy_target variation theo tension, narrative_pressure scaling, must_avoid includes do_not_assume, composition_mode fallback, vision cache invariant, ContextPacket schema completeness.
-- Tổng: 18 property tests + 17 context engine + 17 final check + 12 memory model + 7 vision cache = 71 tests mới.
+[2026-05-15] Sua Review Agent run xong khong hien text
+- Nut Run Review Agent chinh gio gui `write_policy=apply_to_frames`, nen job tao script xong se ghi text ve frame project truoc khi bao completed.
+- Route `/review-agent/apply` va job auto-apply dung chung mapping frame 1-based cua Review Agent sang index 0-based cua project, tranh ghi lech frame dau.
+- Ket qua job tra them so segment/frame da apply de UI hien dung trang thai sau khi refresh project.
+- Sua endpoint `/settings/copilot-accounts` bi khai bao sai prefix lam frontend nhan 404 khi mo phan cau hinh AI.

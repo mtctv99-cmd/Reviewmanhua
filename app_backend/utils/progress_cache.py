@@ -1,6 +1,7 @@
 """
 Simple in-memory cache for progress API to reduce database queries
 """
+
 import time
 from typing import Any, Optional
 

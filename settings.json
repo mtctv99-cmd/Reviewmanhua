@@ -1,12 +1,19 @@
 {
+  "recent_files": [
+    "D:\\OneDrive - MSFT\\1. Manhwa\\Luân Hồi Của Bất Tử Vương\\project\\1-50part2\\1-50part2.mk",
+    "C:\\Users\\MaiThanhChu\\Downloads\\test4.mk",
+    "C:\\Users\\MaiThanhChu\\Downloads\\test123.mk",
+    "D:\\OneDrive - MSFT\\1. Manhwa\\Luân Hồi Của Bất Tử Vương\\project\\1-50_part1\\1-50.mk",
+    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\test_batch_z1viqybd\\test_10_frames.mkproj"
+  ],
   "ai/settings_json": {
     "provider": "openai_compatible",
     "provider_name": "OpenAI Compatible",
-    "base_url": "https://api.openai.com/v1",
-    "api_key": "",
-    "transport_override": "",
+    "base_url": "http://localhost:20128/v1",
+    "api_key": "sk-918a5a8f98897acf-4xon4i-999230e2",
+    "transport_override": "auto",
     "preset": "agent",
-    "auto_fallback": true,
+    "auto_fallback": false,
     "fallback_model": "",
     "reviewer_max_chars": 180,
     "memory_rag": {
@@ -15,50 +22,74 @@
       "top_k": 5,
       "prefer_recent_frames": true
     },
+    "narration_pipeline": {
+      "executor": "serial_stage_pools",
+      "frame_concurrency": 1,
+      "browser_visible": true,
+      "stage_pools": {
+        "vision": {
+          "model": "vision-m",
+          "provider": "copilot",
+          "pool_key": "narration:vision",
+          "profile": ""
+        },
+        "summary": {
+          "model": "",
+          "provider": "",
+          "pool_key": "narration:summary",
+          "profile": ""
+        },
+        "context": {
+          "model": "",
+          "provider": "",
+          "pool_key": "narration:context",
+          "profile": ""
+        },
+        "writer": {
+          "model": "writer-m",
+          "provider": "copilot",
+          "pool_key": "narration:writer",
+          "profile": ""
+        },
+        "final_check": {
+          "model": "",
+          "provider": "",
+          "pool_key": "narration:final_check",
+          "profile": ""
+        },
+        "repair": {
+          "model": "",
+          "provider": "",
+          "pool_key": "narration:repair",
+          "profile": ""
+        }
+      }
+    },
     "prompt_versions": {
       "analysis": "story-analysis-unified-2026-04-21",
       "narrator": "story-caption-unified-2026-04-21",
       "output": "story-output-unified-2026-04-21"
     },
     "models": {
-      "main_model": "gpt-5.4",
+      "main_model": "copilot",
       "embedding": "local",
-      "crop_model": "gpt-5-mini"
+      "crop_model": "copilot"
     }
   },
-  "recent_files": [
-    "C:\\Users\\MaiThanhChu\\AppData\\Local\\Temp\\pytest-of-MaiThanhChu\\pytest-875\\test_story_delete_rejected_whe0\\project\\Bound Project.mk",
-    "C:\\Users\\MaiThanhChu\\AppData\\Local\\Temp\\pytest-of-MaiThanhChu\\pytest-875\\test_update_current_project_st0\\project\\Project Switch.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpx3j5uhnh\\test_project.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp18nrw0l6\\test_project.mk.bak",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp18nrw0l6\\test_project.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp3g3ft9h6\\test_project.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmprnvorqzv\\Project 1.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmp23h7akgq\\Existing Project.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpevo3buv2\\Test Project.mk",
-    "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\tmpfi6ubcbw\\Test Project.mk"
-  ],
-  "tts_tool_defaults": {
-    "engine": "f5_vivoice",
-    "voice_id": "ngoc_huyen",
-    "mode": "per_frame",
-    "f5_model_dir": "",
-    "f5_ref_audio_path": "",
-    "f5_ref_text": ""
-  },
-  "render_tool_defaults": {
-    "logo_enabled": true,
-    "logo_file_path": "D:\\OneDrive - MSFT\\3. ảnh\\1.png",
-    "logo_position": "tr",
-    "logo_margin_px": 16,
-    "logo_max_width_pct": 12,
-    "frame_silence_seconds": 0.35,
-    "auto_zoom_enabled": true
-  },
   "window_state": {
-    "width": 1550,
-    "height": 839,
-    "x": -7,
-    "y": -7
-  }
+    "width": 920,
+    "height": 641,
+    "x": 308,
+    "y": 92
+  },
+  "ai/copilot_accounts": [
+    {
+      "id": "acct_default",
+      "email": "copilot@maika2611.onmicrosoft.com",
+      "password": "Z^132474152738uk",
+      "password_set": true,
+      "enabled": true,
+      "label": "Tài khoản mặc định"
+    }
+  ]
 }

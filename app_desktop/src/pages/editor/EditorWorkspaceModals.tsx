@@ -347,7 +347,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
       >
         <div className="modal-header">
           <h2 id="batch-run-choice-title">
-            {batchRunChoiceAutoRender ? "Run all với project đã có dữ liệu" : "Project đã có dữ liệu"}
+            {batchRunChoiceAutoRender ? "Run với project đã có dữ liệu" : "Project đã có dữ liệu"}
           </h2>
           <button
             type="button"

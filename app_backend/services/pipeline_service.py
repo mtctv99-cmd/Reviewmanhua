@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from app_backend.adapters.ai.embedding_factory import build_embedding_model
 from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
+from app_backend.copilot_engine.client import BuiltinCopilotClient
 from app_backend.core.settings import Settings
 from app_backend.core.story_context_service import StoryContextService
 from app_backend.events.hub import EventHub
@@ -65,6 +66,32 @@ def _build_preflight_vision_probe_data_url() -> str:
     return "data:image/jpeg;base64," + base64.b64encode(probe_buf.getvalue()).decode("ascii")
 
 
+class StageRoutingAIClient:
+    def __init__(self, default_client: Any, copilot_client: Any, runtime: dict[str, Any]):
+        self.default_client = default_client
+        self.copilot_client = copilot_client
+        self.runtime = runtime
+        self.base_url = getattr(default_client, "base_url", "")
+
+    def post_json(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        request_payload = dict(payload or {})
+        stage_pool = request_payload.get("_mk_stage_pool")
+        provider = ""
+        if isinstance(stage_pool, dict):
+            provider = str(stage_pool.get("provider") or "").strip().lower()
+        model = str(request_payload.get("model") or "").strip().lower()
+        if provider == "copilot" or model == "copilot":
+            request_payload["model"] = "copilot"
+            return self.copilot_client.post_json(endpoint, request_payload)
+        return self.default_client.post_json(endpoint, request_payload)
+
+    def get_effective_transport_profile(self) -> str:
+        return getattr(self.default_client, "get_effective_transport_profile", lambda: "auto")()
+
+    def get_effective_transport_label(self) -> str:
+        return getattr(self.default_client, "get_effective_transport_label", lambda: "AI Router")()
+
+
 class PipelineService:
     def __init__(self, project_service: Any, event_hub: EventHub | None = None):
         self.logger = logging.getLogger("MKStudio.PipelineService")
@@ -113,6 +140,17 @@ class PipelineService:
         narrator_model = str(models.get("narrator") or "").strip()
         if not narrator_model:
             raise ValueError("Chưa chọn model AI chính để chạy pipeline.")
+
+        narration_pipeline = runtime.get("narration_pipeline") if isinstance(runtime.get("narration_pipeline"), dict) else {}
+        stage_pools = narration_pipeline.get("stage_pools") if isinstance(narration_pipeline.get("stage_pools"), dict) else {}
+        uses_stage_copilot = any(
+            isinstance(pool, dict) and str(pool.get("provider") or "").strip().lower() == "copilot"
+            for pool in stage_pools.values()
+        )
+        if uses_stage_copilot or narrator_model.lower() == "copilot":
+            self._last_preflight_hash = config_hash
+            self._last_preflight_ok_at = time.monotonic()
+            return
 
         client = OpenAICompatibleClient(
             base_url=runtime["base_url"],
@@ -187,6 +225,18 @@ class PipelineService:
         self._last_preflight_hash = config_hash
         self._last_preflight_ok_at = time.monotonic()
 
+    def _get_copilot_credentials(self) -> tuple[str, str]:
+        accounts = Settings._read_value("ai/copilot_accounts", [])
+        if isinstance(accounts, list):
+            for account in accounts:
+                if not isinstance(account, dict) or account.get("enabled") is False:
+                    continue
+                email = str(account.get("email") or "").strip()
+                password = str(account.get("password") or "")
+                if email or password:
+                    return email, password
+        return "", ""
+
     def get_pipeline(self) -> StoryAgentRuntime:
         runtime = Settings.resolve_ai_runtime()
         config_hash = self._get_config_hash(runtime)
@@ -194,16 +244,23 @@ class PipelineService:
             if self._pipeline and self._last_config_hash == config_hash:
                 return self._pipeline
 
-            client = OpenAICompatibleClient(
+            copilot_email, copilot_password = self._get_copilot_credentials()
+            default_client = OpenAICompatibleClient(
                 base_url=runtime["base_url"],
                 api_key=runtime["api_key"],
                 transport_profile=str(runtime.get("transport_override") or "").strip() or "auto",
                 timeout_sec=AI_RUNTIME_TIMEOUT_SEC,
                 max_retries=2,
             )
+            copilot_client = BuiltinCopilotClient(
+                timeout_sec=AI_RUNTIME_TIMEOUT_SEC,
+                login_email=copilot_email,
+                login_password=copilot_password,
+            )
+            client = StageRoutingAIClient(default_client, copilot_client, runtime)
             embedding_model = build_embedding_model(
                 embedding_field="local",
-                client=client,
+                client=default_client,
             )
             self._pipeline = StoryAgentRuntime(
                 client=client,
@@ -226,13 +283,15 @@ class PipelineService:
     ) -> dict:
         self._ensure_supported(dry_run=dry_run)
         pipeline = self.get_pipeline()
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             pipeline.run_frame,
             frame_index=frame_index,
             force=force,
             progress_callback=on_progress,
             cancel_check=cancel_check,
         )
+        self.project_service.manager.save_project()
+        return result
 
     async def run_batch(
         self,

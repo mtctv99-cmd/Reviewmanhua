@@ -28,6 +28,7 @@ function renderList(frames: Frame[]) {
       frames={frames}
       selectedFrameIndex={0}
       processingFrameIndex={new Set()}
+      completedFrameIndex={new Set()}
       hasActiveProcessingJob={false}
       frameImageAspectWarnings={{}}
       ttsPlaying={null}
@@ -66,6 +67,7 @@ describe("EditorFrameListVirtualized", () => {
         frames={frames}
         selectedFrameIndex={0}
         processingFrameIndex={new Set()}
+        completedFrameIndex={new Set()}
         hasActiveProcessingJob={true}
         frameImageAspectWarnings={{}}
         ttsPlaying={null}

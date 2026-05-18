@@ -125,6 +125,28 @@ def test_too_many_sentences_for_short():
     assert any(e.startswith("too_many_sentences") for e in result["errors"])
 
 
+def test_dialogue_punctuation_inside_quote_counts_as_one_sentence():
+    checker = DummyFinalCheck()
+    result = checker._run_final_check(
+        text_tts='Gã canh phía trước trợn mắt quát: "Im miệng! Đồ yêu nữ!"',
+        context_packet=_context(
+            tempo="short",
+            ocr_blocks=[
+                {
+                    "type": "dialogue",
+                    "importance": "high",
+                    "translated_text": "Im miệng! Đồ yêu nữ!",
+                }
+            ],
+        ),
+        opener_history=[],
+        recent_narrations=[],
+    )
+
+    assert "sentence_count" in result["checks_passed"]
+    assert not any(error.startswith("too_many_sentences") for error in result["errors"])
+
+
 # -- Rule 6: Quote balance --------------------------------------------------
 
 
@@ -188,7 +210,31 @@ def test_connector_repetition():
     )
 
 
-# -- Rule 10: must_avoid enforcement ----------------------------------------
+# -- Rule 10: OCR quote enforcement ------------------------------------------
+
+
+def test_missing_required_ocr_quote_invalid():
+    checker = DummyFinalCheck()
+    result = checker._run_final_check(
+        text_tts="Chính từ những lần sống sót phi lý đó mà danh xưng lan rộng khắp nơi.",
+        context_packet=_context(
+            ocr_blocks=[
+                {
+                    "type": "dialogue",
+                    "importance": "high",
+                    "translated_text": "Cũng được gọi là “Bất Hủ Giả”……",
+                }
+            ]
+        ),
+        opener_history=[],
+        recent_narrations=[],
+    )
+    assert not result["valid"]
+    assert "required_ocr_quote" in result["checks_failed"]
+    assert any(error.startswith("missing_required_ocr_quote") for error in result["errors"])
+
+
+# -- Rule 11: must_avoid enforcement ----------------------------------------
 
 
 def test_must_avoid_violation():
@@ -202,7 +248,7 @@ def test_must_avoid_violation():
     assert "must_avoid_violation" in " ".join(result["errors"])
 
 
-# -- Rule 11: describe_only name guard --------------------------------------
+# -- Rule 12: describe_only name guard --------------------------------------
 
 
 def test_describe_only_name_used():

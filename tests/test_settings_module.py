@@ -107,6 +107,37 @@ def test_settings_build_preset_models():
     assert effective["embedding"] == "local"
 
 
+def test_settings_build_preset_models_uses_stage_pool_models():
+    test_settings = {
+        "preset": "agent",
+        "models": {
+            "main_model": "main-m",
+            "embedding": "local",
+            "crop_model": "crop-m",
+        },
+        "narration_pipeline": {
+            "stage_pools": {
+                "vision": {"model": "vision-m", "provider": "copilot"},
+                "summary": {"model": "summary-m", "provider": "copilot"},
+                "context": {"model": "context-m", "provider": "copilot"},
+                "writer": {"model": "writer-m", "provider": "copilot"},
+                "final_check": {"model": "check-m", "provider": "copilot"},
+                "repair": {"model": "repair-m", "provider": "copilot"},
+            }
+        },
+    }
+
+    effective = Settings._build_preset_models(test_settings)
+
+    assert effective["unified_vision_analyzer"] == "vision-m"
+    assert effective["summary"] == "summary-m"
+    assert effective["logic"] == "context-m"
+    assert effective["story_narration_writer"] == "writer-m"
+    assert effective["tts_guard"] == "check-m"
+    assert effective["repair"] == "repair-m"
+    assert effective["crop_agent"] == "crop-m"
+
+
 def test_settings_build_preset_models_keeps_gemini_alias_for_runtime():
     test_settings = {
         "preset": "agent",
@@ -189,6 +220,68 @@ def test_normalize_ai_settings_drops_frames_per_vision_request():
 def test_resolve_ai_runtime_drops_frames_per_vision_request(seeded_ai_settings):
     runtime = Settings.resolve_ai_runtime()
     assert "frames_per_vision_request" not in runtime
+
+
+def test_normalize_narration_pipeline_keeps_stage_pools_and_serial_frames():
+    out = Settings._normalize_ai_settings(
+        {
+            "narration_pipeline": {
+                "executor": "parallel_old",
+                "frame_concurrency": 8,
+                "browser_visible": True,
+                "stage_pools": {
+                    "vision": {"model": "vision-m", "provider": "copilot"},
+                    "writer": {"model": "writer-m", "provider": "openai_compatible"},
+                    "unknown": {"model": "ignored", "provider": "ignored"},
+                },
+            },
+            "models": {
+                "main_model": "main-m",
+                "embedding": "local",
+                "crop_model": "crop-m",
+            },
+        }
+    )
+
+    pipeline = out["narration_pipeline"]
+    assert pipeline["executor"] == "serial_stage_pools"
+    assert pipeline["frame_concurrency"] == 1
+    assert pipeline["browser_visible"] is True
+    assert pipeline["stage_pools"]["vision"] == {
+        "model": "vision-m",
+        "provider": "copilot",
+    }
+    assert pipeline["stage_pools"]["writer"] == {
+        "model": "writer-m",
+        "provider": "openai_compatible",
+    }
+    assert set(pipeline["stage_pools"].keys()) == {
+        "vision",
+        "summary",
+        "context",
+        "writer",
+        "final_check",
+        "repair",
+    }
+
+
+def test_resolve_ai_runtime_exposes_stage_pools(seeded_ai_settings):
+    Settings.save_ai_settings(
+        {
+            "narration_pipeline": {
+                "browser_visible": False,
+                "stage_pools": {"repair": {"model": "repair-m", "provider": "copilot"}},
+            }
+        }
+    )
+
+    runtime = Settings.resolve_ai_runtime()
+
+    assert runtime["narration_pipeline"]["frame_concurrency"] == 1
+    assert runtime["narration_pipeline"]["stage_pools"]["repair"] == {
+        "model": "repair-m",
+        "provider": "copilot",
+    }
 
 
 def test_normalize_ai_settings_keeps_transport_override():

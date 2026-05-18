@@ -1,6 +1,6 @@
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AgentModelMapping(BaseModel):
@@ -10,6 +10,24 @@ class AgentModelMapping(BaseModel):
 
 class MemoryRagSettings(BaseModel):
     top_k: int = 5
+
+
+class NarrationStagePoolSettings(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    model: str = ""
+    provider: str = ""
+    pool_key: str = ""
+    profile: str = ""
+
+
+class NarrationPipelineSettings(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    executor: str = "serial_stage_pools"
+    frame_concurrency: int = 1
+    browser_visible: bool = False
+    stage_pools: dict[str, NarrationStagePoolSettings] = Field(default_factory=dict)
 
 
 class SaveAISettingsRequest(BaseModel):
@@ -22,6 +40,9 @@ class SaveAISettingsRequest(BaseModel):
     fallback_model: str = ""
     reviewer_max_chars: Optional[int] = 180
     memory_rag: MemoryRagSettings = Field(default_factory=MemoryRagSettings)
+    narration_pipeline: NarrationPipelineSettings = Field(
+        default_factory=NarrationPipelineSettings
+    )
     models: AgentModelMapping = Field(default_factory=AgentModelMapping)
 
 

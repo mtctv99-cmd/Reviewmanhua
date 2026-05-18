@@ -34,6 +34,7 @@ interface EditorFrameListVirtualizedProps {
   frames: Frame[];
   selectedFrameIndex: number;
   processingFrameIndex: ReadonlySet<number>;
+  completedFrameIndex: ReadonlySet<number>;
   hasActiveProcessingJob: boolean;
   frameImageAspectWarnings: Record<number, boolean>;
   ttsPlaying: "combined" | number | null;
@@ -65,6 +66,7 @@ interface FrameRowProps {
   frame: Frame;
   isActive: boolean;
   isProcessing: boolean;
+  isCompleted: boolean;
   isEditingLocked: boolean;
   isHighlighted: boolean;
   hasAspectWarning: boolean;
@@ -107,6 +109,7 @@ const FrameRow = memo(function FrameRow({
   frame,
   isActive,
   isProcessing,
+  isCompleted,
   isEditingLocked,
   isHighlighted,
   hasAspectWarning,
@@ -131,6 +134,7 @@ const FrameRow = memo(function FrameRow({
       : null;
   const hasTopOverlayStatus =
     isFrameRunning ||
+    isCompleted ||
     (frame.pipeline_state?.needs_review && frame.pipeline_state?.status !== "failed") ||
     pipelineStatus === "failed" ||
     Boolean(emptyTextStatusMessage);
@@ -167,13 +171,13 @@ const FrameRow = memo(function FrameRow({
           status={
             isFrameRunning
               ? 'processing'
-              : frame.pipeline_state?.status === 'completed'
+              : isCompleted || frame.pipeline_state?.status === 'completed'
               ? 'completed'
               : frame.pipeline_state?.status === 'failed'
               ? 'failed'
               : 'idle'
           }
-          show={isFrameRunning || frame.pipeline_state?.status === 'completed' || frame.pipeline_state?.status === 'failed'}
+          show={isFrameRunning || isCompleted || frame.pipeline_state?.status === 'completed' || frame.pipeline_state?.status === 'failed'}
         />
         {/* Task 20.3 — needs_review badge (Requirements: 21.2, 21.3) */}
         {frame.pipeline_state?.needs_review && frame.pipeline_state?.status !== "failed" && (
@@ -265,6 +269,7 @@ const EditorFrameListVirtualizedComponent = (props: EditorFrameListVirtualizedPr
     hasActiveProcessingJob,
     selectedFrameIndex,
     processingFrameIndex,
+    completedFrameIndex,
     frameImageAspectWarnings,
     ttsPlaying,
     highlightedFrameIndex,
@@ -307,6 +312,7 @@ const EditorFrameListVirtualizedComponent = (props: EditorFrameListVirtualizedPr
           frame={frame}
           isActive={selectedFrameIndex === frame.index}
           isProcessing={processingFrameIndex.has(frame.index) || frame.index === runningFallbackFrameIndex}
+          isCompleted={completedFrameIndex.has(frame.index)}
           isEditingLocked={hasActiveProcessingJob}
           isHighlighted={highlightedFrameIndex === frame.index}
           hasAspectWarning={!!frameImageAspectWarnings[frame.index]}
@@ -352,6 +358,7 @@ export const EditorFrameListVirtualized = memo(EditorFrameListVirtualizedCompone
     prev.frames === next.frames &&
     prev.selectedFrameIndex === next.selectedFrameIndex &&
     prev.processingFrameIndex === next.processingFrameIndex &&
+    prev.completedFrameIndex === next.completedFrameIndex &&
     prev.hasActiveProcessingJob === next.hasActiveProcessingJob &&
     prev.frameImageAspectWarnings === next.frameImageAspectWarnings &&
     prev.ttsPlaying === next.ttsPlaying &&

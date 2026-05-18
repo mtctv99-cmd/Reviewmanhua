@@ -31,6 +31,18 @@ from app_backend.core.ports.ai_ports import (
 
 LOGGER = logging.getLogger("MKStudio.OpenAICompatible")
 
+
+def _format_context_hint_for_prompt(hint_text: str) -> str:
+    hint = str(hint_text or "").strip()
+    if not hint:
+        return ""
+    try:
+        parsed = json.loads(hint)
+    except Exception:
+        return hint
+    return f"```json\n{json.dumps(parsed, ensure_ascii=False, indent=2)}\n```"
+
+
 TRANSPORT_PROFILE_AUTO = "auto"
 TRANSPORT_PROFILE_OPENAI = "openai_compatible"
 TRANSPORT_PROFILE_GEMINI = "gemini_native"
@@ -514,18 +526,42 @@ class OpenAICompatibleClient:
                 ordered.append(item)
         return ordered
 
-    def _headers(self, profile: str | None = None) -> dict[str, str]:
+    def _headers(
+        self,
+        profile: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, str]:
         normalized_profile = normalize_transport_profile(profile or self.transport_profile)
         if normalized_profile == TRANSPORT_PROFILE_AUTO:
             normalized_profile = infer_transport_profile(self.base_url)
         headers = {"Content-Type": "application/json"}
         key = str(self.api_key or "").strip()
-        if not key:
-            return headers
-        if normalized_profile == TRANSPORT_PROFILE_GEMINI:
-            headers["x-goog-api-key"] = key
-            return headers
-        headers["Authorization"] = f"Bearer {key}"
+        if key:
+            if normalized_profile == TRANSPORT_PROFILE_GEMINI:
+                headers["x-goog-api-key"] = key
+            else:
+                headers["Authorization"] = f"Bearer {key}"
+        if extra_headers:
+            headers.update(
+                {k: v for k, v in extra_headers.items() if str(v or "").strip()}
+            )
+        return headers
+
+    @staticmethod
+    def _stage_pool_headers(stage_pool: Any) -> dict[str, str]:
+        if not isinstance(stage_pool, dict):
+            return {}
+        stage = str(stage_pool.get("stage") or "").strip()
+        pool_key = str(stage_pool.get("pool_key") or stage).strip()
+        provider = str(stage_pool.get("provider") or "").strip()
+        browser_visible = bool(stage_pool.get("browser_visible"))
+        headers = {
+            "X-MK-Studio-Stage": stage,
+            "X-MK-Studio-Pool-Key": pool_key,
+            "X-MK-Studio-Browser-Visible": "1" if browser_visible else "0",
+        }
+        if provider:
+            headers["X-MK-Studio-Stage-Provider"] = provider
         return headers
 
     def _request_json_with_variants(
@@ -536,6 +572,7 @@ class OpenAICompatibleClient:
         payload: dict[str, Any] | None = None,
         profile: str,
         model_name: str = "",
+        extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         last_error: Exception | None = None
         LOGGER.info(
@@ -553,14 +590,14 @@ class OpenAICompatibleClient:
                     if method.upper() == "POST":
                         resp = requests.post(
                             url,
-                            headers=self._headers(profile),
+                            headers=self._headers(profile, extra_headers),
                             json=payload,
                             timeout=self.timeout_sec,
                         )
                     else:
                         resp = requests.get(
                             url,
-                            headers=self._headers(profile),
+                            headers=self._headers(profile, extra_headers),
                             timeout=self.timeout_sec,
                         )
 
@@ -647,7 +684,12 @@ class OpenAICompatibleClient:
         )
 
     def _post_json_openai_compatible(
-        self, endpoint: str, payload: dict[str, Any], model_name: str
+        self,
+        endpoint: str,
+        payload: dict[str, Any],
+        model_name: str,
+        *,
+        extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         return self._request_json_with_variants(
             method="POST",
@@ -655,6 +697,7 @@ class OpenAICompatibleClient:
             payload=payload,
             profile=TRANSPORT_PROFILE_OPENAI,
             model_name=model_name,
+            extra_headers=extra_headers,
         )
 
     def _get_json_openai_compatible(self, endpoint: str) -> dict[str, Any]:
@@ -864,6 +907,8 @@ class OpenAICompatibleClient:
 
     def post_json(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
         payload = dict(payload)
+        stage_pool = payload.pop("_mk_stage_pool", None)
+        extra_headers = self._stage_pool_headers(stage_pool)
         ep = endpoint or ""
         if "chat/completions" in ep and "stream" not in payload:
             payload["stream"] = False
@@ -871,7 +916,12 @@ class OpenAICompatibleClient:
             payload = _ensure_json_mode_message_hint(payload)
         model_name = str(payload.get("model") or "").strip()
         if "chat/completions" not in ep:
-            return self._post_json_openai_compatible(endpoint, payload, model_name)
+            return self._post_json_openai_compatible(
+                endpoint,
+                payload,
+                model_name,
+                extra_headers=extra_headers,
+            )
 
         last_error: Exception | None = None
         for profile in self._transport_candidates():
@@ -880,7 +930,12 @@ class OpenAICompatibleClient:
                     return self._post_json_gemini_native(payload, model_name)
                 if profile == TRANSPORT_PROFILE_OLLAMA:
                     return self._post_json_ollama_chat(payload, model_name)
-                return self._post_json_openai_compatible(endpoint, payload, model_name)
+                return self._post_json_openai_compatible(
+                    endpoint,
+                    payload,
+                    model_name,
+                    extra_headers=extra_headers,
+                )
             except Exception as exc:
                 last_error = exc
                 if self.transport_profile != TRANSPORT_PROFILE_AUTO:
@@ -1803,7 +1858,7 @@ class OpenAICompatibleVisionAdapter(VisionModelPort):
             "Nếu gặp chữ Anh trong thoại/narration, hãy dịch sang tiếng Việt tự nhiên "
             "và phù hợp ngữ cảnh truyện.",
         ]
-        hint = str(payload.hint_text or "").strip()
+        hint = _format_context_hint_for_prompt(payload.hint_text)
         if hint:
             user_parts.append("Context JSON (phải đọc kỹ trước khi viết):")
             user_parts.append(hint)

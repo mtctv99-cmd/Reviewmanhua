@@ -135,9 +135,9 @@ def project_media_allowed_roots(
         try:
             project_dir = Path(project_file).resolve(strict=False).parent
             roots.append(project_dir)
-            roots.append(project_dir.parent)
             story_root = _project_story_root(project_dir)
             if story_root is not None:
+                roots.append(story_root)
                 for marker in MEDIA_DIR_MARKERS:
                     roots.append(story_root / marker)
         except OSError:
@@ -198,6 +198,20 @@ def _candidate_paths(raw: str, roots: list[Path]) -> list[Path]:
     return _dedupe_paths(candidates)
 
 
+def _path_is_under_root(path: Path, root: Path) -> bool:
+    try:
+        path.resolve(strict=False).relative_to(root.resolve(strict=False))
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _path_is_allowed(path: Path, roots: list[Path]) -> bool:
+    if not roots:
+        return True
+    return any(_path_is_under_root(path, root) for root in roots)
+
+
 def _find_by_filename(filename: str, roots: list[Path]) -> Path | None:
     folded_name = _fold_part(filename)
     matches: dict[str, Path] = {}
@@ -236,6 +250,11 @@ def resolve_media_path(
         workspace_root=workspace_root,
         extra_roots=extra_roots,
     )
+    allowed_roots = project_media_allowed_roots(
+        project_file=project_file,
+        workspace_root=workspace_root,
+        extra_roots=extra_roots,
+    )
     roots_key = "|".join(str(path.resolve(strict=False)) for path in roots)
     cache_key = (raw, str(project_file or ""), roots_key)
     now = time.monotonic()
@@ -245,16 +264,24 @@ def resolve_media_path(
         if now - cached_at < _CACHE_TTL_SECONDS:
             return cached_path
 
+    raw_path_obj = Path(raw)
+    raw_is_absolute = (
+        raw_path_obj.is_absolute() or resolve_windows_drive_prefix_mangled(raw) is not None
+    )
     for candidate in _candidate_paths(raw, roots):
         existing = pick_existing_file(candidate)
-        if existing is not None:
+        if existing is not None and _path_is_allowed(existing, allowed_roots):
             _resolve_cache[cache_key] = (existing, now)
             return existing
+
+    if raw_is_absolute:
+        _resolve_cache[cache_key] = (None, now)
+        return None
 
     filename = Path(raw).name
     if filename:
         found = _find_by_filename(filename, roots)
-        if found is not None:
+        if found is not None and _path_is_allowed(found, allowed_roots):
             _resolve_cache[cache_key] = (found, now)
             return found
 

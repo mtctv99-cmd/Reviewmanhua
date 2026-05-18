@@ -35,7 +35,9 @@ function flushRoutineBackendAccessLogSummary(force = false): void {
 }
 
 function logBackendLine(label: "backend_stdout" | "backend_stderr", line: string): void {
-  const trimmed = line.trimEnd();
+  const trimmed = line.trimEnd().replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex: string) => {
+    return String.fromCharCode(Number.parseInt(hex, 16));
+  });
   if (!trimmed) {
     return;
   }
@@ -225,6 +227,8 @@ export async function startBackend(): Promise<BackendHandle> {
     MK_STUDIO_BACKEND_HOST: backendHost,
     MK_STUDIO_BACKEND_PORT: backendPort,
     MK_STUDIO_BACKEND_URL: backendUrl,
+    PYTHONIOENCODING: "utf-8",
+    PYTHONUTF8: "1",
     ...ffmpegEnv,
     ...f5Env,
   };

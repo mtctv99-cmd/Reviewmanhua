@@ -8,6 +8,7 @@ for testing backend services.
 import pytest
 from fastapi.testclient import TestClient
 
+from app_backend.core.settings import Settings
 from app_backend.main import create_app
 
 
@@ -26,6 +27,12 @@ def client():
     """
     app = create_app()
     return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings_file(tmp_path, monkeypatch):
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setattr(Settings, "_json_file", str(settings_path))
 
 
 @pytest.fixture

@@ -42,6 +42,57 @@ def test_save_ai_settings_uses_simplified_public_contract(client):
         "crop_model": "gpt-5-mini",
     }
     assert "frames_per_vision_request" not in body["data"]
+    assert body["data"]["narration_pipeline"]["frame_concurrency"] == 1
+    assert set(body["data"]["narration_pipeline"]["stage_pools"].keys()) == {
+        "vision",
+        "summary",
+        "context",
+        "writer",
+        "final_check",
+        "repair",
+    }
+
+
+def test_save_ai_settings_accepts_stage_pools_and_browser_visibility(client):
+    response = client.post(
+        "/settings/ai",
+        json={
+            "provider_name": "OpenAI Compatible",
+            "base_url": "https://api.openai.com/v1",
+            "api_key": "",
+            "transport_override": "",
+            "auto_fallback": True,
+            "fallback_model": "",
+            "reviewer_max_chars": 180,
+            "narration_pipeline": {
+                "executor": "parallel_wrong",
+                "frame_concurrency": 4,
+                "browser_visible": True,
+                "stage_pools": {
+                    "vision": {"model": "vision-m", "provider": "copilot"},
+                    "writer": {"model": "writer-m", "provider": "copilot"},
+                    "unknown": {"model": "ignored", "provider": "ignored"},
+                },
+            },
+            "models": {"main_model": "gpt-5.4", "crop_model": "gpt-5-mini"},
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    pipeline = body["data"]["narration_pipeline"]
+    assert pipeline["executor"] == "serial_stage_pools"
+    assert pipeline["frame_concurrency"] == 1
+    assert pipeline["browser_visible"] is True
+    assert pipeline["stage_pools"]["vision"] == {
+        "model": "vision-m",
+        "provider": "copilot",
+    }
+    assert pipeline["stage_pools"]["writer"] == {
+        "model": "writer-m",
+        "provider": "copilot",
+    }
+    assert "unknown" not in pipeline["stage_pools"]
 
 
 def test_load_models_without_base_url(client):

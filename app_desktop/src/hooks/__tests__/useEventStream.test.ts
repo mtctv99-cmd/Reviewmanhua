@@ -44,25 +44,6 @@ describe("useEventStream", () => {
     MockEventSource.instances = [];
   });
 
-  it("test_job_event_extended_fields — JobEvent type includes pipeline progress fields", () => {
-    const event: JobEvent = {
-      id: "job-1",
-      type: "pipeline",
-      status: "running",
-      progress: 50,
-      chunk_index: 2,
-      chunk_state: "running",
-      frame_indices: [10],
-      attempt: 1,
-      total_chunks: 5,
-      completed_chunks: 2,
-      failed_chunks: 0,
-    };
-    expect(event.chunk_index).toBe(2);
-    expect(event.chunk_state).toBe("running");
-    expect(event.frame_indices).toEqual([10]);
-  });
-
   it("job.updated events are still captured", () => {
     const { result } = renderHook(() => useEventStream());
 

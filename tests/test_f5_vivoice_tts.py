@@ -116,8 +116,9 @@ def test_f5_infer_env_prepends_project_root(monkeypatch):
 
     env = _f5_infer_env()
 
+    expected_root = str(f5_tts_module.Path(f5_tts_module.__file__).resolve().parents[2])
     assert env["PYTHONIOENCODING"] == "utf-8"
-    assert env["PYTHONPATH"].split(os.pathsep)[0].endswith("MK Studio v1 - Copy")
+    assert env["PYTHONPATH"].split(os.pathsep)[0] == expected_root
 
 
 def test_resolve_vocos_local_path_uses_hf_snapshot(monkeypatch, tmp_path):

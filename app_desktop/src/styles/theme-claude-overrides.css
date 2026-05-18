@@ -80,6 +80,10 @@
   color: var(--text-primary);
 }
 
+[data-theme="light"] .download-crop-primary:hover {
+  background: linear-gradient(180deg, #e4ddd3 0%, #d9d2c8 100%);
+}
+
 [data-theme="light"] .download-crop-mode-switch {
   background: var(--bg-surface);
   border-color: var(--border-default);
@@ -180,4 +184,486 @@
 
 [data-theme="light"] .titlebar-theme-toggle.theme-toggle-btn:hover {
   background: rgba(0, 0, 0, 0.05);
+}
+
+[data-theme="light"] .ribbon-agent-pill {
+  background: var(--surface-accent-soft);
+  border-color: var(--border-accent);
+  color: var(--accent-primary);
+}
+
+[data-theme="light"] .ribbon-button--run {
+  color: var(--accent-primary);
+  border-color: var(--border-accent);
+}
+
+[data-theme="light"] .ribbon-button--run:hover:not(:disabled) {
+  background: var(--surface-accent-soft);
+  border-color: var(--accent-primary);
+}
+
+[data-theme="light"] .ribbon-button--view {
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
+}
+
+[data-theme="light"] .ribbon-button--view:hover:not(:disabled) {
+  background: var(--surface-row-hover);
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+[data-theme="light"] .ribbon-button--close {
+  color: var(--text-muted);
+}
+
+[data-theme="light"] .ribbon-button--close:hover:not(:disabled) {
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.1);
+  border-color: rgba(220, 38, 38, 0.3);
+}
+
+[data-theme="light"] .titlebar-icon-btn--run {
+  color: var(--accent-primary);
+}
+
+[data-theme="light"] .titlebar-icon-btn--run:hover:not(:disabled) {
+  background: var(--surface-accent-soft);
+  color: var(--accent-primary);
+}
+
+[data-theme="light"] .titlebar-icon-btn--view {
+  color: var(--text-secondary);
+}
+
+[data-theme="light"] .titlebar-icon-btn--view:hover:not(:disabled) {
+  background: var(--surface-row-hover);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .titlebar-icon-btn--close {
+  color: var(--text-muted);
+}
+
+[data-theme="light"] .titlebar-icon-btn--close:hover:not(:disabled) {
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.1);
+}
+
+[data-theme="light"] .titlebar-divider {
+  background: var(--border-subtle);
+}
+
+[data-theme="light"] .copilot-account-card {
+  background: var(--bg-surface);
+  border-color: var(--border-default);
+}
+
+[data-theme="light"] .copilot-account-card:hover {
+  border-color: var(--border-accent);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
+[data-theme="light"] .copilot-account-toggle-track {
+  background: var(--bg-input);
+  border-color: var(--border-subtle);
+}
+
+[data-theme="light"] .copilot-account-remove:hover:not(:disabled) {
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.08);
+}
+
+[data-theme="light"] .ribbon-bottom-divider {
+  background: var(--border-subtle);
+}
+
+[data-theme="light"] .ribbon-button--run {
+  color: var(--accent-primary);
+  border-color: var(--border-accent);
+  background: var(--surface-accent-soft);
+}
+
+[data-theme="light"] .ribbon-button--run:hover:not(:disabled) {
+  background: var(--accent-primary);
+  color: white;
+}
+
+[data-theme="light"] .ribbon-button--view {
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
+}
+
+[data-theme="light"] .ribbon-button--view:hover:not(:disabled) {
+  background: var(--surface-row-hover);
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+[data-theme="light"] .ribbon-button--danger {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.3);
+}
+
+[data-theme="light"] .ribbon-button--danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.1);
+  border-color: rgba(220, 38, 38, 0.5);
+}
+
+[data-theme="light"] .ribbon-button--close {
+  color: var(--text-muted);
+}
+
+[data-theme="light"] .ribbon-button--close:hover:not(:disabled) {
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.1);
+  border-color: rgba(220, 38, 38, 0.3);
+}
+
+/* ========== Missing light theme overrides ========== */
+
+/* Frame context menu */
+[data-theme="light"] .frame-context-menu {
+  background: var(--surface-modal);
+  border-color: var(--border-default);
+  box-shadow: var(--shadow-floating);
+}
+
+/* Autosave indicator */
+[data-theme="light"] .autosave-indicator {
+  background: var(--bg-elevated);
+  border-color: var(--border-default);
+  color: var(--text-secondary);
+}
+
+/* Error banner */
+[data-theme="light"] .error-banner {
+  background: var(--error-bg);
+  border-color: var(--error-border);
+  color: var(--error);
+}
+
+/* Status tag */
+[data-theme="light"] .status-tag {
+  background: var(--bg-elevated);
+  border-color: var(--border-default);
+  color: var(--text-secondary);
+}
+
+/* Row run button */
+[data-theme="light"] .row-run-button {
+  background: var(--surface-accent-soft);
+  border-color: var(--border-accent);
+  color: var(--accent-primary);
+}
+
+/* Mini action buttons */
+[data-theme="light"] .mini-action-btn {
+  background: var(--bg-elevated);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+
+/* Preview container */
+[data-theme="light"] .preview-container {
+  background: var(--bg-surface);
+  border-color: var(--border-default);
+}
+
+/* Preview mock */
+[data-theme="light"] .preview-image-mock {
+  background: linear-gradient(135deg, var(--bg-surface), var(--bg-elevated));
+}
+
+/* Editor sheet */
+[data-theme="light"] .editor-sheet {
+  background: var(--surface-panel-soft);
+  border-color: var(--border-default);
+}
+
+[data-theme="light"] .editor-sheet-head {
+  background: var(--bg-input);
+  border-color: var(--border-subtle);
+}
+
+[data-theme="light"] .editor-sheet-cell {
+  border-color: var(--border-subtle);
+}
+
+[data-theme="light"] .editor-sheet-cell.media {
+  border-color: var(--border-subtle);
+}
+
+[data-theme="light"] .editor-sheet-cell.selected {
+  background: var(--surface-accent-soft);
+}
+
+/* Nav button */
+[data-theme="light"] .nav-button {
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .nav-button.active {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+}
+
+/* Secondary button */
+[data-theme="light"] .secondary-button {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+/* List item */
+[data-theme="light"] .list-item {
+  background: var(--bg-input);
+}
+
+[data-theme="light"] .list-item.active {
+  background: var(--surface-accent-soft);
+  outline-color: var(--accent-primary);
+}
+
+/* Window pill */
+[data-theme="light"] .window-pill {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-secondary);
+}
+
+/* Backend pill */
+[data-theme="light"] .backend-pill {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+/* Action card hero primary */
+[data-theme="light"] .action-card-hero.primary-btn {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+}
+
+[data-theme="light"] .action-card-hero.primary-btn:hover {
+  background: var(--accent-hover);
+}
+
+/* Action card hero secondary */
+[data-theme="light"] .action-card-hero.secondary-btn {
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .action-card-hero.secondary-btn:hover {
+  background: var(--surface-row-hover);
+  border-color: var(--border-subtle);
+}
+
+/* Tool row badge */
+[data-theme="light"] .tool-row-badge.global {
+  color: var(--accent-primary);
+  background: var(--surface-accent-soft);
+  border-color: var(--border-accent);
+}
+
+[data-theme="light"] .tool-row-badge.contextual {
+  color: var(--info);
+  background: var(--info-bg);
+  border-color: var(--info-border);
+}
+
+/* Tool row icon */
+[data-theme="light"] .tool-row-icon.global {
+  color: var(--accent-primary);
+  background: var(--surface-accent-soft);
+}
+
+[data-theme="light"] .tool-row-icon.contextual {
+  color: var(--info);
+  background: var(--info-bg);
+}
+
+/* Download crop section pill */
+[data-theme="light"] .download-crop-section-pill {
+  background: var(--bg-elevated);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+
+/* Download crop step */
+[data-theme="light"] .download-crop-step.active {
+  border-color: var(--info-border);
+  background: var(--info-bg);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .download-crop-step.complete {
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+/* Download crop banner */
+[data-theme="light"] .download-crop-banner.error {
+  background: var(--error-bg);
+  border-color: var(--error-border);
+  color: var(--error);
+}
+
+[data-theme="light"] .download-crop-banner.success {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+/* Download crop import gate */
+[data-theme="light"] .download-crop-import-gate {
+  background: var(--info-bg);
+  border-color: var(--info-border);
+  color: var(--text-primary);
+}
+
+/* Text export preview */
+[data-theme="light"] .text-export-preview {
+  background: var(--bg-input);
+  border-left-color: var(--accent-primary);
+}
+
+[data-theme="light"] .text-export-preview p {
+  color: var(--text-secondary);
+}
+
+/* Exit button */
+[data-theme="light"] .exit-btn-minimal {
+  background: var(--surface-row);
+  border-color: var(--border-default);
+  color: var(--text-subtle);
+}
+
+[data-theme="light"] .exit-btn-minimal:hover {
+  background: var(--surface-row-hover);
+  border-color: var(--border-soft);
+  color: var(--text-primary);
+}
+
+/* Download crop toolbar */
+[data-theme="light"] .download-crop-toolbar--crop {
+  border-color: var(--border-subtle);
+}
+
+/* Download crop content finish wrap */
+[data-theme="light"] .download-crop-content--finish-wrap {
+  border-color: var(--border-default);
+  background: var(--bg-app);
+}
+
+[data-theme="light"] .download-crop-content--finish-wrap .download-crop-sidecard {
+  border-color: var(--border-default);
+}
+
+/* Download crop layout */
+[data-theme="light"] .download-tool-layout {
+  border-color: var(--border-default);
+  background: var(--bg-app);
+}
+
+[data-theme="light"] .download-tool-session {
+  border-color: var(--border-default);
+  background: var(--bg-input);
+}
+
+[data-theme="light"] .download-tool-advanced {
+  border-color: var(--border-default);
+  background: var(--bg-input);
+}
+
+/* Download crop content tool grid */
+[data-theme="light"] .download-crop-content--tool-grid {
+  border-color: var(--border-default);
+  background: var(--bg-app);
+}
+
+[data-theme="light"] .download-crop-content--tool-grid .download-crop-sidecard {
+  border-color: var(--border-default);
+  background: var(--bg-input);
+}
+
+/* Download crop header toolbar */
+[data-theme="light"] .download-crop-header--toolbar {
+  border-color: var(--border-default);
+}
+
+/* Download crop zoom button */
+[data-theme="light"] .download-crop-zoom-btn {
+  border-color: var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .download-crop-zoom-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+/* Download crop preview scroll */
+[data-theme="light"] .download-crop-preview-scroll {
+  background: var(--bg-app);
+}
+
+/* Download crop form/sidecard/canvas */
+[data-theme="light"] .download-crop-form,
+[data-theme="light"] .download-crop-sidecard,
+[data-theme="light"] .download-crop-canvas-panel {
+  border-color: var(--border-default);
+  background: var(--bg-elevated);
+}
+
+/* Download crop primary/secondary/ghost buttons */
+[data-theme="light"] .download-crop-primary,
+[data-theme="light"] .download-crop-secondary,
+[data-theme="light"] .download-crop-ghost {
+  border-color: var(--border-default);
+}
+
+[data-theme="light"] .download-crop-primary {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .download-crop-secondary,
+[data-theme="light"] .download-crop-ghost {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+[data-theme="light"] .download-crop-primary:hover,
+[data-theme="light"] .download-crop-secondary:hover,
+[data-theme="light"] .download-crop-ghost:hover {
+  background: var(--bg-active);
+}
+
+/* Download crop mode switch */
+[data-theme="light"] .download-crop-mode-switch {
+  background: var(--bg-surface);
+  border-color: var(--border-default);
+}
+
+/* Crop tool standalone root */
+[data-theme="light"] .crop-tool-standalone-root {
+  background: var(--bg-surface);
+}
+
+/* Btn primary gradient */
+[data-theme="light"] .btn-primary-gradient {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+}
+
+[data-theme="light"] .btn-primary-gradient:hover {
+  background: var(--accent-hover);
+}
+
+/* Btn cancel */
+[data-theme="light"] .btn-cancel:hover {
+  color: var(--text-primary);
 }

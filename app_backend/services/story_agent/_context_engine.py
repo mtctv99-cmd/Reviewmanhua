@@ -10,6 +10,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app_backend.services.story_agent._summary import (
+    classify_text_role,
+    rewrite_policy_for_text_role,
+)
 from app_backend.services.story_agent._text_utils import (
     _safe_confidence,
     _safe_text,
@@ -214,6 +218,7 @@ class ContextEngineMixin:
             "must_include": must_include,
             "may_include": [],
             "must_avoid": must_avoid,
+            "ocr_blocks": self._build_text_context_blocks(evidence_packet.get("ocr_blocks") or []),
             "composition_mode": composition_mode,
             "target_text_shape": target_text_shape,
             "narrative_pressure": narrative_pressure,
@@ -227,6 +232,44 @@ class ContextEngineMixin:
             "risk_flags": risk_flags,
         }
         return packet
+
+    def _build_text_context_blocks(self, ocr_blocks: list[Any]) -> list[dict[str, Any]]:
+        text_blocks: list[dict[str, Any]] = []
+        if not isinstance(ocr_blocks, list):
+            return text_blocks
+        for index, block in enumerate(ocr_blocks):
+            if not isinstance(block, dict):
+                continue
+            text = _safe_text(block.get("translated_text") or block.get("raw_text"))
+            if not text:
+                continue
+            enriched = dict(block)
+            text_role = classify_text_role(enriched)
+            enriched["text_role"] = text_role
+            enriched["rewrite_policy"] = rewrite_policy_for_text_role(text_role)
+            enriched["order"] = enriched.get("order", index + 1)
+            if text_role == "dialogue":
+                enriched["writer_hint"] = (
+                    "Giữ ý thoại chính trong ngoặc kép nếu quan trọng, thêm cue cảm xúc ngắn."
+                )
+            elif text_role == "thought":
+                enriched["writer_hint"] = (
+                    "Diễn thành nội tâm mềm, không biến thành lời thoại ngoài miệng."
+                )
+            elif text_role == "narration":
+                enriched["writer_hint"] = (
+                    "Có thể viết lại như lời dẫn truyện hoặc chèn mô tả nhẹ để mượt hơn."
+                )
+            elif text_role == "system":
+                enriched["writer_hint"] = (
+                    "Cô đọng thành thông tin truyện, không bê nguyên bảng hệ thống dài."
+                )
+            elif text_role == "sfx":
+                enriched["writer_hint"] = "Chỉ dùng làm nhịp âm thanh nếu giúp câu có lực."
+            else:
+                enriched["writer_hint"] = "Dùng làm ngữ cảnh, không bắt buộc đọc nguyên."
+            text_blocks.append(enriched)
+        return text_blocks
 
     # -- Frame Role ---------------------------------------------------------
 
@@ -1028,7 +1071,11 @@ class ContextEngineMixin:
         threads = list(current_threads)
         visual_event = _safe_text(evidence_packet.get("visual_event", "")).lower()
 
-        if "?" in visual_event or "!" in visual_event or any(k in visual_event for k in ["bất ngờ", "bí ẩn", "lạ"]):
+        if (
+            "?" in visual_event
+            or "!" in visual_event
+            or any(k in visual_event for k in ["bất ngờ", "bí ẩn", "lạ"])
+        ):
             threads.append(visual_event[:60])
 
         ocr_blocks = evidence_packet.get("ocr_blocks") or []
@@ -1186,7 +1233,15 @@ class FinalCheckMixin:
             else:
                 checks_passed.append("repeated_connectors")
 
-        # 10. must_avoid không bị vi phạm
+        # 10. OCR quote bắt buộc phải xuất hiện đúng nội dung chính
+        missing_ocr_quotes = self._missing_required_ocr_quotes(text, context_packet)
+        if missing_ocr_quotes:
+            errors.append(f"missing_required_ocr_quote:{missing_ocr_quotes[0]}")
+            checks_failed.append("required_ocr_quote")
+        else:
+            checks_passed.append("required_ocr_quote")
+
+        # 11. must_avoid không bị vi phạm
         must_avoid = context_packet.get("must_avoid") or []
         if isinstance(must_avoid, list) and text:
             for item in must_avoid:
@@ -1202,7 +1257,7 @@ class FinalCheckMixin:
         else:
             checks_passed.append("must_avoid_enforced")
 
-        # 11. describe_only characters không bị gọi bằng canonical_name
+        # 12. describe_only characters không bị gọi bằng canonical_name
         resolved_chars = context_packet.get("resolved_characters") or []
         if isinstance(resolved_chars, list) and text:
             for char_data in resolved_chars:
@@ -1240,7 +1295,8 @@ class FinalCheckMixin:
     # -- Final Check helpers ------------------------------------------------
 
     def _count_sentences(self, text: str) -> int:
-        sentences = re.split(r"[.!?]+", text)
+        protected = re.sub(r'"[^"]+"', ' "QUOTE" ', text)
+        sentences = re.split(r"[.!?]+", protected)
         return len([s for s in sentences if s.strip()])
 
     def _validate_quotes(self, text: str) -> tuple[bool, str]:
@@ -1281,6 +1337,30 @@ class FinalCheckMixin:
                     if token in raw:
                         return True
         return False
+
+    def _missing_required_ocr_quotes(self, text: str, context_packet: dict[str, Any]) -> list[str]:
+        if not text:
+            return []
+        folded_text = self._ocr_quote_key(text)
+        missing: list[str] = []
+        for block in context_packet.get("ocr_blocks") or []:
+            if not isinstance(block, dict):
+                continue
+            btype = _safe_text(block.get("type", "")).lower()
+            importance = _safe_text(block.get("importance", "")).lower()
+            if btype != "dialogue" or importance not in {"high", "medium"}:
+                continue
+            quote = _safe_text(block.get("translated_text") or block.get("raw_text"))
+            quote_key = self._ocr_quote_key(quote)
+            if quote_key and quote_key not in folded_text:
+                missing.append(quote)
+        return missing
+
+    @staticmethod
+    def _ocr_quote_key(text: str) -> str:
+        value = _safe_text(text).lower()
+        value = re.sub(r"[“”\"'.,!?;:…\s]+", " ", value)
+        return " ".join(value.split())
 
     def _count_connectors_in_window(
         self,

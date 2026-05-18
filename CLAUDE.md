@@ -2,6 +2,55 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Codex Integration
+
+**Codex là subagent chính cho code review và task delegation phức tạp.**
+
+### Khi nào dùng Codex
+
+**BẮT BUỘC dùng Codex khi:**
+- Thực hiện refactoring lớn (>5 files hoặc >500 lines)
+- Sửa bug phức tạp liên quan đến nhiều module
+- Implement feature mới có nhiều edge cases
+- Optimize performance critical code
+- Review security-sensitive code (auth, permissions, data handling)
+
+**NÊN dùng Codex khi:**
+- Cần second opinion về architecture decision
+- Stuck và cần fresh perspective
+- Code review trước khi commit quan trọng
+- Viết test coverage cho logic phức tạp
+
+### Cách dùng Codex
+
+```bash
+# Review toàn bộ thay đổi hiện tại
+/codex:review
+
+# Rescue khi gặp khó khăn
+/codex:rescue
+
+# Xem trạng thái Codex runtime
+/codex:status
+
+# Xem kết quả review gần nhất
+/codex:result
+```
+
+### Auto-review on Stop
+
+Codex được cấu hình tự động review mọi thay đổi khi stop session. Review sẽ chạy background và không block việc stop.
+
+### Delegation Pattern
+
+Khi gặp task phức tạp:
+1. Phân tích và break down task
+2. Delegate phần implementation/review cho Codex bằng `/codex:rescue`
+3. Integrate kết quả từ Codex
+4. Verify và test
+
+**Lưu ý:** Codex có advanced runtime và GPT-5.4 prompting, phù hợp cho deep analysis và complex reasoning tasks.
+
 ## Project Overview
 
 MK Studio là ứng dụng desktop để tạo và chỉnh sửa media, tập trung vào quy trình tự động hóa comic/manhwa với AI. Kiến trúc hiện tại là Electron + React renderer ở frontend, FastAPI backend ở Python, và Electron main process chịu trách nhiệm khởi động backend nội bộ rồi bridge các khả năng native sang renderer.

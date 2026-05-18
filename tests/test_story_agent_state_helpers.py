@@ -82,6 +82,20 @@ def test_build_recent_narrations_prefers_completed_frame_state() -> None:
     assert recent == ["narration state", "row 1"]
 
 
+def test_build_recent_narrations_skips_failed_stale_row_text() -> None:
+    runtime = _Runtime(
+        frame_states={
+            0: {"status": "failed", "narration_text": "bad state"},
+            1: {"status": "completed", "narration_text": "good state"},
+        }
+    )
+    rows = [("a.png", "", "stale bad row"), ("b.png", "", "row 1"), ("c.png", "", "row 2")]
+
+    recent = runtime._build_recent_narrations(rows, 2, window_size=8)
+
+    assert recent == ["good state"]
+
+
 def test_build_session_window_limits_to_requested_size() -> None:
     runtime = _Runtime(frame_states={})
     rows = [(f"{i}.png", "", f"caption {i}") for i in range(6)]
@@ -100,3 +114,42 @@ def test_build_chapter_script_does_not_require_runtime_cleanup_method() -> None:
 
     assert chapter_script == "đoạn tổng kết."
     assert clean_lines == [{"row_index": 0, "text": "line 0"}]
+
+
+def test_update_working_state_merges_nested_character_refs_without_dropping_existing() -> None:
+    runtime = _Runtime()
+
+    next_state = runtime._update_working_state(
+        {
+            "character_reference_memory": {
+                "old_master": "vị trưởng lão áo trắng",
+            },
+            "current_scene": "đại điện cũ",
+        },
+        row_index=2,
+        frame_facts={
+            "scene": "đại điện",
+            "characters": ["Dương Trần"],
+            "resolved_characters": [],
+        },
+        frame_output={
+            "writer_packet": {
+                "used_character_refs": {
+                    "duong_tran": "Dương Trần",
+                }
+            },
+            "summary_payload": {
+                "character_refs": [
+                    {
+                        "character_id": "linh_nhi",
+                        "narrator_ref": "Linh Nhi",
+                    }
+                ]
+            },
+        },
+        character_aliases={},
+    )
+
+    assert next_state["character_reference_memory"]["old_master"] == "vị trưởng lão áo trắng"
+    assert next_state["character_reference_memory"]["duong_tran"] == "Dương Trần"
+    assert next_state["character_reference_memory"]["linh_nhi"] == "Linh Nhi"

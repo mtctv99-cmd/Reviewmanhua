@@ -16,6 +16,7 @@ export type JobEvent = {
   cancel_requested?: boolean;
   progress_detail?: {
     phase?: string;
+    frame_total?: number;
     current_frame?: number;
     total_frames?: number;
     frame_index?: number;
@@ -31,15 +32,12 @@ export type JobEvent = {
     tts_max_attempts?: number;
     audio_path?: string;
     stage?: string;
+    stage_key?: string;
+    stage_label?: string;
+    stage_current?: number;
+    stage_total?: number;
     message?: string;
   } | null;
-  chunk_index?: number;
-  chunk_state?: string;
-  frame_indices?: number[];
-  attempt?: number;
-  total_chunks?: number;
-  completed_chunks?: number;
-  failed_chunks?: number;
 };
 
 export type PipelineFrameEvent = {
@@ -69,10 +67,6 @@ export function useEventStream() {
           progress: payload.progress,
         });
 
-        // ❌ Removed CustomEvent dispatch - causes double-update pattern
-        // State update via setEvents is sufficient to trigger re-renders
-        // window.dispatchEvent(new CustomEvent<JobEvent>("mkstudio.job.updated", { detail: payload }));
-
         setEvents((current) => {
           const next = current.filter((item) => item.id !== payload.id);
           return [payload, ...next].slice(0, 20);
@@ -86,12 +80,38 @@ export function useEventStream() {
       try {
         const payload = JSON.parse((event as MessageEvent).data) as PipelineFrameEvent;
         window.dispatchEvent(
-          new CustomEvent<PipelineFrameEvent>("mkstudio.pipeline.frame.updated", {
-            detail: payload,
+          new CustomEvent("review.frame.updated", {
+            detail: {
+              job_id: payload.job_id,
+              job_type: payload.job_type,
+              frame_result: payload.frame_result,
+              progress_detail: payload.progress_detail,
+            },
+          }),
+        );
+        window.dispatchEvent(
+          new CustomEvent("mkstudio.pipeline.frame.updated", {
+            detail: {
+              job_id: payload.job_id,
+              job_type: payload.job_type,
+              frame_result: payload.frame_result,
+              progress_detail: payload.progress_detail,
+            },
           }),
         );
       } catch (error) {
         logger.error("Pipeline frame event parse failed", error);
+      }
+    });
+
+    source.addEventListener("review.frame.updated", (event) => {
+      try {
+        const payload = JSON.parse((event as MessageEvent).data);
+        window.dispatchEvent(
+          new CustomEvent("review.frame.updated", { detail: payload }),
+        );
+      } catch (error) {
+        logger.error("Review frame event parse failed", error);
       }
     });
 

@@ -58,7 +58,7 @@ type RenderSettingsModalProps = {
   onClose: () => void;
   frames: { index: number; text: string }[];
   canRender: boolean;
-  /** Đã lưu cài đặt + bắt đầu job render (parent gọi POST /pipeline/render-video). */
+  /** Đã lưu cài đặt + bắt đầu job render. */
   onRenderStarted: () => void;
   onOpenTtsSettings?: () => void | Promise<void>;
 };

@@ -8,9 +8,10 @@
 Ưu tiên theo thứ tự này:
 
 1. [`current-logic-build.md`](current-logic-build.md)
-2. `README.md`
-3. `CLAUDE.md`
-4. `docs/changes.md`
+2. [`review-agent.md`](review-agent.md) nếu đang làm Review Agent
+3. `README.md`
+4. `CLAUDE.md`
+5. `docs/changes.md`
 5. code hiện tại trong `app_backend/` và `app_desktop/`
 
 ### Nếu cần hiểu lịch sử refactor
@@ -20,13 +21,17 @@
 
 - `docs/changes.md`: changelog lịch sử; hữu ích để biết app đã đổi gì qua các giai đoạn.
 - `docs/current-logic-build.md`: mô tả logic hiện tại và cách build/release đúng.
-- `docs/plans/`: design/refactor notes cũ; có thể chứa naming và mental model legacy.
+- `docs/review-agent.md`: mô tả luồng Review Agent hiện tại.
+- `docs/plans/`: design/refactor notes cũ; chỉ dùng làm ngữ cảnh lịch sử, không dùng làm spec hiện tại.
 - các file assessment/report cũ: chỉ dùng để hiểu quyết định trước đây, không dùng làm spec hiện tại.
 
 ## Tài liệu hiện còn hữu ích trực tiếp
 
 ### [current-logic-build.md](current-logic-build.md)
 Nguồn hướng dẫn hiện tại cho logic batch/story-agent/TTS/render và build Windows portable zip.
+
+### [review-agent.md](review-agent.md)
+Nguồn hướng dẫn hiện tại cho Review Agent: prompt + ảnh, lưu segment theo frame, không còn flow nhiều phiên bản.
 
 ### [changes.md](changes.md)
 Nguồn lịch sử thay đổi đáng tin cậy nhất trong `docs/` khi cần lần lại quá trình đổi logic hoặc feature.

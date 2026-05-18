@@ -85,6 +85,78 @@ def _tool_model(runtime: dict[str, Any], tool_name: str) -> str:
     return str(runtime.get("models", {}).get(tool_name) or "").strip()
 
 
+def _stage_for_tool(tool_name: str) -> str:
+    name = _safe_text(tool_name)
+    vision_tools = {"vision", "unified_vision", "unified_vision_analyzer", "vision_observer"}
+    if name in vision_tools:
+        return "vision"
+    if name in {"summary"}:
+        return "summary"
+    if name in {"logic", "character_registry", "context"}:
+        return "context"
+    if name in {"tts_guard", "final_check"}:
+        return "final_check"
+    if name == "repair":
+        return "repair"
+    return "writer"
+
+
+def _stage_pool_metadata(runtime: dict[str, Any], tool_name: str) -> dict[str, Any]:
+    pipeline = runtime.get("narration_pipeline")
+    pipeline_dict = pipeline if isinstance(pipeline, dict) else {}
+    stage_pools = pipeline_dict.get("stage_pools")
+    stage_pools_dict = stage_pools if isinstance(stage_pools, dict) else {}
+    stage = _stage_for_tool(tool_name)
+    pool = stage_pools_dict.get(stage)
+    pool_dict = pool if isinstance(pool, dict) else {}
+    provider = _safe_text(pool_dict.get("provider"))
+    tool_model = _tool_model(runtime, tool_name)
+    if not provider and tool_model:
+        for candidate in stage_pools_dict.values():
+            if not isinstance(candidate, dict):
+                continue
+            candidate_provider = _safe_text(candidate.get("provider"))
+            candidate_model = _safe_text(candidate.get("model"))
+            if candidate_provider == "copilot" and candidate_model == tool_model:
+                provider = "copilot"
+                break
+    pool_key = _safe_text(pool_dict.get("pool_key")) or f"narration:{stage}"
+    return {
+        "stage": stage,
+        "pool_key": pool_key,
+        "profile": _safe_text(pool_dict.get("profile")),
+        "provider": provider,
+        "browser_visible": bool(pipeline_dict.get("browser_visible")),
+    }
+
+
+def _salvage_writer_json(raw_text: str, model_name: str) -> dict[str, Any] | None:
+    raw = str(raw_text or "").strip()
+    object_start = raw.find("{")
+    if object_start > 0:
+        raw = raw[object_start:].strip()
+    if not raw.startswith("{") or '"text_tts"' not in raw:
+        return None
+    match = re.search(r'"text_tts"\s*:\s*"(?P<text>[\s\S]*?)"\s*,\s*"used_character_refs"', raw)
+    if not match:
+        return None
+    text_tts = match.group("text").replace('\\"', '"').strip()
+    if not text_tts:
+        return None
+    composition_match = re.search(r'"composition_mode"\s*:\s*"([^"]+)"', raw)
+    confidence_match = re.search(r'"writer_confidence"\s*:\s*"([^"]+)"', raw)
+    reasoning_match = re.search(r'"reasoning_short"\s*:\s*"([\s\S]*?)"\s*,\s*"flags"', raw)
+    return {
+        "text_tts": text_tts,
+        "used_character_refs": {},
+        "composition_mode": composition_match.group(1) if composition_match else "narration_plus_quote",
+        "writer_confidence": confidence_match.group(1) if confidence_match else "medium",
+        "reasoning_short": reasoning_match.group(1).strip() if reasoning_match else "",
+        "flags": ["json_quote_salvaged"],
+        "_model": model_name,
+    }
+
+
 def _fallback_candidates(runtime: dict[str, Any], tool_name: str) -> list[str]:
     candidates: list[str] = []
     fallback_model = str(runtime.get("fallback_model") or "").strip()
@@ -214,6 +286,7 @@ def _chat_json(
                         "/chat/completions",
                         {
                             "model": model_name,
+                            "_mk_stage_pool": _stage_pool_metadata(runtime, tool_name),
                             "response_format": {"type": "json_object"},
                             "messages": [
                                 {"role": "system", "content": system_with_json_contract},
@@ -258,6 +331,18 @@ def _chat_json(
                             snippet,
                         )
                         return salvaged
+                    if tool_name in {"story_narration_writer", "narrator", "story_narrator", "repair"}:
+                        writer_salvaged = _salvage_writer_json(raw_text, model_name)
+                        if isinstance(writer_salvaged, dict):
+                            logger.warning(
+                                "agent_tool_writer_json_salvaged tool=%s model=%s finish_reason=%s raw_len=%s snippet=%s",
+                                tool_name,
+                                model_name,
+                                finish_reason or "unknown",
+                                len(raw_text),
+                                snippet,
+                            )
+                            return writer_salvaged
                     if (
                         json_repair_attempt < max_json_repair_attempts
                         and _json_text_looks_truncated(raw_text, finish_reason)

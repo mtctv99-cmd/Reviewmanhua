@@ -19,6 +19,11 @@ from app_backend.services.story_agent._ai_client import (
     _prepare_image_data_url as shared_prepare_image_data_url,
 )
 from app_backend.services.story_agent._ai_client import _tool_model as shared_tool_model
+from app_backend.services.story_agent._batch_context import (
+    DEFAULT_WINDOW_SIZE,
+    build_window_story_context,
+    update_global_story_context,
+)
 from app_backend.services.story_agent._cache import CacheMixin
 from app_backend.services.story_agent._context_engine import ContextEngineMixin, FinalCheckMixin
 from app_backend.services.story_agent._evidence import EvidenceMixin
@@ -86,6 +91,17 @@ from app_backend.adapters.ai.openai_compatible_adapter import (
 from app_backend.core.ports.ai_ports import EmbeddingModelPort
 from app_backend.core.project_manager import ProjectManager
 from app_backend.core.story_context_service import StoryContextService
+
+DISPLAY_STAGE_LABELS = {
+    "vision": "Đang phân tích hình ảnh",
+    "summary": "Đang phân tích hình ảnh",
+    "context_engine": "Đang viết lời kể",
+    "writer": "Đang viết lời kể",
+    "postprocess": "Đang viết lời kể",
+    "final_check": "Đang kiểm tra kết quả",
+    "repair": "Đang kiểm tra kết quả",
+    "save": "Đã hoàn tất frame",
+}
 
 
 class StoryAgentRuntime(
@@ -320,11 +336,13 @@ class StoryAgentRuntime(
         return clean[: max(0, limit - 1)].rstrip() + "…"
 
     def _progress_stage(self, progress_callback, *, row_index: int, total: int, stage: str) -> None:
+        display_stage = DISPLAY_STAGE_LABELS.get(stage, stage)
         self._mark_frame_state(
             row_index,
             {
                 "status": "running",
                 "stage": stage,
+                "display_stage": display_stage,
                 "stage_started_at": _utc_now(),
                 "updated_at": _utc_now(),
             },
@@ -343,6 +361,7 @@ class StoryAgentRuntime(
                 "frame_index": row_index,
                 "total_frames": safe_total,
                 "stage": stage,
+                "display_stage": display_stage,
                 "message": f"frame {row_index + 1}/{safe_total} - {stage}",
             },
         )
@@ -448,7 +467,6 @@ class StoryAgentRuntime(
             return raw
         aliases = {
             "speech": "speech_bubble",
-            "dialogue": "speech_bubble",
             "thought": "thought_bubble",
             "narration": "narration_box",
             "system": "system_ui",
@@ -1083,116 +1101,313 @@ class StoryAgentRuntime(
     ) -> dict[str, Any]:
         rows = self.project_manager.get_project_data()
         total = len(rows)
+        start_index = max(0, start_frame_index)
         if callable(cancel_check) and cancel_check():
             runtime_payload = (
                 self.project_manager.get_pipeline_settings().get("agent_runtime_state", {}) or {}
             )
-            summary = {
-                "total": max(0, total - max(0, start_frame_index)),
-                "completed": 0,
-                "failed": 0,
-                "skipped": 0,
-                "cancelled": max(0, total - max(0, start_frame_index)),
-                "provider_blocked": False,
-                "error": "",
-            }
             return {
                 "status": "cancelled",
                 "error": "",
                 "provider_blocked": False,
                 "results": [],
-                "summary": summary,
+                "summary": {
+                    "total": max(0, total - start_index),
+                    "completed": 0,
+                    "failed": 0,
+                    "skipped": 0,
+                    "cancelled": max(0, total - start_index),
+                    "provider_blocked": False,
+                    "error": "",
+                },
                 "agent_runtime_state": runtime_payload,
             }
+
         story_runtime = self._ensure_story_binding()
+        processor = FrameProcessor(self)
         results: list[dict[str, Any]] = []
+        evidence_by_frame: dict[int, dict[str, Any]] = {}
+        global_story_context: dict[str, Any] = {}
         continuity_state: dict[str, Any] = self._load_working_state()
-        completed = 0
-        failed = 0
-        skipped = 0
-        cancelled = 0
+        completed = failed = skipped = cancelled = 0
         provider_blocked_error = ""
         batch_error = ""
+        window_size = DEFAULT_WINDOW_SIZE
+
+        def _persist_working_state(working_state: dict[str, Any]) -> None:
+            if not hasattr(self.project_manager, "update_pipeline_settings"):
+                return
+            runtime_state = (
+                self.project_manager.get_pipeline_settings().get("agent_runtime_state", {}) or {}
+            )
+            chapter_lines = self._load_chapter_lines()
+            chapter_script = _safe_text(
+                runtime_state.get("chapter_script") if isinstance(runtime_state, dict) else ""
+            )
+            if not chapter_script:
+                chapter_script = "\n".join(
+                    _safe_text(item.get("text"))
+                    for item in chapter_lines
+                    if _safe_text(item.get("text"))
+                )
+            self._save_working_state(working_state, chapter_script, chapter_lines)
+
+        def _recent_narrations(limit: int = 8) -> list[str]:
+            out: list[str] = []
+            for item in results[-limit:]:
+                state = item.get("pipeline_state") if isinstance(item, dict) else {}
+                if isinstance(state, dict):
+                    text = _safe_text(
+                        state.get("text_tts") or state.get("narration_text") or state.get("caption")
+                    )
+                    if text:
+                        out.append(text)
+            return out
+
+        def _writer_with_retry(
+            row_index: int, window_story_context: dict[str, Any], next_beats: list[dict[str, Any]]
+        ) -> dict[str, Any]:
+            max_retries = self._max_frame_error_retries()
+            max_attempts = max_retries + 1
+            retry_errors: list[str] = []
+            result: dict[str, Any] = {}
+            for attempt in range(1, max_attempts + 1):
+                if attempt > 1:
+                    retry_error = retry_errors[-1] if retry_errors else "writer_retry"
+                    self._mark_frame_state(
+                        row_index,
+                        {
+                            "status": "retrying",
+                            "caption": "",
+                            "text_final": "",
+                            "error": retry_error,
+                            "stage": "writer_retrying",
+                            "attempt": attempt,
+                            "max_attempts": max_attempts,
+                            "retry_errors": retry_errors[:],
+                            "updated_at": _utc_now(),
+                        },
+                    )
+                    self._emit_frame_retry_progress(
+                        progress_callback,
+                        row_index=row_index,
+                        total=total,
+                        retry_attempt=attempt - 1,
+                        max_retries=max_retries,
+                        attempt=attempt,
+                        max_attempts=max_attempts,
+                        error=retry_error,
+                    )
+                try:
+                    result = processor.run_writer_from_evidence(
+                        row_index=row_index,
+                        rows=rows,
+                        story_runtime=story_runtime,
+                        evidence_packet=evidence_by_frame[row_index],
+                        window_story_context=window_story_context,
+                        global_story_context=global_story_context,
+                        recent_narrations=_recent_narrations(),
+                        next_beats=next_beats,
+                        progress_callback=progress_callback,
+                        cancel_check=cancel_check,
+                        continuity_state=continuity_state,
+                    )
+                except Exception as exc:
+                    error_text = str(exc)
+                    error_code = _safe_text(getattr(exc, "error_code", ""))
+                    provider_blocked = self._is_provider_blocking_error(
+                        f"{error_code} {error_text}".strip()
+                    )
+                    result = {
+                        "row_index": row_index,
+                        "status": "failed",
+                        "caption": "",
+                        "text": "",
+                        "error": error_text,
+                        "error_code": error_code,
+                        "provider_blocked": provider_blocked,
+                        "provider_blocked_message": (
+                            self._provider_blocked_message(error_text) if provider_blocked else ""
+                        ),
+                        "pipeline_state": {
+                            "status": "failed",
+                            "error": error_text,
+                            "error_code": error_code,
+                            "provider_blocked": provider_blocked,
+                            "provider_blocked_message": (
+                                self._provider_blocked_message(error_text)
+                                if provider_blocked
+                                else ""
+                            ),
+                            "stage": "writer_failed",
+                            "updated_at": _utc_now(),
+                        },
+                    }
+                status = _safe_text(result.get("status"))
+                state = result.get("pipeline_state") if isinstance(result, dict) else {}
+                error = _safe_text(result.get("error"))
+                if not error and isinstance(state, dict):
+                    error = _safe_text(state.get("error"))
+                retryable = status == "needs_review" and error in {
+                    "empty_writer_result",
+                    "final_check_failed",
+                }
+                if status == "completed" or not retryable:
+                    return self._attach_retry_metadata(
+                        row_index=row_index,
+                        result=result,
+                        attempt=attempt,
+                        max_attempts=max_attempts,
+                        max_retries=max_retries,
+                        retry_errors=retry_errors,
+                    )
+                retry_errors.append(error or status or "writer_quality_failed")
+                if attempt >= max_attempts:
+                    return self._attach_retry_metadata(
+                        row_index=row_index,
+                        result=result,
+                        attempt=attempt,
+                        max_attempts=max_attempts,
+                        max_retries=max_retries,
+                        retry_errors=retry_errors,
+                    )
+            return result
+
         self.logger.info(
-            "story_agent_rebuild:batch_start total=%s force=%s start=%s",
+            "story_agent_windowed:batch_start total=%s force=%s start=%s window_size=%s",
             total,
             force,
-            start_frame_index,
+            start_index,
+            window_size,
         )
-        for row_index in range(max(0, start_frame_index), total):
-            if callable(cancel_check) and cancel_check():
-                cancelled = total - row_index
-                break
-            result = self._process_single_frame_with_retry(
-                row_index=row_index,
-                rows=rows,
-                story_runtime=story_runtime,
-                force=force,
-                progress_callback=progress_callback,
-                finalize_chapter=False,
-                cancel_check=cancel_check,
-                continuity_state=continuity_state,
-            )
-            results.append(result)
-            status = _safe_text(result.get("status"))
-            if status == "completed":
-                completed += 1
-                # T7: Cập nhật full working_state sau mỗi frame
-                frame_output = result.get("pipeline_state") or {}
-                evidence_packet = frame_output.get("evidence_packet") or {}
-                character_aliases = continuity_state.get("character_aliases", {})
-                continuity_state = self._update_working_state(
-                    continuity_state,
-                    row_index=row_index,
-                    frame_facts=evidence_packet,
-                    frame_output=frame_output,
-                    character_aliases=character_aliases,
+
+        for window_start in range(start_index, total, window_size):
+            window_end = min(total, window_start + window_size)
+            frame_indices = list(range(window_start, window_end))
+            window_id = f"{window_start}-{window_end - 1}"
+            self.logger.info("story_agent_windowed:window_vision_start window=%s", window_id)
+            if progress_callback:
+                progress_callback(
+                    f"Đang vision window {window_id}",
+                    int((window_start / max(1, total)) * 100),
+                    {
+                        "phase": "vision_window",
+                        "stage": "window_vision_start",
+                        "window_id": window_id,
+                    },
                 )
-                # Persist working state mỗi 5 frames
-                if completed % 5 == 0:
-                    self._save_working_state(continuity_state)
-            elif status.startswith("skipped"):
-                skipped += 1
-            elif status in {"failed", "error"}:
-                failed += 1
-                error_text = _safe_text(result.get("error")) or "Frame xử lý thất bại."
-                if self._result_provider_blocked(result):
-                    provider_blocked_error = _safe_text(
-                        result.get("provider_blocked_message")
-                        or error_text
-                        or "Provider AI đang không khả dụng."
-                    )
-                    cancelled = max(0, total - row_index - 1)
-                    self.logger.warning(
-                        "story_agent_rebuild:batch_provider_blocked row=%s error=%s",
-                        row_index,
-                        provider_blocked_error,
-                    )
-                    if progress_callback:
-                        progress_callback(
-                            "Provider AI đang bị chặn, đã dừng batch.",
-                            int(((row_index + 1) / max(1, total)) * 100),
-                            {
-                                "phase": "failed",
-                                "stage": "provider_blocked",
-                                "frame_index": row_index,
-                                "current": row_index + 1,
-                                "total_frames": total,
-                                "provider_blocked": True,
-                                "error": provider_blocked_error,
-                                "message": provider_blocked_error,
-                            },
-                        )
+
+            for row_index in frame_indices:
+                if callable(cancel_check) and cancel_check():
+                    cancelled = total - row_index
                     break
-                retry_attempt = int(result.get("retry_attempt") or result.get("attempt") or 1)
-                max_retry_attempts = int(
-                    result.get("max_retry_attempts") or result.get("max_attempts") or retry_attempt
+                vision_result = processor.run_vision_only(
+                    row_index=row_index,
+                    rows=rows,
+                    story_runtime=story_runtime,
+                    force=force,
+                    rolling_context=continuity_state,
+                    progress_callback=progress_callback,
+                    cancel_check=cancel_check,
                 )
-                retry_info = f"{retry_attempt}/{max_retry_attempts} lần retry"
-                batch_error = f"Frame {row_index + 1} lỗi sau {retry_info}: {error_text}"
-                cancelled = max(0, total - row_index - 1)
-                if hasattr(self.project_manager, "save_project"):
-                    self.project_manager.save_project()
+                status = _safe_text(vision_result.get("status"))
+                if status == "vision_completed":
+                    evidence_by_frame[row_index] = vision_result.get("evidence_packet") or {}
+                elif status.startswith("skipped"):
+                    skipped += 1
+                    results.append(vision_result)
+                elif status == "cancelled":
+                    cancelled = total - row_index
+                    results.append(vision_result)
+                    break
+                else:
+                    failed += 1
+                    results.append(vision_result)
+                    error_text = (
+                        _safe_text(vision_result.get("error"))
+                        or f"Frame {row_index + 1} vision lỗi."
+                    )
+                    if self._result_provider_blocked(vision_result):
+                        provider_blocked_error = _safe_text(
+                            vision_result.get("provider_blocked_message")
+                            or error_text
+                            or "Provider AI đang không khả dụng."
+                        )
+                    else:
+                        batch_error = error_text
+                    cancelled = max(0, total - row_index - 1)
+                    break
+            if cancelled or batch_error or provider_blocked_error:
+                break
+
+            self.logger.info("story_agent_windowed:window_vision_completed window=%s", window_id)
+            window_story_context = build_window_story_context(
+                window_id=window_id,
+                frame_indices=[index for index in frame_indices if index in evidence_by_frame],
+                evidence_by_frame=evidence_by_frame,
+                previous_global_context=global_story_context,
+            )
+            self.logger.info("story_agent_windowed:window_context_built window=%s", window_id)
+            if progress_callback:
+                progress_callback(
+                    f"Đã dựng context window {window_id}",
+                    int((window_end / max(1, total)) * 100),
+                    {
+                        "phase": "context_window",
+                        "stage": "window_context_built",
+                        "window_id": window_id,
+                    },
+                )
+
+            self.logger.info("story_agent_windowed:window_writer_start window=%s", window_id)
+            for row_index in frame_indices:
+                if row_index not in evidence_by_frame:
+                    continue
+                if callable(cancel_check) and cancel_check():
+                    cancelled = total - row_index
+                    break
+                next_beats = [
+                    beat
+                    for beat in window_story_context.get("beat_map", [])
+                    if isinstance(beat, dict) and int(beat.get("frame") or -1) > row_index
+                ][:3]
+                result = _writer_with_retry(row_index, window_story_context, next_beats)
+                results.append(result)
+                status = _safe_text(result.get("status"))
+                if status == "completed":
+                    completed += 1
+                    frame_output = result.get("pipeline_state") or {}
+                    evidence_packet = frame_output.get("evidence_packet") or {}
+                    character_aliases = continuity_state.get("character_aliases", {})
+                    continuity_state = self._update_working_state(
+                        continuity_state,
+                        row_index=row_index,
+                        frame_facts=evidence_packet,
+                        frame_output=frame_output,
+                        character_aliases=character_aliases,
+                    )
+                    if completed % 5 == 0:
+                        _persist_working_state(continuity_state)
+                elif status.startswith("skipped"):
+                    skipped += 1
+                elif status == "needs_review":
+                    completed += 1
+                elif status in {"failed", "error"}:
+                    failed += 1
+                    error_text = _safe_text(result.get("error")) or "Frame xử lý thất bại."
+                    if self._result_provider_blocked(result):
+                        provider_blocked_error = _safe_text(
+                            result.get("provider_blocked_message")
+                            or error_text
+                            or "Provider AI đang không khả dụng."
+                        )
+                    else:
+                        batch_error = f"Frame {row_index + 1} lỗi: {error_text}"
+                    cancelled = max(0, total - row_index - 1)
+                    break
+                elif status == "cancelled":
+                    cancelled = total - row_index
+                    break
                 self._emit_frame_completed_progress(
                     progress_callback,
                     row_index=row_index,
@@ -1203,36 +1418,21 @@ class StoryAgentRuntime(
                     cancelled=cancelled,
                     frame_result=result,
                 )
-                break
-            elif status == "cancelled":
-                cancelled = total - row_index
-                break
-            self._emit_frame_completed_progress(
-                progress_callback,
-                row_index=row_index,
-                total=total,
-                completed=completed,
-                failed=failed,
-                skipped=skipped,
-                cancelled=cancelled,
-                frame_result=result,
+                self._emit_progress(progress_callback, current=row_index + 1, total=total)
+
+            global_story_context = update_global_story_context(
+                global_story_context, window_story_context, last_completed_window=window_id
             )
-            self._emit_progress(progress_callback, current=row_index + 1, total=total)
-        self.logger.info(
-            "comic_narrate:batch_finished completed=%s skipped=%s failed=%s cancelled=%s",
-            completed,
-            skipped,
-            failed,
-            cancelled,
-        )
-        # T7: Persist working_state cuối batch
+            if cancelled or batch_error or provider_blocked_error:
+                break
+
         if completed > 0:
-            self._save_working_state(continuity_state)
+            _persist_working_state(continuity_state)
         runtime_payload = (
             self.project_manager.get_pipeline_settings().get("agent_runtime_state", {}) or {}
         )
         summary = {
-            "total": max(0, total - max(0, start_frame_index)),
+            "total": max(0, total - start_index),
             "completed": completed,
             "failed": failed,
             "skipped": skipped,
@@ -1240,7 +1440,7 @@ class StoryAgentRuntime(
             "provider_blocked": bool(provider_blocked_error),
             "error": provider_blocked_error or batch_error,
         }
-        self.logger.info("story_agent_rebuild:batch_completed summary=%s", summary)
+        self.logger.info("story_agent_windowed:batch_completed summary=%s", summary)
         result_status = (
             "failed"
             if provider_blocked_error or batch_error

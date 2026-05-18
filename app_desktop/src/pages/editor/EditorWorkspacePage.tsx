@@ -585,7 +585,7 @@ export function EditorWorkspacePage({
         }
         if (["1", "2", "3", "4"].includes(e.key)) {
           e.preventDefault();
-          const tabs: RibbonTab[] = ["home", "import", "tool", "settings"];
+          const tabs: RibbonTab[] = ["home", "tool", "settings"];
           setActiveTab(tabs[parseInt(e.key) - 1]);
           return;
         }
@@ -628,6 +628,7 @@ export function EditorWorkspacePage({
   }, [frameContextMenu]);
 
   const shouldVirtualizeFrameList = frames.length >= VIRTUALIZED_FRAME_THRESHOLD;
+  const completedFrameIndices = useMemo<ReadonlySet<number>>(() => new Set(), []);
 
   return (
     <section className="page page-editor">
@@ -643,9 +644,6 @@ export function EditorWorkspacePage({
         jobLaunchPending={jobLaunchPending}
         currentProcessingFrameIndex={currentProcessingFrameIndex}
         totalProcessingFrames={totalProcessingFrames}
-        batchRunLabel={batchRunLabel}
-        hasAnyFrameText={hasAnyFrameText}
-        canRenderVideo={canRenderVideo}
         ttsPlaying={ttsPlaying}
         isPreviewMode={isPreviewMode}
         tools={tools}
@@ -662,8 +660,6 @@ export function EditorWorkspacePage({
         onCloseProject={() => void handleCloseProject()}
         onToggleTtsCombined={() => toggleTtsCombined()}
         onRunBatch={() => void handleRunBatch()}
-        onRunAllThenRender={() => void handleRunAllThenRender()}
-        onOpenRenderModal={() => setShowRenderSettingsModal(true)}
       />
 
 
@@ -734,6 +730,7 @@ export function EditorWorkspacePage({
                 frames={frames}
                 selectedFrameIndex={selectedFrameIndex}
                 processingFrameIndex={processingFrameIndices}
+                completedFrameIndex={completedFrameIndices}
                 hasActiveProcessingJob={activeJobId !== null || jobLaunchPending}
                 frameImageAspectWarnings={frameImageAspectWarnings}
                 ttsPlaying={ttsPlaying}
@@ -757,6 +754,7 @@ export function EditorWorkspacePage({
                 frames={frames}
                 selectedFrameIndex={selectedFrameIndex}
                 processingFrameIndex={processingFrameIndices}
+                completedFrameIndex={completedFrameIndices}
                 hasActiveProcessingJob={activeJobId !== null || jobLaunchPending}
                 frameImageAspectWarnings={frameImageAspectWarnings}
                 ttsPlaying={ttsPlaying}

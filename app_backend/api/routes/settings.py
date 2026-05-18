@@ -54,6 +54,9 @@ def _validate_ai_settings_payload(payload: SaveAISettingsRequest) -> dict:
         "fallback_model": str(payload.fallback_model or "").strip(),
         "reviewer_max_chars": Settings._clamp_reviewer_max_chars(payload.reviewer_max_chars),
         "memory_rag": Settings._normalize_memory_rag(payload.memory_rag.model_dump()),
+        "narration_pipeline": Settings._normalize_narration_pipeline(
+            payload.narration_pipeline.model_dump()
+        ),
         "models": {
             "main_model": main_model,
             "embedding": "local",
@@ -165,7 +168,8 @@ def _test_vision_model(client: OpenAICompatibleClient, model_name: str) -> dict:
                     {
                         "role": "system",
                         "content": (
-                            "Bạn là endpoint test vision. Hãy đọc mã trong ảnh và chỉ trả lời mã đó."
+                            "Bạn là endpoint test vision. "
+                            "Hãy đọc mã trong ảnh và chỉ trả lời mã đó."
                         ),
                     },
                     {
@@ -173,7 +177,10 @@ def _test_vision_model(client: OpenAICompatibleClient, model_name: str) -> dict:
                         "content": [
                             {
                                 "type": "text",
-                                "text": "Trong ảnh có một mã. Chỉ trả lời đúng mã đó, không thêm chữ.",
+                                "text": (
+                                    "Trong ảnh có một mã. "
+                                    "Chỉ trả lời đúng mã đó, không thêm chữ."
+                                ),
                             },
                             {
                                 "type": "image_url",

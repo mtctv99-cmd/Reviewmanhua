@@ -31,12 +31,11 @@
 }
 
 .btn-primary:hover:not(:disabled) {
-  transform: translateY(-1px);
   box-shadow: var(--shadow-accent-strong);
 }
 
 .btn-primary:active:not(:disabled) {
-  transform: translateY(0);
+  box-shadow: var(--shadow-accent);
 }
 
 .btn-secondary {
@@ -71,9 +70,10 @@
 
 /* Sizes */
 .btn-sm {
-  padding: 6px 12px;
+  padding: 6px 14px;
   font-size: var(--text-sm);
-  min-height: 28px;
+  min-height: 32px;
+  border-radius: var(--radius-control);
 }
 
 .btn-md {
@@ -82,7 +82,7 @@
   font-weight: var(--font-semibold);
   min-height: var(--control-height-tool);
   height: var(--control-height-tool);
-  border-radius: var(--control-radius-tool);
+  border-radius: var(--radius-control);
   box-sizing: border-box;
 }
 
@@ -90,6 +90,7 @@
   padding: 14px 28px;
   font-size: var(--text-lg);
   min-height: 44px;
+  border-radius: var(--radius-control);
 }
 
 /* States */

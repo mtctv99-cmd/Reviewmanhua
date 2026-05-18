@@ -277,7 +277,7 @@ export function usePipelineJobs({
   const hasAnyFrameText = useMemo(() => frames.some((frame) => (frame.text ?? "").trim().length > 0), [frames]);
   const continueReviewStartIndex = useMemo(() => findContinueReviewStartIndex(frames), [frames]);
   const generatorBusy = activeJobId !== null || jobLaunchPending;
-  const batchRunLabel = stoppingJob ? "Đang dừng…" : generatorBusy ? "Dừng" : "Chạy hàng loạt";
+  const batchRunLabel = stoppingJob ? "Đang dừng…" : generatorBusy ? "Dừng" : "Run";
 
   const enqueueRenderVideo = useCallback(async (options?: {
     skipBusyCheck?: boolean;
@@ -376,8 +376,8 @@ export function usePipelineJobs({
     const startFrameIndex = options?.startFrameIndex ?? 0;
     const renderAfterComplete = options?.renderAfterComplete ?? false;
     const resumeStart = continueReview ? continueReviewStartIndex : startFrameIndex;
-    const queuedLabel = continueReview ? "tiếp tục chạy hàng loạt" : "chạy hàng loạt";
-    const queuedDoneLabel = continueReview ? "tiếp tục chạy hàng loạt" : "chạy hàng loạt";
+    const queuedLabel = continueReview ? "tiếp tục Run" : "Run";
+    const queuedDoneLabel = continueReview ? "tiếp tục Run" : "Run";
     const isFullRerunFromStart = force && !continueReview && startFrameIndex === 0;
 
     setStatusText(`Đang xếp hàng ${queuedLabel}…`);
@@ -433,7 +433,7 @@ export function usePipelineJobs({
       setFocusedProcessingFrame(null);
       setCurrentProcessingFrameIndex(null);
       setTotalProcessingFrames(0);
-      const message = reason instanceof Error ? reason.message : "Chạy hàng loạt thất bại.";
+      const message = reason instanceof Error ? reason.message : "Run thất bại.";
       setStatusText(message);
       showToast.error(message);
     } finally {

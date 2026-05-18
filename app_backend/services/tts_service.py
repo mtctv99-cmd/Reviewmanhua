@@ -575,11 +575,13 @@ class TtsService:
 
         pipeline = self._ps.manager.get_pipeline_settings()
         tts_block = dict(pipeline.get("tts") or {})
-        f5_md, f5_ra, f5_rt = self._resolve_f5_paths(
-            voice_id, f5_model_dir, f5_ref_audio_path, f5_ref_text
-        )
-        if engine == "f5_vivoice" and not f5_md:
-            raise ValueError("F5 ViVoice: thiếu thư mục model (vocab.txt + model_last.pt).")
+        f5_md = f5_ra = f5_rt = ""
+        if engine == "f5_vivoice":
+            f5_md, f5_ra, f5_rt = self._resolve_f5_paths(
+                voice_id, f5_model_dir, f5_ref_audio_path, f5_ref_text
+            )
+            if not f5_md:
+                raise ValueError("F5 ViVoice: thiếu thư mục model (vocab.txt + model_last.pt).")
 
         if mode == "all":
             parts: list[str] = []
@@ -668,7 +670,9 @@ class TtsService:
             )
             if existing_meta is not None:
                 metadata_changed = self._set_frame_tts(idx, existing_meta) or metadata_changed
-                metadata_changed = self._write_manifest_if_changed(out_file, existing_meta) or metadata_changed
+                metadata_changed = (
+                    self._write_manifest_if_changed(out_file, existing_meta) or metadata_changed
+                )
                 reused_count += 1
                 results.append(
                     {

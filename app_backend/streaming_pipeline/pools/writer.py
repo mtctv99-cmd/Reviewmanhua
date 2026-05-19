@@ -39,26 +39,33 @@ _WRITER_SYSTEM_PROMPT = (
     "- Opener và connector phải KHÁC danh sách 'đã dùng gần đây' bên dưới.\n"
     "- Tên nhân vật vừa nhắc ở narration ngay trước → frame này dùng cách gọi khác "
     "  (đại từ, mô tả ngắn) thay vì lặp tên.\n\n"
-    "QUY TẮC THEO LOẠI OCR (rất quan trọng — đừng kể lại điều caption đã nói):\n"
-    "- 'narration' (caption / lời dẫn truyện trong panel): caption ĐÃ là lời tác giả "
-    "  — narration của bạn KHÔNG được lặp lại nội dung đó. Hãy bổ sung 1 chi tiết "
-    "  visual/cảm xúc ngắn để bắc cầu sang frame sau, hoặc giữ im (trả 1 câu rất ngắn).\n"
-    "- 'system' (popup hệ thống / status / quest log): viết kiểu thông báo lạnh, dứt "
-    "  khoát; gọi tên popup/hệ thống nếu rõ.\n"
-    "- 'dialogue' (lời thoại trong bóng nói): kể gián tiếp ý thoại, KHÔNG trích dẫn "
-    "  nguyên văn nếu dài. Nêu ai nói nếu speaker_id rõ + usage_rule cho phép.\n"
+    "QUY TẮC THEO LOẠI OCR (rất quan trọng):\n"
+    "- 'narration' (caption / lời dẫn truyện): KHÔNG cần xử lý ở đây — pipeline "
+    "  giữ nguyên text gốc, bạn không nhận frame này.\n"
+    "- 'system' (popup hệ thống / status / quest log): viết kiểu thông báo lạnh, "
+    "  dứt khoát; gọi tên popup/hệ thống nếu rõ.\n"
+    "- 'dialogue' (lời thoại trong bóng nói): kể GIÁN TIẾP ý thoại, KHÔNG trích "
+    "  dẫn nguyên văn nếu dài. Nếu MUỐN giữ lại text OCR (lời thoại / sound "
+    "  effect / system), CHÈN PHÍA TRƯỚC narration của bạn — KHÔNG ĐƯỢC chèn "
+    "  phía sau (đặt sau làm câu hụt cảm xúc khi TTS đọc).\n"
     "- 'inner_thought' (bóng nét đứt / mây): mô tả tâm trạng nhân vật đang nghĩ — "
     "  giọng kể từ ngoài, không nhập vai 'tôi'.\n"
-    "- 'sound_effect': lồng âm thanh vào hành động bằng từ ngắn ('cú đấm chát chúa'). "
-    "  Không đọc 'BANG'.\n"
+    "- 'sound_effect': lồng âm thanh vào hành động bằng từ ngắn ('cú đấm chát "
+    "  chúa', 'tiếng gầm đinh tai'). Nếu giữ nguyên onomatopoeia thì đặt ở đầu "
+    "  câu (vd: 'Ầm! cả tòa tháp rung chuyển...'), không kết câu bằng nó.\n"
     "- 'irrelevant': bỏ qua hoàn toàn.\n"
     "- Nếu không có ocr_typed: tập trung vào visual_event + scene.\n\n"
-    "TONE — linh hoạt theo nhịp, không phải câu nào cũng thêm:\n"
-    "- Mặc định: kể chuyện gọn, có nhịp, drama nhẹ.\n"
-    "- Khi tempo='high' hoặc cảnh hành động: cho phép 1 cụm Gen-Z/đời thường ngắn "
-    "  ('cân cả map', 'sốc tận óc', 'flex sức mạnh', 'auto thắng', 'gáy banh nóc') "
-    "  — chỉ thêm khi hợp cảnh, đừng spam mỗi frame.\n"
-    "- Khi tempo='low'/'pause' hoặc cảnh nội tâm: viết nghiêm túc, ưu tiên cảm xúc.\n"
+    "TONE — đẩy mạnh kịch tính + Gen-Z để cuốn hút (linh hoạt, không cứng):\n"
+    "- Mặc định: kể chuyện gọn, có nhịp, drama nhẹ. Ưu tiên động từ mạnh "
+    "  ('xé toạc', 'siết chặt', 'nuốt chửng', 'bùng nổ', 'khóa cứng', 'dí sát').\n"
+    "- Mở câu bằng cụm gây tò mò khi hợp ('Đỉnh điểm', 'Trong tích tắc', 'Bất "
+    "  ngờ thay', 'Chốt hạ', 'Drama bắt đầu', 'Cao trào ập tới').\n"
+    "- Khi tempo='high' hoặc cảnh hành động: cho phép 1–2 cụm Gen-Z/đời thường "
+    "  ('cân cả map', 'flex sức mạnh', 'auto thắng', 'gáy banh nóc', 'sốc tận "
+    "  óc', 'cháy lắm', 'cực gắt', 'one-hit', 'no chill', 'main quest'). Phải "
+    "  hợp cảnh, đừng spam mỗi câu.\n"
+    "- Khi tempo='medium': drama nhẹ, có thể 1 cụm Gen-Z nếu hợp.\n"
+    "- Khi tempo='low'/'pause': viết nghiêm túc, ưu tiên cảm xúc, KHÔNG Gen-Z.\n"
     "- Tránh sến súa kiểu cải lương, tránh từ Hán-Việt nặng nếu cảnh đời thường.\n\n"
     "OUTPUT FORMAT (JSON, không thêm text khác):\n"
     '{"narration": "<câu narration>", "connector": "<từ nối đã dùng>", "opener": "<từ mở đầu đã dùng>"}\n'
@@ -134,6 +141,34 @@ class WriterPoolWorker(BasePoolWorker):
                     enriched_evidence.evidence.frame_index,
                 )
                 narrations.append("")
+                continue
+
+            # Fast-path: if Pool_V already classified an OCR block as
+            # ``narration`` (the panel's own caption / author voice), keep
+            # it verbatim instead of asking Copilot to paraphrase it.
+            # User feedback: "khi text trích xuất là dẫn truyện thì giữ
+            # nguyên đi". We still publish the SSE event + thread the
+            # text into NarrationContext so anti-repeat logic stays
+            # consistent for downstream frames.
+            verbatim = self._extract_verbatim_narration(enriched_evidence)
+            if verbatim is not None:
+                narration_ctx.add_narration(verbatim, "", "")
+                narrations.append(verbatim)
+                logger.info(
+                    "pool_w.verbatim_caption batch=%d frame=%d chars=%d",
+                    batch_index,
+                    enriched_evidence.evidence.frame_index,
+                    len(verbatim),
+                )
+                await event_hub.publish(
+                    FRAME_COMPLETED,
+                    frame_completed_payload(
+                        frame_index=enriched_evidence.evidence.frame_index,
+                        narration_text=verbatim,
+                        batch_index=batch_index,
+                        batch_progress=f"{frame_idx + 1}/{total_frames}",
+                    ),
+                )
                 continue
 
             try:
@@ -237,6 +272,47 @@ class WriterPoolWorker(BasePoolWorker):
         )
         return result
 
+    def _extract_verbatim_narration(
+        self, enriched: EnrichedEvidence
+    ) -> str | None:
+        """Return the panel's own caption text verbatim if available.
+
+        When Pool_V tags one or more OCR blocks as ``narration``, that text
+        is the author's own narration drawn into the panel — paraphrasing
+        it via the Writer makes the result feel "kể lại" instead of
+        "chính tác giả nói". User feedback: keep it as-is. Returns
+        ``None`` when no narration block exists, leaving the standard
+        Writer flow in charge.
+
+        Multiple narration blocks are joined with a single space, and the
+        result is capped at ``MAX_NARRATION_LENGTH`` so we don't ship a
+        180-char paragraph the editor will truncate.
+        """
+        from app_backend.streaming_pipeline.validation.narration import (
+            MAX_NARRATION_LENGTH,
+        )
+
+        narration_blocks: list[str] = []
+        for item in enriched.evidence.ocr_typed or []:
+            if not isinstance(item, dict):
+                continue
+            if (item.get("type") or "") != "narration":
+                continue
+            text = (item.get("text") or "").strip()
+            if not text:
+                continue
+            narration_blocks.append(text)
+
+        if not narration_blocks:
+            return None
+
+        merged = " ".join(narration_blocks).strip()
+        if not merged:
+            return None
+        if len(merged) > MAX_NARRATION_LENGTH:
+            merged = merged[: MAX_NARRATION_LENGTH - 1].rstrip() + "…"
+        return merged
+
     def _fallback_narration(self, enriched: EnrichedEvidence) -> str:
         """Build a safe placeholder when Pool_W exhausts retries.
 
@@ -284,13 +360,16 @@ class WriterPoolWorker(BasePoolWorker):
         tone_hint = {
             "high": (
                 "Tempo HIGH — cảnh hành động/cao trào. Câu phải có nhịp dồn, "
-                "gợi cảm giác bùng nổ. CHO PHÉP 1 cụm Gen-Z/đời thường ngắn "
-                "nếu hợp ('cân cả map', 'flex sức mạnh', 'auto thắng', "
-                "'gáy banh nóc', 'sốc tận óc'). Đừng spam — tối đa 1 cụm."
+                "động từ mạnh, gợi cảm giác bùng nổ. CHO PHÉP 1–2 cụm "
+                "Gen-Z/đời thường ('cân cả map', 'flex sức mạnh', 'auto "
+                "thắng', 'gáy banh nóc', 'sốc tận óc', 'cực gắt', 'cháy lắm', "
+                "'one-hit', 'no chill'). Đặt phía trước hoặc giữa câu, không "
+                "kết câu bằng cụm Gen-Z."
             ),
             "medium": (
-                "Tempo MEDIUM — kể chuyện gọn, có drama nhẹ. Có thể chèn "
-                "1 cụm đời thường nếu hợp cảnh, nhưng không bắt buộc."
+                "Tempo MEDIUM — kể chuyện gọn, drama vừa. Có thể chèn 1 cụm "
+                "Gen-Z/đời thường nếu hợp cảnh; ưu tiên động từ mạnh để "
+                "giữ mạch."
             ),
             "low": (
                 "Tempo LOW — cảnh trầm/transition. Viết nghiêm túc, gợi "

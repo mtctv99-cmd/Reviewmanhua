@@ -13,13 +13,35 @@ from app_backend.services.service_container import ServiceContainer
 router = APIRouter(prefix="/pipeline", tags=["pipeline"])
 
 
+def _find_continue_review_start_index(container: ServiceContainer) -> int | None:
+    """Find the first frame that has an image but no text (empty narration)."""
+    rows = container.project_service.manager.get_project_data()
+    for row_index, row in enumerate(rows):
+        image_path = str(row[0] if len(row) > 0 else "").strip()
+        text_value = str(row[2] if len(row) > 2 else "").strip()
+        if image_path and not text_value:
+            return row_index
+    return None
+
+
+def _get_error_frames(container: ServiceContainer) -> list[int]:
+    """Get frame indices where pipeline state is 'failed'."""
+    rows = container.project_service.manager.get_project_data()
+    results: list[int] = []
+    for row_index in range(len(rows)):
+        frame_state = container.project_service.manager.get_frame_pipeline_state_by_row(row_index)
+        if isinstance(frame_state, dict) and str(frame_state.get("status") or "").strip() == "failed":
+            results.append(row_index)
+    return results
+
+
 @router.post("/run-frame", response_model=ApiResponse)
 async def run_frame(
     payload: PipelineRunFrameRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
     if not payload.dry_run:
-        await asyncio.to_thread(container.pipeline_service.validate_ai_runtime_ready)
+        await asyncio.to_thread(container.streaming_pipeline_service.validate_ai_runtime_ready)
     job = await container.job_manager.enqueue_pipeline_frame(
         frame_index=payload.frame_index,
         force=payload.force,
@@ -36,7 +58,7 @@ async def run_batch(
     start_frame: int
     effective_force = bool(payload.force)
     if payload.continue_review:
-        computed = container.pipeline_service.find_continue_review_start_index()
+        computed = _find_continue_review_start_index(container)
         if computed is None:
             raise ValueError(
                 "Không có khung nào còn trống chữ để tiếp tục (cần có ảnh và ô chữ trống)."
@@ -49,7 +71,7 @@ async def run_batch(
         start_frame = 0
 
     if not payload.dry_run:
-        await asyncio.to_thread(container.pipeline_service.validate_ai_runtime_ready)
+        await asyncio.to_thread(container.streaming_pipeline_service.validate_ai_runtime_ready)
 
     job = await container.job_manager.enqueue_pipeline_batch(
         force=effective_force,
@@ -86,5 +108,5 @@ def get_pipeline_states(
 def get_error_frames(
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
-    error_frames = container.pipeline_service.get_error_frames()
+    error_frames = _get_error_frames(container)
     return ApiResponse(data={"error_frames": error_frames, "total": len(error_frames)})

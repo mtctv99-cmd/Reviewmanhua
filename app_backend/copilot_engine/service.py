@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import logging
 import mimetypes
 import tempfile
 import time
@@ -12,6 +13,8 @@ from urllib.parse import urlparse
 import requests
 
 from app_backend.copilot_engine.browser_service import CopilotBrowserService
+
+logger = logging.getLogger("MKStudio.CopilotEngine")
 
 SUPPORTED_MODELS = {
     "copilot": "default",
@@ -163,6 +166,29 @@ def compose_messages_prompt(messages: list[dict[str, Any]]) -> str:
 def prepare_messages_for_copilot(messages: list[dict[str, Any]]) -> dict[str, Any]:
     if len(messages) > MAX_MESSAGES:
         raise ValueError(f"Copilot request vượt quá {MAX_MESSAGES} messages.")
+    # DEBUG: trace what shape we actually receive at runtime so we can
+    # distinguish "vision pool sent text-only string" from "engine ate the
+    # image_url part". Logged at INFO with truncated content.
+    try:
+        _shape = []
+        for _m in messages or []:
+            if not isinstance(_m, dict):
+                _shape.append(f"<{type(_m).__name__}>")
+                continue
+            _c = _m.get("content")
+            if isinstance(_c, str):
+                _shape.append(f"{_m.get('role')}=str:{len(_c)}")
+            elif isinstance(_c, list):
+                _types = [
+                    p.get("type") if isinstance(p, dict) else type(p).__name__
+                    for p in _c
+                ]
+                _shape.append(f"{_m.get('role')}=list{_types}")
+            else:
+                _shape.append(f"{_m.get('role')}={type(_c).__name__}")
+        logger.info("copilot.prepare_messages.shape %s", _shape)
+    except Exception:
+        pass
     system_parts: list[str] = []
     conversation_parts: list[str] = []
     current_parts: list[str] = []
@@ -172,7 +198,15 @@ def prepare_messages_for_copilot(messages: list[dict[str, Any]]) -> dict[str, An
             continue
         role = str(message.get("role") or "user").strip() or "user"
         before_attachments = len(attachment_paths)
-        parsed = _content_to_text_and_attachments(message.get("content"), attachment_paths)
+        try:
+            parsed = _content_to_text_and_attachments(message.get("content"), attachment_paths)
+        except Exception as exc:
+            logger.warning(
+                "copilot.prepare_messages.attachment_failed role=%s error=%s",
+                role,
+                str(exc),
+            )
+            raise
         if len(attachment_paths) > MAX_ATTACHMENTS:
             raise ValueError(f"Copilot request vượt quá {MAX_ATTACHMENTS} file đính kèm.")
         text = parsed.strip()

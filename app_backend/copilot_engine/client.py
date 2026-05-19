@@ -60,6 +60,18 @@ def _stage_pool_client(
 ) -> "BuiltinCopilotClient | None":
     if not isinstance(stage_pool, dict):
         return None
+    # Only route into the stage-pool registry when the caller explicitly
+    # asked for it via ``_mk_stage_pool`` keys. An empty dict (or one with
+    # only blank values) means "use my own client/engine" — without this
+    # guard every call from streaming_pipeline pool workers got shunted
+    # into a shared ``stage--stage`` browser, breaking pool isolation and
+    # masking each pool's dedicated profile.
+    has_explicit_routing = any(
+        str(stage_pool.get(field) or "").strip()
+        for field in ("stage", "pool_key", "profile")
+    )
+    if not has_explicit_routing:
+        return None
     stage_key = _safe_profile_key(str(stage_pool.get("stage") or "stage"))
     profile = _safe_profile_key(str(stage_pool.get("profile") or ""))
     pool_key = _safe_profile_key(str(stage_pool.get("pool_key") or stage_key))

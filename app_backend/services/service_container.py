@@ -4,11 +4,11 @@ from app_backend.events.hub import EventHub
 from app_backend.jobs.manager import JobManager
 from app_backend.services.download_crop_service import DownloadCropService
 from app_backend.services.download_series_service import DownloadSeriesService
-from app_backend.services.pipeline_service import PipelineService
 from app_backend.services.project_service import ProjectService
 from app_backend.services.render_video_service import RenderVideoService
 from app_backend.services.system_capabilities import SystemCapabilitiesService
 from app_backend.services.tts_service import TtsService
+from app_backend.streaming_pipeline.service import StreamingPipelineService
 
 
 class ServiceContainer:
@@ -20,7 +20,7 @@ class ServiceContainer:
         self.system_capabilities = SystemCapabilitiesService()
         self.tts_service = TtsService(self.project_service)
         self.render_video_service = RenderVideoService(self.project_service, self.tts_service)
-        self.pipeline_service = PipelineService(
+        self.streaming_pipeline_service = StreamingPipelineService(
             project_service=self.project_service,
             event_hub=self.event_hub,
         )
@@ -32,7 +32,7 @@ class ServiceContainer:
         self.job_manager = JobManager(
             event_hub=self.event_hub,
             project_service=self.project_service,
-            pipeline_service=self.pipeline_service,
+            streaming_pipeline_service=self.streaming_pipeline_service,
             render_video_service=self.render_video_service,
         )
 

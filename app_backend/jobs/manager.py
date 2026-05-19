@@ -85,7 +85,7 @@ class JobManager:
         self,
         event_hub: EventHub,
         project_service: ProjectService,
-        pipeline_service: Any,
+        streaming_pipeline_service: Any,
         render_video_service: Any,
     ) -> None:
         self._logger = logging.getLogger("MKStudio.JobManager")
@@ -93,7 +93,7 @@ class JobManager:
         self._tasks: dict[str, asyncio.Task] = {}
         self._event_hub = event_hub
         self._project_service = project_service
-        self._pipeline_service = pipeline_service
+        self._streaming_pipeline_service = streaming_pipeline_service
         self._render_video_service = render_video_service
         self._last_progress_publish_at: dict[str, float] = {}
 
@@ -316,7 +316,11 @@ class JobManager:
             active_job = self._jobs.get(job_id)
             if active_job and active_job.cancel_requested:
                 return
-            job.message = msg
+            # ``job.message`` is consumed by the renderer as a string. Pool
+            # workers occasionally hand us a dict / number / None when their
+            # progress event is malformed; coerce here so the SSE payload
+            # never breaks ``message.toLowerCase()`` on the frontend.
+            job.message = msg if isinstance(msg, str) else "" if msg is None else str(msg)
             job.progress = val
             job.progress_detail = detail
             if isinstance(detail, dict) and isinstance(detail.get("frame_result"), dict):
@@ -404,7 +408,7 @@ class JobManager:
             job,
             log_label="job_run_frame",
             running_message="Initializing AI Pipeline...",
-            runner=self._pipeline_service.run_frame,
+            runner=self._streaming_pipeline_service.run_frame,
             runner_kwargs={
                 "frame_index": int(job.payload.get("frame_index", 0)),
                 "force": bool(job.payload.get("force", False)),
@@ -453,7 +457,7 @@ class JobManager:
             job,
             log_label="job_run_batch",
             running_message="Starting Batch processing...",
-            runner=self._pipeline_service.run_batch,
+            runner=self._streaming_pipeline_service.run_batch,
             runner_kwargs={
                 "force": bool(job.payload.get("force", False)),
                 "dry_run": bool(job.payload.get("dry_run", False)),

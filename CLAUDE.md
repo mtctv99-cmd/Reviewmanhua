@@ -114,10 +114,11 @@ Các điểm cần nhớ:
 
 ### AI pipeline
 
-- `PipelineService` (`app_backend/services/pipeline_service.py`) resolve runtime settings, tạo/reuse `BatchPipeline` theo config hash, và là cổng vào cho run frame/batch/retry-errors.
-- Pipeline model selection phụ thuộc `Settings.resolve_ai_runtime()`; thay đổi settings AI có thể làm pipeline được khởi tạo lại.
-- Luồng hiện tại lấy `main_model` làm nguồn chính cho per-frame writing, kết hợp context frame gần, story memory, và output composition nội bộ.
-- Khi debug pipeline, kiểm tra cả runtime settings, project state, job progress, và SSE update thay vì chỉ nhìn một endpoint.
+- `StreamingPipelineService` (`app_backend/streaming_pipeline/service.py`) là cổng duy nhất cho run frame/batch sau khi remove-legacy-pipeline. Tạo `BatchOrchestrator` mới mỗi run và đóng client trong finally; không có cache cấp service.
+- Kiến trúc 3-pool V→S→W: mỗi pool dùng `BuiltinCopilotClient` riêng với browser profile riêng (`settings.pools[...].browser_profile`). Spec gốc ở `.kiro/specs/streaming-3-pool-engine/` và cleanup ở `.kiro/specs/remove-legacy-pipeline/`.
+- Context layer ghi 3 file riêng: `permanent.json` (Pool_S), `batch_local.json` (Pool_V), `narration.json` (Pool_W); progress checkpoint ở `pipeline_progress.json`.
+- Pipeline mode trước đây (`pipeline_mode = legacy | streaming_3_pool`) đã bị xóa — streaming là mode duy nhất. Settings loader silent-ignore key `pipeline_mode` nếu user còn để trong `settings.json`.
+- Khi debug pipeline, kiểm tra cả runtime settings, project state, `pipeline_progress.json`, job progress, và SSE update (`streaming_pipeline.*` events) thay vì chỉ nhìn một endpoint.
 
 ### Jobs + realtime events
 
@@ -288,7 +289,8 @@ Khi cần hiểu hành vi thực tế, ưu tiên đọc các file này trước:
 - `app_backend/main.py`
 - `app_backend/server_entry.py`
 - `app_backend/services/service_container.py`
-- `app_backend/services/pipeline_service.py`
+- `app_backend/streaming_pipeline/service.py`
+- `app_backend/streaming_pipeline/orchestrator.py`
 - `app_backend/jobs/manager.py`
 - `app_backend/api/routes/bootstrap.py`
 - `app_backend/api/routes/events.py`

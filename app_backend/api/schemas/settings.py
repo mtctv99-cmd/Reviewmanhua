@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -84,3 +84,22 @@ class SaveRenderToolDefaultsRequest(BaseModel):
     logo_max_width_pct: float = 12.0
     frame_silence_seconds: float = 0.35
     auto_zoom_enabled: bool = True
+
+
+class CopilotAccountInput(BaseModel):
+    """One Copilot account that the streaming pipeline can rotate through.
+
+    Email/password are optional. When omitted, the pool will pop a visible
+    browser for the user to log in interactively and reuse the cookie
+    afterwards. ``id`` is a stable handle the renderer keeps across edits;
+    ``label`` is a human-readable hint shown in the UI list.
+    """
+
+    id: str = Field(..., min_length=1)
+    label: str = ""
+    email: str = ""
+    password: str = ""
+
+
+class SaveCopilotAccountsRequest(BaseModel):
+    accounts: List[CopilotAccountInput] = Field(default_factory=list)

@@ -336,6 +336,76 @@ class Settings:
         normalized = Settings._normalize_ai_settings(merged)
         Settings._write_json_blob("ai/settings_json", normalized)
 
+    # ------------------------------------------------------------------
+    # Copilot accounts (used by streaming_pipeline pool round-robin)
+    # ------------------------------------------------------------------
+    #
+    # Stored as a top-level ``copilot_accounts`` list in settings.json:
+    #   [{"id": "acc_001", "label": "Main", "email": "...", "password": "..."}]
+    # Email/password are optional — the streaming pool will pop a visible
+    # browser for the user to log in interactively if no credentials are
+    # set, then reuse the cookie. The pipeline cycles through accounts
+    # round-robin across the 3 pools (V/S/W) so a single account works
+    # too (it just gets used three times).
+    @staticmethod
+    def _coerce_copilot_account(raw: dict) -> dict | None:
+        if not isinstance(raw, dict):
+            return None
+        account_id = str(raw.get("id") or "").strip()
+        if not account_id:
+            return None
+        return {
+            "id": account_id,
+            "label": str(raw.get("label") or "").strip(),
+            "email": str(raw.get("email") or "").strip(),
+            "password": str(raw.get("password") or ""),
+        }
+
+    @staticmethod
+    def load_copilot_accounts() -> list[dict]:
+        raw = Settings._read_value("copilot_accounts", []) or []
+        if not isinstance(raw, list):
+            return []
+        out: list[dict] = []
+        seen_ids: set[str] = set()
+        for entry in raw:
+            normalized = Settings._coerce_copilot_account(entry)
+            if normalized is None:
+                continue
+            if normalized["id"] in seen_ids:
+                continue
+            seen_ids.add(normalized["id"])
+            out.append(normalized)
+        return out
+
+    @staticmethod
+    def save_copilot_accounts(accounts: list[dict]) -> list[dict]:
+        normalized: list[dict] = []
+        seen_ids: set[str] = set()
+        for raw in accounts or []:
+            entry = Settings._coerce_copilot_account(raw)
+            if entry is None:
+                continue
+            if entry["id"] in seen_ids:
+                continue
+            seen_ids.add(entry["id"])
+            normalized.append(entry)
+        Settings._write_value("copilot_accounts", normalized)
+        return normalized
+
+    @staticmethod
+    def list_copilot_accounts_public() -> list[dict]:
+        """Return accounts safe for the renderer (no plaintext passwords)."""
+        return [
+            {
+                "id": acc["id"],
+                "label": acc["label"],
+                "email": acc["email"],
+                "has_password": bool(acc.get("password")),
+            }
+            for acc in Settings.load_copilot_accounts()
+        ]
+
     @staticmethod
     def _build_preset_models(settings: dict) -> dict:
         """Ánh xạ model theo từng vai trò (một chế độ agent duy nhất)."""

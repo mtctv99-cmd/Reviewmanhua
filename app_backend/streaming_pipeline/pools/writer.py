@@ -131,16 +131,32 @@ class WriterPoolWorker(BasePoolWorker):
                     )
                     break
 
-            # Skip frames that Pool_V flagged as extraction_failed — we keep
-            # an empty narration so the output index lines up with the input
-            # frames, but we never call the writer for placeholder evidence.
+            # When Pool_V flagged a frame as ``extraction_failed`` we
+            # don't have anything to feed to Copilot — but we still
+            # want a non-empty cell so the editor timeline matches the
+            # frame indices and the user has a starting point. Pool_V
+            # failures usually mean rate-limit or browser login lost,
+            # which is fine to surface with a neutral placeholder.
             if enriched_evidence.evidence.visual_event == EXTRACTION_FAILED_MARKER:
+                fallback = self._fallback_narration(enriched_evidence)
                 logger.info(
-                    "pool_w.skipped_extraction_failed batch=%d frame=%d",
+                    "pool_w.skipped_extraction_failed batch=%d frame=%d fallback_chars=%d",
                     batch_index,
                     enriched_evidence.evidence.frame_index,
+                    len(fallback),
                 )
-                narrations.append("")
+                narrations.append(fallback)
+                # Still publish SSE so UI live-update sees the cell
+                # change instead of staying blank.
+                await event_hub.publish(
+                    FRAME_COMPLETED,
+                    frame_completed_payload(
+                        frame_index=enriched_evidence.evidence.frame_index,
+                        narration_text=fallback,
+                        batch_index=batch_index,
+                        batch_progress=f"{frame_idx + 1}/{total_frames}",
+                    ),
+                )
                 continue
 
             # Fast-path: if Pool_V already classified an OCR block as
@@ -277,16 +293,15 @@ class WriterPoolWorker(BasePoolWorker):
     ) -> str | None:
         """Return the panel's own caption text verbatim if available.
 
-        When Pool_V tags one or more OCR blocks as ``narration``, that text
-        is the author's own narration drawn into the panel — paraphrasing
-        it via the Writer makes the result feel "kể lại" instead of
-        "chính tác giả nói". User feedback: keep it as-is. Returns
-        ``None`` when no narration block exists, leaving the standard
-        Writer flow in charge.
+        Fast-path is intentionally narrow: only skip the Writer when
+        Pool_V tags an OCR block as ``narration`` AND the text reads as
+        a self-contained sentence (ends with proper punctuation, not
+        mid-clause). Otherwise we fall through to the normal Writer
+        flow so it can polish a fragment caption (the Writer prompt is
+        instructed to keep the caption verbatim and prepend any extra
+        narration it adds).
 
-        Multiple narration blocks are joined with a single space, and the
-        result is capped at ``MAX_NARRATION_LENGTH`` so we don't ship a
-        180-char paragraph the editor will truncate.
+        Returns ``None`` to defer to the Writer.
         """
         from app_backend.streaming_pipeline.validation.narration import (
             MAX_NARRATION_LENGTH,
@@ -308,6 +323,20 @@ class WriterPoolWorker(BasePoolWorker):
 
         merged = " ".join(narration_blocks).strip()
         if not merged:
+            return None
+
+        # Only treat as a complete caption when the text ends in a
+        # sentence-final punctuation mark. Mid-clause fragments (ending
+        # with ``,`` or ``…`` or no punctuation) get handed to the
+        # Writer so it can finish the thought instead of shipping a
+        # truncated caption.
+        if not merged.endswith((".", "!", "?", "。", "！", "？", "”", '"')):
+            return None
+
+        # Caption already long enough to stand alone — surface it
+        # verbatim. Anything short the Writer will likely want to wrap
+        # with extra context, so let it through too.
+        if len(merged) < 30:
             return None
         if len(merged) > MAX_NARRATION_LENGTH:
             merged = merged[: MAX_NARRATION_LENGTH - 1].rstrip() + "…"

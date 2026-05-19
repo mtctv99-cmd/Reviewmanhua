@@ -13,6 +13,27 @@ import {
   selectTrackedJobEvent,
 } from "./editorUtils";
 
+/**
+ * Coerce any value coming from an SSE/JSON payload into a usable string.
+ *
+ * Backend code occasionally publishes ``job.message`` as a non-string (dict,
+ * number, ``null``) when something upstream went sideways. The renderer then
+ * crashes with ``(A.message ?? "").toLowerCase is not a function`` because
+ * ``??`` only fills in for ``null``/``undefined`` — it does not coerce to a
+ * string. Routing every read of ``message`` through this helper keeps the UI
+ * defensive without changing the contract.
+ */
+function toMessageString(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value === null || value === undefined) return "";
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return "";
+  }
+}
+
 type RenderVideoJobState = {
   pct: number;
   message: string;
@@ -257,7 +278,7 @@ export function usePipelineJobs({
     if (currentFrame !== null && currentFrame > 0) {
       return currentFrame - 1;
     }
-    const frameMatch = /frame\s+(\d+)(?:\s*-\s*(\d+))?\s*\/\s*(\d+)/i.exec(event.message ?? "");
+    const frameMatch = /frame\s+(\d+)(?:\s*-\s*(\d+))?\s*\/\s*(\d+)/i.exec(toMessageString(event.message));
     if (!frameMatch) {
       return null;
     }
@@ -482,7 +503,10 @@ export function usePipelineJobs({
 
     setRenderVideoJob({
       pct: Math.min(100, Math.max(0, renderEvent.progress ?? 0)),
-      message: (renderEvent.progress_detail?.message ?? renderEvent.message ?? "").trim() || "Đang render video…",
+      message:
+        toMessageString(
+          renderEvent.progress_detail?.message ?? renderEvent.message,
+        ).trim() || "Đang render video…",
       detail: renderEvent.progress_detail ?? null,
       error: renderEvent.status === "failed" ? renderEvent.error : undefined,
     });
@@ -576,6 +600,42 @@ export function usePipelineJobs({
     return () => window.removeEventListener("mkstudio.pipeline.frame.updated", handleFrameUpdated);
   }, [activeJobId, applyJobResultLocally]);
 
+  // Streaming pipeline (Pool_W) publishes ``streaming_pipeline.frame.completed``
+  // the moment a single frame's narration is ready. Patch the editor list
+  // text cell live so the user sees output flow in instead of waiting for
+  // the whole batch to finish. We only honour events for the active job
+  // and ignore them otherwise — stale events from a cancelled run must
+  // not overwrite freshly edited text.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      if (!activeJobId) return;
+      const detail = (e as CustomEvent<{
+        frame_index?: number;
+        narration_text?: string;
+      }>).detail;
+      if (!detail) return;
+      const frameIndex =
+        typeof detail.frame_index === "number" ? detail.frame_index : null;
+      const narrationText =
+        typeof detail.narration_text === "string" ? detail.narration_text : "";
+      if (frameIndex === null || frameIndex < 0 || !narrationText) return;
+      setFrames((current) => {
+        let changed = false;
+        const next = current.map((frame) => {
+          if (frame.index !== frameIndex) return frame;
+          if ((frame.text || "") === narrationText) return frame;
+          changed = true;
+          return { ...frame, text: narrationText };
+        });
+        return changed ? next : current;
+      });
+      invalidateFrameDraft(frameIndex);
+    };
+    window.addEventListener("mkstudio.streaming_pipeline.frame.completed", handler);
+    return () =>
+      window.removeEventListener("mkstudio.streaming_pipeline.frame.completed", handler);
+  }, [activeJobId, invalidateFrameDraft, setFrames]);
+
   // ❌ Removed CustomEvent listener - duplicate logic with jobEvents useEffect below
   // This was causing double-update pattern: CustomEvent + jobEvents state change
   // The useEffect with jobEvents (line ~597) already handles all job updates
@@ -604,7 +664,7 @@ export function usePipelineJobs({
         setCurrentProcessingFrameIndex(focusFrame);
         // Removed `schedulePipelineFrameRefresh` to prevent racing condition with applyProgressFrameResultLocally
       } else if (trackedJobEvent.status === "running") {
-        const message = (trackedJobEvent.message ?? "").toLowerCase();
+        const message = toMessageString(trackedJobEvent.message).toLowerCase();
         if (
           message.includes("chương") ||
           message.includes("chapter") ||

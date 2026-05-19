@@ -19,7 +19,6 @@ import { Button, EmptyState, showToast } from "../../components/ui";
 import { createLogger } from "../../lib/logger";
 import {
   STATUS_IDLE,
-  getAISettingsSaveBlockReason,
   isRecord,
   resolveToolTitle,
   toolTitle,
@@ -200,24 +199,20 @@ export function EditorWorkspacePage({
     availableModels,
     aiSettingsLoading,
     aiSettingsSaving,
-    aiSettingsTesting,
-    aiTransportInfo,
-    aiModelsStatus,
-    aiModelsStatusTone,
-    aiConnecting,
-    aiTestResult,
     openAISettingsModal,
     closeAISettingsModal,
-    handleAISettingsFieldChange,
-    handleMemoryRagFieldChange,
     handleAIModelFieldChange,
-    handleConnectProvider,
     handleSaveAISettings,
-    handleTestAISettings,
+    copilotAccounts,
+    copilotAccountsLoading,
+    copilotAccountsSaving,
+    handleAddCopilotAccount,
+    handleUpdateCopilotAccount,
+    handleRemoveCopilotAccount,
+    handleSaveCopilotAccounts,
   } = useEditorAISettings({
     setStatusText,
   });
-  const aiSettingsSaveBlockReason = getAISettingsSaveBlockReason(aiSettings);
 
   const handleRunBatch = useCallback(async () => {
     if (generatorBusy) {
@@ -471,7 +466,9 @@ export function EditorWorkspacePage({
     if (currentFrame !== null && currentFrame > 0) {
       return currentFrame - 1;
     }
-    const frameMatch = /frame\s+(\d+)(?:\s*-\s*(\d+))?\s*\/\s*(\d+)/i.exec(event.message ?? "");
+    const messageText =
+      typeof event.message === "string" ? event.message : "";
+    const frameMatch = /frame\s+(\d+)(?:\s*-\s*(\d+))?\s*\/\s*(\d+)/i.exec(messageText);
     if (!frameMatch) {
       return null;
     }
@@ -849,19 +846,15 @@ export function EditorWorkspacePage({
         availableModels={availableModels}
         aiSettingsLoading={aiSettingsLoading}
         aiSettingsSaving={aiSettingsSaving}
-        aiSettingsTesting={aiSettingsTesting}
-        aiTransportInfo={aiTransportInfo}
-        aiModelsStatus={aiModelsStatus}
-        aiModelsStatusTone={aiModelsStatusTone}
-        aiConnecting={aiConnecting}
-        aiTestResult={aiTestResult}
-        aiSettingsSaveBlockReason={aiSettingsSaveBlockReason}
-        handleAISettingsFieldChange={handleAISettingsFieldChange}
-        handleMemoryRagFieldChange={handleMemoryRagFieldChange}
         handleAIModelFieldChange={handleAIModelFieldChange}
-        handleConnectProvider={handleConnectProvider}
         handleSaveAISettings={handleSaveAISettings}
-        handleTestAISettings={handleTestAISettings}
+        copilotAccounts={copilotAccounts}
+        copilotAccountsLoading={copilotAccountsLoading}
+        copilotAccountsSaving={copilotAccountsSaving}
+        handleAddCopilotAccount={handleAddCopilotAccount}
+        handleUpdateCopilotAccount={handleUpdateCopilotAccount}
+        handleRemoveCopilotAccount={handleRemoveCopilotAccount}
+        handleSaveCopilotAccounts={handleSaveCopilotAccounts}
         frameDeletePending={frameDeletePending}
         setFrameDeletePending={setFrameDeletePending}
         confirmDeleteFrame={confirmDeleteFrame}

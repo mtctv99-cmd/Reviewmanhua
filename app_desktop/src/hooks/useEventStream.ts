@@ -115,6 +115,29 @@ export function useEventStream() {
       }
     });
 
+    // Streaming-pipeline per-frame narration. Pool_W publishes this the
+    // moment a single frame's narration is ready, before the rest of the
+    // batch finishes. We re-emit it as a window event so the editor list
+    // can patch the text cell live without waiting for the job's final
+    // ``progress_detail.frame_result`` payload.
+    source.addEventListener("streaming_pipeline.frame.completed", (event) => {
+      try {
+        const payload = JSON.parse((event as MessageEvent).data) as {
+          frame_index?: number;
+          narration_text?: string;
+          batch_index?: number;
+          batch_progress?: string;
+        };
+        window.dispatchEvent(
+          new CustomEvent("mkstudio.streaming_pipeline.frame.completed", {
+            detail: payload,
+          }),
+        );
+      } catch (error) {
+        logger.error("Streaming pipeline frame event parse failed", error);
+      }
+    });
+
     source.addEventListener("error", (event) => {
       logger.warn("Event stream error", { eventType: event.type });
     });

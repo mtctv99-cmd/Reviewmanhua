@@ -300,6 +300,29 @@ const EditorFrameListVirtualizedComponent = (props: EditorFrameListVirtualizedPr
     }
   }, [selectedFrameIndex, frames.length]);
 
+  // Auto-scroll to follow the frame currently being processed by the
+  // pipeline. Without this, when a batch runs the user has to scroll
+  // manually to keep up with which frame just produced narration. We
+  // scroll to whichever frame is "running" right now: prefer the explicit
+  // processing set, fall back to the running pipeline_state. Only nudge
+  // the viewport when the row is offscreen (``align: "smart"``) so user
+  // scrolls during the run aren't fought by this effect.
+  useEffect(() => {
+    if (!listRef.current || !hasActiveProcessingJob || frames.length === 0) {
+      return;
+    }
+    const explicitIndex =
+      processingFrameIndex.size > 0
+        ? Math.max(...processingFrameIndex)
+        : null;
+    const targetIndex =
+      explicitIndex !== null ? explicitIndex : runningFallbackFrameIndex;
+    if (targetIndex === null || targetIndex < 0 || targetIndex >= frames.length) {
+      return;
+    }
+    listRef.current.scrollToRow({ index: targetIndex, align: "smart" });
+  }, [hasActiveProcessingJob, processingFrameIndex, runningFallbackFrameIndex, frames.length]);
+
   const FRAME_ROW_HEIGHT = 300;
 
   const Row = ({ index, style }: { index: number; style: CSSProperties }) => {

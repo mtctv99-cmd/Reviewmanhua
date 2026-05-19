@@ -1,7 +1,8 @@
 {
   "recent_files": [
-    "D:\\OneDrive - MSFT\\1. Manhwa\\Luân Hồi Của Bất Tử Vương\\project\\1-50part2\\1-50part2.mk",
+    "C:/Users/MaiThanhChu/Downloads/test4.mk",
     "C:\\Users\\MaiThanhChu\\Downloads\\test4.mk",
+    "D:\\OneDrive - MSFT\\1. Manhwa\\Luân Hồi Của Bất Tử Vương\\project\\1-50part2\\1-50part2.mk",
     "C:\\Users\\MaiThanhChu\\Downloads\\test123.mk",
     "D:\\OneDrive - MSFT\\1. Manhwa\\Luân Hồi Của Bất Tử Vương\\project\\1-50_part1\\1-50.mk",
     "C:\\Users\\MAITHA~1\\AppData\\Local\\Temp\\test_batch_z1viqybd\\test_10_frames.mkproj"
@@ -90,6 +91,20 @@
       "password_set": true,
       "enabled": true,
       "label": "Tài khoản mặc định"
+    }
+  ],
+  "copilot_accounts": [
+    {
+      "id": "acc_3319ecff",
+      "label": "1",
+      "email": "copilot@maika2611.onmicrosoft.com",
+      "password": ""
+    },
+    {
+      "id": "acc_kiroamail",
+      "label": "kiroamail",
+      "email": "kiroamail@maika2611.onmicrosoft.com",
+      "password": "L^969182571120aw"
     }
   ]
 }

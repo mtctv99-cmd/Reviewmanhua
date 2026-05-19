@@ -85,6 +85,22 @@ export type AISettings = {
   transport_profile_note?: string;
 };
 
+/**
+ * One Copilot account row shown in the AI settings modal.
+ *
+ * The renderer keeps the password the user just typed in ``password`` so it
+ * can be re-sent to the backend on save. Once persisted, the backend never
+ * echoes the plaintext password back — only ``has_password`` — so a
+ * round-trip leaves ``password`` empty until the user retypes it.
+ */
+export type CopilotAccount = {
+  id: string;
+  label: string;
+  email: string;
+  password: string;
+  has_password: boolean;
+};
+
 export type AIModelCatalog = {
   models: string[];
   count: number;

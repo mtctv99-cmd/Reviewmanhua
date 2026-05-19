@@ -2,179 +2,184 @@ import { useCallback, useState } from "react";
 
 import { fetchJson } from "../../api/client";
 import { showToast } from "../../components/ui";
-import {
-  EMPTY_AI_SETTINGS,
-  STATUS_IDLE,
-  buildAISettingsTestSignature,
-  clampReviewerMaxChars,
-  describeDetectedTransport,
-  normalizeAISettings,
-  normalizeMemoryRagSettings,
-} from "./editorUtils";
+import { EMPTY_AI_SETTINGS, STATUS_IDLE, normalizeAISettings } from "./editorUtils";
 import type {
-  AIModelCatalog,
   AIModelRoles,
   AISettings,
-  AISettingsTestResult,
   ApiResponse,
-  MemoryRagSettings,
+  CopilotAccount,
 } from "./editorTypes";
 
 type UseEditorAISettingsArgs = {
   setStatusText: React.Dispatch<React.SetStateAction<string>>;
 };
 
+/**
+ * Editor AI settings hook — streaming-pipeline edition.
+ *
+ * The narration pipeline runs entirely on the Copilot browser pool, so
+ * the legacy provider/connection/test surfaces (OpenAI Compatible, RAG,
+ * reviewer length) have been retired from the editor UI. This hook
+ * exposes only what the slimmed-down modal needs:
+ *
+ * - Crop tool model (still uses an OpenAI-compatible endpoint).
+ * - Copilot accounts list (round-robin across V/S/W pools).
+ *
+ * The legacy fields stay on ``AISettings`` for backwards compatibility
+ * with ``settings.json`` — we just stop touching them from the UI.
+ */
 export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) {
   const [showAISettingsModal, setShowAISettingsModal] = useState(false);
   const [aiSettings, setAiSettings] = useState<AISettings>(EMPTY_AI_SETTINGS);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [aiSettingsLoading, setAiSettingsLoading] = useState(false);
   const [aiSettingsSaving, setAiSettingsSaving] = useState(false);
-  const [aiSettingsTesting, setAiSettingsTesting] = useState(false);
-  const [aiTransportInfo, setAiTransportInfo] = useState<string | null>(null);
-  const [aiModelsStatus, setAiModelsStatus] = useState(
-    "Nhập URL và khóa API, bấm Kết nối để tải danh sách model.",
-  );
-  const [aiModelsStatusTone, setAiModelsStatusTone] = useState<"neutral" | "success" | "error">("neutral");
-  const [aiConnecting, setAiConnecting] = useState(false);
-  const [aiTestResult, setAiTestResult] = useState<AISettingsTestResult | null>(null);
-  const [aiTestSignature, setAiTestSignature] = useState<string | null>(null);
+
+  // Copilot accounts (round-robin pool credentials for the streaming pipeline)
+  const [copilotAccounts, setCopilotAccounts] = useState<CopilotAccount[]>([]);
+  const [copilotAccountsLoading, setCopilotAccountsLoading] = useState(false);
+  const [copilotAccountsSaving, setCopilotAccountsSaving] = useState(false);
+
+  function makeCopilotAccountId(): string {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `acc_${crypto.randomUUID().slice(0, 8)}`;
+    }
+    return `acc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function normalizeCopilotAccountList(raw: unknown): CopilotAccount[] {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((entry) => {
+        if (!entry || typeof entry !== "object") return null;
+        const item = entry as Record<string, unknown>;
+        const id = typeof item.id === "string" ? item.id.trim() : "";
+        if (!id) return null;
+        return {
+          id,
+          label: typeof item.label === "string" ? item.label : "",
+          email: typeof item.email === "string" ? item.email : "",
+          password: "",
+          has_password: Boolean(item.has_password),
+        } satisfies CopilotAccount;
+      })
+      .filter((item): item is CopilotAccount => item !== null);
+  }
 
   const closeAISettingsModal = useCallback(() => {
-    if (aiSettingsSaving || aiSettingsTesting || aiConnecting) return;
+    if (aiSettingsSaving || copilotAccountsSaving) return;
     setShowAISettingsModal(false);
-    setAiModelsStatus("Nhập URL và khóa API, bấm Kết nối để tải danh sách model.");
-    setAiModelsStatusTone("neutral");
-    setAiTestResult(null);
-    setAiTestSignature(null);
-  }, [aiSettingsSaving, aiSettingsTesting, aiConnecting]);
+  }, [aiSettingsSaving, copilotAccountsSaving]);
 
   const openAISettingsModal = useCallback(async () => {
     setShowAISettingsModal(true);
     setAiSettingsLoading(true);
-    setAiModelsStatus("Nhập URL và khóa API, bấm Kết nối để tải danh sách model.");
-    setAiModelsStatusTone("neutral");
-    setAiTestResult(null);
-    setAiTestSignature(null);
-    setAiTransportInfo(null);
+    setCopilotAccountsLoading(true);
     try {
       const response = await fetchJson<ApiResponse<AISettings>>("/settings/ai");
       setAiSettings(normalizeAISettings(response.data));
-      setAiTransportInfo(
-        describeDetectedTransport(
-          response.data?.transport_profile,
-          response.data?.transport_profile_label,
-          response.data?.transport_profile_note,
-        ),
-      );
       setAvailableModels([]);
     } catch (reason) {
       setAiSettings(normalizeAISettings());
       showToast.error(reason instanceof Error ? reason.message : "Không tải được cài đặt AI.");
-      setAiModelsStatus("Không tải được cài đặt đã lưu. Bấm Kết nối sau khi chỉnh URL/khóa.");
-      setAiModelsStatusTone("error");
     } finally {
       setAiSettingsLoading(false);
     }
+
+    try {
+      const response = await fetchJson<ApiResponse<{ accounts: unknown }>>(
+        "/settings/copilot-accounts",
+      );
+      setCopilotAccounts(normalizeCopilotAccountList(response.data?.accounts));
+    } catch (reason) {
+      setCopilotAccounts([]);
+      showToast.error(
+        reason instanceof Error
+          ? reason.message
+          : "Không tải được danh sách tài khoản Copilot.",
+      );
+    } finally {
+      setCopilotAccountsLoading(false);
+    }
   }, []);
 
-  function handleAISettingsFieldChange<
-    K extends
-      | "provider_name"
-      | "base_url"
-      | "api_key"
-      | "transport_override"
-      | "fallback_model"
-      | "auto_fallback"
-      | "reviewer_max_chars",
-  >(field: K, value: AISettings[K]) {
-    setAiSettings((current) => ({
+  const handleAddCopilotAccount = useCallback(() => {
+    setCopilotAccounts((current) => [
       ...current,
-      [field]: value,
-    }));
-    setAiTestResult(null);
-    setAiTestSignature(null);
-    if (field === "transport_override") {
-      setAiTransportInfo(null);
-    }
-  }
+      {
+        id: makeCopilotAccountId(),
+        label: "",
+        email: "",
+        password: "",
+        has_password: false,
+      },
+    ]);
+  }, []);
 
-  function handleMemoryRagFieldChange<K extends keyof MemoryRagSettings>(
-    field: K,
-    value: MemoryRagSettings[K],
-  ) {
-    setAiSettings((current) => {
-      const nextMemoryRag = normalizeMemoryRagSettings({
-        ...current.memory_rag,
-        [field]: value,
-      });
-      return {
-        ...current,
-        memory_rag: nextMemoryRag,
-      };
-    });
-    setAiTestResult(null);
-    setAiTestSignature(null);
-  }
+  const handleUpdateCopilotAccount = useCallback(
+    (id: string, patch: Partial<Pick<CopilotAccount, "label" | "email" | "password">>) => {
+      setCopilotAccounts((current) =>
+        current.map((account) => {
+          if (account.id !== id) return account;
+          const next: CopilotAccount = { ...account, ...patch };
+          if (typeof patch.password === "string" && patch.password.length > 0) {
+            next.has_password = true;
+          }
+          return next;
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleRemoveCopilotAccount = useCallback((id: string) => {
+    setCopilotAccounts((current) => current.filter((account) => account.id !== id));
+  }, []);
+
+  const handleSaveCopilotAccounts = useCallback(async () => {
+    setCopilotAccountsSaving(true);
+    try {
+      const response = await fetchJson<ApiResponse<{ accounts: unknown }>>(
+        "/settings/copilot-accounts",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            accounts: copilotAccounts.map((account) => ({
+              id: account.id,
+              label: account.label,
+              email: account.email,
+              // Empty password = "keep the existing one on the backend"
+              password: account.password,
+            })),
+          }),
+        },
+      );
+      setCopilotAccounts(normalizeCopilotAccountList(response.data?.accounts));
+      showToast.success("Đã lưu tài khoản Copilot.");
+    } catch (reason) {
+      showToast.error(
+        reason instanceof Error
+          ? reason.message
+          : "Không lưu được danh sách tài khoản Copilot.",
+      );
+    } finally {
+      setCopilotAccountsSaving(false);
+    }
+  }, [copilotAccounts]);
 
   function handleAIModelFieldChange(field: keyof AIModelRoles, value: string) {
     setAiSettings((current) => ({
       ...current,
       models: { ...current.models, [field]: value },
     }));
-    setAiTestResult(null);
-    setAiTestSignature(null);
   }
 
-  const handleConnectProvider = useCallback(async () => {
-    if (!(aiSettings.base_url ?? "").trim()) {
-      showToast.error("Nhập Base URL trước khi kết nối.");
-      return;
-    }
-    setAiConnecting(true);
-    setAiModelsStatus("Đang kết nối và tải danh sách model…");
-    setAiModelsStatusTone("neutral");
-    setAiTransportInfo(null);
-    try {
-      const response = await fetchJson<ApiResponse<AIModelCatalog>>("/settings/ai/load-models", {
-        method: "POST",
-        body: JSON.stringify({
-          base_url: aiSettings.base_url,
-          api_key: aiSettings.api_key,
-          transport_override: aiSettings.transport_override,
-        }),
-      });
-      const nextModels = response.data?.models ?? [];
-      setAvailableModels(nextModels);
-      setAiTransportInfo(
-        describeDetectedTransport(
-          response.data?.transport_profile,
-          response.data?.transport_profile_label,
-          response.data?.transport_profile_note,
-        ),
-      );
-      setAiModelsStatus(
-        `Đã kết nối — ${response.data?.count ?? nextModels.length} model có sẵn. Chọn model cho từng vai trò bên dưới.`,
-      );
-      setAiModelsStatusTone("success");
-    } catch (reason) {
-      setAvailableModels([]);
-      setAiModelsStatus(
-        reason instanceof Error
-          ? reason.message
-          : "Không tải được danh sách model. Kiểm tra URL/khóa và thử Kết nối lại.",
-      );
-      setAiModelsStatusTone("error");
-    } finally {
-      setAiConnecting(false);
-    }
-  }, [aiSettings.api_key, aiSettings.base_url, aiSettings.transport_override]);
-
-  const handleSaveAISettings = useCallback(async (saveBlockReason: string | null) => {
-    if (saveBlockReason) {
-      showToast.error(saveBlockReason);
-      return;
-    }
+  /**
+   * Persist only the crop_model field. Other AISettings fields keep their
+   * stored values via the backend's deep-merge save semantics — the editor
+   * UI does not edit them anymore.
+   */
+  const handleSaveAISettings = useCallback(async () => {
     setAiSettingsSaving(true);
     try {
       const response = await fetchJson<ApiResponse<AISettings>>("/settings/ai", {
@@ -186,22 +191,12 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
           transport_override: aiSettings.transport_override,
           auto_fallback: aiSettings.auto_fallback,
           fallback_model: aiSettings.fallback_model,
-          reviewer_max_chars: clampReviewerMaxChars(aiSettings.reviewer_max_chars),
+          reviewer_max_chars: aiSettings.reviewer_max_chars,
           memory_rag: aiSettings.memory_rag,
           models: { ...aiSettings.models },
         }),
       });
       setAiSettings(normalizeAISettings(response.data));
-      setAiTestResult(null);
-      setAiTestSignature(null);
-      setAiTransportInfo((current) => {
-        const detected = describeDetectedTransport(
-          response.data?.transport_profile,
-          response.data?.transport_profile_label,
-          response.data?.transport_profile_note,
-        );
-        return detected ?? current;
-      });
       setShowAISettingsModal(false);
       setStatusText("Đã lưu cài đặt AI");
       window.setTimeout(() => setStatusText(STATUS_IDLE), 1600);
@@ -212,65 +207,22 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }
   }, [aiSettings, setStatusText]);
 
-  const handleTestAISettings = useCallback(async () => {
-    const testSignature = buildAISettingsTestSignature(aiSettings);
-    setAiSettingsTesting(true);
-    setAiTestResult(null);
-    setAiTestSignature(null);
-    try {
-      const response = await fetchJson<ApiResponse<AISettingsTestResult>>("/settings/ai/test", {
-        method: "POST",
-        body: JSON.stringify({
-          provider_name: aiSettings.provider_name,
-          base_url: aiSettings.base_url,
-          api_key: aiSettings.api_key,
-          transport_override: aiSettings.transport_override,
-          auto_fallback: aiSettings.auto_fallback,
-          fallback_model: aiSettings.fallback_model,
-          reviewer_max_chars: clampReviewerMaxChars(aiSettings.reviewer_max_chars),
-          memory_rag: aiSettings.memory_rag,
-          models: { ...aiSettings.models },
-        }),
-      });
-      setAiTestResult(response.data ?? null);
-      setAiTestSignature(testSignature);
-      setAiTransportInfo((current) => {
-        const detected = describeDetectedTransport(
-          response.data?.transport_profile,
-          response.data?.transport_profile_label,
-          response.data?.transport_profile_note,
-        );
-        return detected ?? current;
-      });
-    } catch (reason) {
-      showToast.error(reason instanceof Error ? reason.message : "Kiểm tra cấu hình AI thất bại.");
-    } finally {
-      setAiSettingsTesting(false);
-    }
-  }, [aiSettings]);
-
   return {
     showAISettingsModal,
     aiSettings,
     availableModels,
     aiSettingsLoading,
     aiSettingsSaving,
-    aiSettingsTesting,
-    aiTransportInfo,
-    aiModelsStatus,
-    aiModelsStatusTone,
-    aiConnecting,
-    aiTestResult,
-    aiTestSignature,
-    setAiTestResult,
-    setAiTestSignature,
     openAISettingsModal,
     closeAISettingsModal,
-    handleAISettingsFieldChange,
-    handleMemoryRagFieldChange,
     handleAIModelFieldChange,
-    handleConnectProvider,
     handleSaveAISettings,
-    handleTestAISettings,
+    copilotAccounts,
+    copilotAccountsLoading,
+    copilotAccountsSaving,
+    handleAddCopilotAccount,
+    handleUpdateCopilotAccount,
+    handleRemoveCopilotAccount,
+    handleSaveCopilotAccounts,
   };
 }

@@ -12,7 +12,6 @@ import { fetchJson, getBackendUrl, requireDesktopBridge } from "../../api/client
 import { fetchJsonCached, apiCache } from "../../utils/requestCache";
 import { EditorFrameList } from "../../features/editor/EditorFrameList";
 import { EditorFrameListVirtualized } from "../../features/editor/EditorFrameListVirtualized";
-import { ProcessingProgressBar } from "../../features/editor/ProcessingProgressBar";
 import { ttsAssetUrl } from "../../features/tts/TtsModal";
 import type { JobEvent } from "../../hooks/useEventStream";
 import { Button, EmptyState, showToast } from "../../components/ui";
@@ -127,7 +126,11 @@ export function EditorWorkspacePage({
     batchRunLabel,
     currentProcessingFrameIndex,
     totalProcessingFrames,
+    pipelineStage,
+    avgFrameTime,
+    batchStartTime,
     handleRenderVideo,
+    queueFullRender,
     handleCancelActiveJob,
     handleRunFrame,
     queueBatchRun,
@@ -236,22 +239,40 @@ export function EditorWorkspacePage({
     queueBatchRun,
   ]);
 
-  const handleRunAllThenRender = useCallback(async () => {
+  const handleRetryFailed = useCallback(async () => {
+    if (generatorBusy) return;
+    try {
+      const resp = await fetchJson<ApiResponse<{ retried: number; message?: string }>>(
+        "/pipeline/retry-failed",
+        { method: "POST" },
+      );
+      if (resp.data?.retried && resp.data.retried > 0) {
+        showToast.custom(`Đang chạy lại ${resp.data.retried} khung bị lỗi…`);
+      }
+    } catch (reason) {
+      showToast.error(
+        reason instanceof Error ? reason.message : "Retry thất bại.",
+      );
+    }
+  }, [generatorBusy]);
+
+  const handleRenderFull = useCallback(async () => {
     if (generatorBusy || jobLaunchPending || frames.length === 0) {
       return;
     }
-    if (hasAnyFrameText) {
+    if (hasAnyFrameText && continueReviewStartIndex !== null) {
       setBatchRunChoiceAutoRender(true);
       setShowBatchRunChoiceModal(true);
       return;
     }
-    await queueBatchRun({ force: true, startFrameIndex: 0, renderAfterComplete: true });
+    await queueFullRender({ forceText: !hasAnyFrameText, startFrameIndex: 0 });
   }, [
+    continueReviewStartIndex,
     frames.length,
     generatorBusy,
     hasAnyFrameText,
     jobLaunchPending,
-    queueBatchRun,
+    queueFullRender,
   ]);
 
   function setProjectDirtyState(dirty: boolean) {
@@ -625,7 +646,9 @@ export function EditorWorkspacePage({
   }, [frameContextMenu]);
 
   const shouldVirtualizeFrameList = frames.length >= VIRTUALIZED_FRAME_THRESHOLD;
-  const completedFrameIndices = useMemo<ReadonlySet<number>>(() => new Set(), []);
+  const completedFrameIndices = useMemo<ReadonlySet<number>>(() => {
+    return new Set(frames.filter((f) => f.text && f.text.length > 0).map((f) => f.index));
+  }, [frames]);
 
   return (
     <section className="page page-editor">
@@ -641,6 +664,9 @@ export function EditorWorkspacePage({
         jobLaunchPending={jobLaunchPending}
         currentProcessingFrameIndex={currentProcessingFrameIndex}
         totalProcessingFrames={totalProcessingFrames}
+        pipelineStage={pipelineStage}
+        avgFrameTime={avgFrameTime}
+        batchStartTime={batchStartTime}
         ttsPlaying={ttsPlaying}
         isPreviewMode={isPreviewMode}
         tools={tools}
@@ -657,6 +683,10 @@ export function EditorWorkspacePage({
         onCloseProject={() => void handleCloseProject()}
         onToggleTtsCombined={() => toggleTtsCombined()}
         onRunBatch={() => void handleRunBatch()}
+        onRenderFull={() => void handleRenderFull()}
+        canRenderVideo={canRenderVideo}
+        errorFrameCount={errorFrameCount}
+        onRetryFailed={() => void handleRetryFailed()}
       />
 
 
@@ -729,6 +759,7 @@ export function EditorWorkspacePage({
                 processingFrameIndex={processingFrameIndices}
                 completedFrameIndex={completedFrameIndices}
                 hasActiveProcessingJob={activeJobId !== null || jobLaunchPending}
+                currentProcessingFrameIndex={currentProcessingFrameIndex}
                 frameImageAspectWarnings={frameImageAspectWarnings}
                 ttsPlaying={ttsPlaying}
                 highlightedFrameIndex={highlightedFrameIndex}
@@ -753,6 +784,7 @@ export function EditorWorkspacePage({
                 processingFrameIndex={processingFrameIndices}
                 completedFrameIndex={completedFrameIndices}
                 hasActiveProcessingJob={activeJobId !== null || jobLaunchPending}
+                currentProcessingFrameIndex={currentProcessingFrameIndex}
                 frameImageAspectWarnings={frameImageAspectWarnings}
                 ttsPlaying={ttsPlaying}
                 highlightedFrameIndex={highlightedFrameIndex}
@@ -870,16 +902,7 @@ export function EditorWorkspacePage({
         batchRunChoiceAutoRender={batchRunChoiceAutoRender}
         continueReviewStartIndex={continueReviewStartIndex}
         queueBatchRun={queueBatchRun}
-      />
-
-      <ProcessingProgressBar
-        progress={
-          totalProcessingFrames > 0
-            ? ((currentProcessingFrameIndex ?? 0) / totalProcessingFrames) * 100
-            : 0
-        }
-        message={statusText}
-        isActive={generatorBusy && statusText !== STATUS_IDLE}
+        queueFullRender={queueFullRender}
       />
 
 

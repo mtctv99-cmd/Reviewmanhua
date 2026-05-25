@@ -21,10 +21,9 @@ export function FrameStatusIndicator({ status, show }: FrameStatusIndicatorProps
             cx="8"
             cy="8"
             r="6"
-            stroke="currentColor"
+            stroke="var(--text-muted)"
             strokeWidth="2"
-            strokeDasharray="8 4"
-            className="frame-status-spinner"
+            fill="none"
           />
         </svg>
       )}

@@ -23,6 +23,24 @@ export type PipelineState = {
   composition_mode?: string | null;
   writer_confidence?: string | null;
   narration_text?: string | null;
+  // Phase 1 scene-beat: when this frame is part of a scene chunk, the
+  // pipeline persists the chunk's purpose / emotion / primary flag so
+  // the editor can render a "merged into beat" indicator.
+  scene_chunk?: {
+    purpose?: string;
+    emotion?: string;
+    primary_beat?: boolean;
+    primary_frame_index?: number;
+    chunk_size?: number;
+  } | null;
+  // Phase 5 prosody hint produced by Pool_X.
+  prosody?: {
+    rate?: string;
+    pitch?: string;
+    pre_silence_ms?: number;
+    post_silence_ms?: number;
+    emphasis?: string[];
+  } | null;
 };
 
 export type Frame = {

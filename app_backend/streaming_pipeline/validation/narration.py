@@ -6,6 +6,8 @@ import re
 
 FORBIDDEN_TOKENS: list[str] = [
     "nhân vật chính",
+    "nam chính",
+    "nữ chính",
     "OCR",
     "Frame",
     "khung hình",

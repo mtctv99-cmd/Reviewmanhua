@@ -172,6 +172,26 @@ class JobManager:
             self._run_render_video,
         )
 
+    async def enqueue_render_full(self, force_text: bool, start_frame_index: int | None = None) -> Job:
+        active = self._find_active_job(self._PIPELINE_JOB_TYPES | {"render.video", "render.full"})
+        if active is not None:
+            self._logger.info(
+                "job_enqueue_reused_active requested=render.full active_id=%s active_type=%s",
+                active.id,
+                active.type,
+            )
+            return active
+        return await self._enqueue(
+            Job(
+                type="render.full",
+                payload={
+                    "force_text": bool(force_text),
+                    "start_frame_index": 0 if start_frame_index is None else int(start_frame_index),
+                },
+            ),
+            self._run_render_full,
+        )
+
     async def retry(self, job_id: str) -> Job | None:
         existing = self._jobs.get(job_id)
         if existing is None:
@@ -374,6 +394,13 @@ class JobManager:
                     job, result=result, message=cancelled_message_factory(result)
                 )
                 return
+            if isinstance(result, dict) and result.get("status") == "paused":
+                await self._mark_cancelled(
+                    job,
+                    result=result,
+                    message=str(result.get("message") or "Pipeline tạm dừng, có thể resume sau."),
+                )
+                return
             if isinstance(result, dict) and result.get("status") == "failed":
                 error_message = str(
                     result.get("error") or result.get("message") or "Tác vụ thất bại."
@@ -420,48 +447,27 @@ class JobManager:
 
     async def _run_pipeline_batch(self, job: Job) -> None:
         def build_cancelled_message(result: Any) -> str:
-            if isinstance(result, dict):
-                summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
-                if not summary:
-                    summary = result
-                return (
-                    f"Đã dừng batch: {summary.get('completed', 0)} xong, "
-                    f"{summary.get('failed', 0)} lỗi, {summary.get('skipped', 0)} bỏ qua."
-                )
-            return "Đã dừng batch."
+            total = result.get("total_frames", 0) if isinstance(result, dict) else 0
+            return f"Đã dừng pipeline V→S→W tại {total} frames."
 
         def build_success_message(result: Any) -> tuple[str, dict | None]:
-            summary = result.get("summary") if isinstance(result, dict) else None
-            if isinstance(summary, dict):
-                message = (
-                    f"Hoàn tất batch: {summary.get('completed', 0)}/"
-                    f"{summary.get('total', 0)} khung thành công, "
-                    f"{summary.get('failed', 0)} lỗi, {summary.get('skipped', 0)} bỏ qua."
-                )
-                return (
-                    message,
-                    {
-                        "phase": "completed",
-                        "completed": summary.get("completed", 0),
-                        "failed": summary.get("failed", 0),
-                        "skipped": summary.get("skipped", 0),
-                        "cancelled": summary.get("cancelled", 0),
-                        "total_frames": summary.get("total", 0),
-                        "message": message,
-                    },
-                )
-            total = result.get("total", 0) if isinstance(result, dict) else 0
-            return (f"Batch processing finished. Total: {total}", None)
+            total = result.get("total_frames", 0) if isinstance(result, dict) else 0
+            narrations = result.get("narrations", []) if isinstance(result, dict) else []
+            count = len([n for n in narrations if n]) if narrations else 0
+            message = f"Hoàn tất pipeline V→S→W: {count}/{total} frame có text."
+            return (message, {"phase": "completed", "total_frames": total, "with_text": count, "message": message})
 
         await self._run_pipeline_job(
             job,
             log_label="job_run_batch",
-            running_message="Starting Batch processing...",
+            running_message="Starting V→S→W pipeline...",
             runner=self._streaming_pipeline_service.run_batch,
             runner_kwargs={
                 "force": bool(job.payload.get("force", False)),
                 "dry_run": bool(job.payload.get("dry_run", False)),
                 "start_frame_index": int(job.payload.get("start_frame_index", 0)),
+                "continue_review": bool(job.payload.get("continue_review", False)),
+                "job_id": job.id,
             },
             cancelled_message_factory=build_cancelled_message,
             success_message_factory=build_success_message,
@@ -477,6 +483,17 @@ class JobManager:
                 on_progress=self._make_progress_callback(job),
                 cancel_check=lambda: self._is_job_cancelled(job.id),
             )
+            if isinstance(result, dict) and result.get("status") == "cancelled":
+                await self._mark_cancelled(job, result=result, message="Đã dừng render video.")
+                return
+            if isinstance(result, dict) and result.get("status") == "failed":
+                await self._mark_failed_result(
+                    job,
+                    result=result,
+                    message=str(result.get("error") or result.get("message") or "Render video thất bại."),
+                    log_label="job_render_video",
+                )
+                return
             self._logger.info("job_render_video:completed id=%s result=%s", job.id, result)
             await self._mark_completed(job, result=result, message="Render video hoàn tất.")
         except asyncio.CancelledError:
@@ -484,6 +501,81 @@ class JobManager:
             raise
         except Exception as exc:
             await self._mark_failed(job, exc, "job_render_video")
+
+    async def _run_render_full(self, job: Job) -> None:
+        try:
+            self._logger.info("job_render_full:start id=%s payload=%s", job.id, job.payload)
+            await self._mark_running(job, "Render full: chuẩn bị sinh text…")
+            job.progress = 0
+            job.progress_detail = {"phase": "text", "stage": "queued", "message": job.message}
+            await self._publish(job)
+
+            pipeline_result = await self._streaming_pipeline_service.run_batch(
+                force=bool(job.payload.get("force_text", False)),
+                dry_run=False,
+                start_frame_index=int(job.payload.get("start_frame_index", 0) or 0),
+                on_progress=self._make_progress_callback(job),
+                cancel_check=lambda: self._is_job_cancelled(job.id),
+                job_id=job.id,
+            )
+            if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "cancelled":
+                await self._mark_cancelled(job, result=pipeline_result, message="Đã dừng Render ở bước text.")
+                return
+            if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "paused":
+                await self._mark_cancelled(
+                    job,
+                    result=pipeline_result,
+                    message=str(
+                        pipeline_result.get("message")
+                        or "Render full tạm dừng ở bước text, có thể resume sau."
+                    ),
+                )
+                return
+            if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "failed":
+                await self._mark_failed_result(
+                    job,
+                    result=pipeline_result,
+                    message=str(
+                        pipeline_result.get("error")
+                        or pipeline_result.get("message")
+                        or "Render full thất bại ở bước text."
+                    ),
+                    log_label="job_render_full",
+                )
+                return
+
+            job.message = "Render full: đang tạo TTS và ghép video…"
+            job.progress = max(int(job.progress or 0), 35)
+            job.progress_detail = {"phase": "render", "stage": "tts_and_ffmpeg", "message": job.message}
+            await self._publish(job)
+
+            render_result = await self._render_video_service.run(
+                on_progress=self._make_progress_callback(job),
+                cancel_check=lambda: self._is_job_cancelled(job.id),
+            )
+            if isinstance(render_result, dict) and render_result.get("status") == "cancelled":
+                await self._mark_cancelled(job, result=render_result, message="Đã dừng Render ở bước video.")
+                return
+            result = {
+                "pipeline": pipeline_result,
+                **(render_result if isinstance(render_result, dict) else {"render": render_result}),
+            }
+            self._logger.info(
+                "job_render_full:completed id=%s result=%s",
+                job.id,
+                self._summarize_result_for_log(result),
+            )
+            await self._mark_completed(
+                job,
+                result=result,
+                message="Render full hoàn tất.",
+                progress_detail={"phase": "completed", "stage": "completed", "message": "Render full hoàn tất."},
+            )
+        except asyncio.CancelledError:
+            await self._mark_cancelled(job)
+            raise
+        except Exception as exc:
+            await self._mark_failed(job, exc, "job_render_full")
 
     async def _simulate_tool(self, job: Job) -> None:
         try:

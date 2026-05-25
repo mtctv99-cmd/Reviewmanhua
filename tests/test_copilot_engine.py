@@ -1,6 +1,7 @@
 import os
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 from app_backend.copilot_engine.browser_service import (
     CopilotBrowserError,
     CopilotBrowserService,
+    CopilotLoginRequired,
     clean_response,
 )
 from app_backend.copilot_engine.client import BuiltinCopilotClient, BuiltinCopilotClientPool
@@ -191,7 +193,6 @@ def test_builtin_copilot_client_routes_stage_pool_to_dedicated_client(monkeypatc
     assert captured["kwargs"]["login_email"] == "a"
 
 
-
 def test_builtin_copilot_pool_allows_large_pool_size():
     pool = BuiltinCopilotClientPool(pool_size=10)
     try:
@@ -318,6 +319,129 @@ def test_attach_file_raises_when_upload_control_missing():
 
     with pytest.raises(CopilotBrowserError, match="upload file"):
         service._attach_file("missing.png")
+
+
+def test_copilot_wait_for_chat_ready_attempts_auto_login_without_login_url(monkeypatch):
+    class _Page:
+        url = "https://m365.cloud.microsoft/chat/"
+
+    service = CopilotBrowserService(headless=True)
+    service._page = _Page()
+    attempts = {"count": 0}
+
+    def fake_find(_selectors):
+        return object() if attempts["count"] >= 1 else None
+
+    def fake_login():
+        attempts["count"] += 1
+        return True
+
+    monkeypatch.setattr(service, "_find_first_visible", fake_find)
+    monkeypatch.setattr(service, "_try_auto_login", fake_login)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+    service._wait_for_chat_ready()
+
+    assert attempts["count"] == 1
+
+
+def test_copilot_wait_for_chat_ready_does_not_fail_fast_on_login_url(monkeypatch):
+    class _Page:
+        url = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+
+    service = CopilotBrowserService(headless=True)
+    service._page = _Page()
+    ticks = [0.0]
+    attempts = {"count": 0}
+
+    monkeypatch.setattr(service, "_find_first_visible", lambda _selectors: None)
+    monkeypatch.setattr(
+        service,
+        "_try_auto_login",
+        lambda: attempts.__setitem__("count", attempts["count"] + 1) or False,
+    )
+    monkeypatch.setattr(
+        "app_backend.copilot_engine.browser_service.time.time",
+        lambda: ticks[0],
+    )
+    monkeypatch.setattr(
+        "app_backend.copilot_engine.browser_service.time.sleep",
+        lambda seconds: ticks.__setitem__(0, ticks[0] + seconds),
+    )
+
+    with pytest.raises(CopilotLoginRequired):
+        service._wait_for_chat_ready()
+
+    assert attempts["count"] == 45
+    assert ticks[0] == 45.0
+
+
+def test_browser_service_resets_profile_once_after_login_required(monkeypatch, tmp_path):
+    monkeypatch.setenv("TEMP", str(tmp_path))
+    profile_dir = tmp_path / "mk-studio-copilot" / "copilot-profile"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "stale.txt").write_text("stale", encoding="utf-8")
+    service = CopilotBrowserService(user_data_dir=str(profile_dir), headless=True)
+    launches = {"count": 0}
+
+    def fake_launch_context():
+        launches["count"] += 1
+        Path(service.user_data_dir).mkdir(parents=True, exist_ok=True)
+        service._page = object()
+
+    def fake_wait_for_chat_ready():
+        if launches["count"] == 1:
+            raise CopilotLoginRequired("profile kẹt")
+
+    monkeypatch.setattr(service, "_launch_context", fake_launch_context)
+    monkeypatch.setattr(service, "_navigate_to_copilot", lambda: None)
+    monkeypatch.setattr(service, "_wait_for_chat_ready", fake_wait_for_chat_ready)
+    monkeypatch.setattr(service, "_recover_page", lambda: None)
+    monkeypatch.setattr(service, "stop", lambda: None)
+
+    service._start_locked()
+
+    assert launches["count"] == 2
+    assert not (profile_dir / "stale.txt").exists()
+    assert service.ready is True
+
+
+def test_browser_service_retries_profile_reset_when_windows_keeps_lock(monkeypatch, tmp_path):
+    monkeypatch.setenv("TEMP", str(tmp_path))
+    profile_dir = tmp_path / "mk-studio-copilot" / "copilot-profile"
+    profile_dir.mkdir(parents=True)
+    service = CopilotBrowserService(user_data_dir=str(profile_dir), headless=True)
+    calls = {"count": 0}
+
+    def flaky_rmtree(path, onerror=None):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise PermissionError("locked")
+        assert onerror is not None
+        profile_dir.rmdir()
+
+    monkeypatch.setattr("app_backend.copilot_engine.browser_service.shutil.rmtree", flaky_rmtree)
+    monkeypatch.setattr("app_backend.copilot_engine.browser_service.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(service, "stop", lambda: None)
+
+    assert service._reset_profile_after_login_failure() is True
+    assert calls["count"] == 2
+
+
+def test_browser_service_allows_narration_pipeline_profile_reset(tmp_path):
+    profile_dir = tmp_path / ".narration_pipeline" / "profiles" / "summary" / "acc_1234"
+    profile_dir.mkdir(parents=True)
+    service = CopilotBrowserService(user_data_dir=str(profile_dir), headless=True)
+
+    assert service._profile_reset_allowed(profile_dir) is True
+
+
+def test_browser_service_refuses_unscoped_profile_reset(tmp_path):
+    profile_dir = tmp_path / "unrelated-profile"
+    profile_dir.mkdir()
+    service = CopilotBrowserService(user_data_dir=str(profile_dir), headless=True)
+
+    assert service._profile_reset_allowed(profile_dir) is False
 
 
 def test_browser_service_auto_login_fills_email_then_password(monkeypatch):

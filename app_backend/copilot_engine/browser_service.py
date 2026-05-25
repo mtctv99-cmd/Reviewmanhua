@@ -1,6 +1,7 @@
 ﻿import logging
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -25,7 +26,7 @@ BROWSER_STARTUP_TIMEOUT_MS = 30_000
 PAGE_NAVIGATION_TIMEOUT_MS = 45_000
 CHAT_RESPONSE_TIMEOUT_MS = 120_000
 LOGIN_WAIT_TIMEOUT_S = 45
-LOGIN_WAIT_HEADLESS_TIMEOUT_S = 15
+LOGIN_WAIT_HEADLESS_TIMEOUT_S = 45
 CHAT_RESET_THRESHOLD = 25
 NAVIGATION_RETRIES = 3
 NAVIGATION_RETRY_DELAY_S = 5.0
@@ -79,6 +80,7 @@ class CopilotBrowserService:
         self.login_email = _default_login_email()
         self.login_password = _default_login_password()
         self.turn_count = 0
+        self._profile_reset_after_login_failure = False
         self._lock = threading.RLock()
         self._started = False
         self._playwright = None
@@ -195,6 +197,31 @@ class CopilotBrowserService:
             except Exception:
                 pass
 
+        self._launch_context()
+        try:
+            self._navigate_to_copilot()
+            self._wait_for_chat_ready()
+            self._recover_page()
+            self._wait_for_chat_ready()
+        except CopilotLoginRequired:
+            if not self._reset_profile_after_login_failure():
+                raise
+            self._launch_context()
+            self._navigate_to_copilot()
+            self._wait_for_chat_ready()
+            self._recover_page()
+            self._wait_for_chat_ready()
+        self._profile_reset_after_login_failure = False
+        self._started = True
+
+    def _launch_context(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except Exception as exc:
+            raise CopilotBrowserError(
+                "Chưa cài Playwright cho Copilot engine. Hãy cài dependency Playwright trước."
+            ) from exc
+
         Path(self.user_data_dir).mkdir(parents=True, exist_ok=True)
         self._playwright = sync_playwright().start()
         self._context = self._playwright.chromium.launch_persistent_context(
@@ -210,11 +237,56 @@ class CopilotBrowserService:
         pages = self._context.pages
         self._page = pages[0] if pages else self._context.new_page()
         self._page.set_default_timeout(BROWSER_STARTUP_TIMEOUT_MS)
-        self._navigate_to_copilot()
-        self._wait_for_chat_ready()
-        self._recover_page()
-        self._wait_for_chat_ready()
-        self._started = True
+
+    def _reset_profile_after_login_failure(self) -> bool:
+        if self._profile_reset_after_login_failure:
+            return False
+        self._profile_reset_after_login_failure = True
+        profile_dir = Path(self.user_data_dir)
+        logger.warning("copilot.browser.reset_profile_after_login_failure profile=%s", profile_dir)
+        self.stop()
+        if not profile_dir.exists():
+            return True
+        if not self._profile_reset_allowed(profile_dir):
+            logger.error("copilot.browser.profile_reset_refused profile=%s", profile_dir)
+            return False
+        for attempt in range(6):
+            try:
+                shutil.rmtree(profile_dir, onerror=self._rmtree_onerror)
+                logger.warning("copilot.browser.profile_reset_ok profile=%s", profile_dir)
+                return True
+            except Exception:
+                if attempt == 5:
+                    logger.exception("copilot.browser.profile_reset_failed profile=%s", profile_dir)
+                    return False
+                time.sleep(0.25 * (attempt + 1))
+        return False
+
+    def _rmtree_onerror(self, func, path, _exc_info) -> None:
+        try:
+            os.chmod(path, 0o700)
+        except Exception:
+            pass
+        func(path)
+
+    def _profile_reset_allowed(self, profile_dir: Path) -> bool:
+        try:
+            profile = profile_dir.resolve()
+            home = Path.home().resolve()
+            allowed_roots = [
+                (home / ".mk_studio").resolve(),
+                (Path(os.environ.get("TEMP", "")) / "mk-studio-copilot").resolve(),
+                (Path(os.environ.get("TMP", "")) / "mk-studio-copilot").resolve(),
+            ]
+            workspace_root = os.environ.get("MK_STUDIO_WORKSPACE_ROOT")
+            if workspace_root:
+                allowed_roots.append((Path(workspace_root) / "data").resolve())
+            return any(profile == root or root in profile.parents for root in allowed_roots) or any(
+                parent.name == "profiles" and parent.parent.name == ".narration_pipeline"
+                for parent in profile.parents
+            )
+        except Exception:
+            return False
 
     def _navigate_to_copilot(self) -> None:
         last_error: Exception | None = None
@@ -237,17 +309,16 @@ class CopilotBrowserService:
         while time.time() < deadline:
             if self._find_first_visible(CHAT_INPUT_SELECTORS):
                 return
-            url = str(getattr(self._page, "url", "") or "").lower()
-            is_login_page = any(marker in url for marker in LOGIN_URL_MARKERS)
-            if is_login_page:
-                if self._try_auto_login():
-                    time.sleep(1)
-                    continue
-                if self.headless:
-                    raise CopilotLoginRequired(
-                        "Copilot yêu cầu đăng nhập nhưng đang chạy headless."
-                    )
+            if self._try_auto_login():
+                time.sleep(1)
+                continue
             time.sleep(1)
+        url = str(getattr(self._page, "url", "") or "").lower()
+        is_login_page = any(marker in url for marker in LOGIN_URL_MARKERS)
+        if is_login_page:
+            raise CopilotLoginRequired(
+                "Copilot yêu cầu đăng nhập nhưng auto-login không tìm thấy form email/password."
+            )
         raise CopilotLoginRequired(
             "Chưa đăng nhập Copilot hoặc không tìm thấy ô chat. Hãy đăng nhập trong cửa sổ browser rồi thử lại."
         )

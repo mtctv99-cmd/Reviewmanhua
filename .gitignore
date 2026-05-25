@@ -103,3 +103,6 @@ NẮC NẮC DẠO/
 
 # Backup patches
 backup-*.patch
+
+# Local machine config (API keys, passwords, window state, recent files)
+settings.json

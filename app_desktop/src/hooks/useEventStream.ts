@@ -127,6 +127,7 @@ export function useEventStream() {
           narration_text?: string;
           batch_index?: number;
           batch_progress?: string;
+          job_id?: string;
         };
         window.dispatchEvent(
           new CustomEvent("mkstudio.streaming_pipeline.frame.completed", {

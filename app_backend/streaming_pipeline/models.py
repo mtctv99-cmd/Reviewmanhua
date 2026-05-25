@@ -16,6 +16,7 @@ class Evidence:
     ocr_blocks: list[str]
     characters_visible: list[str]
     scene: str
+    unmatched_candidates: list[dict] = field(default_factory=list)
     # Optional Pool_V-side OCR typing. Each entry is
     # ``{"text": str, "type": str, "speaker_id": str | ""}``. Type is one of:
     # ``dialogue`` (lời thoại có người nói), ``narration`` (caption / lời dẫn
@@ -25,6 +26,12 @@ class Evidence:
     # ``irrelevant`` (UI furniture, signage không cần đọc). Empty list
     # means Pool_V did not classify (older payload or extraction_failed).
     ocr_typed: list[dict] = field(default_factory=list)
+    # Phase 6: importance score 0.0..1.0. Frames Pool_V judges as
+    # duplicate poses / pure transitions get low scores so Pool_S can
+    # avoid making them primary_beat_frame; reaction shots / reveals
+    # / first-time character entrances get high scores. Default 0.5
+    # so legacy/missing payloads don't bias either way.
+    importance_score: float = 0.5
 
     def to_dict(self) -> dict:
         return {
@@ -33,18 +40,28 @@ class Evidence:
             "ocr_blocks": self.ocr_blocks,
             "characters_visible": self.characters_visible,
             "scene": self.scene,
+            "unmatched_candidates": list(self.unmatched_candidates),
             "ocr_typed": list(self.ocr_typed),
+            "importance_score": float(self.importance_score),
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> "Evidence":
+        score = data.get("importance_score", 0.5)
+        try:
+            score_f = float(score)
+        except (TypeError, ValueError):
+            score_f = 0.5
+        score_f = max(0.0, min(1.0, score_f))
         return cls(
             frame_index=data["frame_index"],
             visual_event=data["visual_event"],
             ocr_blocks=data.get("ocr_blocks", []),
             characters_visible=data.get("characters_visible", []),
             scene=data.get("scene", ""),
+            unmatched_candidates=data.get("unmatched_candidates", []) or [],
             ocr_typed=data.get("ocr_typed", []) or [],
+            importance_score=score_f,
         )
 
 
@@ -57,6 +74,13 @@ class CharacterEntry:
     visual_descriptors: list[str]
     usage_rule: Literal["can_name", "neutral_ref", "describe_only"]
     character_reference_lock: str
+    # Phase 6: emotion memory. Pool_S updates these per batch based on
+    # what the character did. Pool_W reads them to keep the narrator's
+    # voice continuous (e.g. a character just betrayed → narration carries
+    # distrust). All optional; missing fields fall back to no info.
+    current_emotion: str = ""
+    relationships: dict[str, str] = field(default_factory=dict)
+    recent_actions: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -65,16 +89,28 @@ class CharacterEntry:
             "visual_descriptors": self.visual_descriptors,
             "usage_rule": self.usage_rule,
             "character_reference_lock": self.character_reference_lock,
+            "current_emotion": self.current_emotion,
+            "relationships": dict(self.relationships),
+            "recent_actions": list(self.recent_actions),
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> "CharacterEntry":
+        rels = data.get("relationships", {}) or {}
+        if not isinstance(rels, dict):
+            rels = {}
+        actions = data.get("recent_actions", []) or []
+        if not isinstance(actions, list):
+            actions = []
         return cls(
             id=data["id"],
             display_name=data["display_name"],
             visual_descriptors=data.get("visual_descriptors", []),
             usage_rule=data.get("usage_rule", "describe_only"),
             character_reference_lock=data.get("character_reference_lock", ""),
+            current_emotion=str(data.get("current_emotion", "") or ""),
+            relationships={str(k): str(v) for k, v in rels.items()},
+            recent_actions=[str(a) for a in actions][:5],
         )
 
 
@@ -257,18 +293,105 @@ class PipelineProgress:
 
 
 @dataclass
+class SceneChunk:
+    """A scene chunk groups consecutive frames into one narrative beat.
+
+    Phase 1 of the storytelling refactor: instead of generating one
+    narration per frame (which produces 40 robotic captions for a
+    40-frame project), Pool_S groups frames into beats and only the
+    ``primary_beat_frame`` of each chunk gets a full narration. The
+    other frames in the chunk inherit a verbatim caption (if Pool_V
+    found one) or stay empty so TTS gets natural rhythm — long
+    narration on the beat, silence/short caption on the buildup.
+    """
+
+    frame_indices: list[int]
+    purpose: Literal[
+        "setup",
+        "tension_rise",
+        "reveal",
+        "impact",
+        "aftermath",
+        "transition",
+        "dialogue_exchange",
+        "character_intro",
+    ]
+    emotion: str  # free-form: unease, fear, shock, awe, dread, calm, ...
+    primary_beat_frame: int
+    narration_density: Literal["sparse", "normal", "dense"] = "normal"
+
+    def to_dict(self) -> dict:
+        return {
+            "frame_indices": list(self.frame_indices),
+            "purpose": self.purpose,
+            "emotion": self.emotion,
+            "primary_beat_frame": self.primary_beat_frame,
+            "narration_density": self.narration_density,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "SceneChunk":
+        return cls(
+            frame_indices=list(data.get("frame_indices", []) or []),
+            purpose=data.get("purpose", "transition"),
+            emotion=str(data.get("emotion", "") or ""),
+            primary_beat_frame=int(data.get("primary_beat_frame", 0) or 0),
+            narration_density=data.get("narration_density", "normal"),
+        )
+
+
+@dataclass
 class EnrichedEvidence:
-    """Evidence after Pool_S enrichment with OCR classification and tempo."""
+    """Evidence after Pool_S enrichment with OCR classification and tempo.
+
+    Phase 7 — per-frame structured handoff (mirrors NẮC 1's summary
+    schema). Pool_S nén toàn bộ ý nghĩa của frame thành 4 trường ngắn
+    nên Pool_W không phải tự đoán từ ``visual_event`` raw nữa:
+
+    - ``core_message_vi``: 1 câu Tiếng Việt ≤ 18 từ, ý CHÍNH của frame
+      (tổng hợp từ visual_event + ocr_typed). Pool_W phải xoay quanh
+      câu này khi viết narration.
+    - ``speech_type``: ``quote | thought | reaction | silence | none``
+      — quyết định khi nào Pool_W ngoặc kép, khi nào chỉ kể.
+    - ``continuity_type``: ``none | direct_reaction | speaker_switch |
+      focus_switch | consequence | atmosphere_shift | thought_followup``
+      — gợi ý mối liên kết với frame trước.
+    - ``continuity_line``: cụm mở (whitelist) Pool_S đề xuất, hoặc rỗng.
+
+    Tất cả đều optional — Pool_W vẫn fallback về evidence raw nếu
+    Pool_S chưa emit (giúp giữ tương thích với batch_local cũ).
+    """
 
     evidence: Evidence
     ocr_classification: list[dict]
     tempo: Literal["high", "medium", "low", "pause"]
+    core_message_vi: str = ""
+    speech_type: Literal[
+        "quote", "thought", "reaction", "silence", "none", ""
+    ] = ""
+    continuity_type: Literal[
+        "none",
+        "direct_reaction",
+        "speaker_switch",
+        "focus_switch",
+        "consequence",
+        "atmosphere_shift",
+        "thought_followup",
+        "",
+    ] = ""
+    continuity_line: str = ""
+    emotion: str = ""
 
     def to_dict(self) -> dict:
         return {
             "evidence": self.evidence.to_dict(),
             "ocr_classification": self.ocr_classification,
             "tempo": self.tempo,
+            "core_message_vi": self.core_message_vi,
+            "speech_type": self.speech_type,
+            "continuity_type": self.continuity_type,
+            "continuity_line": self.continuity_line,
+            "emotion": self.emotion,
         }
 
     @classmethod
@@ -277,6 +400,11 @@ class EnrichedEvidence:
             evidence=Evidence.from_dict(data["evidence"]),
             ocr_classification=data.get("ocr_classification", []),
             tempo=data.get("tempo", "medium"),
+            core_message_vi=str(data.get("core_message_vi", "") or ""),
+            speech_type=str(data.get("speech_type", "") or ""),
+            continuity_type=str(data.get("continuity_type", "") or ""),
+            continuity_line=str(data.get("continuity_line", "") or ""),
+            emotion=str(data.get("emotion", "") or ""),
         )
 
 
@@ -288,6 +416,7 @@ class EnrichedBatch:
     enriched_evidence: list[EnrichedEvidence]
     updated_permanent_ctx: PermanentContext
     tempo_plan: list[str]
+    scene_chunks: list[SceneChunk] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -295,6 +424,7 @@ class EnrichedBatch:
             "enriched_evidence": [e.to_dict() for e in self.enriched_evidence],
             "updated_permanent_ctx": self.updated_permanent_ctx.to_dict(),
             "tempo_plan": self.tempo_plan,
+            "scene_chunks": [c.to_dict() for c in self.scene_chunks],
         }
 
     @classmethod
@@ -309,7 +439,22 @@ class EnrichedBatch:
                 data.get("updated_permanent_ctx", {})
             ),
             tempo_plan=data.get("tempo_plan", []),
+            scene_chunks=[
+                SceneChunk.from_dict(c) for c in (data.get("scene_chunks", []) or [])
+            ],
         )
+
+    def chunk_for_frame(self, frame_index: int) -> "SceneChunk | None":
+        """Return the scene chunk that contains ``frame_index``, or None.
+
+        Pool_W consults this to decide whether the current frame is the
+        primary beat of its chunk (full narration) or a non-primary
+        frame (verbatim caption fallback / empty).
+        """
+        for chunk in self.scene_chunks:
+            if frame_index in chunk.frame_indices:
+                return chunk
+        return None
 
 
 @dataclass
@@ -343,9 +488,25 @@ class StreamingPipelineSettings:
             "vision": PoolConfig(browser_profile="pool_v", model="copilot"),
             "summary": PoolConfig(browser_profile="pool_s", model="copilot"),
             "writer": PoolConfig(browser_profile="pool_w", model="copilot"),
+            "critic": PoolConfig(browser_profile="pool_c", model="copilot"),
         }
     )
     writer_mode: str = "per_frame"
+    # Narration mode controls how Pool_W decides which frames get a full
+    # narration. ``per_frame`` (legacy) generates a sentence for every
+    # frame; ``scene_beat`` only narrates the primary_beat_frame of each
+    # scene chunk Pool_S identifies, keeping non-primary frames empty
+    # (or filled with verbatim caption) for natural TTS rhythm.
+    narration_mode: Literal["per_frame", "scene_beat"] = "scene_beat"
+    # Style bible for narrator persona; consumed by Pool_W. One of the
+    # built-in IDs below or "" for the default tone.
+    narrator_style: str = ""
+    # Genre profile influences narration density and tone bias.
+    genre: str = ""
+    # Critic loop on/off. When enabled, Pool_C reviews each batch's
+    # narrations and can ask Pool_W to rewrite low-scoring frames.
+    critic_enabled: bool = True
+    critic_score_threshold: int = 6
     max_retry_per_call: int = 1
 
     def validate(self) -> None:
@@ -358,12 +519,25 @@ class StreamingPipelineSettings:
             raise ValueError(
                 f"max_retry_per_call must be 0-3, got {self.max_retry_per_call}"
             )
+        if self.narration_mode not in ("per_frame", "scene_beat"):
+            raise ValueError(
+                f"narration_mode must be per_frame|scene_beat, got {self.narration_mode}"
+            )
+        if not (0 <= self.critic_score_threshold <= 10):
+            raise ValueError(
+                f"critic_score_threshold must be 0-10, got {self.critic_score_threshold}"
+            )
 
     def to_dict(self) -> dict:
         return {
             "batch_size": self.batch_size,
             "pools": {k: v.to_dict() for k, v in self.pools.items()},
             "writer_mode": self.writer_mode,
+            "narration_mode": self.narration_mode,
+            "narrator_style": self.narrator_style,
+            "genre": self.genre,
+            "critic_enabled": self.critic_enabled,
+            "critic_score_threshold": self.critic_score_threshold,
             "max_retry_per_call": self.max_retry_per_call,
         }
 
@@ -376,10 +550,25 @@ class StreamingPipelineSettings:
                 "vision": PoolConfig(browser_profile="pool_v", model="copilot"),
                 "summary": PoolConfig(browser_profile="pool_s", model="copilot"),
                 "writer": PoolConfig(browser_profile="pool_w", model="copilot"),
+                "critic": PoolConfig(browser_profile="pool_c", model="copilot"),
             }
+        # Always ensure critic profile exists for projects predating the
+        # critic pool; falls back to writer profile if user hasn't set one.
+        if "critic" not in pools:
+            pools["critic"] = PoolConfig(
+                browser_profile=pools.get(
+                    "writer", PoolConfig(browser_profile="pool_w")
+                ).browser_profile,
+                model="copilot",
+            )
         return cls(
             batch_size=data.get("batch_size", 15),
             pools=pools,
             writer_mode=data.get("writer_mode", "per_frame"),
+            narration_mode=data.get("narration_mode", "scene_beat"),
+            narrator_style=data.get("narrator_style", ""),
+            genre=data.get("genre", ""),
+            critic_enabled=data.get("critic_enabled", True),
+            critic_score_threshold=data.get("critic_score_threshold", 6),
             max_retry_per_call=data.get("max_retry_per_call", 1),
         )

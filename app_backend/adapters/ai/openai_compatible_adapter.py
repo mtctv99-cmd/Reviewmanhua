@@ -1810,12 +1810,8 @@ class OpenAICompatibleVisionAdapter(VisionModelPort):
             "- tránh gọi nhân vật bằng mô tả ngoại hình máy móc như 'nam tóc đen', "
             "'cô gái tóc bạc', 'người đàn ông áo đen'. Chỉ dùng mô tả ngoại hình khi "
             "thật sự cần để phân biệt nhiều người trong cùng khung.\n"
-            "- nếu chưa biết tên, ưu tiên cách gọi trung tính và tự nhiên theo ngữ cảnh "
-            "như thanh niên, anh ta, cô gái, cô ta, hắn; không lạm dụng mô tả màu tóc/quần áo làm tên gọi chính.\n"
-            "- nếu có bằng chứng mạnh nhân vật trung tâm/protagonist từ ảnh + "
-            "context thì được gọi là main hoặc main nhà ta; nếu chưa chắc thì không "
-            "gán main.\n"
-            "- Không dùng cụm meta 'nhân vật chính' trong caption; nếu đúng chất recap thì dùng 'main nhà ta'.\n"
+            "- nếu chưa biết tên, gọi mặc định là thanh niên; không lạm dụng mô tả màu tóc/quần áo làm tên gọi chính.\n"
+            "- Không dùng cụm meta 'nhân vật chính', 'nữ chính', 'nam chính' trong caption; có thể dùng 'main' khi hợp giọng review. Hạn chế từ 'gã'; ưu tiên tên chắc chắn hoặc 'thanh niên'.\n"
             "- caption: **không phải lúc nào cũng cần lớp mô tả riêng** — nếu thoại + hộp dẫn truyện "
             "đã đủ mạch và đủ ý, có thể để caption **chủ yếu hoặc toàn bộ** là phần trích (speech_and_narration / "
             "bản dịch), mô tả cực ngắn hoặc rỗng; không bịa thêm câu dẫn dài khi không cần. "
@@ -1846,7 +1842,7 @@ class OpenAICompatibleVisionAdapter(VisionModelPort):
             "Không được bịa dữ kiện ngoài ảnh + context được cung cấp.",
             "Ưu tiên chất lượng kể chuyện cho caption nhưng vẫn tuyệt đối trung thực "
             "với bằng chứng hình ảnh.",
-            "Không dùng cụm meta 'nhân vật chính' trong caption; dùng 'main nhà ta', tên chắc chắn, hoặc cách gọi trung tính.",
+            "Không dùng cụm meta 'nhân vật chính', 'nữ chính', 'nam chính' trong caption; có thể dùng 'main' khi hợp giọng review. Hạn chế từ 'gã'; dùng tên chắc chắn hoặc 'thanh niên'.",
             "Nếu chữ trên trang đã kể đủ: không ép thêm lớp mô tả reviewer — ưu tiên trích đúng thoại/hộp kể.",
             "BẮT BUỘC dùng context "
             "(session_window/chapter_rolling_summary/retrieved_docs) để nối mạch kể chuyện.",
@@ -1979,7 +1975,7 @@ class OpenAICompatibleSummaryAdapter(SummaryModelPort):
             "caption có thể chỉ là phần trích (hoặc mô tả cực ngắn + trích); không bịa thêm đoạn reviewer dài. "
             "Format linh hoạt: hoặc <mô tả ngắn>. <văn bản trích xuất>, hoặc chỉ <văn bản trích> khi không cần mô tả. "
             "Toàn bộ caption ưu tiên quanh 75 ký tự. "
-            "Không dùng cụm meta 'nhân vật chính' trong caption; nếu cần chất recap thì dùng 'main nhà ta'. "
+            "Không dùng cụm meta 'nhân vật chính', 'nữ chính', 'nam chính' trong caption; có thể dùng 'main' khi hợp giọng review. Hạn chế từ 'gã'; nếu không chắc thì dùng 'thanh niên'."
             "Phần <mô tả> (nếu có) tối đa 2 câu, không liệt kê khô, đọc mượt cho TTS. "
             "Nếu không có speech_and_narration thì caption chỉ gồm phần <mô tả>. "
             "Phần trích (nếu có) giữ nguyên chuỗi speech_and_narration đã được chuẩn hóa ở bước vision. "

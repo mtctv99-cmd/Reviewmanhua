@@ -86,6 +86,7 @@ type EditorWorkspaceModalsProps = {
     startFrameIndex?: number;
     renderAfterComplete?: boolean;
   }) => Promise<void>;
+  queueFullRender: (options?: { forceText?: boolean; startFrameIndex?: number }) => Promise<void>;
 };
 
 function getRenderFrameNumber(detail: RenderVideoProgressDetail): number | null {
@@ -206,11 +207,19 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     batchRunChoiceAutoRender,
     continueReviewStartIndex,
     queueBatchRun,
+    queueFullRender,
   } = props;
 
   const runBatchFromChoice = (options: { continueReview?: boolean; force?: boolean; startFrameIndex?: number }) => {
     setShowBatchRunChoiceModal(false);
-    void queueBatchRun({ ...options, renderAfterComplete: batchRunChoiceAutoRender });
+    if (batchRunChoiceAutoRender) {
+      void queueFullRender({
+        forceText: options.force ?? false,
+        startFrameIndex: options.continueReview ? (continueReviewStartIndex ?? 0) : (options.startFrameIndex ?? 0),
+      });
+      return;
+    }
+    void queueBatchRun(options);
   };
   const renderVideoDetailText = buildRenderVideoProgressDetailText(renderVideoJob?.detail);
 

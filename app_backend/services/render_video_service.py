@@ -557,6 +557,7 @@ class RenderVideoService:
         stamp: str,
         engine: str,
         on_progress: ProgressCb | None = None,
+        cancel_check=None,
     ) -> dict[str, Any]:
         def prog(msg: str, pct: int, detail: dict[str, Any] | None = None) -> None:
             if on_progress:
@@ -584,6 +585,8 @@ class RenderVideoService:
 
         valid_count = 0
         for fr in frames:
+            if cancel_check and cancel_check():
+                return {"status": "cancelled", "message": "Đã dừng render video."}
             idx = int(fr.get("index", 0))
             text = (fr.get("text") or "").strip()
             pst = fr.get("pipeline_state") or {}
@@ -636,6 +639,9 @@ class RenderVideoService:
                 "Không có khung hợp lệ: cần ảnh (hoặc video), chữ, và file TTS. "
                 f"Đã bỏ qua: {len(skipped)} khung."
             )
+
+        if cancel_check and cancel_check():
+            return {"status": "cancelled", "message": "Đã dừng render video."}
 
         out_dir = root / "render"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -865,6 +871,9 @@ class RenderVideoService:
         state_manager.start_render(render_id, render_settings, total_frames)
 
         try:
+            if cancel_check and cancel_check():
+                return {"status": "cancelled", "message": "Đã dừng render video."}
+
             defaults = Settings.load_tts_tool_defaults()
             engine = str(defaults.get("engine") or "edge")
             voice_id = str(defaults.get("voice_id") or "").strip()
@@ -891,6 +900,11 @@ class RenderVideoService:
                 progress_callback=on_progress,
                 cancel_check=cancel_check,
             )
+            if isinstance(tts_result, dict) and tts_result.get("status") == "cancelled":
+                return tts_result
+            if cancel_check and cancel_check():
+                return {"status": "cancelled", "message": "Đã dừng render video."}
+
             if on_progress:
                 reused = int(tts_result.get("reused_existing") or 0)
                 generated = int(tts_result.get("generated") or 0)
@@ -913,7 +927,15 @@ class RenderVideoService:
                 )
 
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            result = await asyncio.to_thread(self._ffmpeg_stages, stamp, engine, on_progress)
+            result = await asyncio.to_thread(
+                self._ffmpeg_stages,
+                stamp,
+                engine,
+                on_progress,
+                cancel_check,
+            )
+            if result.get("status") == "cancelled":
+                return result
             result["tts"] = {
                 "reused_existing": tts_result.get("reused_existing", 0),
                 "generated": tts_result.get("generated", 0),
@@ -926,7 +948,7 @@ class RenderVideoService:
             output_duration = 0.0
 
             if output_path:
-                output_file = Path(output_path)
+                output_file = project_root / output_path
                 if output_file.exists():
                     output_size = output_file.stat().st_size
                     # Get duration from result or estimate

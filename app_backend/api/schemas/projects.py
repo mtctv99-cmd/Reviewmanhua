@@ -75,6 +75,11 @@ class PipelineRunBatchRequest(BaseModel):
     start_frame_index: int | None = None
 
 
+class PipelineRenderFullRequest(BaseModel):
+    force_text: bool = False
+    start_frame_index: int | None = None
+
+
 class RunToolRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 

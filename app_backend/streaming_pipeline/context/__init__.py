@@ -137,6 +137,11 @@ class ContextManager:
         self._enforce_writer("pool_w", writer, _narration.NARRATION_FILE)
         _narration.write_narration(self._project_dir, ctx, writer=writer)
 
+    def reset_narration(self, *, writer: str = "pool_w") -> None:
+        """Reset narration.json to empty defaults."""
+        self._enforce_writer("pool_w", writer, _narration.NARRATION_FILE)
+        _narration.write_narration(self._project_dir, NarrationContext.empty(), writer=writer)
+
     # ------------------------------------------------------------------
     # Progress tracking (orchestrator writes — no pool restriction)
     # ------------------------------------------------------------------

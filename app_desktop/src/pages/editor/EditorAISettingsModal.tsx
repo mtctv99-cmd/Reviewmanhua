@@ -1,5 +1,57 @@
+import { useEffect, useMemo, useState } from "react";
+
 import { Button, Modal } from "../../components/ui";
-import type { AIModelRoles, AISettings, CopilotAccount } from "./editorTypes";
+import { fetchJson } from "../../api/client";
+import type { AIModelRoles, AISettings, ApiResponse, CopilotAccount } from "./editorTypes";
+
+type NarrationStyleResponse = {
+  narrator_style: string;
+  genre: string;
+  narration_mode: string;
+  critic_enabled: boolean;
+  allowed_narrator_styles: string[];
+  allowed_genres: string[];
+  allowed_narration_modes: string[];
+};
+
+const STYLE_LABELS: Record<string, { label: string; sample: string }> = {
+  "": {
+    label: "Mặc định (theo prompt gốc)",
+    sample: "Hắn dừng lại trước cánh cửa, ánh đèn vàng vọt phủ lên bóng người đứng ngoài.",
+  },
+  cinematic_dark: {
+    label: "Cinematic Dark — phim noir lạnh",
+    sample: "Bóng hắn đổ dài trên hành lang vắng, chỉ còn tiếng giày khô khốc.",
+  },
+  dramatic_recap: {
+    label: "Dramatic Recap — kênh review YouTube",
+    sample: "Đỉnh điểm, hắn vung kiếm, cả tòa tháp chao đảo theo từng nhịp.",
+  },
+  cold_observer: {
+    label: "Cold Observer — quan sát lạnh, ngắn gọn",
+    sample: "Hắn dừng lại ở cửa. Ánh đèn neon vẫn nhấp nháy đều.",
+  },
+  epic_battle: {
+    label: "Epic Battle — chiến đấu hoành tráng",
+    sample: "Hắn lao thẳng, kiếm bùng lửa lam, xé toạc cả tầng không.",
+  },
+};
+
+const GENRE_LABELS: Record<string, string> = {
+  "": "Không cố định (model tự đoán)",
+  action: "Action — tốc độ, va chạm",
+  drama: "Drama — cảm xúc, nội tâm",
+  comedy: "Comedy — nhịp lỏng, hài",
+  horror: "Horror — ám ảnh, im lặng",
+  slice_of_life: "Slice of life — đời thường",
+  battle: "Battle — chiến đấu liên tục",
+  psychological: "Psychological — tâm lý, suy tư",
+};
+
+const MODE_LABELS: Record<string, string> = {
+  scene_beat: "Scene-beat (gộp 3–5 khung thành 1 beat)",
+  per_frame: "Per-frame (mỗi khung 1 câu — cũ)",
+};
 
 /**
  * AI Settings modal — streaming-pipeline edition.
@@ -54,6 +106,74 @@ export function EditorAISettingsModal({
   onRemoveCopilotAccount,
   onSaveCopilotAccounts,
 }: EditorAISettingsModalProps) {
+  const [styleState, setStyleState] = useState<NarrationStyleResponse | null>(null);
+  const [styleLoading, setStyleLoading] = useState(false);
+  const [styleSaving, setStyleSaving] = useState(false);
+  const [styleError, setStyleError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setStyleLoading(true);
+    setStyleError(null);
+    fetchJson<ApiResponse<NarrationStyleResponse>>("/settings/narration-style")
+      .then((resp) => {
+        if (cancelled) return;
+        if (resp.ok) {
+          setStyleState(resp.data);
+        } else {
+          setStyleError(resp.error || "Không tải được narration_style.");
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setStyleError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setStyleLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const styleSample = useMemo(() => {
+    const id = styleState?.narrator_style ?? "";
+    return STYLE_LABELS[id]?.sample ?? STYLE_LABELS[""].sample;
+  }, [styleState?.narrator_style]);
+
+  function patchStyle(patch: Partial<NarrationStyleResponse>) {
+    setStyleState((prev) => (prev ? { ...prev, ...patch } : prev));
+  }
+
+  async function handleSaveNarrationStyle() {
+    if (!styleState) return;
+    setStyleSaving(true);
+    setStyleError(null);
+    try {
+      const resp = await fetchJson<ApiResponse<NarrationStyleResponse>>(
+        "/settings/narration-style",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            narrator_style: styleState.narrator_style,
+            genre: styleState.genre,
+            narration_mode: styleState.narration_mode,
+            critic_enabled: styleState.critic_enabled,
+          }),
+        },
+      );
+      if (!resp.ok) {
+        setStyleError(resp.error || "Lưu narration_style thất bại.");
+      }
+    } catch (err) {
+      setStyleError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStyleSaving(false);
+    }
+  }
+
   function getModelSelectOptions(currentValue: string) {
     const normalizedCurrent = currentValue.trim();
     const baseOptions = availableModels.filter((modelName) => modelName.trim());
@@ -245,6 +365,103 @@ export function EditorAISettingsModal({
             </div>
           </div>
           {renderCopilotAccounts()}
+        </section>
+
+        <section className="settings-section-card">
+          <div className="settings-section-head">
+            <div>
+              <h3>Phong cách kể chuyện</h3>
+              <p>
+                Pool_W dùng preset bên dưới để chọn giọng kể; genre nudge mật độ
+                lời (action sẽ thưa hơn drama). Đổi xong nhớ bấm "Lưu phong cách".
+              </p>
+            </div>
+          </div>
+          {styleLoading || !styleState ? (
+            <p className="ai-settings-memory-hint">Đang tải…</p>
+          ) : (
+            <div className="narration-style-panel">
+              <div className="input-group-modern">
+                <label htmlFor="narration-style-preset">Giọng kể (narrator_style)</label>
+                <select
+                  id="narration-style-preset"
+                  className="modern-select"
+                  value={styleState.narrator_style}
+                  onChange={(e) => patchStyle({ narrator_style: e.target.value })}
+                  disabled={styleSaving}
+                >
+                  {styleState.allowed_narrator_styles.map((id) => (
+                    <option key={`style-${id || "default"}`} value={id}>
+                      {STYLE_LABELS[id]?.label ?? id}
+                    </option>
+                  ))}
+                </select>
+                <p className="ai-settings-memory-hint">Ví dụ: {styleSample}</p>
+              </div>
+
+              <div className="input-group-modern">
+                <label htmlFor="narration-genre">Genre</label>
+                <select
+                  id="narration-genre"
+                  className="modern-select"
+                  value={styleState.genre}
+                  onChange={(e) => patchStyle({ genre: e.target.value })}
+                  disabled={styleSaving}
+                >
+                  {styleState.allowed_genres.map((id) => (
+                    <option key={`genre-${id || "auto"}`} value={id}>
+                      {GENRE_LABELS[id] ?? id}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="input-group-modern">
+                <label htmlFor="narration-mode">Chế độ narration</label>
+                <select
+                  id="narration-mode"
+                  className="modern-select"
+                  value={styleState.narration_mode}
+                  onChange={(e) => patchStyle({ narration_mode: e.target.value })}
+                  disabled={styleSaving}
+                >
+                  {styleState.allowed_narration_modes.map((id) => (
+                    <option key={`mode-${id}`} value={id}>
+                      {MODE_LABELS[id] ?? id}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="ai-settings-checkbox">
+                <input
+                  type="checkbox"
+                  checked={styleState.critic_enabled}
+                  onChange={(e) => patchStyle({ critic_enabled: e.target.checked })}
+                  disabled={styleSaving}
+                />
+                <span>Bật Narrative Critic (Pool_C review &amp; rewrite frame yếu)</span>
+              </label>
+
+              {styleError ? (
+                <p className="ai-settings-memory-hint" style={{ color: "var(--error)" }}>
+                  {styleError}
+                </p>
+              ) : null}
+
+              <div className="copilot-accounts-actions">
+                <Button
+                  type="button"
+                  variant="primary"
+                  onClick={() => void handleSaveNarrationStyle()}
+                  disabled={styleSaving}
+                  loading={styleSaving}
+                >
+                  Lưu phong cách
+                </Button>
+              </div>
+            </div>
+          )}
         </section>
 
         <section className="settings-section-card">

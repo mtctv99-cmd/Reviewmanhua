@@ -16,7 +16,11 @@ from app_backend.streaming_pipeline.models import (
     NarrationContext,
     PermanentContext,
 )
-from app_backend.streaming_pipeline.pools.base import BasePoolWorker, PoolCallError
+from app_backend.streaming_pipeline.pools.base import (
+    BasePoolWorker,
+    PoolCallError,
+    PoolPausedError,
+)
 from app_backend.streaming_pipeline.pools.vision import EXTRACTION_FAILED_MARKER
 from app_backend.streaming_pipeline.validation.narration import validate_narration
 
@@ -31,7 +35,12 @@ _WRITER_SYSTEM_PROMPT = (
     "QUY TẮC TỐI THIỂU:\n"
     "- Đúng 1 câu duy nhất. Ngắn gọn — mục tiêu 60–140 ký tự, không cố nhồi.\n"
     "- KHÔNG markdown, không ký tự lạ, không emoji.\n"
-    "- KHÔNG dùng các từ cấm: 'nhân vật chính', 'OCR', 'Frame', 'khung hình', 'trong ảnh'.\n"
+    "- KHÔNG dùng các từ cấm: 'nhân vật chính', 'nam chính', 'nữ chính', 'OCR', 'Frame', 'khung hình', 'trong ảnh'.\n"
+    "- Có thể dùng 'main' khi hợp văn phong review; hạn chế gọi nhân vật là 'gã', chỉ dùng khi thật sự tự nhiên.\n"
+    "- KHÔNG tự gán vai chính/phản diện. Chỉ dùng tên/cách gọi trong REGISTRY; nếu không chắc ID thì gọi là 'thanh niên'.\n"
+    "- QUYẾT ĐỊNH TÊN GỌI theo thứ tự ưu tiên: character_reference_lock trong REGISTRY > display_name nếu usage_rule=can_name > speaker_id từ OCR nếu khớp REGISTRY > mô tả ngoại hình ngắn > 'thanh niên'.\n"
+    "- Nếu visual_event/OCR gọi một người bằng 'hắn', 'tên kia', 'gã', nhưng REGISTRY không xác nhận ID: KHÔNG đoán tên, KHÔNG đổi thành main. Dùng 'thanh niên' hoặc mô tả ngoại hình.\n"
+    "- Nếu có nhiều nhân vật trong frame, bắt buộc phân biệt bằng lock/mô tả ngắn; tránh dùng đại từ mơ hồ khiến nhầm người.\n"
     "- KHÔNG SPOILER frame chưa diễn ra: chỉ mô tả những gì có trong evidence của "
     "  frame hiện tại — không ám chỉ kết cục, không nhắc nhân vật/sự kiện chưa xuất hiện.\n"
     "- Tuân thủ character_reference_lock + usage_rule khi nhắc nhân vật.\n\n"
@@ -40,8 +49,8 @@ _WRITER_SYSTEM_PROMPT = (
     "- Tên nhân vật vừa nhắc ở narration ngay trước → frame này dùng cách gọi khác "
     "  (đại từ, mô tả ngắn) thay vì lặp tên.\n\n"
     "QUY TẮC THEO LOẠI OCR (rất quan trọng):\n"
-    "- 'narration' (caption / lời dẫn truyện): KHÔNG cần xử lý ở đây — pipeline "
-    "  giữ nguyên text gốc, bạn không nhận frame này.\n"
+    "- 'narration' (caption / lời dẫn truyện): giữ nguyên cụm OCR gốc nếu là lời dẫn hoàn chỉnh; "
+    "nếu OCR quá ngắn/cụt, dùng visual_event + scene + REGISTRY để viết tiếp thành câu chuyển cảnh tự nhiên, không đổi ý gốc.\n"
     "- 'system' (popup hệ thống / status / quest log): viết kiểu thông báo lạnh, "
     "  dứt khoát; gọi tên popup/hệ thống nếu rõ.\n"
     "- 'dialogue' (lời thoại trong bóng nói): kể GIÁN TIẾP ý thoại, KHÔNG trích "
@@ -54,6 +63,7 @@ _WRITER_SYSTEM_PROMPT = (
     "  chúa', 'tiếng gầm đinh tai'). Nếu giữ nguyên onomatopoeia thì đặt ở đầu "
     "  câu (vd: 'Ầm! cả tòa tháp rung chuyển...'), không kết câu bằng nó.\n"
     "- 'irrelevant': bỏ qua hoàn toàn.\n"
+    "- OCR rất ngắn kiểu địa danh/thời gian/nhãn cảnh ('Đại sảnh', 'Ba ngày sau', 'Hoàng cung'): KHÔNG đọc cụt nguyên văn. Hãy biến thành câu chuyển cảnh tự nhiên dựa trên visual_event/scene, ví dụ 'Ngay sau đó, khung cảnh chuyển thẳng đến đại sảnh đang căng như dây đàn.'\n"
     "- Nếu không có ocr_typed: tập trung vào visual_event + scene.\n\n"
     "TONE — đẩy mạnh kịch tính + Gen-Z để cuốn hút (linh hoạt, không cứng):\n"
     "- Mặc định: kể chuyện gọn, có nhịp, drama nhẹ. Ưu tiên động từ mạnh "
@@ -66,7 +76,10 @@ _WRITER_SYSTEM_PROMPT = (
     "  hợp cảnh, đừng spam mỗi câu.\n"
     "- Khi tempo='medium': drama nhẹ, có thể 1 cụm Gen-Z nếu hợp.\n"
     "- Khi tempo='low'/'pause': viết nghiêm túc, ưu tiên cảm xúc, KHÔNG Gen-Z.\n"
-    "- Tránh sến súa kiểu cải lương, tránh từ Hán-Việt nặng nếu cảnh đời thường.\n\n"
+    "- Tránh sến súa kiểu cải lương, tránh từ Hán-Việt nặng nếu cảnh đời thường.\n"
+    "- Ví dụ tốt: 'Main liên tung cú đấm thẳng mặt, khiến hắn ta bay màu trong một nhịp.'\n"
+    "- Ví dụ tốt: 'Nghe xong lời tên kia, cả đám đông đứng hình mất năm giây.'\n"
+    "- Ví dụ tốt cho OCR địa danh: 'Ngay sau đó, khung cảnh chuyển thẳng đến đại sảnh đang căng như dây đàn.'\n\n"
     "OUTPUT FORMAT (JSON, không thêm text khác):\n"
     '{"narration": "<câu narration>", "connector": "<từ nối đã dùng>", "opener": "<từ mở đầu đã dùng>"}\n'
 )
@@ -101,6 +114,7 @@ class WriterPoolWorker(BasePoolWorker):
         event_hub: EventHub,
         batch_index: int,
         cancel_check: Callable[[], bool] | None = None,
+        job_id: str | None = None,
     ) -> tuple[NarrationContext, list[str]]:
         """Process all frames in an enriched batch sequentially.
 
@@ -145,6 +159,7 @@ class WriterPoolWorker(BasePoolWorker):
                     enriched_evidence.evidence.frame_index,
                     len(fallback),
                 )
+                narration_ctx.add_narration(fallback, "", "")
                 narrations.append(fallback)
                 # Still publish SSE so UI live-update sees the cell
                 # change instead of staying blank.
@@ -155,6 +170,7 @@ class WriterPoolWorker(BasePoolWorker):
                         narration_text=fallback,
                         batch_index=batch_index,
                         batch_progress=f"{frame_idx + 1}/{total_frames}",
+                        job_id=job_id,
                     ),
                 )
                 continue
@@ -183,6 +199,7 @@ class WriterPoolWorker(BasePoolWorker):
                         narration_text=verbatim,
                         batch_index=batch_index,
                         batch_progress=f"{frame_idx + 1}/{total_frames}",
+                        job_id=job_id,
                     ),
                 )
                 continue
@@ -196,6 +213,8 @@ class WriterPoolWorker(BasePoolWorker):
                 narration_ctx.add_narration(narration_text, connector, opener)
                 narrations.append(narration_text)
 
+            except PoolPausedError:
+                raise
             except PoolCallError as exc:
                 # Mark frame as failed, continue to next frame. Instead of
                 # leaving the cell blank, write a neutral fallback so the
@@ -208,11 +227,13 @@ class WriterPoolWorker(BasePoolWorker):
                     frame_idx,
                     str(exc),
                 )
-                fallback = self._fallback_narration(enriched_evidence)
-                narrations.append(fallback)
-                continue
+                narration_text = self._fallback_narration(enriched_evidence)
+                connector = ""
+                opener = ""
+                narration_ctx.add_narration(narration_text, connector, opener)
+                narrations.append(narration_text)
 
-            # Publish SSE event after each completed frame
+            # Publish SSE event after each completed or fallback frame
             await event_hub.publish(
                 FRAME_COMPLETED,
                 frame_completed_payload(
@@ -220,6 +241,7 @@ class WriterPoolWorker(BasePoolWorker):
                     narration_text=narration_text,
                     batch_index=batch_index,
                     batch_progress=f"{frame_idx + 1}/{total_frames}",
+                    job_id=job_id,
                 ),
             )
 
@@ -456,8 +478,12 @@ class WriterPoolWorker(BasePoolWorker):
 
         # Character info
         if character_info:
-            user_content_parts.append("\n=== NHÂN VẬT TRONG FRAME ===")
+            user_content_parts.append("\n=== NGUỒN DỮ LIỆU GỌI NHÂN VẬT ===")
             user_content_parts.append(character_info)
+            user_content_parts.append(
+                "Luật chốt tên gọi: ưu tiên character_reference_lock; chỉ dùng display_name khi usage_rule=can_name; "
+                "speaker_id trong OCR chỉ là bằng chứng phụ nếu khớp ID trong REGISTRY; nếu mâu thuẫn hoặc thiếu chắc chắn thì gọi 'thanh niên'."
+            )
 
         # Chapter arc summary for story continuity
         if permanent_ctx.chapter_arc_summary:
@@ -582,15 +608,24 @@ class WriterPoolWorker(BasePoolWorker):
             if not entry:
                 continue
 
+            descriptors = ", ".join(entry.visual_descriptors) if entry.visual_descriptors else "không rõ"
             if entry.usage_rule == "can_name":
                 ref = entry.character_reference_lock or entry.display_name
-                lines.append(f"- {ref} (có thể gọi tên: {entry.display_name})")
+                lines.append(
+                    f"- id={char_id}; lock='{ref}'; display_name='{entry.display_name}'; "
+                    f"usage_rule=can_name; visual='{descriptors}'. Dùng lock hoặc tên này khi nhắc đúng người."
+                )
             elif entry.usage_rule == "neutral_ref":
-                ref = entry.character_reference_lock or "nhân vật"
-                lines.append(f"- {ref} (dùng cách gọi trung tính)")
+                ref = entry.character_reference_lock or "thanh niên"
+                lines.append(
+                    f"- id={char_id}; lock='{ref}'; display_name='{entry.display_name}'; "
+                    f"usage_rule=neutral_ref; visual='{descriptors}'. Không gọi tên nếu chưa chắc; dùng lock/thanh niên."
+                )
             else:  # describe_only
-                descriptors = ", ".join(entry.visual_descriptors) if entry.visual_descriptors else "không rõ"
-                lines.append(f"- Mô tả: {descriptors} (chỉ mô tả ngoại hình, KHÔNG gọi tên)")
+                lines.append(
+                    f"- id={char_id}; lock=''; display_name='{entry.display_name}'; "
+                    f"usage_rule=describe_only; visual='{descriptors}'. KHÔNG gọi tên/vai; dùng mô tả hoặc 'thanh niên'."
+                )
 
         return "\n".join(lines)
 

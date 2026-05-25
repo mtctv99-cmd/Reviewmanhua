@@ -51,23 +51,30 @@ class TestValidateEvidence:
         }
         assert validate_evidence(response) is None
 
-    def test_missing_characters_visible_returns_none(self):
+    def test_missing_characters_visible_defaults_to_empty(self):
+        # Pool_V occasionally drops this field; we accept the partial
+        # response and fall back to an empty list rather than rejecting
+        # the whole frame.
         response = {
             "frame_index": 1,
             "visual_event": "event",
             "ocr_blocks": [],
             "scene": "scene",
         }
-        assert validate_evidence(response) is None
+        ev = validate_evidence(response)
+        assert ev is not None
+        assert ev.characters_visible == []
 
-    def test_missing_scene_returns_none(self):
+    def test_missing_scene_defaults_to_empty_string(self):
         response = {
             "frame_index": 1,
             "visual_event": "event",
             "ocr_blocks": [],
             "characters_visible": [],
         }
-        assert validate_evidence(response) is None
+        ev = validate_evidence(response)
+        assert ev is not None
+        assert ev.scene == ""
 
     def test_wrong_type_frame_index_returns_none(self):
         response = {
@@ -99,7 +106,7 @@ class TestValidateEvidence:
         }
         assert validate_evidence(response) is None
 
-    def test_wrong_type_characters_visible_returns_none(self):
+    def test_wrong_type_characters_visible_defaults_to_empty(self):
         response = {
             "frame_index": 1,
             "visual_event": "event",
@@ -107,9 +114,11 @@ class TestValidateEvidence:
             "characters_visible": "not_a_list",
             "scene": "scene",
         }
-        assert validate_evidence(response) is None
+        ev = validate_evidence(response)
+        assert ev is not None
+        assert ev.characters_visible == []
 
-    def test_wrong_type_scene_returns_none(self):
+    def test_wrong_type_scene_defaults_to_empty_string(self):
         response = {
             "frame_index": 1,
             "visual_event": "event",
@@ -117,7 +126,9 @@ class TestValidateEvidence:
             "characters_visible": [],
             "scene": 999,
         }
-        assert validate_evidence(response) is None
+        ev = validate_evidence(response)
+        assert ev is not None
+        assert ev.scene == ""
 
     def test_empty_dict_returns_none(self):
         assert validate_evidence({}) is None

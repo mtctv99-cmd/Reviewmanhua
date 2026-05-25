@@ -4,6 +4,26 @@
 
 Keep entries short. Append one dated section whenever logic or features change.
 
+## 2026-05-23
+
+### Retry for extraction_failed frames + error badge in ribbon
+
+- **Backend `service.py`**: extraction_failed frames no longer silently skipped — now marked with `pipeline_state = {status: "failed", error: "extraction_failed"}` and project autosaved immediately.
+- **Fallback compose**: after each batch's critic review, failed frames get a retry pass using the writer with the batch summary as context, producing a transitional narration even when vision extraction yielded nothing.
+- **SSE event for failures**: extraction_failed frames emit `streaming_pipeline.frame.completed` with `error: "extraction_failed"` so the frontend can react.
+- **New endpoint `POST /pipeline/retry-failed`**: queues a `run-batch` from the first failed frame index, skipping already-completed frames (`force=False`).
+- **EditorRibbon error badge**: shows `{count} lỗi ↵ Retry` pill when `errorFrameCount > 0`, calls `/pipeline/retry-failed`.
+- **CSS**: `.ribbon-error-badge`, `.ribbon-error-count`, `.ribbon-error-label`, `.ribbon-retry-btn` for the retry pill.
+
+### UI: Progress bar + frame queue visual + backend bugfix
+
+- **StartScreenPage**: thêm bootstrap progress bar (steps + animated fill) khi fetch backend `/projects/recent` + `/tools`.
+- **EditorRibbon**: mở rộng progress pill — hiển thị stage label, ETA estimate (`~2m30s`), progress bar gradient animated, width 60→80px.
+- **usePipelineJobs**: thêm `pipelineStage`, `avgFrameTime`, `batchStartTime` state; track thời gian từng frame để tính ETA sau ≥2 frame.
+- **EditorFrameList + Virtualized**: thêm visual state `queued` — frame chờ xử lý có opacity 0.55, textarea read-only + "⏳ Chờ…" overlay, placeholder "Đang chờ xử lý…".
+- **Bugfix `service.py:401`**: sửa `get_frame_pipeline_state(fi)` → `get_frame_pipeline_state_by_row(fi)` (AttributeError).
+- **Bugfix `service.py:383`**: thêm `await` cho `self._event_hub.publish(...)` (coroutine not awaited RuntimeWarning).
+
 ## 2026-05-15
 
 ### Review Agent Narrative Context Pipeline
@@ -817,6 +837,13 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Electron main khong con ghi diagnostic log bang `appendFileSync` cho moi dong; log duoc queue/flush bat dong bo va xoay vong o 20MB.
 - Renderer console warning/error bi cat ngan va throttle theo noi dung trung lap, tranh mot loi API lap lai lam `main.log` phinh hang tram MB/GB.
 - Backend access log 200 OK lap lai tu `/jobs`, `/health`, `/projects/current`... duoc gom thanh dong tong hop, trong khi loi provider/trace van duoc giu lai de debug.
+
+[2026-05-22] Streaming pipeline: account rotation, headless, separate stage profiles
+- `_RotatingCopilotClient` (service.py): added `headless` param, factored `_pick_new_client()`, added `rotate_on_rate_limit()` that marks current account rate-limited and switches to a fresh one.
+- `StreamingPipelineService.run_batch()` now creates a `BatchOrchestrator` with separate `_RotatingCopilotClient` instances (vision, summary, writer), each with its own browser profile dir and Copilot login session, preventing inter-stage context leak.
+- Reads `MK_STUDIO_COPILOT_HEADLESS` env var to control headless default (previously hardcoded `False`).
+- `finally` block closes all 3 stage clients instead of just vision, resetting conversations between runs.
+- `BasePoolWorker._handle_rate_limit()` (base.py:199-205) calls `client.rotate_on_rate_limit()` before backoff sleep, so rate-limit triggers account rotation instead of wasting all requests on one account.
 
 [2026-05-15] Sua Review Agent run xong khong hien text
 - Nut Run Review Agent chinh gio gui `write_policy=apply_to_frames`, nen job tao script xong se ghi text ve frame project truoc khi bao completed.

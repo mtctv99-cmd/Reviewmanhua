@@ -19,7 +19,7 @@ from app_backend.streaming_pipeline.models import (
     Evidence,
     PermanentContext,
 )
-from app_backend.streaming_pipeline.pools.base import BasePoolWorker, PoolCallError
+from app_backend.streaming_pipeline.pools.base import BasePoolWorker, PoolCallError, PoolPausedError
 from app_backend.streaming_pipeline.pools.vision import EXTRACTION_FAILED_MARKER
 from app_backend.streaming_pipeline.validation.summary_response import (
     validate_summary_response,
@@ -34,10 +34,10 @@ You receive a batch of frame evidence and must produce a single JSON response.
 
 Your responsibilities:
 1. **Resolve unmatched characters**: For each entry in unmatched_chars, either match it \
-to an existing character in the registry (by visual descriptors) or create a new entry. \
+to an existing character in the registry (by visual descriptors + role_hint + repeated frame presence) or create a new entry. \
 Assign a unique id (format: "char_XXX"), set display_name, visual_descriptors, \
 usage_rule (one of: can_name, neutral_ref, describe_only), and character_reference_lock \
-(a short locked reference phrase the Writer must use).
+(a short locked reference phrase the Writer must use). If role_hint is "possible_protagonist" or a candidate dominates multiple frames, preserve that identity consistently; do NOT call another character protagonist/main unless registry evidence supports it.
 
 2. **Update existing characters**: If new visual information is available for existing \
 characters, update their visual_descriptors.
@@ -133,12 +133,15 @@ class SummaryPoolWorker(BasePoolWorker):
         def validate_fn(parsed: Any) -> dict | None:
             if not isinstance(parsed, dict):
                 return None
+            normalized = self._normalize_summary_response(
+                parsed,
+                effective_count,
+                permanent_ctx,
+            )
             if effective_count == 0:
-                # Whole batch failed extraction — accept any well-formed dict so
-                # we still update story-level fields (arc_summary, threads).
-                return parsed
-            if validate_summary_response(parsed, effective_count):
-                return parsed
+                return normalized
+            if validate_summary_response(normalized, effective_count):
+                return normalized
             return None
 
         try:
@@ -164,6 +167,8 @@ class SummaryPoolWorker(BasePoolWorker):
 
             return (updated_ctx, enriched_batch)
 
+        except PoolPausedError:
+            raise
         except PoolCallError as exc:
             # On failure after retry: use previous permanent context unchanged,
             # pass unenriched evidence as EnrichedBatch with default tempo "medium"
@@ -214,6 +219,44 @@ class SummaryPoolWorker(BasePoolWorker):
             {"role": "system", "content": _SUMMARY_SYSTEM_PROMPT},
             {"role": "user", "content": user_content},
         ]
+
+    def _normalize_summary_response(
+        self,
+        response: dict,
+        effective_count: int,
+        permanent_ctx: PermanentContext,
+    ) -> dict:
+        normalized = dict(response)
+
+        if not isinstance(normalized.get("character_registry"), dict):
+            normalized["character_registry"] = {}
+
+        ocr_classification = normalized.get("ocr_classification")
+        if not isinstance(ocr_classification, list):
+            ocr_classification = []
+        normalized["ocr_classification"] = [
+            frame if isinstance(frame, list) else []
+            for frame in ocr_classification[:effective_count]
+        ]
+        while len(normalized["ocr_classification"]) < effective_count:
+            normalized["ocr_classification"].append([])
+
+        tempo_plan = normalized.get("tempo_plan")
+        if not isinstance(tempo_plan, list):
+            tempo_plan = []
+        normalized["tempo_plan"] = [
+            tempo if tempo in ("high", "medium", "low", "pause") else "medium"
+            for tempo in tempo_plan[:effective_count]
+        ]
+        while len(normalized["tempo_plan"]) < effective_count:
+            normalized["tempo_plan"].append("medium")
+
+        if not isinstance(normalized.get("arc_summary"), str):
+            normalized["arc_summary"] = permanent_ctx.chapter_arc_summary
+        if not isinstance(normalized.get("open_threads"), list):
+            normalized["open_threads"] = permanent_ctx.open_threads
+
+        return normalized
 
     def _apply_response_to_context(
         self,

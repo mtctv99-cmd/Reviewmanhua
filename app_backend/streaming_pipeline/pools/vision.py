@@ -13,7 +13,7 @@ from app_backend.streaming_pipeline.models import (
     Evidence,
     PermanentContext,
 )
-from app_backend.streaming_pipeline.pools.base import BasePoolWorker, PoolCallError
+from app_backend.streaming_pipeline.pools.base import BasePoolWorker, PoolCallError, PoolPausedError
 from app_backend.streaming_pipeline.validation.evidence import validate_evidence
 
 logger = logging.getLogger(__name__)
@@ -37,30 +37,54 @@ You will receive:
 Your task is to extract the following from the image and respond with ONLY a JSON object:
 
 {
-  "frame_index": <integer, the frame number provided>,
-  "visual_event": <string, a concise description of the main action/event in this frame>,
-  "ocr_blocks": <array of strings, all visible text blocks in the image>,
-  "ocr_typed": <array of objects: {"text": string, "type": one of "dialogue"|"narration"|"system"|"inner_thought"|"sound_effect"|"irrelevant", "speaker_id": string | ""}>,
-  "characters_visible": <array of strings, character IDs from the registry that appear in this frame>,
-  "scene": <string, brief description of the setting/background>
+  "frame_index": <integer>,
+  "visual_event": <string, mô tả hành động chính, tiếng Việt, 1 câu>,
+  "ocr_blocks": <array of strings, all visible text>,
+  "ocr_typed": <array of {"text": string, "type": "dialogue"|"narration"|"system"|"inner_thought"|"sound_effect"|"irrelevant", "speaker_id": string | ""}>,
+  "characters_visible": <array of strings, character IDs from registry>,
+  "unmatched_candidates": <array of {"local_ref": string, "visual_descriptors": array of strings, "role_hint": string, "confidence": float 0.0..1.0} for visible people NOT in registry>,
+  "scene": <string, bối cảnh>,
+  "importance_score": <float 0.0..1.0>,
+  "emotion": <string, cảm xúc chủ đạo: "rage"|"fear"|"despair"|"calm"|"shock"|"determination"|"tension"|"mockery"|"triumph"|"sorrow"|"neutral">,
+  "camera_focus": <string, góc nhìn: "close_up_face"|"close_up_hand"|"medium_shot"|"wide_shot"|"action_zoom"|"detail">,
+  "scene_tension": <float 0.0..1.0, mức căng thẳng của khung hình>,
+  "transition_type": <string, kiểu chuyển cảnh: "continuous"|"reveal"|"location_shift"|"time_jump"|"dramatic_cut"|"match_cut"|"none">
 }
 
 OCR typing rules — classify each text block by visual cues, not just by content:
 - "dialogue": speech inside a regular speech bubble (rounded outline, tail pointing to speaker). Set speaker_id to the registry ID of the speaker if you can match the bubble's tail; otherwise leave it empty.
-- "narration": caption box / rectangular panel narrating story (third-person, no tail). Often at the corner of the panel. speaker_id stays empty.
+- "narration": caption / NARRATION BOX. CRITICAL — this is the author's third-person voice telling the story, NOT a character speaking. Visual signature: a RECTANGULAR / square panel (sharp 90° corners, NOT rounded), usually with a solid background that contrasts with the artwork (white-on-black, yellow paper, parchment, beige strip). It has NO tail pointing at a character. Often sits at the TOP-LEFT, TOP-RIGHT, or BOTTOM corner of the panel. Content reads like prose — past tense, world-building, time markers ("Sau 3 năm…", "Đêm đó…", "Lúc này hắn đã trở thành…"), name reveals ("Đây cũng là lý do người đời gọi hắn là 'Bất Tử Vương'"), or dramatic recap. When in doubt between dialogue vs narration: if the box is rectangular AND has no tail AND reads like a narrator's voice, it is narration. speaker_id stays empty.
 - "system": status popups, level-up windows, quest logs, system messages, HUD elements. Usually framed in a tech/UI border. speaker_id stays empty.
 - "inner_thought": thought bubbles (cloud-shaped or dashed outline), monologue without an external speaker. speaker_id is the thinker's registry ID if known.
 - "sound_effect": onomatopoeia drawn into the artwork (BANG, CRASH, woosh, vù vù, ầm). speaker_id stays empty.
 - "irrelevant": shop signs, billboards, posters that are decoration only. speaker_id stays empty.
 
+NARRATION DETECTION — extra heuristics (apply BEFORE falling back to "dialogue"):
+- A standalone rectangular box with NO tail and NO character drawn next to it = "narration".
+- Text that names the protagonist in third person ("hắn", "anh ấy", "Khương Thái Hằng đã…") = "narration".
+- Text that introduces a setting/time ("Tại tổng bộ Griffin", "6 tháng sau", "Năm 2087") = "narration".
+- A long block (≥ 12 từ) sitting in a flat-edge box with no bubble shape = almost always "narration".
+- When tagging "narration", preserve the EXACT original wording in the ``text`` field (only translate if foreign-script). Do NOT paraphrase. The Writer pool uses this verbatim.
+
 Other rules:
 - For characters_visible, ONLY use character IDs that exist in the provided character registry.
-- If you see a character not in the registry, do NOT add them to characters_visible. Instead, note their visual appearance — the system will handle unmatched characters separately.
+- If you see a character not in the registry, do NOT add them to characters_visible. Add them to unmatched_candidates with a stable local_ref (e.g. "unknown_1"), clear visual_descriptors, role_hint ("possible_protagonist", "enemy", "bystander", "unknown"), and confidence.
+- If an unknown person appears repeatedly or dominates the panel, include them in unmatched_candidates even when unsure. Pool_S cannot create or match characters without this field.
 - ocr_blocks should remain the raw, unclassified list of every readable text block (dialogue, sound effects, signs — everything). ocr_typed adds the classification on top.
 - visual_event should be a single concise sentence describing what is happening.
 - scene should describe the physical setting/environment.
-- LANGUAGE: respond in Vietnamese for visual_event and scene. For any character name appearing in visual_event/scene/dialogue/inner_thought, ALWAYS use the latinized ``display_name`` from the registry — NEVER copy raw Han/Hangul/Kana characters from the panel. If a character has no registry entry yet (registry empty or unmatched), describe them ONLY by visual descriptor in Vietnamese (e.g. "kẻ áo đen", "người tóc bạc", "gã đeo mặt nạ", "thiếu niên áo trắng") — do NOT fall back to the raw foreign script even if the panel shows it.
+- LANGUAGE: respond in Vietnamese for visual_event and scene. For any character name appearing in visual_event/scene/dialogue/inner_thought, ALWAYS use the latinized ``display_name`` from the registry — NEVER copy raw Han/Hangul/Kana characters from the panel. If a character has no registry entry yet (registry empty or unmatched), describe them ONLY by visual descriptor in Vietnamese (e.g. "kẻ áo đen", "người tóc bạc", "người đeo mặt nạ", "thiếu niên áo trắng") — do NOT fall back to the raw foreign script even if the panel shows it. Hạn chế từ "gã" trong evidence vì Writer dễ gọi sai nhân vật; ưu tiên "thanh niên", "người đàn ông", "kẻ áo đen" hoặc mô tả ngoại hình cụ thể.
 - Translate any Vietnamese-readable OCR (dialogue/narration/system/inner_thought) into Vietnamese for the ``text`` field. Keep ``sound_effect`` text as-is (BANG, vù vù...).
+
+importance_score rubric (downstream uses this to decide which frame becomes the narration anchor for a scene):
+- 0.0–0.2: pure transition (camera pan, sky, blank panel, duplicate pose)
+- 0.3–0.4: routine action (walking, generic background, no new info)
+- 0.5: default / unsure
+- 0.6–0.7: meaningful beat (reaction shot, dialogue start, scene transition entry)
+- 0.8–0.9: reveal, big visual event, character entrance, emotional pivot
+- 1.0: peak moment (the climactic shot that defines the scene)
+Be honest — over-scoring breaks the storytelling pacing downstream.
+
 - Respond with ONLY the JSON object, no additional text.
 """
 
@@ -158,6 +182,8 @@ class VisionPoolWorker(BasePoolWorker):
 
             return validated_evidence
 
+        except PoolPausedError:
+            raise
         except PoolCallError as exc:
             logger.warning(
                 "pool.%s.frame_%d.extraction_failed error=%s",
@@ -306,6 +332,21 @@ class VisionPoolWorker(BasePoolWorker):
         """
         if evidence.visual_event == "extraction_failed":
             return
+
+        for candidate in getattr(evidence, "unmatched_candidates", []) or []:
+            if not isinstance(candidate, dict):
+                continue
+            descriptors = candidate.get("visual_descriptors") or []
+            if descriptors:
+                batch_local_ctx.unmatched_chars_buffer.append(
+                    {
+                        "local_ref": candidate.get("local_ref") or "unknown",
+                        "visual_descriptors": list(descriptors)[:5],
+                        "role_hint": candidate.get("role_hint") or "unknown",
+                        "confidence": candidate.get("confidence", 0.5),
+                        "frame_index": frame.get("index", 0),
+                    }
+                )
 
         registry_ids = set(permanent_ctx.character_registry.keys())
 

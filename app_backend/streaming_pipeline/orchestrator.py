@@ -70,6 +70,7 @@ class BatchOrchestrator:
         cancel_check: Callable[[], bool] | None = None,
         resume_from_batch: int = 0,
         update_progress: bool = True,
+        job_id: str | None = None,
     ) -> list[str]:
         """Coordinate the full V→S→W pipeline across all batches.
 
@@ -239,8 +240,15 @@ class BatchOrchestrator:
                                 event_hub=self._event_hub,
                                 batch_index=batch_idx,
                                 cancel_check=cancel_check,
+                                job_id=job_id,
                             )
                         )
+
+                        expected_narrations = len(enriched_batch.enriched_evidence)
+                        if len(narrations) != expected_narrations:
+                            raise RuntimeError(
+                                f"Writer returned {len(narrations)}/{expected_narrations} narrations for batch {batch_idx}"
+                            )
 
                         # Persist updated narration context
                         self._context_manager.write_narration(updated_narration_ctx)
@@ -258,7 +266,22 @@ class BatchOrchestrator:
 
                         # Notify progress callback
                         if on_progress:
-                            on_progress(batch_idx, total_batches, "completed")
+                            completed_batches = batch_idx + 1
+                            completed_frames = min(completed_batches * self._settings.batch_size, len(frames))
+                            progress_pct = int((completed_batches / total_batches) * 100)
+                            current_frame = min(completed_frames, len(frames))
+                            on_progress(
+                                f"Đang xử lý khung {current_frame}/{len(frames)}…",
+                                progress_pct,
+                                {
+                                    "phase": "completed",
+                                    "completed": completed_frames,
+                                    "current_frame": current_frame,
+                                    "total_frames": len(frames),
+                                    "batch_index": batch_idx,
+                                    "total_batches": total_batches,
+                                },
+                            )
 
             except Exception as exc:
                 logger.error("orchestrator.w_pipeline.error: %s", str(exc))

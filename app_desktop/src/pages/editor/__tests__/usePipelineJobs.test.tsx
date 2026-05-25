@@ -158,6 +158,75 @@ describe("usePipelineJobs", () => {
     expect(refreshWorkspaceState).toHaveBeenCalledWith(true, false);
   });
 
+  it("cap nhat live final text va pipeline_state tu streaming event", async () => {
+    fetchJsonMock.mockResolvedValueOnce({
+      data: {
+        id: "job-live-text",
+        type: "pipeline.run-batch",
+        status: "queued",
+        progress: 0,
+      },
+    });
+
+    const { result } = renderHook(() => useHarness([createFrame({ text: "" })]));
+
+    await act(async () => {
+      await result.current.queueBatchRun({ force: false, startFrameIndex: 0 });
+    });
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("mkstudio.streaming_pipeline.frame.completed", {
+          detail: {
+            frame_index: 0,
+            narration_text: "Text final mới.",
+            batch_index: 0,
+            batch_progress: "1/1",
+            job_id: "job-live-text",
+          },
+        }),
+      );
+    });
+
+    expect(result.current.frames[0].text).toBe("Text final mới.");
+    expect(result.current.frames[0].pipeline_state.caption).toBe("Text final mới.");
+    expect(result.current.frames[0].pipeline_state.narration_text).toBe("Text final mới.");
+    expect(result.current.frames[0].pipeline_state.status).toBe("completed");
+    expect(result.current.frames[0].pipeline_state.needs_review).toBe(false);
+  });
+
+  it("bo qua streaming event khong thuoc active job", async () => {
+    fetchJsonMock.mockResolvedValueOnce({
+      data: {
+        id: "job-current",
+        type: "pipeline.run-batch",
+        status: "queued",
+        progress: 0,
+      },
+    });
+
+    const { result } = renderHook(() => useHarness([createFrame({ text: "Text hiện tại" })]));
+
+    await act(async () => {
+      await result.current.queueBatchRun({ force: false, startFrameIndex: 0 });
+    });
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("mkstudio.streaming_pipeline.frame.completed", {
+          detail: {
+            frame_index: 0,
+            narration_text: "Text job cũ.",
+            job_id: "job-old",
+          },
+        }),
+      );
+    });
+
+    expect(result.current.frames[0].text).toBe("Text hiện tại");
+    expect(result.current.frames[0].pipeline_state.narration_text).toBe("Caption goc");
+  });
+
   it("khong hien dang xu ly frame tiep theo khi batch da completed", async () => {
     vi.useFakeTimers();
     fetchJsonMock.mockResolvedValueOnce({

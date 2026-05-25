@@ -133,6 +133,7 @@ export function StartScreenPage({
   onOpenMemory,
   hasCropSession,
 }: StartScreenProps) {
+  const [bootstrapProgress, setBootstrapProgress] = useState({ step: "Đang kết nối backend…", pct: 0 });
   const [recentProjects, setRecentProjects] = useState<RecentProject[]>([]);
   const [tools, setTools] = useState<ToolItem[]>(FALLBACK_TOOLS);
   const [createName, setCreateName] = useState("");
@@ -176,17 +177,28 @@ export function StartScreenPage({
       }
     }
 
+    let recentDone = false;
+    let toolsDone = false;
+
     void fetchWithRetry<RecentProject[]>(
       "/projects/recent",
       [],
-      (value) => setRecentProjects(value),
+      (value) => {
+        setRecentProjects(value);
+        recentDone = true;
+        setBootstrapProgress(toolsDone ? { step: "Sẵn sàng", pct: 100 } : { step: "Đã tải dự án", pct: 50 });
+      },
       (reason) => showToast.error(reason.message),
     );
 
     void fetchWithRetry<ToolItem[]>(
       "/tools",
       FALLBACK_TOOLS,
-      (value) => setTools(value),
+      (value) => {
+        setTools(value);
+        toolsDone = true;
+        setBootstrapProgress(recentDone ? { step: "Sẵn sàng", pct: 100 } : { step: "Đã tải công cụ", pct: 50 });
+      },
       () => setTools(FALLBACK_TOOLS),
     );
 
@@ -376,6 +388,15 @@ export function StartScreenPage({
             </div>
             <h1 className="brand-title">MK Studio</h1>
           </header>
+
+          {bootstrapProgress.pct < 100 && (
+            <div className="bootstrap-progress-wrap">
+              <div className="bootstrap-progress-bar">
+                <div className="bootstrap-progress-fill" style={{ width: `${bootstrapProgress.pct}%` }} />
+              </div>
+              <span className="bootstrap-progress-label">{bootstrapProgress.step}</span>
+            </div>
+          )}
 
           <div className="action-grid-hero">
             <button

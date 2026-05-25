@@ -440,6 +440,10 @@
 }
 
 /* Action card hero primary */
+[data-theme="light"] .bootstrap-progress-bar {
+  background: rgba(45, 42, 38, 0.08);
+}
+
 [data-theme="light"] .action-card-hero.primary-btn {
   background: var(--accent-primary);
   color: var(--text-on-accent);

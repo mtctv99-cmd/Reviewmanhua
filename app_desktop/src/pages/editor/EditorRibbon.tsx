@@ -15,6 +15,9 @@ interface EditorRibbonProps {
   jobLaunchPending: boolean;
   currentProcessingFrameIndex: number | null;
   totalProcessingFrames: number;
+  pipelineStage: string;
+  avgFrameTime: number;
+  batchStartTime: number;
   ttsPlaying: "combined" | number | null;
   isPreviewMode: boolean;
   tools: any[];
@@ -31,6 +34,10 @@ interface EditorRibbonProps {
   onCloseProject: () => void;
   onToggleTtsCombined: () => void;
   onRunBatch: () => void;
+  onRenderFull: () => void;
+  canRenderVideo: boolean;
+  errorFrameCount: number;
+  onRetryFailed: () => void;
 }
 
 const STATUS_IDLE = "Sẵn sàng";
@@ -56,6 +63,9 @@ export const EditorRibbon = React.memo(function EditorRibbon({
   jobLaunchPending,
   currentProcessingFrameIndex,
   totalProcessingFrames,
+  pipelineStage = "",
+  avgFrameTime = 0,
+  batchStartTime = 0,
   ttsPlaying,
   isPreviewMode,
   tools,
@@ -72,16 +82,31 @@ export const EditorRibbon = React.memo(function EditorRibbon({
   onCloseProject,
   onToggleTtsCombined,
   onRunBatch,
+  onRenderFull,
+  canRenderVideo,
+  errorFrameCount,
+  onRetryFailed,
 }: EditorRibbonProps) {
   const hasActiveProcessingJob = generatorBusy || stoppingJob || jobLaunchPending;
   const pipelineProgress =
     generatorBusy && currentProcessingFrameIndex !== null && totalProcessingFrames > 0
       ? {
-          label: "Đang xử lý",
+          label: pipelineStage || "Đang xử lý",
           frameCompleted: currentProcessingFrameIndex + 1,
           frameTotal: totalProcessingFrames,
         }
       : null;
+
+  const estimatedTimeRemaining = (() => {
+    if (!pipelineProgress || avgFrameTime <= 0 || batchStartTime <= 0) return "";
+    const remaining = pipelineProgress.frameTotal - pipelineProgress.frameCompleted;
+    const estMs = Math.round(remaining * avgFrameTime);
+    if (estMs < 1000) return "";
+    if (estMs < 60000) return `~${Math.round(estMs / 1000)}s`;
+    const min = Math.floor(estMs / 60000);
+    const sec = Math.round((estMs % 60000) / 1000);
+    return `~${min}m${sec > 0 ? `${sec}s` : ""}`;
+  })();
 
   function renderRibbonContent() {
     if (activeTab === "home") {
@@ -261,7 +286,35 @@ export const EditorRibbon = React.memo(function EditorRibbon({
         <div className="ribbon-meta" role="region" aria-label="Dự án">
           <div className="ribbon-meta-inner">
             <div className="titlebar-status-group">
-              {pipelineProgress && <span className="ribbon-agent-pill">{formatPipelineProgressPill(pipelineProgress)}</span>}
+              {pipelineProgress && (
+                <span className="ribbon-agent-pill">
+                  <span className="ribbon-progress-label">{formatPipelineProgressPill(pipelineProgress)}</span>
+                  {estimatedTimeRemaining && (
+                    <span className="ribbon-progress-eta">{estimatedTimeRemaining}</span>
+                  )}
+                  <progress
+                    className="ribbon-progress-bar"
+                    max={pipelineProgress.frameTotal}
+                    value={pipelineProgress.frameCompleted}
+                    aria-label="Tiến trình xử lý"
+                  />
+                </span>
+              )}
+              {errorFrameCount > 0 && (
+                <span className="ribbon-error-badge">
+                  <span className="ribbon-error-count">{errorFrameCount}</span>
+                  <span className="ribbon-error-label">lỗi</span>
+                  <button
+                    type="button"
+                    className="ribbon-retry-btn"
+                    title="Chạy lại các khung bị lỗi"
+                    aria-label="Chạy lại các khung bị lỗi"
+                    onClick={onRetryFailed}
+                  >
+                    ↵ Retry
+                  </button>
+                </span>
+              )}
               {statusText !== STATUS_IDLE && (
                 <span
                   className="status-indicator working blink processing-indicator"
@@ -326,6 +379,25 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 {hasActiveProcessingJob ? <rect x="6" y="6" width="12" height="12" rx="2" /> : <polygon points="5 3 19 12 5 21 5 3" />}
               </svg>
               <span>{hasActiveProcessingJob ? "Dừng" : "Run"}</span>
+            </button>
+            <button
+              type="button"
+              className="ribbon-button ribbon-button--bottom ribbon-button--render"
+              disabled={stoppingJob || jobLaunchPending || frames.length === 0}
+              title={
+                frames.length === 0
+                  ? "Chưa có frame để render."
+                  : canRenderVideo
+                    ? "Render video hoàn chỉnh"
+                    : "Sinh text, TTS, ghép segment và xuất video"
+              }
+              onClick={onRenderFull}
+            >
+              <svg className="ribbon-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <polygon points="23 7 16 12 23 17 23 7" />
+                <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+              </svg>
+              <span>Render</span>
             </button>
             <button
               type="button"

@@ -4040,7 +4040,35 @@ html.crop-tool-window #root {
     padding: 8px 12px 10px;
   }
 
-  .action-grid-hero {
+.bootstrap-progress-wrap {
+  text-align: center;
+  margin: 0 auto 14px;
+  width: min(100%, 320px);
+  flex-shrink: 0;
+}
+
+.bootstrap-progress-bar {
+  height: 3px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  overflow: hidden;
+  margin-bottom: 6px;
+}
+
+.bootstrap-progress-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--accent-primary), var(--accent-hover));
+  transition: width 0.4s var(--ease-out);
+}
+
+.bootstrap-progress-label {
+  font-size: var(--text-sm);
+  color: var(--text-tertiary);
+  letter-spacing: 0.02em;
+}
+
+.action-grid-hero {
     grid-template-columns: 1fr;
     width: 100%;
   }
@@ -4101,6 +4129,77 @@ html.crop-tool-window #root {
   padding: 0;
   gap: 0 !important;
   background: transparent;
+}
+
+/* Progress bar inside ribbon pill */
+.ribbon-agent-pill .ribbon-progress-bar {
+  display: block;
+  width: 80px;
+  height: 4px;
+  border-radius: 2px;
+  border: none;
+  background: var(--surface-tertiary);
+  overflow: hidden;
+}
+.ribbon-agent-pill .ribbon-progress-bar::-webkit-progress-bar {
+  background: var(--surface-tertiary);
+  border-radius: 2px;
+}
+.ribbon-agent-pill .ribbon-progress-bar::-webkit-progress-value {
+  background: linear-gradient(90deg, var(--accent-primary), var(--accent-hover));
+  border-radius: 2px;
+  transition: width 0.3s ease;
+}
+.ribbon-agent-pill .ribbon-progress-bar::-moz-progress-bar {
+  background: linear-gradient(90deg, var(--accent-primary), var(--accent-hover));
+  border-radius: 2px;
+}
+
+.ribbon-progress-label {
+  white-space: nowrap;
+}
+
+.ribbon-progress-eta {
+  font-size: 9px;
+  font-weight: var(--font-normal);
+  color: var(--text-tertiary);
+  letter-spacing: 0;
+}
+
+/* Error badge + retry button in ribbon */
+.ribbon-error-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: var(--radius-full);
+  background: var(--surface-accent-soft);
+  border: 1px solid var(--border-error, #e74c3c);
+  font-size: 10px;
+  color: var(--text-danger, #e74c3c);
+}
+.ribbon-error-count {
+  font-weight: var(--font-bold);
+}
+.ribbon-error-label {
+  font-weight: var(--font-normal);
+  opacity: 0.8;
+}
+.ribbon-retry-btn {
+  margin-left: 2px;
+  padding: 1px 5px;
+  border: none;
+  border-radius: var(--radius-sm, 3px);
+  background: var(--accent-primary);
+  color: #fff;
+  font-size: 9px;
+  font-weight: var(--font-bold);
+  cursor: pointer;
+  line-height: 1.4;
+  transition: opacity 0.15s;
+}
+.ribbon-retry-btn:hover {
+  opacity: 0.8;
 }
 
 /* Review Agent pill in ribbon */
@@ -4630,6 +4729,64 @@ html.crop-tool-window #root {
   box-shadow: 0 0 0 1px rgba(231, 76, 60, 0.18), 0 8px 16px rgba(0, 0, 0, 0.4);
 }
 
+/* Phase 1 scene-beat: render a colored left-edge band so the user can
+   see at a glance which frames belong to a single narrative beat. The
+   primary frame uses a saturated band; the merged (non-primary) frames
+   use a translucent band so the row reads as "secondary". */
+.scene-chunk-band {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 0;
+  width: 4px;
+  border-radius: 0 2px 2px 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.scene-chunk-band.primary {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--mk-accent-rgb), 0.95),
+    rgba(var(--mk-accent-rgb), 0.55)
+  );
+  box-shadow: 0 0 6px rgba(var(--mk-accent-rgb), 0.45);
+}
+
+.scene-chunk-band.merged {
+  background: rgba(var(--mk-accent-rgb), 0.28);
+  border-left: 1px dashed rgba(var(--mk-accent-rgb), 0.45);
+}
+
+.frame-row.scene-merged {
+  background: linear-gradient(
+    90deg,
+    rgba(var(--mk-accent-rgb), 0.05),
+    transparent 18%
+  );
+}
+
+.frame-row.scene-primary {
+  background: linear-gradient(
+    90deg,
+    rgba(var(--mk-accent-rgb), 0.08),
+    transparent 22%
+  );
+}
+
+.frame-status-note.scene-merged-note {
+  color: rgba(var(--mk-accent-rgb), 0.85);
+  background: rgba(var(--mk-accent-rgb), 0.08);
+  border: 1px solid rgba(var(--mk-accent-rgb), 0.22);
+}
+
+.frame-status-note.scene-primary-note {
+  color: rgba(var(--mk-accent-rgb), 0.95);
+  background: rgba(var(--mk-accent-rgb), 0.12);
+  border: 1px solid rgba(var(--mk-accent-rgb), 0.32);
+  font-weight: 600;
+}
+
 @keyframes frame-highlight-pulse {
   0% {
     box-shadow:
@@ -4680,6 +4837,36 @@ html.crop-tool-window #root {
 
 .frame-row.highlighted .frame-text-editor-wrap {
   animation: frame-highlight-text-update 2s ease-out;
+}
+
+.frame-row.queued {
+  opacity: 0.55;
+  border-color: var(--border-subtle);
+  pointer-events: none;
+}
+
+.frame-row.queued:hover {
+  border-color: var(--border-default);
+  background: var(--bg-surface);
+}
+
+.textarea-queued {
+  opacity: 0.4;
+}
+
+.frame-queued-overlay {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  z-index: 5;
+}
+
+.frame-queued-overlay span {
+  font-size: 10px;
+  font-weight: var(--font-semibold);
+  color: var(--text-tertiary);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .frame-media {

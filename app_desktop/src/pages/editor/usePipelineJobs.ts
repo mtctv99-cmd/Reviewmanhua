@@ -48,6 +48,11 @@ type QueueBatchRunOptions = {
   renderAfterComplete?: boolean;
 };
 
+type QueueFullRenderOptions = {
+  forceText?: boolean;
+  startFrameIndex?: number;
+};
+
 const TERMINAL_JOB_STATUSES = new Set(["completed", "failed", "cancelled"]);
 
 export function selectRenderVideoEvent(
@@ -55,15 +60,16 @@ export function selectRenderVideoEvent(
   trackedRenderJobId: string | null,
   polledEvent: JobEvent | null = null,
 ): JobEvent | null {
+  const isRenderJob = (event: JobEvent) => event.type === "render.video" || event.type === "render.full";
   const pollEvent =
-    polledEvent?.type === "render.video" &&
+    polledEvent && isRenderJob(polledEvent) &&
     (trackedRenderJobId === "__pending__" || polledEvent.id === trackedRenderJobId)
       ? polledEvent
       : null;
 
   if (trackedRenderJobId === "__pending__") {
     return events.find(
-      (event) => event.type === "render.video" && !TERMINAL_JOB_STATUSES.has(event.status),
+      (event) => isRenderJob(event) && !TERMINAL_JOB_STATUSES.has(event.status),
     ) ?? (pollEvent && !isTerminalJobEvent(pollEvent) ? pollEvent : null);
   }
 
@@ -116,6 +122,12 @@ export function usePipelineJobs({
   const [renderVideoJob, setRenderVideoJob] = useState<RenderVideoJobState | null>(null);
   const [currentProcessingFrameIndex, setCurrentProcessingFrameIndex] = useState<number | null>(null);
   const [totalProcessingFrames, setTotalProcessingFrames] = useState<number>(0);
+  const [pipelineStage, setPipelineStage] = useState<string>("");
+  const [batchStartTime, setBatchStartTime] = useState(0);
+  const [avgFrameTime, setAvgFrameTime] = useState(0);
+  const completedFramesRef = useRef(0);
+  const completedFrameIndicesRef = useRef<Set<number>>(new Set());
+  const lastFrameTimeRef = useRef(0);
 
   const { events: jobEvents } = useEventStream();
   const renderToastJobIdRef = useRef<string | null>(null);
@@ -340,6 +352,38 @@ export function usePipelineJobs({
     await enqueueRenderVideo();
   }, [enqueueRenderVideo]);
 
+  const queueFullRender = useCallback(async (options?: QueueFullRenderOptions) => {
+    if (generatorBusy || jobLaunchPending || frames.length === 0) {
+      return;
+    }
+    setJobLaunchPending(true);
+    setRenderVideoJob({ pct: 0, message: "Đang xếp hàng Render full…" });
+    renderVideoJobIdRef.current = "__pending__";
+    setStatusText("Đang xếp hàng Render full…");
+    try {
+      const response = await fetchJson<ApiResponse<JobEvent>>("/pipeline/render-full", {
+        method: "POST",
+        body: JSON.stringify({
+          force_text: options?.forceText ?? false,
+          start_frame_index: options?.startFrameIndex ?? 0,
+        }),
+        timeout: NO_TIMEOUT,
+      });
+      const jobId = response.data?.id ?? null;
+      renderVideoJobIdRef.current = jobId;
+      setActiveJobId(jobId);
+      setStatusText("Đã xếp hàng Render full.");
+    } catch (reason) {
+      renderVideoJobIdRef.current = null;
+      setRenderVideoJob(null);
+      const message = reason instanceof Error ? reason.message : "Render full thất bại.";
+      setStatusText(message);
+      showToast.error(message);
+    } finally {
+      setJobLaunchPending(false);
+    }
+  }, [frames.length, generatorBusy, jobLaunchPending, setStatusText]);
+
   const handleCancelActiveJob = useCallback(async () => {
     if (!activeJobId) {
       return;
@@ -404,6 +448,12 @@ export function usePipelineJobs({
     setStatusText(`Đang xếp hàng ${queuedLabel}…`);
     setCurrentProcessingFrameIndex(null);
     setTotalProcessingFrames(0);
+    setPipelineStage("");
+    setBatchStartTime(Date.now());
+    setAvgFrameTime(0);
+    completedFramesRef.current = 0;
+    completedFrameIndicesRef.current = new Set();
+    lastFrameTimeRef.current = 0;
     setFocusedProcessingFrame(frames.length > 0 ? (resumeStart ?? 0) : null);
     try {
       const response = await fetchJson<ApiResponse<JobEvent>>("/pipeline/run-batch", {
@@ -441,6 +491,7 @@ export function usePipelineJobs({
           })),
         );
       }
+      setCurrentProcessingFrameIndex(resumeStart ?? 0);
       setTotalProcessingFrames(frames.length);
       setStatusText(
         renderAfterComplete
@@ -506,7 +557,7 @@ export function usePipelineJobs({
       message:
         toMessageString(
           renderEvent.progress_detail?.message ?? renderEvent.message,
-        ).trim() || "Đang render video…",
+        ).trim() || "Đang Render full…",
       detail: renderEvent.progress_detail ?? null,
       error: renderEvent.status === "failed" ? renderEvent.error : undefined,
     });
@@ -558,7 +609,15 @@ export function usePipelineJobs({
           return;
         }
         setPolledJobEvent(response.data);
-      } catch {
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error ?? "");
+        if (message.includes("job_not_found") || message.includes("Request failed: 404")) {
+          setStatusText("Backend đã restart hoặc job cũ đã mất. Hãy bấm Run để chạy tiếp từ frame chưa có text.");
+          setActiveJobId(null);
+          setPolledJobEvent(null);
+          cancelled = true;
+          return;
+        }
         // SSE is primary, polling is fallback.
       } finally {
         if (!cancelled) {
@@ -612,8 +671,11 @@ export function usePipelineJobs({
       const detail = (e as CustomEvent<{
         frame_index?: number;
         narration_text?: string;
+        batch_index?: number;
+        batch_progress?: string;
+        job_id?: string;
       }>).detail;
-      if (!detail) return;
+      if (!detail || detail.job_id !== activeJobId) return;
       const frameIndex =
         typeof detail.frame_index === "number" ? detail.frame_index : null;
       const narrationText =
@@ -623,18 +685,57 @@ export function usePipelineJobs({
         let changed = false;
         const next = current.map((frame) => {
           if (frame.index !== frameIndex) return frame;
-          if ((frame.text || "") === narrationText) return frame;
+          const nextPipelineState = {
+            ...frame.pipeline_state,
+            status: "completed",
+            stage: "writer",
+            error: "",
+            caption: narrationText,
+            narration_text: narrationText,
+            needs_review: false,
+          };
+          if (
+            (frame.text || "") === narrationText &&
+            frame.pipeline_state?.caption === narrationText &&
+            frame.pipeline_state?.narration_text === narrationText &&
+            frame.pipeline_state?.status === "completed"
+          ) return frame;
           changed = true;
-          return { ...frame, text: narrationText };
+          return {
+            ...frame,
+            text: narrationText,
+            pipeline_state: nextPipelineState,
+          };
         });
         return changed ? next : current;
       });
       invalidateFrameDraft(frameIndex);
+      // Drive the ribbon's progress pill + status indicator from the
+      // streaming SSE so the user sees Pool_W's per-frame cadence
+      // instead of waiting on the slower batch-level job progress.
+      setCurrentProcessingFrameIndex(frameIndex);
+      setFocusedProcessingFrame(frameIndex);
+      const total = typeof frames.length === "number" ? frames.length : 0;
+      if (total > 0) {
+        setStatusText(`Đang xử lý khung ${frameIndex + 1}/${total}…`);
+      }
+      const firstCompletionForFrame = !completedFrameIndicesRef.current.has(frameIndex);
+      if (firstCompletionForFrame) {
+        completedFrameIndicesRef.current.add(frameIndex);
+        completedFramesRef.current += 1;
+        const now = Date.now();
+        if (completedFramesRef.current >= 2 && batchStartTime > 0) {
+          const elapsed = now - batchStartTime;
+          const avg = elapsed / completedFramesRef.current;
+          setAvgFrameTime(avg);
+        }
+        lastFrameTimeRef.current = now;
+      }
     };
     window.addEventListener("mkstudio.streaming_pipeline.frame.completed", handler);
     return () =>
       window.removeEventListener("mkstudio.streaming_pipeline.frame.completed", handler);
-  }, [activeJobId, invalidateFrameDraft, setFrames]);
+  }, [activeJobId, frames.length, invalidateFrameDraft, setFrames, setStatusText]);
 
   // ❌ Removed CustomEvent listener - duplicate logic with jobEvents useEffect below
   // This was causing double-update pattern: CustomEvent + jobEvents state change
@@ -756,6 +857,10 @@ export function usePipelineJobs({
       setStoppingJob(false);
       setCurrentProcessingFrameIndex(null);
       setTotalProcessingFrames(0);
+      setPipelineStage("");
+      setBatchStartTime(0);
+      setAvgFrameTime(0);
+      completedFramesRef.current = 0;
       void fetchErrorFrameCount();
 
       if (shouldAutoRenderAfterBatch) {
@@ -818,7 +923,11 @@ export function usePipelineJobs({
     batchRunLabel,
     currentProcessingFrameIndex,
     totalProcessingFrames,
+    pipelineStage,
+    avgFrameTime,
+    batchStartTime,
     handleRenderVideo,
+    queueFullRender,
     handleCancelActiveJob,
     handleRunFrame,
     queueBatchRun,

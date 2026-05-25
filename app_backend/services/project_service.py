@@ -347,6 +347,76 @@ class ProjectService:
             "limit": safe_limit,
         }
 
+    def clear_generated_frame_texts(self, start_frame_index: int = 0) -> None:
+        rows = list(self.manager.get_project_data())
+        if not rows:
+            return
+        safe_start = max(0, int(start_frame_index))
+        changed = False
+        for row_index in range(safe_start, len(rows)):
+            if self.manager.update_row_data(
+                row_index,
+                text="",
+                record_history=False,
+                emit_change=False,
+            ):
+                changed = True
+            state = self.manager.get_frame_pipeline_state_by_row(row_index)
+            cleared_state = {
+                **state,
+                "status": "",
+                "stage": "",
+                "error": "",
+                "caption": "",
+                "narration_text": "",
+                "needs_review": False,
+            }
+            if cleared_state != state:
+                self.manager.update_frame_pipeline_state(
+                    row_index,
+                    cleared_state,
+                    record_history=False,
+                    emit_change=False,
+                )
+                changed = True
+        if changed:
+            self.manager._save_state()
+            self.manager.data_changed.emit()
+            self._autosave_current_project()
+
+    def save_generated_frame_text(self, frame_index: int, narration_text: str) -> None:
+        text = str(narration_text or "").strip()
+        if not text:
+            return
+        changed = self.manager.update_row_data(
+            frame_index,
+            text=text,
+            record_history=False,
+            emit_change=False,
+        )
+        state = self.manager.get_frame_pipeline_state_by_row(frame_index)
+        next_state = {
+            **state,
+            "status": "completed",
+            "stage": "writer",
+            "error": "",
+            "narration_text": text,
+            "caption": text,
+            "needs_review": False,
+        }
+        if next_state != state:
+            self.manager.update_frame_pipeline_state(
+                frame_index,
+                next_state,
+                record_history=False,
+                emit_change=False,
+            )
+            changed = True
+        if changed:
+            self.manager._save_state()
+            self.manager.data_changed.emit()
+            self._autosave_current_project()
+
     def get_frame(self, frame_index: int) -> dict[str, Any] | None:
         frames = self.manager.get_project_data()
         if frame_index < 0 or frame_index >= len(frames):

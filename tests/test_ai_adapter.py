@@ -10,6 +10,20 @@ from unittest.mock import MagicMock
 import pytest
 
 
+def test_vision_context_hint_is_rendered_as_json_fence():
+    from app_backend.adapters.ai.openai_compatible_adapter import _format_context_hint_for_prompt
+
+    rendered = _format_context_hint_for_prompt(
+        json.dumps({"story_name": "test", "locked": True}, ensure_ascii=False)
+    )
+
+    assert rendered.startswith("```json\n")
+    assert '"story_name": "test"' in rendered
+    assert '"locked": true' in rendered
+    assert "'locked': True" not in rendered
+
+
+
 def test_openai_client_init():
     """Test OpenAI client initialization."""
     from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
@@ -185,6 +199,45 @@ def test_json_object_response_format_adds_json_word_hint(monkeypatch):
 
     messages = captured["payload"]["messages"]
     assert "JSON object" in messages[0]["content"]
+
+
+def test_post_json_sends_stage_pool_headers_and_strips_internal_payload(monkeypatch):
+    from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
+
+    captured = {}
+    client = OpenAICompatibleClient(
+        base_url="https://router.example/api",
+        api_key="test-key",
+        transport_profile="openai_compatible",
+    )
+
+    def fake_request_json_with_variants(**kwargs):
+        captured.update(kwargs)
+        return {"choices": [{"message": {"content": '{"ok": true}'}}]}
+
+    monkeypatch.setattr(client, "_request_json_with_variants", fake_request_json_with_variants)
+
+    client.post_json(
+        "/chat/completions",
+        {
+            "model": "n1",
+            "_mk_stage_pool": {
+                "stage": "writer",
+                "pool_key": "narration:writer",
+                "provider": "copilot",
+                "browser_visible": False,
+            },
+            "messages": [{"role": "user", "content": "return json"}],
+        },
+    )
+
+    assert "_mk_stage_pool" not in captured["payload"]
+    assert captured["extra_headers"] == {
+        "X-MK-Studio-Stage": "writer",
+        "X-MK-Studio-Pool-Key": "narration:writer",
+        "X-MK-Studio-Browser-Visible": "0",
+        "X-MK-Studio-Stage-Provider": "copilot",
+    }
 
 
 def test_auto_transport_does_not_switch_after_invalid_model_json(monkeypatch):

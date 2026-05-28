@@ -1,6 +1,6 @@
-from typing import Optional
+from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AgentModelMapping(BaseModel):
@@ -10,6 +10,24 @@ class AgentModelMapping(BaseModel):
 
 class MemoryRagSettings(BaseModel):
     top_k: int = 5
+
+
+class NarrationStagePoolSettings(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    model: str = ""
+    provider: str = ""
+    pool_key: str = ""
+    profile: str = ""
+
+
+class NarrationPipelineSettings(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    executor: str = "serial_stage_pools"
+    frame_concurrency: int = 1
+    browser_visible: bool = False
+    stage_pools: dict[str, NarrationStagePoolSettings] = Field(default_factory=dict)
 
 
 class SaveAISettingsRequest(BaseModel):
@@ -22,6 +40,9 @@ class SaveAISettingsRequest(BaseModel):
     fallback_model: str = ""
     reviewer_max_chars: Optional[int] = 180
     memory_rag: MemoryRagSettings = Field(default_factory=MemoryRagSettings)
+    narration_pipeline: NarrationPipelineSettings = Field(
+        default_factory=NarrationPipelineSettings
+    )
     models: AgentModelMapping = Field(default_factory=AgentModelMapping)
 
 
@@ -63,3 +84,36 @@ class SaveRenderToolDefaultsRequest(BaseModel):
     logo_max_width_pct: float = 12.0
     frame_silence_seconds: float = 0.35
     auto_zoom_enabled: bool = True
+
+
+class CopilotAccountInput(BaseModel):
+    """One Copilot account that the streaming pipeline can rotate through.
+
+    Email/password are optional. When omitted, the pool will pop a visible
+    browser for the user to log in interactively and reuse the cookie
+    afterwards. ``id`` is a stable handle the renderer keeps across edits;
+    ``label`` is a human-readable hint shown in the UI list.
+    """
+
+    id: str = Field(..., min_length=1)
+    label: str = ""
+    email: str = ""
+    password: str = ""
+
+
+class SaveCopilotAccountsRequest(BaseModel):
+    accounts: List[CopilotAccountInput] = Field(default_factory=list)
+
+
+class SaveNarrationStyleRequest(BaseModel):
+    """Persist narrator persona + genre into ``settings.narration_engine``.
+
+    Both fields are free-form strings — empty string ``""`` means "use
+    pipeline default" (no style preset / no genre density bias). Allowed
+    values are validated by the route, not the schema.
+    """
+
+    narrator_style: str = ""
+    genre: str = ""
+    narration_mode: str = "scene_beat"
+    critic_enabled: bool = True

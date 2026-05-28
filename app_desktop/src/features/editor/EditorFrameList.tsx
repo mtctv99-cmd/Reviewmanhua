@@ -3,7 +3,7 @@
  * Extracted from EditorWorkspacePage to keep editor row rendering isolated.
  */
 
-import { memo, type MouseEvent, type SyntheticEvent } from "react";
+import { memo, useEffect, type MouseEvent, type SyntheticEvent } from "react";
 
 import { FrameZoomableMedia } from "./FrameZoomableMedia";
 import { FrameStatusIndicator } from "./FrameStatusIndicator";
@@ -52,7 +52,10 @@ interface EditorFrameListProps {
   frames: Frame[];
   selectedFrameIndex: number;
   processingFrameIndex: ReadonlySet<number>;
+  completedFrameIndex: ReadonlySet<number>;
   hasActiveProcessingJob: boolean;
+  currentProcessingFrameIndex?: number | null;
+  totalProcessingFrames?: number;
   frameImageAspectWarnings: Record<number, boolean>;
   ttsPlaying: "combined" | number | null;
   highlightedFrameIndex: number | null;
@@ -80,6 +83,8 @@ interface FrameRowProps {
   frame: Frame;
   isActive: boolean;
   isProcessing: boolean;
+  isCompleted: boolean;
+  isQueued: boolean;
   isEditingLocked: boolean;
   hasAspectWarning: boolean;
   isTtsPlaying: boolean;
@@ -122,6 +127,8 @@ const FrameRow = memo(function FrameRow({
   frame,
   isActive,
   isProcessing,
+  isCompleted,
+  isQueued,
   isEditingLocked,
   hasAspectWarning,
   isTtsPlaying,
@@ -140,15 +147,25 @@ const FrameRow = memo(function FrameRow({
   const displayText = draftText !== undefined ? draftText : frame.text;
   const pipelineStatus = frame.pipeline_state?.status ?? "";
   const isFrameRunning = isProcessing;
+  const sceneChunk = frame.pipeline_state?.scene_chunk ?? null;
+  const isMergedNonPrimary =
+    !!sceneChunk &&
+    sceneChunk.primary_beat === false &&
+    typeof sceneChunk.primary_frame_index === "number";
+  // For merged non-primary frames the empty narration is intentional
+  // (Pool_W's beat-mode skip), so we suppress the "chưa được xử lý" hint.
   const emptyTextStatusMessage =
-    !displayText.trim() && pipelineStatus !== "failed" && !isFrameRunning
+    !displayText.trim() && pipelineStatus !== "failed" && !isFrameRunning && !isMergedNonPrimary
       ? getEmptyTextStatusMessage(frame, pipelineStatus)
       : null;
   const hasTopOverlayStatus =
     isFrameRunning ||
+    isCompleted ||
+    isQueued ||
     (frame.pipeline_state?.needs_review && frame.pipeline_state?.status !== "failed") ||
     pipelineStatus === "failed" ||
-    Boolean(emptyTextStatusMessage);
+    Boolean(emptyTextStatusMessage) ||
+    isMergedNonPrimary;
 
   return (
     <div
@@ -156,11 +173,24 @@ const FrameRow = memo(function FrameRow({
         isFrameRunning ? "processing" : ""
       } ${frame.pipeline_state?.status === "failed" ? "failed" : ""} ${
         isHighlighted ? "highlighted" : ""
-      }`}
+      } ${isMergedNonPrimary ? "scene-merged" : ""} ${
+        sceneChunk?.primary_beat ? "scene-primary" : ""
+      } ${isQueued ? "queued" : ""}`}
       data-frame-index={frame.index}
       onClick={onSelectFrame}
       onContextMenu={onContextMenu}
     >
+      {sceneChunk && (
+        <div
+          className={`scene-chunk-band ${sceneChunk.primary_beat ? "primary" : "merged"}`}
+          title={
+            sceneChunk.primary_beat
+              ? `Beat chính (${sceneChunk.purpose ?? ""}${sceneChunk.emotion ? " · " + sceneChunk.emotion : ""}) — gồm ${sceneChunk.chunk_size ?? "?"} khung`
+              : `Gộp với khung ${typeof sceneChunk.primary_frame_index === "number" ? sceneChunk.primary_frame_index + 1 : "?"} (${sceneChunk.purpose ?? ""}${sceneChunk.emotion ? " · " + sceneChunk.emotion : ""})`
+          }
+          aria-hidden="true"
+        />
+      )}
       <div className="frame-media">
         <div className="media-aspect-wrap">
           <FrameZoomableMedia
@@ -184,13 +214,13 @@ const FrameRow = memo(function FrameRow({
           status={
             isFrameRunning
               ? 'processing'
-              : frame.pipeline_state?.status === 'completed'
+              : isCompleted || frame.pipeline_state?.status === 'completed'
               ? 'completed'
               : frame.pipeline_state?.status === 'failed'
               ? 'failed'
               : 'idle'
           }
-          show={isFrameRunning || frame.pipeline_state?.status === 'completed' || frame.pipeline_state?.status === 'failed'}
+          show={isFrameRunning || isCompleted || frame.pipeline_state?.status === 'completed' || frame.pipeline_state?.status === 'failed'}
         />
         {/* Task 20.3 — needs_review badge (Requirements: 21.2, 21.3) */}
         {frame.pipeline_state?.needs_review && frame.pipeline_state?.status !== "failed" && (
@@ -206,6 +236,27 @@ const FrameRow = memo(function FrameRow({
         {emptyTextStatusMessage && (
           <div className="frame-status-note warn">
             {emptyTextStatusMessage}
+          </div>
+        )}
+        {isMergedNonPrimary && (
+          <div
+            className="frame-status-note scene-merged-note"
+            role="status"
+            title="Khung này được gộp vào beat chính để TTS có nhịp"
+          >
+            ↳ Gộp với khung {typeof sceneChunk!.primary_frame_index === "number" ? sceneChunk!.primary_frame_index + 1 : "?"}
+            {sceneChunk?.purpose ? ` · ${sceneChunk.purpose}` : ""}
+          </div>
+        )}
+        {sceneChunk?.primary_beat && (
+          <div
+            className="frame-status-note scene-primary-note"
+            role="status"
+            title={`Beat chính của ${sceneChunk.chunk_size ?? "?"} khung`}
+          >
+            ★ Beat chính
+            {sceneChunk.purpose ? ` · ${sceneChunk.purpose}` : ""}
+            {sceneChunk.emotion ? ` · ${sceneChunk.emotion}` : ""}
           </div>
         )}
         {/* Task 20.4 — writer_confidence dot indicator */}
@@ -263,14 +314,15 @@ const FrameRow = memo(function FrameRow({
           ×
         </button>
         <textarea
-          className={`frame-editor-textarea ${hasTopOverlayStatus ? "has-overlay-status" : ""}`}
-          placeholder="Nhập văn bản hoặc chờ AI…"
+          className={`frame-editor-textarea ${hasTopOverlayStatus ? "has-overlay-status" : ""} ${isQueued ? "textarea-queued" : ""}`}
+          placeholder={isQueued ? "Đang chờ xử lý…" : "Nhập văn bản hoặc chờ AI…"}
           value={displayText}
-          readOnly={isFrameRunning || isEditingLocked}
+          readOnly={isFrameRunning || isEditingLocked || isQueued}
           onChange={(event) => {
             onFrameTextChange(frame.index, frame.id, event.target.value);
           }}
         />
+        {isQueued && <div className="frame-queued-overlay"><span>⏳ Chờ…</span></div>}
       </div>
     </div>
   );
@@ -282,6 +334,8 @@ const EditorFrameListComponent = (props: EditorFrameListProps) => {
     hasActiveProcessingJob,
     selectedFrameIndex,
     processingFrameIndex,
+    completedFrameIndex,
+    currentProcessingFrameIndex,
     frameImageAspectWarnings,
     ttsPlaying,
     highlightedFrameIndex,
@@ -303,6 +357,19 @@ const EditorFrameListComponent = (props: EditorFrameListProps) => {
       ? frames.find((frame) => frame.pipeline_state?.status === "running")?.index ?? null
       : null;
 
+  // Auto-scroll to the currently processing frame
+  useEffect(() => {
+    const targetIndex =
+      processingFrameIndex.size > 0
+        ? [...processingFrameIndex][0]
+        : runningFallbackFrameIndex;
+    if (targetIndex === null || targetIndex === undefined) return;
+    const el = document.querySelector(`[data-frame-index="${targetIndex}"]`);
+    if (el) {
+      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [processingFrameIndex, runningFallbackFrameIndex]);
+
   return (
     <>
       {frames.length === 0 ? (
@@ -310,12 +377,14 @@ const EditorFrameListComponent = (props: EditorFrameListProps) => {
       ) : (
         <>
           {frames.map((frame) => (
-            <FrameRow
-              key={frame.id}
-              frame={frame}
-              isActive={selectedFrameIndex === frame.index}
-              isProcessing={processingFrameIndex.has(frame.index) || frame.index === runningFallbackFrameIndex}
-              isEditingLocked={hasActiveProcessingJob}
+              <FrameRow
+                key={frame.id}
+                frame={frame}
+                isActive={selectedFrameIndex === frame.index}
+                isProcessing={processingFrameIndex.has(frame.index) || frame.index === runningFallbackFrameIndex}
+                isCompleted={completedFrameIndex.has(frame.index)}
+                isQueued={hasActiveProcessingJob && !completedFrameIndex.has(frame.index) && !(processingFrameIndex.has(frame.index) || frame.index === runningFallbackFrameIndex) && frame.index > (currentProcessingFrameIndex ?? -1)}
+                isEditingLocked={hasActiveProcessingJob}
               hasAspectWarning={!!frameImageAspectWarnings[frame.index]}
               isTtsPlaying={ttsPlaying === frame.index}
               isHighlighted={highlightedFrameIndex === frame.index}
@@ -344,6 +413,7 @@ export const EditorFrameList = memo(EditorFrameListComponent, (prev, next) => {
     prev.frames === next.frames &&
     prev.selectedFrameIndex === next.selectedFrameIndex &&
     prev.processingFrameIndex === next.processingFrameIndex &&
+    prev.completedFrameIndex === next.completedFrameIndex &&
     prev.frameImageAspectWarnings === next.frameImageAspectWarnings &&
     prev.ttsPlaying === next.ttsPlaying &&
     prev.highlightedFrameIndex === next.highlightedFrameIndex &&

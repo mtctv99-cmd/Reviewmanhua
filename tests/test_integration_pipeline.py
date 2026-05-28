@@ -10,8 +10,7 @@ import pytest
 @pytest.mark.asyncio
 async def test_pipeline_batch_execution_workflow(client):
     """Test complete pipeline batch execution workflow."""
-    # Note: This test requires a project with frames to be set up
-    # For now, we test the API flow without actual frame processing
+    # This test exercises the API flow and skips frame processing when no project is loaded.
 
     # Get current project state
     response = client.get("/projects/current")

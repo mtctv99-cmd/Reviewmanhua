@@ -277,7 +277,7 @@ Không bao gồm:
 - [ ] Di chuyển normalize/validate logic của `page_visual_reading`
 - [ ] Di chuyển normalize/validate logic của `classified_text_blocks`
 - [ ] Di chuyển `_run_unified_vision_analyzer`
-- [ ] Giữ `_run_page_visual_reader` và `_run_text_classifier` cùng domain hoặc đánh dấu legacy rõ ràng
+- [ ] Giữ `_run_page_visual_reader` và `_run_text_classifier` cùng domain hoặc đánh dấu là luồng đã thay thế rõ ràng
 
 #### Verification
 

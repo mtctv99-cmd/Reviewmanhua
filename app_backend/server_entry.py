@@ -1,4 +1,5 @@
 import os
+import sys
 
 import uvicorn
 
@@ -10,8 +11,12 @@ logger = setup_logger(__name__)
 
 def main() -> None:
     """Start the MK Studio backend server."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     # Setup logging for all modules
     setup_logger("app_backend", level="INFO")
+    setup_logger("MKStudio", level="INFO")
     setup_logger("uvicorn", level="INFO")
 
     host = os.environ.get("MK_STUDIO_BACKEND_HOST", "127.0.0.1")

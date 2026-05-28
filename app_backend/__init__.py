@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from app_backend.main import create_app as create_app
+from typing import Any
 
 __all__ = ["create_app"]
 

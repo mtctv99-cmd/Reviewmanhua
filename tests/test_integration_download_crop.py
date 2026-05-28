@@ -44,7 +44,7 @@ def test_download_crop_session_lifecycle(client):
     # Session data structure may vary, just verify it exists
     assert data["data"] is not None
 
-    # Finalize session (without actual images for now)
+    # Finalize session without image fixtures.
     response = client.post(
         f"/workflows/download-crop/{session_id}/finalize", json={"append_to_project": False}
     )

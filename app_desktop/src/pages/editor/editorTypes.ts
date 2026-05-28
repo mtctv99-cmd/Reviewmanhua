@@ -23,6 +23,24 @@ export type PipelineState = {
   composition_mode?: string | null;
   writer_confidence?: string | null;
   narration_text?: string | null;
+  // Phase 1 scene-beat: when this frame is part of a scene chunk, the
+  // pipeline persists the chunk's purpose / emotion / primary flag so
+  // the editor can render a "merged into beat" indicator.
+  scene_chunk?: {
+    purpose?: string;
+    emotion?: string;
+    primary_beat?: boolean;
+    primary_frame_index?: number;
+    chunk_size?: number;
+  } | null;
+  // Phase 5 prosody hint produced by Pool_X.
+  prosody?: {
+    rate?: string;
+    pitch?: string;
+    pre_silence_ms?: number;
+    post_silence_ms?: number;
+    emphasis?: string[];
+  } | null;
 };
 
 export type Frame = {
@@ -83,6 +101,22 @@ export type AISettings = {
   transport_profile?: string;
   transport_profile_label?: string;
   transport_profile_note?: string;
+};
+
+/**
+ * One Copilot account row shown in the AI settings modal.
+ *
+ * The renderer keeps the password the user just typed in ``password`` so it
+ * can be re-sent to the backend on save. Once persisted, the backend never
+ * echoes the plaintext password back — only ``has_password`` — so a
+ * round-trip leaves ``password`` empty until the user retypes it.
+ */
+export type CopilotAccount = {
+  id: string;
+  label: string;
+  email: string;
+  password: string;
+  has_password: boolean;
 };
 
 export type AIModelCatalog = {

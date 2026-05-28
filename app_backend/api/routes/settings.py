@@ -1,6 +1,11 @@
+import base64
 import logging
+import re
+from io import BytesIO
+from typing import Any
 
 from fastapi import APIRouter
+from PIL import Image, ImageDraw, ImageFont
 
 from app_backend.adapters.ai.embedding_factory import (
     build_embedding_model,
@@ -15,18 +20,56 @@ from app_backend.api.schemas.common import ApiResponse
 from app_backend.api.schemas.settings import (
     LoadAIModelsRequest,
     SaveAISettingsRequest,
+    SaveCopilotAccountsRequest,
+    SaveNarrationStyleRequest,
     SaveRenderToolDefaultsRequest,
     SaveTtsToolDefaultsRequest,
     SaveVbeeTtsRequest,
     TestAISettingsRequest,
 )
 from app_backend.core.settings import Settings
-from app_backend.services.pipeline_service import (
-    AI_PREFLIGHT_VISION_TOKEN,
-    _assistant_content_to_text,
-    _build_preflight_vision_probe_data_url,
-    _is_vision_probe_response_acceptable,
-)
+
+AI_PREFLIGHT_VISION_TOKEN = "MK42"
+AI_PREFLIGHT_VISION_ACCEPT_TOKENS = ("MK42", "MK", "42")
+
+
+def _assistant_content_to_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        chunks: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                chunks.append(str(item.get("text") or item.get("content") or ""))
+            elif item:
+                chunks.append(str(item))
+        return " ".join(chunks)
+    if isinstance(content, dict):
+        return str(content.get("text") or content.get("content") or "")
+    return ""
+
+
+def _normalize_vision_probe_response(text: str) -> str:
+    return re.sub(r"[^A-Z0-9]+", "", str(text or "").upper())
+
+
+def _is_vision_probe_response_acceptable(text: str) -> bool:
+    normalized = _normalize_vision_probe_response(text)
+    return any(token in normalized for token in AI_PREFLIGHT_VISION_ACCEPT_TOKENS)
+
+
+def _build_preflight_vision_probe_data_url() -> str:
+    probe = Image.new("RGB", (512, 256), "white")
+    draw = ImageDraw.Draw(probe)
+    try:
+        font = ImageFont.truetype("arial.ttf", 96)
+    except Exception:
+        font = ImageFont.load_default()
+    draw.rectangle([20, 20, 492, 236], outline="black", width=8)
+    draw.text((126, 72), AI_PREFLIGHT_VISION_TOKEN, fill="black", font=font)
+    probe_buf = BytesIO()
+    probe.save(probe_buf, format="JPEG", quality=90)
+    return "data:image/jpeg;base64," + base64.b64encode(probe_buf.getvalue()).decode("ascii")
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 logger = logging.getLogger("MKStudio.SettingsAPI")
@@ -54,6 +97,9 @@ def _validate_ai_settings_payload(payload: SaveAISettingsRequest) -> dict:
         "fallback_model": str(payload.fallback_model or "").strip(),
         "reviewer_max_chars": Settings._clamp_reviewer_max_chars(payload.reviewer_max_chars),
         "memory_rag": Settings._normalize_memory_rag(payload.memory_rag.model_dump()),
+        "narration_pipeline": Settings._normalize_narration_pipeline(
+            payload.narration_pipeline.model_dump()
+        ),
         "models": {
             "main_model": main_model,
             "embedding": "local",
@@ -165,7 +211,8 @@ def _test_vision_model(client: OpenAICompatibleClient, model_name: str) -> dict:
                     {
                         "role": "system",
                         "content": (
-                            "Bạn là endpoint test vision. Hãy đọc mã trong ảnh và chỉ trả lời mã đó."
+                            "Bạn là endpoint test vision. "
+                            "Hãy đọc mã trong ảnh và chỉ trả lời mã đó."
                         ),
                     },
                     {
@@ -173,7 +220,10 @@ def _test_vision_model(client: OpenAICompatibleClient, model_name: str) -> dict:
                         "content": [
                             {
                                 "type": "text",
-                                "text": "Trong ảnh có một mã. Chỉ trả lời đúng mã đó, không thêm chữ.",
+                                "text": (
+                                    "Trong ảnh có một mã. "
+                                    "Chỉ trả lời đúng mã đó, không thêm chữ."
+                                ),
                             },
                             {
                                 "type": "image_url",
@@ -315,6 +365,43 @@ def get_ai_settings() -> ApiResponse:
     return ApiResponse(data=Settings.load_ai_settings())
 
 
+@router.get("/copilot-accounts", response_model=ApiResponse)
+def list_copilot_accounts() -> ApiResponse:
+    """Return Copilot accounts available to the streaming pipeline.
+
+    Passwords are never echoed back — only ``has_password`` so the UI can
+    show whether auto-login is configured. Use POST to overwrite.
+    """
+    return ApiResponse(data={"accounts": Settings.list_copilot_accounts_public()})
+
+
+@router.post("/copilot-accounts", response_model=ApiResponse)
+def save_copilot_accounts(payload: SaveCopilotAccountsRequest) -> ApiResponse:
+    """Persist the full list of Copilot accounts.
+
+    The pipeline rotates through these accounts round-robin across the 3
+    pools (V/S/W). 1 account → reused 3 times; 2+ accounts → distributed.
+    Empty password is accepted: the user can log in via the browser the
+    first time the pool opens, and the cookie is reused afterwards.
+
+    Behaviour: each call REPLACES the entire list — the renderer always
+    sends the merged final state. To preserve a previously saved password
+    when the user did not retype it, the renderer must re-send the old
+    password (it never receives it). For now we keep the existing entry's
+    password if the incoming one is blank and the id matches.
+    """
+    incoming = [item.model_dump() for item in payload.accounts]
+    existing_by_id = {acc["id"]: acc for acc in Settings.load_copilot_accounts()}
+    merged: list[dict] = []
+    for entry in incoming:
+        prior = existing_by_id.get(str(entry.get("id") or ""))
+        if not (entry.get("password") or "") and prior:
+            entry = {**entry, "password": prior.get("password") or ""}
+        merged.append(entry)
+    Settings.save_copilot_accounts(merged)
+    return ApiResponse(data={"accounts": Settings.list_copilot_accounts_public()})
+
+
 @router.post("/ai", response_model=ApiResponse)
 def save_ai_settings(payload: SaveAISettingsRequest) -> ApiResponse:
     normalized = _validate_ai_settings_payload(payload)
@@ -452,3 +539,102 @@ def test_ai_settings(payload: TestAISettingsRequest) -> ApiResponse:
             error=error_msg,
             data={"all_ok": False, "connection": {"ok": False, "message": error_msg}, "roles": {}},
         )
+
+
+# ---------------------------------------------------------------------------
+# Narration style / genre — Phase 3 / 6 surfaces.
+# Stored under top-level ``narration_engine`` in settings.json so the
+# streaming pipeline picks them up via ``StreamingPipelineSettings``.
+# ---------------------------------------------------------------------------
+
+_ALLOWED_NARRATOR_STYLES = (
+    "",  # default — no preset
+    "cinematic_dark",
+    "dramatic_recap",
+    "cold_observer",
+    "epic_battle",
+)
+_ALLOWED_GENRES = (
+    "",
+    "action",
+    "drama",
+    "comedy",
+    "horror",
+    "slice_of_life",
+    "battle",
+    "psychological",
+)
+_ALLOWED_NARRATION_MODES = ("scene_beat", "per_frame")
+
+
+def _read_full_settings_dict() -> dict:
+    """Load the raw settings.json so we can patch ``narration_engine``."""
+    return dict(Settings._load_json_settings() or {})
+
+
+def _write_full_settings_dict(data: dict) -> None:
+    Settings._save_json_settings(data)
+
+
+def _read_narration_engine_block() -> dict:
+    block = _read_full_settings_dict().get("narration_engine")
+    if isinstance(block, dict):
+        return block
+    return {}
+
+
+@router.get("/narration-style", response_model=ApiResponse)
+def get_narration_style() -> ApiResponse:
+    """Return the persisted narrator style / genre / mode for the picker."""
+    block = _read_narration_engine_block()
+    return ApiResponse(
+        data={
+            "narrator_style": str(block.get("narrator_style") or ""),
+            "genre": str(block.get("genre") or ""),
+            "narration_mode": str(block.get("narration_mode") or "scene_beat"),
+            "critic_enabled": bool(block.get("critic_enabled", True)),
+            "allowed_narrator_styles": list(_ALLOWED_NARRATOR_STYLES),
+            "allowed_genres": list(_ALLOWED_GENRES),
+            "allowed_narration_modes": list(_ALLOWED_NARRATION_MODES),
+        }
+    )
+
+
+@router.post("/narration-style", response_model=ApiResponse)
+def save_narration_style(payload: SaveNarrationStyleRequest) -> ApiResponse:
+    style = (payload.narrator_style or "").strip()
+    genre = (payload.genre or "").strip()
+    mode = (payload.narration_mode or "scene_beat").strip() or "scene_beat"
+
+    if style not in _ALLOWED_NARRATOR_STYLES:
+        raise ValueError(
+            f"narrator_style không hợp lệ: {style!r}. Phải thuộc {_ALLOWED_NARRATOR_STYLES}."
+        )
+    if genre not in _ALLOWED_GENRES:
+        raise ValueError(
+            f"genre không hợp lệ: {genre!r}. Phải thuộc {_ALLOWED_GENRES}."
+        )
+    if mode not in _ALLOWED_NARRATION_MODES:
+        raise ValueError(
+            f"narration_mode không hợp lệ: {mode!r}. Phải thuộc {_ALLOWED_NARRATION_MODES}."
+        )
+
+    full = _read_full_settings_dict()
+    block = full.get("narration_engine")
+    if not isinstance(block, dict):
+        block = {}
+    block["narrator_style"] = style
+    block["genre"] = genre
+    block["narration_mode"] = mode
+    block["critic_enabled"] = bool(payload.critic_enabled)
+    full["narration_engine"] = block
+    _write_full_settings_dict(full)
+
+    return ApiResponse(
+        data={
+            "narrator_style": style,
+            "genre": genre,
+            "narration_mode": mode,
+            "critic_enabled": bool(payload.critic_enabled),
+        }
+    )

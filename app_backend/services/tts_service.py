@@ -184,6 +184,71 @@ class TtsService:
     def __init__(self, project_service: ProjectService) -> None:
         self._ps = project_service
 
+    def _frame_prosody(self, row_index: int) -> dict[str, Any] | None:
+        """Return prosody hints stored on the frame's pipeline_state.
+
+        Phase 5 TTS Director: Pool_X writes
+        ``{rate, pitch, pre_silence_ms, post_silence_ms, emphasis}``
+        per frame. We read it here at synthesis time so the engine can
+        post-process the audio (currently: silence padding via ffmpeg;
+        rate/pitch are reserved for engines that support them).
+        """
+        try:
+            state = self._ps.manager.get_frame_pipeline_state_by_row(row_index)
+        except Exception:
+            return None
+        if not isinstance(state, dict):
+            return None
+        prosody = state.get("prosody")
+        if not isinstance(prosody, dict):
+            return None
+        return prosody
+
+    @staticmethod
+    def _apply_silence_padding(audio_path: Path, prosody: dict[str, Any]) -> bool:
+        """Pad audio with silence before/after based on prosody hints.
+
+        Returns True if the file was rewritten. Failures are non-fatal —
+        the caller keeps the original audio.
+        """
+        try:
+            pre_ms = int(prosody.get("pre_silence_ms", 0) or 0)
+            post_ms = int(prosody.get("post_silence_ms", 0) or 0)
+        except (TypeError, ValueError):
+            return False
+        pre_ms = max(0, min(1500, pre_ms))
+        post_ms = max(0, min(1500, post_ms))
+        if pre_ms == 0 and post_ms == 0:
+            return False
+        try:
+            import subprocess
+            from app_backend.utils.ffmpeg_locate import resolve_ffmpeg_bin
+
+            ffmpeg = resolve_ffmpeg_bin()
+            if not ffmpeg:
+                return False
+            tmp = audio_path.with_name(f"{audio_path.stem}.padded{audio_path.suffix}")
+            adelay = f"{pre_ms}|{pre_ms}" if pre_ms else "0|0"
+            apad = f"pad_dur={post_ms / 1000.0}" if post_ms else None
+            af_parts = []
+            if pre_ms:
+                af_parts.append(f"adelay={adelay}")
+            if apad:
+                af_parts.append(apad)
+            af = ",".join(af_parts)
+            cmd = [
+                ffmpeg, "-y", "-i", str(audio_path),
+                "-af", af, "-c:a", "libmp3lame", str(tmp),
+            ]
+            result = subprocess.run(cmd, capture_output=True, timeout=30)
+            if result.returncode == 0 and tmp.exists() and tmp.stat().st_size > 128:
+                tmp.replace(audio_path)
+                return True
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            return False
+        return False
+
     def _set_frame_tts(self, row_index: int, tts: dict[str, Any] | None) -> bool:
         pipeline = self._ps.manager.get_pipeline_settings()
         frames = pipeline.setdefault("frames", {})
@@ -575,11 +640,13 @@ class TtsService:
 
         pipeline = self._ps.manager.get_pipeline_settings()
         tts_block = dict(pipeline.get("tts") or {})
-        f5_md, f5_ra, f5_rt = self._resolve_f5_paths(
-            voice_id, f5_model_dir, f5_ref_audio_path, f5_ref_text
-        )
-        if engine == "f5_vivoice" and not f5_md:
-            raise ValueError("F5 ViVoice: thiếu thư mục model (vocab.txt + model_last.pt).")
+        f5_md = f5_ra = f5_rt = ""
+        if engine == "f5_vivoice":
+            f5_md, f5_ra, f5_rt = self._resolve_f5_paths(
+                voice_id, f5_model_dir, f5_ref_audio_path, f5_ref_text
+            )
+            if not f5_md:
+                raise ValueError("F5 ViVoice: thiếu thư mục model (vocab.txt + model_last.pt).")
 
         if mode == "all":
             parts: list[str] = []
@@ -668,7 +735,9 @@ class TtsService:
             )
             if existing_meta is not None:
                 metadata_changed = self._set_frame_tts(idx, existing_meta) or metadata_changed
-                metadata_changed = self._write_manifest_if_changed(out_file, existing_meta) or metadata_changed
+                metadata_changed = (
+                    self._write_manifest_if_changed(out_file, existing_meta) or metadata_changed
+                )
                 reused_count += 1
                 results.append(
                     {
@@ -716,6 +785,11 @@ class TtsService:
                 progress_callback=progress_callback,
                 base_detail=base_detail,
             )
+            # TTS Director: apply prosody silence padding from Pool_X
+            # hints. Non-fatal — failure leaves the original audio.
+            prosody = self._frame_prosody(idx)
+            if prosody:
+                self._apply_silence_padding(out_file, prosody)
             meta = self._build_frame_tts_meta(
                 row_index=idx,
                 txt=txt,

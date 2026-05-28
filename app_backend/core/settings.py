@@ -105,6 +105,19 @@ class Settings:
                 "top_k": 5,
                 "prefer_recent_frames": True,
             },
+            "narration_pipeline": {
+                "executor": "serial_stage_pools",
+                "frame_concurrency": 1,
+                "browser_visible": False,
+                "stage_pools": {
+                    "vision": {"model": "", "provider": ""},
+                    "summary": {"model": "", "provider": ""},
+                    "context": {"model": "", "provider": ""},
+                    "writer": {"model": "", "provider": ""},
+                    "final_check": {"model": "", "provider": ""},
+                    "repair": {"model": "", "provider": ""},
+                },
+            },
             "prompt_versions": {
                 "analysis": "story-analysis-unified-2026-04-21",
                 "narrator": "story-caption-unified-2026-04-21",
@@ -150,12 +163,55 @@ class Settings:
         }
 
     @staticmethod
+    def _normalize_narration_pipeline(value: dict | None) -> dict:
+        defaults = Settings._default_ai_settings()["narration_pipeline"]
+        incoming = value if isinstance(value, dict) else {}
+        raw_stage_pools = incoming.get("stage_pools")
+        stage_pools = raw_stage_pools if isinstance(raw_stage_pools, dict) else {}
+        normalized_stage_pools = {}
+        for stage, stage_default in defaults["stage_pools"].items():
+            raw_pool = stage_pools.get(stage)
+            pool = raw_pool if isinstance(raw_pool, dict) else {}
+            normalized_stage_pools[stage] = {
+                "model": str(pool.get("model") or stage_default["model"]).strip(),
+                "provider": str(pool.get("provider") or stage_default["provider"]).strip(),
+                "pool_key": str(pool.get("pool_key") or f"narration:{stage}").strip(),
+                "profile": str(pool.get("profile") or "").strip(),
+            }
+        for stage, raw_pool in stage_pools.items():
+            if stage in normalized_stage_pools or not isinstance(raw_pool, dict):
+                continue
+            stage_name = str(stage or "").strip()
+            if not stage_name:
+                continue
+            normalized_stage_pools[stage_name] = {
+                "model": str(raw_pool.get("model") or "").strip(),
+                "provider": str(raw_pool.get("provider") or "").strip(),
+                "pool_key": str(raw_pool.get("pool_key") or f"narration:{stage_name}").strip(),
+                "profile": str(raw_pool.get("profile") or "").strip(),
+            }
+        return {
+            "executor": "serial_stage_pools",
+            "frame_concurrency": 1,
+            "browser_visible": Settings._coerce_bool(
+                incoming.get("browser_visible"), defaults["browser_visible"]
+            ),
+            "stage_pools": normalized_stage_pools,
+        }
+
+    @staticmethod
     def _migrate_ai_settings_from_previous_schema(ai_settings: dict) -> dict:
         incoming = dict(ai_settings or {})
         raw_models = incoming.get("models")
         models: dict = raw_models if isinstance(raw_models, dict) else {}
 
         if all(key in models for key in ("main_model", "embedding", "crop_model")):
+            incoming["narration_pipeline"] = Settings._normalize_narration_pipeline(
+                incoming.get("narration_pipeline")
+            )
+            incoming.pop("frames_per_vision_request", None)
+            incoming.pop("tool_pools", None)
+            incoming.pop("copilot_pool", None)
             return incoming
 
         main_model = (
@@ -183,7 +239,12 @@ class Settings:
             incoming.get("reviewer_max_chars", 180)
         )
         incoming["memory_rag"] = Settings._normalize_memory_rag(incoming.get("memory_rag"))
+        incoming["narration_pipeline"] = Settings._normalize_narration_pipeline(
+            incoming.get("narration_pipeline")
+        )
         incoming.pop("frames_per_vision_request", None)
+        incoming.pop("tool_pools", None)
+        incoming.pop("copilot_pool", None)
         return incoming
 
     @staticmethod
@@ -235,6 +296,9 @@ class Settings:
                 merged.get("reviewer_max_chars", 180)
             ),
             "memory_rag": Settings._normalize_memory_rag(merged.get("memory_rag")),
+            "narration_pipeline": Settings._normalize_narration_pipeline(
+                merged.get("narration_pipeline")
+            ),
             "prompt_versions": {
                 "analysis": str(
                     prompt_versions.get("analysis") or defaults["prompt_versions"]["analysis"]
@@ -272,6 +336,76 @@ class Settings:
         normalized = Settings._normalize_ai_settings(merged)
         Settings._write_json_blob("ai/settings_json", normalized)
 
+    # ------------------------------------------------------------------
+    # Copilot accounts (used by streaming_pipeline pool round-robin)
+    # ------------------------------------------------------------------
+    #
+    # Stored as a top-level ``copilot_accounts`` list in settings.json:
+    #   [{"id": "acc_001", "label": "Main", "email": "...", "password": "..."}]
+    # Email/password are optional — the streaming pool will pop a visible
+    # browser for the user to log in interactively if no credentials are
+    # set, then reuse the cookie. The pipeline cycles through accounts
+    # round-robin across the 3 pools (V/S/W) so a single account works
+    # too (it just gets used three times).
+    @staticmethod
+    def _coerce_copilot_account(raw: dict) -> dict | None:
+        if not isinstance(raw, dict):
+            return None
+        account_id = str(raw.get("id") or "").strip()
+        if not account_id:
+            return None
+        return {
+            "id": account_id,
+            "label": str(raw.get("label") or "").strip(),
+            "email": str(raw.get("email") or "").strip(),
+            "password": str(raw.get("password") or ""),
+        }
+
+    @staticmethod
+    def load_copilot_accounts() -> list[dict]:
+        raw = Settings._read_value("copilot_accounts", []) or []
+        if not isinstance(raw, list):
+            return []
+        out: list[dict] = []
+        seen_ids: set[str] = set()
+        for entry in raw:
+            normalized = Settings._coerce_copilot_account(entry)
+            if normalized is None:
+                continue
+            if normalized["id"] in seen_ids:
+                continue
+            seen_ids.add(normalized["id"])
+            out.append(normalized)
+        return out
+
+    @staticmethod
+    def save_copilot_accounts(accounts: list[dict]) -> list[dict]:
+        normalized: list[dict] = []
+        seen_ids: set[str] = set()
+        for raw in accounts or []:
+            entry = Settings._coerce_copilot_account(raw)
+            if entry is None:
+                continue
+            if entry["id"] in seen_ids:
+                continue
+            seen_ids.add(entry["id"])
+            normalized.append(entry)
+        Settings._write_value("copilot_accounts", normalized)
+        return normalized
+
+    @staticmethod
+    def list_copilot_accounts_public() -> list[dict]:
+        """Return accounts safe for the renderer (no plaintext passwords)."""
+        return [
+            {
+                "id": acc["id"],
+                "label": acc["label"],
+                "email": acc["email"],
+                "has_password": bool(acc.get("password")),
+            }
+            for acc in Settings.load_copilot_accounts()
+        ]
+
     @staticmethod
     def _build_preset_models(settings: dict) -> dict:
         """Ánh xạ model theo từng vai trò (một chế độ agent duy nhất)."""
@@ -293,25 +427,45 @@ class Settings:
 
         resolved_main = resolve_model(main_model)
         resolved_crop = resolve_model(crop_model or main_model)
+        narration_pipeline = Settings._normalize_narration_pipeline(
+            settings.get("narration_pipeline")
+        )
+        stage_pools = narration_pipeline.get("stage_pools") or {}
+
+        def resolve_stage_model(stage: str, fallback: str) -> str:
+            pool = stage_pools.get(stage) if isinstance(stage_pools, dict) else {}
+            raw_model = pool.get("model") if isinstance(pool, dict) else ""
+            model = str(raw_model or "").strip()
+            return resolve_model(model) if model else fallback
+
+        vision_model = resolve_stage_model("vision", resolved_main)
+        summary_model = resolve_stage_model("summary", resolved_main)
+        context_model = resolve_stage_model("context", resolved_main)
+        writer_model = resolve_stage_model("writer", resolved_main)
+        final_check_model = resolve_stage_model("final_check", resolved_main)
+        repair_model = resolve_stage_model("repair", writer_model)
 
         return {
-            "vision_facts": resolved_main,
-            "text_filter_translate": resolved_main,
-            "narrator": resolved_main,
-            "chapter_writer": resolved_main,
+            "vision_facts": vision_model,
+            "text_filter_translate": vision_model,
+            "narrator": writer_model,
+            "chapter_writer": writer_model,
             "embedding": embedding,
             "crop_agent": resolved_crop,
-            "unified_vision_analyzer": resolved_main,
-            "vision_observer": resolved_main,
-            "logic": resolved_main,
-            "story_narrator": resolved_main,
-            "tts_guard": resolved_main,
-            "character_registry": resolved_main,
-            "vision": resolved_main,
-            "unified_vision": resolved_main,
-            "summary": resolved_main,
-            "final_text": resolved_main,
-            "story_narration_writer": resolved_main,
+            "unified_vision_analyzer": vision_model,
+            "vision_observer": vision_model,
+            "logic": context_model,
+            "story_narrator": writer_model,
+            "tts_guard": final_check_model,
+            "character_registry": context_model,
+            "vision": vision_model,
+            "unified_vision": vision_model,
+            "summary": summary_model,
+            "context": context_model,
+            "final_check": final_check_model,
+            "repair": repair_model,
+            "final_text": writer_model,
+            "story_narration_writer": writer_model,
         }
 
     @staticmethod
@@ -334,6 +488,9 @@ class Settings:
                 settings.get("reviewer_max_chars", 180)
             ),
             "memory_rag": Settings._normalize_memory_rag(settings.get("memory_rag")),
+            "narration_pipeline": Settings._normalize_narration_pipeline(
+                settings.get("narration_pipeline")
+            ),
             "prompt_versions": dict(settings.get("prompt_versions") or {}),
             "models": models,
         }

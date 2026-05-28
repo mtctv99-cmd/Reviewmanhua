@@ -35,7 +35,7 @@ Bổ sung `Settings -> AI Settings` cho `MK Studio v1` để app có một cấu
 
 - Dùng `settings.json` ở root repo.
 - Giữ lại `prompts` hiện có trong AI settings để pipeline không gãy.
-- Chuẩn hóa dữ liệu cũ sang shape mới khi load để không làm mất config legacy.
+- Chuẩn hóa dữ liệu cũ sang shape mới khi load để không làm mất cấu hình đã lưu.
 
 ### Runtime Mapping
 

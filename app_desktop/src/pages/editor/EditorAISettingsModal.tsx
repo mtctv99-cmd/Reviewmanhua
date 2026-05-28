@@ -1,13 +1,73 @@
-import { Button, Modal } from "../../components/ui";
-import {
-  EMPTY_AI_SETTINGS,
-  REVIEWER_CHAR_PRESETS,
-  TRANSPORT_OVERRIDE_OPTIONS,
-  clampReviewerMaxChars,
-  describeDetectedTransport,
-} from "./editorUtils";
-import type { AIModelRoles, AISettings, AISettingsTestResult, MemoryRagSettings } from "./editorTypes";
+import { useEffect, useMemo, useState } from "react";
 
+import { Button, Modal } from "../../components/ui";
+import { fetchJson } from "../../api/client";
+import type { AIModelRoles, AISettings, ApiResponse, CopilotAccount } from "./editorTypes";
+
+type NarrationStyleResponse = {
+  narrator_style: string;
+  genre: string;
+  narration_mode: string;
+  critic_enabled: boolean;
+  allowed_narrator_styles: string[];
+  allowed_genres: string[];
+  allowed_narration_modes: string[];
+};
+
+const STYLE_LABELS: Record<string, { label: string; sample: string }> = {
+  "": {
+    label: "Mặc định (theo prompt gốc)",
+    sample: "Hắn dừng lại trước cánh cửa, ánh đèn vàng vọt phủ lên bóng người đứng ngoài.",
+  },
+  cinematic_dark: {
+    label: "Cinematic Dark — phim noir lạnh",
+    sample: "Bóng hắn đổ dài trên hành lang vắng, chỉ còn tiếng giày khô khốc.",
+  },
+  dramatic_recap: {
+    label: "Dramatic Recap — kênh review YouTube",
+    sample: "Đỉnh điểm, hắn vung kiếm, cả tòa tháp chao đảo theo từng nhịp.",
+  },
+  cold_observer: {
+    label: "Cold Observer — quan sát lạnh, ngắn gọn",
+    sample: "Hắn dừng lại ở cửa. Ánh đèn neon vẫn nhấp nháy đều.",
+  },
+  epic_battle: {
+    label: "Epic Battle — chiến đấu hoành tráng",
+    sample: "Hắn lao thẳng, kiếm bùng lửa lam, xé toạc cả tầng không.",
+  },
+};
+
+const GENRE_LABELS: Record<string, string> = {
+  "": "Không cố định (model tự đoán)",
+  action: "Action — tốc độ, va chạm",
+  drama: "Drama — cảm xúc, nội tâm",
+  comedy: "Comedy — nhịp lỏng, hài",
+  horror: "Horror — ám ảnh, im lặng",
+  slice_of_life: "Slice of life — đời thường",
+  battle: "Battle — chiến đấu liên tục",
+  psychological: "Psychological — tâm lý, suy tư",
+};
+
+const MODE_LABELS: Record<string, string> = {
+  scene_beat: "Scene-beat (gộp 3–5 khung thành 1 beat)",
+  per_frame: "Per-frame (mỗi khung 1 câu — cũ)",
+};
+
+/**
+ * AI Settings modal — streaming-pipeline edition.
+ *
+ * The narration pipeline now runs entirely on the Copilot browser pool
+ * (Vision / Summary / Writer rotate through accounts), so the legacy
+ * "Connection / Model / Memory-RAG / Reviewer length" sections from the
+ * OpenAI-Compatible era no longer shape pipeline behaviour. They have
+ * been removed; this modal exposes only the two surfaces that still
+ * affect runtime:
+ *
+ * - **Tài khoản Copilot**: list of accounts the streaming pipeline
+ *   round-robins across the 3 pools.
+ * - **Model crop**: the model the standalone Crop tool uses; kept here
+ *   because that tool still talks to an OpenAI-compatible endpoint.
+ */
 type EditorAISettingsModalProps = {
   open: boolean;
   onClose: () => void;
@@ -15,19 +75,18 @@ type EditorAISettingsModalProps = {
   availableModels: string[];
   aiSettingsLoading: boolean;
   aiSettingsSaving: boolean;
-  aiSettingsTesting: boolean;
-  aiTransportInfo: string | null;
-  aiModelsStatus: string;
-  aiModelsStatusTone: "neutral" | "success" | "error";
-  aiConnecting: boolean;
-  aiTestResult: AISettingsTestResult | null;
-  aiSettingsSaveBlockReason: string | null;
-  onFieldChange: <K extends "provider_name" | "base_url" | "api_key" | "transport_override" | "fallback_model" | "auto_fallback" | "reviewer_max_chars">(field: K, value: AISettings[K]) => void;
-  onMemoryRagFieldChange: <K extends keyof MemoryRagSettings>(field: K, value: MemoryRagSettings[K]) => void;
   onModelFieldChange: (field: keyof AIModelRoles, value: string) => void;
-  onConnectProvider: () => void;
   onSave: () => void;
-  onTest: () => void;
+  copilotAccounts: CopilotAccount[];
+  copilotAccountsLoading: boolean;
+  copilotAccountsSaving: boolean;
+  onAddCopilotAccount: () => void;
+  onUpdateCopilotAccount: (
+    id: string,
+    patch: Partial<Pick<CopilotAccount, "label" | "email" | "password">>,
+  ) => void;
+  onRemoveCopilotAccount: (id: string) => void;
+  onSaveCopilotAccounts: () => void;
 };
 
 export function EditorAISettingsModal({
@@ -37,20 +96,84 @@ export function EditorAISettingsModal({
   availableModels,
   aiSettingsLoading,
   aiSettingsSaving,
-  aiSettingsTesting,
-  aiTransportInfo,
-  aiModelsStatus,
-  aiModelsStatusTone,
-  aiConnecting,
-  aiTestResult,
-  aiSettingsSaveBlockReason,
-  onFieldChange,
-  onMemoryRagFieldChange,
   onModelFieldChange,
-  onConnectProvider,
   onSave,
-  onTest,
+  copilotAccounts,
+  copilotAccountsLoading,
+  copilotAccountsSaving,
+  onAddCopilotAccount,
+  onUpdateCopilotAccount,
+  onRemoveCopilotAccount,
+  onSaveCopilotAccounts,
 }: EditorAISettingsModalProps) {
+  const [styleState, setStyleState] = useState<NarrationStyleResponse | null>(null);
+  const [styleLoading, setStyleLoading] = useState(false);
+  const [styleSaving, setStyleSaving] = useState(false);
+  const [styleError, setStyleError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setStyleLoading(true);
+    setStyleError(null);
+    fetchJson<ApiResponse<NarrationStyleResponse>>("/settings/narration-style")
+      .then((resp) => {
+        if (cancelled) return;
+        if (resp.ok) {
+          setStyleState(resp.data);
+        } else {
+          setStyleError(resp.error || "Không tải được narration_style.");
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setStyleError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setStyleLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const styleSample = useMemo(() => {
+    const id = styleState?.narrator_style ?? "";
+    return STYLE_LABELS[id]?.sample ?? STYLE_LABELS[""].sample;
+  }, [styleState?.narrator_style]);
+
+  function patchStyle(patch: Partial<NarrationStyleResponse>) {
+    setStyleState((prev) => (prev ? { ...prev, ...patch } : prev));
+  }
+
+  async function handleSaveNarrationStyle() {
+    if (!styleState) return;
+    setStyleSaving(true);
+    setStyleError(null);
+    try {
+      const resp = await fetchJson<ApiResponse<NarrationStyleResponse>>(
+        "/settings/narration-style",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            narrator_style: styleState.narrator_style,
+            genre: styleState.genre,
+            narration_mode: styleState.narration_mode,
+            critic_enabled: styleState.critic_enabled,
+          }),
+        },
+      );
+      if (!resp.ok) {
+        setStyleError(resp.error || "Lưu narration_style thất bại.");
+      }
+    } catch (err) {
+      setStyleError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStyleSaving(false);
+    }
+  }
+
   function getModelSelectOptions(currentValue: string) {
     const normalizedCurrent = currentValue.trim();
     const baseOptions = availableModels.filter((modelName) => modelName.trim());
@@ -60,152 +183,148 @@ export function EditorAISettingsModal({
     return [normalizedCurrent, ...baseOptions];
   }
 
-  function renderModelField(field: keyof AIModelRoles, label: string) {
-    const currentValue = aiSettings.models[field];
+  function renderCropModelField() {
+    const currentValue = aiSettings.models.crop_model;
     const optionList = getModelSelectOptions(currentValue);
-    const selectDisabled =
-      aiSettingsLoading || aiSettingsSaving || aiConnecting || optionList.length === 0;
+    const selectDisabled = aiSettingsLoading || aiSettingsSaving;
 
     return (
       <div className="input-group-modern">
-        <label htmlFor={`ai-model-${field}`}>{label}</label>
+        <label htmlFor="ai-model-crop_model">Model crop</label>
         <select
-          id={`ai-model-${field}`}
+          id="ai-model-crop_model"
           className="modern-select"
           value={optionList.length === 0 ? "" : currentValue}
-          onChange={(event) => onModelFieldChange(field, event.target.value)}
+          onChange={(event) => onModelFieldChange("crop_model", event.target.value)}
           disabled={selectDisabled}
         >
           {optionList.length === 0 ? (
-            <option value="">— Kết nối provider để chọn model —</option>
+            <option value="">— Nhập tay nếu provider crop chưa kết nối —</option>
           ) : (
             <>
               {!currentValue.trim() ? <option value="">— Chọn model —</option> : null}
               {optionList.map((modelName) => (
-                <option key={`${field}-${modelName}`} value={modelName}>
+                <option key={`crop-${modelName}`} value={modelName}>
                   {modelName}
                 </option>
               ))}
             </>
           )}
         </select>
-      </div>
-    );
-  }
-
-  function renderFallbackModelField() {
-    const currentValue = aiSettings.fallback_model;
-    const optionList = getModelSelectOptions(currentValue);
-    const selectDisabled =
-      aiSettingsLoading || aiSettingsSaving || aiConnecting || optionList.length === 0;
-
-    return (
-      <div className="input-group-modern">
-        <label htmlFor="ai-fallback-model">Model dự phòng</label>
-        <select
-          id="ai-fallback-model"
-          className="modern-select"
-          value={optionList.length === 0 ? "" : currentValue}
-          onChange={(event) => onFieldChange("fallback_model", event.target.value)}
-          disabled={selectDisabled || !aiSettings.auto_fallback}
-        >
-          {optionList.length === 0 ? (
-            <option value="">— Tùy chọn — kết nối để chọn —</option>
-          ) : (
-            <>
-              {!currentValue.trim() ? <option value="">— Không dùng —</option> : null}
-              {optionList.map((modelName) => (
-                <option key={`fallback-${modelName}`} value={modelName}>
-                  {modelName}
-                </option>
-              ))}
-            </>
-          )}
-        </select>
-      </div>
-    );
-  }
-
-
-  function renderProviderField() {
-    return (
-      <div className="input-group-modern">
-        <label htmlFor="ai-provider-name">Nhà cung cấp (Provider)</label>
-        <select
-          id="ai-provider-name"
-          className="modern-select"
-          value={aiSettings.provider_name || "openai_compatible"}
-          onChange={(event) => {
-            const val = event.target.value as AISettings["provider_name"];
-            onFieldChange("provider_name", val);
-            if (val === "ollama") {
-              onFieldChange("base_url", "http://127.0.0.1:11434");
-              onFieldChange("api_key", "");
-            } else if (val === "openai_compatible" && aiSettings.base_url?.includes("11434")) {
-              onFieldChange("base_url", "https://api.openai.com/v1");
-            }
-          }}
-          disabled={aiSettingsLoading || aiSettingsSaving || aiConnecting}
-        >
-          <option value="openai_compatible">OpenAI Compatible (Cloud/Local proxy)</option>
-          <option value="ollama">Ollama (Local)</option>
-        </select>
         <p className="ai-settings-memory-hint">
-          Chọn chuẩn API tương ứng với nguồn cung cấp model của bạn.
+          Chỉ ảnh hưởng tới Crop tool độc lập. Pipeline narration không dùng
+          model này — nó chạy qua tài khoản Copilot bên dưới.
         </p>
       </div>
     );
   }
 
-  function renderTransportOverrideField() {
+  function renderCopilotAccounts() {
+    const formDisabled = copilotAccountsLoading || copilotAccountsSaving;
     return (
-      <div className="input-group-modern">
-        <label htmlFor="ai-transport-override">Kiểu kết nối</label>
-        <select
-          id="ai-transport-override"
-          className="modern-select"
-          value={aiSettings.transport_override}
-          onChange={(event) => onFieldChange("transport_override", event.target.value)}
-          disabled={aiSettingsLoading || aiSettingsSaving || aiConnecting}
-        >
-          {TRANSPORT_OVERRIDE_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
+      <div className="copilot-accounts-panel">
         <p className="ai-settings-memory-hint">
-          Để Auto nếu chưa chắc. Chỉ đổi khi provider cần kiểu riêng.
+          Pipeline streaming dùng các tài khoản Copilot này luân phiên cho 3 pool
+          (Vision / Summary / Writer). Có 1 tài khoản: cả 3 pool dùng chung. Có
+          nhiều tài khoản: phân phối round-robin để tránh rate-limit chung.
+          Email/mật khẩu để trống cũng được — lần đầu pool sẽ mở browser cho bạn
+          đăng nhập tay rồi cookie được lưu lại.
         </p>
-      </div>
-    );
-  }
 
-  function renderMemoryRagField() {
-    const memoryRag = aiSettings.memory_rag;
-    return (
-      <div className="ai-memory-rag-panel">
-        <div className="ai-memory-rag-row">
-          <div className="input-group-modern ai-memory-rag-topk">
-            <label htmlFor="ai-memory-rag-topk">Số context lấy lại</label>
-            <input
-              id="ai-memory-rag-topk"
-              type="number"
-              min={1}
-              max={12}
-              value={memoryRag.top_k}
-              onChange={(event) =>
-                onMemoryRagFieldChange(
-                  "top_k",
-                  Math.min(12, Math.max(1, parseInt(event.target.value || "5", 10))),
-                )
-              }
-              disabled={aiSettingsLoading || aiSettingsSaving}
-            />
-            <p className="ai-settings-memory-hint">
-              Số đoạn context RAG truy xuất mỗi frame (1–12).
-            </p>
+        {copilotAccounts.length === 0 ? (
+          <div className="copilot-accounts-empty">
+            <p>Chưa có tài khoản nào. Thêm ít nhất 1 tài khoản để chạy pipeline.</p>
           </div>
+        ) : (
+          <ul className="copilot-accounts-list">
+            {copilotAccounts.map((account, index) => (
+              <li key={account.id} className="copilot-account-row">
+                <div className="copilot-account-row__head">
+                  <span className="copilot-account-row__index">#{index + 1}</span>
+                  <input
+                    type="text"
+                    aria-label={`Nhãn tài khoản ${index + 1}`}
+                    placeholder="Nhãn (vd: Account chính)"
+                    value={account.label}
+                    onChange={(event) =>
+                      onUpdateCopilotAccount(account.id, { label: event.target.value })
+                    }
+                    disabled={formDisabled}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => onRemoveCopilotAccount(account.id)}
+                    disabled={formDisabled}
+                  >
+                    Xoá
+                  </Button>
+                </div>
+                <div className="copilot-account-row__fields">
+                  <div className="input-group-modern">
+                    <label htmlFor={`copilot-email-${account.id}`}>Email</label>
+                    <input
+                      id={`copilot-email-${account.id}`}
+                      type="email"
+                      placeholder="user@outlook.com"
+                      autoComplete="off"
+                      value={account.email}
+                      onChange={(event) =>
+                        onUpdateCopilotAccount(account.id, { email: event.target.value })
+                      }
+                      disabled={formDisabled}
+                    />
+                  </div>
+                  <div className="input-group-modern">
+                    <label htmlFor={`copilot-password-${account.id}`}>
+                      Mật khẩu
+                      {account.has_password && !account.password ? (
+                        <span className="copilot-account-row__hint">
+                          {" "}(đã lưu — để trống nếu không đổi)
+                        </span>
+                      ) : null}
+                    </label>
+                    <input
+                      id={`copilot-password-${account.id}`}
+                      type="password"
+                      placeholder={
+                        account.has_password
+                          ? "•••••••• (đã lưu)"
+                          : "Để trống nếu muốn đăng nhập thủ công"
+                      }
+                      autoComplete="new-password"
+                      value={account.password}
+                      onChange={(event) =>
+                        onUpdateCopilotAccount(account.id, { password: event.target.value })
+                      }
+                      disabled={formDisabled}
+                    />
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <div className="copilot-accounts-actions">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={onAddCopilotAccount}
+            disabled={formDisabled}
+          >
+            + Thêm tài khoản
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            onClick={onSaveCopilotAccounts}
+            disabled={formDisabled || copilotAccounts.length === 0}
+            loading={copilotAccountsSaving}
+          >
+            Lưu tài khoản
+          </Button>
         </div>
       </div>
     );
@@ -221,283 +340,154 @@ export function EditorAISettingsModal({
       <div className="modal-header">
         <div>
           <p className="section-label">AI</p>
-          <h2 id="ai-settings-title">Cài đặt model</h2>
+          <h2 id="ai-settings-title">Cài đặt AI</h2>
         </div>
         <button
           type="button"
           className="close-btn modal-close"
           onClick={onClose}
           aria-label="Đóng hộp thoại"
-          disabled={aiSettingsSaving || aiSettingsTesting || aiConnecting}
+          disabled={aiSettingsSaving || copilotAccountsSaving}
         >
           &times;
         </button>
       </div>
 
       <div className="modal-body ai-settings-body">
-        <section className="ai-settings-mode-group">
-          <div className="ai-settings-mode-header">
-            <p className="section-label">Cốt lõi</p>
-            <h3>Kết nối và model</h3>
-            <p>Chỉ giữ các mục AI thật sự cần cho editor.</p>
+        <section className="settings-section-card">
+          <div className="settings-section-head">
+            <div>
+              <h3>Tài khoản Copilot</h3>
+              <p>
+                Danh sách tài khoản dùng cho streaming pipeline (Vision /
+                Summary / Writer). Lưu riêng với cài đặt model.
+              </p>
+            </div>
           </div>
+          {renderCopilotAccounts()}
+        </section>
 
-          <section className="settings-section-card">
-            <div className="settings-section-head">
-              <div>
-                <h3>Kết nối</h3>
-                <p>
-                  Nhập URL, khóa API, rồi bấm <strong>Kết nối</strong>.
-                </p>
-              </div>
+        <section className="settings-section-card">
+          <div className="settings-section-head">
+            <div>
+              <h3>Phong cách kể chuyện</h3>
+              <p>
+                Pool_W dùng preset bên dưới để chọn giọng kể; genre nudge mật độ
+                lời (action sẽ thưa hơn drama). Đổi xong nhớ bấm "Lưu phong cách".
+              </p>
             </div>
-            <div className="ai-settings-grid">
-              {renderProviderField()}
-              {renderTransportOverrideField()}
-            </div>
-            <div className="ai-settings-url-row">
+          </div>
+          {styleLoading || !styleState ? (
+            <p className="ai-settings-memory-hint">Đang tải…</p>
+          ) : (
+            <div className="narration-style-panel">
               <div className="input-group-modern">
-                <label htmlFor="ai-base-url">Base URL</label>
-                <input
-                  id="ai-base-url"
-                  value={aiSettings.base_url}
-                  onChange={(event) => onFieldChange("base_url", event.target.value)}
-                  placeholder="https://api.openai.com/v1"
-                  disabled={aiSettingsLoading || aiSettingsSaving || aiConnecting}
-                />
-              </div>
-              <Button
-                type="button"
-                variant="primary"
-                onClick={onConnectProvider}
-                disabled={
-                  aiSettingsLoading ||
-                  aiSettingsSaving ||
-                  aiConnecting ||
-                  !(aiSettings.base_url ?? "").trim()
-                }
-                loading={aiConnecting}
-              >
-                Kết nối
-              </Button>
-            </div>
-            {aiTransportInfo ? (
-              <p className="ai-settings-memory-hint">
-                Đang dùng: <strong>{aiTransportInfo}</strong>
-              </p>
-            ) : null}
-            <div className="input-group-modern">
-              <label htmlFor="ai-api-key">API key</label>
-              <input
-                id="ai-api-key"
-                type="password"
-                value={aiSettings.api_key}
-                onChange={(event) => onFieldChange("api_key", event.target.value)}
-                placeholder="Nhập khóa API nếu nhà cung cấp yêu cầu"
-                disabled={aiSettingsLoading || aiSettingsSaving || aiConnecting}
-              />
-            </div>
-            <div className="ai-settings-fallback-row">{renderFallbackModelField()}</div>
-            <label className="checkbox-line">
-              <input
-                type="checkbox"
-                checked={aiSettings.auto_fallback}
-                onChange={(event) => onFieldChange("auto_fallback", event.target.checked)}
-                disabled={aiSettingsLoading || aiSettingsSaving}
-              />
-              <span>Tự động dùng model dự phòng khi model chính lỗi</span>
-            </label>
-          </section>
-
-          <section className="settings-section-card">
-            <div className="settings-section-head">
-              <div>
-                <h3>Model</h3>
-                <p>Chọn model chính. Crop model nằm trong phần tùy chọn.</p>
-              </div>
-            </div>
-
-            <p className={`ai-settings-status ${aiModelsStatusTone}`}>{aiModelsStatus}</p>
-            <div className="ai-settings-grid ai-settings-grid--single">
-              {renderModelField("main_model", "Model chính")}
-            </div>
-          </section>
-
-          <section className="settings-section-card">
-            <div className="settings-section-head">
-              <div>
-                <h3>Memory / RAG</h3>
-                <p>Context dài hạn cho AI khi xử lý truyện.</p>
-              </div>
-            </div>
-            {renderMemoryRagField()}
-          </section>
-        </section>
-
-        <section className="ai-settings-mode-group ai-settings-mode-group--advanced">
-          <div className="ai-settings-mode-header">
-            <p className="section-label">Tùy chọn</p>
-            <h3>Crop và đầu ra</h3>
-          <p>Chỉnh khi cần kiểm soát crop hoặc gợi ý độ dài lời bình.</p>
-          </div>
-
-          <section className="settings-section-card">
-            <div className="settings-section-head">
-              <div>
-                <h3>Đầu ra</h3>
-                <p>Model crop và gợi ý độ dài lời bình hiển thị trong editor.</p>
-              </div>
-            </div>
-
-            <div className="ai-settings-grid ai-settings-grid--single">
-              {renderModelField("crop_model", "Model crop")}
-            </div>
-            <div style={{ marginTop: "1.25rem", maxWidth: "min(100%, 28rem)" }}>
-              <span className="input-label" style={{ display: "block", marginBottom: 8 }}>
-                Gợi ý độ dài lời bình
-              </span>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 12,
-                  flexWrap: "wrap",
-                }}
-              >
-                <input
-                  type="range"
-                  min={20}
-                  max={600}
-                  step={5}
-                  aria-label="Kéo để chọn gợi ý độ dài lời bình"
-                  style={{
-                    flex: "1 1 200px",
-                    minWidth: 160,
-                    maxWidth: "100%",
-                    cursor: aiSettingsLoading || aiSettingsSaving ? "not-allowed" : "pointer",
-                  }}
-                  value={aiSettings.reviewer_max_chars}
-                  onChange={(event) =>
-                    onFieldChange("reviewer_max_chars", clampReviewerMaxChars(parseInt(event.target.value, 10)))
-                  }
-                  disabled={aiSettingsLoading || aiSettingsSaving}
-                />
-                <span
-                  style={{
-                    fontVariantNumeric: "tabular-nums",
-                    fontWeight: 600,
-                    minWidth: "5.5rem",
-                    color: "var(--text-primary)",
-                  }}
+                <label htmlFor="narration-style-preset">Giọng kể (narrator_style)</label>
+                <select
+                  id="narration-style-preset"
+                  className="modern-select"
+                  value={styleState.narrator_style}
+                  onChange={(e) => patchStyle({ narrator_style: e.target.value })}
+                  disabled={styleSaving}
                 >
-                  {aiSettings.reviewer_max_chars} ký tự
-                </span>
+                  {styleState.allowed_narrator_styles.map((id) => (
+                    <option key={`style-${id || "default"}`} value={id}>
+                      {STYLE_LABELS[id]?.label ?? id}
+                    </option>
+                  ))}
+                </select>
+                <p className="ai-settings-memory-hint">Ví dụ: {styleSample}</p>
               </div>
-              <div
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  gap: 8,
-                  marginTop: 10,
-                  alignItems: "center",
-                }}
-              >
-                <span style={{ fontSize: "var(--text-sm)", color: "var(--text-tertiary)" }}>Chọn nhanh:</span>
-                {REVIEWER_CHAR_PRESETS.map((n) => (
-                  <Button
-                    key={n}
-                    type="button"
-                    size="sm"
-                    variant={aiSettings.reviewer_max_chars === n ? "primary" : "secondary"}
-                    disabled={aiSettingsLoading || aiSettingsSaving}
-                    onClick={() => onFieldChange("reviewer_max_chars", n)}
-                  >
-                    {n}
-                  </Button>
-                ))}
+
+              <div className="input-group-modern">
+                <label htmlFor="narration-genre">Genre</label>
+                <select
+                  id="narration-genre"
+                  className="modern-select"
+                  value={styleState.genre}
+                  onChange={(e) => patchStyle({ genre: e.target.value })}
+                  disabled={styleSaving}
+                >
+                  {styleState.allowed_genres.map((id) => (
+                    <option key={`genre-${id || "auto"}`} value={id}>
+                      {GENRE_LABELS[id] ?? id}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <p
-                style={{
-                  marginTop: 10,
-                  fontSize: "var(--text-sm)",
-                  color: "var(--text-secondary)",
-                  lineHeight: 1.45,
-                }}
-              >
-                Đây chỉ là gợi ý để model viết gọn, app không cắt cụt câu theo số này.
-              </p>
+
+              <div className="input-group-modern">
+                <label htmlFor="narration-mode">Chế độ narration</label>
+                <select
+                  id="narration-mode"
+                  className="modern-select"
+                  value={styleState.narration_mode}
+                  onChange={(e) => patchStyle({ narration_mode: e.target.value })}
+                  disabled={styleSaving}
+                >
+                  {styleState.allowed_narration_modes.map((id) => (
+                    <option key={`mode-${id}`} value={id}>
+                      {MODE_LABELS[id] ?? id}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="ai-settings-checkbox">
+                <input
+                  type="checkbox"
+                  checked={styleState.critic_enabled}
+                  onChange={(e) => patchStyle({ critic_enabled: e.target.checked })}
+                  disabled={styleSaving}
+                />
+                <span>Bật Narrative Critic (Pool_C review &amp; rewrite frame yếu)</span>
+              </label>
+
+              {styleError ? (
+                <p className="ai-settings-memory-hint" style={{ color: "var(--error)" }}>
+                  {styleError}
+                </p>
+              ) : null}
+
+              <div className="copilot-accounts-actions">
+                <Button
+                  type="button"
+                  variant="primary"
+                  onClick={() => void handleSaveNarrationStyle()}
+                  disabled={styleSaving}
+                  loading={styleSaving}
+                >
+                  Lưu phong cách
+                </Button>
+              </div>
             </div>
-          </section>
+          )}
         </section>
 
-        {aiTestResult && (
-          <section className="settings-section-card">
-            <div className="settings-section-head">
-              <div>
-                <h3>Kết quả kiểm tra</h3>
-                <p>Kiểm tra nhanh với cấu hình hiện tại.</p>
-              </div>
+        <section className="settings-section-card">
+          <div className="settings-section-head">
+            <div>
+              <h3>Crop tool</h3>
+              <p>Chỉ ảnh hưởng tool crop độc lập trong editor.</p>
             </div>
-            {aiTestResult.transport_profile_label || aiTestResult.transport_profile_note ? (
-              <p className="ai-settings-memory-hint">
-                Kiểu proxy đã test: <strong>{describeDetectedTransport(
-                  aiTestResult.transport_profile,
-                  aiTestResult.transport_profile_label,
-                  aiTestResult.transport_profile_note,
-                ) || "Không rõ"}</strong>
-              </p>
-            ) : null}
-            <div className="ai-test-grid">
-              <div className={`ai-test-card ${aiTestResult.connection.ok ? "ok" : "fail"}`}>
-                <strong>Kết nối</strong>
-                <span>{aiTestResult.connection.message}</span>
-              </div>
-              <div className={`ai-test-card ${aiTestResult?.roles?.main_model?.ok ? "ok" : "fail"}`}>
-                <strong>Model chính</strong>
-                <span>{aiTestResult?.roles?.main_model?.model || "Chưa chọn model"}</span>
-                <p>{aiTestResult?.roles?.main_model?.message}</p>
-              </div>
-              <div className={`ai-test-card ${aiTestResult?.roles?.crop_model?.ok ? "ok" : "fail"}`}>
-                <strong>Model crop</strong>
-                <span>{aiTestResult?.roles?.crop_model?.model || "Chưa chọn model"}</span>
-                <p>{aiTestResult?.roles?.crop_model?.message}</p>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {aiSettingsSaveBlockReason && !aiSettingsLoading && (
-          <p className="ai-settings-save-guard">{aiSettingsSaveBlockReason}</p>
-        )}
+          </div>
+          {renderCropModelField()}
+        </section>
 
         <div className="modal-footer">
           <Button
             variant="ghost"
             onClick={onClose}
-            disabled={aiSettingsSaving || aiSettingsTesting || aiConnecting}
+            disabled={aiSettingsSaving || copilotAccountsSaving}
           >
-            Hủy
-          </Button>
-          <Button
-            variant="secondary"
-            onClick={onTest}
-            disabled={aiSettingsLoading || aiSettingsSaving || aiSettingsTesting || aiConnecting}
-            loading={aiSettingsTesting}
-          >
-            Kiểm tra kết nối
+            Đóng
           </Button>
           <Button
             variant="primary"
             onClick={onSave}
-            disabled={
-              aiSettingsLoading ||
-              aiSettingsSaving ||
-              aiSettingsTesting ||
-              aiConnecting ||
-              Boolean(aiSettingsSaveBlockReason)
-            }
+            disabled={aiSettingsLoading || aiSettingsSaving}
             loading={aiSettingsSaving}
-            title={aiSettingsSaveBlockReason || "Lưu cài đặt AI"}
+            title="Lưu cài đặt model crop"
           >
             Lưu
           </Button>

@@ -34,7 +34,9 @@ interface EditorFrameListVirtualizedProps {
   frames: Frame[];
   selectedFrameIndex: number;
   processingFrameIndex: ReadonlySet<number>;
+  completedFrameIndex: ReadonlySet<number>;
   hasActiveProcessingJob: boolean;
+  currentProcessingFrameIndex?: number | null;
   frameImageAspectWarnings: Record<number, boolean>;
   ttsPlaying: "combined" | number | null;
   highlightedFrameIndex: number | null;
@@ -65,6 +67,8 @@ interface FrameRowProps {
   frame: Frame;
   isActive: boolean;
   isProcessing: boolean;
+  isCompleted: boolean;
+  isQueued: boolean;
   isEditingLocked: boolean;
   isHighlighted: boolean;
   hasAspectWarning: boolean;
@@ -107,6 +111,8 @@ const FrameRow = memo(function FrameRow({
   frame,
   isActive,
   isProcessing,
+  isCompleted,
+  isQueued,
   isEditingLocked,
   isHighlighted,
   hasAspectWarning,
@@ -131,14 +137,17 @@ const FrameRow = memo(function FrameRow({
       : null;
   const hasTopOverlayStatus =
     isFrameRunning ||
+    isCompleted ||
     (frame.pipeline_state?.needs_review && frame.pipeline_state?.status !== "failed") ||
     pipelineStatus === "failed" ||
-    Boolean(emptyTextStatusMessage);
+    Boolean(emptyTextStatusMessage) ||
+    isQueued;
 
   return (
     <div
       className={`frame-row ${isActive ? "active" : ""} ${isFrameRunning ? "processing" : ""
-        } ${frame.pipeline_state?.status === "failed" ? "failed" : ""} ${isHighlighted ? "highlighted" : ""}`}
+        } ${frame.pipeline_state?.status === "failed" ? "failed" : ""} ${isHighlighted ? "highlighted" : ""
+        } ${isQueued ? "queued" : ""}`}
       data-frame-index={frame.index}
       onClick={onSelectFrame}
       onContextMenu={onContextMenu}
@@ -167,15 +176,14 @@ const FrameRow = memo(function FrameRow({
           status={
             isFrameRunning
               ? 'processing'
-              : frame.pipeline_state?.status === 'completed'
+              : isCompleted || frame.pipeline_state?.status === 'completed'
               ? 'completed'
               : frame.pipeline_state?.status === 'failed'
               ? 'failed'
               : 'idle'
           }
-          show={isFrameRunning || frame.pipeline_state?.status === 'completed' || frame.pipeline_state?.status === 'failed'}
+          show={isFrameRunning || isCompleted || frame.pipeline_state?.status === 'completed' || frame.pipeline_state?.status === 'failed'}
         />
-        {/* Task 20.3 — needs_review badge (Requirements: 21.2, 21.3) */}
         {frame.pipeline_state?.needs_review && frame.pipeline_state?.status !== "failed" && (
           <div className="frame-status-note warn frame-needs-review-badge" role="status" title="Cần xem lại">
             ⚠ Cần review
@@ -191,7 +199,6 @@ const FrameRow = memo(function FrameRow({
             {emptyTextStatusMessage}
           </div>
         )}
-        {/* Task 20.4 — writer_confidence dot indicator */}
         {frame.pipeline_state?.writer_confidence && (
           <span
             className="frame-confidence-dot"
@@ -246,14 +253,15 @@ const FrameRow = memo(function FrameRow({
           ×
         </button>
         <textarea
-          className={`frame-editor-textarea ${hasTopOverlayStatus ? "has-overlay-status" : ""}`}
-          placeholder="Nhập văn bản hoặc chờ AI…"
+          className={`frame-editor-textarea ${hasTopOverlayStatus ? "has-overlay-status" : ""} ${isQueued ? "textarea-queued" : ""}`}
+          placeholder={isQueued ? "Đang chờ xử lý…" : "Nhập văn bản hoặc chờ AI…"}
           value={displayText}
-          readOnly={isFrameRunning || isEditingLocked}
+          readOnly={isFrameRunning || isEditingLocked || isQueued}
           onChange={(event) => {
             onFrameTextChange(frame.index, frame.id, event.target.value);
           }}
         />
+        {isQueued && <div className="frame-queued-overlay"><span>⏳ Chờ…</span></div>}
       </div>
     </div>
   );
@@ -265,6 +273,8 @@ const EditorFrameListVirtualizedComponent = (props: EditorFrameListVirtualizedPr
     hasActiveProcessingJob,
     selectedFrameIndex,
     processingFrameIndex,
+    completedFrameIndex,
+    currentProcessingFrameIndex,
     frameImageAspectWarnings,
     ttsPlaying,
     highlightedFrameIndex,
@@ -295,6 +305,29 @@ const EditorFrameListVirtualizedComponent = (props: EditorFrameListVirtualizedPr
     }
   }, [selectedFrameIndex, frames.length]);
 
+  // Auto-scroll to follow the frame currently being processed by the
+  // pipeline. Without this, when a batch runs the user has to scroll
+  // manually to keep up with which frame just produced narration. We
+  // scroll to whichever frame is "running" right now: prefer the explicit
+  // processing set, fall back to the running pipeline_state. Only nudge
+  // the viewport when the row is offscreen (``align: "smart"``) so user
+  // scrolls during the run aren't fought by this effect.
+  useEffect(() => {
+    if (!listRef.current || !hasActiveProcessingJob || frames.length === 0) {
+      return;
+    }
+    const explicitIndex =
+      processingFrameIndex.size > 0
+        ? Math.max(...processingFrameIndex)
+        : null;
+    const targetIndex =
+      explicitIndex !== null ? explicitIndex : runningFallbackFrameIndex;
+    if (targetIndex === null || targetIndex < 0 || targetIndex >= frames.length) {
+      return;
+    }
+    listRef.current.scrollToRow({ index: targetIndex, align: "smart" });
+  }, [hasActiveProcessingJob, processingFrameIndex, runningFallbackFrameIndex, frames.length]);
+
   const FRAME_ROW_HEIGHT = 300;
 
   const Row = ({ index, style }: { index: number; style: CSSProperties }) => {
@@ -307,6 +340,8 @@ const EditorFrameListVirtualizedComponent = (props: EditorFrameListVirtualizedPr
           frame={frame}
           isActive={selectedFrameIndex === frame.index}
           isProcessing={processingFrameIndex.has(frame.index) || frame.index === runningFallbackFrameIndex}
+          isCompleted={completedFrameIndex.has(frame.index)}
+          isQueued={hasActiveProcessingJob && !completedFrameIndex.has(frame.index) && !(processingFrameIndex.has(frame.index) || frame.index === runningFallbackFrameIndex) && frame.index > (currentProcessingFrameIndex ?? -1)}
           isEditingLocked={hasActiveProcessingJob}
           isHighlighted={highlightedFrameIndex === frame.index}
           hasAspectWarning={!!frameImageAspectWarnings[frame.index]}
@@ -352,6 +387,7 @@ export const EditorFrameListVirtualized = memo(EditorFrameListVirtualizedCompone
     prev.frames === next.frames &&
     prev.selectedFrameIndex === next.selectedFrameIndex &&
     prev.processingFrameIndex === next.processingFrameIndex &&
+    prev.completedFrameIndex === next.completedFrameIndex &&
     prev.hasActiveProcessingJob === next.hasActiveProcessingJob &&
     prev.frameImageAspectWarnings === next.frameImageAspectWarnings &&
     prev.ttsPlaying === next.ttsPlaying &&

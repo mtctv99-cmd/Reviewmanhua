@@ -2,6 +2,55 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Codex Integration
+
+**Codex là subagent chính cho code review và task delegation phức tạp.**
+
+### Khi nào dùng Codex
+
+**BẮT BUỘC dùng Codex khi:**
+- Thực hiện refactoring lớn (>5 files hoặc >500 lines)
+- Sửa bug phức tạp liên quan đến nhiều module
+- Implement feature mới có nhiều edge cases
+- Optimize performance critical code
+- Review security-sensitive code (auth, permissions, data handling)
+
+**NÊN dùng Codex khi:**
+- Cần second opinion về architecture decision
+- Stuck và cần fresh perspective
+- Code review trước khi commit quan trọng
+- Viết test coverage cho logic phức tạp
+
+### Cách dùng Codex
+
+```bash
+# Review toàn bộ thay đổi hiện tại
+/codex:review
+
+# Rescue khi gặp khó khăn
+/codex:rescue
+
+# Xem trạng thái Codex runtime
+/codex:status
+
+# Xem kết quả review gần nhất
+/codex:result
+```
+
+### Auto-review on Stop
+
+Codex được cấu hình tự động review mọi thay đổi khi stop session. Review sẽ chạy background và không block việc stop.
+
+### Delegation Pattern
+
+Khi gặp task phức tạp:
+1. Phân tích và break down task
+2. Delegate phần implementation/review cho Codex bằng `/codex:rescue`
+3. Integrate kết quả từ Codex
+4. Verify và test
+
+**Lưu ý:** Codex có advanced runtime và GPT-5.4 prompting, phù hợp cho deep analysis và complex reasoning tasks.
+
 ## Project Overview
 
 MK Studio là ứng dụng desktop để tạo và chỉnh sửa media, tập trung vào quy trình tự động hóa comic/manhwa với AI. Kiến trúc hiện tại là Electron + React renderer ở frontend, FastAPI backend ở Python, và Electron main process chịu trách nhiệm khởi động backend nội bộ rồi bridge các khả năng native sang renderer.
@@ -32,12 +81,13 @@ MK Studio là ứng dụng desktop để tạo và chỉnh sửa media, tập tr
 
 Các khối quan trọng ở backend:
 
-- `api/routes/`: REST API cho bootstrap, projects, pipeline, jobs, settings, download/crop, story, memory, assets, events.
-- `services/`: business logic cấp ứng dụng. Điểm trung tâm là `ServiceContainer` (`app_backend/services/service_container.py`) tạo singleton cho `ProjectService`, `PipelineService`, `DownloadCropService`, `JobManager`, `EventHub`, `TtsService`, `RenderVideoService`, `MemoryService`.
-- `core/`: domain models, settings, project manager, story context.
-- `adapters/`: AI adapters OpenAI-compatible và persistence adapters.
+- `api/routes/`: REST API cho bootstrap, projects, pipeline, jobs, settings, download/crop, story, memory, assets, events, tts, tools, system, health, review-agent.
+- `services/`: business logic cấp ứng dụng. Điểm trung tâm là `ServiceContainer` (`app_backend/services/service_container.py`) tạo singleton cho `ProjectService`, `StreamingPipelineService`, `DownloadCropService`, `DownloadSeriesService`, `JobManager`, `EventHub`, `TtsService`, `RenderVideoService`, `SystemCapabilitiesService`. `NarratorAgentService` và `StoryContextService` được expose qua `@property` (lazy/per-call construction).
+- `core/`: domain models, settings, project manager (`project_manager.py`, `project_state_manager.py`), story context (`story_context_service.py`, `story_bible_service.py`), logger, ports.
+- `adapters/`: AI adapters OpenAI-compatible và persistence adapters (bao gồm `StoryContextSQLiteAdapter`).
+- `copilot_engine/`: browser-driven Microsoft Copilot client (`CopilotEngine` + `BuiltinCopilotClient`). Mỗi pool/role có user_data_dir riêng dưới `copilot-roles/<role>/`. Đây là provider chính cho streaming pipeline.
 - `jobs/` + `events/`: background job execution và SSE event streaming.
-- `pipeline/`: batch/frame pipeline và các stage xử lý AI.
+- `streaming_pipeline/`: pipeline 3-pool (V→S→W). `service.py` là entry point, `orchestrator.py` điều phối batch, `pools/{vision,summary,writer,base}.py` là workers, `context.py` quản lý 3 file context, `state_machine.py` + `models.py` cho state/types.
 
 ### Frontend/backend interaction
 
@@ -65,10 +115,11 @@ Các điểm cần nhớ:
 
 ### AI pipeline
 
-- `PipelineService` (`app_backend/services/pipeline_service.py`) resolve runtime settings, tạo/reuse `BatchPipeline` theo config hash, và là cổng vào cho run frame/batch/retry-errors.
-- Pipeline model selection phụ thuộc `Settings.resolve_ai_runtime()`; thay đổi settings AI có thể làm pipeline được khởi tạo lại.
-- Luồng hiện tại lấy `main_model` làm nguồn chính cho per-frame writing, kết hợp context frame gần, story memory, và output composition nội bộ.
-- Khi debug pipeline, kiểm tra cả runtime settings, project state, job progress, và SSE update thay vì chỉ nhìn một endpoint.
+- `StreamingPipelineService` (`app_backend/streaming_pipeline/service.py`) là cổng duy nhất cho run frame/batch sau khi remove-legacy-pipeline. Tạo `BatchOrchestrator` mới mỗi run và đóng client trong finally; không có cache cấp service.
+- Kiến trúc 3-pool V→S→W: mỗi pool dùng `BuiltinCopilotClient` riêng với browser profile riêng (`settings.pools[...].browser_profile`). Spec gốc ở `.kiro/specs/streaming-3-pool-engine/` và cleanup ở `.kiro/specs/remove-legacy-pipeline/`.
+- Context layer ghi 3 file riêng: `permanent.json` (Pool_S), `batch_local.json` (Pool_V), `narration.json` (Pool_W); progress checkpoint ở `pipeline_progress.json`.
+- Pipeline mode trước đây (`pipeline_mode = legacy | streaming_3_pool`) đã bị xóa — streaming là mode duy nhất. Settings loader silent-ignore key `pipeline_mode` nếu user còn để trong `settings.json`.
+- Khi debug pipeline, kiểm tra cả runtime settings, project state, `pipeline_progress.json`, job progress, và SSE update (`streaming_pipeline.*` events) thay vì chỉ nhìn một endpoint.
 
 ### Jobs + realtime events
 
@@ -239,7 +290,8 @@ Khi cần hiểu hành vi thực tế, ưu tiên đọc các file này trước:
 - `app_backend/main.py`
 - `app_backend/server_entry.py`
 - `app_backend/services/service_container.py`
-- `app_backend/services/pipeline_service.py`
+- `app_backend/streaming_pipeline/service.py`
+- `app_backend/streaming_pipeline/orchestrator.py`
 - `app_backend/jobs/manager.py`
 - `app_backend/api/routes/bootstrap.py`
 - `app_backend/api/routes/events.py`

@@ -28,3 +28,4 @@ fastembed>=0.4.0
 # --- TTS (VBee / Edge / Google — khi bật tính năng) ---
 edge-tts
 gTTS
+opencv-python>=4.8.0

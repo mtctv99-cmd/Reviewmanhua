@@ -2,9 +2,9 @@
 Tests for assets API — chỉ phục vụ file trong workspace hoặc thư mục project.
 """
 
+import inspect
 import os
 import sys
-import inspect
 from pathlib import Path
 from urllib.parse import quote
 

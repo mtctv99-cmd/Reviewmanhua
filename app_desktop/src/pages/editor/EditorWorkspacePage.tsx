@@ -12,14 +12,12 @@ import { fetchJson, getBackendUrl, requireDesktopBridge } from "../../api/client
 import { fetchJsonCached, apiCache } from "../../utils/requestCache";
 import { EditorFrameList } from "../../features/editor/EditorFrameList";
 import { EditorFrameListVirtualized } from "../../features/editor/EditorFrameListVirtualized";
-import { ProcessingProgressBar } from "../../features/editor/ProcessingProgressBar";
 import { ttsAssetUrl } from "../../features/tts/TtsModal";
 import type { JobEvent } from "../../hooks/useEventStream";
 import { Button, EmptyState, showToast } from "../../components/ui";
 import { createLogger } from "../../lib/logger";
 import {
   STATUS_IDLE,
-  getAISettingsSaveBlockReason,
   isRecord,
   resolveToolTitle,
   toolTitle,
@@ -128,7 +126,11 @@ export function EditorWorkspacePage({
     batchRunLabel,
     currentProcessingFrameIndex,
     totalProcessingFrames,
+    pipelineStage,
+    avgFrameTime,
+    batchStartTime,
     handleRenderVideo,
+    queueFullRender,
     handleCancelActiveJob,
     handleRunFrame,
     queueBatchRun,
@@ -200,24 +202,20 @@ export function EditorWorkspacePage({
     availableModels,
     aiSettingsLoading,
     aiSettingsSaving,
-    aiSettingsTesting,
-    aiTransportInfo,
-    aiModelsStatus,
-    aiModelsStatusTone,
-    aiConnecting,
-    aiTestResult,
     openAISettingsModal,
     closeAISettingsModal,
-    handleAISettingsFieldChange,
-    handleMemoryRagFieldChange,
     handleAIModelFieldChange,
-    handleConnectProvider,
     handleSaveAISettings,
-    handleTestAISettings,
+    copilotAccounts,
+    copilotAccountsLoading,
+    copilotAccountsSaving,
+    handleAddCopilotAccount,
+    handleUpdateCopilotAccount,
+    handleRemoveCopilotAccount,
+    handleSaveCopilotAccounts,
   } = useEditorAISettings({
     setStatusText,
   });
-  const aiSettingsSaveBlockReason = getAISettingsSaveBlockReason(aiSettings);
 
   const handleRunBatch = useCallback(async () => {
     if (generatorBusy) {
@@ -241,22 +239,40 @@ export function EditorWorkspacePage({
     queueBatchRun,
   ]);
 
-  const handleRunAllThenRender = useCallback(async () => {
+  const handleRetryFailed = useCallback(async () => {
+    if (generatorBusy) return;
+    try {
+      const resp = await fetchJson<ApiResponse<{ retried: number; message?: string }>>(
+        "/pipeline/retry-failed",
+        { method: "POST" },
+      );
+      if (resp.data?.retried && resp.data.retried > 0) {
+        showToast.custom(`Đang chạy lại ${resp.data.retried} khung bị lỗi…`);
+      }
+    } catch (reason) {
+      showToast.error(
+        reason instanceof Error ? reason.message : "Retry thất bại.",
+      );
+    }
+  }, [generatorBusy]);
+
+  const handleRenderFull = useCallback(async () => {
     if (generatorBusy || jobLaunchPending || frames.length === 0) {
       return;
     }
-    if (hasAnyFrameText) {
+    if (hasAnyFrameText && continueReviewStartIndex !== null) {
       setBatchRunChoiceAutoRender(true);
       setShowBatchRunChoiceModal(true);
       return;
     }
-    await queueBatchRun({ force: true, startFrameIndex: 0, renderAfterComplete: true });
+    await queueFullRender({ forceText: !hasAnyFrameText, startFrameIndex: 0 });
   }, [
+    continueReviewStartIndex,
     frames.length,
     generatorBusy,
     hasAnyFrameText,
     jobLaunchPending,
-    queueBatchRun,
+    queueFullRender,
   ]);
 
   function setProjectDirtyState(dirty: boolean) {
@@ -471,7 +487,9 @@ export function EditorWorkspacePage({
     if (currentFrame !== null && currentFrame > 0) {
       return currentFrame - 1;
     }
-    const frameMatch = /frame\s+(\d+)(?:\s*-\s*(\d+))?\s*\/\s*(\d+)/i.exec(event.message ?? "");
+    const messageText =
+      typeof event.message === "string" ? event.message : "";
+    const frameMatch = /frame\s+(\d+)(?:\s*-\s*(\d+))?\s*\/\s*(\d+)/i.exec(messageText);
     if (!frameMatch) {
       return null;
     }
@@ -585,7 +603,7 @@ export function EditorWorkspacePage({
         }
         if (["1", "2", "3", "4"].includes(e.key)) {
           e.preventDefault();
-          const tabs: RibbonTab[] = ["home", "import", "tool", "settings"];
+          const tabs: RibbonTab[] = ["home", "tool", "settings"];
           setActiveTab(tabs[parseInt(e.key) - 1]);
           return;
         }
@@ -628,6 +646,9 @@ export function EditorWorkspacePage({
   }, [frameContextMenu]);
 
   const shouldVirtualizeFrameList = frames.length >= VIRTUALIZED_FRAME_THRESHOLD;
+  const completedFrameIndices = useMemo<ReadonlySet<number>>(() => {
+    return new Set(frames.filter((f) => f.text && f.text.length > 0).map((f) => f.index));
+  }, [frames]);
 
   return (
     <section className="page page-editor">
@@ -643,9 +664,9 @@ export function EditorWorkspacePage({
         jobLaunchPending={jobLaunchPending}
         currentProcessingFrameIndex={currentProcessingFrameIndex}
         totalProcessingFrames={totalProcessingFrames}
-        batchRunLabel={batchRunLabel}
-        hasAnyFrameText={hasAnyFrameText}
-        canRenderVideo={canRenderVideo}
+        pipelineStage={pipelineStage}
+        avgFrameTime={avgFrameTime}
+        batchStartTime={batchStartTime}
         ttsPlaying={ttsPlaying}
         isPreviewMode={isPreviewMode}
         tools={tools}
@@ -662,8 +683,10 @@ export function EditorWorkspacePage({
         onCloseProject={() => void handleCloseProject()}
         onToggleTtsCombined={() => toggleTtsCombined()}
         onRunBatch={() => void handleRunBatch()}
-        onRunAllThenRender={() => void handleRunAllThenRender()}
-        onOpenRenderModal={() => setShowRenderSettingsModal(true)}
+        onRenderFull={() => void handleRenderFull()}
+        canRenderVideo={canRenderVideo}
+        errorFrameCount={errorFrameCount}
+        onRetryFailed={() => void handleRetryFailed()}
       />
 
 
@@ -734,7 +757,9 @@ export function EditorWorkspacePage({
                 frames={frames}
                 selectedFrameIndex={selectedFrameIndex}
                 processingFrameIndex={processingFrameIndices}
+                completedFrameIndex={completedFrameIndices}
                 hasActiveProcessingJob={activeJobId !== null || jobLaunchPending}
+                currentProcessingFrameIndex={currentProcessingFrameIndex}
                 frameImageAspectWarnings={frameImageAspectWarnings}
                 ttsPlaying={ttsPlaying}
                 highlightedFrameIndex={highlightedFrameIndex}
@@ -757,7 +782,9 @@ export function EditorWorkspacePage({
                 frames={frames}
                 selectedFrameIndex={selectedFrameIndex}
                 processingFrameIndex={processingFrameIndices}
+                completedFrameIndex={completedFrameIndices}
                 hasActiveProcessingJob={activeJobId !== null || jobLaunchPending}
+                currentProcessingFrameIndex={currentProcessingFrameIndex}
                 frameImageAspectWarnings={frameImageAspectWarnings}
                 ttsPlaying={ttsPlaying}
                 highlightedFrameIndex={highlightedFrameIndex}
@@ -851,19 +878,15 @@ export function EditorWorkspacePage({
         availableModels={availableModels}
         aiSettingsLoading={aiSettingsLoading}
         aiSettingsSaving={aiSettingsSaving}
-        aiSettingsTesting={aiSettingsTesting}
-        aiTransportInfo={aiTransportInfo}
-        aiModelsStatus={aiModelsStatus}
-        aiModelsStatusTone={aiModelsStatusTone}
-        aiConnecting={aiConnecting}
-        aiTestResult={aiTestResult}
-        aiSettingsSaveBlockReason={aiSettingsSaveBlockReason}
-        handleAISettingsFieldChange={handleAISettingsFieldChange}
-        handleMemoryRagFieldChange={handleMemoryRagFieldChange}
         handleAIModelFieldChange={handleAIModelFieldChange}
-        handleConnectProvider={handleConnectProvider}
         handleSaveAISettings={handleSaveAISettings}
-        handleTestAISettings={handleTestAISettings}
+        copilotAccounts={copilotAccounts}
+        copilotAccountsLoading={copilotAccountsLoading}
+        copilotAccountsSaving={copilotAccountsSaving}
+        handleAddCopilotAccount={handleAddCopilotAccount}
+        handleUpdateCopilotAccount={handleUpdateCopilotAccount}
+        handleRemoveCopilotAccount={handleRemoveCopilotAccount}
+        handleSaveCopilotAccounts={handleSaveCopilotAccounts}
         frameDeletePending={frameDeletePending}
         setFrameDeletePending={setFrameDeletePending}
         confirmDeleteFrame={confirmDeleteFrame}
@@ -879,16 +902,7 @@ export function EditorWorkspacePage({
         batchRunChoiceAutoRender={batchRunChoiceAutoRender}
         continueReviewStartIndex={continueReviewStartIndex}
         queueBatchRun={queueBatchRun}
-      />
-
-      <ProcessingProgressBar
-        progress={
-          totalProcessingFrames > 0
-            ? ((currentProcessingFrameIndex ?? 0) / totalProcessingFrames) * 100
-            : 0
-        }
-        message={statusText}
-        isActive={generatorBusy && statusText !== STATUS_IDLE}
+        queueFullRender={queueFullRender}
       />
 
 

@@ -33,9 +33,9 @@
   /* Text Colors */
   --text-primary: #f3efe9;
   --text-secondary: #a8a29e;
-  --text-tertiary: #666;
+  --text-tertiary: #8a8580; /* WCAG AA: ~5.5:1 trên #0f0e0c */
   --text-inverse: #0b0c0e;
-  --text-label: rgba(255, 255, 255, 0.36);
+  --text-label: rgba(255, 255, 255, 0.45); /* Tăng từ 0.36 → 0.45 cho small text */
   --text-subtle: rgba(255, 255, 255, 0.56);
 
   /* Semantic Colors */
@@ -62,9 +62,23 @@
   --border-accent: rgba(217, 119, 87, 0.5);
   --border-soft: rgba(255, 255, 255, 0.12);
 
+  /* Semantic States */
+  --surface-disabled: rgba(255, 255, 255, 0.02);
+  --surface-readonly: rgba(255, 255, 255, 0.03);
+  --text-link: var(--accent-primary);
+  --text-link-hover: var(--accent-hover);
+  --text-on-accent: #ffffff;
+  --text-disabled: rgba(255, 255, 255, 0.25);
+  --border-focus: rgba(var(--accent-rgb), 0.5);
+  --border-error: var(--error);
+  --border-disabled: rgba(255, 255, 255, 0.03);
+  --overlay-backdrop: rgba(0, 0, 0, 0.5);
+  --overlay-backdrop-light: rgba(45, 42, 38, 0.28);
+
   /* ========== Typography ========== */
 
-  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Source Serif 4", "Georgia", serif;
+  --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Consolas", monospace;
 
   /* Font Sizes */
@@ -76,13 +90,37 @@
   --text-2xl: 28px;
   --text-display: 40px;
 
+  /* Heading Sizes */
+  --text-h1: 28px;
+  --text-h2: 22px;
+  --text-h3: 18px;
+  --text-h4: 16px;
+  --text-h5: 14px;
+  --text-h6: 12px;
+
   /* Line Heights */
   --leading-tight: 1.1;
   --leading-snug: 1.3;
   --leading-normal: 1.5;
   --leading-relaxed: 1.6;
+  --leading-h1: 1.15;
+  --leading-h2: 1.2;
+  --leading-h3: 1.25;
+  --leading-h4: 1.3;
+
+  /* Letter Spacing */
+  --tracking-tight: -0.04em;
+  --tracking-h1: -0.04em;
+  --tracking-h2: -0.03em;
+  --tracking-h3: -0.02em;
+  --tracking-h4: -0.01em;
+  --tracking-normal: 0;
+  --tracking-wide: 0.05em;
+  --tracking-wider: 0.1em;
+  --tracking-widest: 0.15em;
 
   /* Font Weights */
+  --font-light: 300;
   --font-normal: 400;
   --font-medium: 500;
   --font-semibold: 600;
@@ -110,6 +148,11 @@
   --radius-xl: 18px;
   --radius-full: 9999px;
 
+  /* Radius aliases — dùng cho ngữ cảnh cụ thể */
+  --radius-control: 14px;   /* Nút, input, chip */
+  --radius-card: 16px;      /* Card, panel nhỏ */
+  --radius-surface: 18px;   /* Surface lớn (hero, editor sheet) */
+
   /* ========== Shadows ========== */
 
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.1);
@@ -121,6 +164,20 @@
   --shadow-surface: 0 18px 42px rgba(0, 0, 0, 0.34);
   --shadow-floating: 0 22px 56px rgba(0, 0, 0, 0.42);
   --shadow-focus: 0 0 0 3px rgba(var(--accent-rgb), 0.2);
+
+  /* ========== Icon Sizes ========== */
+
+  --icon-xs: 12px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --icon-xl: 24px;
+
+  /* ========== Focus Ring ========== */
+
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --focus-ring-color: rgba(var(--accent-rgb), 0.5);
 
   /* ========== Transitions ========== */
 
@@ -139,10 +196,11 @@
   --z-base: 0;
   --z-dropdown: 100;
   --z-sticky: 200;
-  --z-overlay: 1000;
-  --z-modal: 1100;
-  --z-toast: 2000;
-  --z-tooltip: 3000;
+  --z-overlay: 300;       /* Modal overlay */
+  --z-modal: 400;         /* Modal panel */
+  --z-toast: 500;
+  --z-tooltip: 600;
+  --z-critical: 9999;     /* System-level (window drag, v.v.) */
 
   /* ========== Scrollbar ========== */
 
@@ -222,6 +280,19 @@
   --border-strong: rgba(45, 42, 38, 0.16);
   --border-accent: rgba(168, 107, 82, 0.38);
   --border-soft: rgba(45, 42, 38, 0.1);
+
+  /* Semantic States — Light */
+  --surface-disabled: rgba(45, 42, 38, 0.02);
+  --surface-readonly: rgba(45, 42, 38, 0.03);
+  --text-link: var(--accent-primary);
+  --text-link-hover: var(--accent-hover);
+  --text-on-accent: #ffffff;
+  --text-disabled: rgba(61, 58, 54, 0.3);
+  --border-focus: rgba(var(--accent-rgb), 0.5);
+  --border-error: var(--error);
+  --border-disabled: rgba(45, 42, 38, 0.03);
+  --overlay-backdrop: rgba(45, 42, 38, 0.28);
+  --overlay-backdrop-light: rgba(45, 42, 38, 0.15);
 
   --shadow-sm: 0 1px 3px rgba(45, 42, 38, 0.05);
   --shadow-md: 0 4px 12px rgba(45, 42, 38, 0.06);

@@ -2,7 +2,12 @@ import { Button, ConfirmModal, Modal } from "../../components/ui";
 import { RenderSettingsModal } from "../../features/render/RenderSettingsModal";
 import { StoryMemoryModal } from "../../features/storyMemory/StoryMemoryModal";
 import { TtsModal } from "../../features/tts/TtsModal";
-import type { Frame, AISettings, AIModelRoles, AISettingsTestResult, MemoryRagSettings } from "./editorTypes";
+import type {
+  Frame,
+  AISettings,
+  AIModelRoles,
+  CopilotAccount,
+} from "./editorTypes";
 import { EditorAISettingsModal } from "./EditorAISettingsModal";
 
 type RenderVideoProgressDetail = {
@@ -49,19 +54,18 @@ type EditorWorkspaceModalsProps = {
   availableModels: string[];
   aiSettingsLoading: boolean;
   aiSettingsSaving: boolean;
-  aiSettingsTesting: boolean;
-  aiTransportInfo: string | null;
-  aiModelsStatus: string;
-  aiModelsStatusTone: "neutral" | "success" | "error";
-  aiConnecting: boolean;
-  aiTestResult: AISettingsTestResult | null;
-  aiSettingsSaveBlockReason: string | null;
-  handleAISettingsFieldChange: <K extends "provider_name" | "base_url" | "api_key" | "transport_override" | "fallback_model" | "auto_fallback" | "reviewer_max_chars">(field: K, value: AISettings[K]) => void;
-  handleMemoryRagFieldChange: <K extends keyof MemoryRagSettings>(field: K, value: MemoryRagSettings[K]) => void;
   handleAIModelFieldChange: (field: keyof AIModelRoles, value: string) => void;
-  handleConnectProvider: () => Promise<void>;
-  handleSaveAISettings: (saveBlockReason: string | null) => Promise<void>;
-  handleTestAISettings: () => Promise<void>;
+  handleSaveAISettings: () => Promise<void>;
+  copilotAccounts: CopilotAccount[];
+  copilotAccountsLoading: boolean;
+  copilotAccountsSaving: boolean;
+  handleAddCopilotAccount: () => void;
+  handleUpdateCopilotAccount: (
+    id: string,
+    patch: Partial<Pick<CopilotAccount, "label" | "email" | "password">>,
+  ) => void;
+  handleRemoveCopilotAccount: (id: string) => void;
+  handleSaveCopilotAccounts: () => Promise<void>;
   frameDeletePending: number | null;
   setFrameDeletePending: React.Dispatch<React.SetStateAction<number | null>>;
   confirmDeleteFrame: () => Promise<void>;
@@ -82,6 +86,7 @@ type EditorWorkspaceModalsProps = {
     startFrameIndex?: number;
     renderAfterComplete?: boolean;
   }) => Promise<void>;
+  queueFullRender: (options?: { forceText?: boolean; startFrameIndex?: number }) => Promise<void>;
 };
 
 function getRenderFrameNumber(detail: RenderVideoProgressDetail): number | null {
@@ -154,7 +159,7 @@ export function buildRenderVideoProgressDetailText(detail: RenderVideoProgressDe
     return `${frameText ? `Đang xử lý ${frameText}. ` : ""}${counters ? `TTS: ${counters}.` : ""}`;
   }
 
-  return detail.message ?? "";
+  return typeof detail.message === "string" ? detail.message : "";
 }
 
 export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
@@ -178,19 +183,15 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     availableModels,
     aiSettingsLoading,
     aiSettingsSaving,
-    aiSettingsTesting,
-    aiTransportInfo,
-    aiModelsStatus,
-    aiModelsStatusTone,
-    aiConnecting,
-    aiTestResult,
-    aiSettingsSaveBlockReason,
-    handleAISettingsFieldChange,
-    handleMemoryRagFieldChange,
     handleAIModelFieldChange,
-    handleConnectProvider,
     handleSaveAISettings,
-    handleTestAISettings,
+    copilotAccounts,
+    copilotAccountsLoading,
+    copilotAccountsSaving,
+    handleAddCopilotAccount,
+    handleUpdateCopilotAccount,
+    handleRemoveCopilotAccount,
+    handleSaveCopilotAccounts,
     frameDeletePending,
     setFrameDeletePending,
     confirmDeleteFrame,
@@ -206,11 +207,19 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     batchRunChoiceAutoRender,
     continueReviewStartIndex,
     queueBatchRun,
+    queueFullRender,
   } = props;
 
   const runBatchFromChoice = (options: { continueReview?: boolean; force?: boolean; startFrameIndex?: number }) => {
     setShowBatchRunChoiceModal(false);
-    void queueBatchRun({ ...options, renderAfterComplete: batchRunChoiceAutoRender });
+    if (batchRunChoiceAutoRender) {
+      void queueFullRender({
+        forceText: options.force ?? false,
+        startFrameIndex: options.continueReview ? (continueReviewStartIndex ?? 0) : (options.startFrameIndex ?? 0),
+      });
+      return;
+    }
+    void queueBatchRun(options);
   };
   const renderVideoDetailText = buildRenderVideoProgressDetailText(renderVideoJob?.detail);
 
@@ -288,19 +297,15 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         availableModels={availableModels}
         aiSettingsLoading={aiSettingsLoading}
         aiSettingsSaving={aiSettingsSaving}
-        aiSettingsTesting={aiSettingsTesting}
-        aiTransportInfo={aiTransportInfo}
-        aiModelsStatus={aiModelsStatus}
-        aiModelsStatusTone={aiModelsStatusTone}
-        aiConnecting={aiConnecting}
-        aiTestResult={aiTestResult}
-        aiSettingsSaveBlockReason={aiSettingsSaveBlockReason}
-        onFieldChange={handleAISettingsFieldChange}
-        onMemoryRagFieldChange={handleMemoryRagFieldChange}
         onModelFieldChange={handleAIModelFieldChange}
-        onConnectProvider={() => void handleConnectProvider()}
-        onSave={() => void handleSaveAISettings(aiSettingsSaveBlockReason)}
-        onTest={() => void handleTestAISettings()}
+        onSave={() => void handleSaveAISettings()}
+        copilotAccounts={copilotAccounts}
+        copilotAccountsLoading={copilotAccountsLoading}
+        copilotAccountsSaving={copilotAccountsSaving}
+        onAddCopilotAccount={handleAddCopilotAccount}
+        onUpdateCopilotAccount={handleUpdateCopilotAccount}
+        onRemoveCopilotAccount={handleRemoveCopilotAccount}
+        onSaveCopilotAccounts={() => void handleSaveCopilotAccounts()}
       />
 
       <ConfirmModal
@@ -347,7 +352,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
       >
         <div className="modal-header">
           <h2 id="batch-run-choice-title">
-            {batchRunChoiceAutoRender ? "Run all với project đã có dữ liệu" : "Project đã có dữ liệu"}
+            {batchRunChoiceAutoRender ? "Run với project đã có dữ liệu" : "Project đã có dữ liệu"}
           </h2>
           <button
             type="button"

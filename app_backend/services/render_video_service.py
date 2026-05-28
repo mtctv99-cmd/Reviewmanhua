@@ -557,6 +557,7 @@ class RenderVideoService:
         stamp: str,
         engine: str,
         on_progress: ProgressCb | None = None,
+        cancel_check=None,
     ) -> dict[str, Any]:
         def prog(msg: str, pct: int, detail: dict[str, Any] | None = None) -> None:
             if on_progress:
@@ -584,6 +585,8 @@ class RenderVideoService:
 
         valid_count = 0
         for fr in frames:
+            if cancel_check and cancel_check():
+                return {"status": "cancelled", "message": "Đã dừng render video."}
             idx = int(fr.get("index", 0))
             text = (fr.get("text") or "").strip()
             pst = fr.get("pipeline_state") or {}
@@ -636,6 +639,9 @@ class RenderVideoService:
                 "Không có khung hợp lệ: cần ảnh (hoặc video), chữ, và file TTS. "
                 f"Đã bỏ qua: {len(skipped)} khung."
             )
+
+        if cancel_check and cancel_check():
+            return {"status": "cancelled", "message": "Đã dừng render video."}
 
         out_dir = root / "render"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -733,6 +739,97 @@ class RenderVideoService:
             "auto_zoom": auto_zoom_count,
         }
 
+    def render_review_agent_plan(
+        self,
+        render_plan: dict[str, Any],
+        output_file: Path,
+        on_progress: ProgressCb | None = None,
+    ) -> dict[str, Any]:
+        ffmpeg = resolve_ffmpeg_bin()
+        ffprobe = resolve_ffprobe_bin()
+        enc_name, _ = video_encoder_args(ffmpeg)
+        rt = Settings.load_render_tool_defaults()
+        frame_silence_seconds = float(
+            rt.get("frame_silence_seconds") or DEFAULT_FRAME_SILENCE_SECONDS
+        )
+        root = self._project_root()
+        work_root = root / "review_agent_render_work" / output_file.stem
+        work_root.mkdir(parents=True, exist_ok=True)
+
+        segment_paths: list[Path] = []
+        skipped: list[dict[str, Any]] = []
+        clips = list(render_plan.get("clips") or [])
+        if not clips:
+            raise ValueError("Render plan Review Agent không có clip.")
+
+        for index, clip in enumerate(clips, start=1):
+            audio_path = root / str(clip.get("audio_path") or "")
+            media_frames = list(clip.get("media_frames") or [])
+            media_path = Path(
+                str((media_frames[0] if media_frames else {}).get("media_path") or "")
+            )
+            if not audio_path.is_file():
+                skipped.append({"segment_id": clip.get("segment_id"), "reason": "audio_missing"})
+                continue
+            if not media_path.is_file():
+                skipped.append({"segment_id": clip.get("segment_id"), "reason": "media_missing"})
+                continue
+            segment_file = work_root / f"segment_{index:04d}.mp4"
+            if on_progress:
+                on_progress(
+                    f"Dựng Review Agent clip {index}/{len(clips)}…",
+                    40 + int((index / max(1, len(clips))) * 45),
+                    {
+                        "phase": "review_render_segments",
+                        "stage": "ffmpeg_segment",
+                        "current": index,
+                        "total": len(clips),
+                        "segment_id": clip.get("segment_id"),
+                    },
+                )
+            _build_segment_blur_contain(
+                ffmpeg,
+                media_path,
+                audio_path,
+                segment_file,
+                _infer_auto_zoom_center(media_path),
+                frame_silence_seconds,
+            )
+            segment_paths.append(segment_file)
+
+        if not segment_paths:
+            raise ValueError(f"Không có clip Review Agent hợp lệ. Đã bỏ qua: {len(skipped)} clip.")
+
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+        if on_progress:
+            on_progress(
+                "Đang ghép video Review Agent…",
+                90,
+                {
+                    "phase": "review_render_concat",
+                    "stage": "ffmpeg_concat",
+                    "segments": len(segment_paths),
+                    "skipped": len(skipped),
+                },
+            )
+        try:
+            if len(segment_paths) > MAX_XFADE_SEGMENTS:
+                _concat_simple(ffmpeg, segment_paths, output_file)
+            else:
+                _concat_xfade_acrossfade(ffmpeg, ffprobe, segment_paths, output_file, XFADE_SEC)
+        except Exception as first_exc:
+            logger.warning("review_agent_xfade_concat_failed fallback_simple: %s", first_exc)
+            _concat_simple(ffmpeg, segment_paths, output_file)
+
+        return {
+            "output_path": output_file.resolve().relative_to(root).as_posix(),
+            "absolute_path": str(output_file.resolve()),
+            "segments": len(segment_paths),
+            "skipped_clips": skipped,
+            "video_encoder": enc_name,
+            "frame_silence_seconds": frame_silence_seconds,
+        }
+
     async def run(self, on_progress: ProgressCb | None = None, cancel_check=None) -> dict[str, Any]:
         from app_backend.core.project_state_manager import ProjectStateManager
 
@@ -774,6 +871,9 @@ class RenderVideoService:
         state_manager.start_render(render_id, render_settings, total_frames)
 
         try:
+            if cancel_check and cancel_check():
+                return {"status": "cancelled", "message": "Đã dừng render video."}
+
             defaults = Settings.load_tts_tool_defaults()
             engine = str(defaults.get("engine") or "edge")
             voice_id = str(defaults.get("voice_id") or "").strip()
@@ -786,7 +886,11 @@ class RenderVideoService:
                 on_progress(
                     "Đang kiểm tra audio TTS đã có…",
                     5,
-                    {"phase": "tts", "stage": "tts_scan", "message": "Đang kiểm tra audio TTS đã có…"},
+                    {
+                        "phase": "tts",
+                        "stage": "tts_scan",
+                        "message": "Đang kiểm tra audio TTS đã có…",
+                    },
                 )
             tts_result = await self._tts.run(
                 mode="per_frame",
@@ -796,6 +900,11 @@ class RenderVideoService:
                 progress_callback=on_progress,
                 cancel_check=cancel_check,
             )
+            if isinstance(tts_result, dict) and tts_result.get("status") == "cancelled":
+                return tts_result
+            if cancel_check and cancel_check():
+                return {"status": "cancelled", "message": "Đã dừng render video."}
+
             if on_progress:
                 reused = int(tts_result.get("reused_existing") or 0)
                 generated = int(tts_result.get("generated") or 0)
@@ -818,7 +927,15 @@ class RenderVideoService:
                 )
 
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            result = await asyncio.to_thread(self._ffmpeg_stages, stamp, engine, on_progress)
+            result = await asyncio.to_thread(
+                self._ffmpeg_stages,
+                stamp,
+                engine,
+                on_progress,
+                cancel_check,
+            )
+            if result.get("status") == "cancelled":
+                return result
             result["tts"] = {
                 "reused_existing": tts_result.get("reused_existing", 0),
                 "generated": tts_result.get("generated", 0),
@@ -831,7 +948,7 @@ class RenderVideoService:
             output_duration = 0.0
 
             if output_path:
-                output_file = Path(output_path)
+                output_file = project_root / output_path
                 if output_file.exists():
                     output_size = output_file.stat().st_size
                     # Get duration from result or estimate

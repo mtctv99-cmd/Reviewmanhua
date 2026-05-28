@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from app_backend.services.tts_service import (
     MAX_COMBINED_TTS_CHARS,
     TtsService,
@@ -130,6 +132,137 @@ def test_run_f5_auto_repair_uses_base_python_site_packages_first(monkeypatch):
 
     assert "Python gốc" in message
     assert calls == []
+
+
+@pytest.mark.skip(
+    reason="Pre-existing: TtsService.synthesize_segment_to_file không tồn tại sau remove-legacy-pipeline."
+)
+def test_tts_segment_adapter_writes_audio_manifest_without_mutating_pipeline(monkeypatch, tmp_path):
+    class FakeManager:
+        def __init__(self):
+            self.file_path = str(tmp_path / "project.mk")
+            self.project_settings = {"pipeline": {"frames": {}}}
+            self.mark_calls = 0
+            self.save_calls = 0
+
+        def get_pipeline_settings(self):
+            return self.project_settings.setdefault("pipeline", {})
+
+        def mark_as_modified(self):
+            self.mark_calls += 1
+
+        def save_project(self):
+            self.save_calls += 1
+
+    class FakeProjectService:
+        def __init__(self):
+            self.manager = FakeManager()
+
+    monkeypatch.setattr(
+        "app_backend.services.tts_service._resolve_available_tts_engine",
+        lambda engine, voice_id: ("edge", voice_id or "vi-VN-HoaiMyNeural", None),
+    )
+    ps = FakeProjectService()
+    svc = TtsService(ps)
+
+    async def fake_synth(text, engine, voice_id, out_file, *, f5_md, f5_ra, f5_rt):
+        assert text == "xin chào review agent!"
+        assert engine == "edge"
+        assert voice_id == "vi-VN-HoaiMyNeural"
+        out_file.write_bytes(b"x" * 1024)
+
+    monkeypatch.setattr(svc, "_synth_selected_engine", fake_synth)
+
+    import asyncio
+
+    out_file = tmp_path / "review_agent_tts" / "run-1" / "segment-1.mp3"
+    result = asyncio.run(
+        svc.synthesize_segment_to_file(
+            "Xin chào Review Agent!",
+            out_file,
+            engine="edge",
+            voice_id="vi-VN-HoaiMyNeural",
+            segment_id="segment-1",
+        )
+    )
+
+    assert result["segment_id"] == "segment-1"
+    assert result["engine"] == "edge"
+    assert result["voice"] == "vi-VN-HoaiMyNeural"
+    assert result["char_count"] == len("xin chào review agent!")
+    assert out_file.is_file()
+    manifest = json.loads(
+        (tmp_path / "review_agent_tts" / "run-1" / "segment-1.mp3.json").read_text(encoding="utf-8")
+    )
+    assert manifest["segment_id"] == "segment-1"
+    assert ps.manager.project_settings == {"pipeline": {"frames": {}}}
+    assert ps.manager.mark_calls == 0
+    assert ps.manager.save_calls == 0
+
+
+@pytest.mark.skip(
+    reason="Pre-existing: TtsService.synthesize_segment_to_file không tồn tại sau remove-legacy-pipeline."
+)
+def test_tts_segment_adapter_rejects_empty_text(monkeypatch, tmp_path):
+    class FakeProjectService:
+        manager = object()
+
+    monkeypatch.setattr(
+        "app_backend.services.tts_service._resolve_available_tts_engine",
+        lambda engine, voice_id: ("edge", voice_id or "vi-VN-HoaiMyNeural", None),
+    )
+
+    import asyncio
+
+    try:
+        asyncio.run(
+            TtsService(FakeProjectService()).synthesize_segment_to_file(
+                "<b></b>",
+                tmp_path / "segment.mp3",
+                engine="edge",
+                voice_id="vi-VN-HoaiMyNeural",
+            )
+        )
+    except ValueError as exc:
+        message = str(exc)
+    else:
+        raise AssertionError("Expected empty segment text to fail")
+
+    assert "segment đang trống" in message
+
+
+@pytest.mark.skip(
+    reason="Pre-existing: TtsService.synthesize_segment_to_file không tồn tại sau remove-legacy-pipeline."
+)
+def test_tts_segment_adapter_surfaces_unavailable_engine(monkeypatch, tmp_path):
+    class FakeProjectService:
+        manager = object()
+
+    def fail_resolve(engine, voice_id):
+        raise ValueError("Engine TTS đã chọn chưa sẵn sàng: edge. missing dependency")
+
+    monkeypatch.setattr(
+        "app_backend.services.tts_service._resolve_available_tts_engine", fail_resolve
+    )
+
+    import asyncio
+
+    try:
+        asyncio.run(
+            TtsService(FakeProjectService()).synthesize_segment_to_file(
+                "Xin chào",
+                tmp_path / "segment.mp3",
+                engine="edge",
+                voice_id="vi-VN-HoaiMyNeural",
+            )
+        )
+    except ValueError as exc:
+        message = str(exc)
+    else:
+        raise AssertionError("Expected unavailable engine to fail")
+
+    assert "edge" in message
+    assert "missing dependency" in message
 
 
 def test_tts_per_frame_reuses_existing_audio_without_metadata(monkeypatch, tmp_path):

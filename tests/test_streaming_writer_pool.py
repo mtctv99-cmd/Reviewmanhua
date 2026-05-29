@@ -86,13 +86,13 @@ def test_writer_fallback_publishes_frame_completed_and_updates_context():
 
     updated_ctx, narrations = asyncio.run(run())
 
-    assert narrations == ["Khung này Thanh niên bước vào đại sảnh."]
-    assert updated_ctx.recent_narrations[0] == "Khung này Thanh niên bước vào đại sảnh."
+    assert narrations == ["Thanh niên bước vào đại sảnh."]
+    assert updated_ctx.recent_narrations[0] == "Thanh niên bước vào đại sảnh."
     assert event_hub.events
     event, payload = event_hub.events[0]
     assert event == "streaming_pipeline.frame.completed"
     assert payload["frame_index"] == 7
-    assert payload["narration_text"] == "Khung này Thanh niên bước vào đại sảnh."
+    assert payload["narration_text"] == "Thanh niên bước vào đại sảnh."
 
 
 def test_writer_pause_does_not_fallback_or_publish_frame_completed():

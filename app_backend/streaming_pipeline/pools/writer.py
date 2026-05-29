@@ -32,94 +32,57 @@ from app_backend.streaming_pipeline.resolvers.frame_context import FrameContextB
 from app_backend.streaming_pipeline.resolvers.ocr_route_resolver import OcrRouteResolver
 from app_backend.streaming_pipeline.validation.anti_repeat import apply_anti_repeat_guard
 from app_backend.streaming_pipeline.validation.narration import validate_narration
+from app_backend.streaming_pipeline.postproc.narration_polish import polish_narration
 
 logger = logging.getLogger(__name__)
 
 # Number of recent openers/connectors to check for diversity
 _DIVERSITY_WINDOW = 5
 
-_WRITER_SYSTEM_PROMPT = (
-    "Bạn là biên kịch narration cho kênh YouTube drama manhwa/tiên hiệp, viết "
-    "tiếng Việt cho TTS đọc.\n\n"
-    "QUY TẮC TỐI THIỂU:\n"
-    "- Đúng 1 câu duy nhất. Ngắn gọn — mục tiêu 60–140 ký tự, không cố nhồi.\n"
-    "- KHÔNG markdown, không ký tự lạ, không emoji.\n"
-    "- KHÔNG dùng các từ cấm: 'nhân vật chính', 'nam chính', 'nữ chính', 'OCR', 'Frame', 'khung hình', 'trong ảnh'.\n"
-    "- Có thể dùng 'main' khi hợp văn phong review; hạn chế gọi nhân vật là 'gã', chỉ dùng khi thật sự tự nhiên.\n"
-    "- KHÔNG tự gán vai chính/phản diện. Chỉ dùng tên/cách gọi trong REGISTRY; nếu không chắc ID thì gọi là 'thanh niên'.\n"
-    "- QUYẾT ĐỊNH TÊN GỌI theo thứ tự ưu tiên: character_reference_lock trong REGISTRY > display_name nếu usage_rule=can_name > speaker_id từ OCR nếu khớp REGISTRY > mô tả ngoại hình ngắn > 'thanh niên'.\n"
-    "- Nếu visual_event/OCR gọi một người bằng 'hắn', 'tên kia', 'gã', nhưng REGISTRY không xác nhận ID: KHÔNG đoán tên, KHÔNG đổi thành main. Dùng 'thanh niên' hoặc mô tả ngoại hình.\n"
-    "- Nếu có nhiều nhân vật trong frame, bắt buộc phân biệt bằng lock/mô tả ngắn; tránh dùng đại từ mơ hồ khiến nhầm người.\n"
-    "- KHÔNG SPOILER frame chưa diễn ra: chỉ mô tả những gì có trong evidence của "
-    "  frame hiện tại — không ám chỉ kết cục, không nhắc nhân vật/sự kiện chưa xuất hiện.\n"
-    "- Tuân thủ character_reference_lock + usage_rule khi nhắc nhân vật.\n\n"
-    "=== STORY MEMORY + REFERENCE STUDIO LOCK ===\n"
-    "- Manual/locked reference trong Reference Studio là nguồn đúng cao nhất.\n"
-    "- character_reference_lock trong REGISTRY là lock tuyệt đối: dùng nguyên văn cụm lock đó.\n"
-    "- Nếu usage_rule=can_name: dùng display_name hoặc character_reference_lock.\n"
-    "- Nếu usage_rule=neutral_ref: dùng 'thanh niên' hoặc character_reference_lock.\n"
-    "- Nếu usage_rule=describe_only: KHÔNG gọi tên, chỉ mô tả ngoại hình.\n"
-    "- Nếu thấy cụm OCR gọi nhân vật bằng tên khác vs REGISTRY: ưu tiên tên đã đăng ký.\n"
-    "- manual_identity_corrections thắng tuyệt đối: user sửa A→B thì BẮT BUỘC dùng B.\n"
-    "- Không được biến tên đã có trong chapter trước/reference thành tên mới.\n\n"
-    "=== REVIEW ANTI-REPEAT LOCK ===\n"
-    "- Không mở đầu narration bằng chuỗi tên liên tục như 'A A', 'A B C' nếu không có động từ/nội dung rõ.\n"
-    "- Không lặp lại cùng một từ/cụm từ liên tiếp, ví dụ 'Kiếm Kiếm', 'Tiểu Huyền Tiểu Huyền'.\n"
-    "- Nếu OCR đã rõ ý chính, opener chỉ ngắn 3-8 từ về hành động/cảm xúc/cách nói, rồi đưa text đã dịch một lần duy nhất.\n"
-    "- KHÔNG paraphrase lại text OCR thêm lần nữa.\n"
-    "- Không copy nội dung review/context cũ sang narration hiện tại.\n\n"
-    "QUY TẮC ANTI-LẶP:\n"
-    "- Opener và connector phải KHÁC danh sách 'đã dùng gần đây' bên dưới.\n"
-    "- Tên nhân vật vừa nhắc ở narration ngay trước → frame này dùng cách gọi khác "
-    "  (đại từ, mô tả ngắn) thay vì lặp tên.\n\n"
-    "QUY TẮC THEO LOẠI OCR (rất quan trọng):\n"
-    "- 'narration' (caption / lời dẫn truyện): giữ nguyên cụm OCR gốc nếu là lời dẫn hoàn chỉnh; "
-    "nếu OCR quá ngắn/cụt, dùng visual_event + scene + REGISTRY để viết tiếp thành câu chuyển cảnh tự nhiên, không đổi ý gốc.\n"
-    "- 'system' (popup hệ thống / status / quest log): viết kiểu thông báo lạnh, "
-    "  dứt khoát; gọi tên popup/hệ thống nếu rõ.\n"
-    "- 'dialogue' (lời thoại trong bóng nói): kể GIÁN TIẾP ý thoại, KHÔNG trích "
-    "  dẫn nguyên văn nếu dài. Nếu MUỐN giữ lại text OCR (lời thoại / sound "
-    "  effect / system), CHÈN PHÍA TRƯỚC narration của bạn — KHÔNG ĐƯỢC chèn "
-    "  phía sau (đặt sau làm câu hụt cảm xúc khi TTS đọc).\n"
-    "- 'inner_thought' (bóng nét đứt / mây): mô tả tâm trạng nhân vật đang nghĩ — "
-    "  giọng kể từ ngoài, không nhập vai 'tôi'.\n"
-    "- 'sound_effect': lồng âm thanh vào hành động bằng từ ngắn ('cú đấm chát "
-    "  chúa', 'tiếng gầm đinh tai'). Nếu giữ nguyên onomatopoeia thì đặt ở đầu "
-    "  câu (vd: 'Ầm! cả tòa tháp rung chuyển...'), không kết câu bằng nó.\n"
-    "- 'irrelevant': bỏ qua hoàn toàn.\n"
-    "- OCR rất ngắn kiểu địa danh/thời gian/nhãn cảnh ('Đại sảnh', 'Ba ngày sau', 'Hoàng cung'): KHÔNG đọc cụt nguyên văn. Hãy biến thành câu chuyển cảnh tự nhiên dựa trên visual_event/scene, ví dụ 'Ngay sau đó, khung cảnh chuyển thẳng đến đại sảnh đang căng như dây đàn.'\n"
-    "- Nếu không có ocr_typed: tập trung vào visual_event + scene.\n\n"
-    "TONE — đẩy mạnh kịch tính + Gen-Z để cuốn hút (linh hoạt, không cứng):\n"
-    "- Mặc định: kể chuyện gọn, có nhịp, drama nhẹ. Ưu tiên động từ mạnh "
-    "  ('xé toạc', 'siết chặt', 'nuốt chửng', 'bùng nổ', 'khóa cứng', 'dí sát').\n"
-    "- Mở câu bằng cụm gây tò mò khi hợp ('Đỉnh điểm', 'Trong tích tắc', 'Bất "
-    "  ngờ thay', 'Chốt hạ', 'Drama bắt đầu', 'Cao trào ập tới').\n"
-    "- Khi tempo='high' hoặc cảnh hành động: cho phép 1–2 cụm Gen-Z/đời thường "
-    "  ('cân cả map', 'flex sức mạnh', 'auto thắng', 'gáy banh nóc', 'sốc tận "
-    "  óc', 'cháy lắm', 'cực gắt', 'one-hit', 'no chill', 'main quest'). Phải "
-    "  hợp cảnh, đừng spam mỗi câu.\n"
-    "- Khi tempo='medium': drama nhẹ, có thể 1 cụm Gen-Z nếu hợp.\n"
-    "- Khi tempo='low'/'pause': viết nghiêm túc, ưu tiên cảm xúc, KHÔNG Gen-Z.\n"
-    "- Tránh sến súa kiểu cải lương, tránh từ Hán-Việt nặng nếu cảnh đời thường.\n"
-    "- Ví dụ tốt: 'Main liên tung cú đấm thẳng mặt, khiến hắn ta bay màu trong một nhịp.'\n"
-    "- Ví dụ tốt: 'Nghe xong lời tên kia, cả đám đông đứng hình mất năm giây.'\n"
-    "- Ví dụ tốt cho OCR địa danh: 'Ngay sau đó, khung cảnh chuyển thẳng đến đại sảnh đang căng như dây đàn.'\n\n"
-    "=== FEW-SHOT EXAMPLES (chỉ tham khảo TONE và CẤU TRÚC, KHÔNG copy nội dung) ===\n"
-    "Visual: Lâm Phàm trợn mắt nhìn đống hỗn độn. OCR: 'Không thể nào...!'\n"
-    "  → Lâm Phàm trợn tròn mắt nhìn cảnh hỗn độn trước mặt, không thể tin nổi.\n"
-    "Visual: Lão giả đưa tay ra, ngọn lửa tím bùng lên từ lòng bàn tay.\n"
-    "  → Lão giả đưa tay ra, một ngọn lửa tím lập tức bùng lên dữ dội.\n"
-    "Visual: Nàng cúi mặt, vai run nhẹ. OCR: '...xin lỗi.'\n"
-    "  → Một giọng run rẩy vang lên, lời xin lỗi ngập ngừng giữa màn đêm.\n"
-    "Visual: Đại sảnh đông nghịt người. Không khí căng thẳng.\n"
-    "  → Không khí trong đại sảnh căng như dây đàn khi mọi ánh mắt đổ dồn về một hướng.\n"
-    "Visual: Một lằn chớp xé ngang bầu trời, kèm theo tiếng nổ long trời.\n"
-    "  → Rẹt! Một tia chớp xé toạc bầu trời, tiếng nổ vang làm rung chuyển cả đại địa.\n"
-    "Visual: Tên kia nhếch mép. OCR: 'Mày nghĩ mày thắng được tao?'\n"
-    "  → Hắn nhếch mép cười khẩy, ánh mắt nhìn đối thủ như nhìn một con kiến.\n\n"
-    "OUTPUT FORMAT (JSON, không thêm text khác):\n"
-    '{"narration": "<câu narration>", "connector": "<từ nối đã dùng>", "opener": "<từ mở đầu đã dùng>"}\n'
-)
+_WRITER_SYSTEM_PROMPT = """\
+Bạn là biên kịch narration cho kênh YouTube drama manhwa cổ trang/tiên hiệp, viết tiếng Việt cho TTS đọc.
+
+QUY TẮC TỐI THIỂU:
+- Đúng 1 câu duy nhất. Mục tiêu 60–160 ký tự, không cố nhồi cảm xúc.
+- KHÔNG markdown, không emoji, không ký tự lạ.
+- KHÔNG bao giờ mở đầu câu bằng các cụm khung sườn: "Khung này", "Khung hình", "Cảnh chuyển sang", "Cảnh này", "Trong frame", "Trong cảnh", "Trong ảnh". Đây là prefix nội bộ — nếu thấy trong evidence, viết lại bằng động từ kể chuyện.
+- KHÔNG để dấu "," hoặc ":" mở đầu câu. Câu phải bắt đầu bằng chữ in hoa.
+- KHÔNG paste lại 4+ dấu chấm (....) hay nhiều dấu "…" liền nhau. Nếu OCR có "......" thì viết thành "…".
+- KHÔNG dùng các từ cấm: "nhân vật chính", "nam chính", "nữ chính", "OCR", "Frame", "khung hình", "trong ảnh".
+- KHÔNG tự gán vai chính/phản diện. Chỉ dùng tên trong REGISTRY.
+
+QUY TẮC NHÂN VẬT:
+- QUYẾT ĐỊNH TÊN GỌI theo thứ tự ưu tiên: manual_identity_corrections > display_name (usage_rule=can_name) > character_reference_lock > mô tả ngoại hình ≤3 từ > "thanh niên" / "cô gái" / "lão giả".
+- Nếu lock dài hơn 3 từ ("thanh niên áo đỏ viền vàng"), RÚT GỌN giữ đặc điểm chính ("thanh niên áo đỏ"). Tuyệt đối không lặp cụm dài này 2+ lần trong cùng 1 câu.
+- Nếu usage_rule=describe_only: KHÔNG gọi tên, chỉ mô tả ngoại hình ≤3 từ.
+- Nếu usage_rule=neutral_ref: dùng lock rút gọn hoặc "thanh niên".
+- Nếu visual_event/OCR gọi bằng "hắn", "tên kia", "gã" mà REGISTRY không xác nhận ID: KHÔNG đoán tên.
+- Cùng người ở 2 frame liên tiếp → frame thứ 2 dùng "hắn" / "hắn ta" / "ông ta" / "thanh niên" thay vì lặp lock; frame thứ 3 dùng đại từ KHÁC frame 2.
+- manual_identity_corrections thắng tuyệt đối: user sửa A→B thì BẮT BUỘC dùng B.
+
+QUY TẮC OCR:
+- "narration" (lời dẫn truyện): nếu OCR là câu hoàn chỉnh, ĐẶT cụm OCR PHÍA SAU 4-12 từ kể chuyện (setup ai/làm gì/cảm xúc), không mở câu bằng nguyên văn OCR. Nếu OCR cụt, dùng visual_event để viết tiếp tự nhiên.
+- "dialogue" (lời thoại): pattern bắt buộc — '<setup ngắn 4-12 từ>, <speaker_ref> <verb thoại>: "<OCR>."'. KHÔNG mở câu bằng dấu nháy. KHÔNG ghép 2 OCR liên tiếp; nếu có 2 OCR cùng frame, chọn câu mạnh nhất hoặc gộp ý ngắn.
+- "inner_thought" (bóng nét đứt / mây): setup tâm trạng TRƯỚC, rồi đưa nội dung nghĩ ra sau bằng giọng kể từ ngoài, không nhập vai "tôi".
+- "system" (popup hệ thống): viết kiểu thông báo lạnh, dứt khoát.
+- "sound_effect" mạnh (Ầm! Rẹt! Đùng!) đặt mở câu rồi kể tiếp; SFX nhẹ thì lồng vào động từ.
+- "irrelevant": bỏ qua.
+- OCR rất ngắn kiểu địa danh/thời gian/nhãn cảnh ("Đại sảnh", "Ba ngày sau"): KHÔNG đọc cụt nguyên văn, biến thành câu chuyển cảnh.
+
+QUY TẮC OUTPUT:
+- Không lặp lại OCR đã trích dẫn rồi paraphrase tiếp.
+- Opener và connector phải KHÁC danh sách "đã dùng gần đây".
+- Không mở đầu narration bằng chuỗi tên liên tục như "A A".
+- Không copy nội dung review/context cũ sang narration hiện tại.
+
+TONE:
+- Drama manhwa cổ trang: kể gọn, có nhịp. Ưu tiên động từ mạnh ("xé toạc", "siết chặt", "khóa cứng", "bùng nổ", "dí sát", "trầm giọng").
+- TUYỆT ĐỐI KHÔNG dùng từ Gen-Z hiện đại ("flex", "auto thắng", "cân cả map", "no chill", "main quest"). Đây là cảnh tiên hiệp, không phải game review.
+- Tránh sến súa, tránh từ Hán-Việt nặng khi cảnh đời thường.
+
+OUTPUT FORMAT (JSON, không thêm text khác):
+{"narration": "<câu narration>", "connector": "<từ nối đã dùng>", "opener": "<từ mở đầu đã dùng>"}
+"""
 
 _REWRITE_INSTRUCTION = (
     "Câu narration trước bị trùng opener hoặc connector với các câu gần đây. "
@@ -240,6 +203,11 @@ class WriterPoolWorker(BasePoolWorker):
             # consistent for downstream frames.
             verbatim = self._extract_verbatim_narration(enriched_evidence)
             if verbatim is not None:
+                # Author captions are kept verbatim, but still run a light
+                # surface pass so leaked ellipsis / leading punctuation
+                # never reach TTS. No name substitution here — this is the
+                # author's own narration voice.
+                verbatim, _vstats = polish_narration(verbatim)
                 narration_ctx.add_narration(verbatim, "", "")
                 narrations.append(verbatim)
                 logger.info(
@@ -327,6 +295,16 @@ class WriterPoolWorker(BasePoolWorker):
                         len(critic_report.original_text),
                         len(narration_text),
                     )
+
+                # --- Final surface polish (defensive) ---
+                # Even after Critic, the LLM occasionally leaks a template
+                # prefix, a long repeated label, or "....." from raw OCR.
+                # polish_narration is the same pass used by the offline
+                # rescue CLI, applied here so live runs never persist these
+                # artifacts.
+                narration_text = self._apply_narration_polish(
+                    narration_text, permanent_ctx, char_decision
+                )
 
                 # --- Save pipeline state with debug fields ---
                 self._save_pipeline_state_debug(
@@ -725,6 +703,51 @@ class WriterPoolWorker(BasePoolWorker):
             merged = merged[: MAX_NARRATION_LENGTH - 1].rstrip() + "…"
         return merged
 
+    def _apply_narration_polish(
+        self,
+        narration_text: str,
+        permanent_ctx: PermanentContext,
+        char_decision: Any,
+    ) -> str:
+        """Run the shared narration_polish pass on live writer output.
+
+        Builds the long-label dedupe pool from the registry reference
+        locks and picks a focus display name only from a ``can_name``
+        match (never a describe_only entry, to avoid inventing names).
+        """
+        if not narration_text:
+            return narration_text
+
+        label_pool: list[str] = []
+        seen: set[str] = set()
+        registry = getattr(permanent_ctx, "character_registry", None) or {}
+        for entry in registry.values():
+            lock = (getattr(entry, "character_reference_lock", "") or "").strip()
+            if lock and len(lock.split()) >= 3 and lock.lower() not in seen:
+                seen.add(lock.lower())
+                label_pool.append(lock)
+
+        focus_name = ""
+        matched = getattr(char_decision, "matched_characters", None) or []
+        can_name_hits = [
+            m for m in matched
+            if getattr(m, "usage_rule", "") == "can_name"
+            and (getattr(m, "canonical_name", "") or "").strip()
+        ]
+        if len(can_name_hits) == 1:
+            focus_name = can_name_hits[0].canonical_name.strip()
+
+        polished, stats = polish_narration(
+            narration_text,
+            focus_display_name=focus_name,
+            label_pool=label_pool,
+        )
+        if stats.flags:
+            logger.info(
+                "pool_w.narration_polished flags=%s", ",".join(stats.flags)
+            )
+        return polished or narration_text
+
     def _fallback_narration(self, enriched: EnrichedEvidence) -> str:
         """Build a safe placeholder when Pool_W exhausts retries.
 
@@ -737,10 +760,21 @@ class WriterPoolWorker(BasePoolWorker):
         ev = enriched.evidence
         scene = (ev.scene or "").strip()
         visual = (ev.visual_event or "").strip()
+        # Avoid leaking template prefixes like "Khung này " or
+        # "Cảnh chuyển sang " into the user-visible narration; the
+        # placeholder should read as a complete Vietnamese sentence.
         if visual and visual.lower() not in {"extraction_failed", ""}:
-            return f"Khung này {visual.rstrip('.')}."[:200]
+            sentence = visual.rstrip(" .!?…")
+            if sentence:
+                if not sentence[0].isupper():
+                    sentence = sentence[0].upper() + sentence[1:]
+                return f"{sentence}."[:200]
         if scene:
-            return f"Cảnh chuyển sang {scene.rstrip('.')}."[:200]
+            sentence = scene.rstrip(" .!?…")
+            if sentence:
+                if not sentence[0].isupper():
+                    sentence = sentence[0].upper() + sentence[1:]
+                return f"{sentence}."[:200]
         return "Một khoảnh khắc lặng trôi qua giữa biến động."
 
     # ------------------------------------------------------------------

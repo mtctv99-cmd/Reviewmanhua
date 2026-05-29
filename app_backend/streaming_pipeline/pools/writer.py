@@ -249,13 +249,26 @@ class WriterPoolWorker(BasePoolWorker):
                 )
 
                 # --- AI call ---
-                narration_text, connector, opener = await self._process_frame(
+                narration_text, connector, opener, speaker_id = await self._process_frame(
                     enriched_evidence,
                     permanent_ctx,
                     narration_ctx,
                     ctx_packet,
                     batch_local_ctx,
                 )
+
+                # Fallback speaker_id from OCR if writer didn't return one
+                if not speaker_id:
+                    frame_speakers = self._extract_frame_speaker_ids(enriched_evidence)
+                    if len(frame_speakers) == 1:
+                        speaker_id = next(iter(frame_speakers))
+
+                # Resolve speaker_ref for pronoun tracking
+                speaker_ref = ""
+                if speaker_id:
+                    entry = permanent_ctx.character_registry.get(speaker_id)
+                    if entry:
+                        speaker_ref = entry.character_reference_lock or entry.display_name or ""
 
                 # --- Post-processing: anti-repeat + name memory enforcement ---
                 ocr_for_guard = self._collect_ocr_for_guard(enriched_evidence)
@@ -317,7 +330,9 @@ class WriterPoolWorker(BasePoolWorker):
                 )
 
                 # Update narration context after each frame
-                narration_ctx.add_narration(narration_text, connector, opener)
+                narration_ctx.add_narration(
+                    narration_text, connector, opener, speaker_id=speaker_id, speaker_ref=speaker_ref
+                )
                 narrations.append(narration_text)
 
             except PoolPausedError:
@@ -361,7 +376,7 @@ class WriterPoolWorker(BasePoolWorker):
         narration_ctx: NarrationContext,
         ctx_packet: FrameContextPacket | None = None,
         batch_local_ctx: BatchLocalContext | None = None,
-    ) -> tuple[str, str, str]:
+    ) -> tuple[str, str, str, str]:
         """Generate narration for a single frame.
 
         Builds messages with enriched evidence, resolved character info,
@@ -378,7 +393,7 @@ class WriterPoolWorker(BasePoolWorker):
                         EnrichedBatch so StoryMemory can show recent panels.
 
         Returns:
-            Tuple of (narration_text, connector, opener).
+            Tuple of (narration_text, connector, opener, speaker_id).
 
         Raises:
             PoolCallError: If all retries are exhausted.
@@ -394,9 +409,10 @@ class WriterPoolWorker(BasePoolWorker):
         else:
             messages = self._build_messages(frame_enriched, permanent_ctx, narration_ctx)
 
-        def validate_fn(parsed: Any) -> tuple[str, str, str] | None:
+        def validate_fn(parsed: Any) -> tuple[str, str, str, str] | None:
             """Validate the writer response and check diversity."""
             narration_text, connector, opener = self._extract_narration_parts(parsed)
+            speaker_id = self._extract_speaker_id_from_response(parsed)
 
             if not narration_text:
                 return None
@@ -407,12 +423,9 @@ class WriterPoolWorker(BasePoolWorker):
 
             # Check opener/connector diversity against last 5
             if self._is_duplicate_opener_or_connector(opener, connector, narration_ctx):
-                # Return None so the base retry happens; the rewrite
-                # instruction is injected via retry_messages_extra so total
-                # calls stay within max_retry_per_call (1 + 1 = 2 calls max).
                 return None
 
-            return (narration_text, connector, opener)
+            return (narration_text, connector, opener, speaker_id)
 
         # Single call with at most one retry. The retry attempt receives the
         # diversity rewrite instruction directly, so we never exceed 2 calls
@@ -568,6 +581,32 @@ class WriterPoolWorker(BasePoolWorker):
                 user_parts.append(f"  {i+1}. {n}")
         if arc_str:
             user_parts.append(f"=== CỐT TRUYỆN ===\n{arc_str}")
+
+        # --- Last speaker tracking (for pronoun substitution) ---
+        if narration_ctx.last_speaker_id:
+            speaker_block = (
+                f"=== LAST_SPEAKER ===\n"
+                f"id={narration_ctx.last_speaker_id}, "
+                f"ref='{narration_ctx.last_speaker_ref}', "
+                f"consecutive_same_speaker={narration_ctx.consecutive_same_speaker}"
+            )
+            user_parts.append(speaker_block)
+            current_speakers = self._extract_frame_speaker_ids(frame_enriched)
+            if narration_ctx.last_speaker_id in current_speakers:
+                if narration_ctx.consecutive_same_speaker == 0:
+                    user_parts.append(
+                        "→ Cùng speaker với frame trước. Frame này dùng đại từ "
+                        "('hắn ta' / 'ông ta' / 'thanh niên' / 'gã'), KHÔNG lặp lại lock dài."
+                    )
+                else:
+                    user_parts.append(
+                        "→ Đã gọi đại từ ở frame trước. Frame này đổi sang đại từ KHÁC "
+                        "(vd trước 'hắn ta' → giờ 'thanh niên')."
+                    )
+            elif current_speakers:
+                user_parts.append(
+                    "→ KHÁC speaker (speaker_switch). Dùng lock NGẮN ≤3 từ để phân biệt rõ với người trước."
+                )
 
         # --- Constraints ---
         min_c_raw: object = constraints.get("min_chars", 60)
@@ -1012,6 +1051,32 @@ class WriterPoolWorker(BasePoolWorker):
                 f"\n=== CONNECTOR ĐÃ DÙNG (TRÁNH LẶP) ===\n{', '.join(recent_connectors)}"
             )
 
+        # Last speaker tracking (for pronoun substitution)
+        if narration_ctx.last_speaker_id:
+            speaker_block = (
+                f"\n=== LAST_SPEAKER ===\n"
+                f"id={narration_ctx.last_speaker_id}, "
+                f"ref='{narration_ctx.last_speaker_ref}', "
+                f"consecutive_same_speaker={narration_ctx.consecutive_same_speaker}"
+            )
+            user_content_parts.append(speaker_block)
+            current_speakers = self._extract_frame_speaker_ids(frame_enriched)
+            if narration_ctx.last_speaker_id in current_speakers:
+                if narration_ctx.consecutive_same_speaker == 0:
+                    user_content_parts.append(
+                        "→ Cùng speaker với frame trước. Frame này dùng đại từ "
+                        "('hắn ta' / 'ông ta' / 'thanh niên' / 'gã'), KHÔNG lặp lại lock dài."
+                    )
+                else:
+                    user_content_parts.append(
+                        "→ Đã gọi đại từ ở frame trước. Frame này đổi sang đại từ KHÁC "
+                        "(vd trước 'hắn ta' → giờ 'thanh niên')."
+                    )
+            elif current_speakers:
+                user_content_parts.append(
+                    "→ KHÁC speaker (speaker_switch). Dùng lock NGẮN ≤3 từ để phân biệt rõ với người trước."
+                )
+
         messages.append({"role": "user", "content": "\n".join(user_content_parts)})
 
         return messages
@@ -1219,6 +1284,23 @@ class WriterPoolWorker(BasePoolWorker):
                 return (text, "", "")
 
         return ("", "", "")
+
+    def _extract_speaker_id_from_response(self, parsed: Any) -> str:
+        """Extract speaker_id from the writer JSON response."""
+        if isinstance(parsed, dict):
+            return (parsed.get("speaker_id") or "").strip()
+        return ""
+
+    def _extract_frame_speaker_ids(self, enriched: EnrichedEvidence) -> set[str]:
+        """Get speaker IDs from OCR typed blocks for this frame."""
+        speakers: set[str] = set()
+        for item in enriched.evidence.ocr_typed or []:
+            if not isinstance(item, dict):
+                continue
+            speaker = (item.get("speaker_id") or "").strip()
+            if speaker:
+                speakers.add(speaker)
+        return speakers
 
     def _is_duplicate_opener_or_connector(
         self,

@@ -20,6 +20,7 @@ class UpdateDownloadSeriesLinkRequest(BaseModel):
 
 class DownloadCropLoadFromDirRequest(BaseModel):
     source_dir: str = Field(..., min_length=1)
+    append: bool = False
 
 
 class CreateProjectDownloadCropSessionRequest(BaseModel):

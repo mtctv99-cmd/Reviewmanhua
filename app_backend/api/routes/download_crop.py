@@ -83,6 +83,15 @@ def get_series(
     return ApiResponse(data=container.download_series_service.get_series(series_id))
 
 
+@router.post("/series/{series_id}/touch", response_model=ApiResponse)
+def touch_series(
+    series_id: str,
+    container: ServiceContainer = Depends(get_container),
+) -> ApiResponse:
+    """Bump last_accessed_at để series này lên đầu MRU."""
+    return ApiResponse(data=container.download_series_service.touch_series(series_id))
+
+
 @router.get("/series/{series_id}/chapters", response_model=ApiResponse)
 def list_series_chapters(
     series_id: str,
@@ -127,6 +136,7 @@ def load_from_directory(
     data = container.download_crop_service.load_images_from_directory(
         session_id,
         source_dir=payload.source_dir,
+        append=payload.append,
     )
     return ApiResponse(data=data)
 

@@ -32,5 +32,7 @@ async def tts_run(
         f5_model_dir=payload.f5_model_dir.strip(),
         f5_ref_audio_path=payload.f5_ref_audio_path.strip(),
         f5_ref_text=payload.f5_ref_text.strip(),
+        omnivoice_num_step=payload.omnivoice_num_step,
+        omnivoice_guidance_scale=payload.omnivoice_guidance_scale,
     )
     return ApiResponse(data=data)

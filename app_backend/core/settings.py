@@ -572,14 +572,32 @@ class Settings:
         return merged
 
     @staticmethod
+    def _clamp_omnivoice_num_step(value, default: int = 32) -> int:
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            return default
+        return max(8, min(64, n))
+
+    @staticmethod
+    def _clamp_omnivoice_guidance(value, default: float = 2.0) -> float:
+        try:
+            g = float(value)
+        except (TypeError, ValueError):
+            return default
+        return max(0.0, min(5.0, round(g, 2)))
+
+    @staticmethod
     def _default_tts_tool_defaults() -> dict:
         return {
-            "engine": "edge",
-            "voice_id": "vi-VN-HoaiMyNeural",
+            "engine": "omnivoice",
+            "voice_id": "ngoc_huyen",
             "mode": "per_frame",
             "f5_model_dir": "",
             "f5_ref_audio_path": "",
             "f5_ref_text": "",
+            "omnivoice_num_step": 32,
+            "omnivoice_guidance_scale": 2.0,
         }
 
     @staticmethod
@@ -587,7 +605,7 @@ class Settings:
         raw = Settings._read_json_blob("tts_tool_defaults", {})
         base = Settings._default_tts_tool_defaults()
         engine = str(raw.get("engine") or base["engine"]).strip().lower()
-        if engine not in ("edge", "google", "vbee", "f5_vivoice"):
+        if engine not in ("edge", "google", "vbee", "f5_vivoice", "omnivoice"):
             engine = base["engine"]
         mode = str(raw.get("mode") or base["mode"]).strip().lower()
         if mode not in ("all", "per_frame"):
@@ -596,6 +614,12 @@ class Settings:
         f5_model_dir = str(raw.get("f5_model_dir") or "").strip()
         f5_ref_audio_path = str(raw.get("f5_ref_audio_path") or "").strip()
         f5_ref_text = str(raw.get("f5_ref_text") or "").strip()
+        omnivoice_num_step = Settings._clamp_omnivoice_num_step(
+            raw.get("omnivoice_num_step"), base["omnivoice_num_step"]
+        )
+        omnivoice_guidance_scale = Settings._clamp_omnivoice_guidance(
+            raw.get("omnivoice_guidance_scale"), base["omnivoice_guidance_scale"]
+        )
         return {
             "engine": engine,
             "voice_id": voice_id,
@@ -603,6 +627,8 @@ class Settings:
             "f5_model_dir": f5_model_dir,
             "f5_ref_audio_path": f5_ref_audio_path,
             "f5_ref_text": f5_ref_text,
+            "omnivoice_num_step": omnivoice_num_step,
+            "omnivoice_guidance_scale": omnivoice_guidance_scale,
         }
 
     @staticmethod
@@ -614,9 +640,11 @@ class Settings:
         f5_model_dir: str = "",
         f5_ref_audio_path: str = "",
         f5_ref_text: str = "",
+        omnivoice_num_step=None,
+        omnivoice_guidance_scale=None,
     ) -> dict:
         eng = str(engine or "").strip().lower()
-        if eng not in ("edge", "google", "vbee", "f5_vivoice"):
+        if eng not in ("edge", "google", "vbee", "f5_vivoice", "omnivoice"):
             eng = Settings._default_tts_tool_defaults()["engine"]
         m = str(mode or "").strip().lower()
         if m not in ("all", "per_frame"):
@@ -624,6 +652,18 @@ class Settings:
         vid = str(voice_id or "").strip()
         if not vid:
             vid = Settings._default_tts_tool_defaults()["voice_id"]
+        base = Settings._default_tts_tool_defaults()
+        current = Settings.load_tts_tool_defaults()
+        step_src = (
+            omnivoice_num_step
+            if omnivoice_num_step is not None
+            else current.get("omnivoice_num_step", base["omnivoice_num_step"])
+        )
+        guidance_src = (
+            omnivoice_guidance_scale
+            if omnivoice_guidance_scale is not None
+            else current.get("omnivoice_guidance_scale", base["omnivoice_guidance_scale"])
+        )
         out = {
             "engine": eng,
             "voice_id": vid,
@@ -631,6 +671,12 @@ class Settings:
             "f5_model_dir": str(f5_model_dir or "").strip(),
             "f5_ref_audio_path": str(f5_ref_audio_path or "").strip(),
             "f5_ref_text": str(f5_ref_text or "").strip(),
+            "omnivoice_num_step": Settings._clamp_omnivoice_num_step(
+                step_src, base["omnivoice_num_step"]
+            ),
+            "omnivoice_guidance_scale": Settings._clamp_omnivoice_guidance(
+                guidance_src, base["omnivoice_guidance_scale"]
+            ),
         }
         Settings._write_json_blob("tts_tool_defaults", out)
         return out

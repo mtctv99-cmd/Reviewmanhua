@@ -584,3 +584,72 @@ class ProjectService:
 
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         return payload
+
+    # ------------------------------------------------------------------
+    # Download/Crop session linkage
+    # ------------------------------------------------------------------
+    # Download/Crop sessions live in their own session store
+    # (DownloadCropService.get_sessions_dir()), but each project remembers
+    # which sessions it owns via project_settings["download_crop_sessions"].
+    # The session store is the source of truth for session contents; this
+    # list is just a project-scoped index so the UI can show "your sessions
+    # for this project" without scanning every session on disk.
+
+    def list_download_crop_sessions(self) -> list[dict[str, Any]]:
+        """Return the linked download/crop sessions for the current project."""
+        settings = self.manager.project_settings or {}
+        raw = settings.get("download_crop_sessions") or []
+        if not isinstance(raw, list):
+            return []
+        return [entry for entry in raw if isinstance(entry, dict) and entry.get("session_id")]
+
+    def upsert_download_crop_session(
+        self,
+        *,
+        session_id: str,
+        name: str = "",
+        source_dir: str = "",
+        save_dir: str = "",
+        created_at: str | None = None,
+        updated_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Upsert a download/crop session pointer onto the current project.
+
+        Stored alongside other project_settings so it gets autosaved and
+        survives restarts. Returns the persisted entry.
+        """
+        sid = (session_id or "").strip()
+        if not sid:
+            raise ValueError("session_id is required")
+
+        settings = self.manager.project_settings
+        existing = settings.get("download_crop_sessions")
+        if not isinstance(existing, list):
+            existing = []
+
+        entry = {
+            "session_id": sid,
+            "name": (name or "").strip(),
+            "source_dir": (source_dir or "").strip(),
+            "save_dir": (save_dir or "").strip(),
+        }
+        if created_at:
+            entry["created_at"] = str(created_at)
+        if updated_at:
+            entry["updated_at"] = str(updated_at)
+
+        replaced = False
+        merged: list[dict[str, Any]] = []
+        for item in existing:
+            if isinstance(item, dict) and item.get("session_id") == sid:
+                merged.append({**item, **entry})
+                replaced = True
+            elif isinstance(item, dict) and item.get("session_id"):
+                merged.append(item)
+        if not replaced:
+            merged.append(entry)
+
+        settings["download_crop_sessions"] = merged
+        self.manager.mark_as_modified()
+        self._autosave_current_project()
+        return entry

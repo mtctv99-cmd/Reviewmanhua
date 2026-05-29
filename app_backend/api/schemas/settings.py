@@ -40,9 +40,7 @@ class SaveAISettingsRequest(BaseModel):
     fallback_model: str = ""
     reviewer_max_chars: Optional[int] = 180
     memory_rag: MemoryRagSettings = Field(default_factory=MemoryRagSettings)
-    narration_pipeline: NarrationPipelineSettings = Field(
-        default_factory=NarrationPipelineSettings
-    )
+    narration_pipeline: NarrationPipelineSettings = Field(default_factory=NarrationPipelineSettings)
     models: AgentModelMapping = Field(default_factory=AgentModelMapping)
 
 
@@ -72,6 +70,8 @@ class SaveTtsToolDefaultsRequest(BaseModel):
     f5_model_dir: Optional[str] = None
     f5_ref_audio_path: Optional[str] = None
     f5_ref_text: Optional[str] = None
+    omnivoice_num_step: Optional[int] = None
+    omnivoice_guidance_scale: Optional[float] = None
 
 
 class SaveRenderToolDefaultsRequest(BaseModel):

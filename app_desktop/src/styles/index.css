@@ -2699,10 +2699,17 @@ html.crop-tool-window #root {
 /* Ghi đè: rule .download-crop-content ở trên đến sau .download-crop-content--fill nên đã từng biến vùng cắt thành grid — không giãn theo chiều cao */
 .download-crop-content.download-crop-content--crop.download-crop-content--fill {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
+}
+
+.download-crop-content.download-crop-content--crop.download-crop-content--fill > .download-crop-canvas-panel {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .download-crop-form,

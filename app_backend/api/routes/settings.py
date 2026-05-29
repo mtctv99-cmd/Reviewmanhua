@@ -71,6 +71,7 @@ def _build_preflight_vision_probe_data_url() -> str:
     probe.save(probe_buf, format="JPEG", quality=90)
     return "data:image/jpeg;base64," + base64.b64encode(probe_buf.getvalue()).decode("ascii")
 
+
 router = APIRouter(prefix="/settings", tags=["settings"])
 logger = logging.getLogger("MKStudio.SettingsAPI")
 
@@ -337,6 +338,8 @@ def save_tts_tool_defaults(payload: SaveTtsToolDefaultsRequest) -> ApiResponse:
             if payload.f5_ref_text is not None
             else str(current.get("f5_ref_text") or "")
         ),
+        omnivoice_num_step=payload.omnivoice_num_step,
+        omnivoice_guidance_scale=payload.omnivoice_guidance_scale,
     )
     return ApiResponse(data=saved)
 
@@ -611,9 +614,7 @@ def save_narration_style(payload: SaveNarrationStyleRequest) -> ApiResponse:
             f"narrator_style không hợp lệ: {style!r}. Phải thuộc {_ALLOWED_NARRATOR_STYLES}."
         )
     if genre not in _ALLOWED_GENRES:
-        raise ValueError(
-            f"genre không hợp lệ: {genre!r}. Phải thuộc {_ALLOWED_GENRES}."
-        )
+        raise ValueError(f"genre không hợp lệ: {genre!r}. Phải thuộc {_ALLOWED_GENRES}.")
     if mode not in _ALLOWED_NARRATION_MODES:
         raise ValueError(
             f"narration_mode không hợp lệ: {mode!r}. Phải thuộc {_ALLOWED_NARRATION_MODES}."

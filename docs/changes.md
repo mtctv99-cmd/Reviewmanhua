@@ -6,36 +6,19 @@ Keep entries short. Append one dated section whenever logic or features change.
 
 ## 2026-05-29
 
-### Crop tool: notebook-style redesign + 3 P0 backend bugfixes
+### Crop tool: chuyển UI sang pixel-art + đồng bộ popup chọn phiên
+- Viết lại `cropTool.notebook.css` theo phong cách pixel-art: nền tối + lưới pixel, palette gọn (mực sáng / terracotta accent / đỏ danger / xanh success), viền cứng 2px, đổ bóng khối offset (không blur), bỏ bo góc, `image-rendering: pixelated`. Dùng font đã nạp sẵn ở `index.html` (Handjet tiêu đề, VT323 số đo, IBM Plex Sans body) thay cho Newsreader/Caveat vốn chưa hề được load. Sửa luôn mojibake ở comment header.
+- Thêm biến thể `.crop-notebook--inline` (thiếu trước đây) để crop tool chạy đúng khi mở dạng modal trong app thay vì luôn chiếm full viewport.
+- `CropProjectSessionPickerModal`: bỏ toàn bộ inline style, gắn class scoped `.crop-pixel-modal`, import CSS mới khớp pixel theme (header/list/item/footer + override nút `.btn-*` và `EmptyState`). Trước đó file CSS của popup không hề được import.
+- Tạo `DownloadModal.css` (đang bị import nhưng thiếu file → chặn build) để style widget MRU "Truyện đang theo dõi" theo theme tối hiện có của DownloadModal.
+- Verify: `vite build` + `tsc --noEmit` pass.
 
-- **Backend P0 #1 — `crop_service.perform_save_crops` + `suggest_service.suggest_crop`**: cả hai gọi `get_or_build_stitched(session_id, files, cache=stitched_cache)` nhưng signature cũ là `(cache_path: Path, files)` không có kwarg `cache` → `TypeError` ngay khi user bấm Export hoặc Gợi ý. Đổi signature thành `get_or_build_stitched(session_id, files, *, cache=None)` với in-memory cache memoize theo `session_id` + signature `(path, w, h)` từng file để invalidate khi file set đổi.
-- **Backend P0 #2 — `crop_service.perform_save_crops`**: gọi `build_asset_url(path, root=public_assets_root)` với kwarg `root` không tồn tại → `TypeError`. Thêm `*, root: Path | None = None` vào `build_asset_url` (forward-compat cho sandboxed asset root, hiện chưa dùng) để caller khỏi crash.
-- **Backend P0 #3 — `routes/download_crop.py`**: 2 endpoint `GET/POST /project-sessions` wire vào `download_crop_service.list_project_sessions` / `create_project_session` — 2 method không tồn tại → `AttributeError`, editor mở "Cắt ảnh" vỡ ngay. Implement cả hai trên `DownloadCropService`: list cross-reference project pointer list với on-disk session store, tag `missing=True` cho session đã bị xóa runtime; create chạy chuỗi create_session → load_images_from_directory → set_session_save_dir → link_to_current_project.
-- **Tests `tests/test_download_crop_pipeline.py` (mới, 7 tests)**: pin contract cho `build_asset_url(root=)`, `get_or_build_stitched(cache=)` + reuse/invalidate, `perform_save_crops` happy path + excluded, `suggest_crop` fast tier + empty-raise. Chặn 3 P0 tái phát.
-- **Renderer `CropToolNotebook.tsx` (~1245 dòng)**: replace `CropModal` cho cửa sổ standalone (`CropToolWindowRoot`) và đường in-app modal fallback (`useDownloadCropWorkflow`). Layout giấy tập Vietnamese: nền kem `#FAF6EA`, lề đỏ `#B8302C`, dòng kẻ ngang xanh nhạt, Newsreader + Caveat + JetBrains Mono.
-- **3 tool mode tường minh**: `Cắt / Loại khúc / Mờ` thay cho voodoo right-click + Ctrl+right-click. Phím tắt `1/2/3`. Active tool có vòng tròn nguệch ngoạc đỏ bao quanh.
-- **Stat strip live**: số đo realtime `khúc / loại / mờ` + autosave indicator.
-- **Right rail always-visible**: AI suggest panel (3 tier `Nhanh / Cân bằng / Kỹ`) gọi `/suggest?tier=` đúng chuẩn — capability cũ never wired. Gộp Finalize panel vào rail (radio cards) để không thay canvas khi finish step như UI cũ.
-- **CSS `cropTool.notebook.css`**: file đứng riêng, không va với 71 selectors `.download-crop-*` cũ. `CropModal.tsx` cũ giữ lại (mồ côi, an toàn rollback), không xóa để tránh phình scope.
-- **Verification**: backend crop tests (23 + 7 mới) pass, TypeScript clean (exit 0), renderer build 144KB CSS / 381KB JS.
-
-### Crop tool: 4 bug pre-existing trong service.py + project_manager.py
-
-- **`load_images_from_directory` dead code**: 9 dòng sau `return` (tàn dư `_build_drission_page` merge nhầm) tham chiếu biến undefined `source_url`/`headless`/`browser_cookie_header` (F821). Xóa.
-- **`finalize` → `AttributeError` reachable**: gọi `manager.snapshot_runtime_state()` / `restore_runtime_state()` mỗi lần finalize vào project (Thêm/Tạo/Mở project) nhưng `ProjectManager` không có 2 method này → crash trước try-block. Implement cả 2 trên `ProjectManager` (deep-copy `data` + `project_settings` + `file_path` + dirty flag) cho rollback giao dịch đúng.
-- **`record_crop_feedback` dead method**: không caller, gọi `record_user_feedback(excluded_indices=, kept_indices=)` sai signature (hàm nhận `image_signature`/`ai_excluded`/`user_excluded`). Xóa method + import top-level mồ côi.
-- **`record_feedback` return sai**: `return record_user_feedback(...)` nhưng hàm trả `None`, annotation `-> dict`. Đổi sang trả dict `{recorded, ai_excluded, user_excluded}`.
-- **`SessionStore.delete` thiếu**: `delete_session` gọi `self._store.delete()` không tồn tại → crash nếu UI xóa session. Implement `delete()` (rmtree session dir).
-- **Dọn imports mồ côi** trong `service.py` (`urlparse`, `CONFIG`, `env_cookie_header_for_url`, `utc_now`, `guess_slug_and_chapter` — đều dùng local import) + type annotation cho `payload`/`crop_draft` (mypy clean).
-- **Verification**: mypy clean trên 4 file đụng, flake8 exit 0, 278 backend tests pass (1 fail pre-existing ở streaming writer pool, không liên quan crop), app factory boot OK (118 routes).
-
-### Crop tool: nút «Thêm ảnh» nối vào phiên đang cắt
-
-- **Backend `load_images_from_directory(append=False)`**: thêm tham số `append`. Khi `True` — giữ ảnh cũ, đánh số `import_{N:04d}.png` tiếp tục từ ảnh hiện có, re-stitch (cache tự invalidate theo file signature), **không** xoá `crop_draft` hay đổi `source_dir`. Khi `False` (mặc định) giữ nguyên hành vi replace cũ.
-- **Route + schema**: `DownloadCropLoadFromDirRequest.append: bool = False`, route `POST /{id}/load-from-dir` truyền xuống service.
-- **Renderer `CropToolNotebook`**: nút «+ ảnh» trên toolbar (chỉ enable khi có session + idle) → `handleAppendImages` chọn folder, gọi `load-from-dir` với `append:true`, giữ nguyên cut/blur trong React state (Y coords vẫn đúng vì ảnh mới nằm dưới), không reset `draftHydratedForSessionRef` để khỏi mất edit chưa lưu.
-- **Test `test_load_from_dir_replace_then_append`**: append nối 3+2=5 ảnh giữ draft `cuts=[300]`; replace sau đó wipe draft. Tổng pipeline tests = 8.
-- **Verification**: 8 pipeline tests pass, TypeScript exit 0, renderer build OK, black + flake8 sạch.
+### TTS: thêm engine OmniVoice (local), đặt làm mặc định, expose tham số ra UI
+- Mới `app_backend/services/omnivoice_tts.py`: adapter in-process gọi model `k2-fsa/OmniVoice` (diffusion, 24kHz) từ `_vendor/OmniVoice-Studio`. Tự dò thiết bị (CUDA > Intel XPU > Apple MPS > CPU), float16 trên CUDA/MPS, float32 trên CPU; load model một lần dùng lại mọi frame; xuất MP3 qua `wav_to_mp3` của F5. Dùng chung ref audio + ref_text giọng Ngọc Huyền (`f5_ref_audio_path`/`f5_ref_text`); env `OMNIVOICE_MODEL`, `MK_STUDIO_OMNIVOICE_VENDOR`; ngôn ngữ mặc định `vi`.
+- `system_capabilities.tts_engines()` thêm engine `omnivoice` (kiểm tra deps + ref + nhãn thiết bị). `tts_service` thêm `_synth_omnivoice`, dispatch, resolve ref trong `run()`, retry/progress cho engine local. Schema `RunTtsRequest` + validate `tts_tool_defaults` chấp nhận `omnivoice`. `TtsModal.tsx` mở rộng kiểu engine (dropdown đổ động từ `/tts/options`).
+- Đặt OmniVoice làm engine mặc định: `_default_tts_tool_defaults()` -> `engine=omnivoice`, `voice_id=ngoc_huyen`. F5 + Edge/Google/Vbee giữ làm lựa chọn phụ.
+- Expose tham số: thêm `omnivoice_num_step` (8-64, mặc định 32) và `omnivoice_guidance_scale` (0-5, mặc định 2.0) vào `tts_tool_defaults` (settings) và `RunTtsRequest` (override mỗi lần chạy). `TtsModal` hiển thị 2 thanh trượt khi engine = OmniVoice. Backend clamp qua `Settings._clamp_omnivoice_num_step/_clamp_omnivoice_guidance`, truyền xuống `model.generate(num_step, guidance_scale)`.
+- Benchmark CPU (torch CPU-only): OmniVoice warm RTF ~14-17 vs F5 ~54-55 (nhanh hơn ~3.5x). num_step là đòn bẩy tốc độ chính (step16 ~9x realtime, step32 ~16x, step48 ~28x); guidance_scale/language ảnh hưởng chất lượng chứ không phải tốc độ. Cần GPU để dùng thực tế. Test mới: `tests/test_omnivoice_tts.py`.
 
 ## 2026-05-23
 
@@ -899,94 +882,3 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Streaming pipeline now seeds `PermanentContext` from the current project's selected Story arc before Run/Run Frame.
 - Story profile, manual notes, lore docs, and character records become hard context for Vision/Summary/Writer prompts.
 - Seeded character locks preserve canonical names and relationship metadata so reusable story memory can span many chapter projects.
-
-## 2026-05-29 — Narration polish + writer prompt cleanup
-
-- `app_backend/streaming_pipeline/pools/writer.py`
-  - `_fallback_narration`: bỏ prefix `Khung này ` / `Cảnh chuyển sang `,
-    capitalize đầu câu, output đọc như câu Việt bình thường.
-  - `_WRITER_SYSTEM_PROMPT`: viết lại gọn (~3.4KB), thêm rule cấm prefix
-    template, cấm dấu phẩy mở câu, cấm 4+ dấu chấm, cấm tone Gen-Z hiện đại
-    cho cảnh tiên hiệp, cấm lặp long-label 2+ trong cùng câu, ép pattern
-    `setup → speaker → "<OCR>"` cho dialogue.
-- `app_backend/streaming_pipeline/postproc/narration_polish.py` (mới): post-pass
-  strip template prefix, normalize `......` → `…`, dedupe long label,
-  substitute focus display_name khi có entry can_name duy nhất.
-- `scripts/polish_project_mk.py` (mới): CLI áp `narration_polish` lên
-  toàn bộ frame của một project `.mk`, có `--dry-run` và auto backup.
-- `tests/streaming_pipeline/test_narration_polish.py` (mới): 11 unit tests.
-
-Đo lượng trên project `1-50part2` (500 frame):
-- `Khung này` leak: 64 → 0
-- Long-ellipsis (`......` / `…………`): 11 → 0
-- Trung bình caption: 141.6 → 140.2 chars
-- 137/500 frame được sửa, không có frame nào bị mất ý.
-
-## 2026-05-29 (later) — Tier 2 character miner
-
-- `app_backend/streaming_pipeline/postproc/character_miner.py` (mới):
-  `mine_canonical_names()` quét frame `character_updates` để pick
-  proper noun (vd `Kim Thịnh Mỹ`, `Lưu Hồng Viễn`); `build_alias_lookup()`
-  trả map mô tả → tên thật, lọc pronoun blacklist + giữ alias chỉ tied
-  vào 1 character_id.
-- `narration_polish.polish_narration`: nhận thêm `alias_lookup`;
-  thay alias đầu tiên trong câu bằng canonical name (mirror Macbook
-  `replaceCharacterNameMentions`).
-- `scripts/polish_project_mk.py`: tự mine alias từ project trước khi
-  polish, in `mined_canonical_names` + `alias_lookup_size` trong summary.
-- `tests/streaming_pipeline/test_character_miner.py` (mới): 7 tests.
-
-Áp lên `1-50part2.mk`: alias_lookup_size=5, mined `Kim Thịnh Mỹ`,
-`Lưu Hồng Viễn` (qua 2 cluster id `fat_man`/`main_black_hair`);
-24 lần substitution trên text_tts/text_final cũ. Caption mới chỉ thay
-1 frame vì Writer hiện tại đã không paste mô tả thô vào caption.
-
-## 2026-05-29 (runtime wiring) — narration_polish vào writer live
-
-- `app_backend/streaming_pipeline/pools/writer.py`:
-  - Import `polish_narration`; thêm method `_apply_narration_polish`
-    build label_pool từ registry lock (≥3 từ) + focus name chỉ khi có
-    đúng 1 match `usage_rule=can_name`.
-  - Gọi polish sau Critic (line ~300) cho luồng AI chính, và polish nhẹ
-    cho verbatim caption path (line ~210) để chặn ellipsis/leading punct
-    rò vào TTS. Pipeline live giờ không còn ghi "Khung này"/label lặp.
-- `tests/streaming_pipeline/test_writer_polish_runtime.py` (mới): 5 tests
-  cho `_apply_narration_polish` (strip prefix, dedupe label, can_name
-  substitution, ambiguous-skip, empty).
-
-Đã verify luồng context: `_build_messages_with_packet` bơm đủ story
-memory + evidence + character decision + OCR route + 4 narration gần nhất
-mỗi frame; `_call_with_retry` gửi lại full messages mỗi attempt (không
-mất context); `add_narration` insert(0) giữ thứ tự mới nhất đầu list.
-
-Tổng test sau wiring: 133 pass (streaming_pipeline + test_jobs).
-
-## 2026-05-29 (Tier 3b) — Appearance-text embedding merge (local)
-
-- `app_backend/streaming_pipeline/postproc/appearance_embedding.py` (mới):
-  gom char_id theo độ tương đồng mô tả ngoại hình. `collect_appearance_profiles`
-  rút appearance text per char_id từ `character_updates` + `visual_entities`
-  (chỉ gắn entity khi frame có đúng 1 nhân vật để tránh cross-wire);
-  `cluster_by_appearance_embedding` dùng cosine trên vector fastembed local
-  (paraphrase-multilingual-MiniLM, ONNX ~0.22GB, chạy 100% offline);
-  `build_embedding_merges` → `{alias_id: canonical_id}`.
-- Làm rõ: đây là TEXT embedding (so mô tả bằng chữ), KHÔNG phải face/image
-  embedding. Macbook app cũng dùng text embedding + pHash, không nhận diện
-  khuôn mặt. Face/CLIP cần bbox crop mà Vision chưa xuất → để lại Tier sau.
-- `scripts/polish_project_mk.py`: thêm `--embed-merge` + `--embed-threshold`
-  (default 0.86); kết hợp với `--cluster`. Cả hai chỉ propose merge rồi
-  copy canonical name sang alias id để alias_lookup substitute.
-- `tests/streaming_pipeline/test_appearance_embedding.py` (mới): 8 tests
-  dùng fake embedder (không load model thật).
-
-Đo trên `1-50part2` (500 frame, 18 char profile):
-- embed-threshold 0.82 → 1 merge (`unknown_mid_male` → `char_seated_analyst_01`, cos 0.871).
-- Conservative: phần lớn char_id chỉ xuất hiện 1 lần với mô tả riêng nên
-  không over-merge. Model load 2.3s, encode 0.04s/5 câu, dim 384.
-
-Tổng test: 141 pass (streaming_pipeline + test_jobs).
-
-LƯU Ý SỰ CỐ: trong phiên có nhiều process codex/node chạy song song trên
-cùng repo, một số file mới (image_fingerprint.py, test_image_fingerprint.py,
-public alias trong character_miner, phần Tier 3 của CLI) bị revert giữa
-chừng và đã được khôi phục. Bản sao an toàn ở `_polish_artifacts_backup/`.

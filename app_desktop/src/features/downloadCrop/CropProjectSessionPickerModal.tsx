@@ -3,6 +3,7 @@ import { useCallback } from "react";
 import { Button, EmptyState, Modal } from "../../components/ui";
 
 import type { CropSessionSummary } from "./downloadCropShared";
+import "./CropProjectSessionPickerModal.css";
 
 type CropProjectSessionPickerModalProps = {
   hasProject?: boolean;
@@ -38,7 +39,7 @@ export function CropProjectSessionPickerModal({
   errorMessage,
   leadText,
   emptyDescription,
-  createLabel = "New",
+  createLabel = "Tạo mới",
   createDisabled = false,
   onOpenSession,
   onCreateNew,
@@ -52,14 +53,14 @@ export function CropProjectSessionPickerModal({
     <Modal
       open
       onClose={requestClose}
-      panelClassName="crop-project-session-modal"
+      panelClassName="crop-pixel-modal crop-project-session-modal"
       ariaLabelledBy="crop-project-session-title"
     >
-      <div className="modal-header">
+      <div className="modal-header crop-pixel-modal__header">
         <h2 id="crop-project-session-title">Công cụ cắt ảnh</h2>
         <button
           type="button"
-          className="close-btn close-btn--compact modal-close"
+          className="close-btn close-btn--compact modal-close crop-pixel-modal__close"
           onClick={requestClose}
           aria-label="Đóng"
         >
@@ -77,49 +78,54 @@ export function CropProjectSessionPickerModal({
 
         {projectPath ? <p className="crop-project-session-path">{projectPath}</p> : null}
         {errorMessage ? (
-          <div className="download-crop-banner error crop-project-session-error">{errorMessage}</div>
+          <div className="crop-project-session-error">{errorMessage}</div>
         ) : null}
 
         <div className="crop-project-session-body">
           {loading ? (
-            <div className="download-crop-banner">Đang tải danh sách session…</div>
+            <div className="crop-project-session-loading">Đang tải danh sách session…</div>
           ) : sessions.length > 0 ? (
-            <div className="crop-project-session-list" role="list" aria-label="Danh sách session crop" style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <div
+              className="crop-project-session-list"
+              role="list"
+              aria-label="Danh sách session crop"
+            >
               {sessions.map((session) => {
-                const getDisplayPath = () => {
-                  if (session.save_dir) return session.save_dir;
-                  if (session.source_dir) return session.source_dir;
-                  return "Chưa chọn thư mục";
-                };
+                const displayPath =
+                  session.save_dir || session.source_dir || "Chưa chọn thư mục";
                 return (
-                <button
-                  key={session.session_id}
-                  type="button"
-                  className={`crop-project-session-item ${session.missing ? "is-missing" : ""}`.trim()}
-                  onClick={() => onOpenSession(session)}
-                  disabled={session.missing}
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', background: 'var(--surface-sunken)', border: '1px solid var(--border-default)', borderRadius: '8px', textAlign: 'left', width: '100%', gap: '16px', cursor: session.missing ? 'not-allowed' : 'pointer', opacity: session.missing ? 0.6 : 1 }}
-                >
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', overflow: 'hidden', flex: 1 }}>
-                    <span className="crop-project-session-item-title" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-default)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={getDisplayPath()}>
-                      {getDisplayPath()}
-                    </span>
-                    <span className="crop-project-session-item-meta" style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-                      {session.downloaded_count} ảnh gốc • {session.cropped_count} ảnh cắt
-                    </span>
-                    {session.missing && (
-                      <span className="crop-project-session-item-warning" style={{ fontSize: '12px', color: 'var(--danger-default)', marginTop: '2px' }}>
-                        Session runtime đã mất.
+                  <button
+                    key={session.session_id}
+                    type="button"
+                    role="listitem"
+                    className={`crop-project-session-item ${
+                      session.missing ? "is-missing" : ""
+                    }`.trim()}
+                    onClick={() => onOpenSession(session)}
+                    disabled={session.missing}
+                  >
+                    <div className="crop-project-session-item-main">
+                      <span
+                        className="crop-project-session-item-title"
+                        title={displayPath}
+                      >
+                        {displayPath}
                       </span>
-                    )}
-                  </div>
-                  <div style={{ flexShrink: 0, textAlign: 'right' }}>
-                    <span className="crop-project-session-item-meta" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                      <span className="crop-project-session-item-meta">
+                        {session.downloaded_count} ảnh gốc • {session.cropped_count} ảnh cắt
+                      </span>
+                      {session.missing ? (
+                        <span className="crop-project-session-item-warning">
+                          Session runtime đã mất.
+                        </span>
+                      ) : null}
+                    </div>
+                    <span className="crop-project-session-item-stamp">
                       {formatStamp(session.updated_at)}
                     </span>
-                  </div>
-                </button>
-              )})}
+                  </button>
+                );
+              })}
             </div>
           ) : (
             <EmptyState

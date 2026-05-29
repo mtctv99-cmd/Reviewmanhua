@@ -14,7 +14,7 @@ type TtsOptions = {
   voices_by_engine: Record<string, { id: string; name: string; locale?: string }[]>;
 };
 
-type TtsEngine = "edge" | "google" | "vbee" | "f5_vivoice";
+type TtsEngine = "edge" | "google" | "vbee" | "f5_vivoice" | "omnivoice";
 
 type TtsDefaults = {
   engine: string;
@@ -23,10 +23,35 @@ type TtsDefaults = {
   f5_model_dir?: string;
   f5_ref_audio_path?: string;
   f5_ref_text?: string;
+  omnivoice_num_step?: number;
+  omnivoice_guidance_scale?: number;
 };
 
+const OMNIVOICE_NUM_STEP_DEFAULT = 32;
+const OMNIVOICE_GUIDANCE_DEFAULT = 2.0;
+
+function clampNumStep(value: number): number {
+  if (!Number.isFinite(value)) {
+    return OMNIVOICE_NUM_STEP_DEFAULT;
+  }
+  return Math.max(8, Math.min(64, Math.round(value)));
+}
+
+function clampGuidance(value: number): number {
+  if (!Number.isFinite(value)) {
+    return OMNIVOICE_GUIDANCE_DEFAULT;
+  }
+  return Math.max(0, Math.min(5, Math.round(value * 100) / 100));
+}
+
 function isTtsEngineId(value: unknown): value is TtsEngine {
-  return value === "edge" || value === "google" || value === "vbee" || value === "f5_vivoice";
+  return (
+    value === "edge" ||
+    value === "google" ||
+    value === "vbee" ||
+    value === "f5_vivoice" ||
+    value === "omnivoice"
+  );
 }
 
 function normalizeTtsEngine(value: unknown, options?: TtsOptions | null): TtsEngine {
@@ -61,6 +86,8 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
   const [vbeeApiKey, setVbeeApiKey] = useState("");
   const [vbeeApiKeySet, setVbeeApiKeySet] = useState(false);
   const [vbeeSaving, setVbeeSaving] = useState(false);
+  const [omniNumStep, setOmniNumStep] = useState(OMNIVOICE_NUM_STEP_DEFAULT);
+  const [omniGuidance, setOmniGuidance] = useState(OMNIVOICE_GUIDANCE_DEFAULT);
 
   useEffect(() => {
     if (!open) {
@@ -90,6 +117,12 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
         setEngine(nextEngine);
         if (d?.mode === "all" || d?.mode === "per_frame") {
           setMode(d.mode);
+        }
+        if (typeof d?.omnivoice_num_step === "number") {
+          setOmniNumStep(clampNumStep(d.omnivoice_num_step));
+        }
+        if (typeof d?.omnivoice_guidance_scale === "number") {
+          setOmniGuidance(clampGuidance(d.omnivoice_guidance_scale));
         }
         const vid = (d?.voice_id ?? "").trim();
         if (vid) {
@@ -139,13 +172,15 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
           engine,
           voice_id: engine === "vbee" ? (voices[0]?.id ?? voiceId).trim() : voiceId.trim(),
           mode,
+          omnivoice_num_step: omniNumStep,
+          omnivoice_guidance_scale: omniGuidance,
         }),
       });
       showToast.success("Đã lưu mặc định TTS (engine, giọng, phạm vi).");
     } catch (reason) {
       showToast.error(reason instanceof Error ? reason.message : "Lưu mặc định thất bại.");
     }
-  }, [engine, voiceId, voices, mode]);
+  }, [engine, voiceId, voices, mode, omniNumStep, omniGuidance]);
 
   const handleSaveVbeeSettings = useCallback(async () => {
     if (!vbeeApiKeySet && !vbeeApiKey.trim()) {
@@ -183,6 +218,12 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
             mode,
             engine,
             voice_id: engine === "vbee" ? (voices[0]?.id ?? voiceId).trim() : voiceId.trim(),
+            ...(engine === "omnivoice"
+              ? {
+                  omnivoice_num_step: omniNumStep,
+                  omnivoice_guidance_scale: omniGuidance,
+                }
+              : {}),
           }),
           timeout: NO_TIMEOUT,
         },
@@ -195,7 +236,7 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
     } finally {
       setRunning(false);
     }
-  }, [mode, engine, voiceId, voices, onCompleted, onClose]);
+  }, [mode, engine, voiceId, voices, omniNumStep, omniGuidance, onCompleted, onClose]);
 
   const nonEmptyCount = frames.filter((f) => f.text.trim()).length;
 
@@ -290,6 +331,43 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
                 </select>
               </div>
             )}
+
+            {engine === "omnivoice" ? (
+              <div className="input-group-modern tts-omni-advanced">
+                <label htmlFor="tts-omni-step">
+                  Số bước khử nhiễu (num_step): <strong>{omniNumStep}</strong>
+                </label>
+                <input
+                  id="tts-omni-step"
+                  type="range"
+                  min={8}
+                  max={64}
+                  step={1}
+                  value={omniNumStep}
+                  onChange={(e) => setOmniNumStep(clampNumStep(Number(e.target.value)))}
+                  disabled={running}
+                />
+                <p className="tts-tool-muted">
+                  Thấp hơn = nhanh hơn (vd 16), cao hơn = mượt hơn (vd 48). Mặc định 32.
+                </p>
+                <label htmlFor="tts-omni-guidance">
+                  Độ bám giọng mẫu (guidance_scale): <strong>{omniGuidance.toFixed(1)}</strong>
+                </label>
+                <input
+                  id="tts-omni-guidance"
+                  type="range"
+                  min={0}
+                  max={5}
+                  step={0.1}
+                  value={omniGuidance}
+                  onChange={(e) => setOmniGuidance(clampGuidance(Number(e.target.value)))}
+                  disabled={running}
+                />
+                <p className="tts-tool-muted">
+                  Cao hơn = bám giọng mẫu chặt hơn (ít ngẫu nhiên). Mặc định 2.0.
+                </p>
+              </div>
+            ) : null}
 
             <fieldset className="tts-mode-fieldset">
               <legend className="tts-legend">Phạm vi</legend>

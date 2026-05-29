@@ -6,6 +6,8 @@ import { Button, ConfirmModal, Modal, TextArea, showToast } from "../../componen
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { SessionManager } from "../../services/SessionManager";
 
+import "./DownloadModal.css";
+
 import type {
   DownloadCropDownloadProgress,
   DownloadCropLaunchOrigin,
@@ -661,7 +663,12 @@ export function DownloadModal({
     setConfirmDeleteSeries(null);
     setLinkEditMode(false);
     setSelectedSeriesId(seriesId);
+    // Bump MRU server-side, fire-and-forget
+    fetchJson(`/workflows/download-crop/series/${seriesId}/touch`, { method: "POST" }).catch(() => {});
   }
+
+  // Top 4 series MRU cho widget "Truyện đang theo dõi"
+  const recentSeries = seriesList.slice(0, 4);
 
   // ========== RENDER JSX v3 ==========
 
@@ -714,7 +721,63 @@ export function DownloadModal({
           {/* Main content */}
           {phase === PHASE_FORM && session ? (
             <>
-              <div className="download-series-toolbar">
+              {recentSeries.length > 0 || seriesList.length === 0 ? (
+                <div className="download-mru-widget">
+                  <div className="download-mru-header">
+                    <span className="download-mru-title">📚 Truyện đang theo dõi</span>
+                    <span className="download-mru-hint">{recentSeries.length > 0 ? "Click để tải tiếp" : "Chưa có truyện nào — bấm + để thêm"}</span>
+                  </div>
+                  <div className="download-mru-grid">
+                    {recentSeries.map((series) => {
+                      const isActive = series.id === selectedSeriesId && !showCreateSeries;
+                      const needsAttention = series.status !== "ready";
+                      const lastChap = series.last_chapter_label
+                        ? `Chap ${series.last_chapter_label}`
+                        : "Chưa tải chap nào";
+                      return (
+                        <button
+                          key={series.id}
+                          type="button"
+                          className={`download-mru-card ${isActive ? "is-active" : ""} ${needsAttention ? "needs-attention" : ""}`}
+                          onClick={() => activateSeries(series.id)}
+                          disabled={controlsDisabled}
+                          title={series.last_error || "Tải chap tiếp theo"}
+                        >
+                          <div className="download-mru-card-name">{series.name}</div>
+                          <div className="download-mru-card-meta">
+                            <span>{lastChap}</span>
+                            {needsAttention ? <span className="download-mru-card-warn">⚠ cần sửa link</span> : null}
+                          </div>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      className={`download-mru-card download-mru-add ${showCreateSeries ? "is-active" : ""}`}
+                      onClick={activateCreateSeries}
+                      disabled={controlsDisabled}
+                      title="Thêm truyện mới"
+                    >
+                      <div className="download-mru-add-icon">+</div>
+                      <div className="download-mru-add-label">Thêm truyện mới</div>
+                    </button>
+                    {seriesList.length > recentSeries.length ? (
+                      <button
+                        type="button"
+                        className="download-mru-card download-mru-more"
+                        onClick={() => setShowSeriesPicker(true)}
+                        disabled={controlsDisabled}
+                        title="Xem tất cả truyện đã lưu"
+                      >
+                        <div className="download-mru-add-icon">…</div>
+                        <div className="download-mru-add-label">Xem tất cả ({seriesList.length})</div>
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="download-series-toolbar" style={{ display: 'none' }}>
                 <div className="download-series-toolbar-actions">
                   <Button
                     type="button"

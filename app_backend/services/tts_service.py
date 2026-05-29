@@ -15,6 +15,10 @@ from typing import Any, Callable
 
 from app_backend.core.settings import Settings
 from app_backend.services.f5_vivoice_tts import synthesize_f5_vivoice_to_mp3
+from app_backend.services.omnivoice_tts import (
+    OMNIVOICE_DEFAULT_LANGUAGE,
+    synthesize_omnivoice_to_mp3,
+)
 from app_backend.services.project_service import ProjectService
 from app_backend.services.system_capabilities import SystemCapabilitiesService
 from app_backend.services.vbee_tts_client import DEFAULT_VBEE_VOICE_CODE, synthesize_vbee_to_file
@@ -34,6 +38,7 @@ FALLBACK_TTS_VOICES = {
     "google": "vi",
     "vbee": DEFAULT_VBEE_VOICE_CODE,
     "f5_vivoice": NGOC_HUYEN_VOICE_ID,
+    "omnivoice": NGOC_HUYEN_VOICE_ID,
 }
 F5_REPAIR_TIMEOUT_SEC = 1800
 F5_REPAIR_PACKAGES = ("git+https://github.com/SWivid/F5-TTS.git", "soundfile")
@@ -183,6 +188,8 @@ async def _list_edge_voices() -> list[dict[str, str]]:
 class TtsService:
     def __init__(self, project_service: ProjectService) -> None:
         self._ps = project_service
+        self._omnivoice_num_step = 32
+        self._omnivoice_guidance_scale = 2.0
 
     def _frame_prosody(self, row_index: int) -> dict[str, Any] | None:
         """Return prosody hints stored on the frame's pipeline_state.
@@ -222,6 +229,7 @@ class TtsService:
             return False
         try:
             import subprocess
+
             from app_backend.utils.ffmpeg_locate import resolve_ffmpeg_bin
 
             ffmpeg = resolve_ffmpeg_bin()
@@ -237,8 +245,15 @@ class TtsService:
                 af_parts.append(apad)
             af = ",".join(af_parts)
             cmd = [
-                ffmpeg, "-y", "-i", str(audio_path),
-                "-af", af, "-c:a", "libmp3lame", str(tmp),
+                ffmpeg,
+                "-y",
+                "-i",
+                str(audio_path),
+                "-af",
+                af,
+                "-c:a",
+                "libmp3lame",
+                str(tmp),
             ]
             result = subprocess.run(cmd, capture_output=True, timeout=30)
             if result.returncode == 0 and tmp.exists() and tmp.stat().st_size > 128:
@@ -407,6 +422,7 @@ class TtsService:
             {"id": "google", "name": "Google TTS (gTTS)"},
             {"id": "vbee", "name": "Vbee TTS"},
             {"id": "f5_vivoice", "name": "F5-TTS ViVoice (local)"},
+            {"id": "omnivoice", "name": "OmniVoice (local, đa ngôn ngữ)"},
         ]
         for engine in engines:
             cap = readiness.get(engine["id"]) or {}
@@ -428,6 +444,7 @@ class TtsService:
                     }
                 ],
                 "f5_vivoice": f5_voices,
+                "omnivoice": f5_voices,
             },
         }
 
@@ -484,6 +501,19 @@ class TtsService:
             timeout_sec=DEFAULT_F5_SYNTH_TIMEOUT_SEC,
         )
 
+    async def _synth_omnivoice(self, text: str, out_path: Path, ra: str, rt: str) -> None:
+        await asyncio.to_thread(
+            synthesize_omnivoice_to_mp3,
+            gen_text=text,
+            ref_audio_path=ra,
+            ref_text=rt,
+            out_mp3=out_path,
+            language=OMNIVOICE_DEFAULT_LANGUAGE,
+            num_step=self._omnivoice_num_step,
+            guidance_scale=self._omnivoice_guidance_scale,
+            timeout_sec=DEFAULT_F5_SYNTH_TIMEOUT_SEC,
+        )
+
     async def _synth_selected_engine(
         self,
         text: str,
@@ -505,6 +535,8 @@ class TtsService:
             await self._synth_vbee(text, temp_file)
         elif engine == "f5_vivoice":
             await self._synth_f5_vivoice(text, temp_file, f5_md, f5_ra, f5_rt)
+        elif engine == "omnivoice":
+            await self._synth_omnivoice(text, temp_file, f5_ra, f5_rt)
         else:
             raise ValueError("Engine không hỗ trợ.")
         temp_file.replace(out_file)
@@ -523,7 +555,7 @@ class TtsService:
         progress_callback: ProgressCb | None = None,
         base_detail: dict[str, Any] | None = None,
     ) -> None:
-        attempts = DEFAULT_F5_SYNTH_ATTEMPTS if engine == "f5_vivoice" else 1
+        attempts = DEFAULT_F5_SYNTH_ATTEMPTS if engine in ("f5_vivoice", "omnivoice") else 1
         last_error: Exception | None = None
         for attempt in range(1, attempts + 1):
             try:
@@ -537,9 +569,10 @@ class TtsService:
                             "frame_index": frame_index,
                         }
                     )
-                    if engine == "f5_vivoice":
+                    if engine in ("f5_vivoice", "omnivoice"):
+                        engine_label = "F5" if engine == "f5_vivoice" else "OmniVoice"
                         message = (
-                            f"TTS frame {frame_index + 1}: F5 đang load/sinh audio"
+                            f"TTS frame {frame_index + 1}: {engine_label} đang load/sinh audio"
                             + (f" (lần {attempt}/{attempts})" if attempts > 1 else "")
                             + ". CPU có thể mất vài phút ở frame đầu…"
                         )
@@ -625,6 +658,8 @@ class TtsService:
         f5_model_dir: str = "",
         f5_ref_audio_path: str = "",
         f5_ref_text: str = "",
+        omnivoice_num_step: int | None = None,
+        omnivoice_guidance_scale: float | None = None,
         skip_existing_per_frame_files: bool = False,
         progress_callback: ProgressCb | None = None,
         cancel_check=None,
@@ -647,6 +682,28 @@ class TtsService:
             )
             if not f5_md:
                 raise ValueError("F5 ViVoice: thiếu thư mục model (vocab.txt + model_last.pt).")
+        elif engine == "omnivoice":
+            _md, f5_ra, f5_rt = self._resolve_f5_paths(
+                voice_id, f5_model_dir, f5_ref_audio_path, f5_ref_text
+            )
+            omni_defaults = Settings.load_tts_tool_defaults()
+            step_value = (
+                omnivoice_num_step
+                if omnivoice_num_step is not None
+                else omni_defaults.get("omnivoice_num_step")
+            )
+            guidance_value = (
+                omnivoice_guidance_scale
+                if omnivoice_guidance_scale is not None
+                else omni_defaults.get("omnivoice_guidance_scale")
+            )
+            self._omnivoice_num_step = Settings._clamp_omnivoice_num_step(step_value)
+            self._omnivoice_guidance_scale = Settings._clamp_omnivoice_guidance(guidance_value)
+            if not f5_ra or not f5_rt:
+                raise ValueError(
+                    "OmniVoice: thiếu ref audio/text giọng. Mở TTS → chọn Vbee để app tạo ref, "
+                    "hoặc đặt ref.mp3 + ref.txt vào data/vbee/f5_voice_refs/ngoc_huyen."
+                )
 
         if mode == "all":
             parts: list[str] = []

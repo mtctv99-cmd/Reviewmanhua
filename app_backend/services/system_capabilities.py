@@ -151,6 +151,42 @@ class SystemCapabilitiesService:
                 {"model_dir": model_dir, "deps": f5_deps, "ref_ready": True}
             )
 
+        omni_deps = {
+            "omnivoice": _module_available("omnivoice"),
+            "torch": _module_available("torch"),
+            "torchaudio": _module_available("torchaudio"),
+            "transformers": _module_available("transformers"),
+            "soundfile": _module_available("soundfile"),
+        }
+        omni_device = ""
+        try:
+            from app_backend.services.omnivoice_tts import (
+                device_label,
+                omnivoice_package_available,
+            )
+
+            omni_deps["omnivoice"] = omnivoice_package_available()
+            omni_device = device_label()
+        except Exception as exc:  # pragma: no cover - import guard
+            logger.warning("omnivoice_capability_probe_failed: %s", exc)
+
+        omni_missing = [name for name, ok in omni_deps.items() if not ok]
+        omni_ref_ready = has_f5_voice_ref()
+        if omni_missing:
+            engines["omnivoice"] = _fail(
+                "Thiếu dependency OmniVoice: " + ", ".join(omni_missing),
+                {"deps": omni_deps, "ref_ready": omni_ref_ready},
+            )
+        elif not omni_ref_ready:
+            engines["omnivoice"] = _fail(
+                "Thiếu ref audio/text cho giọng (data/vbee/f5_voice_refs/ngoc_huyen).",
+                {"deps": omni_deps, "ref_ready": False},
+            )
+        else:
+            engines["omnivoice"] = _ok(
+                {"deps": omni_deps, "ref_ready": True, "device": omni_device}
+            )
+
         return engines
 
     def runtime(self) -> dict[str, Any]:

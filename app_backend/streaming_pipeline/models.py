@@ -248,6 +248,9 @@ class NarrationContext:
     recent_narrations: list[str]
     recently_used_connectors: list[str]
     recently_used_openers: list[str]
+    last_speaker_id: str = ""
+    last_speaker_ref: str = ""
+    consecutive_same_speaker: int = 0
 
     MAX_NARRATIONS: int = 8
     MAX_CONNECTORS: int = 10
@@ -259,9 +262,14 @@ class NarrationContext:
             recent_narrations=[],
             recently_used_connectors=[],
             recently_used_openers=[],
+            last_speaker_id="",
+            last_speaker_ref="",
+            consecutive_same_speaker=0,
         )
 
-    def add_narration(self, text: str, connector: str, opener: str) -> None:
+    def add_narration(
+        self, text: str, connector: str, opener: str, speaker_id: str = "", speaker_ref: str = ""
+    ) -> None:
         """Prepend narration and update connector/opener lists with bounded sizes."""
         self.recent_narrations.insert(0, text)
         self.recent_narrations = self.recent_narrations[: self.MAX_NARRATIONS]
@@ -271,12 +279,22 @@ class NarrationContext:
         if opener:
             self.recently_used_openers.insert(0, opener)
             self.recently_used_openers = self.recently_used_openers[: self.MAX_OPENERS]
+        if speaker_id:
+            if speaker_id == self.last_speaker_id:
+                self.consecutive_same_speaker += 1
+            else:
+                self.consecutive_same_speaker = 0
+            self.last_speaker_id = speaker_id
+            self.last_speaker_ref = speaker_ref or self.last_speaker_ref
 
     def to_dict(self) -> dict:
         return {
             "recent_narrations": self.recent_narrations,
             "recently_used_connectors": self.recently_used_connectors,
             "recently_used_openers": self.recently_used_openers,
+            "last_speaker_id": self.last_speaker_id,
+            "last_speaker_ref": self.last_speaker_ref,
+            "consecutive_same_speaker": self.consecutive_same_speaker,
         }
 
     @classmethod
@@ -285,6 +303,9 @@ class NarrationContext:
             recent_narrations=data.get("recent_narrations", []),
             recently_used_connectors=data.get("recently_used_connectors", []),
             recently_used_openers=data.get("recently_used_openers", []),
+            last_speaker_id=data.get("last_speaker_id", ""),
+            last_speaker_ref=data.get("last_speaker_ref", ""),
+            consecutive_same_speaker=data.get("consecutive_same_speaker", 0),
         )
 
 

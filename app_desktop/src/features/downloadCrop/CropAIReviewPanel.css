@@ -255,3 +255,24 @@
   background: var(--bg-surface);
   color: var(--text-primary);
 }
+
+/* Inline progress bar — hiện khi AI suggest đang chạy */
+.crop-ai-progress-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  background: var(--surface-accent-soft);
+  border-bottom: 1px solid var(--border-subtle);
+  animation: crop-ai-progress-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes crop-ai-progress-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+.crop-ai-progress-text {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}

@@ -178,7 +178,7 @@ class OcrRouteResolver:
 
         if system_blocks and not dialogue_blocks:
             packet.route = "system_popup"
-            packet.ocr_placement = "before_narration"
+            packet.ocr_placement = "after_setup"
             packet.must_include_ocr = system_blocks
             packet.narration_kind = ""
             return packet
@@ -190,14 +190,13 @@ class OcrRouteResolver:
             return packet
 
         if dialogue_blocks:
-            # Check if dialogue is punchline-style (short, dramatic)
+            # User preference: lời kể trước → OCR sau. Cả punchline lẫn
+            # contextual đều đặt OCR sau setup để TTS đọc mượt hơn.
             is_punchline = self._is_punchline_dialogue(dialogue_blocks)
-            if is_punchline:
-                packet.route = "dialogue_punchline"
-                packet.ocr_placement = "before_narration"
-            else:
-                packet.route = "dialogue_contextual"
-                packet.ocr_placement = "after_setup"
+            packet.route = (
+                "dialogue_punchline" if is_punchline else "dialogue_contextual"
+            )
+            packet.ocr_placement = "after_setup"
             packet.must_include_ocr = dialogue_blocks
             return packet
 
@@ -255,7 +254,7 @@ class OcrRouteResolver:
         # Check for system text
         if self._looks_like_system(all_text):
             packet.route = "system_popup"
-            packet.ocr_placement = "before_narration"
+            packet.ocr_placement = "after_setup"
             packet.must_include_ocr = blocks
             return packet
 

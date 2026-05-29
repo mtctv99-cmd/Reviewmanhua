@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 import logging
@@ -495,6 +496,33 @@ class ProjectManager:
         self.file_path = None
         self.project_name = ""
         self._has_unsaved_changes = False
+
+    def snapshot_runtime_state(self) -> dict:
+        """Deep-copy the in-memory project state for transactional rollback.
+
+        Used by flows (e.g. download-crop finalize) that mutate the open
+        project and need to revert cleanly if a later step fails.
+        """
+        return {
+            "data": copy.deepcopy(self.data),
+            "project_settings": copy.deepcopy(self.project_settings),
+            "file_path": self.file_path,
+            "project_name": self.project_name,
+            "has_unsaved_changes": self._has_unsaved_changes,
+        }
+
+    def restore_runtime_state(self, snapshot: dict) -> None:
+        """Restore a snapshot captured by snapshot_runtime_state."""
+        if not isinstance(snapshot, dict):
+            return
+        self.data = copy.deepcopy(snapshot.get("data") or [])
+        self.project_settings = copy.deepcopy(
+            snapshot.get("project_settings") or self._default_project_settings("")
+        )
+        self.file_path = snapshot.get("file_path")
+        self.project_name = snapshot.get("project_name") or ""
+        self._has_unsaved_changes = bool(snapshot.get("has_unsaved_changes"))
+        self.data_changed.emit()
 
     # Backwards compatibility methods
     def get_recent_projects(self):

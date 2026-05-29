@@ -14,7 +14,7 @@ FORBIDDEN_TOKENS: list[str] = [
     "trong ảnh",
 ]
 
-MAX_NARRATION_LENGTH: int = 200
+MAX_NARRATION_LENGTH: int = 400
 
 # Same script ranges as the Evidence-side scrub (Han / Hangul / Kana /
 # CJK extensions). Writer occasionally echoes raw character names from

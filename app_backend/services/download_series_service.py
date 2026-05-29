@@ -41,9 +41,16 @@ class DownloadSeriesService:
                     status TEXT NOT NULL,
                     last_error TEXT,
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    last_accessed_at TEXT
                 )
                 """)
+            try:
+                conn.execute(
+                    "ALTER TABLE download_series ADD COLUMN last_accessed_at TEXT"
+                )
+            except sqlite3.OperationalError:
+                pass
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS download_series_chapters (
                     entry_id TEXT PRIMARY KEY,
@@ -164,6 +171,7 @@ class DownloadSeriesService:
             "chapter_count": int(row["chapter_count"] or 0),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "last_accessed_at": row["last_accessed_at"] if "last_accessed_at" in row.keys() else None,
         }
 
     @staticmethod
@@ -191,9 +199,22 @@ class DownloadSeriesService:
                         WHERE c.series_id = s.series_id
                     ) AS chapter_count
                 FROM download_series s
-                ORDER BY datetime(s.updated_at) DESC, s.series_name COLLATE NOCASE ASC
+                ORDER BY datetime(COALESCE(s.last_accessed_at, s.updated_at)) DESC,
+                         s.series_name COLLATE NOCASE ASC
                 """).fetchall()
             return [self._series_from_row(conn, row) for row in rows]
+
+    def touch_series(self, series_id: str) -> dict[str, Any]:
+        """Cập nhật last_accessed_at để series nổi lên đầu danh sách MRU."""
+        now = self._utc_now()
+        with self._get_conn() as conn:
+            cursor = conn.execute(
+                "UPDATE download_series SET last_accessed_at = ? WHERE series_id = ?",
+                (now, series_id),
+            )
+            if cursor.rowcount == 0:
+                raise ValueError("Không tìm thấy truyện đã lưu.")
+        return self.get_series(series_id)
 
     def get_series(self, series_id: str) -> dict[str, Any]:
         with self._get_conn() as conn:

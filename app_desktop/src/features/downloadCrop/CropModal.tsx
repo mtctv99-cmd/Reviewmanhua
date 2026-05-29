@@ -14,10 +14,17 @@ import { fetchJson, maximizeDesktopWindow, requireDesktopBridge } from "../../ap
 import { showToast } from "../../components/ui";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { SessionManager } from "../../services/SessionManager";
+import { useUndoHistory } from "./useUndoHistory";
+import { CropSectionSidebar } from "./CropSectionSidebar";
+import "./CropSectionSidebar.css";
+import { CropAIReviewPanel } from "./CropAIReviewPanel";
+import "./CropAIReviewPanel.css";
 
 import {
   CROP_PREVIEW_FIT_WIDTH,
   DEFAULT_BLUR_RADIUS,
+  type CropSuggestionResult,
+  type CropSuggestionTier,
   type DownloadCropBlurArea,
   type DownloadCropDraft,
   type DownloadCropLaunchOrigin,
@@ -155,6 +162,13 @@ export function CropModal({
   const [blurRadius, setBlurRadius] = useState(DEFAULT_BLUR_RADIUS);
   const [previewZoom, setPreviewZoom] = useState(PREVIEW_ZOOM_DEFAULT);
 
+  // AI suggest metadata (for section sidebar)
+  const [aiExcludedIndices, setAiExcludedIndices] = useState<number[]>([]);
+  const [aiReasons, setAiReasons] = useState<string[]>([]);
+  // AI review panel state
+  const [suggestTier, setSuggestTier] = useState<CropSuggestionTier>("balanced");
+  const [suggestionResult, setSuggestionResult] = useState<CropSuggestionResult | null>(null);
+
   const [finalizeMode, setFinalizeMode] = useState<Exclude<FinalizeMode, "save_downloads_only">>(
     "save_only",
   );
@@ -170,6 +184,48 @@ export function CropModal({
   const draftSaveRequestIdRef = useRef(0);
   const suggestRequestIdRef = useRef(0);
   const saveCropRequestIdRef = useRef(0);
+
+  // --- Undo/Redo ---
+  const { pushSnapshot, initSnapshot, undo, redo, canUndo, canRedo } = useUndoHistory();
+
+  /** Push current state to history before mutating. */
+  const saveToHistory = useCallback(() => {
+    pushSnapshot({ cuts, excludedSections, blurAreas });
+  }, [pushSnapshot, cuts, excludedSections, blurAreas]);
+
+  const handleUndo = useCallback(() => {
+    const snapshot = undo();
+    if (snapshot) {
+      setCuts(snapshot.cuts);
+      setExcludedSections(snapshot.excludedSections);
+      setBlurAreas(snapshot.blurAreas);
+    }
+  }, [undo]);
+
+  const handleRedo = useCallback(() => {
+    const snapshot = redo();
+    if (snapshot) {
+      setCuts(snapshot.cuts);
+      setExcludedSections(snapshot.excludedSections);
+      setBlurAreas(snapshot.blurAreas);
+    }
+  }, [redo]);
+
+  // Keyboard shortcuts: Ctrl+Z / Ctrl+Y
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.key === "z" && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (e.key === "y" || (e.key === "z" && e.shiftKey)) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleUndo, handleRedo]);
 
   const requestClose = useCallback(() => {
     if (busyState === "idle") {
@@ -298,6 +354,20 @@ export function CropModal({
       if (typeof draft.project_path === "string") {
         setProjectPath(draft.project_path);
       }
+      // Init undo history with hydrated state
+      initSnapshot({
+        cuts: Array.isArray(draft.cuts) ? normalizeCuts(draft.cuts, h) : [],
+        excludedSections: Array.isArray(draft.excluded_sections) ? draft.excluded_sections.map((x) => Number(x)) : [],
+        blurAreas: Array.isArray(draft.blur_areas)
+          ? draft.blur_areas
+              .filter((a: unknown) => a && typeof a === "object")
+              .map((a: { x?: number; y?: number; radius?: number }) => ({
+                x: Math.max(0, Math.round(Number(a.x ?? 0))),
+                y: Math.max(0, Math.round(Number(a.y ?? 0))),
+                radius: Math.max(1, Math.round(Number(a.radius ?? DEFAULT_BLUR_RADIUS))),
+              }))
+          : [],
+      });
     } else {
       setCuts([]);
       setExcludedSections([]);
@@ -310,6 +380,8 @@ export function CropModal({
       setProjectName("");
       setProjectPath("");
       setFinalizeResultPath("");
+      // Init undo history empty
+      initSnapshot({ cuts: [], excludedSections: [], blurAreas: [] });
     }
   }, [sessionId, session]);
 
@@ -599,20 +671,8 @@ export function CropModal({
       setBusyState("suggest");
       setError("");
       setSuccessMessage("");
-      type SuggestPayload = {
-        cuts: number[];
-        excluded_sections: number[];
-        source: string;
-        notes: string;
-        stitched_height: number;
-        meta?: {
-          min_section_px: number;
-          max_section_px: number;
-          section_count: number;
-        };
-      };
-      const response = await fetchJson<ApiResponse<SuggestPayload>>(
-        `/workflows/download-crop/${currentSessionId}/suggest`,
+      const response = await fetchJson<ApiResponse<CropSuggestionResult>>(
+        `/workflows/download-crop/${currentSessionId}/suggest?tier=${suggestTier}`,
         { method: "POST" },
       );
 
@@ -624,10 +684,16 @@ export function CropModal({
       if (session.session_id !== currentSessionId) {
         return;
       }
+      // Store full suggestion for AI review panel
+      setSuggestionResult(data);
+      saveToHistory();
       setCuts(normalizeCuts(data.cuts, session.stitched_height));
       setExcludedSections(
         [...new Set(data.excluded_sections.map((n: number) => Number(n)))].sort((a: number, b: number) => a - b),
       );
+      // Store AI metadata for section sidebar
+      setAiExcludedIndices(data.excluded_sections.map((n: number) => Number(n)));
+      setAiReasons(Array.isArray((data as any).reasons) ? (data as any).reasons : []);
       const prefix =
         data.source === "cv+vision"
           ? "Đã áp gợi ý (khe trắng + AI phân tích ảnh)."
@@ -712,6 +778,7 @@ export function CropModal({
     if (!session || event.button !== 0) {
       return;
     }
+    saveToHistory();
     const rect = event.currentTarget.getBoundingClientRect();
     const y = (event.clientY - rect.top) / previewScale;
     setCuts((current) => normalizeCuts([...current, y], session.stitched_height));
@@ -743,6 +810,7 @@ export function CropModal({
       }
       event.preventDefault();
       event.stopPropagation();
+      saveToHistory();
       const rect = event.currentTarget.getBoundingClientRect();
       const x = (event.clientX - rect.left) / previewScale;
       const y = (event.clientY - rect.top) / previewScale;
@@ -806,16 +874,18 @@ export function CropModal({
   );
 
   function removeCutByNormalizedValue(cut: number) {
+    saveToHistory();
     setCuts((prev) => prev.filter((value) => Math.round(value) !== cut));
   }
 
   const toggleExcludedSection = useCallback((index: number) => {
+    saveToHistory();
     setExcludedSections((current) =>
       current.includes(index)
         ? current.filter((value) => value !== index)
         : [...current, index].sort((left, right) => left - right),
     );
-  }, []);
+  }, [saveToHistory]);
 
   /** Chuột phải một lần trên ảnh (chế độ Cắt): bật/tắt loại khúc chứa điểm bấm — giống app cũ, không cần kéo. */
   const handlePreviewContextMenu = useCallback(
@@ -953,7 +1023,7 @@ export function CropModal({
                       aria-live="polite"
                       style={{ fontSize: '11px', minWidth: '32px', textAlign: 'center', opacity: 0.75, userSelect: 'none' }}
                     >
-                      🔍{Math.round(previewZoom * 100)}%
+                      <svg style={{ width: '12px', height: '12px', verticalAlign: '-1px', marginRight: '2px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>{Math.round(previewZoom * 100)}%
                     </span>
                     <button
                       type="button"
@@ -977,7 +1047,7 @@ export function CropModal({
                       title={`Blur radius: ${blurRadius}px`}
                       style={{ fontSize: '11px', minWidth: '28px', textAlign: 'center', opacity: 0.75, userSelect: 'none' }}
                     >
-                      💧{blurRadius}
+                      <svg style={{ width: '12px', height: '12px', verticalAlign: '-1px', marginRight: '2px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>{blurRadius}
                     </span>
                     <button
                       type="button"
@@ -990,21 +1060,43 @@ export function CropModal({
 
                   {/* RIGHT: COMPACT TOOLS & MAIN ACTIONS */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                    {/* Undo / Redo */}
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={handleUndo}
+                      disabled={!canUndo()}
+                      title="Hoàn tác (Ctrl+Z)"
+                      aria-label="Hoàn tác"
+                      style={{ opacity: canUndo() ? 1 : 0.35 }}
+                    ><svg style={{ width: '14px', height: '14px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={handleRedo}
+                      disabled={!canRedo()}
+                      title="Làm lại (Ctrl+Y)"
+                      aria-label="Làm lại"
+                      style={{ opacity: canRedo() ? 1 : 0.35 }}
+                    ><svg style={{ width: '14px', height: '14px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.13-9.36L23 10"/></svg></button>
+
+                    <span style={{ width: '1px', height: '14px', background: 'var(--border-default)', opacity: 0.4, margin: '0 2px' }} />
+
                     {/* Icon-only utility buttons */}
                     <button
                       type="button"
                       className="download-crop-zoom-btn"
-                      onClick={() => setCuts([])}
+                      onClick={() => { saveToHistory(); setCuts([]); }}
                       title="Xóa hết đường cắt"
                       aria-label="Bỏ cắt"
-                    >✂</button>
+                    ><svg style={{ width: '14px', height: '14px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12L12 12"/><path d="M20 4L8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8L20 20"/></svg></button>
                     <button
                       type="button"
                       className="download-crop-zoom-btn"
-                      onClick={() => setBlurAreas([])}
+                      onClick={() => { saveToHistory(); setBlurAreas([]); }}
                       title="Xóa hết vùng mờ"
                       aria-label="Bỏ mờ"
-                    >💧</button>
+                    ><svg style={{ width: '14px', height: '14px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><line x1="4" y1="4" x2="20" y2="20"/></svg></button>
                     <button
                       type="button"
                       className="download-crop-zoom-btn"
@@ -1012,14 +1104,14 @@ export function CropModal({
                       disabled={busyState !== 'idle'}
                       title="Gợi ý cắt tự động"
                       aria-label="Gợi ý cắt"
-                      style={{ minWidth: '28px', fontSize: '11px', opacity: busyState === 'suggest' ? 0.5 : 1 }}
-                    >{busyState === 'suggest' ? '…' : '✨'}</button>
+                      style={{ minWidth: '28px', opacity: busyState === 'suggest' ? 0.5 : 1 }}
+                    >{busyState === 'suggest' ? <span className="crop-ai-spinner" style={{ width: '14px', height: '14px', borderWidth: '2px' }} /> : <svg style={{ width: '14px', height: '14px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5z"/><path d="M19 14l.9 2.7 2.7.9-2.7.9-.9 2.7-.9-2.7-2.7-.9 2.7-.9z"/></svg>}</button>
                     <button
                       type="button"
                       className="download-crop-zoom-btn"
                       title={CROP_TOOLTIP}
                       aria-label="Hướng dẫn"
-                    >?</button>
+                    ><svg style={{ width: '14px', height: '14px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></button>
 
                     <span style={{ width: '1px', height: '14px', background: 'var(--border-default)', opacity: 0.4, margin: '0 2px' }} />
 
@@ -1042,6 +1134,61 @@ export function CropModal({
                     >{busyState === 'crop' ? '…' : 'Export'}</button>
                   </div>
                 </div>
+
+                {/* Inline AI progress bar */}
+                {busyState === "suggest" && (
+                  <div className="crop-ai-progress-bar">
+                    <span className="crop-ai-spinner" style={{ width: '14px', height: '14px', borderWidth: '2px' }} />
+                    <span className="crop-ai-progress-text">
+                      Đang phân tích{suggestTier === "fast" ? " (heuristic)" : suggestTier === "best" ? " (vision đầy đủ)" : " (heuristic + vision chọn lọc)"}…
+                    </span>
+                  </div>
+                )}
+
+                {/* AI Review Panel — hiện khi có suggestion result hoặc đang loading */}
+                {(suggestionResult || busyState === "suggest") && (
+                  <CropAIReviewPanel
+                    suggestion={suggestionResult}
+                    loading={busyState === "suggest"}
+                    currentTier={suggestTier}
+                    onTierChange={(tier) => {
+                      setSuggestTier(tier);
+                      // Auto re-run suggest with new tier
+                      void (async () => {
+                        if (!session) return;
+                        const requestId = suggestRequestIdRef.current + 1;
+                        suggestRequestIdRef.current = requestId;
+                        setBusyState("suggest");
+                        setError("");
+                        try {
+                          const response = await fetchJson<ApiResponse<CropSuggestionResult>>(
+                            `/workflows/download-crop/${session.session_id}/suggest?tier=${tier}`,
+                            { method: "POST" },
+                          );
+                          if (suggestRequestIdRef.current !== requestId) return;
+                          setSuggestionResult(response.data);
+                        } catch (reason) {
+                          if (suggestRequestIdRef.current !== requestId) return;
+                          setError(reason instanceof Error ? reason.message : "Gợi ý cắt thất bại.");
+                        } finally {
+                          if (suggestRequestIdRef.current === requestId) setBusyState("idle");
+                        }
+                      })();
+                    }}
+                    onApply={(suggestion) => {
+                      saveToHistory();
+                      setCuts(normalizeCuts(suggestion.cuts, session?.stitched_height ?? 0));
+                      setExcludedSections(
+                        [...new Set(suggestion.excluded_sections.map((n) => Number(n)))].sort((a, b) => a - b),
+                      );
+                      setAiExcludedIndices(suggestion.excluded_sections.map((n) => Number(n)));
+                      setAiReasons(suggestion.reasons || []);
+                      setSuggestionResult(null);
+                      showToast.success("Đã áp dụng gợi ý AI.");
+                    }}
+                    onDismiss={() => setSuggestionResult(null)}
+                  />
+                )}
 
                 <div
                   ref={previewScrollRef}
@@ -1147,6 +1294,7 @@ export function CropModal({
                         onContextMenu={(event) => {
                           event.preventDefault();
                           event.stopPropagation();
+                          saveToHistory();
                           setBlurAreas((current) => current.filter((_, itemIndex) => itemIndex !== index));
                         }}
                       />
@@ -1154,6 +1302,20 @@ export function CropModal({
                   </div>
                 </div>
               </div>
+              <CropSectionSidebar
+                sections={sections}
+                excludedSections={excludedSections}
+                aiReasons={aiReasons}
+                aiExcludedIndices={aiExcludedIndices}
+                onToggleExclude={(index) => { saveToHistory(); toggleExcludedSection(index); }}
+                onScrollToSection={(sectionStart) => {
+                  const el = previewScrollRef.current;
+                  if (el) {
+                    el.scrollTop = sectionStart * previewScale;
+                  }
+                }}
+                previewScale={previewScale}
+              />
             </div>
           ) : null}
 

@@ -113,8 +113,19 @@ def resolve_call_profiles(ai_settings: dict[str, Any] | None) -> dict[str, CallP
     Precedence: narration_engine_v3.call_profiles > migrated stage_pools >
     built-in defaults. Unknown/missing sites fall back to defaults so the
     engine always has a profile to use.
+
+    Top-level ``engine_mode`` (``copilot`` | ``provider``) flips the
+    default backend across all sites: ``provider`` makes the OpenAI-
+    compatible provider primary everywhere (vision included) with Copilot
+    as the fallback; ``copilot`` keeps vision on Copilot and text on the
+    provider (the historical default). Per-site overrides in
+    ``narration_engine_v3.call_profiles`` always win over the toggle.
     """
     ai_settings = ai_settings or {}
+    engine_mode = str(ai_settings.get("engine_mode") or "").strip().lower()
+    if engine_mode not in {BACKEND_COPILOT, BACKEND_PROVIDER}:
+        engine_mode = BACKEND_COPILOT
+
     v3 = ai_settings.get("narration_engine_v3")
     explicit = v3.get("call_profiles") if isinstance(v3, dict) else None
     explicit = explicit if isinstance(explicit, dict) else {}
@@ -123,6 +134,14 @@ def resolve_call_profiles(ai_settings: dict[str, Any] | None) -> dict[str, CallP
     profiles: dict[str, CallProfile] = {}
     for site in CALL_SITES:
         base = _DEFAULT_PROFILES[site]
+        # When the user picks engine_mode=provider, flip the built-in
+        # default for sites that default to copilot (today: vision).
+        if engine_mode == BACKEND_PROVIDER and base["backend"] == BACKEND_COPILOT:
+            base = {
+                **base,
+                "backend": BACKEND_PROVIDER,
+                "fallback": [BACKEND_COPILOT],
+            }
         raw = {**migrated.get(site, {}), **(explicit.get(site) or {})}
         profiles[site] = _profile_from_raw(site, raw, base)
     return profiles

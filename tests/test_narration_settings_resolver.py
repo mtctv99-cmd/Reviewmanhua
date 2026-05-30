@@ -72,3 +72,19 @@ def test_invalid_backend_falls_back_to_default():
 def test_chain_auto_expands_provider_then_copilot():
     settings = {"narration_engine_v3": {"call_profiles": {"summary": {"backend": "auto"}}}}
     assert resolve_call_profile(settings, "summary").chain()[:2] == ["provider", "copilot"]
+
+
+def test_engine_mode_provider_flips_vision_default_to_provider():
+    profiles = resolve_call_profiles({"engine_mode": "provider"})
+    assert profiles["vision"].backend == "provider"
+    assert profiles["vision"].fallback == ["copilot"]
+    # Text sites already default to provider and remain provider.
+    assert profiles["writer"].backend == "provider"
+
+
+def test_explicit_call_profile_overrides_engine_mode():
+    settings = {
+        "engine_mode": "provider",
+        "narration_engine_v3": {"call_profiles": {"vision": {"backend": "copilot"}}},
+    }
+    assert resolve_call_profile(settings, "vision").backend == "copilot"

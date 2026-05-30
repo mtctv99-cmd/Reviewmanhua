@@ -81,8 +81,8 @@ MK Studio là ứng dụng desktop để tạo và chỉnh sửa media, tập tr
 
 Các khối quan trọng ở backend:
 
-- `api/routes/`: REST API cho bootstrap, projects, pipeline, jobs, settings, download/crop, story, memory, assets, events, tts, tools, system, health, review-agent.
-- `services/`: business logic cấp ứng dụng. Điểm trung tâm là `ServiceContainer` (`app_backend/services/service_container.py`) tạo singleton cho `ProjectService`, `NarrationPipelineService`, `DownloadCropService`, `DownloadSeriesService`, `JobManager`, `EventHub`, `TtsService`, `RenderVideoService`, `SystemCapabilitiesService`. `NarratorAgentService` và `StoryContextService` được expose qua `@property` (lazy/per-call construction).
+- `api/routes/`: REST API cho bootstrap, projects, pipeline, jobs, settings, download/crop, story, memory, assets, events, tts, tools, system, health.
+- `services/`: business logic cấp ứng dụng. Điểm trung tâm là `ServiceContainer` (`app_backend/services/service_container.py`) tạo singleton cho `ProjectService`, `NarrationPipelineService`, `DownloadCropService`, `DownloadSeriesService`, `JobManager`, `EventHub`, `TtsService`, `RenderVideoService`, `SystemCapabilitiesService`. `StoryContextService` được expose qua `@property` (lazy/per-call construction).
 - `core/`: domain models, settings, project manager (`project_manager.py`, `project_state_manager.py`), story context (`story_context_service.py`, `story_bible_service.py`), logger, ports.
 - `adapters/`: AI adapters OpenAI-compatible và persistence adapters (bao gồm `StoryContextSQLiteAdapter`).
 - `copilot_engine/`: browser-driven Microsoft Copilot client (`CopilotEngine` + `BuiltinCopilotClient`). Mỗi role có user_data_dir riêng dưới `copilot-roles/<role>/`. Trong narration v3, Copilot là vision tool fallback (provider OpenAI-compatible là chính).

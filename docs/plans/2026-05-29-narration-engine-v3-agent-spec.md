@@ -1,6 +1,6 @@
 # Spec: Viết lại Engine Narration theo kiến trúc Agent tự điều phối
 
-> Ngày: 2026-05-29 · Trạng thái: **Spec đề xuất** (chưa implement) · Phạm vi: engine tạo text kể chuyện
+> Ngày: 2026-05-29 · Trạng thái: **Đã implement** trong `app_backend/narration/` (xem commit narration v3) · Tài liệu này giữ nguyên để theo dõi quyết định thiết kế. Các tham chiếu `streaming_pipeline/` và `services/narrator_agent/` bên dưới mô tả hiện trạng **trước** khi rewrite — cả hai đã bị xoá.
 > Mục tiêu: chất lượng narration, RAG mạnh hơn, AI config per-call, agent tự điều phối tận dụng Copilot (vision 5 ảnh/lần) + provider API.
 
 ---

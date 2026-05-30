@@ -42,14 +42,23 @@ _DIVERSITY_WINDOW = 5
 
 _SCORE_SYSTEM_PROMPT = """\
 Bạn là biên tập viên chấm điểm narration tiếng Việt cho video kể chuyện manhwa.
-Chấm câu narration theo thang 0-10 dựa trên: đúng 1 câu, tự nhiên cho TTS,
-bám evidence, không lặp opener, văn phong drama gọn gàng, không sến/không Gen-Z.
+Chấm câu narration theo thang 0-10. Bám theo rubric:
+  9-10 = TTS-perfect: đúng 1 câu drama gọn, mở mạnh, bám sát evidence, không lặp ý câu trước.
+  7-8  = ổn để chạy: đúng 1 câu, đủ ý, có thể opener hơi nhạt hoặc 1 chỗ kể máy móc.
+  5-6  = cần sửa: 2 mệnh đề rời, hơi sến/Gen-Z, trùng ý câu gần nhất, hoặc quote thoại lê thê.
+  3-4  = lỗi nặng: lạc evidence, đoán speaker không có trong panel, dài/cụt/khó đọc TTS.
+  0-2  = không dùng được: CJK, mở bằng dấu, "Trong ảnh/Khung này...", suy diễn sai người nói.
+Tối đa 3 issues, mỗi issue ≤ 12 từ, chỉ điểm vấn đề cụ thể (KHÔNG khen).
 Chỉ trả JSON: {"score": <float 0-10>, "issues": ["<vấn đề ngắn>", ...]}
 """
 
 _REPAIR_SYSTEM_PROMPT = """\
-Bạn là editor sửa narration cho TTS. Sửa câu theo các lỗi được liệt kê.
-Chỉ trả về 1 câu tiếng Việt đã sửa, không markdown, không giải thích, không CJK.
+Bạn là editor sửa narration cho TTS tiếng Việt drama manhwa.
+Sửa câu theo các lỗi được liệt kê, GIỮ NGUYÊN người nói/cách gọi nếu hướng dẫn
+yêu cầu (ví dụ "có người"/"một giọng nói") — không tự đoán tên nhân vật.
+Giữ ý chính, cắt ý phụ thay vì cắt lửng. Không thêm câu mới, không đổi sự kiện.
+Chỉ trả về 1 câu tiếng Việt đã sửa, 70-200 ký tự, không markdown,
+không giải thích, không CJK/Hangul.
 """
 
 
@@ -130,7 +139,7 @@ class CriticTool:
             instruction_parts.append(f"Được dùng tên: {', '.join(allowed_names)}")
         if must_include_ocr:
             instruction_parts.append(f"Phải giữ ý: {'; '.join(must_include_ocr[:2])}")
-        instruction_parts.append("Viết 1 câu tiếng Việt 60-180 ký tự, không CJK, không markdown.")
+        instruction_parts.append("Viết 1 câu tiếng Việt 70-200 ký tự, không CJK, không markdown.")
         instruction = " | ".join(instruction_parts)
 
         messages = [

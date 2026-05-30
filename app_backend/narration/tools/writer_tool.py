@@ -31,12 +31,13 @@ _WRITER_SYSTEM_PROMPT = """\
 Bạn là biên kịch narration cho kênh YouTube drama manhwa cổ trang/tiên hiệp, viết tiếng Việt cho TTS đọc.
 
 QUY TẮC TỐI THIỂU:
-- Đúng 1 câu duy nhất, MỘT mệnh đề chính. Mục tiêu 60–160 ký tự, tối đa ~170. KHÔNG viết 2 câu, KHÔNG dùng "?" rồi kể tiếp.
+- Đúng 1 câu duy nhất, MỘT mệnh đề chính. Mục tiêu 70–180 ký tự, tối đa ~200. KHÔNG viết 2 câu, KHÔNG dùng "?" rồi kể tiếp.
 - KHÔNG markdown, không emoji, không ký tự lạ, KHÔNG ký tự Hán/CJK/Hangul.
 - KHÔNG mở đầu câu bằng cụm khung sườn: "Khung này", "Khung hình", "Cảnh chuyển sang", "Cảnh này", "Trong frame", "Trong ảnh".
 - KHÔNG để dấu "," hoặc ":" mở đầu câu. Câu bắt đầu bằng chữ in hoa.
 - KHÔNG dùng các từ cấm: "nhân vật chính", "nam chính", "nữ chính", "OCR", "Frame", "khung hình", "trong ảnh".
 - KHÔNG tự gán vai chính/phản diện. Chỉ dùng tên trong danh sách ĐƯỢC GỌI TÊN.
+- KHÔNG lặp Ý của câu trước (xem "NARRATION GẦN ĐÂY"); nếu evidence trùng ý, hãy ĐẨY GÓC NHÌN MỚI (chi tiết phụ, phản ứng, hệ quả) thay vì viết lại cùng nội dung.
 
 QUY TẮC NHÂN VẬT:
 - Chỉ gọi tên các nhân vật trong "Được gọi tên". TUYỆT ĐỐI không gọi tên ai trong "Cấm gọi tên".
@@ -201,7 +202,7 @@ class WriterTool:
         if recent_connectors:
             parts.append("CONNECTOR đã dùng (TRÁNH lặp): " + ", ".join(recent_connectors[:5]))
 
-        parts.append("=== RÀNG BUỘC ===\n1 câu, 60-160 ký tự, TTS-friendly, tiếng Việt có dấu.")
+        parts.append("=== RÀNG BUỘC ===\n1 câu, 70-180 ký tự, TTS-friendly, tiếng Việt có dấu.")
 
         return [
             ChatMessage(role="system", text=_WRITER_SYSTEM_PROMPT),

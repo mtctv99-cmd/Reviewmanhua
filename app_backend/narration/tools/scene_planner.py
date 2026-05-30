@@ -35,10 +35,15 @@ mỗi scene là một nhịp kể chuyện liền mạch.
 
 QUY TẮC:
 - Mỗi scene gom các frame LIỀN KỀ (index liên tục), TỐI ĐA 5 frame.
+- Frame chuyển cảnh ngắn (1-2 frame, transition rõ rệt: cảnh trống/SFX/đổi địa điểm)
+  ĐỂ ĐỨNG MỘT MÌNH thay vì nhồi vào scene hành động — sai mạch tệ hơn scene ngắn.
+- Cảnh cao trào (reveal/impact) tách riêng, đừng trộn với cảnh chuyển tiếp;
+  nếu cao trào liền kề aftermath, KHÔNG gộp — giữ 2 scene rõ.
 - Gán purpose: setup | tension_rise | reveal | impact | aftermath | transition | dialogue_exchange | character_intro.
 - Gán tempo: high | medium | low | pause.
-- primary_beat_frame = frame quan trọng nhất trong scene.
-- Cảnh cao trào/hé lộ tách riêng, đừng trộn với cảnh chuyển tiếp.
+- primary_beat_frame = frame quan trọng nhất trong scene (nơi kịch tính dồn lại).
+- core_message_vi: ≤ 18 từ, 1 ý duy nhất, tiếng Việt có dấu, KHÔNG kết bằng "...".
+  Đây là lõi nghĩa cho writer — viết ngắn, sạch.
 
 Chỉ trả JSON:
 {"scenes":[{"frame_indices":[int],"purpose":str,"tempo":str,"emotion":str,"primary_beat_frame":int,"core_message_vi":str}]}

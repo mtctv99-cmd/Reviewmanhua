@@ -119,8 +119,10 @@ For "narration"/"system"/"sound_effect"/"irrelevant", set speaker_id="", speaker
 
 Other rules:
 - characters_visible: ONLY IDs present in the provided registry. Unknown people go to unmatched_candidates with a stable local_ref, descriptors, role_hint, confidence.
+- Đám đông / quần chúng (>3 người không có vai cụ thể) → KHÔNG liệt kê từng người vào unmatched_candidates; ghi chú vào "scene" rằng có "đám đông"/"đám hộ vệ"/"binh lính nền" và chỉ thêm 1 entry tổng "crowd_<role>" nếu đám đó có thoại/tương tác.
 - For any character name in visual_event/scene, use the latinized display_name from the registry — NEVER raw Han/Hangul. If unmatched, describe by appearance ("kẻ áo đen", "thiếu niên áo trắng"). Ưu tiên "thanh niên"/"người đàn ông" hơn "gã".
 - importance_score: 0.0-0.2 transition, 0.5 default, 0.8-0.9 reveal/entrance, 1.0 peak moment. Be honest.
+- continuity_line phải PHÙ HỢP với visual_event hiện tại. Nếu cảnh đột ngột thay đổi (đổi địa điểm/nhân vật), continuity_type="focus_switch" và continuity_line rỗng — KHÔNG dùng "Tiếp đó/Ngay sau" khi không có liên hệ với frame trước.
 - If you cannot read a frame, still emit its object with visual_event="" and confidence=0.0.
 """
 

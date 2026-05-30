@@ -4,12 +4,11 @@ from app_backend.events.hub import EventHub
 from app_backend.jobs.manager import JobManager
 from app_backend.services.download_crop_service import DownloadCropService
 from app_backend.services.download_series_service import DownloadSeriesService
-from app_backend.services.narrator_agent.service import NarratorAgentService
+from app_backend.services.narration_pipeline_service import NarrationPipelineService
 from app_backend.services.project_service import ProjectService
 from app_backend.services.render_video_service import RenderVideoService
 from app_backend.services.system_capabilities import SystemCapabilitiesService
 from app_backend.services.tts_service import TtsService
-from app_backend.services.narration_pipeline_service import NarrationPipelineService
 
 
 class ServiceContainer:
@@ -42,21 +41,6 @@ class ServiceContainer:
         from app_backend.core.story_context_service import StoryContextService
 
         return StoryContextService.get_instance()
-
-    @property
-    def narrator_agent_service(self) -> NarratorAgentService:
-        copilot = None
-        try:
-            from app_backend.copilot_engine.client import BuiltinCopilotClient
-            copilot = BuiltinCopilotClient()
-        except Exception:
-            pass
-        return NarratorAgentService(
-            copilot_client=copilot,
-            story_context_service=self.story_context_service,
-            project_service=self.project_service,
-            event_hub=self.event_hub,
-        )
 
     @classmethod
     def get_instance(cls) -> ServiceContainer:

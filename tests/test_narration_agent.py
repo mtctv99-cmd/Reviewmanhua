@@ -31,11 +31,19 @@ class _FakeVision:
         self.analyze_calls = 0
         self.single_calls = 0
 
-    async def analyze(self, scene, frames, *, registry_block="", last_visual_event=""):
+    async def analyze(
+        self, scene, frames, *,
+        registry_block="", last_visual_event="",
+        recent_characters=None, recent_emotions=None,
+    ):
         self.analyze_calls += 1
         return list(self._map.get(scene.scene_id, []))
 
-    async def analyze_single(self, frame, *, registry_block="", last_visual_event=""):
+    async def analyze_single(
+        self, frame, *,
+        registry_block="", last_visual_event="",
+        recent_characters=None, recent_emotions=None,
+    ):
         self.single_calls += 1
         return self._single.get(
             frame.index,

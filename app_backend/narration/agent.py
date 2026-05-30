@@ -349,10 +349,17 @@ class NarrationAgent:
         self, scene: Scene, scene_frames: list[FrameRef]
     ) -> list[Evidence]:
         block = _registry_block(self._registry)
+        # Middle ground: chỉ chuyển ID + emotion arc gần nhất, không đẩy full
+        # evidence — đủ để Vision re-identify mà không bias "thấy như trước".
+        recent_chars = self._collect_recent_characters()
+        recent_emotions = self._collect_recent_emotions()
+
         evidence_list = await self._vision.analyze(
             scene, scene_frames,
             registry_block=block,
             last_visual_event=self._state.last_visual_event,
+            recent_characters=recent_chars,
+            recent_emotions=recent_emotions,
         )
         # D1: re-vision any thin/failed frame on its own for a sharper read.
         if self._cfg.vision_revision_d1:
@@ -364,10 +371,40 @@ class NarrationAgent:
                         by_idx[ev.frame_index],
                         registry_block=block,
                         last_visual_event=self._state.last_visual_event,
+                        recent_characters=recent_chars,
+                        recent_emotions=recent_emotions,
                     )
                     if not retried.is_thin():
                         evidence_list[i] = retried
         return evidence_list
+
+    def _collect_recent_characters(self) -> list[str]:
+        """Aggregate character IDs from the last few scenes for Vision hint.
+
+        Trả về list dạng "char_id (Nx)" ví dụ "char_vest (5x), crowd_lính (2x)"
+        — Vision dùng để re-identify nhân vật quen. Không gửi visual_event/OCR
+        của scene cũ để tránh bias "thấy như mong đợi".
+        """
+        counts: dict[str, int] = {}
+        for memory in self._state.scene_history:
+            for char_id in memory.characters_introduced or []:
+                cid = str(char_id).strip()
+                if cid:
+                    counts[cid] = counts.get(cid, 0) + 1
+        if not counts:
+            return []
+        # Sort theo tần suất xuất hiện giảm dần, chỉ lấy top 8.
+        ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+        return [f"{cid} ({n}x)" for cid, n in ordered]
+
+    def _collect_recent_emotions(self) -> list[str]:
+        """Last 4 scenes' emotion arc — gives Vision tone continuity hint."""
+        out: list[str] = []
+        for memory in self._state.scene_history[-4:]:
+            arc = (memory.emotion_arc or "").strip()
+            if arc:
+                out.append(arc)
+        return out
 
     def _rag_for_scene(self, scene: Scene, evidence_list: list[Evidence]) -> str:
         if scene.skip_rag():

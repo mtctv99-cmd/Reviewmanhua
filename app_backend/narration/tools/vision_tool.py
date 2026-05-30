@@ -189,6 +189,8 @@ class VisionTool:
         *,
         registry_block: str = "",
         last_visual_event: str = "",
+        recent_characters: list[str] | None = None,
+        recent_emotions: list[str] | None = None,
     ) -> list[Evidence]:
         """Analyse a whole scene (<=5 frames) in one multi-image call.
 
@@ -199,7 +201,10 @@ class VisionTool:
         ordered = self._order_frames(scene, frames)
         if not ordered:
             return []
-        messages = self._build_messages(ordered, registry_block, last_visual_event)
+        messages = self._build_messages(
+            ordered, registry_block, last_visual_event,
+            recent_characters or [], recent_emotions or [],
+        )
         try:
             result = await asyncio.to_thread(
                 self._router.complete, messages, profile=self._profile
@@ -219,9 +224,14 @@ class VisionTool:
         *,
         registry_block: str = "",
         last_visual_event: str = "",
+        recent_characters: list[str] | None = None,
+        recent_emotions: list[str] | None = None,
     ) -> Evidence:
         """D1 fallback: re-vision one frame alone for a sharper read."""
-        messages = self._build_messages([frame], registry_block, last_visual_event)
+        messages = self._build_messages(
+            [frame], registry_block, last_visual_event,
+            recent_characters or [], recent_emotions or [],
+        )
         try:
             result = await asyncio.to_thread(
                 self._router.complete, messages, profile=self._profile
@@ -248,7 +258,12 @@ class VisionTool:
         return [by_idx[i] for i in scene.frame_indices if i in by_idx]
 
     def _build_messages(
-        self, frames: list[FrameRef], registry_block: str, last_visual_event: str
+        self,
+        frames: list[FrameRef],
+        registry_block: str,
+        last_visual_event: str,
+        recent_characters: list[str],
+        recent_emotions: list[str],
     ) -> list[ChatMessage]:
         n = len(frames)
         header_lines = [
@@ -258,9 +273,20 @@ class VisionTool:
             registry_block or "(empty — chưa có nhân vật nào)",
             "",
             f"Last visual event (frame trước scene): {last_visual_event or '(none)'}",
-            "",
-            "=== NHÃN ẢNH ===",
         ]
+        # Middle ground: chỉ ID + count, KHÔNG đẩy full evidence — đủ để Vision
+        # re-identify nhân vật quen mà không bias "đoán theo kỳ vọng".
+        if recent_characters:
+            header_lines.append(
+                "Recent characters (tham chiếu re-identify, KHÔNG ép Vision phải thấy lại): "
+                + ", ".join(recent_characters[:8])
+            )
+        if recent_emotions:
+            # Emotion arc của vài scene gần nhất giúp Vision bám tone.
+            header_lines.append(
+                "Recent emotion arc (tham khảo): " + " → ".join(recent_emotions[:4])
+            )
+        header_lines.extend(["", "=== NHÃN ẢNH ==="])
         image_paths: list[str] = []
         for i, fr in enumerate(frames, start=1):
             header_lines.append(f"Ảnh {i}/{n} = frame {fr.index}")

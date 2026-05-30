@@ -1,57 +1,32 @@
 # MK Studio documentation
 
-> Historical note: thư mục `docs/` chủ yếu lưu assessment, kế hoạch, báo cáo refactor, và changelog theo từng giai đoạn. Nhiều file ở đây phản ánh **bối cảnh lịch sử tại thời điểm được viết**, không phải current truth của app.
+> Historical note: thư mục `docs/` lưu hướng dẫn hiện tại, changelog, và các phân tích/kế hoạch theo từng giai đoạn. Khi một doc mâu thuẫn với code hiện tại, **code hiện tại thắng**.
 
 ## Nên đọc gì trước?
 
-### Nếu cần current truth
-Ưu tiên theo thứ tự này:
+### Current truth (ưu tiên)
 
-1. [`current-logic-build.md`](current-logic-build.md)
-2. [`story-context-injection-v1.md`](story-context-injection-v1.md) nếu đang làm luồng Run/text narration
-3. [`review-agent.md`](review-agent.md) nếu đang làm Review Agent
-4. `README.md`
-5. `CLAUDE.md`
-6. `docs/changes.md`
-7. code hiện tại trong `app_backend/` và `app_desktop/`
+1. [`current-logic-build.md`](current-logic-build.md) — logic batch/story-agent/TTS/render và cách build Windows portable.
+2. [`changes.md`](changes.md) — changelog lịch sử đáng tin cậy nhất khi cần lần lại quá trình đổi logic/feature.
+3. [`codex-node-env-fix.md`](codex-node-env-fix.md) — sửa môi trường Codex/Node/npm trên shell Windows.
+4. Code hiện tại trong `app_backend/` và `app_desktop/`, cùng `CLAUDE.md` ở repo root.
 
-### Nếu cần hiểu lịch sử refactor
-Đọc `docs/plans/*.md` và các entry cũ trong `docs/changes.md` như tài liệu lưu trữ lịch sử. Các assessment/report cũ đã được dọn khỏi working docs hoặc chỉ còn trong lịch sử git.
+### Spec chi tiết đang dùng
 
-## Cách dùng thư mục này đúng ngữ cảnh
+- [`plans/2026-05-27-final-text-narration-flow-spec.md`](plans/2026-05-27-final-text-narration-flow-spec.md) — OCR route, mạch frame, Character Resolver, Critic/Repair, style polish cho luồng sinh text cuối.
 
-- `docs/changes.md`: changelog lịch sử; hữu ích để biết app đã đổi gì qua các giai đoạn.
-- `docs/current-logic-build.md`: mô tả logic hiện tại và cách build/release đúng.
-- `docs/story-context-injection-v1.md`: mô tả bridge Story arc -> streaming pipeline và hướng nâng cấp text cuối.
-- `docs/plans/2026-05-27-final-text-narration-flow-spec.md`: spec chi tiết cho OCR route, Character Resolver, Critic/Repair và luồng sinh text cuối.
-- `docs/review-agent.md`: mô tả luồng Review Agent hiện tại.
-- `docs/plans/`: design/refactor notes cũ; chỉ dùng làm ngữ cảnh lịch sử, không dùng làm spec hiện tại.
-- các file assessment/report cũ: chỉ dùng để hiểu quyết định trước đây, không dùng làm spec hiện tại.
+## Thư mục con
 
-## Tài liệu hiện còn hữu ích trực tiếp
-
-### [current-logic-build.md](current-logic-build.md)
-Nguồn hướng dẫn hiện tại cho logic batch/story-agent/TTS/render và build Windows portable zip.
-
-### [story-context-injection-v1.md](story-context-injection-v1.md)
-Nguồn hướng dẫn hiện tại cho Story Context Injection: một Story arc dùng chung cho nhiều project/chapter và được seed vào streaming pipeline trước khi sinh text.
-
-### [2026-05-27-final-text-narration-flow-spec.md](plans/2026-05-27-final-text-narration-flow-spec.md)
-Spec chi tiết đang dùng để bàn tiếp luồng text cuối: OCR route, mạch frame, Character Resolver, Critic/Repair và style polish.
-
-### [review-agent.md](review-agent.md)
-Nguồn hướng dẫn hiện tại cho Review Agent: prompt + ảnh, lưu segment theo frame, không còn flow nhiều phiên bản.
-
-### [changes.md](changes.md)
-Nguồn lịch sử thay đổi đáng tin cậy nhất trong `docs/` khi cần lần lại quá trình đổi logic hoặc feature.
+- `docs/plans/` — design/refactor notes theo mốc thời gian. Dùng làm ngữ cảnh lịch sử trừ khi nói rõ là spec hiện hành.
+- `docs/analysis/` — assessment/report/kế hoạch 1-lần (UI upgrade, TTS text requirements, run-flow summary, mockup, spec.docx). Tham khảo lịch sử, không phải spec hiện tại.
+- `docs/superpowers/` — plans/specs phụ trợ.
 
 ## Quy ước khi đọc tài liệu cũ
 
-- Nếu một doc nói về `generator`, `vision facts`, `narrator`, `chapter writer`, `crop agent`, hoặc flow nhiều pass cũ, hãy hiểu đó là context lịch sử trừ khi code hiện tại còn dùng rõ ràng.
-- Nếu doc mâu thuẫn với code hiện tại, **code hiện tại thắng**.
+- Nếu doc nói về `generator`, `vision facts`, `hybrid pipeline`, `review agent`, hoặc flow nhiều pass cũ, hãy hiểu đó là context lịch sử trừ khi code hiện tại còn dùng rõ ràng.
 - Nếu cần hành vi thực tế của app, kiểm tra API/backend/frontend hiện tại thay vì suy ra từ báo cáo cũ.
 
 ## Ghi chú bảo trì
 
-- Khi thêm doc mới trong `docs/`, hãy nói rõ đó là **current guidance** hay **historical note**.
-- Không nên cập nhật các assessment cũ theo kiểu viết lại lịch sử; thay vào đó thêm note hoặc tạo doc mới phản ánh trạng thái hiện tại.
+- Khi thêm doc mới, nói rõ đó là **current guidance** hay **historical note**.
+- Không viết lại lịch sử các assessment cũ; thay vào đó thêm note hoặc tạo doc mới phản ánh trạng thái hiện tại.

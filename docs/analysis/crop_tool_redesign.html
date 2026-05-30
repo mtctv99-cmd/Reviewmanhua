@@ -1,0 +1,1171 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Crop Tool · Giấy tập redesign</title>
+<!--
+  Junior Designer pass · 2026-05-28
+  Assumptions (Anh phản hồi nếu sai):
+    1. "Giấy tập" = vở Vietnamese học trò: nền kem, line ngang xanh nhạt, lề đỏ
+    2. "Tối giản" = giảm metaphor, không doodle kitsch / sticky note
+    3. Layout giữ playout: header / canvas+rail / status bar
+    4. Type: Newsreader (body) + Caveat (handwriting) + JetBrains Mono (số đo)
+    5. Color: cream #FAF6EA, ink #2C2419, margin red #C94545, rule blue #C5D6E0
+
+  Reasoning:
+    - Manga đa phần nền trắng → giấy kem cho contrast nhẹ, không chói
+    - Cut line = đường gạch chì đỏ thay overlay cam → đúng với metaphor "kẻ bài"
+    - Section badge "§4" viết tay ở margin trái = vô track section number
+    - Stat strip = số đo bằng monospace, label viết tay → kết hợp data + warmth
+    - AI panel = "ghi chú giáo viên" sửa bài, không phải card UI generic
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Caveat:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    /* paper */
+    --paper:           #FAF6EA;
+    --paper-edge:      #F1EAD6;
+    --paper-shadow:    rgba(120, 100, 60, 0.08);
+    --rule:            #C5D6E0;       /* horizontal lines */
+    --rule-soft:       #DCE5EB;
+    --margin-red:      #B8302C;       /* lề đỏ — đậm hơn */
+    --margin-red-soft: #E89B9B;
+    /* ink — đậm tối */
+    --ink:             #1A150C;
+    --ink-soft:        #4A4234;
+    --ink-faint:       #8B7F6A;
+    /* highlights */
+    --pencil:          #3A3228;
+    --highlighter:     #F4D94E;       /* vàng đậm hơn */
+    --highlighter-2:   #B6D89C;
+    --teacher-red:     #9F1F1A;
+    --tape:            rgba(244, 217, 78, 0.55);
+    /* ui accents */
+    --accent:          #1F4438;
+    --danger:          #B8302C;
+    --success:         #2F6042;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: "Newsreader", "Iowan Old Style", Georgia, serif;
+    font-size: 17px;
+    color: var(--ink);
+    background: var(--paper);
+    background-image:
+      /* lề đỏ trái */
+      linear-gradient(to right, transparent 56px, var(--margin-red-soft) 56px, var(--margin-red-soft) 57px, transparent 57px),
+      /* dòng kẻ ngang nhạt */
+      repeating-linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent 32px,
+        var(--rule-soft) 32px,
+        var(--rule-soft) 33px
+      ),
+      /* texture giấy */
+      radial-gradient(ellipse at 20% 30%, rgba(180,150,90,0.04), transparent 60%),
+      radial-gradient(ellipse at 80% 70%, rgba(180,150,90,0.05), transparent 60%);
+    background-attachment: fixed;
+    overflow: hidden;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  .hand { font-family: "Caveat", "Bradley Hand", cursive; font-weight: 500; }
+  .mono { font-family: "JetBrains Mono", "SF Mono", Consolas, monospace; font-feature-settings: "tnum"; }
+
+  /* ============ App shell ============ */
+  .app {
+    display: grid;
+    grid-template-rows: auto auto 1fr auto;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  /* ============ Toolbar (header) ============ */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    padding: 10px 32px 10px 80px;
+    border-bottom: 1px dashed var(--ink-faint);
+    background: transparent;
+    position: relative;
+    z-index: 10;
+  }
+  .toolbar::before {
+    /* tape vàng dán ở góc */
+    content: "";
+    position: absolute;
+    top: -8px;
+    left: 100px;
+    width: 80px;
+    height: 22px;
+    background: var(--tape);
+    transform: rotate(-3deg);
+    border-radius: 2px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+  }
+  .brand {
+    display: flex;
+    flex-direction: column;
+    line-height: 1;
+    margin-right: 8px;
+  }
+  .brand-title {
+    font-family: "Newsreader", serif;
+    font-style: italic;
+    font-size: 28px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .brand-sub { display: none; }
+
+  /* tool group: chữ viết tay, active có vòng tròn */
+  .tool-group {
+    display: flex;
+    gap: 18px;
+    align-items: baseline;
+  }
+  .tool {
+    background: transparent;
+    border: none;
+    padding: 4px 6px;
+    cursor: pointer;
+    font-family: "Caveat", cursive;
+    font-size: 32px;
+    font-weight: 600;
+    color: var(--ink-soft);
+    position: relative;
+    transition: color 0.15s;
+  }
+  .tool kbd { display: none; }
+  .tool:hover { color: var(--ink); }
+  .tool.active {
+    color: var(--margin-red);
+    font-weight: 700;
+  }
+  .tool:hover { color: var(--ink); }
+  .tool.active::after {
+    /* vòng tròn nguệch ngoạc — SVG cho chuẩn */
+    content: "";
+    position: absolute;
+    inset: -8px -12px -6px -12px;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 50' preserveAspectRatio='none'><path d='M8 25 Q 5 8, 25 6 Q 50 4, 78 8 Q 95 12, 92 28 Q 88 44, 50 46 Q 18 47, 9 35 Q 5 28, 10 22' fill='none' stroke='%23B8302C' stroke-width='2.4' stroke-linecap='round' opacity='0.95'/></svg>");
+    background-repeat: no-repeat;
+    background-size: 100% 100%;
+    pointer-events: none;
+  }
+
+  .divider {
+    width: 1px;
+    height: 24px;
+    background: var(--ink-faint);
+    opacity: 0.5;
+  }
+
+  .zoom-cluster {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .zoom-btn {
+    width: 26px; height: 26px;
+    border: 1px dashed var(--ink-soft);
+    background: transparent;
+    color: var(--ink);
+    cursor: pointer;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 14px;
+    border-radius: 50%;
+    transition: background 0.12s;
+  }
+  .zoom-btn:hover { background: var(--paper-edge); }
+  .zoom-display {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 15px;
+    color: var(--ink);
+    min-width: 48px;
+    text-align: center;
+  }
+  .zoom-display .label { display: none; }
+
+  .toolbar-spacer { flex: 1; }
+
+  .ghost-btn {
+    background: transparent;
+    border: none;
+    border-bottom: 1.5px dashed var(--ink-soft);
+    padding: 4px 2px;
+    cursor: pointer;
+    font-family: "Caveat", cursive;
+    font-size: 26px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .ghost-btn:hover { border-bottom-color: var(--margin-red); color: var(--margin-red); }
+  .ghost-btn:hover { color: var(--ink); border-bottom-color: var(--ink); }
+  /* ============ Stat strip ============ */
+  .stat-strip {
+    display: flex;
+    align-items: center;
+    gap: 0;
+    padding: 6px 32px 6px 80px;
+    border-bottom: 1px solid var(--rule);
+    font-size: 13px;
+    color: var(--ink-soft);
+    background: rgba(255, 251, 235, 0.4);
+    position: relative;
+  }
+  .stat {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 0 18px;
+    border-right: 1px dotted var(--ink-faint);
+    cursor: pointer;
+    transition: color 0.12s;
+  }
+  .stat:first-child { padding-left: 0; }
+  .stat:last-child { border-right: none; }
+  .stat:hover { color: var(--ink); }
+  .stat-num {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 22px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .stat-label {
+    font-family: "Caveat", cursive;
+    font-size: 23px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .stat.warn .stat-num { color: var(--margin-red); }
+
+  .autosave {
+    margin-left: auto;
+    font-family: "Newsreader", serif;
+    font-style: italic;
+    font-size: 16px;
+    font-weight: 500;
+    color: var(--success);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .autosave-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--success);
+  }
+
+  /* ============ Main grid: canvas + rail ============ */
+  .main {
+    display: grid;
+    grid-template-columns: 1fr 320px;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* ----- Canvas viewport ----- */
+  .canvas-wrap {
+    position: relative;
+    overflow: auto;
+    padding: 12px 32px 24px 80px;
+  }
+  .canvas-wrap::-webkit-scrollbar { width: 10px; height: 10px; }
+  .canvas-wrap::-webkit-scrollbar-track { background: transparent; }
+  .canvas-wrap::-webkit-scrollbar-thumb {
+    background: var(--ink-faint);
+    border-radius: 4px;
+    opacity: 0.5;
+  }
+
+  .canvas-paper {
+    position: relative;
+    width: 540px;
+    margin: 0 auto;
+    background: #FFFFFF;
+    box-shadow:
+      0 1px 0 var(--paper-edge),
+      0 4px 12px rgba(60, 40, 20, 0.08),
+      0 12px 32px rgba(60, 40, 20, 0.06);
+    border: 1px solid var(--paper-edge);
+  }
+
+  /* mock manga panels — placeholder grayscale grad */
+  .panel {
+    width: 100%;
+    background:
+      repeating-linear-gradient(
+        45deg,
+        rgba(0,0,0,0.04) 0,
+        rgba(0,0,0,0.04) 2px,
+        transparent 2px,
+        transparent 8px
+      ),
+      linear-gradient(180deg, #FAFAFA, #EFEFEF);
+    border-bottom: 1px solid #E8E8E8;
+    position: relative;
+    color: #999;
+    font-family: "Caveat", cursive;
+    font-size: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .panel.dark {
+    background:
+      repeating-linear-gradient(
+        45deg,
+        rgba(255,255,255,0.04) 0,
+        rgba(255,255,255,0.04) 2px,
+        transparent 2px,
+        transparent 8px
+      ),
+      linear-gradient(180deg, #2A2A2A, #1A1A1A);
+    color: #666;
+  }
+  .panel.gutter {
+    background: #FFFFFF;
+    color: var(--ink-faint);
+  }
+
+  /* ----- Cut line ----- */
+  .cut-line {
+    position: absolute;
+    left: -12px;
+    right: -12px;
+    height: 0;
+    border-top: 2px dashed var(--margin-red);
+    z-index: 4;
+    cursor: ns-resize;
+  }
+  .cut-line::before {
+    /* handle dot bên trái */
+    content: "";
+    position: absolute;
+    left: -5px;
+    top: -5px;
+    width: 11px;
+    height: 11px;
+    background: var(--margin-red);
+    border-radius: 50%;
+    box-shadow: 0 0 0 2.5px #FFF;
+  }
+  .cut-line .section-tag {
+    position: absolute;
+    left: -56px;
+    top: -16px;
+    font-family: "Caveat", cursive;
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--margin-red);
+  }
+  .cut-line .cut-y {
+    position: absolute;
+    right: -56px;
+    top: -10px;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 11px;
+    color: var(--ink-faint);
+  }
+  .cut-line:hover {
+    border-top-style: solid;
+    border-top-width: 2px;
+  }
+
+  /* ----- Excluded section: gạch chéo bằng bút chì ----- */
+  .excluded {
+    position: absolute;
+    left: 0; right: 0;
+    background-image:
+      repeating-linear-gradient(
+        135deg,
+        rgba(201, 69, 69, 0.18) 0,
+        rgba(201, 69, 69, 0.18) 1.5px,
+        transparent 1.5px,
+        transparent 9px
+      );
+    pointer-events: none;
+    z-index: 3;
+  }
+  .excluded::after {
+    content: "loại";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%) rotate(-4deg);
+    font-family: "Caveat", cursive;
+    font-size: 28px;
+    color: var(--margin-red);
+    background: rgba(255,255,255,0.85);
+    padding: 2px 14px;
+    border: 1.5px solid var(--margin-red);
+    border-radius: 24px;
+  }
+
+  /* ----- Blur dot ----- */
+  .blur-dot {
+    position: absolute;
+    border-radius: 50%;
+    border: 1px dashed var(--ink-soft);
+    background: rgba(46, 90, 78, 0.12);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    z-index: 5;
+    cursor: pointer;
+  }
+  .blur-dot:hover {
+    border-color: var(--accent);
+    background: rgba(46, 90, 78, 0.2);
+  }
+
+  /* ----- Section number badge (margin) ----- */
+  .section-marker {
+    position: absolute;
+    left: -64px;
+    font-family: "Caveat", cursive;
+    font-size: 26px;
+    font-weight: 600;
+    color: var(--ink-soft);
+    pointer-events: none;
+    text-align: right;
+    width: 48px;
+  }
+  .section-marker .num {
+    font-size: 30px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  /* ============ Rail (right side) ============ */
+  .rail {
+    border-left: 1px dashed var(--ink-faint);
+    background: linear-gradient(180deg, rgba(255,251,235,0.6), rgba(250,246,234,0.4));
+    overflow-y: auto;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .rail::-webkit-scrollbar { width: 8px; }
+  .rail::-webkit-scrollbar-thumb { background: var(--ink-faint); opacity: 0.5; border-radius: 4px; }
+
+  .rail-section {
+    padding: 22px 26px;
+    border-bottom: 1px dashed var(--ink-faint);
+  }
+  .rail-section:last-child { border-bottom: none; }
+
+  .rail-h {
+    font-family: "Newsreader", serif;
+    font-style: italic;
+    font-size: 24px;
+    font-weight: 600;
+    color: var(--ink);
+    margin: 0 0 16px 0;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .rail-h .count {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 13px;
+    color: var(--ink-soft);
+    font-weight: 500;
+  }
+  .rail-h-sub { display: none; }
+
+  /* ----- Tier selector ----- */
+  .tiers {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .tier {
+    flex: 1;
+    padding: 12px 4px;
+    background: transparent;
+    border: 1.5px dashed var(--ink-soft);
+    border-radius: 4px;
+    cursor: pointer;
+    font-family: "Caveat", cursive;
+    font-size: 22px;
+    font-weight: 600;
+    color: var(--ink);
+    text-align: center;
+    transition: all 0.15s;
+    white-space: nowrap;
+  }
+  .tier:hover { border-color: var(--ink); background: rgba(244, 217, 78, 0.15); }
+  .tier.active {
+    background: var(--highlighter);
+    border: 1.5px solid var(--ink);
+    color: var(--ink);
+    font-weight: 700;
+    transform: rotate(-0.5deg);
+  }
+  .tier .tier-desc { display: none; }
+
+  .run-btn {
+    width: 100%;
+    padding: 14px;
+    background: var(--ink);
+    color: var(--paper);
+    border: none;
+    font-family: "Caveat", cursive;
+    font-size: 26px;
+    font-weight: 700;
+    cursor: pointer;
+    border-radius: 2px;
+    letter-spacing: 0.5px;
+    transition: background 0.12s;
+  }
+  .run-btn:hover { background: #1a140a; }
+  .run-btn .arrow { margin-left: 8px; opacity: 0.6; }
+
+  /* ----- Suggestion list (teacher's notes) ----- */
+  .suggestion-list {
+    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .sg-item {
+    display: grid;
+    grid-template-columns: 36px 1fr auto;
+    gap: 12px;
+    align-items: baseline;
+    padding: 10px 0;
+    border-bottom: 1px dotted var(--ink-faint);
+    cursor: pointer;
+  }
+  .sg-item:hover { background: rgba(244, 226, 122, 0.2); }
+  .sg-num {
+    font-family: "Caveat", cursive;
+    font-size: 28px;
+    color: var(--margin-red);
+    font-weight: 700;
+  }
+  .sg-reason {
+    font-family: "Newsreader", serif;
+    font-style: italic;
+    font-size: 17px;
+    font-weight: 500;
+    color: var(--ink);
+    line-height: 1.35;
+  }
+  .sg-conf {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-soft);
+  }
+  .sg-conf.high { color: var(--success); }
+  .sg-conf.mid { color: #B8860B; }
+  .sg-conf.low { color: var(--margin-red); }
+  .sg-item.unsure .sg-num::after {
+    content: "";
+  }
+
+  .sg-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .sg-actions .ghost-btn { font-size: 18px; }
+
+  /* ----- Finalize options (radio cards) ----- */
+  .finalize-opts {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+  .fopt {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 8px 4px;
+    cursor: pointer;
+    border-bottom: 1px dotted transparent;
+  }
+  .fopt input { display: none; }
+  .fopt .radio {
+    width: 14px; height: 14px;
+    border: 1.5px solid var(--ink-soft);
+    border-radius: 50%;
+    flex-shrink: 0;
+    position: relative;
+    margin-top: 4px;
+  }
+  .fopt input:checked ~ .radio::after {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    background: var(--margin-red);
+    border-radius: 50%;
+  }
+  .fopt:has(input:checked) {
+    border-bottom-color: var(--ink-soft);
+  }
+  .fopt-label {
+    font-family: "Newsreader", serif;
+    font-size: 18px;
+    font-weight: 500;
+    color: var(--ink);
+    line-height: 1.35;
+  }
+  .fopt-label .desc { display: none; }
+
+  .path-input {
+    display: flex;
+    align-items: stretch;
+    gap: 0;
+    border-bottom: 1px solid var(--ink-soft);
+    padding: 6px 2px;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 12px;
+    color: var(--ink);
+    margin-bottom: 14px;
+  }
+  .path-input input {
+    flex: 1;
+    border: none;
+    background: transparent;
+    outline: none;
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+  }
+  .path-input input::placeholder { color: var(--ink-faint); font-style: italic; }
+  .path-input button {
+    background: transparent;
+    border: none;
+    font-family: "Caveat", cursive;
+    font-size: 17px;
+    color: var(--margin-red);
+    cursor: pointer;
+    padding: 0 6px;
+  }
+
+  /* ============ Status bar ============ */
+  .statusbar {
+    display: flex;
+    align-items: center;
+    padding: 12px 32px 14px 80px;
+    border-top: 1px dashed var(--ink-faint);
+    font-family: "Caveat", cursive;
+    font-size: 19px;
+    color: var(--ink-soft);
+    gap: 24px;
+  }
+  .statusbar-left { flex: 1; display: flex; align-items: center; gap: 16px; }
+  .hint-key {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 11px;
+    background: var(--paper-edge);
+    padding: 2px 6px;
+    border: 1px solid var(--ink-faint);
+    border-radius: 3px;
+    color: var(--ink);
+    margin: 0 4px;
+  }
+  .primary-action {
+    background: var(--ink);
+    color: var(--paper);
+    border: none;
+    padding: 12px 30px;
+    font-family: "Caveat", cursive;
+    font-size: 26px;
+    font-weight: 700;
+    cursor: pointer;
+    border-radius: 2px;
+    letter-spacing: 0.5px;
+  }
+  .primary-action:hover { background: #1a140a; }
+  .primary-action .key {
+    margin-left: 10px;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 11px;
+    opacity: 0.7;
+    border: 1px solid rgba(250,246,234,0.4);
+    padding: 1px 5px;
+    border-radius: 2px;
+  }
+
+  /* ============ Cursor variants ============ */
+  .canvas-paper.tool-pen { cursor: crosshair; }
+  .canvas-paper.tool-exclude { cursor: pointer; }
+  .canvas-paper.tool-blur { cursor: cell; }
+
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.development.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js"></script>
+<script crossorigin src="https://unpkg.com/@babel/standalone@7.24.0/babel.min.js"></script>
+<script type="text/babel" data-presets="react">
+const { useState, useMemo, useCallback } = React;
+
+// ============ Mock data — 1 stitched webtoon, 12 panels ============
+const PANELS = [
+  { h: 320, dark: false, label: "Panel · 1" },
+  { h: 280, dark: false, label: "Panel · 2" },
+  { h: 60,  dark: false, gutter: true },
+  { h: 360, dark: true,  label: "Panel · 3 (đêm)" },
+  { h: 240, dark: false, label: "Panel · 4" },
+  { h: 60,  dark: false, gutter: true },
+  { h: 320, dark: false, label: "Panel · 5" },
+  { h: 280, dark: true,  label: "Panel · 6" },
+  { h: 60,  dark: false, gutter: true },
+  { h: 200, dark: false, label: "Watermark / Credit" },
+  { h: 360, dark: false, label: "Panel · 7" },
+  { h: 180, dark: false, label: "Navigation · next chapter" },
+];
+
+// build cumulative tops
+const buildLayout = (panels) => {
+  let y = 0;
+  return panels.map((p) => {
+    const item = { ...p, top: y };
+    y += p.h;
+    return item;
+  });
+};
+
+const LAYOUT = buildLayout(PANELS);
+const TOTAL_HEIGHT = LAYOUT[LAYOUT.length - 1].top + LAYOUT[LAYOUT.length - 1].h;
+
+// initial cuts (typical AI suggestion result)
+const INITIAL_CUTS = [320, 600, 960, 1200, 1260, 1580, 1860, 1920, 2120, 2480];
+const INITIAL_EXCLUDED = [9, 11]; // watermark + nav
+const INITIAL_BLURS = [
+  { x: 280, y: 1100, r: 50 },
+  { x: 380, y: 2050, r: 38 },
+];
+
+// AI suggestion result mock
+const AI_SUGGESTIONS = [
+  { idx: 9, reason: "Watermark + credit của scanlation", conf: 0.92 },
+  { idx: 11, reason: "Nút điều hướng chương kế tiếp", conf: 0.88 },
+  { idx: 2, reason: "Khe trống giữa panel — có thể giữ", conf: 0.54, unsure: true },
+];
+
+// ============ Components ============
+
+function Toolbar({ tool, setTool, zoom, setZoom }) {
+  const tools = [
+    { id: "pen", label: "Cắt", key: "1" },
+    { id: "exclude", label: "Loại khúc", key: "2" },
+    { id: "blur", label: "Mờ", key: "3" },
+  ];
+  return (
+    <div className="toolbar">
+      <div className="brand">
+        <span className="brand-title">Cắt ảnh</span>
+        <span className="brand-sub">— bài tập số 4</span>
+      </div>
+
+      <div className="divider" />
+
+      <div className="tool-group">
+        {tools.map((t) => (
+          <button
+            key={t.id}
+            className={`tool ${tool === t.id ? "active" : ""}`}
+            onClick={() => setTool(t.id)}
+            title={`Phím tắt: ${t.key}`}
+          >
+            {t.label}<kbd>{t.key}</kbd>
+          </button>
+        ))}
+      </div>
+
+      <div className="divider" />
+
+      <div className="zoom-cluster">
+        <button className="zoom-btn" onClick={() => setZoom((z) => Math.max(10, z - 5))}>-</button>
+        <span className="zoom-display">
+          <span className="label">phóng</span>
+          <span className="mono">{zoom}%</span>
+        </span>
+        <button className="zoom-btn" onClick={() => setZoom((z) => Math.min(150, z + 5))}>+</button>
+      </div>
+
+      <div className="toolbar-spacer" />
+
+      <button className="ghost-btn" title="Hoàn tác">undo</button>
+    </div>
+  );
+}
+
+function StatStrip({ cuts, excluded, blurs, totalH }) {
+  const sectionsKept = cuts.length + 1 - excluded.length;
+  return (
+    <div className="stat-strip">
+      <div className="stat">
+        <span className="stat-num mono">{sectionsKept}</span>
+        <span className="stat-label">khúc</span>
+      </div>
+      <div className="stat warn">
+        <span className="stat-num mono">{excluded.length}</span>
+        <span className="stat-label">loại</span>
+      </div>
+      <div className="stat">
+        <span className="stat-num mono">{blurs.length}</span>
+        <span className="stat-label">mờ</span>
+      </div>
+      <div className="autosave">
+        <span className="autosave-dot" />
+        đã lưu
+      </div>
+    </div>
+  );
+}
+function Canvas({ tool, zoom, cuts, setCuts, excluded, setExcluded, blurs, setBlurs }) {
+  const scale = zoom / 100 * 0.85; // base 85% — paper fills viewport comfortably
+  const canvasH = TOTAL_HEIGHT * scale;
+  const canvasW = 540 * scale;
+
+  // build sections from cuts
+  const sortedCuts = useMemo(() => [...cuts].sort((a, b) => a - b), [cuts]);
+  const points = useMemo(() => [0, ...sortedCuts, TOTAL_HEIGHT], [sortedCuts]);
+  const sections = useMemo(() => {
+    return points.slice(0, -1).map((start, i) => ({
+      idx: i,
+      start,
+      end: points[i + 1],
+      h: points[i + 1] - start,
+    }));
+  }, [points]);
+
+  const handleClick = (e) => {
+    if (tool !== "pen") return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const y = Math.round((e.clientY - rect.top) / scale);
+    if (y > 10 && y < TOTAL_HEIGHT - 10) {
+      setCuts((c) => [...c, y]);
+    }
+  };
+
+  const handleSectionClick = (idx, e) => {
+    if (tool !== "exclude") return;
+    e.stopPropagation();
+    setExcluded((cur) =>
+      cur.includes(idx) ? cur.filter((i) => i !== idx) : [...cur, idx]
+    );
+  };
+
+  const handleCanvasContextMenu = (e) => {
+    e.preventDefault();
+    if (tool === "blur") {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = Math.round((e.clientX - rect.left) / scale);
+      const y = Math.round((e.clientY - rect.top) / scale);
+      setBlurs((b) => [...b, { x, y, r: 45 }]);
+    }
+  };
+
+  const removeCut = (cutY, e) => {
+    e.stopPropagation();
+    setCuts((c) => c.filter((v) => v !== cutY));
+  };
+
+  const removeBlur = (i, e) => {
+    e.stopPropagation();
+    setBlurs((b) => b.filter((_, idx) => idx !== i));
+  };
+
+  return (
+    <div className="canvas-wrap">
+      <div
+        className={`canvas-paper tool-${tool}`}
+        style={{ width: `${canvasW}px`, height: `${canvasH}px` }}
+        onClick={tool === "blur" ? undefined : handleClick}
+        onContextMenu={handleCanvasContextMenu}
+      >
+        {/* mock manga panels */}
+        {LAYOUT.map((p, i) => (
+          <div
+            key={i}
+            className={`panel ${p.dark ? "dark" : ""} ${p.gutter ? "gutter" : ""}`}
+            style={{
+              position: "absolute",
+              top: `${p.top * scale}px`,
+              left: 0,
+              width: "100%",
+              height: `${p.h * scale}px`,
+            }}
+          />
+        ))}
+
+        {/* section markers in left margin — only large sections */}
+        {sections.map((s) => {
+          if (s.h * scale < 120) return null;
+          if (excluded.includes(s.idx)) return null;
+          return (
+            <div
+              key={`mark-${s.idx}`}
+              className="section-marker"
+              style={{ top: `${(s.start + s.h / 2) * scale - 14}px` }}
+            >
+              <span className="num">{s.idx + 1}</span>
+            </div>
+          );
+        })}
+
+        {/* excluded overlays */}
+        {sections
+          .filter((s) => excluded.includes(s.idx))
+          .map((s) => (
+            <div
+              key={`ex-${s.idx}`}
+              className="excluded"
+              style={{
+                top: `${s.start * scale}px`,
+                height: `${s.h * scale}px`,
+              }}
+            />
+          ))}
+
+        {/* clickable section hit-areas (for exclude tool) */}
+        {tool === "exclude" &&
+          sections.map((s) => (
+            <div
+              key={`hit-${s.idx}`}
+              onClick={(e) => handleSectionClick(s.idx, e)}
+              style={{
+                position: "absolute",
+                top: `${s.start * scale}px`,
+                left: 0,
+                width: "100%",
+                height: `${s.h * scale}px`,
+                cursor: "pointer",
+                zIndex: 6,
+              }}
+            />
+          ))}
+
+        {/* cut lines: section tag at margin, no y-coord clutter */}
+        {sortedCuts.map((cy, ci) => {
+          const prev = ci > 0 ? sortedCuts[ci - 1] : -9999;
+          const tooClose = (cy - prev) * scale < 40;
+          return (
+            <div
+              key={`cut-${cy}`}
+              className="cut-line"
+              style={{ top: `${cy * scale}px` }}
+              onContextMenu={(e) => removeCut(cy, e)}
+              title="Chuột phải để xóa"
+            >
+              <span className="section-tag" style={tooClose ? { left: "-86px" } : undefined}>{ci + 1}</span>
+            </div>
+          );
+        })}
+
+        {/* blur dots */}
+        {blurs.map((b, i) => (
+          <div
+            key={`blur-${i}`}
+            className="blur-dot"
+            style={{
+              left: `${(b.x - b.r) * scale}px`,
+              top: `${(b.y - b.r) * scale}px`,
+              width: `${b.r * 2 * scale}px`,
+              height: `${b.r * 2 * scale}px`,
+            }}
+            onClick={(e) => removeBlur(i, e)}
+            title="Click để xóa"
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+function Rail({ tier, setTier, finalizeMode, setFinalizeMode, suggestions, onApplyAll, onDismiss, busy, setBusy, sessionsKept, totalH }) {
+  const tiers = [
+    { id: "fast", label: "Nhanh" },
+    { id: "balanced", label: "Cân bằng" },
+    { id: "best", label: "Kỹ" },
+  ];
+  const opts = [
+    { id: "save_only", label: "Lưu thư mục" },
+    { id: "append_current_project", label: "Thêm vào project" },
+    { id: "create_project", label: "Tạo project mới" },
+  ];
+
+  return (
+    <div className="rail">
+      {/* AI Suggest section */}
+      <div className="rail-section">
+        <h3 className="rail-h">
+          Gợi ý AI
+          <span className="count mono">{suggestions.length} mục</span>
+        </h3>
+        <div className="rail-h-sub">— giáo viên chấm thử</div>
+
+        <div className="tiers">
+          {tiers.map((t) => (
+            <button
+              key={t.id}
+              className={`tier ${tier === t.id ? "active" : ""}`}
+              onClick={() => setTier(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <button
+          className="run-btn"
+          onClick={() => {
+            setBusy(true);
+            setTimeout(() => setBusy(false), 800);
+          }}
+          disabled={busy}
+        >
+          {busy ? "Đang phân tích…" : "Chấm bài"}
+          <span className="arrow">?</span>
+        </button>
+
+        {!busy && suggestions.length > 0 && (
+          <>
+            <div className="suggestion-list">
+              {suggestions.map((s) => {
+                const cls = s.conf >= 0.8 ? "high" : s.conf >= 0.6 ? "mid" : "low";
+                return (
+                  <div key={s.idx} className={`sg-item ${s.unsure ? "unsure" : ""}`}>
+                    <span className="sg-num">§{s.idx}</span>
+                    <span className="sg-reason">{s.reason}</span>
+                    <span className={`sg-conf ${cls}`}>{Math.round(s.conf * 100)}%</span>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="sg-actions">
+              <button className="ghost-btn" onClick={onApplyAll}>áp dụng hết</button>
+              <button className="ghost-btn" onClick={onDismiss}>bỏ qua</button>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Finalize section */}
+      <div className="rail-section">
+        <h3 className="rail-h">Hoàn tất</h3>
+        <div className="rail-h-sub">— nộp bài</div>
+
+        <div className="finalize-opts">
+          {opts.map((o) => (
+            <label key={o.id} className="fopt">
+              <input
+                type="radio"
+                name="fmode"
+                checked={finalizeMode === o.id}
+                onChange={() => setFinalizeMode(o.id)}
+              />
+              <span className="radio" />
+              <span className="fopt-label">{o.label}</span>
+            </label>
+          ))}
+        </div>
+
+        {(finalizeMode === "save_only" || finalizeMode === "create_project") && (
+          <div className="path-input">
+            <input type="text" placeholder="D:\..\folder lưu ảnh cắt" defaultValue="D:\Manga\Chapter 42\cuts" />
+            <button>duyệt…</button>
+          </div>
+        )}
+
+        <div style={{ fontFamily: "Caveat, cursive", fontSize: "20px", color: "var(--ink-faint)", marginTop: "8px" }}>
+          xuất <span className="mono" style={{ fontSize: "16px", color: "var(--ink)" }}>{sessionsKept}</span> ảnh
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function StatusBar({ tool }) {
+  return (
+    <div className="statusbar">
+      <div className="statusbar-left" />
+      <button className="ghost-btn">đóng</button>
+      <button className="primary-action">Xuất ảnh</button>
+    </div>
+  );
+}
+
+function App() {
+  const [tool, setTool] = useState("pen");
+  const [zoom, setZoom] = useState(50);
+  const [tier, setTier] = useState("balanced");
+  const [busy, setBusy] = useState(false);
+  const [finalizeMode, setFinalizeMode] = useState("append_current_project");
+  const [cuts, setCuts] = useState(INITIAL_CUTS);
+  const [excluded, setExcluded] = useState(INITIAL_EXCLUDED);
+  const [blurs, setBlurs] = useState(INITIAL_BLURS);
+  const [suggestions, setSuggestions] = useState(AI_SUGGESTIONS);
+
+  React.useEffect(() => {
+    const onKey = (e) => {
+      if (e.target.tagName === "INPUT") return;
+      if (e.key === "1") setTool("pen");
+      if (e.key === "2") setTool("exclude");
+      if (e.key === "3") setTool("blur");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const sectionsKept = cuts.length + 1 - excluded.length;
+
+  return (
+    <div className="app">
+      <Toolbar tool={tool} setTool={setTool} zoom={zoom} setZoom={setZoom} />
+      <StatStrip cuts={cuts} excluded={excluded} blurs={blurs} totalH={TOTAL_HEIGHT} />
+      <div className="main">
+        <Canvas
+          tool={tool}
+          zoom={zoom}
+          cuts={cuts}
+          setCuts={setCuts}
+          excluded={excluded}
+          setExcluded={setExcluded}
+          blurs={blurs}
+          setBlurs={setBlurs}
+        />
+        <Rail
+          tier={tier}
+          setTier={setTier}
+          finalizeMode={finalizeMode}
+          setFinalizeMode={setFinalizeMode}
+          suggestions={suggestions}
+          onApplyAll={() => {
+            const newExcluded = [...new Set([...excluded, ...suggestions.filter(s => !s.unsure).map(s => s.idx)])];
+            setExcluded(newExcluded);
+            setSuggestions([]);
+          }}
+          onDismiss={() => setSuggestions([])}
+          busy={busy}
+          setBusy={setBusy}
+          sessionsKept={sectionsKept}
+          totalH={TOTAL_HEIGHT}
+        />
+      </div>
+      <StatusBar tool={tool} />
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>

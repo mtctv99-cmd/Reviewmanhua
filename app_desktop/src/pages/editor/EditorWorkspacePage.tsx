@@ -15,7 +15,7 @@ import { EditorFrameList } from "../../features/editor/EditorFrameList";
 import { EditorFrameListVirtualized } from "../../features/editor/EditorFrameListVirtualized";
 import { ttsAssetUrl } from "../../features/tts/TtsModal";
 import type { JobEvent } from "../../hooks/useEventStream";
-import { Button, EmptyState, showToast } from "../../components/ui";
+import { Button, EmptyState, Skeleton, showToast } from "../../components/ui";
 import { createLogger } from "../../lib/logger";
 import {
   STATUS_IDLE,
@@ -51,6 +51,7 @@ export function EditorWorkspacePage({
 }: EditorWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<RibbonTab>("home");
   const [statusText, setStatusText] = useState(STATUS_IDLE);
+  const [importingType, setImportingType] = useState<"images" | "text" | null>(null);
   const [showStoryMemoryModal, setShowStoryMemoryModal] = useState(false);
   const [showTtsModal, setShowTtsModal] = useState(false);
   const [showRenderSettingsModal, setShowRenderSettingsModal] = useState(false);
@@ -76,6 +77,7 @@ export function EditorWorkspacePage({
     setFrameImageAspectWarnings,
     refreshWorkspaceState,
     refreshProjectSummary,
+    initialLoading,
   } = useEditorWorkspaceData({
     refreshToken,
     setStatusText,
@@ -345,6 +347,9 @@ export function EditorWorkspacePage({
   }, []);
 
   async function handleImportFiles(type: "images" | "videos" | "text") {
+    if (importingType !== null) {
+      return;
+    }
     try {
       const desktop = requireDesktopBridge("Nhập file");
       const filters = [];
@@ -355,6 +360,9 @@ export function EditorWorkspacePage({
       const resp = await desktop.browseFiles({ filters, multiple: type !== "text" });
 
       if (resp.ok && resp.paths && resp.paths.length > 0) {
+        if (type === "images" || type === "text") {
+          setImportingType(type);
+        }
         setStatusText(`Đang nhập ${resp.paths.length} file (${type})…`);
 
         let endpoint = `/projects/current/frames/import-${type}`;
@@ -382,6 +390,8 @@ export function EditorWorkspacePage({
       const message = err instanceof Error ? err.message : `Nhập (${type}) thất bại.`;
       setStatusText(message);
       showToast.error(message);
+    } finally {
+      setImportingType(null);
     }
   }
 
@@ -677,6 +687,7 @@ export function EditorWorkspacePage({
         tools={tools}
         onSaveProject={() => void handleSaveProject()}
         onImportFiles={(type) => void handleImportFiles(type)}
+        importingType={importingType}
         onOpenAISettings={() => void openAISettingsModal()}
         onOpenStoryMemory={() => setShowStoryMemoryModal(true)}
         onOpenTts={() => setShowTtsModal(true)}
@@ -734,7 +745,13 @@ export function EditorWorkspacePage({
         className={`editor-grid${shouldVirtualizeFrameList ? " editor-grid--virtualized" : ""}`}
         ref={editorGridRef}
       >
-        {frames.length === 0 ? (
+        {initialLoading && frames.length === 0 ? (
+          <div className="editor-frame-skeletons" aria-busy="true" aria-label="Đang tải khung dự án">
+            <Skeleton height={140} />
+            <Skeleton height={140} />
+            <Skeleton height={140} />
+          </div>
+        ) : frames.length === 0 ? (
           <EmptyState
             title="Dự án trống"
             description="Nhập ảnh hoặc văn bản từ tab Nhập liệu."

@@ -23,6 +23,7 @@ export function useEditorWorkspaceData({
   const [tools, setTools] = useState<ToolItem[]>([]);
   const [selectedFrameIndex, setSelectedFrameIndex] = useState(0);
   const [frameImageAspectWarnings, setFrameImageAspectWarnings] = useState<Record<number, boolean>>({});
+  const [initialLoading, setInitialLoading] = useState(true);
 
   const refreshWorkspaceState = async (forceFresh = false) => {
     if (forceFresh) {
@@ -69,10 +70,14 @@ export function useEditorWorkspaceData({
   }, [frames]);
 
   useEffect(() => {
-    void refreshWorkspaceState().catch(() => {
-      setProject(null);
-      setFrames([]);
-    });
+    void refreshWorkspaceState()
+      .catch(() => {
+        setProject(null);
+        setFrames([]);
+      })
+      .finally(() => {
+        setInitialLoading(false);
+      });
     fetchJson<ApiResponse<ToolItem[]>>("/tools")
       .then((response) => setTools(response.data ?? []))
       .catch(() => setTools([]));
@@ -112,5 +117,6 @@ export function useEditorWorkspaceData({
     setFrameImageAspectWarnings,
     refreshWorkspaceState,
     refreshProjectSummary,
+    initialLoading,
   };
 }

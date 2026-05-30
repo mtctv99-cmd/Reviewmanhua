@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Plus, FolderOpen, CalendarBlank, Gear, ChatCircle, Toolbox, X } from "@phosphor-icons/react";
 
 import { fetchJson, getDesktopBridge, maximizeDesktopWindow } from "../../api/client";
-import { Button, Input, Modal, Skeleton, EmptyState, showToast, ThemeToggle } from "../../components/ui";
+import { Button, Input, Modal, Skeleton, EmptyState, showToast, ThemeToggle, Spinner } from "../../components/ui";
 import { StoryMemoryModal } from "../../features/storyMemory/StoryMemoryModal";
 
 type ApiResponse<T> = {
@@ -146,6 +146,13 @@ export function StartScreenPage({
   const [newStoryContextName, setNewStoryContextName] = useState("");
   const [error, setError] = useState("");
   const [showMemoryModal, setShowMemoryModal] = useState(false);
+  const [recentLoading, setRecentLoading] = useState(true);
+  const [toolsLoading, setToolsLoading] = useState(true);
+  const [openingProjectPath, setOpeningProjectPath] = useState<string | null>(null);
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [creatingStoryContext, setCreatingStoryContext] = useState(false);
+
+  const isOpeningProject = openingProjectPath !== null;
 
   useEffect(() => {
     void getDesktopBridge()?.windowAction("reset-start");
@@ -187,9 +194,13 @@ export function StartScreenPage({
       (value) => {
         setRecentProjects(value);
         recentDone = true;
+        setRecentLoading(false);
         setBootstrapProgress(toolsDone ? { step: "Sẵn sàng", pct: 100 } : { step: "Đã tải dự án", pct: 50 });
       },
-      (reason) => showToast.error(reason.message),
+      (reason) => {
+        setRecentLoading(false);
+        showToast.error(reason.message);
+      },
     );
 
     void fetchWithRetry<ToolItem[]>(
@@ -198,9 +209,13 @@ export function StartScreenPage({
       (value) => {
         setTools(value);
         toolsDone = true;
+        setToolsLoading(false);
         setBootstrapProgress(recentDone ? { step: "Sẵn sàng", pct: 100 } : { step: "Đã tải công cụ", pct: 50 });
       },
-      () => setTools(FALLBACK_TOOLS),
+      () => {
+        setTools(FALLBACK_TOOLS);
+        setToolsLoading(false);
+      },
     );
 
     return () => {
@@ -227,6 +242,9 @@ export function StartScreenPage({
   }
 
   async function handleOpen(path?: string) {
+    if (isOpeningProject || creatingProject) {
+      return;
+    }
     const desktopApi = getDesktopBridge();
     let targetPath = path;
 
@@ -252,6 +270,7 @@ export function StartScreenPage({
       }
     }
 
+    setOpeningProjectPath(targetPath);
     try {
       await fetchJson<ApiResponse<unknown>>("/projects/open", {
         method: "POST",
@@ -261,6 +280,7 @@ export function StartScreenPage({
       onOpenEditor();
     } catch (reason) {
       showToast.error(reason instanceof Error ? reason.message : "Không mở được dự án.");
+      setOpeningProjectPath(null);
     }
   }
 
@@ -295,6 +315,9 @@ export function StartScreenPage({
   }, [showNewDialog]);
 
   async function handleCreate() {
+    if (creatingProject || isOpeningProject) {
+      return;
+    }
     const nameError = validateProjectName(createName);
     if (nameError) {
       showToast.error(nameError);
@@ -306,6 +329,7 @@ export function StartScreenPage({
     }
 
     setError("");
+    setCreatingProject(true);
 
     try {
       await fetchJson<ApiResponse<unknown>>("/projects/create", {
@@ -323,16 +347,21 @@ export function StartScreenPage({
       const errorMsg = reason instanceof Error ? reason.message : "Không tạo được dự án.";
       showToast.error(errorMsg);
       setError(errorMsg);
+      setCreatingProject(false);
     }
   }
 
   async function handleCreateStoryContext() {
+    if (creatingStoryContext) {
+      return;
+    }
     const trimmed = newStoryContextName.trim();
     if (!trimmed) {
       showToast.error("Nhập tên story arc.");
       return;
     }
 
+    setCreatingStoryContext(true);
     try {
       const res = await fetchJson<ApiResponse<StoryContextOption>>("/story/stories", {
         method: "POST",
@@ -352,6 +381,8 @@ export function StartScreenPage({
       showToast.success("Đã thêm story arc.");
     } catch (reason) {
       showToast.error(reason instanceof Error ? reason.message : "Không tạo được story arc.");
+    } finally {
+      setCreatingStoryContext(false);
     }
   }
 
@@ -404,6 +435,7 @@ export function StartScreenPage({
               type="button"
               className="action-card-hero ui-surface-row ui-focus-ring primary-btn"
               onClick={() => setShowNewDialog(true)}
+              disabled={isOpeningProject || creatingProject}
             >
               <div className="card-icon-modern ui-icon-chip">
                 <Plus weight="bold" />
@@ -417,12 +449,13 @@ export function StartScreenPage({
               type="button"
               className="action-card-hero ui-surface-row ui-focus-ring secondary-btn"
               onClick={() => void handleOpen("")}
+              disabled={isOpeningProject || creatingProject}
             >
               <div className="card-icon-modern ui-icon-chip">
                 <FolderOpen weight="regular" />
               </div>
               <div className="card-body-center">
-                <h3>Mở dự án</h3>
+                <h3>{isOpeningProject ? "Đang mở dự án…" : "Mở dự án"}</h3>
               </div>
             </button>
           </div>
@@ -437,30 +470,38 @@ export function StartScreenPage({
               </div>
 
               <div className="recent-list-container">
-                {recentProjects.length > 0 ? (
-                  <div className="recent-rows-list">
-                    {recentProjects.map((project) => (
-                      <button
-                        type="button"
-                        className="recent-row-item ui-surface-row ui-focus-ring"
-                        key={project.path}
-                        onClick={() => void handleOpen(project.path)}
-                      >
-                        <div className="row-item-info">
-                          <span className="info-name">{project.name}</span>
-                          <span className="info-path" title={project.path}>
-                            {formatProjectPath(project.path)}
-                          </span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                ) : recentProjects.length === 0 ? (
+                {recentLoading ? (
                   <>
                     <Skeleton height={48} />
                     <Skeleton height={48} />
                     <Skeleton height={48} />
                   </>
+                ) : recentProjects.length > 0 ? (
+                  <div className="recent-rows-list">
+                    {recentProjects.map((project) => {
+                      const isThisOpening = openingProjectPath === project.path;
+                      return (
+                        <button
+                          type="button"
+                          className={`recent-row-item ui-surface-row ui-focus-ring${isThisOpening ? " is-loading" : ""}`}
+                          key={project.path}
+                          onClick={() => void handleOpen(project.path)}
+                          disabled={isOpeningProject || creatingProject}
+                          aria-busy={isThisOpening || undefined}
+                        >
+                          <div className="row-item-info">
+                            <span className="info-name">
+                              {isThisOpening ? `Đang mở ${project.name}…` : project.name}
+                            </span>
+                            <span className="info-path" title={project.path}>
+                              {formatProjectPath(project.path)}
+                            </span>
+                          </div>
+                          {isThisOpening && <Spinner size={16} className="recent-row-spinner" />}
+                        </button>
+                      );
+                    })}
+                  </div>
                 ) : (
                   <EmptyState
                     title="Chưa có dự án gần đây"
@@ -482,7 +523,12 @@ export function StartScreenPage({
               </div>
 
               <div className="tool-list-start">
-                {tools.length > 0 ? (
+                {toolsLoading ? (
+                  <>
+                    <Skeleton height={64} />
+                    <Skeleton height={64} />
+                  </>
+                ) : tools.length > 0 ? (
                   tools
                     .filter((tool) => tool.id !== "tts" && tool.id !== "ai-settings")
                     .map((tool) => (
@@ -540,11 +586,6 @@ export function StartScreenPage({
                       <span className={`tool-row-badge ui-badge ${tool.kind}`}>{toolBadgeLabel(tool.kind)}</span>
                     </div>
                   ))
-                ) : tools.length === 0 ? (
-                  <>
-                    <Skeleton height={64} />
-                    <Skeleton height={64} />
-                  </>
                 ) : (
                   <EmptyState
                     title="Chưa có công cụ"
@@ -665,6 +706,7 @@ export function StartScreenPage({
                     variant="secondary"
                     size="sm"
                     className="ui-inline-action"
+                    loading={creatingStoryContext}
                     onClick={() => void handleCreateStoryContext()}
                   >
                     Thêm
@@ -675,10 +717,10 @@ export function StartScreenPage({
           </div>
 
           <div className="modal-footer">
-            <Button variant="ghost" onClick={() => setShowNewDialog(false)}>
+            <Button variant="ghost" onClick={() => setShowNewDialog(false)} disabled={creatingProject}>
               Hủy
             </Button>
-            <Button variant="primary" onClick={() => void handleCreate()}>
+            <Button variant="primary" loading={creatingProject} onClick={() => void handleCreate()}>
               Tạo
             </Button>
           </div>

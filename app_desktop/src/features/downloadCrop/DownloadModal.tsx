@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { fetchJson, NO_TIMEOUT, openExternalUrl, requireDesktopBridge } from "../../api/client";
 import { fetchJsonCached, requestDeduplicator } from "../../utils/requestCache";
-import { Button, ConfirmModal, Modal, TextArea, showToast } from "../../components/ui";
+import { Button, ConfirmModal, Modal, Skeleton, TextArea, showToast } from "../../components/ui";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { SessionManager } from "../../services/SessionManager";
 
@@ -1152,7 +1152,14 @@ export function DownloadModal({
                 Chọn truyện đã lưu để tải tiếp hoặc cập nhật link khi cần.
               </p>
               <div className="download-series-picker-list" role="list" aria-label="Danh sách truyện đã lưu">
-                {seriesList.map((series) => {
+                {seriesBusyState === "loading" && seriesList.length === 0 ? (
+                  <>
+                    <Skeleton height={72} />
+                    <Skeleton height={72} />
+                    <Skeleton height={72} />
+                  </>
+                ) : (
+                  seriesList.map((series) => {
                   const isActive = !showCreateSeries && selectedSeriesId === series.id;
                   return (
                     <div
@@ -1189,7 +1196,8 @@ export function DownloadModal({
                       </button>
                     </div>
                   );
-                })}
+                })
+                )}
               </div>
             </div>
             <div className="modal-footer">

@@ -21,7 +21,7 @@ import {
 } from "@phosphor-icons/react";
 
 import { fetchJson, maximizeDesktopWindow, requireDesktopBridge } from "../../api/client";
-import { showToast } from "../../components/ui";
+import { showToast, Spinner } from "../../components/ui";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { SessionManager } from "../../services/SessionManager";
 import { useUndoHistory } from "./useUndoHistory";
@@ -1140,8 +1140,18 @@ export function CropModal({
                       onClick={() => void handleSaveCrop()}
                       disabled={busyState !== 'idle'}
                       title="Lưu & xuất [Ctrl+S]"
-                      style={{ height: '26px', padding: '0 14px', fontSize: '12px', borderRadius: '6px', fontWeight: 600 }}
-                    >{busyState === 'crop' ? '…' : 'Export'}</button>
+                      aria-busy={busyState === 'crop' || undefined}
+                      style={{ height: '26px', padding: '0 14px', fontSize: '12px', borderRadius: '6px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      {busyState === 'crop' ? (
+                        <>
+                          <Spinner size={12} />
+                          <span>Đang xuất…</span>
+                        </>
+                      ) : (
+                        'Export'
+                      )}
+                    </button>
                   </div>
                 </div>
 
@@ -1420,8 +1430,17 @@ export function CropModal({
                     className="download-crop-primary"
                     onClick={() => void handleFinalize()}
                     disabled={busyState !== "idle" || !canFinalize}
+                    aria-busy={busyState === "finalize" || undefined}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                   >
-                    {busyState === "finalize" ? "Đang hoàn tất..." : "Hoàn tất"}
+                    {busyState === "finalize" ? (
+                      <>
+                        <Spinner size={14} />
+                        <span>Đang hoàn tất…</span>
+                      </>
+                    ) : (
+                      "Hoàn tất"
+                    )}
                   </button>
                   <button
                     type="button"

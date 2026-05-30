@@ -459,7 +459,7 @@ export function RenderSettingsModal({
         <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
           Đóng
         </Button>
-        <Button type="button" variant="secondary" onClick={() => void handleSaveOnly()} disabled={saving || loading}>
+        <Button type="button" variant="secondary" onClick={() => void handleSaveOnly()} disabled={saving || loading} loading={saving}>
           Lưu cài đặt
         </Button>
         <Button

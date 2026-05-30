@@ -879,6 +879,23 @@
   box-shadow: none;
 }
 
+.recent-row-item:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.recent-row-item.is-loading {
+  border-color: var(--accent-primary);
+  background: var(--surface-row-hover);
+  opacity: 1;
+}
+
+.recent-row-spinner {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--accent-primary);
+}
+
 .recent-list-container,
 .recent-rows-list {
   display: grid;

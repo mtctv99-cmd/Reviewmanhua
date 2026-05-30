@@ -21,7 +21,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 
-import { ThemeToggle } from "../../components/ui";
+import { Spinner, ThemeToggle } from "../../components/ui";
 import { RIBBON_TAB_LABELS } from "./editorUtils";
 import type { RibbonTab, ProjectSummary, Frame } from "./editorTypes";
 
@@ -45,6 +45,7 @@ interface EditorRibbonProps {
   tools: any[];
   onSaveProject: () => void;
   onImportFiles: (type: "images" | "text") => void;
+  importingType: "images" | "text" | null;
   onOpenAISettings: () => void;
   onOpenStoryMemory: () => void;
   onOpenTts: () => void;
@@ -93,6 +94,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
   tools,
   onSaveProject,
   onImportFiles,
+  importingType,
   onOpenAISettings,
   onOpenStoryMemory,
   onOpenTts,
@@ -158,13 +160,33 @@ export const EditorRibbon = React.memo(function EditorRibbon({
           </div>
           <div className="ribbon-group ribbon-group--compact">
             <div className="ribbon-actions large">
-              <button type="button" className="ribbon-button primary-accent" onClick={() => onImportFiles("images")}>
-                <ImageIcon className="ribbon-btn-icon" weight="regular" />
-                <span>Nhập ảnh</span>
+              <button
+                type="button"
+                className={`ribbon-button primary-accent${importingType === "images" ? " is-loading" : ""}`}
+                onClick={() => onImportFiles("images")}
+                disabled={importingType !== null}
+                aria-busy={importingType === "images" || undefined}
+              >
+                {importingType === "images" ? (
+                  <Spinner size={16} className="ribbon-btn-icon" />
+                ) : (
+                  <ImageIcon className="ribbon-btn-icon" weight="regular" />
+                )}
+                <span>{importingType === "images" ? "Đang nhập…" : "Nhập ảnh"}</span>
               </button>
-              <button type="button" className="ribbon-button" onClick={() => onImportFiles("text")}>
-                <FileText className="ribbon-btn-icon" weight="regular" />
-                <span>Nhập text</span>
+              <button
+                type="button"
+                className={`ribbon-button${importingType === "text" ? " is-loading" : ""}`}
+                onClick={() => onImportFiles("text")}
+                disabled={importingType !== null}
+                aria-busy={importingType === "text" || undefined}
+              >
+                {importingType === "text" ? (
+                  <Spinner size={16} className="ribbon-btn-icon" />
+                ) : (
+                  <FileText className="ribbon-btn-icon" weight="regular" />
+                )}
+                <span>{importingType === "text" ? "Đang nhập…" : "Nhập text"}</span>
               </button>
             </div>
           </div>

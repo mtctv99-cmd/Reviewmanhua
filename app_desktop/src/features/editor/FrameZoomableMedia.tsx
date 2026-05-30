@@ -1,4 +1,4 @@
-import { useRef, type MouseEvent, type SyntheticEvent } from "react";
+import { useRef, useState, type MouseEvent, type SyntheticEvent } from "react";
 
 import { getImageObjectFitContainRect } from "./imageFitRect";
 import { RenderZoomIndicator } from "./RenderZoomIndicator";
@@ -33,6 +33,8 @@ export function FrameZoomableMedia({
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const [imageLoaded, setImageLoaded] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
   const rz = frame.pipeline_state?.render_zoom;
 
   function handleImageClick(e: MouseEvent<HTMLImageElement>) {
@@ -60,6 +62,9 @@ export function FrameZoomableMedia({
     >
       {frame.image || frame.video_reup ? (
         <>
+          {!imageLoaded && !imageFailed && (
+            <div className="frame-media-skeleton" aria-hidden />
+          )}
           <img
             ref={imgRef}
             className="preview-image-real"
@@ -67,13 +72,19 @@ export function FrameZoomableMedia({
             decoding="async"
             src={originalSrc}
             alt={`Xem trước khung ${frame.index + 1}`}
-            onLoad={(e) => onImageLoad(frame.index, e)}
+            onLoad={(e) => {
+              setImageLoaded(true);
+              setImageFailed(false);
+              onImageLoad(frame.index, e);
+            }}
             onClick={handleImageClick}
             onError={(e) => {
               const target = e.currentTarget;
               if (target.src === fallbackSrc) {
                 target.src = "";
                 target.alt = "Không tải được ảnh";
+                setImageFailed(true);
+                setImageLoaded(true);
               } else {
                 target.src = fallbackSrc;
               }

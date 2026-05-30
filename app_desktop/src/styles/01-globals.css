@@ -87,6 +87,59 @@ body,
   50% { opacity: 0.7; }
 }
 
+/* ========== Unified progress bar ==========
+ * Dùng cho mọi inline progress (download, crop ai, bootstrap, indeterminate).
+ * Bar render-video lớn vẫn giữ <progress> riêng.
+ */
+.mk-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.mk-progress-track {
+  flex: 1 1 auto;
+  position: relative;
+  height: 4px;
+  background: var(--bg-hover);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.mk-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--accent-primary);
+  border-radius: inherit;
+  transition: width 0.4s var(--ease-out);
+}
+
+.mk-progress--indeterminate .mk-progress-fill {
+  width: 35%;
+  animation: mk-progress-indeterminate 1.4s linear infinite;
+}
+
+.mk-progress-label {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+@keyframes mk-progress-indeterminate {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mk-progress--indeterminate .mk-progress-fill {
+    animation-duration: 3s;
+  }
+}
+
 button,
 textarea {
   font: inherit;

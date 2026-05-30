@@ -1,4 +1,27 @@
 /* --- Editor workspace (ribbon + frame grid), dùng token :root phía trên --- */
+.editor-frame-skeletons {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+
+.frame-media-skeleton {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-hover);
+  border-radius: inherit;
+  animation: pixel-pulse 1s steps(2, end) infinite;
+  pointer-events: none;
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame-media-skeleton {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
 .page-editor {
   display: flex !important;
   flex-direction: column;
@@ -430,6 +453,19 @@
   opacity: 0.45;
   cursor: not-allowed;
   transform: none;
+}
+
+.ribbon-button.is-loading {
+  cursor: progress;
+  opacity: 0.85;
+}
+
+.ribbon-button.is-loading:disabled {
+  opacity: 0.85;
+}
+
+.ribbon-button.is-loading .ribbon-btn-icon {
+  color: var(--accent-primary);
 }
 
 /* Icon-only buttons in fixed panel */

@@ -86,6 +86,7 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
   const [vbeeApiKey, setVbeeApiKey] = useState("");
   const [vbeeApiKeySet, setVbeeApiKeySet] = useState(false);
   const [vbeeSaving, setVbeeSaving] = useState(false);
+  const [defaultsSaving, setDefaultsSaving] = useState(false);
   const [omniNumStep, setOmniNumStep] = useState(OMNIVOICE_NUM_STEP_DEFAULT);
   const [omniGuidance, setOmniGuidance] = useState(OMNIVOICE_GUIDANCE_DEFAULT);
 
@@ -165,6 +166,7 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
   }, [engine, options]);
 
   const handleSaveDefaults = useCallback(async () => {
+    setDefaultsSaving(true);
     try {
       await fetchJson<ApiResponse<unknown>>("/settings/tts-tool-defaults", {
         method: "POST",
@@ -179,6 +181,8 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
       showToast.success("Đã lưu mặc định TTS (engine, giọng, phạm vi).");
     } catch (reason) {
       showToast.error(reason instanceof Error ? reason.message : "Lưu mặc định thất bại.");
+    } finally {
+      setDefaultsSaving(false);
     }
   }, [engine, voiceId, voices, mode, omniNumStep, omniGuidance]);
 
@@ -407,6 +411,7 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
           variant="secondary"
           onClick={() => void handleSaveDefaults()}
           disabled={running || loadingOptions || vbeeSaving}
+          loading={defaultsSaving}
         >
           Lưu mặc định
         </Button>

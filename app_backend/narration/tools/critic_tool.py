@@ -33,95 +33,77 @@ _FORBIDDEN_TOKENS = [
     re.compile(r"nhân vật chính", re.IGNORECASE),
     re.compile(r"n(?:am|ữ) chính", re.IGNORECASE),
 ]
-# Pattern phát hiện narration nhúng dialogue (Writer cũ). Chế độ 2-layer
-# narration tả thuần — câu thoại đã có lớp ocr_text đọc riêng.
-_EMBEDDED_DIALOGUE_RE = re.compile("[:]\\s*[\"“”][^\"“”]+[\"“”]")
+# Hard-fail: marker mode 2-lớp cũ. Sau refactor 1-trường, narrator phải
+# paraphrase TẤT CẢ system/SFX/narration_box thành câu kể tự nhiên.
+# Nếu thấy bất kỳ marker nào còn nguyên trong text → reject ngay.
+_MARKER_RE = re.compile(r"\[(?:Lời dẫn|Hệ thống|Âm thanh)\]", re.IGNORECASE)
+# Hard-fail: pattern "<Tên>:" mở thoại kiểu chat. Narrator phải dùng động
+# từ dẫn ("gằn giọng,", "thầm nhủ,") thay vì prefix "Tên: ...".
+_SPEAKER_PREFIX_RE = re.compile(
+    r"(?:^|[\.\!\?\n]\s*)([A-ZÀ-Ỹ][\wÀ-ỹ ]{0,40}?):\s*[\"“”]?[A-ZÀ-Ỵ“]"
+)
+# Hard-fail: cặp dấu nháy thoại — narrator KHÔNG được trích thoại.
 _QUOTE_PAIR_RE = re.compile("[\"“][^\"“”]{2,}[\"”]")
-_CJK_RE = re.compile(r"[一-鿿㐀-䶿豈-﫿぀-ゟ゠-ヿ]")
+_CJK_RE = re.compile(r"[一-鿿㐀-䶿豈-﫿぀-ゟ゠-ヿ]")
 _HANGUL_RE = re.compile(r"[가-힯ᄀ-ᇿ㄰-㆏]")
 
-_MAX_LEN = 300
-_MIN_LEN = 10
+_MAX_LEN = 350
+_MIN_LEN = 30
 _DIVERSITY_WINDOW = 5
 
 _SCORE_SYSTEM_PROMPT = """\
-Bạn là biên tập viên trưởng cho video kể chuyện manhwa tiếng Việt, chấm điểm narration theo CHUẨN KÊNH 2-LỚP:
-  • Lớp 1 (narration) = LỜI KỂ / THUYẾT MINH / TẢ. Chỉ tả hành động, cảm xúc, bối cảnh. KHÔNG nhúng câu thoại.
-  • Lớp 2 (ocr_text) đã được đọc riêng — narration không cần lặp lại nội dung lớp này.
+Bạn là biên tập viên trưởng cho video kể chuyện manhwa tiếng Việt theo CHUẨN KÊNH 1-LỚP LIỀN MẠCH.
+
+Output Writer là MỘT đoạn text DUY NHẤT (vừa hiển thị UI vừa TTS đọc), trong đó:
+- Tả visual + cảm xúc + bối cảnh.
+- TẤT CẢ system/SFX/narration_box ĐÃ ĐƯỢC PARAPHRASE thành câu kể tự nhiên (không marker, không "[Hệ thống]"/"[Lời dẫn]"/"[Âm thanh]").
+- Dialogue/inner_thought được EMBED INLINE sau động từ dẫn ("gằn giọng,", "thầm nhủ,", "lạnh lùng tuyên bố,") + nội dung thoại đi liền sau dấu phẩy. KHÔNG có "<Tên>:" prefix, KHÔNG có dấu nháy.
 
 INPUT của bạn gồm:
-  - Câu narration cần chấm.
+  - Đoạn text cần chấm.
   - Evidence của frame (visual_event, scene, emotion, người nói nếu có).
-  - OCR text đã polish (đã đem đi đọc TTS) — để bạn biết câu thoại sẽ vang sau narration là gì.
+  - OCR raw đã phân loại (raw từ Vision — để bạn so xem text có cover đủ ý không).
   - Tempo của scene.
 
-PHÂN LOẠI OCR LỚP 2:
-  - dialogue / inner_thought  → LÀ THOẠI / SUY NGHĨ. Narration nên KẾT bằng động từ thoại
-    ("...gằn giọng.", "...trầm tiếng cảnh cáo.", "...lẩm bẩm trong đầu.") để dẫn tự nhiên vào lớp 2.
-  - [Lời dẫn] / [Hệ thống] / [Âm thanh] → KHÔNG phải thoại nhân vật. Đó là narration box, system popup,
-    sound effect — chúng đứng ĐỘC LẬP. Narration KHÔNG cần "dẫn vào" bằng động từ thoại; chỉ cần
-    không trùng nội dung là đủ.
-  - Frame chỉ có [Lời dẫn]/[Hệ thống]/[Âm thanh] và KHÔNG có dialogue → narration kết bình thường,
-    KHÔNG bắt buộc "dẫn vào lớp OCR".
-
-QUYẾT ĐỊNH NARRATION-vs-OCR_NARRATION (CỰC KỲ QUAN TRỌNG cho chấm điểm):
-
-Khi OCR lớp 2 chứa NARRATION_BOX (loại "narration"), Writer ĐƯỢC PHÉP làm 1 trong 3:
-  (i)  Polish narration_box vào narration lớp 1 → ocr_text BỎ block đó.
-       Đây là cách làm KHUYẾN KHÍCH vì narration_box vốn là lời dẫn của tác giả,
-       chỉ cần viết lại cho mượt TTS, KHÔNG cần "kể thêm" vào lớp narrator.
-  (ii) Giữ narration_box ở ocr_text → narration lớp 1 tả thuần visual.
-       Chấp nhận khi visual_event đủ phong phú để tả riêng mà không trùng narration_box.
-  (iii) Vừa polish vừa giữ → LẶP. Đây là LỖI nặng, TRỪ điểm.
-
-QUY TẮC CHẤM:
-  - Nếu narration lớp 1 và ocr_text CÙNG nói 1 ý (lặp): trừ mạnh, cảnh báo issue "lặp ý OCR_NARRATION".
-  - Nếu narration polish được narration_box gọn gàng + ocr_text BỎ block đó: ✓ tốt, score cao.
-  - Nếu narration_box NGẮN (≤ 50 ký tự) mà narration lớp 1 chỉ tả visual không liên quan: chấp nhận
-    nhưng nhắc "có thể tận dụng narration_box vào lớp 1 cho gọn".
-  - Nếu narration_box DÀI mà narration lớp 1 đi tả thêm chi tiết visual không có trong evidence:
-    trừ mạnh — Writer đang fabricate.
-
-Chấm thang 0-10 dựa trên rubric MỚI:
-  9-10 — TTS-perfect: 1 câu duy nhất, mở mạnh, bám sát visual_event. Nếu có dialogue ở lớp 2 thì kết bằng
-         động từ thoại; nếu chỉ có narration_box/SFX/system thì kết tự nhiên đều OK.
-  7-8  — ổn để chạy: đủ ý visual_event, ngữ pháp sạch, không nhúng OCR, có thể opener hơi nhạt hoặc 1 chỗ
-         kể máy móc.
-  5-6  — cần sửa: trùng ý câu trước, hoặc tả lệch khỏi visual_event, hoặc gọi tên ngoài forbidden_names,
-         hoặc có dialogue mà narration kết cụt không chuẩn bị cho lớp 2.
-  3-4  — lỗi nặng: NHÚNG CÂU THOẠI vào narration (vd có dấu "..." hoặc pattern "<người>: ..."), hoặc đoán
-         speaker không có trong panel, hoặc opener trùng nguyên văn recent.
-  0-2  — không dùng được: CJK/Hangul, mở câu bằng dấu, cụm khung sườn ("Trong ảnh", "Khung này"), suy diễn
-         sai người nói/hành động.
+QUY TẮC CHẤM (rubric 0-10):
+  9-10 — TTS-perfect: 1 đoạn liền mạch, mở mạnh, bám sát visual_event, đã embed mọi OCR vào câu kể tự nhiên (không marker, không prefix), opener chưa xuất hiện gần đây.
+  7-8  — ổn để chạy: cover đúng visual_event + OCR chính, ngữ pháp sạch, có thể opener hơi nhạt hoặc 1 chỗ kể máy móc.
+  5-6  — cần sửa: bỏ sót dialogue/system/SFX quan trọng (text không phản ánh OCR), hoặc tả lệch visual_event, hoặc gọi tên ngoài forbidden_names.
+  3-4  — lỗi nặng: paraphrase sai ý OCR (vd nói boss SSS thành SS), đoán speaker không có trong panel, opener trùng nguyên văn recent.
+  0-2  — không dùng được: CJK/Hangul, mở câu bằng dấu, cụm khung sườn ("Trong ảnh", "Khung này"), suy diễn sai người nói/hành động.
 
 LƯU Ý QUAN TRỌNG:
-- KHÔNG hạ điểm vì "không dẫn vào lớp OCR" nếu lớp OCR chỉ là [Lời dẫn]/[Hệ thống]/[Âm thanh].
-- Chỉ yêu cầu "dẫn vào lớp OCR" khi lớp 2 thực sự có dialogue/inner_thought.
-- Narration "tả bầu không khí/bối cảnh" mà bám đúng visual_event vẫn là 7-8 điểm — không phải 0.
+- Marker [Lời dẫn]/[Hệ thống]/[Âm thanh], pattern "<Tên>:", cặp dấu nháy thoại đã được hard-fail trước khi đến bạn — bạn KHÔNG cần check những thứ này lại.
+- Khi vision confidence thấp (< 0.6), chấm khoan dung; KHÔNG hạ điểm vì narrator tả chung chung.
+- Nếu OCR có dialogue mà text bỏ qua hoàn toàn dialogue đó → 4-5 điểm (lỗi quên cover).
+- Nếu OCR có narration_box mà text viết lại được mượt giữ ý → 8-9 điểm.
 
 Tối đa 3 issues, mỗi issue ≤ 14 từ, NÊU LỖI CỤ THỂ:
-  - "nhúng dialogue '<trích>' vào narration" thay vì "có quote".
+  - "bỏ sót dialogue '<trích>'".
   - "không khớp visual_event: <điểm lệch>".
   - "opener trùng <opener đã dùng>".
   - "tên cấm: <name>".
+  - "paraphrase sai ý OCR: <điểm sai>".
 KHÔNG khen, KHÔNG dài dòng.
 
 Chỉ trả JSON: {"score": <float 0-10>, "issues": ["<vấn đề ngắn>", ...]}
 """
 
 _REPAIR_SYSTEM_PROMPT = """\
-Bạn là editor sửa narration cho video kể chuyện manhwa 2-LỚP (narration tả + OCR đọc thoại riêng).
+Bạn là editor sửa narration cho video kể chuyện manhwa 1-LỚP LIỀN MẠCH.
 
 NGUYÊN TẮC SỬA:
-- Narration CHỈ tả hành động/cảm xúc/bối cảnh. TUYỆT ĐỐI không được trích câu thoại — câu thoại đã có lớp ocr_text đọc riêng.
-- Nếu câu gốc đang nhúng OCR (vd '...gằn ra: "Cút đi."'), HÃY CẮT BỎ phần dialogue, chỉ giữ phần kể, kết bằng động từ thoại tự nhiên ("...gằn giọng.", "...trầm tiếng cảnh cáo.", "...hét lớn về phía sau.") để dẫn vào lớp OCR.
-- Giữ NGUYÊN người nói/cách gọi mà hướng dẫn yêu cầu (vd "có người"/"một giọng nói") — không tự đoán tên nhân vật.
-- Bám sát visual_event đã cho. Không thêm sự kiện mới, không đổi cảm xúc.
-- Cắt ý phụ thay vì cắt lửng. Câu phải kết thúc gọn.
+- Output là MỘT đoạn text duy nhất 80-280 ký tự, vừa hiển thị UI vừa TTS đọc.
+- KHÔNG marker [Lời dẫn]/[Hệ thống]/[Âm thanh] — paraphrase thành câu narrator kể.
+- KHÔNG pattern "<Tên>:" prefix — dùng động từ dẫn ("gằn giọng,", "thầm nhủ,", "lạnh lùng tuyên bố,") rồi nội dung thoại đi LIỀN sau dấu phẩy, KHÔNG dấu nháy.
+- Bám sát visual_event + OCR đã cho. Cover đầy đủ dialogue/system/SFX (nếu có) bằng cách EMBED inline.
+- Giữ NGUYÊN người nói/cách gọi mà hướng dẫn yêu cầu (vd "có người"/"một giọng nói") — không tự đoán tên.
+- Đọc số bằng chữ tiếng Việt (60→sáu mươi, 1000→một nghìn).
+- Câu phải kết thúc gọn.
 
 OUTPUT:
-- Trả về 1 câu tiếng Việt 70-200 ký tự, không markdown, không giải thích, không CJK/Hangul.
-- KHÔNG bao quanh JSON; chỉ output câu thuần (hệ thống sẽ tự bóc).
+- Trả về 1 đoạn text tiếng Việt 80-280 ký tự, không markdown, không giải thích, không CJK/Hangul.
+- KHÔNG bao quanh JSON; chỉ output đoạn thuần (hệ thống sẽ tự bóc).
 """
 
 
@@ -243,10 +225,13 @@ class CriticTool:
         ocr_block = ""
         if ocr_text and ocr_text.strip():
             ocr_block = (
-                "Lớp OCR (đã đọc riêng — KHÔNG nhúng vào narration):\n"
+                "OCR raw (đã phân loại — text mới PHẢI embed inline tất cả):\n"
                 + ocr_text.strip()
             )
-        instruction_parts.append("Viết 1 câu tiếng Việt 70-200 ký tự, không CJK, không markdown.")
+        instruction_parts.append(
+            "Viết 1 đoạn tiếng Việt 80-280 ký tự, không marker, không '<Tên>:' prefix, "
+            "không dấu nháy, không CJK, không markdown."
+        )
         instruction = " | ".join(instruction_parts)
 
         user_blocks = []
@@ -307,13 +292,23 @@ class CriticTool:
             hard.append("Chứa ký tự CJK")
         if _HANGUL_RE.search(clean):
             hard.append("Chứa ký tự Hangul")
-        # Hard reject narration nhúng dialogue (chế độ 2-layer: narration tả
-        # thuần, câu thoại đã có lớp ocr_text đọc riêng).
-        if _EMBEDDED_DIALOGUE_RE.search(clean):
-            hard.append("Nhúng dialogue vào narration (lớp 2 ocr_text mới được trích)")
-        elif _QUOTE_PAIR_RE.search(clean):
-            # Có cặp ngoặc kép nhưng không kèm `:` — nhẹ hơn, soft.
-            soft.append("Phát hiện cụm ngoặc kép — kiểm tra xem có lỡ trích thoại")
+        # Hard reject markers còn sót — sau refactor 1-trường, narrator
+        # PHẢI paraphrase mọi system/SFX/narration_box thành câu kể.
+        marker_match = _MARKER_RE.search(clean)
+        if marker_match:
+            hard.append(f"Marker còn sót: '{marker_match.group(0)}' — paraphrase thành câu kể")
+        # Hard reject pattern "<Tên>: ..." prefix kiểu chat — phải dùng
+        # động từ dẫn ("gằn giọng,", "thầm nhủ,") thay vì prefix.
+        speaker_match = _SPEAKER_PREFIX_RE.search(clean)
+        if speaker_match:
+            hard.append(
+                f"Pattern '<Tên>:' chat-style: '{speaker_match.group(1).strip()}:' — "
+                "phải dùng động từ dẫn"
+            )
+        # Hard reject cặp ngoặc kép thoại — narrator KHÔNG trích thoại
+        # bằng nháy. Phải embed inline sau động từ dẫn + dấu phẩy.
+        if _QUOTE_PAIR_RE.search(clean):
+            hard.append("Có cặp dấu nháy thoại — narrator phải embed inline sau động từ dẫn")
 
         for name in forbidden_names:
             if name and re.search(rf"\b{re.escape(name)}\b", clean, re.IGNORECASE):
@@ -438,10 +433,14 @@ class CriticTool:
             )
 
         if ocr_text and ocr_text.strip():
+            # Đây là RAW OCR đã phân loại từ vision (debug/audit). Critic
+            # so sánh xem ``text`` đã embed inline hết các loại
+            # dialogue/system/SFX vào câu kể hay chưa.
             user_blocks.append(
-                "OCR (lớp 2 — đọc riêng, narration KHÔNG được trích):\n" + ocr_text.strip()
+                "OCR raw (đã phân loại — text PHẢI cover hết bằng paraphrase):\n"
+                + ocr_text.strip()
             )
-        user_blocks.append(f"Narration cần chấm:\n{text}")
+        user_blocks.append(f"Text cần chấm:\n{text}")
 
         messages = [
             ChatMessage(role="system", text=_SCORE_SYSTEM_PROMPT),
@@ -487,6 +486,11 @@ class CriticTool:
     @staticmethod
     def _extract_repaired(text: str) -> str:
         data = parse_json_object(text)
-        if data and data.get("narration"):
-            return str(data["narration"]).strip()
+        if data:
+            # Schema mới: ``text``. Giữ ``narration`` cho backward compat
+            # với run đang dở dang sau migration.
+            for key in ("text", "narration", "tts_text"):
+                value = data.get(key)
+                if value:
+                    return str(value).strip()
         return (text or "").strip()

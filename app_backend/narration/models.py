@@ -86,18 +86,19 @@ class CharLocks:
 
 @dataclass(slots=True)
 class Draft:
-    """A writer's draft narration before critique."""
+    """A writer's draft narration before critique.
+
+    Sau refactor v3.1: chỉ còn 1 trường ``text`` liền mạch (đã embed
+    inline dialogue/SFX/system + paraphrase narration_box). UI và TTS
+    đều đọc trường này. Marker ``[Hệ thống]/[Lời dẫn]/[Âm thanh]`` và
+    pattern ``Speaker: "..."`` bị Critic hard-fail.
+    """
 
     frame_index: int
     text: str = ""
     opener: str = ""
     connector: str = ""
     speaker_id: str = ""
-    ocr_text: str = ""
-    # 3rd output: narration đã embed inline dialogue + SFX cho TTS đọc liền mạch
-    # giống style narrator manhwa Việt YouTube (vd "Aster bàng hoàng thốt lên,
-    # Bảy cánh"). Khi rỗng, TTS fallback về ghép `text + ocr_text`.
-    tts_text: str = ""
 
 
 @dataclass(slots=True)
@@ -114,12 +115,16 @@ class CriticReport:
 
 @dataclass(slots=True)
 class FrameResult:
-    """Final narration for a frame after the critic loop."""
+    """Final narration for a frame after the critic loop.
+
+    Sau refactor v3.1: ``narration_text`` là đoạn liền mạch duy nhất
+    (đã embed inline dialogue/SFX/system, không marker). TTS và UI
+    đọc trực tiếp trường này. ``ocr_raw_typed`` giữ raw OCR đã phân
+    loại từ Vision cho audit/debug.
+    """
 
     frame_index: int
     narration_text: str = ""
-    ocr_text: str = ""
-    tts_text: str = ""  # Audio version đã embed inline dialogue + SFX
     critic_score: float = 0.0
     critic_issues: list[str] = field(default_factory=list)
     needs_review: bool = False
@@ -138,7 +143,9 @@ class FrameResult:
     importance_score: float = 0.0
     scene_tension: float = 0.0
     vision_confidence: float = 0.0
-    ocr_typed: list[dict[str, Any]] = field(default_factory=list)
+    # Raw typed OCR snapshot for audit. UI ẩn theo mặc định, hiện qua
+    # toggle "Audit". Pipeline KHÔNG ghép field này vào TTS hay UI text.
+    ocr_raw_typed: list[dict[str, Any]] = field(default_factory=list)
     characters_visible: list[str] = field(default_factory=list)
     unmatched_candidates: list[dict[str, Any]] = field(default_factory=list)
     prosody: dict[str, Any] = field(default_factory=dict)

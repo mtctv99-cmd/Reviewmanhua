@@ -171,23 +171,28 @@ def _clean_ocr_for_tts(ocr_text: str) -> str:
 def _resolve_tts_source(frame: dict[str, Any]) -> str:
     """Pick the right text to feed the TTS engine for a single frame.
 
-    Hybrid 3-output: writer trả 3 layer (narration UI / ocr UI / tts_text
-    embed). Khi pipeline đã sinh `tts_text` (bản đã embed inline dialogue +
-    SFX để engine đọc liền mạch giống style YouTube manhwa Việt), ta dùng
-    nó luôn — KHÔNG ghép `narration + ocr_text` nữa vì sẽ trùng/lặp.
+    Sau refactor 1-trường: ``data[i][2]`` (frame.text) là đoạn liền mạch
+    DUY NHẤT — đã embed inline dialogue/SFX/system. TTS đọc thẳng đoạn
+    này, không ghép thêm.
 
-    Fallback ngược: project cũ chỉ có `text` + `text_export` → vẫn ghép
-    như cũ.
+    Fallback (run cũ chưa migrate):
+      1. ``pipeline_state.tts_text`` (run sau Aug 2025 với hybrid 3-output)
+      2. Ghép ``frame.text + text_export`` (run rất cũ pre-hybrid)
     """
-    pst = frame.get("pipeline_state") or {}
-    tts_embed = ""
-    if isinstance(pst, dict):
-        tts_embed = (pst.get("tts_text") or "").strip()
-    if tts_embed:
-        return tts_embed
     txt = (frame.get("text") or "").strip()
-    if not txt and isinstance(pst, dict):
-        txt = (pst.get("narration_text") or pst.get("caption") or "").strip()
+    if txt:
+        return txt
+    pst = frame.get("pipeline_state") or {}
+    if isinstance(pst, dict):
+        # Run hybrid cũ: ưu tiên tts_text rồi narration_text.
+        legacy = (
+            (pst.get("tts_text") or "").strip()
+            or (pst.get("narration_text") or "").strip()
+            or (pst.get("caption") or "").strip()
+        )
+        if legacy:
+            return legacy
+    # Run rất cũ: ghép narration + OCR (legacy 2-layer).
     ocr = (frame.get("text_export") or "").strip()
     return _compose_tts_source(txt, ocr)
 

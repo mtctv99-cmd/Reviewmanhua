@@ -499,7 +499,9 @@ class NarrationAgent:
     async def _process_frame(
         self, ev: Evidence, *, scene: Scene, char_locks: CharLocks
     ) -> FrameResult:
-        fallback_ocr_text = self._format_ocr_text(ev)
+        # Raw OCR (đã phân loại từ vision) — Critic dùng để verify Writer
+        # đã embed inline đầy đủ. KHÔNG ghép vào output text.
+        raw_ocr_block = self._format_ocr_text(ev)
 
         draft = await self._writer.write(
             ev.frame_index, ev,
@@ -515,8 +517,6 @@ class NarrationAgent:
             last_visual_event=self._state.last_visual_event,
         )
 
-        writer_ocr_text = (draft.ocr_text or "").strip() or fallback_ocr_text
-        writer_tts_text = (draft.tts_text or "").strip()
         prosody = _compute_prosody(scene, ev)
 
         if not draft.text:
@@ -525,8 +525,6 @@ class NarrationAgent:
             return self._build_frame_result(
                 ev=ev, scene=scene,
                 narration_text=fallback,
-                ocr_text=writer_ocr_text,
-                tts_text=writer_tts_text or fallback,
                 critic_score=0.0,
                 critic_issues=["writer_empty_fallback"],
                 needs_review=True, rounds=0,
@@ -548,7 +546,7 @@ class NarrationAgent:
                 allowed_names=char_locks.allowed_names,
                 recent_openers=self._state.recent_openers,
                 evidence=ev,
-                ocr_text=writer_ocr_text,
+                ocr_text=raw_ocr_block,
                 scene=scene,
                 rag_block=self._scene_rag_block,
             )
@@ -565,7 +563,7 @@ class NarrationAgent:
                 forbidden_names=char_locks.forbidden_names,
                 allowed_names=char_locks.allowed_names,
                 evidence=ev,
-                ocr_text=writer_ocr_text,
+                ocr_text=raw_ocr_block,
             )
             if not repaired or repaired == text:
                 break
@@ -580,8 +578,6 @@ class NarrationAgent:
         return self._build_frame_result(
             ev=ev, scene=scene,
             narration_text=best_text,
-            ocr_text=writer_ocr_text,
-            tts_text=writer_tts_text,
             critic_score=max(0.0, best_score),
             critic_issues=best_issues,
             needs_review=needs_review,
@@ -596,8 +592,6 @@ class NarrationAgent:
         ev: Evidence,
         scene: Scene,
         narration_text: str,
-        ocr_text: str,
-        tts_text: str,
         critic_score: float,
         critic_issues: list[str],
         needs_review: bool,
@@ -609,8 +603,6 @@ class NarrationAgent:
         return FrameResult(
             frame_index=ev.frame_index,
             narration_text=narration_text,
-            ocr_text=ocr_text,
-            tts_text=tts_text,
             critic_score=critic_score,
             critic_issues=list(critic_issues or []),
             needs_review=needs_review,
@@ -626,7 +618,7 @@ class NarrationAgent:
             importance_score=float(ev.importance_score or 0.0),
             scene_tension=float(ev.scene_tension or 0.0),
             vision_confidence=float(ev.confidence or 0.0),
-            ocr_typed=list(ev.ocr_typed or []),
+            ocr_raw_typed=list(ev.ocr_typed or []),
             characters_visible=list(ev.characters_visible or []),
             unmatched_candidates=list(ev.unmatched_candidates or []),
             prosody=dict(prosody or {}),

@@ -85,10 +85,19 @@ class NarrationPipelineService:
         def _persist(result: Any) -> None:
             frame_index = int(result.frame_index)
             if callable(save_fn):
+                # data[i][2] = đoạn text liền mạch (vừa UI vừa TTS).
                 save_fn(frame_index, result.narration_text)
-            ocr_text = getattr(result, "ocr_text", "")
-            if callable(save_ocr_fn) and ocr_text:
-                save_ocr_fn(frame_index, ocr_text)
+            # data[i][3] (ocr cũ) — deprecated. Sau refactor 1-trường,
+            # raw OCR chỉ còn ý nghĩa audit/debug và được lưu trong
+            # pipeline_state.ocr_raw_typed. UI editor sẽ ẩn cột này
+            # mặc định và expose qua toggle "Audit". KHÔNG ghi đè
+            # field cũ ở đây để run cũ migrate dần — chỉ ghi bản raw
+            # khi save_ocr_fn còn nhận signature.
+            if callable(save_ocr_fn):
+                # Để frontend biết cột "OCR" đã không còn là output
+                # chính, set rỗng. UI sẽ đọc audit data từ
+                # pipeline_state.ocr_raw_typed.
+                save_ocr_fn(frame_index, "")
             if callable(save_meta_fn):
                 # Snapshot evidence + critic info for audit/debug. Frontend
                 # editor có thể hiển thị "score 6.5 vì <issue>" mà không cần
@@ -104,7 +113,9 @@ class NarrationPipelineService:
                     "importance_score": float(getattr(result, "importance_score", 0.0) or 0.0),
                     "scene_tension": float(getattr(result, "scene_tension", 0.0) or 0.0),
                     "vision_confidence": float(getattr(result, "vision_confidence", 0.0) or 0.0),
-                    "ocr_typed": list(getattr(result, "ocr_typed", []) or []),
+                    # Raw OCR đã phân loại từ Vision, lưu cho audit. UI ẩn
+                    # mặc định, hiện qua toggle "Audit" — không ghép vào TTS.
+                    "ocr_raw_typed": list(getattr(result, "ocr_raw_typed", []) or []),
                     "characters_visible": list(getattr(result, "characters_visible", []) or []),
                     "unmatched_candidates": list(getattr(result, "unmatched_candidates", []) or []),
                     "critic_score": float(getattr(result, "critic_score", 0.0) or 0.0),
@@ -113,9 +124,6 @@ class NarrationPipelineService:
                     "speaker_id": getattr(result, "speaker_id", "") or "",
                     "needs_review": bool(getattr(result, "needs_review", False)),
                     "prosody": dict(getattr(result, "prosody", {}) or {}),
-                    # tts_text — bản EMBED inline dialogue + SFX cho TTS đọc liền mạch.
-                    # Khác với narration (UI thuần) và ocr_text (UI có marker).
-                    "tts_text": getattr(result, "tts_text", "") or "",
                 }
                 save_meta_fn(frame_index, meta)
 

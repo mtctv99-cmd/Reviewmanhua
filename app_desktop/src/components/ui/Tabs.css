@@ -7,7 +7,7 @@
 .tabs-list {
   display: flex;
   gap: var(--space-1);
-  border-bottom: 1px solid var(--border-default);
+  border-bottom: 2px solid var(--border-default);
   padding: 0 var(--space-2);
 }
 
@@ -20,14 +20,14 @@
   font-size: var(--text-sm);
   font-weight: var(--font-medium);
   cursor: pointer;
-  transition: all var(--duration-base) var(--ease-in-out);
+  transition: color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out);
   position: relative;
-  bottom: -1px;
+  bottom: -2px;
 }
 
 .tab:hover {
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--bg-hover);
 }
 
 .tab-active {
@@ -36,23 +36,10 @@
 }
 
 .tab:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.3);
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
 }
 
 .tabs-content {
   padding: var(--space-4) var(--space-2);
-  animation: fadeIn var(--duration-base) var(--ease-out);
-}
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }

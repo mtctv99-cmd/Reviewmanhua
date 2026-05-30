@@ -1,4 +1,4 @@
-/* Error Boundary and Error Display Styles */
+/* Error Boundary and Error Display Styles — token-driven (pixel skin áp qua lớp override) */
 
 .error-boundary {
   display: flex;
@@ -12,42 +12,43 @@
   max-width: 500px;
   text-align: center;
   padding: 2rem;
-  background: #fff;
-  border: 1px solid #f5c6cb;
-  border-radius: 8px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  background: var(--bg-surface);
+  border: 2px solid var(--error-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
 }
 
 .error-boundary-content h2 {
-  color: #721c24;
+  color: var(--error);
   margin-bottom: 1rem;
   font-size: 1.5rem;
 }
 
 .error-message {
-  color: #721c24;
-  background: #f8d7da;
+  color: var(--error);
+  background: var(--error-bg);
+  border: 1px solid var(--error-border);
   padding: 1rem;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   margin-bottom: 1.5rem;
-  font-family: monospace;
+  font-family: var(--font-mono);
   font-size: 0.9rem;
   word-break: break-word;
 }
 
 .retry-button {
-  background: #007bff;
-  color: white;
+  background: var(--accent-primary);
+  color: var(--text-on-accent, #ffffff);
   border: none;
   padding: 0.75rem 1.5rem;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-size: 1rem;
   cursor: pointer;
-  transition: background 0.2s;
+  transition: background var(--duration-fast) var(--ease-out);
 }
 
 .retry-button:hover {
-  background: #0056b3;
+  background: var(--accent-hover);
 }
 
 .retry-button:active {
@@ -57,9 +58,9 @@
 /* Error Display Component */
 
 .error-display {
-  background: #f8d7da;
-  border: 1px solid #f5c6cb;
-  border-radius: 8px;
+  background: var(--error-bg);
+  border: 1px solid var(--error-border);
+  border-radius: var(--radius-md);
   padding: 1rem;
   margin: 1rem 0;
 }
@@ -73,6 +74,7 @@
 .error-icon {
   font-size: 1.5rem;
   flex-shrink: 0;
+  color: var(--error);
 }
 
 .error-text {
@@ -80,13 +82,13 @@
 }
 
 .error-text h3 {
-  color: #721c24;
+  color: var(--error);
   margin: 0 0 0.5rem 0;
   font-size: 1rem;
 }
 
 .error-text p {
-  color: #721c24;
+  color: var(--text-primary);
   margin: 0;
   font-size: 0.9rem;
 }
@@ -99,29 +101,30 @@
 
 .error-button {
   padding: 0.5rem 1rem;
-  border: none;
-  border-radius: 4px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
   font-size: 0.875rem;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: all var(--duration-fast) var(--ease-out);
 }
 
 .error-button-retry {
-  background: #007bff;
-  color: white;
+  background: var(--accent-primary);
+  color: var(--text-on-accent, #ffffff);
+  border-color: transparent;
 }
 
 .error-button-retry:hover {
-  background: #0056b3;
+  background: var(--accent-hover);
 }
 
 .error-button-dismiss {
-  background: #6c757d;
-  color: white;
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .error-button-dismiss:hover {
-  background: #545b62;
+  background: var(--bg-active);
 }
 
 .error-button:active {

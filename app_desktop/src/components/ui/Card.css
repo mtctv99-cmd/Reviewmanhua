@@ -1,7 +1,6 @@
 .card {
   background: var(--bg-surface);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
+  border: 2px solid var(--border-default);
   padding: var(--space-4);
   transition:
     border-color var(--duration-base) var(--ease-out),
@@ -11,12 +10,9 @@
 }
 
 .card-hover:hover {
-  border-color: rgba(var(--accent-rgb), 0.35);
-  box-shadow:
-    0 0 0 1px rgba(var(--accent-rgb), 0.12),
-    0 10px 28px rgba(0, 0, 0, 0.35),
-    0 2px 8px rgba(var(--accent-rgb), 0.08);
-  transform: translateY(-2px);
+  border-color: var(--border-accent);
+  box-shadow: var(--shadow-md);
+  transform: translate(-1px, -1px);
 }
 
 .card-clickable {
@@ -24,16 +20,20 @@
 }
 
 .card-clickable:hover {
-  border-color: rgba(var(--accent-rgb), 0.28);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-  transform: translateY(-2px);
+  border-color: var(--border-accent);
+  box-shadow: var(--shadow-md);
+  transform: translate(-1px, -1px);
+}
+
+.card-clickable:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
 }
 
 .card-clickable:focus-visible {
-  outline: none;
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
   border-color: var(--accent-primary);
-  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.2);
-  transform: translateY(-1px);
 }
 
 .card-header {

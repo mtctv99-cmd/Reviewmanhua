@@ -1,0 +1,274 @@
+/**
+ * pixel-theme.css — MK Studio Pixel Art Theme Layer.
+ * Import after index.css in main.tsx so it wins cascade order.
+ *
+ * This is not a temporary patch file: it is the final pixel-art skin layer.
+ * tokens.css owns semantic values; this layer owns global pixel behavior:
+ * radius lock, no blur, scanline overlay, pixel cursor, press states, and
+ * targeted pixel typography.
+ *
+ * Body + input keep IBM Plex Sans. Do not disable smoothing globally:
+ * Vietnamese text must remain smooth and readable.
+ */
+
+/* ===== 1. Shape lock: không bo góc bất cứ đâu ===== */
+*,
+*::before,
+*::after {
+  border-radius: 0 !important;
+}
+
+/* Ngoại lệ: phần tử thật sự cần hình tròn (avatar, dot trạng thái, scrollbar thumb).
+   Trả lại radius để pixel skin không phá yếu tố hình học có chủ đích. */
+.skeleton-circle,
+.copilot-account-index,
+.download-crop-blur-dot,
+[class*="-dot"],
+::-webkit-scrollbar-thumb {
+  border-radius: 9999px !important;
+}
+
+/* ===== 2. Bỏ mọi backdrop blur (pixel art không dùng blur) ===== */
+/* Surface mờ đã chuyển sang đặc trong tokens.css nên bỏ blur là an toàn. */
+*,
+*::before,
+*::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* ===== 3. Làm phẳng gradient còn sót trên native progress ===== */
+progress::-webkit-progress-value,
+progress::-moz-progress-bar {
+  background-image: none !important;
+  background-color: var(--accent-primary) !important;
+}
+
+/* ===== 4. Viền cứng + bóng khối cho bề mặt nổi ===== */
+.hero-card,
+.panel-card,
+.workspace-panel,
+.modern-popup,
+.frame-context-menu,
+.card,
+.metric-chip,
+.tool-card {
+  border-width: 2px !important;
+  border-style: solid !important;
+}
+
+/* ===== 5. Press / hover feedback (kiểu nút vật lý) ===== */
+button:active:not(:disabled),
+.btn:active:not(:disabled),
+.action-card-hero:active,
+.primary-button:active:not(:disabled),
+.secondary-button:active:not(:disabled),
+.nav-button:active:not(:disabled),
+.recent-row-item:active,
+.tool-row-start.is-actionable:active {
+  transform: translate(2px, 2px);
+  box-shadow: none !important;
+}
+
+/* ===== 6. Focus ring pixel (accessibility — viền cứng) ===== */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent-primary) !important;
+  outline-offset: 2px !important;
+  box-shadow: none !important;
+}
+
+/* ===== 7. Scanline overlay toàn màn (tĩnh, không cản tương tác) ===== */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9998; /* dưới --z-critical (9999) */
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.06) 0,
+    rgba(0, 0, 0, 0.06) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+[data-theme="light"] body::after {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(45, 42, 38, 0.05) 0,
+    rgba(45, 42, 38, 0.05) 1px,
+    transparent 1px,
+    transparent 3px
+  ) !important;
+}
+
+/* ===== 8. Con trỏ pixel ===== */
+/* Mũi tên pixel cho chrome; input giữ text, interactive giữ pointer (usability). */
+html {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' shape-rendering='crispEdges'%3E%3Cpath d='M1 1 L1 13 L4 10 L6 15 L8 14 L6 9 L11 9 Z' fill='%23f3efe9' stroke='%23000000' stroke-width='1'/%3E%3C/svg%3E") 1 1, default;
+}
+[data-theme="light"] html {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' shape-rendering='crispEdges'%3E%3Cpath d='M1 1 L1 13 L4 10 L6 15 L8 14 L6 9 L11 9 Z' fill='%233d3a36' stroke='%23f4f1eb' stroke-width='1'/%3E%3C/svg%3E") 1 1, default;
+}
+input,
+textarea,
+[contenteditable="true"] {
+  cursor: text;
+}
+
+/* ===== 9. Tôn trọng prefers-reduced-motion ===== */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+  button:active:not(:disabled),
+  .btn:active:not(:disabled),
+  .action-card-hero:active,
+  .primary-button:active:not(:disabled),
+  .secondary-button:active:not(:disabled),
+  .nav-button:active:not(:disabled),
+  .recent-row-item:active,
+  .tool-row-start.is-actionable:active {
+    transform: none !important;
+  }
+}
+
+/* ===== 10. Font pixel theo cụm ===== */
+/* Tiêu đề, nút, label, badge → Handjet uppercase. GIỮ body + input là IBM Plex Sans. */
+.btn,
+.card-title,
+.brand-title,
+.recent-section-title,
+.ui-title-section,
+.ui-kicker,
+.section-label,
+.modal-header h2,
+.download-crop-header--toolbar h2,
+.ai-settings-header h3,
+.settings-section-head h3,
+.tts-legend,
+.render-settings-title,
+.action-card-hero .card-body-center h3,
+.tool-row-title,
+.info-name,
+.titlebar-logo,
+.input-label,
+.input-group-modern label,
+.tab,
+.ui-meta-pill,
+.ui-badge,
+.tool-row-badge,
+.exit-btn-minimal,
+.download-crop-side-title {
+  font-family: var(--font-pixel) !important;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+/* Tiêu đề lớn thêm bóng chữ pixel */
+.brand-title,
+.recent-section-title,
+.ui-title-section,
+.card-title,
+.modal-header h2 {
+  text-shadow: var(--pixel-text-shadow);
+}
+
+/* Số / đo / đếm → VT323 */
+.download-tool-stat strong,
+.ribbon-progress-eta,
+.ribbon-error-count,
+.download-crop-zoom-value,
+.metric-block strong,
+.metric-chip strong {
+  font-family: var(--font-pixel-num) !important;
+}
+
+/* Tắt antialias CHỈ cho chữ pixel/số (giữ body tiếng Việt mượt) */
+h1, h2, h3, h4,
+.btn,
+.brand-title,
+.recent-section-title,
+.ui-title-section,
+.card-title,
+.ui-kicker,
+.section-label,
+.titlebar-logo,
+.tab,
+.ui-meta-pill,
+.ui-badge,
+.tool-row-badge,
+.download-tool-stat strong,
+.ribbon-progress-eta,
+.ribbon-error-count,
+.download-crop-zoom-value {
+  -webkit-font-smoothing: none;
+  font-smooth: never;
+}
+
+/* ===== 11. Start screen / row surfaces: viền pixel rõ nét ===== */
+.action-card-hero,
+.recent-row-item,
+.tool-row-start,
+.recent-empty-placeholder,
+.start-info-panel {
+  border-width: 2px !important;
+  border-style: solid !important;
+}
+
+.action-card-hero,
+.recent-row-item,
+.tool-row-start {
+  box-shadow: var(--shadow-sm) !important;
+}
+
+.action-card-hero:hover,
+.recent-row-item:hover,
+.tool-row-start.is-actionable:hover {
+  border-color: var(--border-accent) !important;
+  box-shadow: var(--shadow-sm) !important;
+}
+
+.action-card-hero:active,
+.recent-row-item:active,
+.tool-row-start.is-actionable:active {
+  transform: translate(2px, 2px) !important;
+  box-shadow: none !important;
+}
+
+/* ===== 12. "Giant" buttons trong index.css (gradient + màu hardcode) ===== */
+/* Color Lock: nút run vốn xanh lá → đưa về accent terracotta cho nhất quán. */
+.generator-giant-btn,
+.run-all-giant-btn {
+  background-image: none !important;
+  background-color: var(--accent-primary) !important;
+  color: var(--text-inverse) !important;
+  border: 2px solid #000 !important;
+  box-shadow: var(--shadow-sm) !important;
+  font-family: var(--font-pixel) !important;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  transition: none !important;
+}
+.generator-giant-btn:hover:not(:disabled),
+.run-all-giant-btn:hover:not(:disabled) {
+  background-color: var(--accent-hover) !important;
+  background-image: none !important;
+  transform: none !important;
+  box-shadow: var(--shadow-sm) !important;
+}
+.generator-giant-btn:active:not(:disabled),
+.run-all-giant-btn:active:not(:disabled) {
+  transform: translate(2px, 2px) !important;
+  box-shadow: none !important;
+}

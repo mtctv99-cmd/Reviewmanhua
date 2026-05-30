@@ -6,6 +6,7 @@ import { ThemeProvider } from "./theme/ThemeContext";
 import { CropToolWindowRoot } from "./app/CropToolWindowRoot";
 import type { DownloadCropLaunchOrigin } from "./features/downloadCrop/downloadCropShared";
 import "./styles/index.css";
+import "./styles/pixel-theme.css";
 
 /** Entry cửa sổ tool riêng (cropTool=1). Tool mới: thêm query + root tương ứng; Electron dùng createToolBrowserWindow trong main.ts. */
 function parseCropToolParams(): { sessionId: string | null; launchOrigin: DownloadCropLaunchOrigin } | null {

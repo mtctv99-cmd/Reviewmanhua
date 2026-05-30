@@ -7,13 +7,14 @@ export function Toaster() {
       position="bottom-right"
       toastOptions={{
         duration: 4000,
+        className: 'mk-toast-bar',
         style: {
-          background: 'var(--bg-elevated)',
+          background: 'var(--surface-modal)',
           color: 'var(--text-primary)',
-          border: '1px solid var(--border-default)',
-          borderRadius: 'var(--radius-md)',
+          border: '2px solid var(--border-strong)',
+          borderRadius: '0',
           padding: '14px 18px',
-          boxShadow: 'var(--shadow-lg)',
+          boxShadow: 'var(--shadow-md)',
           minWidth: '300px',
           maxWidth: '420px',
         },

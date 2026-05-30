@@ -22,12 +22,12 @@
   --bg-input: rgba(255, 255, 255, 0.03);
   --bg-hover: rgba(255, 255, 255, 0.06);
   --bg-active: rgba(255, 255, 255, 0.1);
-  --surface-panel: rgba(17, 18, 20, 0.88);
-  --surface-panel-soft: rgba(17, 18, 20, 0.72);
+  --surface-panel: #171514;
+  --surface-panel-soft: #1c1a18;
   --surface-row: rgba(255, 255, 255, 0.035);
   --surface-row-hover: rgba(255, 255, 255, 0.06);
   --surface-row-active: rgba(255, 255, 255, 0.09);
-  --surface-modal: rgba(20, 21, 24, 0.96);
+  --surface-modal: #1c1a18;
   --surface-accent-soft: rgba(217, 119, 87, 0.12);
 
   /* Text Colors */
@@ -77,9 +77,14 @@
 
   /* ========== Typography ========== */
 
-  --font-display: "Source Serif 4", "Georgia", serif;
+  /* Pixel-art type stack. Display/heading dùng Handjet (đã load ở index.html).
+     --font-sans GIỮ IBM Plex Sans cho body/input — chữ tiếng Việt phải mượt, đủ dấu. */
+  --font-display: "Handjet", "VT323", monospace;
   --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Consolas", monospace;
+  --font-pixel: "Handjet", "VT323", monospace;       /* tiêu đề, nút, label */
+  --font-pixel-num: "VT323", monospace;               /* số, đo, %, đếm */
+  --pixel-text-shadow: 2px 2px 0 #000;                /* bóng chữ pixel (theme-aware) */
 
   /* Font Sizes */
   --text-xs: 10px;
@@ -142,28 +147,30 @@
 
   /* ========== Border Radius ========== */
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 18px;
-  --radius-full: 9999px;
+  /* Pixel-art: không bo góc. Mọi radius = 0 (lớp override còn ép thêm !important). */
+  --radius-sm: 0;
+  --radius-md: 0;
+  --radius-lg: 0;
+  --radius-xl: 0;
+  --radius-full: 0;
 
-  /* Radius aliases — dùng cho ngữ cảnh cụ thể */
-  --radius-control: 14px;   /* Nút, input, chip */
-  --radius-card: 16px;      /* Card, panel nhỏ */
-  --radius-surface: 18px;   /* Surface lớn (hero, editor sheet) */
+  /* Radius aliases — giữ tên cho tương thích, đều 0 */
+  --radius-control: 0;   /* Nút, input, chip */
+  --radius-card: 0;      /* Card, panel nhỏ */
+  --radius-surface: 0;   /* Surface lớn (hero, editor sheet) */
 
   /* ========== Shadows ========== */
 
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.1);
-  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.15);
-  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.2);
-  --shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.3);
-  --shadow-accent: 0 4px 20px rgba(217, 119, 87, 0.3);
-  --shadow-accent-strong: 0 8px 32px rgba(217, 119, 87, 0.5);
-  --shadow-surface: 0 18px 42px rgba(0, 0, 0, 0.34);
-  --shadow-floating: 0 22px 56px rgba(0, 0, 0, 0.42);
-  --shadow-focus: 0 0 0 3px rgba(var(--accent-rgb), 0.2);
+  /* Pixel-art: bóng khối offset, KHÔNG blur. Dark = đen đặc. */
+  --shadow-sm: 2px 2px 0 #000;
+  --shadow-md: 4px 4px 0 #000;
+  --shadow-lg: 4px 4px 0 #000;
+  --shadow-xl: 6px 6px 0 #000;
+  --shadow-accent: 4px 4px 0 #000;
+  --shadow-accent-strong: 6px 6px 0 #000;
+  --shadow-surface: 4px 4px 0 #000;
+  --shadow-floating: 6px 6px 0 #000;
+  --shadow-focus: 0 0 0 2px rgba(var(--accent-rgb), 0.55);
 
   /* ========== Icon Sizes ========== */
 
@@ -224,6 +231,21 @@
   --media-preview-bg: #151514;
   --media-preview-border: rgba(255, 255, 255, 0.08);
   --media-preview-placeholder: rgba(255, 255, 255, 0.42);
+
+  /* ========== Legacy token aliases ========== */
+  /* Một số component (TextArea, EmptyState) tham chiếu biến theo tên cũ.
+     Map về token chuẩn để chúng resolve đúng ở cả 2 theme (các alias này
+     trỏ tới token theme-aware nên chỉ cần khai báo một lần ở :root). */
+  --font-size-sm: var(--text-sm);
+  --font-size-md: var(--text-base);
+  --font-size-lg: var(--text-lg);
+  --font-weight-medium: var(--font-medium);
+  --font-weight-semibold: var(--font-semibold);
+  --border-hover: var(--border-strong);
+  --text-placeholder: var(--text-tertiary);
+  --accent-primary-rgb-alpha: rgba(var(--accent-rgb), 0.18);
+  --color-error: var(--error);
+  --color-error-rgb-alpha: rgba(239, 68, 68, 0.28);
 }
 
 /**
@@ -294,15 +316,16 @@
   --overlay-backdrop: rgba(45, 42, 38, 0.28);
   --overlay-backdrop-light: rgba(45, 42, 38, 0.15);
 
-  --shadow-sm: 0 1px 3px rgba(45, 42, 38, 0.05);
-  --shadow-md: 0 4px 12px rgba(45, 42, 38, 0.06);
-  --shadow-lg: 0 10px 24px rgba(45, 42, 38, 0.07);
-  --shadow-xl: 0 16px 36px rgba(45, 42, 38, 0.08);
-  --shadow-accent: 0 4px 16px rgba(168, 107, 82, 0.14);
-  --shadow-accent-strong: 0 8px 24px rgba(168, 107, 82, 0.18);
-  --shadow-surface: 0 10px 28px rgba(45, 42, 38, 0.06);
-  --shadow-floating: 0 14px 34px rgba(45, 42, 38, 0.07);
-  --shadow-focus: 0 0 0 3px rgba(var(--accent-rgb), 0.18);
+  /* Pixel-art light: bóng khối offset nhưng màu tối-mềm (đen sẽ quá gắt trên nền sáng) */
+  --shadow-sm: 2px 2px 0 rgba(45, 42, 38, 0.85);
+  --shadow-md: 4px 4px 0 rgba(45, 42, 38, 0.85);
+  --shadow-lg: 4px 4px 0 rgba(45, 42, 38, 0.85);
+  --shadow-xl: 6px 6px 0 rgba(45, 42, 38, 0.9);
+  --shadow-accent: 4px 4px 0 rgba(45, 42, 38, 0.85);
+  --shadow-accent-strong: 6px 6px 0 rgba(45, 42, 38, 0.9);
+  --shadow-surface: 4px 4px 0 rgba(45, 42, 38, 0.85);
+  --shadow-floating: 6px 6px 0 rgba(45, 42, 38, 0.9);
+  --shadow-focus: 0 0 0 2px rgba(var(--accent-rgb), 0.5);
 
   --scrollbar-thumb: rgba(var(--accent-rgb), 0.3);
   --scrollbar-thumb-hover: rgba(var(--accent-rgb), 0.48);
@@ -315,6 +338,9 @@
   --media-preview-bg: #ded9d1;
   --media-preview-border: rgba(45, 42, 38, 0.09);
   --media-preview-placeholder: rgba(61, 58, 54, 0.45);
+
+  /* Pixel: bóng chữ nhạt trên nền sáng (đen sẽ quá gắt) */
+  --pixel-text-shadow: 1px 1px 0 rgba(45, 42, 38, 0.25);
 }
 
 /* ========== Utility Classes ========== */

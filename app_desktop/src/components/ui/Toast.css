@@ -1,27 +1,20 @@
-/* Toast animations */
-@keyframes slideInRight {
-  from {
-    opacity: 0;
-    transform: translateX(100px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
+/**
+ * Toast.css — pixel skin cho react-hot-toast.
+ *
+ * App đang dùng `react-hot-toast` (xem Toast.tsx). Border/background được
+ * truyền qua inline style trong Toast.tsx; phần CSS dưới đây bổ sung font
+ * pixel cho title và đảm bảo bóng/viền cứng được giữ ổn định khi inline
+ * style bị override khác. Không target `[data-sonner-*]` vì lib không phát
+ * những attribute đó.
+ */
 
-@keyframes slideOutRight {
-  from {
-    opacity: 1;
-    transform: translateX(0);
-  }
-  to {
-    opacity: 0;
-    transform: translateX(100px);
-  }
-}
-
-/* Override react-hot-toast defaults */
-[data-sonner-toaster] {
+.mk-toast-bar {
   font-family: var(--font-sans) !important;
+}
+
+.mk-toast-bar > [role="status"],
+.mk-toast-bar [role="status"] > div {
+  font-family: var(--font-pixel) !important;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
 }

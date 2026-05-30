@@ -162,7 +162,7 @@ svg[aria-hidden="true"]:not(.brand-logo-svg):not(.ribbon-tab-icon):not(.ribbon-b
 /* ========== Modal Transition ========== */
 .modal-overlay {
   background: var(--overlay-backdrop);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none;
 }
 
 .ui-kicker {
@@ -288,7 +288,7 @@ svg[aria-hidden="true"]:not(.brand-logo-svg):not(.ribbon-tab-icon):not(.ribbon-b
   padding: 16px 24px;
   border-bottom: 1px solid var(--border-default);
   background: var(--surface-panel);
-  backdrop-filter: blur(18px);
+  backdrop-filter: none;
 }
 
 .brand-block h1,
@@ -502,8 +502,8 @@ svg[aria-hidden="true"]:not(.brand-logo-svg):not(.ribbon-tab-icon):not(.ribbon-b
 
 .preview-block {
   min-height: 220px;
-  border-radius: var(--radius-surface);
-  background: linear-gradient(135deg, var(--surface-accent-soft), var(--bg-input));
+  border-radius: 0;
+  background: var(--bg-surface);
   display: grid;
   place-items: center;
 }
@@ -604,7 +604,7 @@ svg[aria-hidden="true"]:not(.brand-logo-svg):not(.ribbon-tab-icon):not(.ribbon-b
   position: sticky;
   top: 0;
   z-index: 10;
-  backdrop-filter: blur(8px);
+  backdrop-filter: none;
 }
 
 .editor-sheet-cell {
@@ -662,7 +662,7 @@ svg[aria-hidden="true"]:not(.brand-logo-svg):not(.ribbon-tab-icon):not(.ribbon-b
   padding: 4px 10px;
   border-radius: var(--radius-sm);
   background: rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(8px);
+  backdrop-filter: none;
   color: var(--text-secondary);
   border: 1px solid var(--border-subtle);
 }
@@ -673,7 +673,7 @@ svg[aria-hidden="true"]:not(.brand-logo-svg):not(.ribbon-tab-icon):not(.ribbon-b
   border-radius: var(--radius-md);
   border: 1px solid var(--border-strong);
   background: var(--surface-accent-soft);
-  backdrop-filter: blur(8px);
+  backdrop-filter: none;
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
@@ -736,7 +736,7 @@ svg[aria-hidden="true"]:not(.brand-logo-svg):not(.ribbon-tab-icon):not(.ribbon-b
   cursor: pointer;
   background: var(--bg-surface);
   color: var(--text-primary);
-  backdrop-filter: blur(8px);
+  backdrop-filter: none;
   transition: all 0.2s;
 }
 
@@ -760,7 +760,7 @@ svg[aria-hidden="true"]:not(.brand-logo-svg):not(.ribbon-tab-icon):not(.ribbon-b
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, var(--bg-surface), var(--bg-elevated));
+  background: var(--bg-surface);
 }
 
 .file-name {
@@ -780,8 +780,8 @@ svg[aria-hidden="true"]:not(.brand-logo-svg):not(.ribbon-tab-icon):not(.ribbon-b
   top: 8px;
   bottom: 8px;
   width: 3px;
-  background: linear-gradient(180deg, var(--accent-primary), var(--accent-hover));
-  border-radius: 2px;
+  background: var(--accent-primary);
+  border-radius: 0;
 }
 
 .text-editor-container {
@@ -996,14 +996,14 @@ svg[aria-hidden="true"]:not(.brand-logo-svg):not(.ribbon-tab-icon):not(.ribbon-b
 }
 
 .action-card-hero.primary-btn {
-  background: linear-gradient(135deg, var(--accent-primary) 0%, var(--accent-hover) 100%);
+  background: var(--accent-primary);
   color: var(--text-on-accent, #ffffff);
   border-color: var(--border-accent);
   box-shadow: none;
 }
 
 .action-card-hero.primary-btn:hover {
-  background: linear-gradient(135deg, var(--accent-hover) 0%, var(--accent-primary) 100%);
+  background: var(--accent-hover);
   box-shadow: none;
   transform: none;
 }
@@ -1456,7 +1456,7 @@ svg[aria-hidden="true"]:not(.brand-logo-svg):not(.ribbon-tab-icon):not(.ribbon-b
 .crop-import-folder-overlay {
   z-index: calc(var(--z-modal) + 100);
   background: var(--overlay-backdrop);
-  backdrop-filter: blur(3px);
+  backdrop-filter: none;
 }
 
 .crop-import-folder-modal.modal-content,
@@ -3476,7 +3476,7 @@ html.crop-tool-window #root {
   padding: 12px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-default);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.02) 0%, rgba(255, 255, 255, 0) 100%), rgba(255, 255, 255, 0.025);
+  background: var(--bg-surface);
   transition:
     border-color var(--duration-base) var(--ease-out),
     box-shadow var(--duration-base) var(--ease-out),
@@ -3728,12 +3728,7 @@ html.crop-tool-window #root {
 
 .ai-settings-memory-section {
   border-color: rgba(var(--accent-rgb), 0.28);
-  background: linear-gradient(
-      180deg,
-      rgba(var(--accent-rgb), 0.07) 0%,
-      rgba(255, 255, 255, 0) 48%
-    ),
-    rgba(255, 255, 255, 0.02);
+  background: var(--surface-accent-soft);
 }
 
 .ai-settings-memory-hint {
@@ -4011,7 +4006,7 @@ html.crop-tool-window #root {
   border: 1px solid var(--border-default);
   background: var(--surface-modal);
   box-shadow: var(--shadow-floating);
-  backdrop-filter: blur(14px);
+  backdrop-filter: none;
 }
 
 .frame-context-menu-item {
@@ -4064,8 +4059,8 @@ html.crop-tool-window #root {
 
 .bootstrap-progress-fill {
   height: 100%;
-  border-radius: 4px;
-  background: linear-gradient(90deg, var(--accent-primary), var(--accent-hover));
+  border-radius: 0;
+  background: var(--accent-primary);
   transition: width 0.4s var(--ease-out);
 }
 
@@ -4143,23 +4138,23 @@ html.crop-tool-window #root {
   display: block;
   width: 80px;
   height: 4px;
-  border-radius: 2px;
+  border-radius: 0;
   border: none;
   background: var(--surface-tertiary);
   overflow: hidden;
 }
 .ribbon-agent-pill .ribbon-progress-bar::-webkit-progress-bar {
   background: var(--surface-tertiary);
-  border-radius: 2px;
+  border-radius: 0;
 }
 .ribbon-agent-pill .ribbon-progress-bar::-webkit-progress-value {
-  background: linear-gradient(90deg, var(--accent-primary), var(--accent-hover));
-  border-radius: 2px;
+  background: var(--accent-primary);
+  border-radius: 0;
   transition: width 0.3s ease;
 }
 .ribbon-agent-pill .ribbon-progress-bar::-moz-progress-bar {
-  background: linear-gradient(90deg, var(--accent-primary), var(--accent-hover));
-  border-radius: 2px;
+  background: var(--accent-primary);
+  border-radius: 0;
 }
 
 .ribbon-progress-label {
@@ -4635,7 +4630,7 @@ html.crop-tool-window #root {
   overflow-y: auto;
   overflow-x: hidden;
   padding: 12px 14px 18px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.01) 0%, rgba(255, 255, 255, 0) 100%), var(--bg-app);
+  background: var(--bg-app);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -5015,7 +5010,7 @@ html.crop-tool-window #root {
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.02em;
-  backdrop-filter: blur(8px);
+  backdrop-filter: none;
   white-space: normal;
   line-height: 1.45;
 }

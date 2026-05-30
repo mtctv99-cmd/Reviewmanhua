@@ -1,10 +1,23 @@
 .spinner {
-  animation: spin 1s linear infinite;
+  animation: spin 1s steps(8, end) infinite;
   color: currentColor;
 }
 
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+/*
+ * Reduced-motion: pixel-theme.css đặt `* { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important }`
+ * trong `@media (prefers-reduced-motion: reduce)` để quét toàn cục.
+ * Spinner phải vượt qua bằng !important để giữ một vòng quay chậm thay vì
+ * đứng cứng sau 0.001ms.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 2s !important;
+    animation-iteration-count: infinite !important;
   }
 }

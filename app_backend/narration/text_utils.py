@@ -58,8 +58,11 @@ def parse_json_object(text: str) -> dict[str, Any]:
     """Best-effort parse of a model reply into a dict.
 
     Tries plain ``json.loads``, then strips a leading label / markdown
-    fences, then extracts the first balanced ``{...}`` block. Returns an
-    empty dict when nothing parseable is found.
+    fences, then extracts the first balanced ``{...}`` block, then runs a
+    lenient repair that escapes unescaped inner quotes inside string values
+    (a common Vision/Writer failure when the source text itself contains
+    Vietnamese quotation marks). Returns an empty dict when nothing
+    parseable is found.
     """
     t = (text or "").strip()
     if not t:
@@ -87,34 +90,112 @@ def parse_json_object(text: str) -> dict[str, Any]:
     except (json.JSONDecodeError, ValueError):
         pass
 
-    # Last resort: first balanced {...} block.
+    # Try to extract the first balanced ``{...}`` block. We intentionally
+    # treat any ``"`` inside a string region as terminating only when the
+    # next non-whitespace char looks like a JSON delimiter; otherwise we
+    # escape it. This handles model outputs that quote Vietnamese phrases
+    # like "Bất Tử Vương" inside a "text" field without escaping.
     start = cleaned.find("{")
     if start < 0:
         return {}
+    repaired = _extract_balanced_object_with_repair(cleaned, start)
+    if repaired is None:
+        return {}
+    try:
+        obj = json.loads(repaired)
+        return obj if isinstance(obj, dict) else {}
+    except (json.JSONDecodeError, ValueError):
+        # Drop-stray-quote can leave double commas / trailing commas; smooth
+        # them out and try one more time before giving up.
+        smoothed = _smooth_json_commas(repaired)
+        try:
+            obj = json.loads(smoothed)
+            return obj if isinstance(obj, dict) else {}
+        except (json.JSONDecodeError, ValueError):
+            return {}
+
+
+def _smooth_json_commas(text: str) -> str:
+    """Collapse ``,,`` runs into ``,`` and remove trailing commas before ``]``
+    or ``}``. Runs only on JSON that already failed strict parsing — safe to
+    apply because our extractor never produces these constructs deliberately.
+    """
+    # ``,,`` -> ``,`` (with possible whitespace between).
+    smoothed = re.sub(r",(\s*,)+", ",", text)
+    # Trailing commas before a closing bracket/brace.
+    smoothed = re.sub(r",(\s*[\]}])", r"\1", smoothed)
+    return smoothed
+
+
+def _extract_balanced_object_with_repair(src: str, start: int) -> str | None:
+    """Walk a JSON-ish string and emit the first balanced ``{...}`` block,
+    repairing two common Vision/Writer JSON failures:
+
+    1. Unescaped ``"`` *inside* a string value (e.g. ``"text": "...\"abc\""``
+       written as ``"text": "..."abc""``). Detected by peeking past the
+       quote — if the next non-whitespace char is not a JSON delimiter
+       (``,``, ``}``, ``]``, ``:``), we escape the quote and keep going.
+    2. Stray ``"`` *outside* a string that points straight at a closing
+       ``]``/``}`` (e.g. ``"...","\n      ]``). The quote is dropped
+       because admitting it would open a fresh string spanning a newline,
+       producing an "Invalid control character" once we hand the result
+       back to ``json.loads``.
+    """
+    out: list[str] = []
+    i = start
+    n = len(src)
+    if start >= n or src[start] != "{":
+        return None
     depth = 0
     in_string = False
     escape = False
-    for idx in range(start, len(cleaned)):
-        ch = cleaned[idx]
-        if escape:
-            escape = False
-            continue
-        if ch == "\\" and in_string:
-            escape = True
-            continue
-        if ch == '"':
-            in_string = not in_string
-            continue
+    while i < n:
+        ch = src[i]
         if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+                i += 1
+                continue
+            if ch == "\\":
+                escape = True
+                i += 1
+                continue
+            if ch == '"':
+                # Decide: is this really the end of the string?
+                j = i + 1
+                while j < n and src[j] in " \t\r\n":
+                    j += 1
+                next_char = src[j] if j < n else ""
+                if next_char in {",", "}", "]", ":"}:
+                    in_string = False
+                else:
+                    # Stray inner quote — escape it.
+                    out[-1] = '\\"'
+            i += 1
             continue
+        # Outside strings.
+        if ch == '"':
+            # Lookahead — does the quote really open a new string, or is it
+            # a stray quote left dangling between a value and the closer?
+            j = i + 1
+            while j < n and src[j] in " \t\r\n":
+                j += 1
+            next_char = src[j] if j < n else ""
+            if next_char in {"]", "}", ","}:
+                # Stray quote leading nowhere — drop it.
+                i += 1
+                continue
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        out.append(ch)
         if ch == "{":
             depth += 1
         elif ch == "}":
             depth -= 1
             if depth == 0:
-                try:
-                    obj = json.loads(cleaned[start: idx + 1])
-                    return obj if isinstance(obj, dict) else {}
-                except (json.JSONDecodeError, ValueError):
-                    return {}
-    return {}
+                return "".join(out)
+        i += 1
+    return None

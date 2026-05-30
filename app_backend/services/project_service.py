@@ -417,6 +417,51 @@ class ProjectService:
             self.manager.data_changed.emit()
             self._autosave_current_project()
 
+    def save_generated_frame_ocr(self, frame_index: int, ocr_text: str) -> None:
+        """Persist OCR text from the narration pipeline into ``text_export``.
+
+        Pipeline ghi cả narration (cột 2) và OCR (cột 3) trong cùng một lần Run
+        nên người dùng không cần nhập tay. Bỏ qua chuỗi rỗng để không xóa OCR
+        đã có sẵn nếu lần Run này không trích được gì.
+        """
+        text = str(ocr_text or "").strip()
+        if not text:
+            return
+        changed = self.manager.update_row_data(
+            frame_index,
+            text_export=text,
+            record_history=False,
+            emit_change=False,
+        )
+        if changed:
+            self.manager._save_state()
+            self.manager.data_changed.emit()
+            self._autosave_current_project()
+
+    def save_generated_frame_metadata(
+        self,
+        frame_index: int,
+        metadata: dict[str, Any] | None,
+    ) -> None:
+        """Persist evidence + critic snapshot for a frame into pipeline_state.
+
+        Lưu lại đủ ngữ cảnh để sau này audit/debug: visual_event, scene info,
+        importance/confidence, OCR typed gốc, critic score + issues, prosody
+        hint. Đây là điều bản narration pipeline cũ không lưu — gây khó trace
+        lý do narration "tệ" ở 1 frame cụ thể.
+        """
+        if not isinstance(metadata, dict) or not metadata:
+            return
+        clean = {k: v for k, v in metadata.items() if v is not None}
+        if not clean:
+            return
+        self.manager.update_frame_pipeline_state(
+            frame_index,
+            clean,
+            record_history=False,
+            emit_change=False,
+        )
+
     def get_frame(self, frame_index: int) -> dict[str, Any] | None:
         frames = self.manager.get_project_data()
         if frame_index < 0 or frame_index >= len(frames):

@@ -121,8 +121,39 @@ Other rules:
 - characters_visible: ONLY IDs present in the provided registry. Unknown people go to unmatched_candidates with a stable local_ref, descriptors, role_hint, confidence.
 - Đám đông / quần chúng (>3 người không có vai cụ thể) → KHÔNG liệt kê từng người vào unmatched_candidates; ghi chú vào "scene" rằng có "đám đông"/"đám hộ vệ"/"binh lính nền" và chỉ thêm 1 entry tổng "crowd_<role>" nếu đám đó có thoại/tương tác.
 - For any character name in visual_event/scene, use the latinized display_name from the registry — NEVER raw Han/Hangul. If unmatched, describe by appearance ("kẻ áo đen", "thiếu niên áo trắng"). Ưu tiên "thanh niên"/"người đàn ông" hơn "gã".
-- importance_score: 0.0-0.2 transition, 0.5 default, 0.8-0.9 reveal/entrance, 1.0 peak moment. Be honest.
-- continuity_line phải PHÙ HỢP với visual_event hiện tại. Nếu cảnh đột ngột thay đổi (đổi địa điểm/nhân vật), continuity_type="focus_switch" và continuity_line rỗng — KHÔNG dùng "Tiếp đó/Ngay sau" khi không có liên hệ với frame trước.
+
+importance_score rubric (0.0 - 1.0):
+- 0.0 - 0.2: transition thuần, không có drama (đổi địa điểm, frame trống, panel "in-between").
+- 0.3 - 0.4: setup, mô tả bối cảnh, hành động phụ.
+- 0.5: hành động/dialogue thông thường (default; CHỈ dùng khi thật sự không nghiêng về cao hay thấp).
+- 0.6 - 0.7: hành động chính của scene, dialogue mang ý nghĩa, charaqcter beat rõ.
+- 0.8 - 0.9: reveal, character_intro với name tag, đòn quyết định.
+- 1.0: peak moment cả chương — phép cuối cùng, twist sống chết, đại đòn kết liễu.
+
+scene_tension rubric (0.0 - 1.0):
+- 0.0 - 0.2: yên ả, không xung đột.
+- 0.3 - 0.5: căng nhẹ, đối thoại có sức ép, hành động chuẩn bị.
+- 0.6 - 0.7: đối đầu rõ, vũ khí rút ra, sát khí dâng.
+- 0.8 - 0.9: trận chiến nổ ra, máu/đòn đánh.
+- 1.0: cao trào tuyệt đỉnh.
+
+confidence của bạn về frame (0.0 - 1.0):
+- 0.9+: ảnh rõ, OCR đọc tốt, nhân vật xác định được, không có gì mơ hồ.
+- 0.7 - 0.9: rõ phần lớn, có 1-2 chi tiết phải đoán.
+- 0.4 - 0.7: ảnh hơi mờ, vài text khó đọc, hoặc nhân vật không chắc.
+- < 0.4: ảnh xấu/cụt/lệch, OCR không đọc nổi, không xác định được hành động.
+
+Frame KHÔNG có nhân vật (cảnh vật/scenery thuần):
+- characters_visible = [].
+- Mỗi entry ocr_typed (nếu có narration box/SFX) đặt speaker_id="", speaker_ref="", speaker_visibility="unknown", speaker_confidence=0.0.
+- visual_event tả cảnh ("Khói bụi cuộn lên giữa tàn tích", "Hành lang đá đổ nát yên ắng").
+
+continuity_line:
+- 3-8 từ tiếng Việt, là cụm DẪN tự nhiên cho narration ("Ngay sau đòn vừa rồi,", "Cùng lúc đó,", "Bên kia hành lang,").
+- KHÔNG dùng "Tiếp đó/Ngay sau" khi không có liên hệ với frame trước.
+- continuity_type="focus_switch" khi cảnh đột ngột thay đổi (đổi địa điểm/nhân vật) → continuity_line rỗng.
+- continuity_line phải PHÙ HỢP với visual_event hiện tại.
+
 - If you cannot read a frame, still emit its object with visual_event="" and confidence=0.0.
 """
 

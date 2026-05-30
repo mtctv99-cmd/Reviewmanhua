@@ -35,7 +35,7 @@ class CallProfile:
     backend: str = BACKEND_AUTO  # copilot | provider | auto
     model: str = ""
     temperature: float = 0.4
-    max_tokens: int = 2000
+    max_tokens: int = 80000
     # Ordered fallback backends tried when the primary fails/rate-limits.
     fallback: list[str] = field(default_factory=list)
 

@@ -135,6 +135,57 @@ def _preprocess_tts_text(text: str) -> str:
     return text.strip(" ,;:")
 
 
+_OCR_TAG_RE = re.compile(r"\[(L\u1eddi d\u1eabn|H\u1ec7 th\u1ed1ng|\u00c2m thanh)\]\s*", re.IGNORECASE)
+_PARENTHETICAL_THOUGHT_RE = re.compile(r"\s*\(ngh\u0129 th\u1ea7m\)\s*:?\s*", re.IGNORECASE)
+
+
+def _clean_ocr_for_tts(ocr_text: str) -> str:
+    """Chu\u1ea9n h\u00f3a OCR \u0111\u1ec3 engine TTS \u0111\u1ecdc m\u01b0\u1ee3t.
+
+    C\u1ed9t ``text_export`` l\u01b0u nguy\u00ean format d\u1ec5 \u0111\u1ecdc tr\u00ean UI (c\u00f3 ``[L\u1eddi d\u1eabn]``,
+    d\u1ea5u ``"..."``, ``(ngh\u0129 th\u1ea7m)``). Khi \u0111em \u0111i TTS, c\u00e1c marker n\u00e0y ph\u1ea3i bi\u1ebfn
+    th\u00e0nh d\u1ea5u ch\u1ea5m c\u00e2u/kho\u1ea3ng ngh\u1ec9 t\u1ef1 nhi\u00ean \u2014 engine \u0111\u1ecdc nguy\u00ean v\u0103n ``"l\u1eddi
+    d\u1eabn"`` r\u1ea5t kh\u00f3 nghe.
+    """
+    if not ocr_text:
+        return ""
+    cleaned: list[str] = []
+    for raw_line in ocr_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        # "L\u1eddi d\u1eabn / H\u1ec7 th\u1ed1ng / \u00c2m thanh" \u2192 b\u1ecf marker, \u0111\u1ec3 c\u00e2u ch\u1ea3y th\u1eb3ng.
+        line = _OCR_TAG_RE.sub("", line).strip()
+        # "(ngh\u0129 th\u1ea7m):" \u2192 ", th\u1ea7m ngh\u0129:" \u0111\u1ec3 c\u00e2u v\u1eabn b\u00e1o hi\u1ec7u n\u1ed9i t\u00e2m.
+        line = _PARENTHETICAL_THOUGHT_RE.sub(", th\u1ea7m ngh\u0129: ", line)
+        # B\u1ecf d\u1ea5u nh\u00e1y bao quanh c\u00e2u tho\u1ea1i \u2014 engine kh\u00f4ng c\u1ea7n \u0111\u1ecdc d\u1ea5u.
+        line = line.replace("\u201c", "").replace("\u201d", "")
+        line = line.replace('"', "")
+        # Chu\u1ea9n h\u00f3a kho\u1ea3ng tr\u1eafng sau khi b\u00f3c d\u1ea5u.
+        line = re.sub(r"\s{2,}", " ", line).strip(" ,;:")
+        if line:
+            cleaned.append(line)
+    return " ".join(cleaned)
+
+
+def _compose_tts_source(narration: str, ocr_text: str) -> str:
+    """Combine the writer's narration with the polished OCR transcript so a
+    single audio per frame includes both spoken layers (l\u1eddi d\u1eabn + tho\u1ea1i trong
+    khung). Used for both ``mode='all'`` (per-frame chunks joined later) and
+    per-frame synthesis. Empty parts drop silently so frames with only one
+    layer still render cleanly.
+    """
+    narr = (narration or "").strip()
+    ocr_clean = _clean_ocr_for_tts(ocr_text)
+    if narr and ocr_clean:
+        # Trailing period before the OCR block keeps engine prosody natural \u2014
+        # the model treats it as a pause between narration and dialogue lines.
+        if not narr.endswith((".", "!", "?", "\u2026")):
+            narr = narr + "."
+        return f"{narr} {ocr_clean}"
+    return narr or ocr_clean
+
+
 def soft_truncate(text: str, max_chars: int) -> tuple[str, bool]:
     value = text.strip()
     if len(value) <= max_chars:
@@ -722,7 +773,9 @@ class TtsService:
                 pst = frame.get("pipeline_state") or {}
                 if not txt and isinstance(pst, dict):
                     txt = (pst.get("narration_text") or pst.get("caption") or "").strip()
-                processed = _preprocess_tts_text(txt)
+                ocr = (frame.get("text_export") or "").strip()
+                combined = _compose_tts_source(txt, ocr)
+                processed = _preprocess_tts_text(combined)
                 if processed:
                     parts.append(processed)
             combined_text = "\n\n".join(parts)
@@ -765,7 +818,9 @@ class TtsService:
             pst = frame.get("pipeline_state") or {}
             if not txt and isinstance(pst, dict):
                 txt = (pst.get("narration_text") or pst.get("caption") or "").strip()
-            txt = _preprocess_tts_text(txt)
+            ocr = (frame.get("text_export") or "").strip()
+            combined = _compose_tts_source(txt, ocr)
+            txt = _preprocess_tts_text(combined)
             pct = 5 + int(((len(results) + 1) / max(1, total_frames)) * 25)
             if not txt:
                 metadata_changed = self._set_frame_tts(idx, None) or metadata_changed

@@ -93,6 +93,7 @@ class Draft:
     opener: str = ""
     connector: str = ""
     speaker_id: str = ""
+    ocr_text: str = ""
 
 
 @dataclass(slots=True)
@@ -113,7 +114,26 @@ class FrameResult:
 
     frame_index: int
     narration_text: str = ""
+    ocr_text: str = ""
     critic_score: float = 0.0
+    critic_issues: list[str] = field(default_factory=list)
     needs_review: bool = False
     rounds: int = 0
     speaker_id: str = ""
+    # Snapshot of the evidence the writer/critic decided from. Persisting it
+    # next to the frame lets the editor surface "why was this scored 6?" and
+    # makes downstream audit/debug possible without replaying the run.
+    scene_id: str = ""
+    scene_purpose: str = ""
+    scene_tempo: str = ""
+    visual_event: str = ""
+    scene_description: str = ""
+    emotion: str = ""
+    camera_focus: str = ""
+    importance_score: float = 0.0
+    scene_tension: float = 0.0
+    vision_confidence: float = 0.0
+    ocr_typed: list[dict[str, Any]] = field(default_factory=list)
+    characters_visible: list[str] = field(default_factory=list)
+    unmatched_candidates: list[dict[str, Any]] = field(default_factory=list)
+    prosody: dict[str, Any] = field(default_factory=dict)

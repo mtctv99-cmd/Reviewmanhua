@@ -79,10 +79,42 @@ class NarrationPipelineService:
             project_dir=self._get_project_dir(),
         )
         save_fn = getattr(self._project_service, "save_generated_frame_text", None)
+        save_ocr_fn = getattr(self._project_service, "save_generated_frame_ocr", None)
+        save_meta_fn = getattr(self._project_service, "save_generated_frame_metadata", None)
 
         def _persist(result: Any) -> None:
+            frame_index = int(result.frame_index)
             if callable(save_fn):
-                save_fn(int(result.frame_index), result.narration_text)
+                save_fn(frame_index, result.narration_text)
+            ocr_text = getattr(result, "ocr_text", "")
+            if callable(save_ocr_fn) and ocr_text:
+                save_ocr_fn(frame_index, ocr_text)
+            if callable(save_meta_fn):
+                # Snapshot evidence + critic info for audit/debug. Frontend
+                # editor có thể hiển thị "score 6.5 vì <issue>" mà không cần
+                # replay run.
+                meta = {
+                    "scene_id": getattr(result, "scene_id", "") or "",
+                    "scene_purpose": getattr(result, "scene_purpose", "") or "",
+                    "scene_tempo": getattr(result, "scene_tempo", "") or "",
+                    "visual_event": getattr(result, "visual_event", "") or "",
+                    "scene_description": getattr(result, "scene_description", "") or "",
+                    "emotion": getattr(result, "emotion", "") or "",
+                    "camera_focus": getattr(result, "camera_focus", "") or "",
+                    "importance_score": float(getattr(result, "importance_score", 0.0) or 0.0),
+                    "scene_tension": float(getattr(result, "scene_tension", 0.0) or 0.0),
+                    "vision_confidence": float(getattr(result, "vision_confidence", 0.0) or 0.0),
+                    "ocr_typed": list(getattr(result, "ocr_typed", []) or []),
+                    "characters_visible": list(getattr(result, "characters_visible", []) or []),
+                    "unmatched_candidates": list(getattr(result, "unmatched_candidates", []) or []),
+                    "critic_score": float(getattr(result, "critic_score", 0.0) or 0.0),
+                    "critic_issues": list(getattr(result, "critic_issues", []) or []),
+                    "rounds": int(getattr(result, "rounds", 0) or 0),
+                    "speaker_id": getattr(result, "speaker_id", "") or "",
+                    "needs_review": bool(getattr(result, "needs_review", False)),
+                    "prosody": dict(getattr(result, "prosody", {}) or {}),
+                }
+                save_meta_fn(frame_index, meta)
 
         results = await agent.run(
             self._to_frame_refs(frames),

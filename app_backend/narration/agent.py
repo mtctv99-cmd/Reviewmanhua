@@ -45,7 +45,9 @@ from app_backend.narration.tools.writer_tool import WriterTool
 
 logger = logging.getLogger("MKStudio.Narration.Agent")
 
-_RECENT_WINDOW = 6  # how many recent narrations/openers to feed the writer
+_RECENT_WINDOW = 12  # narrations/openers/connectors fed back to the writer
+_SCENE_HISTORY_WINDOW = 6  # number of past scenes summarised for continuity
+_SPEAKER_WINDOW = 8  # speaker refs tracked for pronoun continuity
 
 
 @dataclass(slots=True)
@@ -61,12 +63,52 @@ class AgentConfig:
 
 
 @dataclass(slots=True)
+class _SceneMemory:
+    """Compact summary of a finished scene used for continuity hints."""
+
+    scene_id: str
+    purpose: str
+    tempo: str
+    core_message: str
+    frame_count: int
+    last_visual_event: str = ""
+    last_speaker_ref: str = ""
+    characters_introduced: list[str] = field(default_factory=list)
+    emotion_arc: str = ""
+    key_dialogue: str = ""
+
+    def to_line(self) -> str:
+        bits = [f"{self.scene_id}", f"{self.purpose}/{self.tempo}", f"{self.frame_count}f"]
+        if self.core_message:
+            bits.append(f'"{self.core_message}"')
+        if self.characters_introduced:
+            bits.append("chars: " + ", ".join(self.characters_introduced[:4]))
+        if self.emotion_arc:
+            bits.append(f"emotion: {self.emotion_arc}")
+        if self.key_dialogue:
+            bits.append(f'key: "{self.key_dialogue[:60]}"')
+        if self.last_speaker_ref:
+            bits.append(f"speaker→{self.last_speaker_ref}")
+        return " | ".join(bits)
+
+
+@dataclass(slots=True)
 class _RunState:
-    """Mutable bookkeeping threaded across scenes/frames within one run."""
+    """Mutable bookkeeping threaded across scenes/frames within one run.
+
+    The agent feeds these windows back into the writer so it stays aware of:
+    - recent narrations (anti-repeat at sentence level)
+    - recent openers/connectors (anti-repeat at phrase level)
+    - recent speakers (pronoun continuity across scenes, not just frames)
+    - scene history (which beats already happened — prevents "introducing"
+      the same character twice or replaying the same emotional arc)
+    """
 
     recent_narrations: list[str] = field(default_factory=list)
     recent_openers: list[str] = field(default_factory=list)
     recent_connectors: list[str] = field(default_factory=list)
+    recent_speakers: list[str] = field(default_factory=list)
+    scene_history: list[_SceneMemory] = field(default_factory=list)
     last_visual_event: str = ""
     last_speaker_ref: str = ""
 
@@ -82,6 +124,70 @@ class _RunState:
             self.recent_connectors[:] = self.recent_connectors[-_RECENT_WINDOW:]
         if char_locks.speaker_ref:
             self.last_speaker_ref = char_locks.speaker_ref
+            if char_locks.speaker_ref not in self.recent_speakers[-3:]:
+                self.recent_speakers.append(char_locks.speaker_ref)
+                self.recent_speakers[:] = self.recent_speakers[-_SPEAKER_WINDOW:]
+
+    def remember_scene(self, scene: Scene, evidence_list: list[Evidence]) -> None:
+        last_ev = evidence_list[-1] if evidence_list else None
+        first_ev = evidence_list[0] if evidence_list else None
+
+        # Tổng hợp characters từ tất cả frame trong scene (registry IDs +
+        # unmatched local refs). Giúp Writer biết "Khương Thái Hằng đã được
+        # giới thiệu" mà không cần đọc lại registry.
+        chars_seen: list[str] = []
+        for ev in evidence_list:
+            for cid in ev.characters_visible or []:
+                cid_s = str(cid).strip()
+                if cid_s and cid_s not in chars_seen:
+                    chars_seen.append(cid_s)
+            for cand in ev.unmatched_candidates or []:
+                if isinstance(cand, dict):
+                    ref = str(cand.get("local_ref") or "").strip()
+                    if ref and ref not in chars_seen:
+                        chars_seen.append(ref)
+
+        # Emotion arc: gom emotion đầu → cuối nếu khác nhau, để Writer biết
+        # "scene trước đi từ rage → triumph", tránh lặp tone.
+        emotion_arc = ""
+        if first_ev and last_ev:
+            start_e = (first_ev.emotion or "").strip()
+            end_e = (last_ev.emotion or "").strip()
+            if start_e and end_e and start_e != end_e:
+                emotion_arc = f"{start_e}→{end_e}"
+            elif start_e:
+                emotion_arc = start_e
+
+        # Key dialogue: chọn dialogue/inner_thought đầu tiên có nội dung —
+        # đại diện cho điều quan trọng đã nói trong scene này.
+        key_dialogue = ""
+        for ev in evidence_list:
+            for entry in ev.ocr_typed or []:
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("type") not in {"dialogue", "inner_thought"}:
+                    continue
+                txt = str(entry.get("text") or "").strip()
+                if txt:
+                    key_dialogue = txt
+                    break
+            if key_dialogue:
+                break
+
+        memory = _SceneMemory(
+            scene_id=scene.scene_id,
+            purpose=scene.purpose,
+            tempo=scene.tempo,
+            core_message=scene.core_message_vi,
+            frame_count=len(evidence_list),
+            last_visual_event=last_ev.visual_event if last_ev else "",
+            last_speaker_ref=self.last_speaker_ref,
+            characters_introduced=chars_seen[:8],
+            emotion_arc=emotion_arc,
+            key_dialogue=key_dialogue,
+        )
+        self.scene_history.append(memory)
+        self.scene_history[:] = self.scene_history[-_SCENE_HISTORY_WINDOW:]
 
 
 def _registry_block(registry: dict[str, Any] | None) -> str:
@@ -102,6 +208,53 @@ def _registry_block(registry: dict[str, Any] | None) -> str:
             f"descriptors: [{desc}]"
         )
     return "\n".join(lines)
+
+
+# Default prosody knobs per scene tempo. The TTS layer (`TtsService`) reads
+# ``pre_silence_ms`` and ``post_silence_ms`` to pad audio before/after each
+# frame; ``rate`` and ``emphasis`` are advisory for engines that support
+# them. Values tuned for Vietnamese drama narration:
+#   - PAUSE moments breathe — long lead-in/lead-out so the silence "lands".
+#   - HIGH tempo cuts tight — minimal padding so beats stack quickly.
+#   - LOW tempo gets a gentle lead-in to set mood without dragging.
+_TEMPO_PROSODY: dict[str, dict[str, Any]] = {
+    "high":   {"pre_silence_ms": 60,  "post_silence_ms": 80,  "rate": 1.05, "emphasis": "strong"},
+    "medium": {"pre_silence_ms": 120, "post_silence_ms": 180, "rate": 1.0,  "emphasis": "normal"},
+    "low":    {"pre_silence_ms": 200, "post_silence_ms": 260, "rate": 0.95, "emphasis": "soft"},
+    "pause":  {"pre_silence_ms": 320, "post_silence_ms": 420, "rate": 0.9,  "emphasis": "soft"},
+}
+
+
+def _compute_prosody(scene: Scene, ev: Evidence) -> dict[str, Any]:
+    """Derive per-frame prosody hints from scene tempo + frame importance.
+
+    Peak frames (importance >= 0.85) get extra trailing silence so the line
+    "rings" before the next frame; transition frames (<= 0.3) get tighter
+    padding so the run does not drag. Returned dict is JSON-serialisable so
+    it can sit on ``pipeline_state.prosody`` and be picked up by TtsService.
+    """
+    base = dict(_TEMPO_PROSODY.get(scene.tempo) or _TEMPO_PROSODY["medium"])
+    importance = float(ev.importance_score or 0.0)
+    tension = float(ev.scene_tension or 0.0)
+    peak = max(importance, tension)
+
+    if peak >= 0.85:
+        base["post_silence_ms"] = int(base["post_silence_ms"]) + 250
+        base["emphasis"] = "strong"
+    elif peak <= 0.3:
+        base["pre_silence_ms"] = max(40, int(base["pre_silence_ms"]) - 60)
+        base["post_silence_ms"] = max(40, int(base["post_silence_ms"]) - 60)
+
+    # Critically thin extraction → keep it short, do not "pause for effect".
+    if ev.confidence and ev.confidence < 0.4:
+        base["pre_silence_ms"] = min(80, int(base["pre_silence_ms"]))
+        base["post_silence_ms"] = min(120, int(base["post_silence_ms"]))
+
+    base["scene_tempo"] = scene.tempo
+    base["scene_purpose"] = scene.purpose
+    base["importance"] = round(importance, 3)
+    base["tension"] = round(tension, 3)
+    return base
 
 
 class NarrationAgent:
@@ -184,6 +337,7 @@ class NarrationAgent:
                         await maybe
                 if ev.visual_event:
                     self._state.last_visual_event = ev.visual_event
+            self._state.remember_scene(scene, evidence_list)
 
         return produced
 
@@ -245,12 +399,7 @@ class NarrationAgent:
     async def _process_frame(
         self, ev: Evidence, *, scene: Scene, char_locks: CharLocks
     ) -> FrameResult:
-        must_ocr = [
-            str(o.get("text") or "").strip()
-            for o in (ev.ocr_typed or [])
-            if isinstance(o, dict) and o.get("type") in {"narration", "dialogue", "system"}
-            and str(o.get("text") or "").strip()
-        ]
+        fallback_ocr_text = self._format_ocr_text(ev)
 
         draft = await self._writer.write(
             ev.frame_index, ev,
@@ -259,22 +408,34 @@ class NarrationAgent:
             recent_narrations=self._state.recent_narrations,
             recent_openers=self._state.recent_openers,
             recent_connectors=self._state.recent_connectors,
+            recent_speakers=self._state.recent_speakers,
+            scene_history=[m.to_line() for m in self._state.scene_history],
             scene=scene,
             last_speaker_ref=self._state.last_speaker_ref,
+            last_visual_event=self._state.last_visual_event,
         )
+
+        writer_ocr_text = (draft.ocr_text or "").strip() or fallback_ocr_text
+        prosody = _compute_prosody(scene, ev)
 
         if not draft.text:
             fallback = self._fallback_text(ev)
             self._state.remember(Draft(frame_index=ev.frame_index, text=fallback), char_locks)
-            return FrameResult(
-                frame_index=ev.frame_index, narration_text=fallback,
-                critic_score=0.0, needs_review=True, rounds=0,
+            return self._build_frame_result(
+                ev=ev, scene=scene,
+                narration_text=fallback,
+                ocr_text=writer_ocr_text,
+                critic_score=0.0,
+                critic_issues=["writer_empty_fallback"],
+                needs_review=True, rounds=0,
                 speaker_id=draft.speaker_id,
+                prosody=prosody,
             )
 
         # D3: writer<->critic loop, keep the best-scoring text.
         best_text = draft.text
         best_score = -1.0
+        best_issues: list[str] = []
         rounds = 0
         needs_review = False
         text = draft.text
@@ -282,11 +443,16 @@ class NarrationAgent:
             report = await self._critic.review(
                 ev.frame_index, text,
                 forbidden_names=char_locks.forbidden_names,
-                must_include_ocr=must_ocr,
+                allowed_names=char_locks.allowed_names,
                 recent_openers=self._state.recent_openers,
+                evidence=ev,
+                ocr_text=writer_ocr_text,
+                scene=scene,
             )
             if report.score > best_score:
-                best_score, best_text = report.score, text
+                best_score = report.score
+                best_text = text
+                best_issues = list(report.issues or [])
             if report.passed:
                 needs_review = False
                 break
@@ -295,7 +461,8 @@ class NarrationAgent:
                 text, report.issues,
                 forbidden_names=char_locks.forbidden_names,
                 allowed_names=char_locks.allowed_names,
-                must_include_ocr=must_ocr,
+                evidence=ev,
+                ocr_text=writer_ocr_text,
             )
             if not repaired or repaired == text:
                 break
@@ -307,14 +474,100 @@ class NarrationAgent:
             speaker_id=draft.speaker_id,
         )
         self._state.remember(final_draft, char_locks)
-        return FrameResult(
-            frame_index=ev.frame_index,
+        return self._build_frame_result(
+            ev=ev, scene=scene,
             narration_text=best_text,
+            ocr_text=writer_ocr_text,
             critic_score=max(0.0, best_score),
+            critic_issues=best_issues,
             needs_review=needs_review,
             rounds=rounds,
             speaker_id=draft.speaker_id,
+            prosody=prosody,
         )
+
+    @staticmethod
+    def _build_frame_result(
+        *,
+        ev: Evidence,
+        scene: Scene,
+        narration_text: str,
+        ocr_text: str,
+        critic_score: float,
+        critic_issues: list[str],
+        needs_review: bool,
+        rounds: int,
+        speaker_id: str,
+        prosody: dict[str, Any],
+    ) -> FrameResult:
+        """Assemble FrameResult with full evidence snapshot for audit."""
+        return FrameResult(
+            frame_index=ev.frame_index,
+            narration_text=narration_text,
+            ocr_text=ocr_text,
+            critic_score=critic_score,
+            critic_issues=list(critic_issues or []),
+            needs_review=needs_review,
+            rounds=rounds,
+            speaker_id=speaker_id,
+            scene_id=scene.scene_id,
+            scene_purpose=scene.purpose,
+            scene_tempo=scene.tempo,
+            visual_event=ev.visual_event,
+            scene_description=ev.scene,
+            emotion=ev.emotion,
+            camera_focus=ev.camera_focus,
+            importance_score=float(ev.importance_score or 0.0),
+            scene_tension=float(ev.scene_tension or 0.0),
+            vision_confidence=float(ev.confidence or 0.0),
+            ocr_typed=list(ev.ocr_typed or []),
+            characters_visible=list(ev.characters_visible or []),
+            unmatched_candidates=list(ev.unmatched_candidates or []),
+            prosody=dict(prosody or {}),
+        )
+
+    @staticmethod
+    def _format_ocr_text(ev: Evidence) -> str:
+        """Deterministic fallback OCR for ``text_export`` when Writer omits it."""
+        lines: list[str] = []
+        for entry in ev.ocr_typed or []:
+            if not isinstance(entry, dict):
+                continue
+            kind = str(entry.get("type") or "").strip()
+            if kind in {"", "irrelevant"}:
+                continue
+            text = str(entry.get("text") or "").strip()
+            if not text:
+                continue
+            speaker = str(entry.get("speaker_ref") or entry.get("speaker_id") or "").strip()
+            visibility = str(entry.get("speaker_visibility") or "").strip()
+            try:
+                confidence = float(entry.get("speaker_confidence") or 0.0)
+            except (TypeError, ValueError):
+                confidence = 0.0
+            if kind == "dialogue":
+                if visibility == "offscreen":
+                    who = "Giọng từ ngoài khung"
+                elif confidence < 0.7 or visibility == "ambiguous":
+                    who = "Một giọng nói"
+                else:
+                    who = speaker or "Một giọng nói"
+                lines.append(f'{who}: "{text}"')
+            elif kind == "inner_thought":
+                who = speaker or "Nhân vật"
+                lines.append(f'{who} (nghĩ thầm): "{text}"')
+            elif kind == "narration":
+                lines.append(f"[Lời dẫn] {text}")
+            elif kind == "system":
+                lines.append(f"[Hệ thống] {text}")
+            elif kind == "sound_effect":
+                lines.append(f"[Âm thanh] {text}")
+            else:
+                lines.append(text)
+        if lines:
+            return "\n".join(lines)
+        raw = [str(b).strip() for b in (ev.ocr_blocks or []) if str(b).strip()]
+        return "\n".join(raw)
 
     @staticmethod
     def _fallback_text(ev: Evidence) -> str:

@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 # HF cache cho local embedding — phải chạy trước khi tải model embedding.
 import app_backend.bootstrap  # noqa: F401
 from app_backend.adapters.ai.embedding_factory import ensure_local_embedding_warmup
+from app_backend.services.omnivoice_tts import unload_omnivoice_model
 from app_backend.api.routes import (
     assets,
     bootstrap,
@@ -85,6 +86,11 @@ async def _app_lifespan(app: FastAPI):
                 await task
             except asyncio.CancelledError:
                 pass
+        # Free OmniVoice singleton + accelerator memory on shutdown.
+        try:
+            unload_omnivoice_model()
+        except Exception:
+            pass
 
 
 def create_app() -> FastAPI:

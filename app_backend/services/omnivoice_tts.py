@@ -188,19 +188,61 @@ def get_omnivoice_model(*, model_repo: str | None = None) -> Any:
         except Exception:
             pass
 
+        # CUDA fast path: torch.compile the LLM trunk to amortize attention
+        # kernel launches across frames. Mirrors vendor model_manager.py
+        # (reduce-overhead mode). Skipped on CPU / MPS where torch.compile is
+        # either a no-op or unstable. Non-fatal — falls back to eager mode.
+        if device.startswith("cuda"):
+            try:
+                import torch  # type: ignore
+
+                llm = getattr(instance, "llm", None)
+                if llm is not None and hasattr(torch, "compile"):
+                    instance.llm = torch.compile(llm, mode="reduce-overhead")
+                    logger.info("omnivoice_torch_compile_applied device=%s", device)
+            except Exception as exc:  # pragma: no cover - hardware-specific
+                logger.info("omnivoice_torch_compile_skipped: %s", exc)
+
         _MODEL_INSTANCE = instance
         logger.info("omnivoice_load_done repo=%s device=%s", repo, device)
         return instance
 
 
-def reset_omnivoice_model() -> None:
-    """Drop the cached OmniVoice instance so the next call reloads.
+def unload_omnivoice_model() -> None:
+    """Drop the cached OmniVoice instance and release accelerator memory.
 
-    Used by tests and by Settings flows that intentionally swap the repo.
+    Idempotent and best-effort. Called from app shutdown / Settings flows
+    that swap the model. Failures during ``empty_cache()`` are non-fatal —
+    we still null the singleton so the next ``get_omnivoice_model()`` call
+    triggers a clean reload.
     """
     global _MODEL_INSTANCE
     with _MODEL_LOCK:
+        if _MODEL_INSTANCE is None:
+            return
         _MODEL_INSTANCE = None
+    try:
+        import torch  # type: ignore
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        mps = getattr(torch.backends, "mps", None)
+        if mps is not None and bool(getattr(mps, "is_available", lambda: False)()):
+            empty_cache = getattr(getattr(torch, "mps", None), "empty_cache", None)
+            if callable(empty_cache):
+                empty_cache()
+    except Exception as exc:  # pragma: no cover - device-specific
+        logger.info("omnivoice_unload_empty_cache_failed: %s", exc)
+    logger.info("omnivoice_unload_done")
+
+
+def reset_omnivoice_model() -> None:
+    """Drop the cached OmniVoice instance so the next call reloads.
+
+    Backwards-compatible alias for :func:`unload_omnivoice_model`. Used by
+    tests and by Settings flows that swap the model repo.
+    """
+    unload_omnivoice_model()
 
 
 def _model_generate(

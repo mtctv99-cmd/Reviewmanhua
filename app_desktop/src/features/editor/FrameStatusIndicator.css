@@ -42,3 +42,24 @@
 .frame-card .frame-status-indicator {
   /* Positioned in top-right corner of frame text area */
 }
+
+/* Writer confidence dot — color theo token semantic, không hardcode hex */
+.frame-confidence-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.frame-confidence-dot.is-high {
+  background-color: var(--success);
+}
+
+.frame-confidence-dot.is-medium {
+  background-color: var(--warning);
+}
+
+.frame-confidence-dot.is-low {
+  background-color: var(--error);
+}

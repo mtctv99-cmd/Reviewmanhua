@@ -9,6 +9,16 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  MagnifyingGlass,
+  Drop,
+  ArrowCounterClockwise,
+  ArrowClockwise,
+  Scissors,
+  Eraser,
+  Sparkle,
+  Question,
+} from "@phosphor-icons/react";
 
 import { fetchJson, maximizeDesktopWindow, requireDesktopBridge } from "../../api/client";
 import { showToast } from "../../components/ui";
@@ -1023,7 +1033,7 @@ export function CropModal({
                       aria-live="polite"
                       style={{ fontSize: '11px', minWidth: '32px', textAlign: 'center', opacity: 0.75, userSelect: 'none' }}
                     >
-                      <svg style={{ width: '12px', height: '12px', verticalAlign: '-1px', marginRight: '2px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>{Math.round(previewZoom * 100)}%
+                      <MagnifyingGlass weight="regular" size={12} style={{ verticalAlign: '-1px', marginRight: '2px' }} />{Math.round(previewZoom * 100)}%
                     </span>
                     <button
                       type="button"
@@ -1047,7 +1057,7 @@ export function CropModal({
                       title={`Blur radius: ${blurRadius}px`}
                       style={{ fontSize: '11px', minWidth: '28px', textAlign: 'center', opacity: 0.75, userSelect: 'none' }}
                     >
-                      <svg style={{ width: '12px', height: '12px', verticalAlign: '-1px', marginRight: '2px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>{blurRadius}
+                      <Drop weight="regular" size={12} style={{ verticalAlign: '-1px', marginRight: '2px' }} />{blurRadius}
                     </span>
                     <button
                       type="button"
@@ -1069,7 +1079,7 @@ export function CropModal({
                       title="Hoàn tác (Ctrl+Z)"
                       aria-label="Hoàn tác"
                       style={{ opacity: canUndo() ? 1 : 0.35 }}
-                    ><svg style={{ width: '14px', height: '14px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>
+                    ><ArrowCounterClockwise weight="regular" size={14} /></button>
                     <button
                       type="button"
                       className="download-crop-zoom-btn"
@@ -1078,7 +1088,7 @@ export function CropModal({
                       title="Làm lại (Ctrl+Y)"
                       aria-label="Làm lại"
                       style={{ opacity: canRedo() ? 1 : 0.35 }}
-                    ><svg style={{ width: '14px', height: '14px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.13-9.36L23 10"/></svg></button>
+                    ><ArrowClockwise weight="regular" size={14} /></button>
 
                     <span style={{ width: '1px', height: '14px', background: 'var(--border-default)', opacity: 0.4, margin: '0 2px' }} />
 
@@ -1089,14 +1099,14 @@ export function CropModal({
                       onClick={() => { saveToHistory(); setCuts([]); }}
                       title="Xóa hết đường cắt"
                       aria-label="Bỏ cắt"
-                    ><svg style={{ width: '14px', height: '14px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12L12 12"/><path d="M20 4L8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8L20 20"/></svg></button>
+                    ><Scissors weight="regular" size={14} /></button>
                     <button
                       type="button"
                       className="download-crop-zoom-btn"
                       onClick={() => { saveToHistory(); setBlurAreas([]); }}
                       title="Xóa hết vùng mờ"
                       aria-label="Bỏ mờ"
-                    ><svg style={{ width: '14px', height: '14px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><line x1="4" y1="4" x2="20" y2="20"/></svg></button>
+                    ><Eraser weight="regular" size={14} /></button>
                     <button
                       type="button"
                       className="download-crop-zoom-btn"
@@ -1105,13 +1115,13 @@ export function CropModal({
                       title="Gợi ý cắt tự động"
                       aria-label="Gợi ý cắt"
                       style={{ minWidth: '28px', opacity: busyState === 'suggest' ? 0.5 : 1 }}
-                    >{busyState === 'suggest' ? <span className="crop-ai-spinner" style={{ width: '14px', height: '14px', borderWidth: '2px' }} /> : <svg style={{ width: '14px', height: '14px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5z"/><path d="M19 14l.9 2.7 2.7.9-2.7.9-.9 2.7-.9-2.7-2.7-.9 2.7-.9z"/></svg>}</button>
+                    >{busyState === 'suggest' ? <span className="crop-ai-spinner" style={{ width: '14px', height: '14px', borderWidth: '2px' }} /> : <Sparkle weight="regular" size={14} />}</button>
                     <button
                       type="button"
                       className="download-crop-zoom-btn"
                       title={CROP_TOOLTIP}
                       aria-label="Hướng dẫn"
-                    ><svg style={{ width: '14px', height: '14px' }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></button>
+                    ><Question weight="regular" size={14} /></button>
 
                     <span style={{ width: '1px', height: '14px', background: 'var(--border-default)', opacity: 0.4, margin: '0 2px' }} />
 

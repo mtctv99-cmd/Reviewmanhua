@@ -286,7 +286,7 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
               <div className="input-group-modern">
                 <label>Giọng đọc</label>
                 <p className="tts-vbee-voice-note">
-                  <strong>Ngọc Huyền</strong> — giọng mặc định của Vbee.{" "}
+                  <strong>Ngọc Huyền</strong>: giọng mặc định của Vbee.{" "}
                   <a href="https://documenter.getpostman.com/view/12951168/Uz5FHbSd" target="_blank" rel="noreferrer">
                     Tài liệu API
                   </a>
@@ -379,7 +379,7 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
                   onChange={() => setMode("all")}
                 />
                 <span>
-                  <strong>Toàn bộ</strong> — ghép văn bản các dòng (giới hạn mềm ~20k ký tự, cắt tại chỗ ngắt dòng/khoảng trắng nếu dài).
+                  <strong>Toàn bộ</strong>: ghép văn bản các dòng (giới hạn mềm ~20k ký tự, cắt tại chỗ ngắt dòng/khoảng trắng nếu dài).
                 </span>
               </label>
               <label className="tts-radio-line">
@@ -390,7 +390,7 @@ export function TtsModal({ open, onClose, frames, onCompleted }: TtsModalProps) 
                   onChange={() => setMode("per_frame")}
                 />
                 <span>
-                  <strong>Từng dòng</strong> — một file âm thanh cho mỗi dòng có chữ; lưu trong thư mục project (tts/).
+                  <strong>Từng dòng</strong>: một file âm thanh cho mỗi dòng có chữ; lưu trong thư mục project (tts/).
                 </span>
               </label>
             </fieldset>

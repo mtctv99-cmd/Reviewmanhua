@@ -725,7 +725,7 @@ export function DownloadModal({
                 <div className="download-mru-widget">
                   <div className="download-mru-header">
                     <span className="download-mru-title">📚 Truyện đang theo dõi</span>
-                    <span className="download-mru-hint">{recentSeries.length > 0 ? "Click để tải tiếp" : "Chưa có truyện nào — bấm + để thêm"}</span>
+                    <span className="download-mru-hint">{recentSeries.length > 0 ? "Click để tải tiếp" : "Chưa có truyện nào. Bấm + để thêm"}</span>
                   </div>
                   <div className="download-mru-grid">
                     {recentSeries.map((series) => {

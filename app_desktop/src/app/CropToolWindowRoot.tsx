@@ -21,7 +21,7 @@ export function CropToolWindowRoot({ sessionId, launchOrigin }: CropToolWindowRo
   useEffect(() => {
     document.documentElement.classList.add("crop-tool-window");
     const prevTitle = document.title;
-    document.title = "Cắt ảnh — MK Studio";
+    document.title = "Cắt ảnh · MK Studio";
     return () => {
       document.documentElement.classList.remove("crop-tool-window");
       document.title = prevTitle;

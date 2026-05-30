@@ -8,12 +8,12 @@
 
   /* ========== Colors ========== */
 
-  /* Accent — Claude-like warm coral / terracotta */
-  --accent-primary: #d97757;
-  --accent-hover: #c26847;
-  --accent-pressed: #a35b42;
-  --accent-light: rgba(217, 119, 87, 0.15);
-  --accent-rgb: 217, 119, 87;
+  /* Accent — Claude-like warm coral / terracotta. Deepen từ #d97757 → #bc6543 cho WCAG AA body 4.5:1 (white-on-accent). */
+  --accent-primary: #bc6543;
+  --accent-hover: #a85837;
+  --accent-pressed: #8a482d;
+  --accent-light: rgba(188, 101, 67, 0.15);
+  --accent-rgb: 188, 101, 67;
 
   /* Backgrounds — warm charcoal (Claude dark) */
   --bg-app: #0f0e0c;
@@ -28,15 +28,15 @@
   --surface-row-hover: rgba(255, 255, 255, 0.06);
   --surface-row-active: rgba(255, 255, 255, 0.09);
   --surface-modal: #1c1a18;
-  --surface-accent-soft: rgba(217, 119, 87, 0.12);
+  --surface-accent-soft: rgba(188, 101, 67, 0.12);
 
   /* Text Colors */
   --text-primary: #f3efe9;
   --text-secondary: #a8a29e;
   --text-tertiary: #8a8580; /* WCAG AA: ~5.5:1 trên #0f0e0c */
   --text-inverse: #0b0c0e;
-  --text-label: rgba(255, 255, 255, 0.45); /* Tăng từ 0.36 → 0.45 cho small text */
-  --text-subtle: rgba(255, 255, 255, 0.56);
+  --text-label: rgba(255, 255, 255, 0.62); /* WCAG AA body 4.5:1 trên #0f0e0c (cũ 0.45 ≈ 3.0:1, fail) */
+  --text-subtle: rgba(255, 255, 255, 0.72); /* nâng từ 0.56 để pass body khi dùng làm copy */
 
   /* Semantic Colors */
   --success: #22c55e;
@@ -59,7 +59,7 @@
   --border-subtle: rgba(255, 255, 255, 0.05);
   --border-default: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.15);
-  --border-accent: rgba(217, 119, 87, 0.5);
+  --border-accent: rgba(188, 101, 67, 0.5);
   --border-soft: rgba(255, 255, 255, 0.12);
 
   /* Semantic States */
@@ -278,8 +278,8 @@
   --text-secondary: #5f5c56;
   --text-tertiary: #7a7670;
   --text-inverse: #f4f1eb;
-  --text-label: rgba(61, 58, 54, 0.48);
-  --text-subtle: rgba(61, 58, 54, 0.65);
+  --text-label: rgba(61, 58, 54, 0.68); /* WCAG AA body 4.5:1 trên #e8e4dc (cũ 0.48 fail) */
+  --text-subtle: rgba(61, 58, 54, 0.78); /* nâng từ 0.65 để pass body */
 
   --success: #15803d;
   --success-bg: rgba(34, 197, 94, 0.12);

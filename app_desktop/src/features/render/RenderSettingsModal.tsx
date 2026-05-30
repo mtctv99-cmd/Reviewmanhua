@@ -282,7 +282,7 @@ export function RenderSettingsModal({
               <h3 className="render-settings-h3">Giọng TTS (render)</h3>
               <p className="render-settings-hint">
                 Render dùng chế độ <strong>từng dòng</strong> để khớp từng khung. Chỉnh giọng ở đây nếu chưa mở công cụ
-                TTS — hoặc sau đó bấm «Lưu cài đặt».
+                TTS, hoặc sau đó bấm «Lưu cài đặt».
               </p>
               <div className="input-group-modern">
                 <label htmlFor="render-tts-engine">Engine</label>
@@ -304,7 +304,7 @@ export function RenderSettingsModal({
                 <div className="input-group-modern">
                   <label>Giọng Vbee</label>
                   <p className="tts-vbee-voice-note">
-                    <strong>Ngọc Huyền</strong> — API key lưu trong công cụ TTS.{" "}
+                    <strong>Ngọc Huyền</strong>: API key lưu trong công cụ TTS.{" "}
                     {onOpenTtsSettings ? (
                       <button type="button" className="render-settings-linkish" onClick={() => void onOpenTtsSettings()}>
                         Mở TTS
@@ -335,7 +335,7 @@ export function RenderSettingsModal({
                 <label className="tts-radio-line">
                   <input type="radio" name="render-tts-mode" checked={mode === "all"} onChange={() => setMode("all")} />
                   <span>
-                    <strong>Toàn bộ</strong> — khi bạn mở công cụ TTS và chạy «Toàn bộ».
+                    <strong>Toàn bộ</strong>: khi bạn mở công cụ TTS và chạy «Toàn bộ».
                   </span>
                 </label>
                 <label className="tts-radio-line">
@@ -346,7 +346,7 @@ export function RenderSettingsModal({
                     onChange={() => setMode("per_frame")}
                   />
                   <span>
-                    <strong>Từng dòng</strong> — khớp với render video (khuyến nghị).
+                    <strong>Từng dòng</strong>: khớp với render video (khuyến nghị).
                   </span>
                 </label>
               </fieldset>
@@ -444,12 +444,12 @@ export function RenderSettingsModal({
             <section className="render-settings-section render-settings-future">
               <h3 className="render-settings-h3">Sau này</h3>
               <p className="render-settings-muted">
-                Có thể bổ sung: nhạc nền, intro/outro, preset độ phân giải, v.v. — cùng màn hình này.
+                Có thể bổ sung: nhạc nền, intro/outro, preset độ phân giải, v.v. cùng màn hình này.
               </p>
             </section>
 
             <p className="render-settings-frame-note">
-              {nonEmptyCount} dòng có chữ / {frames.length} khung — render chỉ dùng khung có đủ ảnh + chữ + TTS.
+              {nonEmptyCount} dòng có chữ / {frames.length} khung. Render chỉ dùng khung có đủ ảnh + chữ + TTS.
             </p>
           </>
         )}

@@ -945,6 +945,7 @@ svg[aria-hidden="true"]:not(.brand-logo-svg):not(.ribbon-tab-icon):not(.ribbon-b
   width: 48px;
   height: 48px;
   margin: 0 auto 10px;
+  color: var(--accent-primary);
 }
 
 .brand-logo-svg {
@@ -3359,8 +3360,8 @@ html.crop-tool-window #root {
   margin-top: -2px;
   padding: 14px 16px;
   border-radius: 14px;
-  border: 1px dashed rgba(217, 119, 87, 0.28);
-  background: rgba(217, 119, 87, 0.05);
+  border: 1px dashed rgba(var(--accent-rgb), 0.28);
+  background: rgba(var(--accent-rgb), 0.05);
 }
 
 .input-group-modern.compact {
@@ -3409,9 +3410,9 @@ html.crop-tool-window #root {
   margin-top: 18px;
   padding: 14px 16px;
   border-radius: 14px;
-  background: rgba(217, 119, 87, 0.12);
+  background: rgba(var(--accent-rgb), 0.12);
   color: #ffb095;
-  border: 1px solid rgba(217, 119, 87, 0.24);
+  border: 1px solid rgba(var(--accent-rgb), 0.24);
 }
 
 .confirm-modal-panel.modern-popup {
@@ -3750,8 +3751,8 @@ html.crop-tool-window #root {
   margin: 10px 0 0;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid rgba(217, 119, 87, 0.32);
-  background: rgba(217, 119, 87, 0.08);
+  border: 1px solid rgba(var(--accent-rgb), 0.32);
+  background: rgba(var(--accent-rgb), 0.08);
   color: var(--text-secondary);
   font-size: var(--text-sm);
   line-height: 1.45;
@@ -3988,8 +3989,8 @@ html.crop-tool-window #root {
 }
 
 .ai-test-card.fail {
-  border-color: rgba(217, 119, 87, 0.32);
-  background: rgba(217, 119, 87, 0.08);
+  border-color: rgba(var(--accent-rgb), 0.32);
+  background: rgba(var(--accent-rgb), 0.08);
 }
 
 .modal-test-button {
@@ -4944,7 +4945,7 @@ html.crop-tool-window #root {
   margin-left: -5px;
   margin-top: -5px;
   border-radius: 50%;
-  background: #e11d48;
+  background: var(--error);
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.95);
   pointer-events: none;
   z-index: 4;

@@ -5,6 +5,7 @@
 
 import { memo, type CSSProperties, type MouseEvent, type SyntheticEvent, useEffect, useRef } from "react";
 import { List, type ListImperativeAPI } from "react-window";
+import { Pause, Play } from "@phosphor-icons/react";
 
 import { FrameZoomableMedia } from "./FrameZoomableMedia";
 import { FrameStatusIndicator } from "./FrameStatusIndicator";
@@ -166,7 +167,7 @@ const FrameRow = memo(function FrameRow({
         </div>
         {hasAspectWarning && (
           <p className="frame-image-aspect-warn" role="status">
-            Ảnh rất rộng theo chiều ngang — bản xem trước có thể như một dải mỏng (đúng tỷ lệ file).
+            Ảnh rất rộng theo chiều ngang. Bản xem trước có thể như một dải mỏng (đúng tỷ lệ file).
           </p>
         )}
       </div>
@@ -201,21 +202,8 @@ const FrameRow = memo(function FrameRow({
         )}
         {frame.pipeline_state?.writer_confidence && (
           <span
-            className="frame-confidence-dot"
+            className={`frame-confidence-dot is-${frame.pipeline_state.writer_confidence}`}
             title={`Confidence: ${frame.pipeline_state.writer_confidence}`}
-            style={{
-              display: "inline-block",
-              width: 8,
-              height: 8,
-              borderRadius: "50%",
-              backgroundColor:
-                frame.pipeline_state.writer_confidence === "high"
-                  ? "#22c55e"
-                  : frame.pipeline_state.writer_confidence === "medium"
-                    ? "#eab308"
-                    : "#ef4444",
-              flexShrink: 0,
-            }}
           />
         )}
         {frame.pipeline_state?.tts?.audio_path ? (
@@ -230,14 +218,9 @@ const FrameRow = memo(function FrameRow({
             }}
           >
             {isTtsPlaying ? (
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden>
-                <rect x="6" y="5" width="4" height="14" rx="1" />
-                <rect x="14" y="5" width="4" height="14" rx="1" />
-              </svg>
+              <Pause weight="fill" size={14} aria-hidden />
             ) : (
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden>
-                <polygon points="8 5 8 19 19 12 8 5" />
-              </svg>
+              <Play weight="fill" size={14} aria-hidden />
             )}
           </button>
         ) : null}

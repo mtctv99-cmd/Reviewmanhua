@@ -19,11 +19,15 @@
 }
 
 /* Ngoại lệ: phần tử thật sự cần hình tròn (avatar, dot trạng thái, scrollbar thumb).
-   Trả lại radius để pixel skin không phá yếu tố hình học có chủ đích. */
+   Trả lại radius để pixel skin không phá yếu tố hình học có chủ đích.
+   Lưu ý: tránh selector `[class*="-dot"]` vì quá greedy (match nhầm bất kỳ class
+   nào chứa "-dot"). Liệt kê explicit các class dot thực sự cần hình tròn. */
 .skeleton-circle,
 .copilot-account-index,
 .download-crop-blur-dot,
-[class*="-dot"],
+.frame-confidence-dot,
+.render-zoom-dot,
+.status-dot,
 ::-webkit-scrollbar-thumb {
   border-radius: 9999px !important;
 }

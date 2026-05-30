@@ -71,6 +71,7 @@
     "pack:win": "node scripts/bump-build-version.mjs && npm run icons && npm run desktop:build && node scripts/prepare-portable-settings.mjs && electron-builder --win"
   },
   "dependencies": {
+    "@phosphor-icons/react": "^2.1.10",
     "ffmpeg-static": "^5.2.0",
     "ffprobe-static": "^3.1.0",
     "react": "^18.3.1",

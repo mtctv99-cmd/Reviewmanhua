@@ -76,12 +76,12 @@
 }
 
 [data-theme="light"] .download-crop-primary {
-  background: linear-gradient(180deg, #f0ebe4 0%, #e4ddd3 100%);
+  background: var(--bg-elevated);
   color: var(--text-primary);
 }
 
 [data-theme="light"] .download-crop-primary:hover {
-  background: linear-gradient(180deg, #e4ddd3 0%, #d9d2c8 100%);
+  background: var(--bg-active);
 }
 
 [data-theme="light"] .download-crop-mode-switch {

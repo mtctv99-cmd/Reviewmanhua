@@ -1,4 +1,4 @@
-import React from 'react';
+import { Circle, CheckCircle, XCircle } from '@phosphor-icons/react';
 import './FrameStatusIndicator.css';
 
 interface FrameStatusIndicatorProps {
@@ -15,41 +15,9 @@ export function FrameStatusIndicator({ status, show }: FrameStatusIndicatorProps
 
   return (
     <div className={`frame-status-indicator frame-status-${status}`}>
-      {status === 'processing' && (
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-          <circle
-            cx="8"
-            cy="8"
-            r="6"
-            stroke="var(--text-muted)"
-            strokeWidth="2"
-            fill="none"
-          />
-        </svg>
-      )}
-      {status === 'completed' && (
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-          <circle cx="8" cy="8" r="7" fill="var(--success)" />
-          <path
-            d="M5 8L7 10L11 6"
-            stroke="white"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      )}
-      {status === 'failed' && (
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-          <circle cx="8" cy="8" r="7" fill="var(--error)" />
-          <path
-            d="M6 6L10 10M10 6L6 10"
-            stroke="white"
-            strokeWidth="2"
-            strokeLinecap="round"
-          />
-        </svg>
-      )}
+      {status === 'processing' && <Circle size={16} weight="regular" aria-hidden />}
+      {status === 'completed' && <CheckCircle size={16} weight="fill" aria-hidden />}
+      {status === 'failed' && <XCircle size={16} weight="fill" aria-hidden />}
     </div>
   );
 }

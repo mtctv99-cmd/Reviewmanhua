@@ -20,37 +20,37 @@ const STYLE_LABELS: Record<string, { label: string; sample: string }> = {
     sample: "Hắn dừng lại trước cánh cửa, ánh đèn vàng vọt phủ lên bóng người đứng ngoài.",
   },
   cinematic_dark: {
-    label: "Cinematic Dark — phim noir lạnh",
+    label: "Cinematic Dark · phim noir lạnh",
     sample: "Bóng hắn đổ dài trên hành lang vắng, chỉ còn tiếng giày khô khốc.",
   },
   dramatic_recap: {
-    label: "Dramatic Recap — kênh review YouTube",
+    label: "Dramatic Recap · kênh review YouTube",
     sample: "Đỉnh điểm, hắn vung kiếm, cả tòa tháp chao đảo theo từng nhịp.",
   },
   cold_observer: {
-    label: "Cold Observer — quan sát lạnh, ngắn gọn",
+    label: "Cold Observer · quan sát lạnh, ngắn gọn",
     sample: "Hắn dừng lại ở cửa. Ánh đèn neon vẫn nhấp nháy đều.",
   },
   epic_battle: {
-    label: "Epic Battle — chiến đấu hoành tráng",
+    label: "Epic Battle · chiến đấu hoành tráng",
     sample: "Hắn lao thẳng, kiếm bùng lửa lam, xé toạc cả tầng không.",
   },
 };
 
 const GENRE_LABELS: Record<string, string> = {
   "": "Không cố định (model tự đoán)",
-  action: "Action — tốc độ, va chạm",
-  drama: "Drama — cảm xúc, nội tâm",
-  comedy: "Comedy — nhịp lỏng, hài",
-  horror: "Horror — ám ảnh, im lặng",
-  slice_of_life: "Slice of life — đời thường",
-  battle: "Battle — chiến đấu liên tục",
-  psychological: "Psychological — tâm lý, suy tư",
+  action: "Action · tốc độ, va chạm",
+  drama: "Drama · cảm xúc, nội tâm",
+  comedy: "Comedy · nhịp lỏng, hài",
+  horror: "Horror · ám ảnh, im lặng",
+  slice_of_life: "Slice of life · đời thường",
+  battle: "Battle · chiến đấu liên tục",
+  psychological: "Psychological · tâm lý, suy tư",
 };
 
 const MODE_LABELS: Record<string, string> = {
   scene_beat: "Scene-beat (gộp 3–5 khung thành 1 beat)",
-  per_frame: "Per-frame (mỗi khung 1 câu — cũ)",
+  per_frame: "Per-frame (mỗi khung 1 câu, cũ)",
 };
 
 /**
@@ -199,10 +199,10 @@ export function EditorAISettingsModal({
           disabled={selectDisabled}
         >
           {optionList.length === 0 ? (
-            <option value="">— Nhập tay nếu provider crop chưa kết nối —</option>
+            <option value="">Nhập tay nếu provider crop chưa kết nối</option>
           ) : (
             <>
-              {!currentValue.trim() ? <option value="">— Chọn model —</option> : null}
+              {!currentValue.trim() ? <option value="">Chọn model</option> : null}
               {optionList.map((modelName) => (
                 <option key={`crop-${modelName}`} value={modelName}>
                   {modelName}
@@ -213,7 +213,7 @@ export function EditorAISettingsModal({
         </select>
         <p className="ai-settings-memory-hint">
           Chỉ ảnh hưởng tới Crop tool độc lập. Pipeline narration không dùng
-          model này — nó chạy qua tài khoản Copilot bên dưới.
+          model này; nó chạy qua tài khoản Copilot bên dưới.
         </p>
       </div>
     );
@@ -227,7 +227,7 @@ export function EditorAISettingsModal({
           Pipeline streaming dùng các tài khoản Copilot này luân phiên cho 3 pool
           (Vision / Summary / Writer). Có 1 tài khoản: cả 3 pool dùng chung. Có
           nhiều tài khoản: phân phối round-robin để tránh rate-limit chung.
-          Email/mật khẩu để trống cũng được — lần đầu pool sẽ mở browser cho bạn
+          Email/mật khẩu để trống cũng được. Lần đầu pool sẽ mở browser cho bạn
           đăng nhập tay rồi cookie được lưu lại.
         </p>
 
@@ -281,7 +281,7 @@ export function EditorAISettingsModal({
                       Mật khẩu
                       {account.has_password && !account.password ? (
                         <span className="copilot-account-row__hint">
-                          {" "}(đã lưu — để trống nếu không đổi)
+                          {" "}(đã lưu, để trống nếu không đổi)
                         </span>
                       ) : null}
                     </label>
@@ -349,7 +349,7 @@ export function EditorAISettingsModal({
           aria-label="Đóng hộp thoại"
           disabled={aiSettingsSaving || copilotAccountsSaving}
         >
-          &times;
+          ✕
         </button>
       </div>
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Plus, FolderOpen, CalendarBlank, Gear, ChatCircle, Toolbox, X } from "@phosphor-icons/react";
 
 import { fetchJson, getDesktopBridge, maximizeDesktopWindow } from "../../api/client";
 import { Button, Input, Modal, Skeleton, EmptyState, showToast, ThemeToggle } from "../../components/ui";
@@ -372,14 +373,14 @@ export function StartScreenPage({
               >
                 <path
                   d="M15 85V15L50 50L85 15V85"
-                  stroke="#d97757"
+                  stroke="currentColor"
                   strokeWidth="12"
                   strokeLinecap="square"
                   strokeLinejoin="miter"
                 />
                 <path
                   d="M50 50L85 15M50 50L85 85"
-                  stroke="#d97757"
+                  stroke="currentColor"
                   strokeWidth="12"
                   strokeLinecap="square"
                   strokeLinejoin="miter"
@@ -405,16 +406,7 @@ export function StartScreenPage({
               onClick={() => setShowNewDialog(true)}
             >
               <div className="card-icon-modern ui-icon-chip">
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
+                <Plus weight="bold" />
               </div>
               <div className="card-body-center">
                 <h3>Dự án mới</h3>
@@ -427,16 +419,7 @@ export function StartScreenPage({
               onClick={() => void handleOpen("")}
             >
               <div className="card-icon-modern ui-icon-chip">
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-                </svg>
+                <FolderOpen weight="regular" />
               </div>
               <div className="card-body-center">
                 <h3>Mở dự án</h3>
@@ -482,14 +465,7 @@ export function StartScreenPage({
                   <EmptyState
                     title="Chưa có dự án gần đây"
                     description="Tạo dự án mới hoặc mở file để thấy danh sách tại đây."
-                    icon={
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                        <path d="M3 7V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2" />
-                        <path d="M8 5V7" />
-                        <path d="M16 5V7" />
-                        <rect x="5" y="9" width="14" height="10" rx="2" />
-                      </svg>
-                    }
+                    icon={<CalendarBlank weight="regular" />}
                   />
                 )}
               </div>
@@ -515,7 +491,7 @@ export function StartScreenPage({
                       key={tool.id}
                       title={
                         tool.id === "crop-images" && !hasCropSession
-                          ? "Chưa có ảnh đã tải — hãy dùng Tải ảnh trước"
+                          ? "Chưa có ảnh đã tải. Hãy dùng Tải ảnh trước"
                           : !isWorkflowTool(tool.id)
                             ? "Công cụ này chưa được triển khai"
                             : undefined
@@ -552,30 +528,9 @@ export function StartScreenPage({
                     >
                       <div className={`tool-row-icon ui-icon-chip ${tool.kind}`}>
                         {tool.kind === "global" ? (
-                          <svg
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <circle cx="12" cy="12" r="3" />
-                            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-                          </svg>
+                          <Gear weight="regular" />
                         ) : (
-                          <svg
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M21 15v4a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4" />
-                            <path d="M17 8l4 4-4 4" />
-                            <path d="M13 12h8" />
-                          </svg>
+                          <ChatCircle weight="regular" />
                         )}
                       </div>
                       <div className="tool-row-copy">
@@ -594,19 +549,7 @@ export function StartScreenPage({
                   <EmptyState
                     title="Chưa có công cụ"
                     description="Danh sách sẽ hiện khi backend sẵn sàng."
-                    icon={
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                        <path d="M12 2v4" />
-                        <path d="M3.64 6.36L6 8" />
-                        <path d="M2 12h4" />
-                        <path d="M6 16l-2.36 1.64" />
-                        <path d="M12 22v-4" />
-                        <path d="M16 8l2.36-1.64" />
-                        <path d="M22 12h-4" />
-                        <path d="M18 16l2.36 1.64" />
-                        <circle cx="12" cy="12" r="2" />
-                      </svg>
-                    }
+                    icon={<Toolbox weight="regular" />}
                   />
                 )}
               </div>
@@ -620,17 +563,7 @@ export function StartScreenPage({
               onClick={() => window.close()}
               title="Thoát MK Studio"
             >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
+              <X weight="bold" />
               <span>Thoát</span>
             </button>
           </div>
@@ -653,7 +586,7 @@ export function StartScreenPage({
               onClick={() => setShowNewDialog(false)}
               aria-label="Đóng hộp thoại"
             >
-              &times;
+              ✕
             </button>
           </div>
 

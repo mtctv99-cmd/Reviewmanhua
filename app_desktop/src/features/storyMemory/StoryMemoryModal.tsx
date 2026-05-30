@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { PencilSimple, Trash } from "@phosphor-icons/react";
 
 import { fetchJson } from "../../api/client";
 import {
@@ -619,7 +620,7 @@ export function StoryMemoryModal({
           <h2 id="memory-modal-title">Thiết lập context</h2>
         </div>
         <button type="button" className="close-btn modal-close" onClick={onClose}>
-          &times;
+          ✕
         </button>
       </div>
 
@@ -928,17 +929,7 @@ export function StoryMemoryModal({
                               setEditValue(item.memory);
                             }}
                           >
-                            <svg
-                              viewBox="0 0 24 24"
-                              width="14"
-                              height="14"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                            >
-                              <path d="M12 20h9"></path>
-                              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
-                            </svg>
+                            <PencilSimple weight="regular" size={14} aria-hidden />
                           </button>
                           <button
                             className="mini-action-btn del"
@@ -946,17 +937,7 @@ export function StoryMemoryModal({
                             title="Xóa context"
                             onClick={() => void handleDelete(item.id)}
                           >
-                            <svg
-                              viewBox="0 0 24 24"
-                              width="14"
-                              height="14"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                            >
-                              <polyline points="3 6 5 6 21 6"></polyline>
-                              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                            </svg>
+                            <Trash weight="regular" size={14} aria-hidden />
                           </button>
                         </div>
                       </div>
@@ -1013,7 +994,7 @@ export function StoryMemoryModal({
                       <div key={c.character_id} className="ui-surface-row memory-char-item">
                         <div>
                           <strong>{c.canonical_name}</strong>
-                          {c.role && <span className="memory-char-role"> — {c.role}</span>}
+                          {c.role && <span className="memory-char-role"> · {c.role}</span>}
                           {c.gender_hint && c.gender_hint !== "unknown" && <span className="memory-char-gender"> ({c.gender_hint})</span>}
                           {c.aliases.length > 0 && <div className="memory-char-aliases">Alias: {c.aliases.join(", ")}</div>}
                         </div>

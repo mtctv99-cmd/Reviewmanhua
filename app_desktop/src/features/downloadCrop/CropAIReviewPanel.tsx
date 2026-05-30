@@ -23,10 +23,10 @@ export function CropAIReviewPanel({
     return null;
   }
 
-  const getConfidenceColor = (confidence: number) => {
-    if (confidence >= 0.8) return "#10b981";
-    if (confidence >= 0.6) return "#f59e0b";
-    return "#ef4444";
+  const getConfidenceTier = (confidence: number): "high" | "medium" | "low" => {
+    if (confidence >= 0.8) return "high";
+    if (confidence >= 0.6) return "medium";
+    return "low";
   };
 
   const getConfidenceLabel = (confidence: number) => {
@@ -86,7 +86,7 @@ export function CropAIReviewPanel({
             </div>
             <div className="crop-ai-review-stat">
               <span className="crop-ai-review-stat-label">Khúc:</span>
-              <span className="crop-ai-review-stat-value">{suggestion.meta?.section_count ?? "—"}</span>
+              <span className="crop-ai-review-stat-value">{suggestion.meta?.section_count ?? "·"}</span>
             </div>
             <div className="crop-ai-review-stat">
               <span className="crop-ai-review-stat-label">Đã loại:</span>
@@ -123,8 +123,7 @@ export function CropAIReviewPanel({
                       <div className="crop-ai-review-excluded-idx">#{idx}</div>
                       <div className="crop-ai-review-excluded-reason">{reason}</div>
                       <div
-                        className="crop-ai-review-excluded-confidence"
-                        style={{ color: getConfidenceColor(confidence) }}
+                        className={`crop-ai-review-excluded-confidence is-${getConfidenceTier(confidence)}`}
                       >
                         {getConfidenceLabel(confidence)} ({Math.round(confidence * 100)}%)
                       </div>

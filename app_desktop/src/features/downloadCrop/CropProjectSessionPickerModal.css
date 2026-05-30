@@ -10,7 +10,7 @@
   --cn-ink:       #f3efe9;
   --cn-ink-soft:  #b6ada1;
   --cn-ink-faint: #9b9082;
-  --cn-accent:    #d97757;
+  --cn-accent:    #bc6543;
   --cn-danger:    #ef5350;
   --cn-border:    #3a332b;
   --cn-border-lit:#5a5046;
@@ -232,7 +232,7 @@
   color: var(--cn-bg);
 }
 .crop-pixel-modal .btn-primary:hover:not(:disabled) {
-  background: #c26847;
+  background: #a85837;
   box-shadow: 2px 2px 0 #000;
 }
 .crop-pixel-modal .btn-ghost {

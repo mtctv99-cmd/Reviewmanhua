@@ -276,3 +276,16 @@
   font-size: var(--text-sm);
   color: var(--text-secondary);
 }
+
+/* Confidence label color theo tier — tránh hardcode hex trong .tsx */
+.crop-ai-review-excluded-confidence.is-high {
+  color: var(--success);
+}
+
+.crop-ai-review-excluded-confidence.is-medium {
+  color: var(--warning);
+}
+
+.crop-ai-review-excluded-confidence.is-low {
+  color: var(--error);
+}

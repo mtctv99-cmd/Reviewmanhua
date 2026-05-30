@@ -18,10 +18,13 @@ import {
   Eraser,
   Sparkle,
   Question,
+  X,
+  Plus,
+  Minus,
 } from "@phosphor-icons/react";
 
 import { fetchJson, maximizeDesktopWindow, requireDesktopBridge } from "../../api/client";
-import { showToast, Spinner } from "../../components/ui";
+import { iconSize, iconWeight, showToast, Spinner } from "../../components/ui";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { SessionManager } from "../../services/SessionManager";
 import { useUndoHistory } from "./useUndoHistory";
@@ -981,7 +984,7 @@ export function CropModal({
                 onClick={requestClose}
                 aria-label="Đóng cửa sổ"
               >
-                ×
+                <X size={iconSize.md} weight={iconWeight.regular} />
               </button>
             </div>
           )}
@@ -1027,13 +1030,14 @@ export function CropModal({
                       onClick={() => setPreviewZoom((z) => clampPreviewZoom(z - PREVIEW_ZOOM_STEP))}
                       title="Thu nhỏ (Ctrl+cuộn)"
                       aria-label="Thu nhỏ"
-                    >−</button>
+                    ><Minus size={iconSize.sm} weight={iconWeight.regular} /></button>
                     <span
                       title={`Zoom: ${Math.round(previewZoom * 100)}%`}
                       aria-live="polite"
-                      style={{ fontSize: '11px', minWidth: '32px', textAlign: 'center', opacity: 0.75, userSelect: 'none' }}
+                      style={{ fontSize: '11px', minWidth: '32px', textAlign: 'center', opacity: 0.75, userSelect: 'none', display: 'inline-flex', alignItems: 'center', gap: '2px' }}
                     >
-                      <MagnifyingGlass weight="regular" size={12} style={{ verticalAlign: '-1px', marginRight: '2px' }} />{Math.round(previewZoom * 100)}%
+                      <MagnifyingGlass weight={iconWeight.regular} size={iconSize.xs} />
+                      {Math.round(previewZoom * 100)}%
                     </span>
                     <button
                       type="button"
@@ -1041,7 +1045,7 @@ export function CropModal({
                       onClick={() => setPreviewZoom((z) => clampPreviewZoom(z + PREVIEW_ZOOM_STEP))}
                       title="Phóng to (Ctrl+cuộn)"
                       aria-label="Phóng to"
-                    >+</button>
+                    ><Plus size={iconSize.sm} weight={iconWeight.regular} /></button>
 
                     <span style={{ width: '1px', height: '14px', background: 'var(--border-default)', opacity: 0.4, margin: '0 4px' }} />
 
@@ -1052,12 +1056,13 @@ export function CropModal({
                       onClick={() => setBlurRadius((r) => Math.max(24, r - 4))}
                       title="Giảm bán kính mờ"
                       aria-label="Giảm blur"
-                    >−</button>
+                    ><Minus size={iconSize.sm} weight={iconWeight.regular} /></button>
                     <span
                       title={`Blur radius: ${blurRadius}px`}
-                      style={{ fontSize: '11px', minWidth: '28px', textAlign: 'center', opacity: 0.75, userSelect: 'none' }}
+                      style={{ fontSize: '11px', minWidth: '28px', textAlign: 'center', opacity: 0.75, userSelect: 'none', display: 'inline-flex', alignItems: 'center', gap: '2px' }}
                     >
-                      <Drop weight="regular" size={12} style={{ verticalAlign: '-1px', marginRight: '2px' }} />{blurRadius}
+                      <Drop weight={iconWeight.regular} size={iconSize.xs} />
+                      {blurRadius}
                     </span>
                     <button
                       type="button"
@@ -1065,7 +1070,7 @@ export function CropModal({
                       onClick={() => setBlurRadius((r) => Math.min(180, r + 4))}
                       title="Tăng bán kính mờ"
                       aria-label="Tăng blur"
-                    >+</button>
+                    ><Plus size={iconSize.sm} weight={iconWeight.regular} /></button>
                   </div>
 
                   {/* RIGHT: COMPACT TOOLS & MAIN ACTIONS */}
@@ -1079,7 +1084,7 @@ export function CropModal({
                       title="Hoàn tác (Ctrl+Z)"
                       aria-label="Hoàn tác"
                       style={{ opacity: canUndo() ? 1 : 0.35 }}
-                    ><ArrowCounterClockwise weight="regular" size={14} /></button>
+                    ><ArrowCounterClockwise weight={iconWeight.regular} size={iconSize.sm} /></button>
                     <button
                       type="button"
                       className="download-crop-zoom-btn"
@@ -1088,7 +1093,7 @@ export function CropModal({
                       title="Làm lại (Ctrl+Y)"
                       aria-label="Làm lại"
                       style={{ opacity: canRedo() ? 1 : 0.35 }}
-                    ><ArrowClockwise weight="regular" size={14} /></button>
+                    ><ArrowClockwise weight={iconWeight.regular} size={iconSize.sm} /></button>
 
                     <span style={{ width: '1px', height: '14px', background: 'var(--border-default)', opacity: 0.4, margin: '0 2px' }} />
 
@@ -1099,14 +1104,14 @@ export function CropModal({
                       onClick={() => { saveToHistory(); setCuts([]); }}
                       title="Xóa hết đường cắt"
                       aria-label="Bỏ cắt"
-                    ><Scissors weight="regular" size={14} /></button>
+                    ><Scissors weight={iconWeight.regular} size={iconSize.sm} /></button>
                     <button
                       type="button"
                       className="download-crop-zoom-btn"
                       onClick={() => { saveToHistory(); setBlurAreas([]); }}
                       title="Xóa hết vùng mờ"
                       aria-label="Bỏ mờ"
-                    ><Eraser weight="regular" size={14} /></button>
+                    ><Eraser weight={iconWeight.regular} size={iconSize.sm} /></button>
                     <button
                       type="button"
                       className="download-crop-zoom-btn"
@@ -1115,13 +1120,13 @@ export function CropModal({
                       title="Gợi ý cắt tự động"
                       aria-label="Gợi ý cắt"
                       style={{ minWidth: '28px', opacity: busyState === 'suggest' ? 0.5 : 1 }}
-                    >{busyState === 'suggest' ? <span className="crop-ai-spinner" style={{ width: '14px', height: '14px', borderWidth: '2px' }} /> : <Sparkle weight="regular" size={14} />}</button>
+                    >{busyState === 'suggest' ? <span className="crop-ai-spinner" style={{ width: '14px', height: '14px', borderWidth: '2px' }} /> : <Sparkle weight={iconWeight.regular} size={iconSize.sm} />}</button>
                     <button
                       type="button"
                       className="download-crop-zoom-btn"
                       title={CROP_TOOLTIP}
                       aria-label="Hướng dẫn"
-                    ><Question weight="regular" size={14} /></button>
+                    ><Question weight={iconWeight.regular} size={iconSize.sm} /></button>
 
                     <span style={{ width: '1px', height: '14px', background: 'var(--border-default)', opacity: 0.4, margin: '0 2px' }} />
 

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { BookOpen, DotsThree, Plus, Trash, Warning, X } from "@phosphor-icons/react";
 
 import { fetchJson, NO_TIMEOUT, openExternalUrl, requireDesktopBridge } from "../../api/client";
 import { fetchJsonCached, requestDeduplicator } from "../../utils/requestCache";
-import { Button, ConfirmModal, Modal, Skeleton, TextArea, showToast } from "../../components/ui";
+import { Button, ConfirmModal, Modal, Skeleton, TextArea, iconSize, iconWeight, showToast } from "../../components/ui";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { SessionManager } from "../../services/SessionManager";
 
@@ -703,7 +704,7 @@ export function DownloadModal({
                 onClick={requestClose}
                 aria-label="Đóng"
               >
-                ×
+                <X size={iconSize.md} weight={iconWeight.regular} />
               </button>
             )}
           </div>
@@ -724,7 +725,10 @@ export function DownloadModal({
               {recentSeries.length > 0 || seriesList.length === 0 ? (
                 <div className="download-mru-widget">
                   <div className="download-mru-header">
-                    <span className="download-mru-title">📚 Truyện đang theo dõi</span>
+                    <span className="download-mru-title">
+                      <BookOpen size={iconSize.md} weight={iconWeight.regular} aria-hidden />
+                      Truyện đang theo dõi
+                    </span>
                     <span className="download-mru-hint">{recentSeries.length > 0 ? "Click để tải tiếp" : "Chưa có truyện nào. Bấm + để thêm"}</span>
                   </div>
                   <div className="download-mru-grid">
@@ -746,7 +750,12 @@ export function DownloadModal({
                           <div className="download-mru-card-name">{series.name}</div>
                           <div className="download-mru-card-meta">
                             <span>{lastChap}</span>
-                            {needsAttention ? <span className="download-mru-card-warn">⚠ cần sửa link</span> : null}
+                            {needsAttention ? (
+                              <span className="download-mru-card-warn">
+                                <Warning size={iconSize.xs} weight={iconWeight.regular} aria-hidden />
+                                cần sửa link
+                              </span>
+                            ) : null}
                           </div>
                         </button>
                       );
@@ -758,7 +767,9 @@ export function DownloadModal({
                       disabled={controlsDisabled}
                       title="Thêm truyện mới"
                     >
-                      <div className="download-mru-add-icon">+</div>
+                      <div className="download-mru-add-icon">
+                        <Plus size={iconSize.lg} weight={iconWeight.regular} aria-hidden />
+                      </div>
                       <div className="download-mru-add-label">Thêm truyện mới</div>
                     </button>
                     {seriesList.length > recentSeries.length ? (
@@ -769,7 +780,9 @@ export function DownloadModal({
                         disabled={controlsDisabled}
                         title="Xem tất cả truyện đã lưu"
                       >
-                        <div className="download-mru-add-icon">…</div>
+                        <div className="download-mru-add-icon">
+                          <DotsThree size={iconSize.lg} weight={iconWeight.regular} aria-hidden />
+                        </div>
                         <div className="download-mru-add-label">Xem tất cả ({seriesList.length})</div>
                       </button>
                     ) : null}
@@ -1144,7 +1157,7 @@ export function DownloadModal({
                 onClick={() => setShowSeriesPicker(false)}
                 aria-label="Đóng"
               >
-                ×
+                <X size={iconSize.md} weight={iconWeight.regular} />
               </button>
             </div>
             <div className="modal-body download-series-picker-body">
@@ -1192,7 +1205,7 @@ export function DownloadModal({
                         }}
                         disabled={controlsDisabled}
                       >
-                        ×
+                        <Trash size={iconSize.md} weight={iconWeight.regular} />
                       </button>
                     </div>
                   );

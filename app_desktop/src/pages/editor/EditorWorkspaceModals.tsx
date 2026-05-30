@@ -1,4 +1,6 @@
-import { Button, ConfirmModal, Modal } from "../../components/ui";
+import { X } from "@phosphor-icons/react";
+
+import { Button, ConfirmModal, Modal, iconSize, iconWeight } from "../../components/ui";
 import { RenderSettingsModal } from "../../features/render/RenderSettingsModal";
 import { StoryMemoryModal } from "../../features/storyMemory/StoryMemoryModal";
 import { TtsModal } from "../../features/tts/TtsModal";
@@ -372,7 +374,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
             onClick={() => setShowBatchRunChoiceModal(false)}
             aria-label="Đóng"
           >
-            ×
+            <X size={iconSize.md} weight={iconWeight.regular} />
           </button>
         </div>
         <div className="modal-body">

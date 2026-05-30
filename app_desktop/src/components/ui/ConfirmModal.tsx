@@ -1,4 +1,7 @@
+import { X } from "@phosphor-icons/react";
+
 import { Button } from "./Button";
+import { iconSize, iconWeight } from "./iconTokens";
 import { Modal } from "./Modal";
 
 export type ConfirmModalProps = {
@@ -30,7 +33,7 @@ export function ConfirmModal({
       <div className="modal-header">
         <h2 id={titleId}>{title}</h2>
         <button type="button" className="close-btn modal-close" onClick={onCancel} aria-label="Đóng">
-          ×
+          <X size={iconSize.md} weight={iconWeight.regular} />
         </button>
       </div>
       <div className="modal-body">

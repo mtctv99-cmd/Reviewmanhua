@@ -399,7 +399,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
               title={project?.dirty ? "Đóng dự án (có thay đổi chưa lưu)" : "Đóng dự án"}
               onClick={onCloseProject}
             >
-              <X className="ribbon-btn-icon" weight="bold" />
+              <X className="ribbon-btn-icon" weight="regular" />
               <span>Đóng</span>
             </button>
           </div>

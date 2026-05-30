@@ -4,7 +4,9 @@
  */
 
 import { memo, useCallback } from "react";
-import { Button } from "../../components/ui";
+import { X } from "@phosphor-icons/react";
+
+import { Button, iconSize, iconWeight } from "../../components/ui";
 
 // ============================================================================
 // RenderSettingsModal
@@ -59,7 +61,7 @@ const RenderSettingsModalComponent = (props: RenderSettingsModalProps) => {
         <div className="modal-header">
           <h3>Xuất Render Khung</h3>
           <button className="close-btn" onClick={onClose} aria-label="Đóng" disabled={isRendering}>
-            ×
+            <X size={iconSize.md} weight={iconWeight.regular} />
           </button>
         </div>
 

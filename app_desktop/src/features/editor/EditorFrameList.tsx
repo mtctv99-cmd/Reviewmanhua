@@ -4,7 +4,7 @@
  */
 
 import { memo, useEffect, type MouseEvent, type SyntheticEvent } from "react";
-import { Pause, Play } from "@phosphor-icons/react";
+import { Pause, Play, X } from "@phosphor-icons/react";
 
 import { FrameZoomableMedia } from "./FrameZoomableMedia";
 import { FrameStatusIndicator } from "./FrameStatusIndicator";
@@ -294,7 +294,7 @@ const FrameRow = memo(function FrameRow({
             onDeleteFrame();
           }}
         >
-          ×
+          <X size={12} weight="regular" />
         </button>
         <textarea
           className={`frame-editor-textarea ${hasTopOverlayStatus ? "has-overlay-status" : ""} ${isQueued ? "textarea-queued" : ""}`}

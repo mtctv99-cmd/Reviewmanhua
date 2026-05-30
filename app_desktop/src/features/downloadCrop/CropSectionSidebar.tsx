@@ -1,4 +1,7 @@
 import { type JSX, useCallback } from "react";
+import { Circle, X } from "@phosphor-icons/react";
+
+import { iconSize, iconWeight } from "../../components/ui";
 
 type SectionInfo = {
   index: number;
@@ -68,7 +71,11 @@ export function CropSectionSidebar({
                   title={isExcluded ? "Bỏ loại khúc này" : "Loại khúc này"}
                   aria-label={isExcluded ? "Bỏ loại" : "Loại"}
                 >
-                  {isExcluded ? "✕" : "○"}
+                  {isExcluded ? (
+                    <X size={iconSize.sm} weight={iconWeight.regular} />
+                  ) : (
+                    <Circle size={iconSize.sm} weight={iconWeight.regular} />
+                  )}
                 </button>
               </div>
               {reason && (

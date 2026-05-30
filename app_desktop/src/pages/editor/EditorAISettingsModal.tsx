@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { X } from "@phosphor-icons/react";
 
-import { Button, Modal } from "../../components/ui";
+import { Button, Modal, iconSize, iconWeight } from "../../components/ui";
 import { fetchJson } from "../../api/client";
 import type {
   AIModelRoles,
@@ -647,7 +648,7 @@ export function EditorAISettingsModal({
           aria-label="Đóng hộp thoại"
           disabled={aiSettingsSaving || copilotAccountsSaving}
         >
-          ✕
+          <X size={iconSize.md} weight={iconWeight.regular} />
         </button>
       </div>
 

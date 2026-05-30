@@ -1,6 +1,7 @@
 import { useCallback } from "react";
+import { X } from "@phosphor-icons/react";
 
-import { Button, EmptyState, Modal } from "../../components/ui";
+import { Button, EmptyState, Modal, iconSize, iconWeight } from "../../components/ui";
 
 import type { CropSessionSummary } from "./downloadCropShared";
 import "./CropProjectSessionPickerModal.css";
@@ -64,7 +65,7 @@ export function CropProjectSessionPickerModal({
           onClick={requestClose}
           aria-label="Đóng"
         >
-          ×
+          <X size={iconSize.md} weight={iconWeight.regular} />
         </button>
       </div>
 

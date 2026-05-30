@@ -34,3 +34,6 @@ export { ThemeToggle } from './ThemeToggle';
 
 export { Select } from './Select';
 export type { SelectProps } from './Select';
+
+export { iconSize, iconWeight } from './iconTokens';
+export type { IconSizeKey, IconWeight } from './iconTokens';

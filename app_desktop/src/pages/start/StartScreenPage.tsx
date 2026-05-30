@@ -438,7 +438,7 @@ export function StartScreenPage({
               disabled={isOpeningProject || creatingProject}
             >
               <div className="card-icon-modern ui-icon-chip">
-                <Plus weight="bold" />
+                <Plus weight="regular" />
               </div>
               <div className="card-body-center">
                 <h3>Dự án mới</h3>
@@ -604,7 +604,7 @@ export function StartScreenPage({
               onClick={() => window.close()}
               title="Thoát MK Studio"
             >
-              <X weight="bold" />
+              <X weight="regular" />
               <span>Thoát</span>
             </button>
           </div>

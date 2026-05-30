@@ -1,6 +1,7 @@
 import { useCallback } from "react";
+import { X } from "@phosphor-icons/react";
 
-import { Button, Modal } from "../../components/ui";
+import { Button, Modal, iconSize, iconWeight } from "../../components/ui";
 
 type CropImportFolderModalProps = {
   onPickFolder: () => void;
@@ -42,7 +43,7 @@ export function CropImportFolderModal({
           aria-label="Đóng"
           disabled={busy}
         >
-          ×
+          <X size={iconSize.md} weight={iconWeight.regular} />
         </button>
       </div>
       {errorMessage ? <div className="download-crop-banner error crop-import-folder-error">{errorMessage}</div> : null}

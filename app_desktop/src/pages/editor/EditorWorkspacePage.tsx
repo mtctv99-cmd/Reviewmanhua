@@ -719,7 +719,7 @@ export function EditorWorkspacePage({
               onClick={() => setAutosaveError(null)}
               aria-label="Đóng thông báo lỗi"
             >
-              <X weight="bold" aria-hidden />
+              <X weight="regular" aria-hidden />
             </button>
           </div>
         </div>

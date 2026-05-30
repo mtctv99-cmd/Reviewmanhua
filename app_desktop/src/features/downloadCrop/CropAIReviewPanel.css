@@ -31,7 +31,7 @@
   flex-direction: column;
   align-items: center;
   padding: 8px 12px;
-  background: #181d25;
+  background: var(--bg-elevated);
   border: 1px solid var(--modal-chrome-border);
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
@@ -41,7 +41,7 @@
 }
 
 .crop-ai-tier-btn:hover:not(:disabled) {
-  background: #1e2430;
+  background: var(--bg-hover);
   border-color: var(--border-strong);
   color: var(--text-primary);
 }
@@ -223,9 +223,9 @@
 }
 
 .crop-ai-review-btn--primary {
-  background: #fdf6f3;
-  border-color: rgba(var(--accent-rgb), 0.42);
-  color: #1a120e;
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--text-on-accent);
 }
 
 .crop-ai-review-btn--primary:hover {
@@ -238,17 +238,11 @@
 }
 
 .crop-ai-review-btn--secondary:hover {
-  background: #1e2430;
+  background: var(--bg-hover);
 }
 
 [data-theme="light"] .crop-ai-review-panel {
   background: var(--bg-elevated);
-}
-
-[data-theme="light"] .crop-ai-review-btn--primary {
-  background: var(--accent-primary);
-  color: var(--text-inverse);
-  border-color: var(--accent-primary);
 }
 
 [data-theme="light"] .crop-ai-review-btn--secondary {

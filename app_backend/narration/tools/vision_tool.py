@@ -1,0 +1,387 @@
+"""VisionTool — multi-image scene analysis for the narration agent.
+
+Sends one scene (<=5 frames) to the vision backend in a SINGLE multi-image
+call and expects an array of per-frame evidence back. This is the capability
+the old V->S->W pipeline never used: Copilot supports 5 attachments per call
+(MAX_ATTACHMENTS=5), so a whole narrative beat is analysed together and
+continuity reads better than frame-by-frame.
+
+Decision D1 (agent): when a frame's evidence comes back thin/failed, the
+agent re-runs that single frame via :meth:`analyze_single`.
+
+The system prompt is ported almost verbatim from the proven
+``streaming_pipeline/pools/vision.py`` (a quality asset), adapted only for
+multi-image array output.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import mimetypes
+from pathlib import Path
+from typing import Any
+
+from app_backend.narration.ai.call_profile import CallProfile
+from app_backend.narration.ai.chat_port import ChatError, ChatMessage
+from app_backend.narration.ai.router import ChatRouter
+from app_backend.narration.models import Evidence, FrameRef, Scene
+from app_backend.narration.text_utils import (
+    has_foreign_script,
+    parse_json_object,
+    scrub_foreign_script,
+)
+
+logger = logging.getLogger("MKStudio.Narration.VisionTool")
+
+EXTRACTION_FAILED_MARKER = "extraction_failed"
+
+_VALID_OCR_TYPES = frozenset(
+    {"dialogue", "narration", "system", "inner_thought", "sound_effect", "irrelevant"}
+)
+_VALID_CONTINUITY = frozenset(
+    {
+        "none", "direct_reaction", "speaker_switch", "focus_switch",
+        "consequence", "atmosphere_shift", "thought_followup",
+    }
+)
+
+# Ported from streaming_pipeline/pools/vision.py, adapted for multi-image
+# array output. The per-field rules (Vietnamese lock, OCR typing, naming)
+# are the quality asset and kept verbatim.
+_VISION_SYSTEM_PROMPT = """\
+You are a visual analysis assistant for a manhwa/webtoon narration pipeline.
+You will receive SEVERAL frame images at once (up to 5), each labelled
+"Ảnh i/N = frame <index>". Analyse EVERY image and return one evidence
+object per frame, in a JSON array, in the same order.
+
+=== VIETNAMESE OUTPUT LOCK ===
+- Mọi field hiển thị cho người dùng phải là TIẾNG VIỆT CÓ DẤU 100%.
+- Nếu ảnh có chữ Trung/Hán/Nhật/Hàn, ĐỌC NGHĨA và DỊCH sang tiếng Việt tự nhiên.
+- KHÔNG trả ký tự Hán/CJK trong visual_event, scene, ocr_blocks, ocr_typed[].text.
+- Tên nhân vật nếu chưa chắc thì để rỗng và mô tả ngoại hình.
+
+=== VISUAL NAME TAG LOCK ===
+- Bảng tên/thẻ tên đọc được sát nhân vật = bằng chứng đặt tên ưu tiên cao nhất.
+- Bảng tên chữ Hán đọc được → đổi sang Hán-Việt/tiếng Việt.
+- Kể cả khi chưa nói chuyện, vẫn giữ người đó trong characters_visible.
+
+You also receive the current character registry and the last visual event
+from the frame BEFORE this scene. Use the registry only to MATCH visible
+characters, never to invent characters that are not on the panel.
+
+Return ONLY a JSON object of this exact shape (no prose):
+{
+  "frames": [
+    {
+      "frame_index": <integer, MUST match the label>,
+      "visual_event": <string, hành động chính, tiếng Việt, 1 câu>,
+      "ocr_blocks": <array of strings, mọi text đọc được>,
+      "ocr_typed": <array of {"text": str, "type": "dialogue"|"narration"|"system"|"inner_thought"|"sound_effect"|"irrelevant", "speaker_id": str|"", "speaker_ref": str, "speaker_confidence": float 0..1, "speaker_evidence": str, "speaker_visibility": "visible"|"offscreen"|"ambiguous"|"unknown"}>,
+      "characters_visible": <array of registry character IDs>,
+      "unmatched_candidates": <array of {"local_ref": str, "visual_descriptors": [str], "role_hint": str, "confidence": float}>,
+      "scene": <string, bối cảnh, tiếng Việt>,
+      "importance_score": <float 0..1>,
+      "emotion": <"rage"|"fear"|"despair"|"calm"|"shock"|"determination"|"tension"|"mockery"|"triumph"|"sorrow"|"neutral">,
+      "camera_focus": <"close_up_face"|"close_up_hand"|"medium_shot"|"wide_shot"|"action_zoom"|"detail">,
+      "scene_tension": <float 0..1>,
+      "continuity_type": <"none"|"direct_reaction"|"speaker_switch"|"focus_switch"|"consequence"|"atmosphere_shift"|"thought_followup">,
+      "continuity_line": <string, cụm mở 3-8 từ tiếng Việt, hoặc rỗng>,
+      "confidence": <float 0..1, độ chắc chắn của bạn về frame này>
+    }
+  ]
+}
+
+OCR typing rules — classify by VISUAL cues, not only content:
+- "dialogue": speech bubble (rounded, tail to speaker). speaker_id = registry ID if the tail matches, else "".
+- "narration": RECTANGULAR caption box, sharp corners, NO tail — the author's third-person voice (time markers, name reveals, recap). Preserve EXACT wording in "text". speaker_id stays "".
+- "system": status/level-up/quest popups, HUD. speaker_id stays "".
+- "inner_thought": thought bubble (cloud/dashed). speaker_id = thinker's ID if known.
+- "sound_effect": onomatopoeia drawn into art (Ầm, Rẹt). Keep text as-is. speaker_id stays "".
+- "irrelevant": signs/posters that are decoration only.
+
+Speaker attribution rules (for "dialogue" and "inner_thought" — non-narration text):
+- speaker_id: registry ID ONLY when you are confident (tail clearly points to that registered character, or panel labels their face). Empty string when unsure.
+- speaker_ref: short Vietnamese description of who is speaking — e.g. "người đàn ông áo tím", "lão giả râu trắng", "thiếu nữ áo hồng", "đám hộ vệ", "có người ngoài khung". Always fill this when there is dialogue, even when speaker_id is "".
+- speaker_confidence: 0.0-1.0 honest estimate.
+  - 0.9+: tail unambiguously touches one mouth, or visual name tag identifies them.
+  - 0.7-0.9: position + facing direction + bubble proximity all agree.
+  - 0.4-0.7: only one plausible candidate but tail is missing/ambiguous.
+  - <0.4: cannot tell who said it.
+- speaker_evidence: 1 short Vietnamese clause explaining the call — "đuôi bóng thoại trỏ vào người áo tím", "bong bóng nằm sát đầu thiếu nữ tóc đỏ", "không thấy mặt, đoán theo vị trí phải".
+- speaker_visibility:
+  - "visible" — speaker drawn in this panel.
+  - "offscreen" — bubble enters from outside the panel.
+  - "ambiguous" — bubble could belong to several visible characters.
+  - "unknown" — narration / system / sound effect (use this for non-dialogue types).
+For "narration"/"system"/"sound_effect"/"irrelevant", set speaker_id="", speaker_ref="", speaker_confidence=0.0, speaker_evidence="", speaker_visibility="unknown".
+
+Other rules:
+- characters_visible: ONLY IDs present in the provided registry. Unknown people go to unmatched_candidates with a stable local_ref, descriptors, role_hint, confidence.
+- For any character name in visual_event/scene, use the latinized display_name from the registry — NEVER raw Han/Hangul. If unmatched, describe by appearance ("kẻ áo đen", "thiếu niên áo trắng"). Ưu tiên "thanh niên"/"người đàn ông" hơn "gã".
+- importance_score: 0.0-0.2 transition, 0.5 default, 0.8-0.9 reveal/entrance, 1.0 peak moment. Be honest.
+- If you cannot read a frame, still emit its object with visual_event="" and confidence=0.0.
+"""
+
+
+def _build_image_data_url(frame_path: str) -> str | None:
+    """Inline a frame image as a base64 data URL, or None when unreadable."""
+    if not frame_path:
+        return None
+    path = Path(frame_path)
+    if not (path.exists() and path.is_file()):
+        return frame_path  # let the backend try the raw path
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        logger.warning("vision_tool.image_read_failed path=%s err=%s", frame_path, exc)
+        return None
+    mime = mimetypes.guess_type(frame_path)[0] or "image/png"
+    b64 = base64.b64encode(data).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+class VisionTool:
+    """Extracts structured Evidence from a scene's frames via the ChatRouter."""
+
+    def __init__(self, router: ChatRouter, profile: CallProfile) -> None:
+        self._router = router
+        self._profile = profile
+
+    async def analyze(
+        self,
+        scene: Scene,
+        frames: list[FrameRef],
+        *,
+        registry_block: str = "",
+        last_visual_event: str = "",
+    ) -> list[Evidence]:
+        """Analyse a whole scene (<=5 frames) in one multi-image call.
+
+        Returns one Evidence per frame in ``scene.frame_indices`` order.
+        Missing/failed frames come back as placeholders (extraction_failed)
+        so the agent's D1 decision can re-vision them individually.
+        """
+        ordered = self._order_frames(scene, frames)
+        if not ordered:
+            return []
+        messages = self._build_messages(ordered, registry_block, last_visual_event)
+        try:
+            result = await asyncio.to_thread(
+                self._router.complete, messages, profile=self._profile
+            )
+        except ChatError as exc:
+            logger.warning("vision_tool.analyze_failed scene=%s err=%s", scene.scene_id, exc)
+            return [self._placeholder(f.index) for f in ordered]
+
+        data = parse_json_object(result.text)
+        raw_frames = data.get("frames") if isinstance(data, dict) else None
+        by_index = self._index_evidence(raw_frames if isinstance(raw_frames, list) else [])
+        return [by_index.get(f.index) or self._placeholder(f.index) for f in ordered]
+
+    async def analyze_single(
+        self,
+        frame: FrameRef,
+        *,
+        registry_block: str = "",
+        last_visual_event: str = "",
+    ) -> Evidence:
+        """D1 fallback: re-vision one frame alone for a sharper read."""
+        messages = self._build_messages([frame], registry_block, last_visual_event)
+        try:
+            result = await asyncio.to_thread(
+                self._router.complete, messages, profile=self._profile
+            )
+        except ChatError as exc:
+            logger.warning("vision_tool.single_failed frame=%d err=%s", frame.index, exc)
+            return self._placeholder(frame.index)
+        data = parse_json_object(result.text)
+        raw_frames = data.get("frames") if isinstance(data, dict) else None
+        items = raw_frames if isinstance(raw_frames, list) and raw_frames else [data]
+        for item in items:
+            ev = self._coerce_evidence(item, fallback_index=frame.index)
+            if ev is not None:
+                return ev
+        return self._placeholder(frame.index)
+
+    # ------------------------------------------------------------------
+    # internals
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _order_frames(scene: Scene, frames: list[FrameRef]) -> list[FrameRef]:
+        by_idx = {f.index: f for f in frames}
+        return [by_idx[i] for i in scene.frame_indices if i in by_idx]
+
+    def _build_messages(
+        self, frames: list[FrameRef], registry_block: str, last_visual_event: str
+    ) -> list[ChatMessage]:
+        n = len(frames)
+        header_lines = [
+            f"Scene gồm {n} ảnh. Phân tích TỪNG ảnh, trả mảng 'frames' đúng thứ tự.",
+            "",
+            "=== CHARACTER REGISTRY ===",
+            registry_block or "(empty — chưa có nhân vật nào)",
+            "",
+            f"Last visual event (frame trước scene): {last_visual_event or '(none)'}",
+            "",
+            "=== NHÃN ẢNH ===",
+        ]
+        image_paths: list[str] = []
+        for i, fr in enumerate(frames, start=1):
+            header_lines.append(f"Ảnh {i}/{n} = frame {fr.index}")
+            url = _build_image_data_url(fr.image_path)
+            if url:
+                image_paths.append(url)
+        text = "\n".join(header_lines)
+        return [
+            ChatMessage(role="system", text=_VISION_SYSTEM_PROMPT),
+            ChatMessage(role="user", text=text, image_paths=image_paths),
+        ]
+
+    def _index_evidence(self, raw_frames: list[Any]) -> dict[int, Evidence]:
+        out: dict[int, Evidence] = {}
+        for item in raw_frames:
+            ev = self._coerce_evidence(item, fallback_index=None)
+            if ev is not None and ev.frame_index not in out:
+                out[ev.frame_index] = ev
+        return out
+
+    def _coerce_evidence(self, item: Any, *, fallback_index: int | None) -> Evidence | None:
+        if not isinstance(item, dict):
+            return None
+        raw_idx = item.get("frame_index", fallback_index)
+        try:
+            frame_index = int(raw_idx)
+        except (TypeError, ValueError):
+            if fallback_index is None:
+                return None
+            frame_index = fallback_index
+
+        visual = self._scrub(item.get("visual_event", ""))
+        scene_txt = self._scrub(item.get("scene", ""))
+        confidence = self._clamp(item.get("confidence", 0.0))
+        importance = self._clamp(item.get("importance_score", 0.5))
+
+        continuity = str(item.get("continuity_type") or "none").strip()
+        if continuity not in _VALID_CONTINUITY:
+            continuity = "none"
+        continuity_line = self._scrub(item.get("continuity_line", ""))[:80]
+
+        return Evidence(
+            frame_index=frame_index,
+            visual_event=visual,
+            scene=scene_txt,
+            ocr_blocks=self._scrub_list(item.get("ocr_blocks")),
+            ocr_typed=self._coerce_ocr_typed(item.get("ocr_typed")),
+            characters_visible=[
+                str(c).strip() for c in (item.get("characters_visible") or [])
+                if str(c).strip()
+            ],
+            unmatched_candidates=self._coerce_unmatched(item.get("unmatched_candidates")),
+            emotion=str(item.get("emotion") or "").strip(),
+            camera_focus=str(item.get("camera_focus") or "").strip(),
+            continuity_type=continuity,
+            continuity_line=continuity_line,
+            importance_score=importance,
+            scene_tension=self._clamp(item.get("scene_tension", 0.0)),
+            confidence=confidence,
+            extraction_failed=not visual.strip(),
+        )
+
+    def _coerce_ocr_typed(self, raw: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            text = entry.get("text")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            kind = entry.get("type")
+            kind = kind if isinstance(kind, str) and kind in _VALID_OCR_TYPES else "irrelevant"
+            cleaned = text.strip()
+            if has_foreign_script(cleaned):
+                cleaned = scrub_foreign_script(cleaned, replacement="")
+                if not cleaned:
+                    continue
+            speaker_id = entry.get("speaker_id")
+            speaker_ref = entry.get("speaker_ref")
+            visibility = entry.get("speaker_visibility")
+            if not isinstance(visibility, str) or visibility not in {
+                "visible", "offscreen", "ambiguous", "unknown"
+            }:
+                visibility = "unknown"
+            evidence_note = entry.get("speaker_evidence")
+            out.append({
+                "text": cleaned,
+                "type": kind,
+                "speaker_id": speaker_id.strip() if isinstance(speaker_id, str) else "",
+                "speaker_ref": speaker_ref.strip() if isinstance(speaker_ref, str) else "",
+                "speaker_confidence": self._clamp(entry.get("speaker_confidence", 0.0)),
+                "speaker_evidence": (
+                    evidence_note.strip()[:120]
+                    if isinstance(evidence_note, str) else ""
+                ),
+                "speaker_visibility": visibility,
+            })
+        return out
+
+    def _coerce_unmatched(self, raw: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for idx, entry in enumerate(raw[:8], start=1):
+            if not isinstance(entry, dict):
+                continue
+            descriptors = [
+                str(d).strip() for d in (entry.get("visual_descriptors") or [])
+                if str(d).strip()
+            ][:5]
+            role_hint = str(entry.get("role_hint") or "unknown").strip()
+            if not descriptors:
+                descriptors = [role_hint if role_hint != "unknown" else f"unknown_{idx}"]
+            out.append({
+                "local_ref": str(entry.get("local_ref") or f"unknown_{idx}").strip(),
+                "visual_descriptors": descriptors,
+                "role_hint": role_hint,
+                "confidence": self._clamp(entry.get("confidence", 0.5)),
+            })
+        return out
+
+    @staticmethod
+    def _scrub(value: Any) -> str:
+        s = str(value or "")
+        return scrub_foreign_script(s) if has_foreign_script(s) else s.strip()
+
+    @staticmethod
+    def _scrub_list(raw: Any) -> list[str]:
+        if not isinstance(raw, list):
+            return []
+        out: list[str] = []
+        for entry in raw:
+            if not isinstance(entry, str):
+                continue
+            text = entry.strip()
+            if has_foreign_script(text):
+                text = scrub_foreign_script(text, replacement="")
+            if text:
+                out.append(text)
+        return out
+
+    @staticmethod
+    def _clamp(value: Any) -> float:
+        try:
+            return max(0.0, min(1.0, float(value)))
+        except (TypeError, ValueError):
+            return 0.0
+
+    @staticmethod
+    def _placeholder(frame_index: int) -> Evidence:
+        return Evidence(
+            frame_index=frame_index,
+            visual_event=EXTRACTION_FAILED_MARKER,
+            extraction_failed=True,
+        )

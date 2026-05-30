@@ -85,7 +85,7 @@ class JobManager:
         self,
         event_hub: EventHub,
         project_service: ProjectService,
-        streaming_pipeline_service: Any,
+        narration_pipeline_service: Any,
         render_video_service: Any,
     ) -> None:
         self._logger = logging.getLogger("MKStudio.JobManager")
@@ -93,7 +93,7 @@ class JobManager:
         self._tasks: dict[str, asyncio.Task] = {}
         self._event_hub = event_hub
         self._project_service = project_service
-        self._streaming_pipeline_service = streaming_pipeline_service
+        self._narration_pipeline_service = narration_pipeline_service
         self._render_video_service = render_video_service
         self._last_progress_publish_at: dict[str, float] = {}
 
@@ -435,7 +435,7 @@ class JobManager:
             job,
             log_label="job_run_frame",
             running_message="Initializing AI Pipeline...",
-            runner=self._streaming_pipeline_service.run_frame,
+            runner=self._narration_pipeline_service.run_frame,
             runner_kwargs={
                 "frame_index": int(job.payload.get("frame_index", 0)),
                 "force": bool(job.payload.get("force", False)),
@@ -448,20 +448,20 @@ class JobManager:
     async def _run_pipeline_batch(self, job: Job) -> None:
         def build_cancelled_message(result: Any) -> str:
             total = result.get("total_frames", 0) if isinstance(result, dict) else 0
-            return f"Đã dừng pipeline V→S→W tại {total} frames."
+            return f"Đã dừng narration pipeline tại {total} frames."
 
         def build_success_message(result: Any) -> tuple[str, dict | None]:
             total = result.get("total_frames", 0) if isinstance(result, dict) else 0
             narrations = result.get("narrations", []) if isinstance(result, dict) else []
             count = len([n for n in narrations if n]) if narrations else 0
-            message = f"Hoàn tất pipeline V→S→W: {count}/{total} frame có text."
+            message = f"Hoàn tất narration pipeline: {count}/{total} frame có text."
             return (message, {"phase": "completed", "total_frames": total, "with_text": count, "message": message})
 
         await self._run_pipeline_job(
             job,
             log_label="job_run_batch",
-            running_message="Starting V→S→W pipeline...",
-            runner=self._streaming_pipeline_service.run_batch,
+            running_message="Starting narration pipeline...",
+            runner=self._narration_pipeline_service.run_batch,
             runner_kwargs={
                 "force": bool(job.payload.get("force", False)),
                 "dry_run": bool(job.payload.get("dry_run", False)),
@@ -510,7 +510,7 @@ class JobManager:
             job.progress_detail = {"phase": "text", "stage": "queued", "message": job.message}
             await self._publish(job)
 
-            pipeline_result = await self._streaming_pipeline_service.run_batch(
+            pipeline_result = await self._narration_pipeline_service.run_batch(
                 force=bool(job.payload.get("force_text", False)),
                 dry_run=False,
                 start_frame_index=int(job.payload.get("start_frame_index", 0) or 0),

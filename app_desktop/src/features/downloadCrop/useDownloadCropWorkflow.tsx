@@ -4,7 +4,8 @@ import { createPortal } from "react-dom";
 import { fetchJson, getDesktopBridge } from "../../api/client";
 import { showToast } from "../../components/ui";
 import { SessionManager } from "../../services/SessionManager";
-import { CropToolNotebook } from "./CropToolNotebook";
+import { CropImportFolderModal } from "./CropImportFolderModal";
+import { CropModal } from "./CropModal";
 import { CropProjectSessionPickerModal } from "./CropProjectSessionPickerModal";
 import { DownloadModal } from "./DownloadModal";
 import type {
@@ -24,6 +25,7 @@ type ToolModalState =
   | { kind: "download" }
   | { kind: "crop_sessions" }
   | { kind: "crop_project_sessions" }
+  | { kind: "crop_import_folder" }
   | { kind: "crop"; sessionId: string | null };
 
 const LAST_CROP_SESSION_STORAGE_KEY = "mk-studio:last-crop-session-id";
@@ -53,6 +55,8 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
   const [toolModal, setToolModal] = useState<ToolModalState | null>(null);
   const [lastDownloadSessionId, setLastDownloadSessionId] = useState<string | null>(readStoredLastCropSessionId);
   const [toolOrigin, setToolOrigin] = useState<DownloadCropLaunchOrigin>("start_screen");
+  const [importFolderBusy, setImportFolderBusy] = useState(false);
+  const [importFolderError, setImportFolderError] = useState<string | null>(null);
   const [projectCropSessions, setProjectCropSessions] = useState<ProjectCropSessionList>({
     has_project: false,
     project_path: null,
@@ -226,6 +230,47 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
     setToolModal({ kind: "download" });
   }, []);
 
+  const runImportFolderThenOpenCropWindow = useCallback(async () => {
+    const desktop = getDesktopBridge();
+    if (!desktop?.browseDirectory) {
+      setImportFolderError("API desktop không khả dụng. Hãy mở bằng Electron để chọn thư mục ảnh.");
+      return;
+    }
+    setImportFolderError(null);
+    try {
+      setImportFolderBusy(true);
+      const pick = await desktop.browseDirectory();
+      if (!pick.ok || !pick.path) {
+        return;
+      }
+      const savePick = await desktop.browseDirectory();
+      if (!savePick.ok || !savePick.path) {
+        return;
+      }
+      const created = await fetchJson<ApiResponse<DownloadCropSession>>("/workflows/download-crop/session", {
+        method: "POST",
+        body: JSON.stringify({ launch_origin: toolOrigin }),
+      });
+      const loaded = await fetchJson<ApiResponse<DownloadCropSession>>(
+        `/workflows/download-crop/${created.data.session_id}/load-from-dir`,
+        {
+          method: "POST",
+          body: JSON.stringify({ source_dir: pick.path }),
+          timeout: 5 * 60 * 1000,
+        },
+      );
+      await lockSessionSaveDirectory(loaded.data.session_id, savePick.path);
+      const sessionId = loaded.data.session_id;
+      setLastDownloadSessionId(sessionId);
+      setToolModal(null);
+      await openCropToolWindow(toolOrigin, sessionId);
+    } catch (reason) {
+      setImportFolderError(reason instanceof Error ? reason.message : "Không nhập được ảnh từ thư mục.");
+    } finally {
+      setImportFolderBusy(false);
+    }
+  }, [lockSessionSaveDirectory, openCropToolWindow, toolOrigin]);
+
   const openCrop = useCallback(
     (origin: DownloadCropLaunchOrigin) => {
       setToolOrigin(origin);
@@ -241,6 +286,7 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
   );
 
   const closeToolModal = useCallback(() => {
+    setImportFolderError(null);
     setCropSessionsError(null);
     setProjectCropSessionsError(null);
     setToolModal(null);
@@ -464,6 +510,14 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
             onCancel={closeToolModal}
           />
         ) : null}
+        {toolModal.kind === "crop_import_folder" ? (
+          <CropImportFolderModal
+            busy={importFolderBusy}
+            errorMessage={importFolderError}
+            onPickFolder={() => void runImportFolderThenOpenCropWindow()}
+            onCancel={closeToolModal}
+          />
+        ) : null}
         {toolModal.kind === "download" ? (
           <DownloadModal
             launchOrigin={toolOrigin}
@@ -476,7 +530,7 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
           />
         ) : null}
         {toolModal.kind === "crop" && !hasCropToolWindowApi() ? (
-          <CropToolNotebook
+          <CropModal
             sessionId={toolModal.sessionId}
             launchOrigin={toolOrigin}
             onClose={closeToolModal}
@@ -506,12 +560,15 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
     handleDownloadComplete,
     handleOpenCropSession,
     handleOpenProjectCropSession,
+    importFolderBusy,
+    importFolderError,
     modalPortalHost,
     onOpenEditor,
     onProjectChanged,
     projectCropSessions,
     projectCropSessionsError,
     projectCropSessionsLoading,
+    runImportFolderThenOpenCropWindow,
     toolModal,
     toolOrigin,
   ]);

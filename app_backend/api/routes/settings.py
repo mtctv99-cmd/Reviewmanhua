@@ -87,8 +87,12 @@ def _validate_ai_settings_payload(payload: SaveAISettingsRequest) -> dict:
 
     main_model = str(models.get("main_model") or "").strip()
     crop_model = str(models.get("crop_model") or "").strip() or main_model
+    engine_mode = str(payload.engine_mode or "").strip().lower()
+    if engine_mode not in {"copilot", "provider"}:
+        engine_mode = "copilot"
     return {
         "provider": "openai_compatible",
+        "engine_mode": engine_mode,
         "provider_name": provider_name,
         "base_url": base_url,
         "api_key": api_key,

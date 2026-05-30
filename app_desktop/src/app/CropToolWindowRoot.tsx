@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { getDesktopBridge } from "../api/client";
-import { CropToolNotebook } from "../features/downloadCrop/CropToolNotebook";
+import { CropModal } from "../features/downloadCrop/CropModal";
 import type { DownloadCropLaunchOrigin } from "../features/downloadCrop/downloadCropShared";
 
 type CropToolWindowRootProps = {
@@ -29,7 +29,7 @@ export function CropToolWindowRoot({ sessionId, launchOrigin }: CropToolWindowRo
   }, []);
 
   return (
-    <CropToolNotebook
+    <CropModal
       presentation="standalone"
       sessionId={resolvedSessionId}
       launchOrigin={launchOrigin}

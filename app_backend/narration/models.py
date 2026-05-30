@@ -1,0 +1,119 @@
+"""Shared dataclasses for the narration engine v3 (agent architecture).
+
+These are intentionally standalone (not inheriting from streaming_pipeline)
+so the old V->S->W engine can be deleted later without breaking the agent.
+Fields mirror the streaming Evidence shape closely enough to reuse the
+proven vision/writer prompts.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass(slots=True)
+class FrameRef:
+    """A frame to narrate: its index + on-disk image path."""
+
+    index: int
+    image_path: str = ""
+    image_hash: str = ""
+
+
+@dataclass(slots=True)
+class Scene:
+    """A group of consecutive frames forming one narrative beat.
+
+    ``frame_indices`` is capped at 5 to match Copilot MAX_ATTACHMENTS so the
+    whole scene can be analysed in a single multi-image vision call.
+    """
+
+    scene_id: str
+    frame_indices: list[int]
+    purpose: str = "setup"  # setup|tension_rise|reveal|impact|aftermath|transition|dialogue_exchange|character_intro
+    tempo: str = "medium"  # high|medium|low|pause
+    emotion: str = ""
+    primary_beat_frame: int = 0
+    core_message_vi: str = ""
+
+    def needs_deep_rag(self) -> bool:
+        """Decision D2: lore-heavy scenes pull more story context."""
+        return self.purpose in {"reveal", "character_intro"}
+
+    def skip_rag(self) -> bool:
+        return self.purpose == "transition"
+
+
+@dataclass(slots=True)
+class Evidence:
+    """Structured visual evidence extracted from one frame."""
+
+    frame_index: int
+    visual_event: str = ""
+    scene: str = ""
+    ocr_blocks: list[str] = field(default_factory=list)
+    ocr_typed: list[dict[str, Any]] = field(default_factory=list)
+    characters_visible: list[str] = field(default_factory=list)
+    unmatched_candidates: list[dict[str, Any]] = field(default_factory=list)
+    emotion: str = ""
+    camera_focus: str = ""
+    continuity_type: str = "none"
+    continuity_line: str = ""
+    importance_score: float = 0.5
+    scene_tension: float = 0.0
+    confidence: float = 0.0
+    extraction_failed: bool = False
+
+    def is_thin(self) -> bool:
+        """Decision D1: thin/failed evidence triggers single-image re-vision."""
+        if self.extraction_failed:
+            return True
+        if not self.visual_event.strip():
+            return True
+        return self.confidence < 0.35
+
+
+@dataclass(slots=True)
+class CharLocks:
+    """Naming constraints for the writer on a single frame."""
+
+    allowed_names: list[str] = field(default_factory=list)
+    forbidden_names: list[str] = field(default_factory=list)
+    speaker_ref: str = ""
+    usage_rule: str = "neutral_ref"  # can_name|neutral_ref|describe_only
+
+
+@dataclass(slots=True)
+class Draft:
+    """A writer's draft narration before critique."""
+
+    frame_index: int
+    text: str = ""
+    opener: str = ""
+    connector: str = ""
+    speaker_id: str = ""
+
+
+@dataclass(slots=True)
+class CriticReport:
+    """Result of one critic review pass."""
+
+    frame_index: int
+    passed: bool = False
+    score: float = 0.0  # 0..10
+    issues: list[str] = field(default_factory=list)
+    repaired_text: str = ""
+    needs_review: bool = False
+
+
+@dataclass(slots=True)
+class FrameResult:
+    """Final narration for a frame after the critic loop."""
+
+    frame_index: int
+    narration_text: str = ""
+    critic_score: float = 0.0
+    needs_review: bool = False
+    rounds: int = 0
+    speaker_id: str = ""

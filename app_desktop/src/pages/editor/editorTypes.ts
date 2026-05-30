@@ -89,6 +89,7 @@ export type AIModelRoles = {
 
 export type AISettings = {
   provider: string;
+  engine_mode: string;
   provider_name: string;
   base_url: string;
   api_key: string;

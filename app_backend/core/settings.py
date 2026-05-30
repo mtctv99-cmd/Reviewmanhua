@@ -91,6 +91,13 @@ class Settings:
     def _default_ai_settings() -> dict:
         return {
             "provider": "openai_compatible",
+            # Engine driving the narration pipeline:
+            #   "copilot"  → 3-pool browser Copilot (default)
+            #   "provider" → OpenAI-compatible endpoint (base_url/api_key/models)
+            # The provider block below is always kept (the standalone Crop tool
+            # uses it regardless), but it only drives narration when this is
+            # "provider".
+            "engine_mode": "copilot",
             "provider_name": "OpenAI Compatible",
             "base_url": "https://api.openai.com/v1",
             "api_key": "",
@@ -116,6 +123,28 @@ class Settings:
                     "writer": {"model": "", "provider": ""},
                     "final_check": {"model": "", "provider": ""},
                     "repair": {"model": "", "provider": ""},
+                },
+            },
+            # Narration Engine v3 (agent). executor="agent" routes the Run
+            # button through the NarrationAgent; anything else keeps the legacy
+            # V->S->W pipeline. call_profiles select backend/model per call site.
+            "narration_engine_v3": {
+                "executor": "",
+                "critic_threshold": 7.0,
+                "critic_rounds": 3,
+                "vision_images_per_call": 5,
+                "rag": {"enabled": True, "top_k": 6, "deep_top_k": 10, "per_scene": True},
+                "call_profiles": {
+                    "scene_plan": {"backend": "provider", "model": "", "temperature": 0.2,
+                                   "max_tokens": 1200, "fallback": ["copilot"]},
+                    "vision": {"backend": "copilot", "model": "copilot", "temperature": 0.3,
+                               "max_tokens": 1500, "fallback": ["provider"]},
+                    "writer": {"backend": "provider", "model": "", "temperature": 0.55,
+                               "max_tokens": 600, "fallback": ["copilot"]},
+                    "critic": {"backend": "provider", "model": "", "temperature": 0.0,
+                               "max_tokens": 400, "fallback": []},
+                    "repair": {"backend": "provider", "model": "", "temperature": 0.5,
+                               "max_tokens": 400, "fallback": ["copilot"]},
                 },
             },
             "prompt_versions": {
@@ -261,6 +290,10 @@ class Settings:
         if preset != "agent":
             preset = "agent"
 
+        engine_mode = str(merged.get("engine_mode") or defaults["engine_mode"]).strip().lower()
+        if engine_mode not in {"copilot", "provider"}:
+            engine_mode = "copilot"
+
         def _resolve_model_field(*keys: str, fallback: str = "") -> str:
             saw_key = False
             for key in keys:
@@ -283,6 +316,7 @@ class Settings:
 
         return {
             "provider": "openai_compatible",
+            "engine_mode": engine_mode,
             "provider_name": str(merged.get("provider_name") or defaults["provider_name"]).strip()
             or defaults["provider_name"],
             "base_url": str(merged.get("base_url") or defaults["base_url"]).strip()
@@ -298,6 +332,12 @@ class Settings:
             "memory_rag": Settings._normalize_memory_rag(merged.get("memory_rag")),
             "narration_pipeline": Settings._normalize_narration_pipeline(
                 merged.get("narration_pipeline")
+            ),
+            "narration_engine_v3": Settings._deep_merge(
+                defaults.get("narration_engine_v3", {}),
+                merged.get("narration_engine_v3", {})
+                if isinstance(merged.get("narration_engine_v3"), dict)
+                else {},
             ),
             "prompt_versions": {
                 "analysis": str(
@@ -491,6 +531,9 @@ class Settings:
             "narration_pipeline": Settings._normalize_narration_pipeline(
                 settings.get("narration_pipeline")
             ),
+            "narration_engine_v3": settings.get("narration_engine_v3", {})
+            if isinstance(settings.get("narration_engine_v3"), dict)
+            else {},
             "prompt_versions": dict(settings.get("prompt_versions") or {}),
             "models": models,
         }

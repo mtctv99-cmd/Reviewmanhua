@@ -67,7 +67,7 @@ async def run_frame(
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
     if not payload.dry_run:
-        await asyncio.to_thread(container.streaming_pipeline_service.validate_ai_runtime_ready)
+        await asyncio.to_thread(container.narration_pipeline_service.validate_ai_runtime_ready)
     job = await container.job_manager.enqueue_pipeline_frame(
         frame_index=payload.frame_index,
         force=payload.force,
@@ -97,7 +97,7 @@ async def run_batch(
         start_frame = 0
 
     if not payload.dry_run:
-        await asyncio.to_thread(container.streaming_pipeline_service.validate_ai_runtime_ready)
+        await asyncio.to_thread(container.narration_pipeline_service.validate_ai_runtime_ready)
 
     job = await container.job_manager.enqueue_pipeline_batch(
         force=effective_force,

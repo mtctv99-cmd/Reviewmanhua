@@ -1,0 +1,185 @@
+"""CharacterTool — resolves naming locks per frame from the registry.
+
+Ported from the proven ``streaming_pipeline`` logic (CharacterResolver +
+Pool_S discovery), but standalone and AI-free: it only matches what Vision
+already saw against the character registry and decides how the Writer may
+refer to each person. No LLM call — naming a brand-new character is left to
+the Summary/registry layer, never invented here.
+
+Output: ``{frame_index: CharLocks}`` — for each frame, which names are
+allowed, which are forbidden, the dominant usage rule, and the speaker ref
+for pronoun tracking.
+
+Registry entries are read duck-typed: either plain dicts or objects with
+``display_name`` / ``usage_rule`` / ``character_reference_lock`` /
+``visual_descriptors`` / ``relationships`` attributes.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from app_backend.narration.models import CharLocks, Evidence, Scene
+
+logger = logging.getLogger("MKStudio.Narration.CharacterTool")
+
+_UNCERTAIN_FALLBACK = "thanh niên"
+
+
+def _field(entry: Any, name: str, default: Any = "") -> Any:
+    if isinstance(entry, dict):
+        return entry.get(name, default)
+    return getattr(entry, name, default)
+
+
+class CharacterTool:
+    """Builds per-frame CharLocks from Vision evidence + the registry."""
+
+    def resolve(
+        self,
+        scene: Scene,
+        evidence_list: list[Evidence],
+        registry: dict[str, Any] | None,
+    ) -> dict[int, CharLocks]:
+        registry = registry or {}
+        # describe_only entries are never name-able; precompute their labels
+        # so any frame that does NOT confidently match them forbids the name.
+        describe_only_labels: dict[str, list[str]] = {}
+        for char_id, entry in registry.items():
+            if str(_field(entry, "usage_rule", "describe_only")) == "describe_only":
+                labels = [
+                    str(_field(entry, "display_name", "")).strip(),
+                    str(_field(entry, "character_reference_lock", "")).strip(),
+                ]
+                describe_only_labels[char_id] = [l for l in labels if l]
+
+        out: dict[int, CharLocks] = {}
+        for ev in evidence_list:
+            out[ev.frame_index] = self._resolve_frame(
+                ev, registry, describe_only_labels
+            )
+        return out
+
+    # ------------------------------------------------------------------
+
+    def _resolve_frame(
+        self,
+        ev: Evidence,
+        registry: dict[str, Any],
+        describe_only_labels: dict[str, list[str]],
+    ) -> CharLocks:
+        allowed: list[str] = []
+        matched_ids: set[str] = set()
+        primary_rule = ""
+
+        # 1. Characters Vision matched to registry IDs.
+        for raw_id in ev.characters_visible or []:
+            char_id = str(raw_id).strip()
+            entry = registry.get(char_id)
+            if entry is None:
+                continue
+            matched_ids.add(char_id)
+            rule = str(_field(entry, "usage_rule", "describe_only"))
+            name = self._nameable(entry, rule)
+            if name:
+                allowed.append(name)
+            primary_rule = self._stronger_rule(primary_rule, rule)
+
+        # 2. OCR name match — a can_name character spoken/written by name.
+        ocr_text = self._ocr_text(ev).lower()
+        if ocr_text:
+            for char_id, entry in registry.items():
+                if char_id in matched_ids:
+                    continue
+                if str(_field(entry, "usage_rule", "")) != "can_name":
+                    continue
+                if self._name_in_text(entry, ocr_text):
+                    matched_ids.add(char_id)
+                    name = self._nameable(entry, "can_name")
+                    if name:
+                        allowed.append(name)
+                    primary_rule = self._stronger_rule(primary_rule, "can_name")
+
+        # 3. Forbid describe_only names not matched this frame, so the Writer
+        #    never guesses a name for someone it shouldn't.
+        forbidden: list[str] = []
+        for char_id, labels in describe_only_labels.items():
+            if char_id in matched_ids:
+                continue
+            forbidden.extend(labels)
+
+        # 4. Speaker ref for pronoun tracking: a single resolvable speaker.
+        speaker_ref = self._speaker_ref(ev, registry)
+
+        return CharLocks(
+            allowed_names=list(dict.fromkeys(n for n in allowed if n)),
+            forbidden_names=list(dict.fromkeys(f for f in forbidden if f)),
+            speaker_ref=speaker_ref,
+            usage_rule=primary_rule or "neutral_ref",
+        )
+
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _nameable(entry: Any, rule: str) -> str:
+        """The name the Writer may use, only when the rule permits naming."""
+        if rule != "can_name":
+            return ""
+        lock = str(_field(entry, "character_reference_lock", "")).strip()
+        name = str(_field(entry, "display_name", "")).strip()
+        return lock or name
+
+    @staticmethod
+    def _stronger_rule(current: str, candidate: str) -> str:
+        """can_name > neutral_ref > describe_only; keep the strongest seen."""
+        order = {"can_name": 3, "neutral_ref": 2, "describe_only": 1, "": 0}
+        return candidate if order.get(candidate, 0) > order.get(current, 0) else current
+
+    @staticmethod
+    def _ocr_text(ev: Evidence) -> str:
+        parts: list[str] = []
+        for item in ev.ocr_typed or []:
+            if isinstance(item, dict):
+                text = str(item.get("text") or "").strip()
+                if text:
+                    parts.append(text)
+        if not parts:
+            parts = [str(b).strip() for b in (ev.ocr_blocks or []) if str(b).strip()]
+        return " ".join(parts)
+
+    @staticmethod
+    def _name_in_text(entry: Any, text_lower: str) -> bool:
+        name = str(_field(entry, "display_name", "")).strip().lower()
+        lock = str(_field(entry, "character_reference_lock", "")).strip().lower()
+        if name and name in text_lower:
+            return True
+        if lock and lock in text_lower:
+            return True
+        relationships = _field(entry, "relationships", {}) or {}
+        aliases = str(relationships.get("aliases", "")) if isinstance(relationships, dict) else ""
+        for alias in aliases.split(","):
+            alias = alias.strip().lower()
+            if alias and alias in text_lower:
+                return True
+        return False
+
+    def _speaker_ref(self, ev: Evidence, registry: dict[str, Any]) -> str:
+        speakers: set[str] = set()
+        for item in ev.ocr_typed or []:
+            if isinstance(item, dict):
+                sp = str(item.get("speaker_id") or "").strip()
+                if sp:
+                    speakers.add(sp)
+        if len(speakers) != 1:
+            return ""
+        speaker_id = next(iter(speakers))
+        entry = registry.get(speaker_id)
+        if entry is None:
+            return ""
+        lock = str(_field(entry, "character_reference_lock", "")).strip()
+        name = str(_field(entry, "display_name", "")).strip()
+        rule = str(_field(entry, "usage_rule", ""))
+        if rule == "can_name":
+            return lock or name or _UNCERTAIN_FALLBACK
+        return lock or _UNCERTAIN_FALLBACK

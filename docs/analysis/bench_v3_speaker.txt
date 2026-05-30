@@ -1,0 +1,47 @@
+Provider: http://localhost:20128/v1  vision/text=kr/claude-sonnet-4.6  score=kr/claude-haiku-4.5
+Loaded 20 frames from project
+
+======================================================================
+[  0] score=8.5 rounds=1
+      Trong đại sảnh cổ kính, hai dãy người ngồi đối diện nhau giữa bầu không khí tĩnh lặng đến ngột ngạt.
+[  1] score=8.5 rounds=1
+      Bầu không khí tĩnh lặng vỡ tan khi thanh niên tóc đen nhìn thẳng vào mặt đối phương, trầm giọng hỏi tại sao không nói gì.
+[  2] score=8.5 rounds=1
+      Đáp lại lời thanh minh đó, thanh niên đội mũ quan vàng khẽ mỉm cười, buông giọng thản nhiên: "Lần này thôi bỏ qua đi."
+[  3] score=7.5 rounds=1
+      Sau khi bỏ qua chuyện đó, thanh niên áo cam vàng mỉm cười nhẹ, thủng thẳng nhắc rằng Hồng Viễn sức khỏe yếu cần người chăm sóc.
+[  4] score=8.5 rounds=1
+      Người đàn ông áo tím vóc dáng to lớn đứng thẳng, dõng dạc tuyên bố: "Đã vậy thì, chúng ta bắt đầu thôi!"
+[  5] score=8.5 rounds=1
+      Ánh mắt sắc bén, người đàn ông áo tím trầm giọng nói: "Hôm nay người của Kim Gia Trang đột nhiên đến thăm."
+[  6] score=8.5 rounds=1
+      Ánh mắt đỏ rực của thanh niên tóc đen thu hẹp lại, thầm nhận ra tên kia đang thăm dò mình.
+[  7] score=7.5 rounds=1
+      Trong đầu ai đó lặng lẽ nhận định rằng bọn họ kéo đến đây với đúng hai mục đích.
+[  8] score=7.5 rounds=1
+      Giọng từ phía bên phải cất lên, thẳng thắn tuyên bố muốn đơn phương yêu cầu dừng toàn bộ công việc vận tiêu.
+[  9] score=7.5 rounds=1
+      Nhìn lại quá khứ hơn mười năm, người đàn ông khăn đỏ gào lên: "Tại sao đột nhiên lại như vậy?"
+[ 10] score=8.5 rounds=1
+      Nhìn thẳng vào mặt đối phương, ông ta bình thản nói: "Họ chỉ mượn chuyện này làm cớ để đạt mục đích khác mà thôi."
+[ 11] score=8.5 rounds=1
+      Người đàn ông đầu khăn đỏ bật dậy, buông một tiếng kinh ngạc: "Cái gì?!"
+[ 12] score=8.5 rounds=1
+      Người đàn ông đội mũ quan chỉ im lặng, đôi mắt lạnh như băng đóng kín mọi câu trả lời.
+[ 13] score=7.5 rounds=1
+      Một giọng vọng tới từ ngoài khung, tiết lộ rằng trang chủ Kim Gia Trang gần đây thường xuyên uống rượu cùng lãnh đạo Hoàng Lộ Tiêu Cục.
+[ 14] score=8.5 rounds=1
+      Thanh niên tóc đen nghiến răng trong lòng, bực bội vì bọn chúng cố tình nhắc đến Bạch Vân Các chỉ để làm Bàng Chấn mất mặt.
+[ 15] score=8.5 rounds=1
+      Gã vạm vỡ đập tay xuống bàn, tiếng vả vang lên như sấm, rồi gầm lên: "Lũ vong ân bội nghĩa!"
+[ 16] score=7.5 rounds=1
+      Đúng lúc đó, một giọng vang lên từ phía cửa, báo tin Kim Thịnh Mỹ tiểu thư của Kim Gia Trang đã đến!
+[ 17] score=8.5 rounds=1
+      Tiếng bước chân rầm rầm vang lên khi Kim Thịnh Mỹ tiểu thư dẫn đoàn hộ vệ hùng hậu tiến thẳng vào bên trong.
+[ 18] score=8.5 rounds=1
+      Sau khi bước vào, thiếu nữ tóc nâu cúi đầu nhẹ, lên tiếng hỏi thăm: "Các vị đại nhân, lâu ngày không gặp, dạo này có khỏe không?"
+[ 19] score=7.5 rounds=1
+      Lão giả râu dài khoanh tay lên tiếng chất vấn, rằng theo thông lệ, hộ vệ lẽ ra phải đứng ngoài chứ.
+======================================================================
+
+frames=20  avg_score=8.15  needs_review=0  time=531.8s  (26.6s/frame)

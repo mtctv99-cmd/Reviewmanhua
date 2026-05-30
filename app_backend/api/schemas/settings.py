@@ -31,6 +31,7 @@ class NarrationPipelineSettings(BaseModel):
 
 
 class SaveAISettingsRequest(BaseModel):
+    engine_mode: str = "copilot"
     provider_name: str = ""
     base_url: str = ""
     api_key: str = ""

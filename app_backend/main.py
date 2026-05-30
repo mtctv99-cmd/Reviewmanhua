@@ -21,7 +21,6 @@ from app_backend.api.routes import (
     memory,
     pipeline,
     projects,
-    review_agent,
     settings,
     story,
     system,
@@ -157,7 +156,6 @@ def create_app() -> FastAPI:
     app.include_router(story.router)
     app.include_router(system.router)
     app.include_router(memory.router)
-    app.include_router(review_agent.router)
     app.include_router(events.router)
     return app
 

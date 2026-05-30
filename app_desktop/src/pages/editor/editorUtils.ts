@@ -35,6 +35,7 @@ export function resolveToolTitle(toolId: string, toolsList: ToolItem[]): string 
 
 export const EMPTY_AI_SETTINGS: AISettings = {
   provider: "openai_compatible",
+  engine_mode: "copilot",
   provider_name: "Tương thích OpenAI",
   base_url: "https://api.openai.com/v1",
   api_key: "",
@@ -130,6 +131,10 @@ export function normalizeAISettings(value?: Partial<AISettings> | null): AISetti
 
   return {
     provider: value?.provider?.trim() || EMPTY_AI_SETTINGS.provider,
+    engine_mode:
+      ((value?.engine_mode ?? "").trim().toLowerCase() === "provider"
+        ? "provider"
+        : "copilot"),
     provider_name: value?.provider_name?.trim() || EMPTY_AI_SETTINGS.provider_name,
     base_url: value?.base_url?.trim() || EMPTY_AI_SETTINGS.base_url,
     api_key: value?.api_key ?? "",

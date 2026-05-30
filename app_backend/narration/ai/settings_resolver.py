@@ -1,0 +1,135 @@
+"""Resolve CallProfile per call-site from app settings.
+
+Reads the new ``narration_engine_v3.call_profiles`` block when present, and
+otherwise migrates from the legacy ``narration_pipeline.stage_pools`` shape
+so existing settings.json keep working. Pure functions — easy to unit test
+without touching disk.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from app_backend.narration.ai.call_profile import (
+    BACKEND_AUTO,
+    BACKEND_COPILOT,
+    BACKEND_PROVIDER,
+    CALL_SITES,
+    CallProfile,
+)
+
+# Sensible defaults tuned for quality: vision on Copilot (reads images well,
+# cheap), writing/critique on a provider API (stable prose), each falling
+# back to the other backend.
+_DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
+    "scene_plan": {"backend": "provider", "model": "", "temperature": 0.2, "max_tokens": 1200,
+                   "fallback": ["copilot"]},
+    "vision":     {"backend": "copilot", "model": "copilot", "temperature": 0.3, "max_tokens": 1500,
+                   "fallback": ["provider"]},
+    "summary":    {"backend": "provider", "model": "", "temperature": 0.2, "max_tokens": 1200,
+                   "fallback": ["copilot"]},
+    "writer":     {"backend": "provider", "model": "", "temperature": 0.55, "max_tokens": 600,
+                   "fallback": ["copilot"]},
+    "critic":     {"backend": "provider", "model": "", "temperature": 0.0, "max_tokens": 800,
+                   "fallback": []},
+    "repair":     {"backend": "provider", "model": "", "temperature": 0.5, "max_tokens": 600,
+                   "fallback": ["copilot"]},
+}
+
+_VALID_BACKENDS = {BACKEND_COPILOT, BACKEND_PROVIDER, BACKEND_AUTO}
+
+
+def _coerce_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _coerce_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _coerce_backend(value: Any, default: str) -> str:
+    v = str(value or "").strip().lower()
+    return v if v in _VALID_BACKENDS else default
+
+
+def _coerce_fallback(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        b = str(item or "").strip().lower()
+        if b in _VALID_BACKENDS and b not in out:
+            out.append(b)
+    return out
+
+
+def _profile_from_raw(call_site: str, raw: dict[str, Any], base: dict[str, Any]) -> CallProfile:
+    return CallProfile(
+        call_site=call_site,
+        backend=_coerce_backend(raw.get("backend"), base["backend"]),
+        model=str(raw.get("model") or base["model"]).strip(),
+        temperature=_coerce_float(raw.get("temperature"), base["temperature"]),
+        max_tokens=_coerce_int(raw.get("max_tokens"), base["max_tokens"]),
+        fallback=_coerce_fallback(raw.get("fallback")) or list(base["fallback"]),
+    )
+
+
+def _migrate_from_stage_pools(ai_settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Best-effort map legacy stage_pools -> call_profiles raw dicts.
+
+    Legacy ``stage_pools[stage] = {model, provider, ...}`` only carried a
+    model and a provider label. We map ``provider`` -> backend (anything
+    non-empty and non-copilot is treated as the provider API) and keep the
+    model; temperature/max_tokens fall back to defaults.
+    """
+    pipeline = ai_settings.get("narration_pipeline")
+    stage_pools = pipeline.get("stage_pools") if isinstance(pipeline, dict) else None
+    if not isinstance(stage_pools, dict):
+        return {}
+    migrated: dict[str, dict[str, Any]] = {}
+    # context/final_check legacy stages map onto summary/critic respectively.
+    alias = {"context": "summary", "final_check": "critic"}
+    for stage, pool in stage_pools.items():
+        if not isinstance(pool, dict):
+            continue
+        site = alias.get(stage, stage)
+        if site not in CALL_SITES:
+            continue
+        provider_label = str(pool.get("provider") or "").strip().lower()
+        backend = BACKEND_COPILOT if provider_label in {"", "copilot", "builtin_copilot"} else BACKEND_PROVIDER
+        migrated[site] = {"backend": backend, "model": str(pool.get("model") or "").strip()}
+    return migrated
+
+
+def resolve_call_profiles(ai_settings: dict[str, Any] | None) -> dict[str, CallProfile]:
+    """Return a CallProfile for every known call site.
+
+    Precedence: narration_engine_v3.call_profiles > migrated stage_pools >
+    built-in defaults. Unknown/missing sites fall back to defaults so the
+    engine always has a profile to use.
+    """
+    ai_settings = ai_settings or {}
+    v3 = ai_settings.get("narration_engine_v3")
+    explicit = v3.get("call_profiles") if isinstance(v3, dict) else None
+    explicit = explicit if isinstance(explicit, dict) else {}
+    migrated = _migrate_from_stage_pools(ai_settings)
+
+    profiles: dict[str, CallProfile] = {}
+    for site in CALL_SITES:
+        base = _DEFAULT_PROFILES[site]
+        raw = {**migrated.get(site, {}), **(explicit.get(site) or {})}
+        profiles[site] = _profile_from_raw(site, raw, base)
+    return profiles
+
+
+def resolve_call_profile(ai_settings: dict[str, Any] | None, call_site: str) -> CallProfile:
+    profiles = resolve_call_profiles(ai_settings)
+    if call_site in profiles:
+        return profiles[call_site]
+    return CallProfile(call_site=call_site, backend=BACKEND_AUTO)

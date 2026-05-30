@@ -82,12 +82,12 @@ MK Studio là ứng dụng desktop để tạo và chỉnh sửa media, tập tr
 Các khối quan trọng ở backend:
 
 - `api/routes/`: REST API cho bootstrap, projects, pipeline, jobs, settings, download/crop, story, memory, assets, events, tts, tools, system, health, review-agent.
-- `services/`: business logic cấp ứng dụng. Điểm trung tâm là `ServiceContainer` (`app_backend/services/service_container.py`) tạo singleton cho `ProjectService`, `StreamingPipelineService`, `DownloadCropService`, `DownloadSeriesService`, `JobManager`, `EventHub`, `TtsService`, `RenderVideoService`, `SystemCapabilitiesService`. `NarratorAgentService` và `StoryContextService` được expose qua `@property` (lazy/per-call construction).
+- `services/`: business logic cấp ứng dụng. Điểm trung tâm là `ServiceContainer` (`app_backend/services/service_container.py`) tạo singleton cho `ProjectService`, `NarrationPipelineService`, `DownloadCropService`, `DownloadSeriesService`, `JobManager`, `EventHub`, `TtsService`, `RenderVideoService`, `SystemCapabilitiesService`. `NarratorAgentService` và `StoryContextService` được expose qua `@property` (lazy/per-call construction).
 - `core/`: domain models, settings, project manager (`project_manager.py`, `project_state_manager.py`), story context (`story_context_service.py`, `story_bible_service.py`), logger, ports.
 - `adapters/`: AI adapters OpenAI-compatible và persistence adapters (bao gồm `StoryContextSQLiteAdapter`).
-- `copilot_engine/`: browser-driven Microsoft Copilot client (`CopilotEngine` + `BuiltinCopilotClient`). Mỗi pool/role có user_data_dir riêng dưới `copilot-roles/<role>/`. Đây là provider chính cho streaming pipeline.
+- `copilot_engine/`: browser-driven Microsoft Copilot client (`CopilotEngine` + `BuiltinCopilotClient`). Mỗi role có user_data_dir riêng dưới `copilot-roles/<role>/`. Trong narration v3, Copilot là vision tool fallback (provider OpenAI-compatible là chính).
 - `jobs/` + `events/`: background job execution và SSE event streaming.
-- `streaming_pipeline/`: pipeline 3-pool (V→S→W). `service.py` là entry point, `orchestrator.py` điều phối batch, `pools/{vision,summary,writer,base}.py` là workers, `context.py` quản lý 3 file context, `state_machine.py` + `models.py` cho state/types.
+- `narration/`: narration engine v3 (NarrationAgent + tools). `agent.py` là orchestrator hybrid loop, `tools/{scene_planner,vision_tool,rag_tool,character_tool,writer_tool,critic_tool}.py` là các tool, `ai/{chat_port,router,call_profile,settings_resolver,chat_adapters}.py` là tầng LLM. `engine_builder.py` ráp ChatRouter + tools + agent từ settings; `events.py` giữ tên event SSE legacy để frontend không đổi.
 
 ### Frontend/backend interaction
 
@@ -115,11 +115,12 @@ Các điểm cần nhớ:
 
 ### AI pipeline
 
-- `StreamingPipelineService` (`app_backend/streaming_pipeline/service.py`) là cổng duy nhất cho run frame/batch sau khi remove-legacy-pipeline. Tạo `BatchOrchestrator` mới mỗi run và đóng client trong finally; không có cache cấp service.
-- Kiến trúc 3-pool V→S→W: mỗi pool dùng `BuiltinCopilotClient` riêng với browser profile riêng (`settings.pools[...].browser_profile`). Spec gốc ở `.kiro/specs/streaming-3-pool-engine/` và cleanup ở `.kiro/specs/remove-legacy-pipeline/`.
-- Context layer ghi 3 file riêng: `permanent.json` (Pool_S), `batch_local.json` (Pool_V), `narration.json` (Pool_W); progress checkpoint ở `pipeline_progress.json`.
-- Pipeline mode trước đây (`pipeline_mode = legacy | streaming_3_pool`) đã bị xóa — streaming là mode duy nhất. Settings loader silent-ignore key `pipeline_mode` nếu user còn để trong `settings.json`.
-- Khi debug pipeline, kiểm tra cả runtime settings, project state, `pipeline_progress.json`, job progress, và SSE update (`streaming_pipeline.*` events) thay vì chỉ nhìn một endpoint.
+- `NarrationPipelineService` (`app_backend/services/narration_pipeline_service.py`) là cổng duy nhất cho run frame/batch. Nó gọi `NarrationAgent` v3; luồng V→S→W legacy đã bị xóa.
+- Kiến trúc hiện tại là agent hybrid: `ScenePlanner` gom scene (≤5 frame), `VisionTool` phân tích multi-image, `RagTool` truy hồi context per-scene, `CharacterTool` khóa tên gọi, `WriterTool` sinh 1 câu TTS-friendly, `CriticTool` chấm/sửa theo vòng lặp đến ngưỡng điểm.
+- Provider OpenAI-compatible là backend chính cho scene/writer/critic/repair. Vision mặc định dùng Copilot (đọc ảnh/name tag tốt, miễn phí, multi-image), fallback sang provider nếu Copilot lỗi. Cấu hình ở `ai/settings_json.narration_engine_v3.call_profiles`.
+- Benchmark đã verify trên 20 frame thật của `Luân Hồi Của Bất Tử Vương`: provider `http://localhost:20128/v1`, model `cx/gpt-5.4`, score model `cx/gpt-5.4-mini`, avg 7.90/10, needs_review=0, ~29.7s/frame.
+- SSE vẫn dùng tên event cũ (`streaming_pipeline.frame.completed`, `streaming_pipeline.batch.stage_changed`, `streaming_pipeline.pool.paused`) để frontend không cần đổi.
+- Khi debug pipeline, kiểm tra runtime settings `narration_engine_v3`, provider/Copilot availability, project state, job progress, và SSE update thay vì tìm code `streaming_pipeline` cũ.
 
 ### Jobs + realtime events
 
@@ -290,8 +291,10 @@ Khi cần hiểu hành vi thực tế, ưu tiên đọc các file này trước:
 - `app_backend/main.py`
 - `app_backend/server_entry.py`
 - `app_backend/services/service_container.py`
-- `app_backend/streaming_pipeline/service.py`
-- `app_backend/streaming_pipeline/orchestrator.py`
+- `app_backend/services/narration_pipeline_service.py`
+- `app_backend/narration/agent.py`
+- `app_backend/narration/engine_builder.py`
+- `app_backend/narration/tools/`
 - `app_backend/jobs/manager.py`
 - `app_backend/api/routes/bootstrap.py`
 - `app_backend/api/routes/events.py`

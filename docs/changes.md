@@ -4,6 +4,15 @@
 
 Keep entries short. Append one dated section whenever logic or features change.
 
+## 2026-05-30
+
+### Narration Engine v3: agent-only pipeline, legacy V→S→W removed
+- Replaced the old `app_backend/streaming_pipeline` V→S→W package with the single `NarrationPipelineService` + `NarrationAgent` flow. API/job contracts stay stable (`pipeline.run-batch`, `pipeline.run-frame`), and SSE event names remain `streaming_pipeline.*` for frontend compatibility.
+- Engine architecture: `ScenePlanner` groups ≤5 frames, `VisionTool` analyzes multi-image scenes, `RagTool` retrieves story context per scene, `CharacterTool` locks character names, `WriterTool` drafts one TTS-friendly Vietnamese sentence, `CriticTool` scores/repairs via hard/soft issue separation.
+- Runtime config: OpenAI-compatible provider handles scene/writer/critic/repair; Copilot handles vision by default (multi-image/name-tag reading), with provider as vision fallback via `narration/copilot_runtime.py`. `narration_engine_v3` settings now survive normalization/round-trip.
+- E2E benchmark on 20 real frames from `Luân Hồi Của Bất Tử Vương`: provider `http://localhost:20128/v1`, model `cx/gpt-5.4`, score model `cx/gpt-5.4-mini`, final avg `7.90/10`, `needs_review=0`, ~29.7s/frame.
+- Deleted legacy package/tests/scripts tied only to V→S→W; remaining test suite after cleanup: 333 passed, 12 skipped.
+
 ## 2026-05-29
 
 ### Crop tool: chuyển UI sang pixel-art + đồng bộ popup chọn phiên
@@ -12,6 +21,14 @@ Keep entries short. Append one dated section whenever logic or features change.
 - `CropProjectSessionPickerModal`: bỏ toàn bộ inline style, gắn class scoped `.crop-pixel-modal`, import CSS mới khớp pixel theme (header/list/item/footer + override nút `.btn-*` và `EmptyState`). Trước đó file CSS của popup không hề được import.
 - Tạo `DownloadModal.css` (đang bị import nhưng thiếu file → chặn build) để style widget MRU "Truyện đang theo dõi" theo theme tối hiện có của DownloadModal.
 - Verify: `vite build` + `tsc --noEmit` pass.
+
+### Crop tool: pixel-art tiết chế + dọn gọn thanh công cụ
+- Thanh công cụ icon-hoá: 3 nút Cắt/Loại/Mờ chuyển sang icon SVG (vẫn `role=radio`, tooltip + phím tắt 1/2/3) thay cho nhãn chữ pixel khó quét. Nút zoom dùng icon −/+.
+- Gộp hành động phụ vào menu "..." (component `CropMenu` tự dựng, có click-outside + Esc): "Xóa hết vùng mờ" và "Xóa hết cắt & loại". "Thêm ảnh" tách riêng thành nút icon + nhãn.
+- Thêm lại stepper cỡ cọ mờ (12–180px) trong toolbar, chỉ hiện khi đang ở công cụ Mờ — vá khoảng trống: `blurRadius` trước đó có lưu/hydrate nhưng không có control nào để chỉnh.
+- Mục "Hoàn tất": đổi 4 radio dài dòng thành 1 dropdown gọn (cùng `CropMenu`), nhãn hiển thị chế độ đang chọn.
+- Tiết chế pixel: bỏ nền lưới ô ở root và vùng canvas (đỡ rối khi soi đường cắt), tách màu đường cắt sang xanh `--cn-cut` riêng (accent terracotta chỉ dành cho hành động/đang chọn), bỏ bóng khối + hiệu ứng nhấn "lún" ở các nút nhỏ (chỉ giữ cho nút chính), thêm `prefers-reduced-motion`.
+- Verify: `vite build` + `tsc --noEmit` (nhóm file crop sạch; 2 lỗi TS còn lại ở `EditorWorkspacePage.tsx` có sẵn từ trước, không liên quan).
 
 ### TTS: thêm engine OmniVoice (local), đặt làm mặc định, expose tham số ra UI
 - Mới `app_backend/services/omnivoice_tts.py`: adapter in-process gọi model `k2-fsa/OmniVoice` (diffusion, 24kHz) từ `_vendor/OmniVoice-Studio`. Tự dò thiết bị (CUDA > Intel XPU > Apple MPS > CPU), float16 trên CUDA/MPS, float32 trên CPU; load model một lần dùng lại mọi frame; xuất MP3 qua `wav_to_mp3` của F5. Dùng chung ref audio + ref_text giọng Ngọc Huyền (`f5_ref_audio_path`/`f5_ref_text`); env `OMNIVOICE_MODEL`, `MK_STUDIO_OMNIVOICE_VENDOR`; ngôn ngữ mặc định `vi`.

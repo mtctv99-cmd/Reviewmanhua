@@ -14,19 +14,16 @@ type UseEditorAISettingsArgs = {
   setStatusText: React.Dispatch<React.SetStateAction<string>>;
 };
 
+export type EngineMode = "copilot" | "provider";
+
 /**
  * Editor AI settings hook — streaming-pipeline edition.
  *
- * The narration pipeline runs entirely on the Copilot browser pool, so
- * the legacy provider/connection/test surfaces (OpenAI Compatible, RAG,
- * reviewer length) have been retired from the editor UI. This hook
- * exposes only what the slimmed-down modal needs:
- *
- * - Crop tool model (still uses an OpenAI-compatible endpoint).
- * - Copilot accounts list (round-robin across V/S/W pools).
- *
- * The legacy fields stay on ``AISettings`` for backwards compatibility
- * with ``settings.json`` — we just stop touching them from the UI.
+ * Exposes:
+ * - Engine mode selector (copilot vs provider)
+ * - Copilot accounts list (compact, popup-based add)
+ * - Provider settings (url, api_key, model dropdown)
+ * - Narration style (delegated to modal)
  */
 export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) {
   const [showAISettingsModal, setShowAISettingsModal] = useState(false);
@@ -34,11 +31,18 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [aiSettingsLoading, setAiSettingsLoading] = useState(false);
   const [aiSettingsSaving, setAiSettingsSaving] = useState(false);
+  const [modelsLoading, setModelsLoading] = useState(false);
+
+  // Engine mode: copilot (default) or provider (OpenAI-compatible)
+  const [engineMode, setEngineMode] = useState<EngineMode>("copilot");
 
   // Copilot accounts (round-robin pool credentials for the streaming pipeline)
   const [copilotAccounts, setCopilotAccounts] = useState<CopilotAccount[]>([]);
   const [copilotAccountsLoading, setCopilotAccountsLoading] = useState(false);
   const [copilotAccountsSaving, setCopilotAccountsSaving] = useState(false);
+
+  // Add account popup state
+  const [showAddAccountPopup, setShowAddAccountPopup] = useState(false);
 
   function makeCopilotAccountId(): string {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -66,6 +70,12 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
       .filter((item): item is CopilotAccount => item !== null);
   }
 
+  function deriveEngineMode(settings: AISettings): EngineMode {
+    return (settings.engine_mode || "").trim().toLowerCase() === "provider"
+      ? "provider"
+      : "copilot";
+  }
+
   const closeAISettingsModal = useCallback(() => {
     if (aiSettingsSaving || copilotAccountsSaving) return;
     setShowAISettingsModal(false);
@@ -77,7 +87,9 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     setCopilotAccountsLoading(true);
     try {
       const response = await fetchJson<ApiResponse<AISettings>>("/settings/ai");
-      setAiSettings(normalizeAISettings(response.data));
+      const normalized = normalizeAISettings(response.data);
+      setAiSettings(normalized);
+      setEngineMode(deriveEngineMode(normalized));
       setAvailableModels([]);
     } catch (reason) {
       setAiSettings(normalizeAISettings());
@@ -103,6 +115,16 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }
   }, []);
 
+  // --- Engine mode ---
+  const handleEngineModeChange = useCallback((mode: EngineMode) => {
+    setEngineMode(mode);
+    setAiSettings((current) => ({
+      ...current,
+      engine_mode: mode,
+    }));
+  }, []);
+
+  // --- Copilot accounts ---
   const handleAddCopilotAccount = useCallback(() => {
     setCopilotAccounts((current) => [
       ...current,
@@ -117,16 +139,20 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
   }, []);
 
   const handleUpdateCopilotAccount = useCallback(
-    (id: string, patch: Partial<Pick<CopilotAccount, "label" | "email" | "password">>) => {
+    (id: string, patch: Partial<CopilotAccount>) => {
       setCopilotAccounts((current) =>
-        current.map((account) => {
-          if (account.id !== id) return account;
-          const next: CopilotAccount = { ...account, ...patch };
-          if (typeof patch.password === "string" && patch.password.length > 0) {
-            next.has_password = true;
-          }
-          return next;
-        }),
+        current.map((account) =>
+          account.id === id
+            ? {
+                ...account,
+                ...patch,
+                has_password:
+                  patch.password !== undefined
+                    ? patch.password.length > 0
+                    : account.has_password,
+              }
+            : account,
+        ),
       );
     },
     [],
@@ -148,7 +174,6 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
               id: account.id,
               label: account.label,
               email: account.email,
-              // Empty password = "keep the existing one on the backend"
               password: account.password,
             })),
           }),
@@ -167,6 +192,11 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }
   }, [copilotAccounts]);
 
+  // --- Provider settings ---
+  function handleProviderFieldChange(field: keyof AISettings, value: string) {
+    setAiSettings((current) => ({ ...current, [field]: value }));
+  }
+
   function handleAIModelFieldChange(field: keyof AIModelRoles, value: string) {
     setAiSettings((current) => ({
       ...current,
@@ -174,18 +204,44 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }));
   }
 
-  /**
-   * Persist only the crop_model field. Other AISettings fields keep their
-   * stored values via the backend's deep-merge save semantics — the editor
-   * UI does not edit them anymore.
-   */
+  const handleLoadModels = useCallback(async () => {
+    setModelsLoading(true);
+    try {
+      const response = await fetchJson<ApiResponse<{ models: string[] }>>(
+        "/settings/ai/load-models",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            base_url: aiSettings.base_url,
+            api_key: aiSettings.api_key,
+          }),
+        },
+      );
+      const models = response.data?.models ?? [];
+      setAvailableModels(models);
+      if (models.length > 0) {
+        showToast.success(`Đã tải ${models.length} model.`);
+      } else {
+        showToast.custom("Không tìm thấy model nào từ endpoint.");
+      }
+    } catch (reason) {
+      showToast.error(
+        reason instanceof Error ? reason.message : "Không tải được danh sách model.",
+      );
+    } finally {
+      setModelsLoading(false);
+    }
+  }, [aiSettings.base_url, aiSettings.api_key]);
+
   const handleSaveAISettings = useCallback(async () => {
     setAiSettingsSaving(true);
     try {
       const response = await fetchJson<ApiResponse<AISettings>>("/settings/ai", {
         method: "POST",
         body: JSON.stringify({
+          engine_mode: engineMode,
           provider_name: aiSettings.provider_name,
+          provider: aiSettings.provider,
           base_url: aiSettings.base_url,
           api_key: aiSettings.api_key,
           transport_override: aiSettings.transport_override,
@@ -197,7 +253,6 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
         }),
       });
       setAiSettings(normalizeAISettings(response.data));
-      setShowAISettingsModal(false);
       setStatusText("Đã lưu cài đặt AI");
       window.setTimeout(() => setStatusText(STATUS_IDLE), 1600);
     } catch (reason) {
@@ -205,7 +260,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     } finally {
       setAiSettingsSaving(false);
     }
-  }, [aiSettings, setStatusText]);
+  }, [aiSettings, engineMode, setStatusText]);
 
   return {
     showAISettingsModal,
@@ -213,13 +268,20 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     availableModels,
     aiSettingsLoading,
     aiSettingsSaving,
+    modelsLoading,
+    engineMode,
     openAISettingsModal,
     closeAISettingsModal,
+    handleEngineModeChange,
     handleAIModelFieldChange,
+    handleProviderFieldChange,
+    handleLoadModels,
     handleSaveAISettings,
     copilotAccounts,
     copilotAccountsLoading,
     copilotAccountsSaving,
+    showAddAccountPopup,
+    setShowAddAccountPopup,
     handleAddCopilotAccount,
     handleUpdateCopilotAccount,
     handleRemoveCopilotAccount,

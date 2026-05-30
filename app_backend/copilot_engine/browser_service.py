@@ -282,7 +282,8 @@ class CopilotBrowserService:
             if workspace_root:
                 allowed_roots.append((Path(workspace_root) / "data").resolve())
             return any(profile == root or root in profile.parents for root in allowed_roots) or any(
-                parent.name == "profiles" and parent.parent.name == ".narration_pipeline"
+                parent.name == "profiles"
+                and parent.parent.name in {".narration_pipeline", ".narration_engine"}
                 for parent in profile.parents
             )
         except Exception:

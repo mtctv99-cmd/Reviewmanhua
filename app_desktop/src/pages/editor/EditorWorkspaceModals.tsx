@@ -9,6 +9,7 @@ import type {
   AISettings,
   AIModelRoles,
   CopilotAccount,
+  NarrationCallSite,
 } from "./editorTypes";
 import { EditorAISettingsModal } from "./EditorAISettingsModal";
 
@@ -61,6 +62,7 @@ type EditorWorkspaceModalsProps = {
   handleEngineModeChange: (mode: import("./useEditorAISettings").EngineMode) => void;
   handleProviderFieldChange: (field: keyof AISettings, value: string) => void;
   handleAIModelFieldChange: (field: keyof AIModelRoles, value: string) => void;
+  handleCallProfileModelChange: (site: NarrationCallSite, value: string) => void;
   handleLoadModels: () => Promise<void>;
   handleSaveAll: () => Promise<void>;
   copilotAccounts: CopilotAccount[];
@@ -194,6 +196,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     handleEngineModeChange,
     handleProviderFieldChange,
     handleAIModelFieldChange,
+    handleCallProfileModelChange,
     handleLoadModels,
     handleSaveAll,
     copilotAccounts,
@@ -312,6 +315,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         onEngineModeChange={handleEngineModeChange}
         onProviderFieldChange={handleProviderFieldChange}
         onModelFieldChange={handleAIModelFieldChange}
+        onCallProfileModelChange={handleCallProfileModelChange}
         onLoadModels={handleLoadModels}
         onSaveAll={handleSaveAll}
         copilotAccounts={copilotAccounts}

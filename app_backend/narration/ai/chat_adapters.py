@@ -93,8 +93,27 @@ class ProviderChatAdapter:
 
     name = "provider"
 
-    def __init__(self, client: Any) -> None:
+    # Heuristic markers that a model emits hidden ``reasoning_tokens``
+    # before its visible output. When any of these appear in the model id
+    # we widen ``max_tokens`` so the budget covers thinking *and* writing.
+    # Conservative — false positives only cost a slightly larger ceiling
+    # (the API still bills only what the model actually produced).
+    _REASONING_MARKERS = (
+        "gemini-3", "gemini-pro", "gemini-3.1", "gemini-3.5",
+        "thinking", "reasoning", "agentic",
+        "gpt-5", "o1-", "o3-", "o4-",
+    )
+    # Floor for known reasoning models — small reasoning floors burn the
+    # whole budget on the hidden trace and never reach the writer.
+    _REASONING_FLOOR = 4000
+
+    def __init__(self, client: Any, *, default_model: str = "") -> None:
         self._client = client
+        # Per-site CallProfile.model can be empty when the user picks
+        # "Dùng Model chính" in the AI settings UI. Fall back to this
+        # process-wide default before the adapter's last-resort literal,
+        # so the runtime main_model actually flows through.
+        self._default_model = (default_model or "").strip()
 
     @property
     def supports_images(self) -> bool:
@@ -104,14 +123,33 @@ class ProviderChatAdapter:
     def max_images_per_call(self) -> int:
         return 16
 
+    @classmethod
+    def _is_reasoning_model(cls, model: str) -> bool:
+        slug = (model or "").strip().lower()
+        if not slug:
+            return False
+        return any(marker in slug for marker in cls._REASONING_MARKERS)
+
+    @classmethod
+    def _resolve_max_tokens(cls, model: str, requested: int) -> int:
+        """Bump ``max_tokens`` for reasoning models so the hidden chain
+        of thought doesn't eat the whole budget before any visible
+        output is emitted. Non-reasoning models pass through unchanged.
+        """
+        if not cls._is_reasoning_model(model):
+            return max(1, int(requested))
+        return max(int(requested or 0), cls._REASONING_FLOOR)
+
     def complete(self, messages: list[ChatMessage], *, profile: CallProfile) -> ChatResult:
         payload_messages = _to_openai_messages(messages, inline_images=True)
+        chosen_model = (profile.model or self._default_model or "gpt-4o-mini").strip()
+        effective_max_tokens = self._resolve_max_tokens(chosen_model, profile.max_tokens)
         try:
             raw = self._client.chat_completion(
                 payload_messages,
-                model=profile.model or "gpt-4o-mini",
+                model=chosen_model,
                 temperature=profile.temperature,
-                max_tokens=profile.max_tokens,
+                max_tokens=effective_max_tokens,
             )
         except AIProviderError as exc:
             if exc.error_code in {"http_429", "copilot_rate_limited"}:
@@ -121,7 +159,7 @@ class ProviderChatAdapter:
             text=_extract_text(raw),
             raw=raw,
             provider="provider",
-            model=profile.model,
+            model=chosen_model,
             usage=raw.get("usage") if isinstance(raw, dict) else None,
         )
 

@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -30,6 +30,42 @@ class NarrationPipelineSettings(BaseModel):
     stage_pools: dict[str, NarrationStagePoolSettings] = Field(default_factory=dict)
 
 
+class CallProfileSettings(BaseModel):
+    """One narration call site (scene_plan/vision/writer/critic/repair).
+
+    ``model`` empty = use the runtime main_model fallback (resolved at
+    adapter level). Extra fields are tolerated for forward-compat so
+    older renderers can keep posting fields the schema does not name.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    backend: str = "provider"
+    model: str = ""
+    temperature: float = 0.0
+    max_tokens: int = 600
+    fallback: List[str] = Field(default_factory=list)
+
+
+class NarrationEngineV3Settings(BaseModel):
+    """Block stored at ``ai/settings_json.narration_engine_v3``.
+
+    Only ``call_profiles`` is exposed via the modal today; the other
+    knobs (critic_threshold/rounds, RAG, vision_images_per_call) keep
+    their existing defaults and are tolerated as extra so the renderer
+    can round-trip without dropping data.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    executor: str = ""
+    critic_threshold: float = 7.0
+    critic_rounds: int = 3
+    vision_images_per_call: int = 5
+    rag: dict = Field(default_factory=dict)
+    call_profiles: Dict[str, CallProfileSettings] = Field(default_factory=dict)
+
+
 class SaveAISettingsRequest(BaseModel):
     engine_mode: str = "copilot"
     provider_name: str = ""
@@ -42,6 +78,7 @@ class SaveAISettingsRequest(BaseModel):
     reviewer_max_chars: Optional[int] = 180
     memory_rag: MemoryRagSettings = Field(default_factory=MemoryRagSettings)
     narration_pipeline: NarrationPipelineSettings = Field(default_factory=NarrationPipelineSettings)
+    narration_engine_v3: Optional[NarrationEngineV3Settings] = None
     models: AgentModelMapping = Field(default_factory=AgentModelMapping)
 
 

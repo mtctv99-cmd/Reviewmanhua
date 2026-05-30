@@ -4,6 +4,9 @@ import type {
   Frame,
   JobFramePatch,
   MemoryRagSettings,
+  NarrationCallProfile,
+  NarrationCallSite,
+  NarrationEngineV3Settings,
   PipelineState,
   RibbonTab,
   ToolItem,
@@ -33,6 +36,31 @@ export function resolveToolTitle(toolId: string, toolsList: ToolItem[]): string 
   return toolsList.find((t) => t.id === toolId)?.title || TOOL_TITLE_FALLBACK[toolId] || toolId;
 }
 
+/**
+ * Default ``narration_engine_v3.call_profiles`` mirroring the backend's
+ * ``_DEFAULT_PROFILES`` in ``app_backend/narration/ai/settings_resolver.py``.
+ *
+ * ``model: ""`` = "Dùng Model chính" — the runtime main_model fills in via
+ * the adapter's default_model fallback. Vision sticks on Copilot by
+ * default; the others go through the OpenAI-compatible provider.
+ */
+export const DEFAULT_CALL_PROFILES: Record<NarrationCallSite, NarrationCallProfile> = {
+  scene_plan: { backend: "provider", model: "", temperature: 0.2, max_tokens: 1200, fallback: ["copilot"] },
+  vision: { backend: "copilot", model: "copilot", temperature: 0.3, max_tokens: 1500, fallback: ["provider"] },
+  writer: { backend: "provider", model: "", temperature: 0.55, max_tokens: 600, fallback: ["copilot"] },
+  critic: { backend: "provider", model: "", temperature: 0.0, max_tokens: 400, fallback: [] },
+  repair: { backend: "provider", model: "", temperature: 0.5, max_tokens: 400, fallback: ["copilot"] },
+};
+
+export const EMPTY_NARRATION_ENGINE_V3: NarrationEngineV3Settings = {
+  executor: "",
+  critic_threshold: 7.0,
+  critic_rounds: 3,
+  vision_images_per_call: 5,
+  rag: { enabled: true, top_k: 6, deep_top_k: 10, per_scene: true },
+  call_profiles: { ...DEFAULT_CALL_PROFILES },
+};
+
 export const EMPTY_AI_SETTINGS: AISettings = {
   provider: "openai_compatible",
   engine_mode: "copilot",
@@ -49,6 +77,10 @@ export const EMPTY_AI_SETTINGS: AISettings = {
   models: {
     main_model: "gpt-5.4",
     crop_model: "gpt-5-mini",
+  },
+  narration_engine_v3: {
+    ...EMPTY_NARRATION_ENGINE_V3,
+    call_profiles: { ...DEFAULT_CALL_PROFILES },
   },
 };
 
@@ -149,9 +181,93 @@ export function normalizeAISettings(value?: Partial<AISettings> | null): AISetti
       main_model: mainModel,
       crop_model: cropModel,
     },
+    narration_engine_v3: normalizeNarrationEngineV3(value?.narration_engine_v3),
     transport_profile: value?.transport_profile?.trim(),
     transport_profile_label: value?.transport_profile_label?.trim(),
     transport_profile_note: value?.transport_profile_note?.trim(),
+  };
+}
+
+/**
+ * Normalize a single call profile, filling in defaults from the matching
+ * site in DEFAULT_CALL_PROFILES so every required field is present even
+ * when settings.json predates this block.
+ */
+function normalizeCallProfile(
+  site: NarrationCallSite,
+  raw: Partial<NarrationCallProfile> | undefined,
+): NarrationCallProfile {
+  const base = DEFAULT_CALL_PROFILES[site];
+  const fallback = Array.isArray(raw?.fallback)
+    ? raw!.fallback.map((item) => String(item).trim()).filter((item) => item.length > 0)
+    : [...base.fallback];
+  const backend = (raw?.backend ?? "").trim() || base.backend;
+  const model = typeof raw?.model === "string" ? raw.model.trim() : "";
+  const temperature =
+    typeof raw?.temperature === "number" && Number.isFinite(raw.temperature)
+      ? raw.temperature
+      : base.temperature;
+  const maxTokens =
+    typeof raw?.max_tokens === "number" && Number.isFinite(raw.max_tokens)
+      ? Math.max(1, Math.round(raw.max_tokens))
+      : base.max_tokens;
+  return {
+    backend,
+    model,
+    temperature,
+    max_tokens: maxTokens,
+    fallback,
+  };
+}
+
+export function normalizeNarrationEngineV3(
+  value?: Partial<NarrationEngineV3Settings> | null,
+): NarrationEngineV3Settings {
+  const rawProfiles = (value?.call_profiles ?? {}) as Record<
+    string,
+    Partial<NarrationCallProfile> | undefined
+  >;
+  const sites: NarrationCallSite[] = ["scene_plan", "vision", "writer", "critic", "repair"];
+  const callProfiles: Record<string, NarrationCallProfile> = {};
+  for (const site of sites) {
+    callProfiles[site] = normalizeCallProfile(site, rawProfiles[site]);
+  }
+  // Preserve any extra profile keys backend/UI may add later (forward-compat)
+  for (const key of Object.keys(rawProfiles)) {
+    if (!(key in callProfiles)) {
+      callProfiles[key] = normalizeCallProfile(
+        // unknown sites get the writer defaults as a neutral baseline
+        "writer",
+        rawProfiles[key],
+      );
+    }
+  }
+
+  const ragRaw = value?.rag;
+  const rag = ragRaw && typeof ragRaw === "object" && !Array.isArray(ragRaw)
+    ? (ragRaw as Record<string, unknown>)
+    : EMPTY_NARRATION_ENGINE_V3.rag;
+
+  const criticThreshold =
+    typeof value?.critic_threshold === "number" && Number.isFinite(value.critic_threshold)
+      ? value.critic_threshold
+      : EMPTY_NARRATION_ENGINE_V3.critic_threshold;
+  const criticRounds =
+    typeof value?.critic_rounds === "number" && Number.isFinite(value.critic_rounds)
+      ? Math.max(1, Math.round(value.critic_rounds))
+      : EMPTY_NARRATION_ENGINE_V3.critic_rounds;
+  const visionImages =
+    typeof value?.vision_images_per_call === "number" && Number.isFinite(value.vision_images_per_call)
+      ? Math.max(1, Math.round(value.vision_images_per_call))
+      : EMPTY_NARRATION_ENGINE_V3.vision_images_per_call;
+
+  return {
+    executor: typeof value?.executor === "string" ? value.executor : "",
+    critic_threshold: criticThreshold,
+    critic_rounds: criticRounds,
+    vision_images_per_call: visionImages,
+    rag,
+    call_profiles: callProfiles,
   };
 }
 

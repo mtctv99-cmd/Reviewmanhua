@@ -2,12 +2,18 @@ import { useCallback, useState } from "react";
 
 import { fetchJson } from "../../api/client";
 import { showToast } from "../../components/ui";
-import { EMPTY_AI_SETTINGS, STATUS_IDLE, normalizeAISettings } from "./editorUtils";
+import {
+  EMPTY_AI_SETTINGS,
+  STATUS_IDLE,
+  normalizeAISettings,
+  normalizeNarrationEngineV3,
+} from "./editorUtils";
 import type {
   AIModelRoles,
   AISettings,
   ApiResponse,
   CopilotAccount,
+  NarrationCallSite,
 } from "./editorTypes";
 
 type UseEditorAISettingsArgs = {
@@ -204,6 +210,25 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }));
   }
 
+  // Per-site model picker (scene_plan/writer/critic/repair). Empty string =
+  // "Dùng Model chính" — backend adapter falls back to runtime main_model.
+  function handleCallProfileModelChange(site: NarrationCallSite, model: string) {
+    setAiSettings((current) => {
+      const v3 = normalizeNarrationEngineV3(current.narration_engine_v3);
+      const existing = v3.call_profiles[site] ?? v3.call_profiles.writer;
+      return {
+        ...current,
+        narration_engine_v3: {
+          ...v3,
+          call_profiles: {
+            ...v3.call_profiles,
+            [site]: { ...existing, model: model.trim() },
+          },
+        },
+      };
+    });
+  }
+
   const handleLoadModels = useCallback(async () => {
     setModelsLoading(true);
     try {
@@ -250,6 +275,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
           reviewer_max_chars: aiSettings.reviewer_max_chars,
           memory_rag: aiSettings.memory_rag,
           models: { ...aiSettings.models },
+          narration_engine_v3: aiSettings.narration_engine_v3,
         }),
       });
       setAiSettings(normalizeAISettings(response.data));
@@ -280,6 +306,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     closeAISettingsModal,
     handleEngineModeChange,
     handleAIModelFieldChange,
+    handleCallProfileModelChange,
     handleProviderFieldChange,
     handleLoadModels,
     handleSaveAISettings,

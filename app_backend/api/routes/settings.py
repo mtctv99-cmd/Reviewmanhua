@@ -90,7 +90,7 @@ def _validate_ai_settings_payload(payload: SaveAISettingsRequest) -> dict:
     engine_mode = str(payload.engine_mode or "").strip().lower()
     if engine_mode not in {"copilot", "provider"}:
         engine_mode = "copilot"
-    return {
+    out: dict = {
         "provider": "openai_compatible",
         "engine_mode": engine_mode,
         "provider_name": provider_name,
@@ -111,6 +111,14 @@ def _validate_ai_settings_payload(payload: SaveAISettingsRequest) -> dict:
             "crop_model": crop_model,
         },
     }
+    # Per-site model overrides land here. Skip when the renderer hasn't sent
+    # the block (older clients) so we don't wipe call_profiles already on
+    # disk — Settings.save_ai_settings deep-merges, but only when the key
+    # exists in the payload. Sending the block with empty models is fine,
+    # the resolver/adapter falls back to main_model.
+    if payload.narration_engine_v3 is not None:
+        out["narration_engine_v3"] = payload.narration_engine_v3.model_dump()
+    return out
 
 
 def _build_client(ai_settings: dict) -> OpenAICompatibleClient:

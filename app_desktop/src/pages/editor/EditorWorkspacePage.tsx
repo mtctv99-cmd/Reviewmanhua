@@ -211,6 +211,7 @@ export function EditorWorkspacePage({
     closeAISettingsModal,
     handleEngineModeChange,
     handleAIModelFieldChange,
+    handleCallProfileModelChange,
     handleProviderFieldChange,
     handleLoadModels,
     handleSaveAll,
@@ -890,6 +891,7 @@ export function EditorWorkspacePage({
         handleEngineModeChange={handleEngineModeChange}
         handleProviderFieldChange={handleProviderFieldChange}
         handleAIModelFieldChange={handleAIModelFieldChange}
+        handleCallProfileModelChange={handleCallProfileModelChange}
         handleLoadModels={handleLoadModels}
         handleSaveAll={handleSaveAll}
         copilotAccounts={copilotAccounts}

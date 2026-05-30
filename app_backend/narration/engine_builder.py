@@ -40,7 +40,11 @@ def _build_provider_adapter(runtime: dict[str, Any]) -> ProviderChatAdapter | No
         api_key=str(runtime.get("api_key") or "").strip(),
         transport_profile=str(runtime.get("transport_override") or "auto").strip() or "auto",
     )
-    return ProviderChatAdapter(client)
+    # Per-site CallProfile.model can be empty (UI option "Dùng Model chính");
+    # the adapter falls back to this runtime main_model so the user's pick
+    # actually flows through.
+    main_model = str((runtime.get("models") or {}).get("main_model") or "").strip()
+    return ProviderChatAdapter(client, default_model=main_model)
 
 
 def _build_copilot_adapter(project_dir: Path) -> CopilotChatAdapter | None:

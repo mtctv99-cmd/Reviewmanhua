@@ -8,6 +8,7 @@ import type {
   AISettings,
   ApiResponse,
   CopilotAccount,
+  NarrationCallSite,
 } from "./editorTypes";
 import type { EngineMode } from "./useEditorAISettings";
 
@@ -99,6 +100,7 @@ type EditorAISettingsModalProps = {
   onEngineModeChange: (mode: EngineMode) => void;
   onProviderFieldChange: (field: keyof AISettings, value: string) => void;
   onModelFieldChange: (field: keyof AIModelRoles, value: string) => void;
+  onCallProfileModelChange: (site: NarrationCallSite, model: string) => void;
   onLoadModels: () => Promise<void>;
   onSaveAll: () => Promise<void>;
   copilotAccounts: CopilotAccount[];
@@ -124,6 +126,7 @@ export function EditorAISettingsModal({
   onEngineModeChange,
   onProviderFieldChange,
   onModelFieldChange,
+  onCallProfileModelChange,
   onLoadModels,
   onSaveAll,
   copilotAccounts,
@@ -357,6 +360,82 @@ export function EditorAISettingsModal({
             Khi Engine mode = Provider, VisionTool cũng dùng model này nên cần
             chọn loại có vision input.
           </p>
+        </div>
+
+        {renderPerSiteModelPickers(optionList)}
+      </div>
+    );
+  }
+
+  /**
+   * Per-site model overrides for the narration agent. Each site falls back
+   * to "Model chính" when left empty, so default users can ignore this
+   * block entirely. Power users (different model per stage to balance
+   * quality/cost) get the picker without leaving the modal.
+   */
+  function renderPerSiteModelPickers(optionList: string[]) {
+    const v3 = aiSettings.narration_engine_v3;
+    const sites: { key: NarrationCallSite; label: string; hint: string }[] = [
+      {
+        key: "scene_plan",
+        label: "Scene Planner",
+        hint: "Gom frame thành scene (≤5 frame). Cần model JSON ổn định.",
+      },
+      {
+        key: "writer",
+        label: "Writer",
+        hint: "Viết 1 câu narration drama TTS-friendly. Đây là model dùng nhiều nhất.",
+      },
+      {
+        key: "critic",
+        label: "Critic",
+        hint: "Chấm 0-10 và liệt kê issue. Cần model strict, ít hallucinate.",
+      },
+      {
+        key: "repair",
+        label: "Repair",
+        hint: "Sửa câu theo issue critic. Thường dùng cùng model với Writer.",
+      },
+    ];
+
+    return (
+      <div className="input-group-modern" style={{ marginTop: 16 }}>
+        <label>Model theo từng bước (tùy chỉnh nâng cao)</label>
+        <p className="ai-settings-memory-hint" style={{ marginBottom: 8 }}>
+          Để trống = "Dùng Model chính". Vision có toggle Engine ở tab đầu nên
+          không liệt kê ở đây.
+        </p>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          {sites.map((site) => {
+            const profile = v3.call_profiles[site.key];
+            const currentModel = profile?.model ?? "";
+            const id = `provider-callsite-${site.key}`;
+            return (
+              <div key={site.key}>
+                <label htmlFor={id} style={{ fontSize: 13, fontWeight: 500 }}>
+                  {site.label}
+                </label>
+                <select
+                  id={id}
+                  className="modern-select"
+                  value={optionList.length === 0 ? "" : currentModel}
+                  onChange={(e) => onCallProfileModelChange(site.key, e.target.value)}
+                  disabled={formBusy || optionList.length === 0}
+                  style={{ width: "100%" }}
+                >
+                  <option value="">— Dùng Model chính —</option>
+                  {optionList.map((modelName) => (
+                    <option key={`${site.key}-${modelName}`} value={modelName}>
+                      {modelName}
+                    </option>
+                  ))}
+                </select>
+                <p className="ai-settings-memory-hint" style={{ fontSize: 11, marginTop: 4 }}>
+                  {site.hint}
+                </p>
+              </div>
+            );
+          })}
         </div>
       </div>
     );

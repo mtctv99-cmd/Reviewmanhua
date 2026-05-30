@@ -150,15 +150,44 @@ def get_omnivoice_model(*, model_repo: str | None = None) -> Any:
         device = _pick_torch_device()
         repo = model_repo or _DEFAULT_MODEL_REPO
         logger.info("omnivoice_load_start repo=%s device=%s", repo, device)
-        # OmniVoice's constructor signature has changed between releases; we
-        # try the documented kwarg shape first and fall back to a no-arg ctor.
-        try:
-            instance = cls(model_repo=repo, device=device)
-        except TypeError:
+
+        # OmniVoice is published on the HF Hub and inherits from
+        # transformers.PreTrainedModel — the canonical entry point is
+        # from_pretrained(repo). Older / community forks may still expose a
+        # plain ``OmniVoice(config)`` constructor instead, so we fall back to
+        # building it manually only when from_pretrained is missing.
+        instance = None
+        if hasattr(cls, "from_pretrained"):
             try:
-                instance = cls(device=device)
-            except TypeError:
-                instance = cls()
+                instance = cls.from_pretrained(repo)
+            except Exception as exc:
+                raise OmniVoiceUnavailable(
+                    f"OmniVoice.from_pretrained({repo!r}) failed: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+        else:
+            try:
+                from omnivoice.models.omnivoice import OmniVoiceConfig  # type: ignore
+            except Exception as exc:
+                raise OmniVoiceUnavailable(
+                    "OmniVoice has no from_pretrained and OmniVoiceConfig is "
+                    f"not importable: {exc}"
+                ) from exc
+            instance = cls(OmniVoiceConfig())
+
+        # Move weights onto the picked device (cuda/mps/cpu). Failures are
+        # non-fatal — the model still runs on whatever device transformers
+        # placed it on.
+        try:
+            instance = instance.to(device)
+        except Exception as exc:  # pragma: no cover - device-specific
+            logger.warning("omnivoice_to_device_failed device=%s err=%s", device, exc)
+
+        try:
+            instance.eval()
+        except Exception:
+            pass
+
         _MODEL_INSTANCE = instance
         logger.info("omnivoice_load_done repo=%s device=%s", repo, device)
         return instance
@@ -186,17 +215,24 @@ def _model_generate(
 ) -> Any:
     """Call ``OmniVoice.generate`` with the kwarg shape upstream uses.
 
-    Returns whatever the model returns (typically a torch tensor or a list of
-    tensors at ``model.sampling_rate``). Caller is responsible for writing
-    audio to disk via ``_audio_to_wav``.
+    OmniVoice exposes inference knobs via :class:`OmniVoiceGenerationConfig`
+    rather than as flat kwargs, so we build one here. Returns whatever the
+    model returns (typically a list of torch tensors at
+    ``model.sampling_rate``). Caller is responsible for writing audio to disk
+    via ``_audio_to_wav``.
     """
+    from omnivoice.models.omnivoice import OmniVoiceGenerationConfig  # type: ignore
+
+    gen_config = OmniVoiceGenerationConfig(
+        num_step=int(num_step),
+        guidance_scale=float(guidance_scale),
+    )
     return model.generate(
         text=text,
         language=language if language and language.lower() != "auto" else None,
         ref_audio=str(ref_audio) if ref_audio else None,
         ref_text=ref_text or None,
-        num_step=int(num_step),
-        guidance_scale=float(guidance_scale),
+        generation_config=gen_config,
     )
 
 

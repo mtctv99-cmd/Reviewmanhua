@@ -504,14 +504,13 @@ class TtsService:
     async def _synth_omnivoice(self, text: str, out_path: Path, ra: str, rt: str) -> None:
         await asyncio.to_thread(
             synthesize_omnivoice_to_mp3,
-            gen_text=text,
-            ref_audio_path=ra,
+            text=text,
+            out_path=out_path,
+            ref_audio=ra,
             ref_text=rt,
-            out_mp3=out_path,
             language=OMNIVOICE_DEFAULT_LANGUAGE,
             num_step=self._omnivoice_num_step,
             guidance_scale=self._omnivoice_guidance_scale,
-            timeout_sec=DEFAULT_F5_SYNTH_TIMEOUT_SEC,
         )
 
     async def _synth_selected_engine(

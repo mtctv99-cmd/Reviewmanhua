@@ -54,8 +54,13 @@ type EditorWorkspaceModalsProps = {
   availableModels: string[];
   aiSettingsLoading: boolean;
   aiSettingsSaving: boolean;
+  modelsLoading: boolean;
+  engineMode: import("./useEditorAISettings").EngineMode;
+  handleEngineModeChange: (mode: import("./useEditorAISettings").EngineMode) => void;
+  handleProviderFieldChange: (field: keyof AISettings, value: string) => void;
   handleAIModelFieldChange: (field: keyof AIModelRoles, value: string) => void;
-  handleSaveAISettings: () => Promise<void>;
+  handleLoadModels: () => Promise<void>;
+  handleSaveAll: () => Promise<void>;
   copilotAccounts: CopilotAccount[];
   copilotAccountsLoading: boolean;
   copilotAccountsSaving: boolean;
@@ -65,7 +70,6 @@ type EditorWorkspaceModalsProps = {
     patch: Partial<Pick<CopilotAccount, "label" | "email" | "password">>,
   ) => void;
   handleRemoveCopilotAccount: (id: string) => void;
-  handleSaveCopilotAccounts: () => Promise<void>;
   frameDeletePending: number | null;
   setFrameDeletePending: React.Dispatch<React.SetStateAction<number | null>>;
   confirmDeleteFrame: () => Promise<void>;
@@ -183,15 +187,19 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     availableModels,
     aiSettingsLoading,
     aiSettingsSaving,
+    modelsLoading,
+    engineMode,
+    handleEngineModeChange,
+    handleProviderFieldChange,
     handleAIModelFieldChange,
-    handleSaveAISettings,
+    handleLoadModels,
+    handleSaveAll,
     copilotAccounts,
     copilotAccountsLoading,
     copilotAccountsSaving,
     handleAddCopilotAccount,
     handleUpdateCopilotAccount,
     handleRemoveCopilotAccount,
-    handleSaveCopilotAccounts,
     frameDeletePending,
     setFrameDeletePending,
     confirmDeleteFrame,
@@ -297,15 +305,19 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         availableModels={availableModels}
         aiSettingsLoading={aiSettingsLoading}
         aiSettingsSaving={aiSettingsSaving}
+        modelsLoading={modelsLoading}
+        engineMode={engineMode}
+        onEngineModeChange={handleEngineModeChange}
+        onProviderFieldChange={handleProviderFieldChange}
         onModelFieldChange={handleAIModelFieldChange}
-        onSave={() => void handleSaveAISettings()}
+        onLoadModels={handleLoadModels}
+        onSaveAll={handleSaveAll}
         copilotAccounts={copilotAccounts}
         copilotAccountsLoading={copilotAccountsLoading}
         copilotAccountsSaving={copilotAccountsSaving}
         onAddCopilotAccount={handleAddCopilotAccount}
         onUpdateCopilotAccount={handleUpdateCopilotAccount}
         onRemoveCopilotAccount={handleRemoveCopilotAccount}
-        onSaveCopilotAccounts={() => void handleSaveCopilotAccounts()}
       />
 
       <ConfirmModal

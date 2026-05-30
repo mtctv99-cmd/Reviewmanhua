@@ -134,7 +134,7 @@
 }
 
 .ai-settings-popup {
-  max-width: min(var(--modal-max-md), calc(100vw - 48px));
+  max-width: min(var(--modal-max-lg, 920px), calc(100vw - 48px));
   /* Giúp control trong modal (kể cả popup select) bám theme tối */
   color-scheme: dark;
 }
@@ -145,6 +145,149 @@
 
 .ai-settings-body {
   gap: 14px;
+}
+
+/* Sidebar tab layout */
+.ai-settings-tabs {
+  display: grid;
+  grid-template-columns: 180px 1fr;
+  gap: 16px;
+  min-height: 460px;
+}
+
+.ai-settings-tab-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border-right: 1px solid var(--surface-border, rgba(255, 255, 255, 0.08));
+}
+
+.ai-settings-tab-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary, #b6ada1);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ai-settings-tab-button:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.04));
+  color: var(--text-primary, #f3efe9);
+}
+
+.ai-settings-tab-button[aria-selected="true"] {
+  background: var(--surface-elevated, rgba(255, 255, 255, 0.06));
+  border-color: var(--surface-border, rgba(255, 255, 255, 0.1));
+  color: var(--text-primary, #f3efe9);
+}
+
+.ai-settings-tab-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-muted, rgba(255, 255, 255, 0.08));
+  color: var(--text-secondary, #b6ada1);
+  min-width: 20px;
+  text-align: center;
+}
+
+.ai-settings-tab-button[aria-selected="true"] .ai-settings-tab-badge {
+  background: var(--accent, #b08947);
+  color: var(--accent-ink, #1a1714);
+}
+
+.ai-settings-tab-content {
+  padding: 4px 4px 4px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  max-height: 60vh;
+}
+
+.ai-settings-tab-content h3 {
+  margin: 0 0 4px 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary, #f3efe9);
+}
+
+.ai-settings-tab-content > section + section {
+  padding-top: 12px;
+  border-top: 1px solid var(--surface-border, rgba(255, 255, 255, 0.06));
+}
+
+/* Engine mode radio cards */
+.engine-mode-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.engine-mode-card {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 12px;
+  border: 1px solid var(--surface-border, rgba(255, 255, 255, 0.08));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface, rgba(255, 255, 255, 0.02));
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.engine-mode-card:hover {
+  border-color: var(--surface-border-strong, rgba(255, 255, 255, 0.16));
+}
+
+.engine-mode-card[data-selected="true"] {
+  border-color: var(--accent, #b08947);
+  background: var(--accent-soft, rgba(176, 137, 71, 0.08));
+}
+
+.engine-mode-card input[type="radio"] {
+  margin: 3px 0 0 0;
+  flex-shrink: 0;
+}
+
+.engine-mode-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.engine-mode-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary, #f3efe9);
+}
+
+.engine-mode-card-desc {
+  font-size: 12px;
+  color: var(--text-secondary, #b6ada1);
+  line-height: 1.5;
+}
+
+.engine-mode-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 11px;
+  color: var(--text-tertiary, #9b9082);
+  margin-top: 2px;
 }
 
 .ai-settings-mode-group {

@@ -262,6 +262,12 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }
   }, [aiSettings, engineMode, setStatusText]);
 
+  // Single-button save: batch AI settings + Copilot accounts in one click so
+  // the modal footer has one obvious primary action.
+  const handleSaveAll = useCallback(async () => {
+    await Promise.all([handleSaveAISettings(), handleSaveCopilotAccounts()]);
+  }, [handleSaveAISettings, handleSaveCopilotAccounts]);
+
   return {
     showAISettingsModal,
     aiSettings,
@@ -277,6 +283,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     handleProviderFieldChange,
     handleLoadModels,
     handleSaveAISettings,
+    handleSaveAll,
     copilotAccounts,
     copilotAccountsLoading,
     copilotAccountsSaving,

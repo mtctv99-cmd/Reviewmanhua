@@ -2,7 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 
 import { Button, Modal } from "../../components/ui";
 import { fetchJson } from "../../api/client";
-import type { AIModelRoles, AISettings, ApiResponse, CopilotAccount } from "./editorTypes";
+import type {
+  AIModelRoles,
+  AISettings,
+  ApiResponse,
+  CopilotAccount,
+} from "./editorTypes";
+import type { EngineMode } from "./useEditorAISettings";
 
 type NarrationStyleResponse = {
   narrator_style: string;
@@ -49,24 +55,36 @@ const GENRE_LABELS: Record<string, string> = {
 };
 
 const MODE_LABELS: Record<string, string> = {
-  scene_beat: "Scene-beat (gộp 3–5 khung thành 1 beat)",
+  scene_beat: "Scene-beat (gộp 3-5 khung thành 1 beat)",
   per_frame: "Per-frame (mỗi khung 1 câu, cũ)",
 };
 
+type TabKey = "engine" | "provider" | "copilot" | "style" | "crop";
+
+const TABS: { key: TabKey; label: string }[] = [
+  { key: "engine", label: "Engine" },
+  { key: "provider", label: "Provider" },
+  { key: "copilot", label: "Copilot" },
+  { key: "style", label: "Phong cách" },
+  { key: "crop", label: "Crop" },
+];
+
 /**
- * AI Settings modal — streaming-pipeline edition.
+ * AI Settings modal — Narration Engine v3 edition.
  *
- * The narration pipeline now runs entirely on the Copilot browser pool
- * (Vision / Summary / Writer rotate through accounts), so the legacy
- * "Connection / Model / Memory-RAG / Reviewer length" sections from the
- * OpenAI-Compatible era no longer shape pipeline behaviour. They have
- * been removed; this modal exposes only the two surfaces that still
- * affect runtime:
+ * Sidebar tabs split the surface into 5 focused panels so the modal stays
+ * shallow and the user always knows what each section saves:
  *
- * - **Tài khoản Copilot**: list of accounts the streaming pipeline
- *   round-robins across the 3 pools.
- * - **Model crop**: the model the standalone Crop tool uses; kept here
- *   because that tool still talks to an OpenAI-compatible endpoint.
+ * - Engine: copilot vs provider as primary backend (top-level engine_mode).
+ * - Provider: base_url / api_key / load models / role-to-model mapping.
+ * - Copilot: account list (round-robin pool, vision tool default backend).
+ * - Phong cách: narrator_style / genre / narration_mode / critic toggle.
+ * - Crop: standalone Crop tool's model — kept separate because it does NOT
+ *   feed into the narration agent.
+ *
+ * Footer has one primary "Lưu tất cả" button that batches AI settings +
+ * Copilot accounts saves in parallel. Style has its own Save inside the
+ * tab because it goes to a different endpoint with a different payload.
  */
 type EditorAISettingsModalProps = {
   open: boolean;
@@ -75,8 +93,13 @@ type EditorAISettingsModalProps = {
   availableModels: string[];
   aiSettingsLoading: boolean;
   aiSettingsSaving: boolean;
+  modelsLoading: boolean;
+  engineMode: EngineMode;
+  onEngineModeChange: (mode: EngineMode) => void;
+  onProviderFieldChange: (field: keyof AISettings, value: string) => void;
   onModelFieldChange: (field: keyof AIModelRoles, value: string) => void;
-  onSave: () => void;
+  onLoadModels: () => Promise<void>;
+  onSaveAll: () => Promise<void>;
   copilotAccounts: CopilotAccount[];
   copilotAccountsLoading: boolean;
   copilotAccountsSaving: boolean;
@@ -86,7 +109,6 @@ type EditorAISettingsModalProps = {
     patch: Partial<Pick<CopilotAccount, "label" | "email" | "password">>,
   ) => void;
   onRemoveCopilotAccount: (id: string) => void;
-  onSaveCopilotAccounts: () => void;
 };
 
 export function EditorAISettingsModal({
@@ -96,16 +118,24 @@ export function EditorAISettingsModal({
   availableModels,
   aiSettingsLoading,
   aiSettingsSaving,
+  modelsLoading,
+  engineMode,
+  onEngineModeChange,
+  onProviderFieldChange,
   onModelFieldChange,
-  onSave,
+  onLoadModels,
+  onSaveAll,
   copilotAccounts,
   copilotAccountsLoading,
   copilotAccountsSaving,
   onAddCopilotAccount,
   onUpdateCopilotAccount,
   onRemoveCopilotAccount,
-  onSaveCopilotAccounts,
 }: EditorAISettingsModalProps) {
+  const [activeTab, setActiveTab] = useState<TabKey>("engine");
+
+  // Narration style is fetched + saved through its own endpoint. Keeping it
+  // local to the modal avoids bloating the global AI settings hook.
   const [styleState, setStyleState] = useState<NarrationStyleResponse | null>(null);
   const [styleLoading, setStyleLoading] = useState(false);
   const [styleSaving, setStyleSaving] = useState(false);
@@ -183,57 +213,168 @@ export function EditorAISettingsModal({
     return [normalizedCurrent, ...baseOptions];
   }
 
-  function renderCropModelField() {
-    const currentValue = aiSettings.models.crop_model;
-    const optionList = getModelSelectOptions(currentValue);
-    const selectDisabled = aiSettingsLoading || aiSettingsSaving;
+  const formBusy = aiSettingsLoading || aiSettingsSaving || copilotAccountsSaving;
 
+  function renderEngineTab() {
     return (
-      <div className="input-group-modern">
-        <label htmlFor="ai-model-crop_model">Model crop</label>
-        <select
-          id="ai-model-crop_model"
-          className="modern-select"
-          value={optionList.length === 0 ? "" : currentValue}
-          onChange={(event) => onModelFieldChange("crop_model", event.target.value)}
-          disabled={selectDisabled}
-        >
-          {optionList.length === 0 ? (
-            <option value="">Nhập tay nếu provider crop chưa kết nối</option>
-          ) : (
-            <>
-              {!currentValue.trim() ? <option value="">Chọn model</option> : null}
-              {optionList.map((modelName) => (
-                <option key={`crop-${modelName}`} value={modelName}>
-                  {modelName}
-                </option>
-              ))}
-            </>
-          )}
-        </select>
+      <div>
+        <h3>Engine mode</h3>
         <p className="ai-settings-memory-hint">
-          Chỉ ảnh hưởng tới Crop tool độc lập. Pipeline narration không dùng
-          model này; nó chạy qua tài khoản Copilot bên dưới.
+          Quyết định backend mặc định cho VisionTool. Các call site khác
+          (writer, critic, repair) luôn dùng provider OpenAI-compatible.
         </p>
+        <div className="engine-mode-list">
+          <label
+            className="engine-mode-card"
+            data-selected={engineMode === "copilot"}
+          >
+            <input
+              type="radio"
+              name="engine-mode"
+              checked={engineMode === "copilot"}
+              onChange={() => onEngineModeChange("copilot")}
+              disabled={formBusy}
+            />
+            <div className="engine-mode-card-body">
+              <span className="engine-mode-card-title">
+                Copilot Vision (khuyến nghị)
+              </span>
+              <span className="engine-mode-card-desc">
+                Vision: Copilot · 5 ảnh/lần, đọc bảng tên tốt, miễn phí.
+                Writer/Critic/Repair: Provider.
+              </span>
+              <div className="engine-mode-card-meta">
+                <span>Tốt cho dự án dài</span>
+                <span>Cần ít nhất 1 tài khoản Copilot</span>
+              </div>
+            </div>
+          </label>
+
+          <label
+            className="engine-mode-card"
+            data-selected={engineMode === "provider"}
+          >
+            <input
+              type="radio"
+              name="engine-mode"
+              checked={engineMode === "provider"}
+              onChange={() => onEngineModeChange("provider")}
+              disabled={formBusy}
+            />
+            <div className="engine-mode-card-body">
+              <span className="engine-mode-card-title">Provider only</span>
+              <span className="engine-mode-card-desc">
+                Mọi call (vision + text + critic) đi qua provider OpenAI-compatible.
+                Copilot dùng làm fallback khi 429.
+              </span>
+              <div className="engine-mode-card-meta">
+                <span>Cần API key + model hỗ trợ vision</span>
+                <span>Tốc độ đều, có thể tốn quota</span>
+              </div>
+            </div>
+          </label>
+        </div>
       </div>
     );
   }
 
-  function renderCopilotAccounts() {
+  function renderProviderTab() {
+    const optionList = getModelSelectOptions(aiSettings.models.main_model);
+    return (
+      <div>
+        <h3>Provider OpenAI-compatible</h3>
+        <p className="ai-settings-memory-hint">
+          Endpoint backend cho writer / critic / repair (và vision nếu Engine
+          mode = Provider). Phải hỗ trợ chat/completions + vision input.
+        </p>
+
+        <div className="input-group-modern">
+          <label htmlFor="provider-base-url">Base URL</label>
+          <input
+            id="provider-base-url"
+            type="url"
+            placeholder="http://localhost:20128/v1"
+            value={aiSettings.base_url}
+            onChange={(e) => onProviderFieldChange("base_url", e.target.value)}
+            disabled={formBusy}
+            autoComplete="off"
+          />
+        </div>
+
+        <div className="input-group-modern">
+          <label htmlFor="provider-api-key">API key</label>
+          <input
+            id="provider-api-key"
+            type="password"
+            placeholder="sk-..."
+            value={aiSettings.api_key}
+            onChange={(e) => onProviderFieldChange("api_key", e.target.value)}
+            disabled={formBusy}
+            autoComplete="new-password"
+          />
+        </div>
+
+        <div className="input-group-modern">
+          <label htmlFor="provider-main-model">Model chính (writer/critic)</label>
+          <div style={{ display: "flex", gap: 8, alignItems: "stretch" }}>
+            <select
+              id="provider-main-model"
+              className="modern-select"
+              value={optionList.length === 0 ? "" : aiSettings.models.main_model}
+              onChange={(e) => onModelFieldChange("main_model", e.target.value)}
+              disabled={formBusy || optionList.length === 0}
+              style={{ flex: 1 }}
+            >
+              {optionList.length === 0 ? (
+                <option value="">Bấm "Tải model" để lấy danh sách</option>
+              ) : (
+                <>
+                  {!aiSettings.models.main_model.trim() ? (
+                    <option value="">Chọn model</option>
+                  ) : null}
+                  {optionList.map((modelName) => (
+                    <option key={`main-${modelName}`} value={modelName}>
+                      {modelName}
+                    </option>
+                  ))}
+                </>
+              )}
+            </select>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void onLoadModels()}
+              disabled={formBusy || modelsLoading || !aiSettings.base_url.trim()}
+              loading={modelsLoading}
+            >
+              Tải model
+            </Button>
+          </div>
+          <p className="ai-settings-memory-hint">
+            Model này dùng cho ScenePlanner, WriterTool, CriticTool, RepairTool.
+            Khi Engine mode = Provider, VisionTool cũng dùng model này nên cần
+            chọn loại có vision input.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  function renderCopilotTab() {
     const formDisabled = copilotAccountsLoading || copilotAccountsSaving;
     return (
-      <div className="copilot-accounts-panel">
+      <div>
+        <h3>Tài khoản Copilot</h3>
         <p className="ai-settings-memory-hint">
-          Pipeline streaming dùng các tài khoản Copilot này luân phiên cho 3 pool
-          (Vision / Summary / Writer). Có 1 tài khoản: cả 3 pool dùng chung. Có
-          nhiều tài khoản: phân phối round-robin để tránh rate-limit chung.
-          Email/mật khẩu để trống cũng được. Lần đầu pool sẽ mở browser cho bạn
-          đăng nhập tay rồi cookie được lưu lại.
+          Pool round-robin cho VisionTool khi Engine = Copilot, hoặc fallback
+          khi Engine = Provider gặp 429. Lần đầu mỗi tài khoản sẽ mở browser
+          để bạn đăng nhập tay rồi cookie được cache.
         </p>
 
         {copilotAccounts.length === 0 ? (
           <div className="copilot-accounts-empty">
-            <p>Chưa có tài khoản nào. Thêm ít nhất 1 tài khoản để chạy pipeline.</p>
+            <p>Chưa có tài khoản nào. Thêm ít nhất 1 tài khoản nếu Engine = Copilot.</p>
           </div>
         ) : (
           <ul className="copilot-accounts-list">
@@ -281,7 +422,8 @@ export function EditorAISettingsModal({
                       Mật khẩu
                       {account.has_password && !account.password ? (
                         <span className="copilot-account-row__hint">
-                          {" "}(đã lưu, để trống nếu không đổi)
+                          {" "}
+                          (đã lưu, để trống nếu không đổi)
                         </span>
                       ) : null}
                     </label>
@@ -316,18 +458,174 @@ export function EditorAISettingsModal({
           >
             + Thêm tài khoản
           </Button>
-          <Button
-            type="button"
-            variant="primary"
-            onClick={onSaveCopilotAccounts}
-            disabled={formDisabled || copilotAccounts.length === 0}
-            loading={copilotAccountsSaving}
-          >
-            Lưu tài khoản
-          </Button>
         </div>
       </div>
     );
+  }
+
+  function renderStyleTab() {
+    if (styleLoading || !styleState) {
+      return (
+        <div>
+          <h3>Phong cách kể chuyện</h3>
+          <p className="ai-settings-memory-hint">Đang tải…</p>
+        </div>
+      );
+    }
+    return (
+      <div>
+        <h3>Phong cách kể chuyện</h3>
+        <p className="ai-settings-memory-hint">
+          WriterTool dùng preset bên dưới chọn giọng kể; genre nudge mật độ lời
+          (action thưa hơn drama). Lưu phong cách bằng nút riêng vì nó đi qua
+          endpoint khác (/settings/narration-style).
+        </p>
+        <div className="narration-style-panel">
+          <div className="input-group-modern">
+            <label htmlFor="narration-style-preset">
+              Giọng kể (narrator_style)
+            </label>
+            <select
+              id="narration-style-preset"
+              className="modern-select"
+              value={styleState.narrator_style}
+              onChange={(e) => patchStyle({ narrator_style: e.target.value })}
+              disabled={styleSaving}
+            >
+              {styleState.allowed_narrator_styles.map((id) => (
+                <option key={`style-${id || "default"}`} value={id}>
+                  {STYLE_LABELS[id]?.label ?? id}
+                </option>
+              ))}
+            </select>
+            <p className="ai-settings-memory-hint">Ví dụ: {styleSample}</p>
+          </div>
+
+          <div className="input-group-modern">
+            <label htmlFor="narration-genre">Genre</label>
+            <select
+              id="narration-genre"
+              className="modern-select"
+              value={styleState.genre}
+              onChange={(e) => patchStyle({ genre: e.target.value })}
+              disabled={styleSaving}
+            >
+              {styleState.allowed_genres.map((id) => (
+                <option key={`genre-${id || "auto"}`} value={id}>
+                  {GENRE_LABELS[id] ?? id}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="input-group-modern">
+            <label htmlFor="narration-mode">Chế độ narration</label>
+            <select
+              id="narration-mode"
+              className="modern-select"
+              value={styleState.narration_mode}
+              onChange={(e) => patchStyle({ narration_mode: e.target.value })}
+              disabled={styleSaving}
+            >
+              {styleState.allowed_narration_modes.map((id) => (
+                <option key={`mode-${id}`} value={id}>
+                  {MODE_LABELS[id] ?? id}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <label className="ai-settings-checkbox">
+            <input
+              type="checkbox"
+              checked={styleState.critic_enabled}
+              onChange={(e) => patchStyle({ critic_enabled: e.target.checked })}
+              disabled={styleSaving}
+            />
+            <span>
+              Bật CriticTool (review &amp; rewrite frame yếu cho tới khi đạt
+              ngưỡng điểm)
+            </span>
+          </label>
+
+          {styleError ? (
+            <p
+              className="ai-settings-memory-hint"
+              style={{ color: "var(--error)" }}
+            >
+              {styleError}
+            </p>
+          ) : null}
+
+          <div className="copilot-accounts-actions">
+            <Button
+              type="button"
+              variant="primary"
+              onClick={() => void handleSaveNarrationStyle()}
+              disabled={styleSaving}
+              loading={styleSaving}
+            >
+              Lưu phong cách
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  function renderCropTab() {
+    const currentValue = aiSettings.models.crop_model;
+    const optionList = getModelSelectOptions(currentValue);
+    return (
+      <div>
+        <h3>Crop tool</h3>
+        <p className="ai-settings-memory-hint">
+          Chỉ ảnh hưởng tới Crop tool độc lập trong editor. KHÔNG dùng trong
+          narration agent — pipeline narration đi qua Engine + Provider hoặc
+          Copilot ở các tab trên.
+        </p>
+        <div className="input-group-modern">
+          <label htmlFor="ai-model-crop_model">Model crop</label>
+          <select
+            id="ai-model-crop_model"
+            className="modern-select"
+            value={optionList.length === 0 ? "" : currentValue}
+            onChange={(event) => onModelFieldChange("crop_model", event.target.value)}
+            disabled={formBusy}
+          >
+            {optionList.length === 0 ? (
+              <option value="">Tải model ở tab Provider trước</option>
+            ) : (
+              <>
+                {!currentValue.trim() ? <option value="">Chọn model</option> : null}
+                {optionList.map((modelName) => (
+                  <option key={`crop-${modelName}`} value={modelName}>
+                    {modelName}
+                  </option>
+                ))}
+              </>
+            )}
+          </select>
+        </div>
+      </div>
+    );
+  }
+
+  function renderActiveTab() {
+    switch (activeTab) {
+      case "engine":
+        return renderEngineTab();
+      case "provider":
+        return renderProviderTab();
+      case "copilot":
+        return renderCopilotTab();
+      case "style":
+        return renderStyleTab();
+      case "crop":
+        return renderCropTab();
+      default:
+        return null;
+    }
   }
 
   return (
@@ -354,125 +652,39 @@ export function EditorAISettingsModal({
       </div>
 
       <div className="modal-body ai-settings-body">
-        <section className="settings-section-card">
-          <div className="settings-section-head">
-            <div>
-              <h3>Tài khoản Copilot</h3>
-              <p>
-                Danh sách tài khoản dùng cho streaming pipeline (Vision /
-                Summary / Writer). Lưu riêng với cài đặt model.
-              </p>
-            </div>
-          </div>
-          {renderCopilotAccounts()}
-        </section>
-
-        <section className="settings-section-card">
-          <div className="settings-section-head">
-            <div>
-              <h3>Phong cách kể chuyện</h3>
-              <p>
-                Pool_W dùng preset bên dưới để chọn giọng kể; genre nudge mật độ
-                lời (action sẽ thưa hơn drama). Đổi xong nhớ bấm "Lưu phong cách".
-              </p>
-            </div>
-          </div>
-          {styleLoading || !styleState ? (
-            <p className="ai-settings-memory-hint">Đang tải…</p>
-          ) : (
-            <div className="narration-style-panel">
-              <div className="input-group-modern">
-                <label htmlFor="narration-style-preset">Giọng kể (narrator_style)</label>
-                <select
-                  id="narration-style-preset"
-                  className="modern-select"
-                  value={styleState.narrator_style}
-                  onChange={(e) => patchStyle({ narrator_style: e.target.value })}
-                  disabled={styleSaving}
-                >
-                  {styleState.allowed_narrator_styles.map((id) => (
-                    <option key={`style-${id || "default"}`} value={id}>
-                      {STYLE_LABELS[id]?.label ?? id}
-                    </option>
-                  ))}
-                </select>
-                <p className="ai-settings-memory-hint">Ví dụ: {styleSample}</p>
-              </div>
-
-              <div className="input-group-modern">
-                <label htmlFor="narration-genre">Genre</label>
-                <select
-                  id="narration-genre"
-                  className="modern-select"
-                  value={styleState.genre}
-                  onChange={(e) => patchStyle({ genre: e.target.value })}
-                  disabled={styleSaving}
-                >
-                  {styleState.allowed_genres.map((id) => (
-                    <option key={`genre-${id || "auto"}`} value={id}>
-                      {GENRE_LABELS[id] ?? id}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="input-group-modern">
-                <label htmlFor="narration-mode">Chế độ narration</label>
-                <select
-                  id="narration-mode"
-                  className="modern-select"
-                  value={styleState.narration_mode}
-                  onChange={(e) => patchStyle({ narration_mode: e.target.value })}
-                  disabled={styleSaving}
-                >
-                  {styleState.allowed_narration_modes.map((id) => (
-                    <option key={`mode-${id}`} value={id}>
-                      {MODE_LABELS[id] ?? id}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <label className="ai-settings-checkbox">
-                <input
-                  type="checkbox"
-                  checked={styleState.critic_enabled}
-                  onChange={(e) => patchStyle({ critic_enabled: e.target.checked })}
-                  disabled={styleSaving}
-                />
-                <span>Bật Narrative Critic (Pool_C review &amp; rewrite frame yếu)</span>
-              </label>
-
-              {styleError ? (
-                <p className="ai-settings-memory-hint" style={{ color: "var(--error)" }}>
-                  {styleError}
-                </p>
-              ) : null}
-
-              <div className="copilot-accounts-actions">
-                <Button
+        <div className="ai-settings-tabs">
+          <div
+            className="ai-settings-tab-list"
+            role="tablist"
+            aria-label="Các nhóm cài đặt AI"
+          >
+            {TABS.map((tab) => {
+              const badge =
+                tab.key === "copilot" && copilotAccounts.length > 0
+                  ? String(copilotAccounts.length)
+                  : null;
+              return (
+                <button
+                  key={tab.key}
+                  role="tab"
                   type="button"
-                  variant="primary"
-                  onClick={() => void handleSaveNarrationStyle()}
-                  disabled={styleSaving}
-                  loading={styleSaving}
+                  aria-selected={activeTab === tab.key}
+                  className="ai-settings-tab-button"
+                  onClick={() => setActiveTab(tab.key)}
                 >
-                  Lưu phong cách
-                </Button>
-              </div>
-            </div>
-          )}
-        </section>
-
-        <section className="settings-section-card">
-          <div className="settings-section-head">
-            <div>
-              <h3>Crop tool</h3>
-              <p>Chỉ ảnh hưởng tool crop độc lập trong editor.</p>
-            </div>
+                  <span>{tab.label}</span>
+                  {badge ? (
+                    <span className="ai-settings-tab-badge">{badge}</span>
+                  ) : null}
+                </button>
+              );
+            })}
           </div>
-          {renderCropModelField()}
-        </section>
+
+          <div className="ai-settings-tab-content" role="tabpanel">
+            {renderActiveTab()}
+          </div>
+        </div>
 
         <div className="modal-footer">
           <Button
@@ -484,12 +696,12 @@ export function EditorAISettingsModal({
           </Button>
           <Button
             variant="primary"
-            onClick={onSave}
-            disabled={aiSettingsLoading || aiSettingsSaving}
-            loading={aiSettingsSaving}
-            title="Lưu cài đặt model crop"
+            onClick={() => void onSaveAll()}
+            disabled={aiSettingsLoading || aiSettingsSaving || copilotAccountsSaving}
+            loading={aiSettingsSaving || copilotAccountsSaving}
+            title="Lưu engine mode + provider + tài khoản Copilot + crop model"
           >
-            Lưu
+            Lưu tất cả
           </Button>
         </div>
       </div>

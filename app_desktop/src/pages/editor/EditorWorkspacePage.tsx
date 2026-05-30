@@ -203,17 +203,21 @@ export function EditorWorkspacePage({
     availableModels,
     aiSettingsLoading,
     aiSettingsSaving,
+    modelsLoading,
+    engineMode,
     openAISettingsModal,
     closeAISettingsModal,
+    handleEngineModeChange,
     handleAIModelFieldChange,
-    handleSaveAISettings,
+    handleProviderFieldChange,
+    handleLoadModels,
+    handleSaveAll,
     copilotAccounts,
     copilotAccountsLoading,
     copilotAccountsSaving,
     handleAddCopilotAccount,
     handleUpdateCopilotAccount,
     handleRemoveCopilotAccount,
-    handleSaveCopilotAccounts,
   } = useEditorAISettings({
     setStatusText,
   });
@@ -864,15 +868,19 @@ export function EditorWorkspacePage({
         availableModels={availableModels}
         aiSettingsLoading={aiSettingsLoading}
         aiSettingsSaving={aiSettingsSaving}
+        modelsLoading={modelsLoading}
+        engineMode={engineMode}
+        handleEngineModeChange={handleEngineModeChange}
+        handleProviderFieldChange={handleProviderFieldChange}
         handleAIModelFieldChange={handleAIModelFieldChange}
-        handleSaveAISettings={handleSaveAISettings}
+        handleLoadModels={handleLoadModels}
+        handleSaveAll={handleSaveAll}
         copilotAccounts={copilotAccounts}
         copilotAccountsLoading={copilotAccountsLoading}
         copilotAccountsSaving={copilotAccountsSaving}
         handleAddCopilotAccount={handleAddCopilotAccount}
         handleUpdateCopilotAccount={handleUpdateCopilotAccount}
         handleRemoveCopilotAccount={handleRemoveCopilotAccount}
-        handleSaveCopilotAccounts={handleSaveCopilotAccounts}
         frameDeletePending={frameDeletePending}
         setFrameDeletePending={setFrameDeletePending}
         confirmDeleteFrame={confirmDeleteFrame}

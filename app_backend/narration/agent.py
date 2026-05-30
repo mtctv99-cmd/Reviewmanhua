@@ -448,6 +448,7 @@ class NarrationAgent:
                 evidence=ev,
                 ocr_text=writer_ocr_text,
                 scene=scene,
+                rag_block=self._scene_rag_block,
             )
             if report.score > best_score:
                 best_score = report.score

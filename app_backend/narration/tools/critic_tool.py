@@ -137,6 +137,7 @@ class CriticTool:
         evidence: Any = None,
         ocr_text: str = "",
         scene: Any = None,
+        rag_block: str = "",
     ) -> CriticReport:
         hard_issues, soft_issues = self._rule_check(
             text,
@@ -172,6 +173,7 @@ class CriticTool:
             scene=scene,
             forbidden_names=forbidden_names or [],
             allowed_names=allowed_names or [],
+            rag_block=rag_block,
         )
         passed = score >= self._threshold
         logger.info(
@@ -321,8 +323,15 @@ class CriticTool:
         scene: Any = None,
         forbidden_names: list[str] | None = None,
         allowed_names: list[str] | None = None,
+        rag_block: str = "",
     ) -> tuple[float, list[str]]:
         user_blocks: list[str] = []
+        # RAG context — Critic sees the same lore Writer received so it can
+        # flag mismatches ("narration says X founded the guild, story bible
+        # says Y"). Block can be empty for projects without a story bible —
+        # in that case we just skip it.
+        if rag_block and rag_block.strip():
+            user_blocks.append(rag_block.strip())
         # Cho score model thấy evidence + OCR đi kèm để chấm "khớp visual",
         # "có nhúng dialogue lớp 2 không", "speaker đúng panel không".
         if evidence is not None:

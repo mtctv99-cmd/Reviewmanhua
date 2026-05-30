@@ -58,6 +58,25 @@ GÁN TEMPO:
 - low    = trầm, suy tư, transition nhẹ
 - pause  = khoảnh khắc lặng tuyệt đối (1-2 frame, không hành động)
 
+QUY TẮC TEMPO ↔ PURPOSE (BẮT BUỘC, không được vi phạm):
+- impact         → tempo PHẢI là "high" (khoảnh khắc nổ ra = nhịp dồn dập)
+- tension_rise   → tempo PHẢI là "high" hoặc "medium" (đối đầu/dồn nhịp KHÔNG thể trầm)
+- reveal         → tempo "medium" hoặc "high" (tiết lộ quan trọng KHÔNG bao giờ "low")
+- character_intro→ tempo "medium" (giới thiệu nhân vật cần năng lượng vừa đủ)
+- dialogue_exchange → "medium" mặc định; "high" nếu cãi vã/đối chất gay gắt
+- setup          → "medium" mặc định; "low" chỉ khi setup yên ắng/khung cảnh trống
+- aftermath      → "medium" hoặc "low" (hậu quả thường lặng dần)
+- transition     → "low" hoặc "pause" (chuyển cảnh không có drama)
+- pause          → CHỈ dùng cho khoảnh khắc lặng tuyệt đối 1-2 frame, không bao giờ
+                   gán pause cho scene >= 3 frame.
+
+SAI THƯỜNG GẶP (tránh):
+- ❌ scene "impact" tempo="low" (cao trào không thể trầm — nâng lên "high")
+- ❌ scene "reveal" tempo="low" (tiết lộ phải có sức nặng — ít nhất "medium")
+- ❌ scene "setup" 4 frame liền tempo="pause" (pause chỉ 1-2 frame)
+- ❌ scene "dialogue_exchange" 5 frame tempo="high" cho đoạn nói chuyện đời thường
+       (chỉ nâng "high" khi tone gay gắt)
+
 primary_beat_frame:
 - = index frame quan trọng nhất trong scene (nơi kịch tính dồn lại).
 - KHÔNG mặc định lấy frame đầu/giữa — phải chọn frame thật sự "đắt".

@@ -224,6 +224,66 @@ _TEMPO_PROSODY: dict[str, dict[str, Any]] = {
     "pause":  {"pre_silence_ms": 320, "post_silence_ms": 420, "rate": 0.9,  "emphasis": "soft"},
 }
 
+# Purpose → tempo mặc định nếu LLM gán lệch quá lớn so với vision evidence.
+# Bảng này dùng làm "fallback nâng cấp" khi importance/tension cao bất thường
+# nhưng tempo lại trầm — sai phổ biến khi scene_planner chạy trước vision.
+_PURPOSE_DEFAULT_TEMPO: dict[str, str] = {
+    "impact": "high",
+    "tension_rise": "high",
+    "reveal": "medium",
+    "character_intro": "medium",
+    "dialogue_exchange": "medium",
+    "setup": "medium",
+    "aftermath": "medium",
+    "transition": "low",
+}
+
+
+def _sync_tempo_with_vision(scene: Scene, evidence_list: list[Evidence]) -> str:
+    """Re-align ``scene.tempo`` with what Vision actually saw.
+
+    ScenePlanner chạy TRƯỚC vision nên không biết importance/tension thực
+    tế của từng frame. Khi vision trả về peak importance >= 0.8 mà tempo
+    đang là "low"/"pause", writer sẽ viết hời hợt cho khoảnh khắc cao
+    trào — sai về cảm xúc. Hàm này nâng/hạ tempo theo bằng chứng vision:
+
+    - peak >= 0.85 + purpose impact/tension_rise → "high"
+    - peak >= 0.80 + tempo low/pause              → "medium" (hoặc "high" nếu purpose action)
+    - peak <= 0.25 + tempo high                   → "medium" (giảm bớt nếu vision yên ắng)
+
+    Trả về tempo mới (đã ghi vào ``scene.tempo``). Nếu không cần đổi, trả
+    về tempo cũ. Bookkeeping: log từng lần adjust để debug.
+    """
+    if not evidence_list:
+        return scene.tempo
+    peaks = [
+        max(float(ev.importance_score or 0.0), float(ev.scene_tension or 0.0))
+        for ev in evidence_list
+    ]
+    if not peaks:
+        return scene.tempo
+    peak = max(peaks)
+    avg = sum(peaks) / len(peaks)
+    original = scene.tempo
+    new_tempo = original
+
+    if peak >= 0.85 and scene.purpose in {"impact", "tension_rise"}:
+        new_tempo = "high"
+    elif peak >= 0.80 and original in {"low", "pause"}:
+        # Cao trào nhưng tempo trầm → nâng lên medium (hoặc high nếu purpose action).
+        new_tempo = "high" if scene.purpose in {"impact", "tension_rise"} else "medium"
+    elif peak <= 0.25 and original == "high":
+        # Vision yên ắng nhưng tempo high → hạ về medium để writer không quá kích động.
+        new_tempo = "medium"
+
+    if new_tempo != original:
+        logger.info(
+            "agent.tempo_synced scene=%s purpose=%s tempo=%s→%s peak=%.2f avg=%.2f",
+            scene.scene_id, scene.purpose, original, new_tempo, peak, avg,
+        )
+        scene.tempo = new_tempo
+    return scene.tempo
+
 
 def _compute_prosody(scene: Scene, ev: Evidence) -> dict[str, Any]:
     """Derive per-frame prosody hints from scene tempo + frame importance.
@@ -376,6 +436,9 @@ class NarrationAgent:
                     )
                     if not retried.is_thin():
                         evidence_list[i] = retried
+        # Post-process: sync scene.tempo với importance/tension thực tế từ
+        # vision. Sửa bug ScenePlanner gán tempo=low cho scene importance=0.85.
+        _sync_tempo_with_vision(scene, evidence_list)
         return evidence_list
 
     def _collect_recent_characters(self) -> list[str]:

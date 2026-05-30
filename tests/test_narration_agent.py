@@ -283,3 +283,74 @@ def test_deep_rag_for_reveal_scene_sets_top_k():
     _run(agent.run(_frames([0])))
     assert rag.calls == 1
     assert rag._top_k == 10
+
+
+# --------------------------- tempo sync ---------------------------
+
+def test_sync_tempo_upgrades_low_to_high_for_impact_scene():
+    """ScenePlanner gán tempo=low cho scene impact với importance=0.85 → phải nâng lên high."""
+    from app_backend.narration.agent import _sync_tempo_with_vision
+    scene = _scene([0, 1], purpose="impact", tempo="low")
+    evs = [
+        Evidence(frame_index=0, importance_score=0.85, scene_tension=0.7, confidence=0.9),
+        Evidence(frame_index=1, importance_score=0.8, scene_tension=0.6, confidence=0.9),
+    ]
+    new_tempo = _sync_tempo_with_vision(scene, evs)
+    assert new_tempo == "high"
+    assert scene.tempo == "high"
+
+
+def test_sync_tempo_upgrades_low_to_medium_for_non_action_scene():
+    """importance >= 0.80 + tempo low + purpose không action → nâng lên medium (không cần high)."""
+    from app_backend.narration.agent import _sync_tempo_with_vision
+    scene = _scene([0], purpose="reveal", tempo="low")
+    evs = [Evidence(frame_index=0, importance_score=0.82, scene_tension=0.5, confidence=0.9)]
+    new_tempo = _sync_tempo_with_vision(scene, evs)
+    assert new_tempo == "medium"
+
+
+def test_sync_tempo_downgrades_high_when_vision_quiet():
+    """Vision yên ắng (peak <= 0.25) nhưng tempo high → hạ về medium."""
+    from app_backend.narration.agent import _sync_tempo_with_vision
+    scene = _scene([0, 1], purpose="setup", tempo="high")
+    evs = [
+        Evidence(frame_index=0, importance_score=0.2, scene_tension=0.1, confidence=0.9),
+        Evidence(frame_index=1, importance_score=0.15, scene_tension=0.1, confidence=0.9),
+    ]
+    new_tempo = _sync_tempo_with_vision(scene, evs)
+    assert new_tempo == "medium"
+
+
+def test_sync_tempo_keeps_tempo_when_aligned():
+    """ScenePlanner gán đúng tempo=medium cho importance trung bình → không đổi."""
+    from app_backend.narration.agent import _sync_tempo_with_vision
+    scene = _scene([0], purpose="dialogue_exchange", tempo="medium")
+    evs = [Evidence(frame_index=0, importance_score=0.5, scene_tension=0.4, confidence=0.9)]
+    assert _sync_tempo_with_vision(scene, evs) == "medium"
+    assert scene.tempo == "medium"
+
+
+def test_sync_tempo_handles_empty_evidence():
+    """Edge case: vision không trả evidence → tempo giữ nguyên."""
+    from app_backend.narration.agent import _sync_tempo_with_vision
+    scene = _scene([0], purpose="setup", tempo="medium")
+    assert _sync_tempo_with_vision(scene, []) == "medium"
+
+
+def test_sync_tempo_runs_in_pipeline():
+    """End-to-end: agent thực sự chạy sync tempo sau vision."""
+    scene = _scene([0], purpose="impact", tempo="low")
+    high_imp_ev = Evidence(
+        frame_index=0, visual_event="kiếm chém xuống",
+        importance_score=0.9, scene_tension=0.85, confidence=0.9,
+    )
+    vision = _FakeVision({"s0": [high_imp_ev]})
+    writer = _FakeWriter()
+    agent = _agent(planner=_FakePlanner([scene]), vision=vision,
+                   writer=writer, critic=_FakeCritic())
+    results = _run(agent.run(_frames([0])))
+    # Scene tempo đã được sync trước khi writer được gọi.
+    assert results[0].scene_tempo == "high"
+    # Writer thấy scene với tempo đã nâng lên (kwargs["scene"].tempo).
+    _, kwargs = writer.calls[0]
+    assert kwargs["scene"].tempo == "high"

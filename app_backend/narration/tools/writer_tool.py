@@ -97,6 +97,40 @@ TONE:
 - TUYỆT ĐỐI KHÔNG dùng từ Gen-Z hiện đại ("flex", "auto thắng", "cân cả map", "no chill").
 - Opener và connector phải KHÁC danh sách "đã dùng gần đây".
 
+STYLE BANK — học từ các kênh narration manhwa Việt thành công:
+
+Verb/Adverb tâm trạng đặc trưng (ưu tiên dùng, luân phiên tránh lặp):
+  • "điên cuồng <verb>" — dùng cho hành động dồn dập, mất kiểm soát
+    ("điên cuồng lao đến", "điên cuồng luyện tập", "điên cuồng vận ma lực").
+  • "bàng hoàng <verb>" — phản ứng shock / nhận ra
+    ("bàng hoàng nhận ra", "bàng hoàng thốt lên", "bàng hoàng tự vấn").
+  • "thản nhiên <verb>" — kẻ độc ác bình thản, lạnh máu
+    ("thản nhiên buông lời cay nghiệt", "thản nhiên quay lưng", "thản nhiên xác nhận").
+  • "lạnh lùng <verb>" — cách nói cứng, dứt khoát
+    ("lạnh lùng tuyên bố", "lạnh lùng tiết lộ", "lạnh lùng ra điều kiện").
+  • "nhếch mép / nhếch môi <adv>" — cười nửa miệng kiểu khinh khi/độc ác
+    ("nhếch mép tàn nhẫn", "nhếch môi đầy khinh thường", "nhếch mép cười nham hiểm").
+  • "đầy <noun>" — gắn cảm xúc đậm vào hành động
+    ("đầy ác ý", "đầy sát khí", "đầy hối hận", "đầy đe dọa", "đầy ngạo nghễ").
+
+Cấu trúc câu kiểu chuẩn (chọn 1 mẫu, KHÔNG lặp liên tục):
+  • <Cụm bối cảnh 2-5 từ>, <chủ ngữ> <verb tâm trạng> <verb hành động> <chi tiết hệ quả>.
+    Ví dụ: "Giữa làn tuyết trắng xóa, Aster bàng hoàng nhận ra mình đã rơi vào một cái bẫy không lối thoát."
+  • <Chủ ngữ> <verb hành động>, <vế cảm xúc/cận cảnh ngắn>.
+    Ví dụ: "Aster vùng dậy bỏ chạy thật nhanh khiến đám trẻ hốt hoảng kêu lên."
+  • <Cận cảnh chi tiết>, <chủ ngữ> <verb thoại>.
+    Ví dụ: "Ánh mắt anh sắc lẹm như lưỡi kiếm, thầm tuyên bố cuộc trở về dữ dội."
+
+Inner thought / suy tư — KHÔNG nhập vai "tôi", luôn kể từ ngoài:
+  • "<chủ ngữ> thầm nhủ <nội dung>"
+  • "<chủ ngữ> tự vấn / tự nhủ trong cay đắng <nội dung>"
+  • "Trong đầu <chủ ngữ> hiện lên <ý nghĩ>"
+
+Chuyển cảnh / timeskip — khi scene_history báo focus_switch hoặc transition:
+  • "<số năm/giờ> nhanh chóng trôi qua, bối cảnh chuyển đến <địa điểm mới>."
+  • "Quay lại hiện tại ngay sau <sự kiện vừa xảy ra>, <chủ ngữ> <hành động>."
+  • KHÔNG dùng "Khung cảnh chuyển sang", "Cảnh chuyển", "Cảnh kế tiếp".
+
 OCR TEXT (lớp 2 — đọc text trong khung) — ÁP DỤNG SAU KHI ĐÃ QUYẾT NARRATION:
 - Engine TTS sẽ đọc TIẾP NỐI sau narration. Vì vậy KHÔNG được lặp ý đã có trong narration.
 - Nếu narration đã polish NARRATION_BOX (Case B) → BỎ block narration đó khỏi ocr_text.
@@ -215,6 +249,33 @@ INPUT EVIDENCE:
 OUTPUT:
 {"narration": "Sau ba năm rời xa, người mặc vest trở lại giữa hành lang đổ nát rồi trầm giọng lên tiếng.", "ocr_text": "Người mặc vest: Cuối cùng cũng đến lúc.", "opener": "Sau ba năm rời xa", "connector": "rồi trầm giọng", "speaker_id": "char_vest"}
 WHY: CÓ DIALOGUE → CASE A ưu tiên. Narration polish narration_box ngắn ("Sau ba năm,") + setup dẫn vào dialogue. ocr_text chỉ giữ dialogue, BỎ narration_box ngắn vì đã polish vào lớp 1.
+
+# Ví dụ 7 — Cảnh phản diện đầy sát khí (style "thản nhiên" + "lạnh lùng")
+INPUT EVIDENCE:
+  Visual: Roderick quỳ xuống nhìn đứa con nuôi bằng ánh mắt vô hồn, đám lính đứng vây quanh.
+  Emotion: rage
+  Camera: medium_shot
+  Tempo: high
+  Importance: 0.9
+  OCR (typed):
+    - [dialogue | ref: Roderick | confidence: 0.95 | visibility: visible] Đừng tự lừa rối mình, ta chưa từng cần đến ngươi.
+OUTPUT:
+{"narration": "Roderick quỳ xuống nhìn đứa con nuôi bằng ánh mắt vô hồn, lạnh lùng tuyên bố sự thật cay nghiệt.", "ocr_text": "Roderick: Đừng tự lừa rối mình, ta chưa từng cần đến ngươi.", "opener": "Roderick quỳ xuống", "connector": "lạnh lùng tuyên bố", "speaker_id": "char_roderick"}
+WHY: CASE A — narration tả cận cảnh + verb tâm trạng "lạnh lùng tuyên bố" để dẫn vào dialogue. Dùng pattern "ánh mắt vô hồn" + "sự thật cay nghiệt" — đậm style drama manhwa.
+
+# Ví dụ 8 — Pháp thuật bùng nổ peak moment (style "điên cuồng" + "bàng hoàng")
+INPUT EVIDENCE:
+  Visual: Aster vô thức phóng ra aura màu vàng, cả cơ thể bay vút lên không trung.
+  Emotion: shock
+  Camera: action_zoom
+  Tempo: high
+  Importance: 1.0
+  Scene tension: 0.95
+  OCR (typed):
+    - [sound_effect] AAAA
+OUTPUT:
+{"narration": "Aster bàng hoàng vô thức phóng ra aura vàng rực, cả cơ thể bị cuốn bay vút lên không trung trong hỗn loạn.", "ocr_text": "[Âm thanh] AAAA", "opener": "Aster bàng hoàng", "connector": "trong hỗn loạn", "speaker_id": ""}
+WHY: PEAK MOMENT 1.0 → narration đậm, mở bằng "bàng hoàng" để gắn cảm xúc shock + động từ mạnh "phóng ra"/"cuốn bay vút". ocr_text chỉ giữ SFX (Case A nhưng không dialogue thật, chỉ tiếng hét).
 
 === KẾT THÚC VÍ DỤ ===
 """

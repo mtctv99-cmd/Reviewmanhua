@@ -17,6 +17,7 @@ from app_backend.core.settings import Settings
 from app_backend.services.f5_vivoice_tts import synthesize_f5_vivoice_to_mp3
 from app_backend.services.omnivoice_tts import (
     OMNIVOICE_DEFAULT_LANGUAGE,
+    get_omnivoice_model,
     synthesize_omnivoice_to_mp3,
 )
 from app_backend.services.project_service import ProjectService
@@ -703,6 +704,16 @@ class TtsService:
                     "OmniVoice: thiếu ref audio/text giọng. Mở TTS → chọn Vbee để app tạo ref, "
                     "hoặc đặt ref.mp3 + ref.txt vào data/vbee/f5_voice_refs/ngoc_huyen."
                 )
+            # Warm the cached OmniVoice model once before the first frame.
+            # The adapter keeps this instance for the process lifetime so a
+            # batch run does not reload model weights per frame.
+            if progress_callback:
+                progress_callback(
+                    "OmniVoice đang load model lần đầu cho cả batch…",
+                    3,
+                    {"phase": "tts", "stage": "omnivoice_warmup", "progress": 3},
+                )
+            await asyncio.to_thread(get_omnivoice_model)
 
         if mode == "all":
             parts: list[str] = []

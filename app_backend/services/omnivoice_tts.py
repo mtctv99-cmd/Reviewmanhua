@@ -3,6 +3,10 @@
 Optional local backend for zero-shot voice cloning. The heavy OmniVoice runtime is
 vendored under ``_vendor/OmniVoice-Studio`` on developer machines and is not a
 required dependency for tests or for users who choose another TTS backend.
+
+Performance note: ``OmniVoice`` weights take 4–6 s to load and ~2 GB of RAM on
+CPU. We cache one model instance per process via :func:`get_omnivoice_model`
+so a TTS batch over many frames pays the cold-start cost exactly once.
 """
 
 from __future__ import annotations
@@ -12,8 +16,12 @@ import importlib.util
 import logging
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
+
+import numpy as np
+import soundfile as sf
 
 from app_backend.services.f5_vivoice_tts import wav_to_mp3
 
@@ -21,6 +29,12 @@ logger = logging.getLogger("MKStudio.OmniVoice")
 
 OMNIVOICE_DEFAULT_LANGUAGE = "vi"
 _OMNIVOICE_VENDOR_DIR = Path(__file__).resolve().parents[2] / "_vendor" / "OmniVoice-Studio"
+
+# Module-level singleton: load OmniVoice once per process. Guarded by a Lock
+# so concurrent first-frame TTS requests don't double-load the weights.
+_MODEL_LOCK = threading.Lock()
+_MODEL_INSTANCE: Any = None
+_DEFAULT_MODEL_REPO = "k2-fsa/OmniVoice"
 
 
 class OmniVoiceUnavailable(RuntimeError):
@@ -74,33 +88,138 @@ def device_label() -> str:
         return ""
 
 
-def _load_omnivoice_entrypoint() -> Any:
-    """Load the vendored OmniVoice synthesis entrypoint lazily.
+def _pick_torch_device() -> str:
+    """Best-effort device pick mirroring ``device_label`` shape (cuda > mps > cpu)."""
+    try:
+        import torch  # type: ignore
 
-    OmniVoice projects change their public API often, so this function probes a
-    small set of common module/function names and fails with a clear message if
-    none is available.
+        if torch.cuda.is_available():
+            return "cuda"
+        mps = getattr(torch.backends, "mps", None)
+        if mps is not None and bool(getattr(mps, "is_available", lambda: False)()):
+            return "mps"
+    except Exception:
+        pass
+    return "cpu"
+
+
+def _load_omnivoice_class() -> Any:
+    """Locate and import the OmniVoice model class from vendor or PyPI.
+
+    Tries the canonical ``omnivoice.models.omnivoice.OmniVoice`` location first
+    (matches both PyPI and vendor layouts under ``_vendor/OmniVoice-Studio``)
+    and falls back through a small set of probe paths so adapter survives
+    upstream renames.
     """
     _ensure_vendor_on_path()
-    candidates = [
-        ("omnivoice", "synthesize"),
-        ("omnivoice.infer", "synthesize"),
-        ("omnivoice.inference", "synthesize"),
-        ("demo", "synthesize"),
-    ]
+    candidates = (
+        ("omnivoice.models.omnivoice", "OmniVoice"),
+        ("omnivoice", "OmniVoice"),
+        ("omnivoice.model", "OmniVoice"),
+    )
     errors: list[str] = []
     for module_name, attr in candidates:
         try:
-            module = __import__(module_name, fromlist=[attr])
-            fn = getattr(module, attr)
-            if callable(fn):
-                return fn
-        except Exception as exc:  # optional dependency, report all probes
+            module = importlib.import_module(module_name)
+            cls = getattr(module, attr, None)
+            if cls is not None:
+                return cls
+        except Exception as exc:
             errors.append(f"{module_name}.{attr}: {type(exc).__name__}: {exc}")
     raise OmniVoiceUnavailable(
         "OmniVoice runtime is not available. Install/vendor OmniVoice under "
         f"{_OMNIVOICE_VENDOR_DIR}. Probes: " + "; ".join(errors[:4])
     )
+
+
+def get_omnivoice_model(*, model_repo: str | None = None) -> Any:
+    """Return a cached OmniVoice model instance, loading on first call.
+
+    The caller usually doesn't need to pass ``model_repo`` — the upstream
+    package decides where to fetch weights from based on its own env vars.
+    The argument exists so a future Settings UI can override the repo per
+    project without breaking compatibility.
+    """
+    global _MODEL_INSTANCE
+    if _MODEL_INSTANCE is not None:
+        return _MODEL_INSTANCE
+    with _MODEL_LOCK:
+        if _MODEL_INSTANCE is not None:
+            return _MODEL_INSTANCE
+        cls = _load_omnivoice_class()
+        device = _pick_torch_device()
+        repo = model_repo or _DEFAULT_MODEL_REPO
+        logger.info("omnivoice_load_start repo=%s device=%s", repo, device)
+        # OmniVoice's constructor signature has changed between releases; we
+        # try the documented kwarg shape first and fall back to a no-arg ctor.
+        try:
+            instance = cls(model_repo=repo, device=device)
+        except TypeError:
+            try:
+                instance = cls(device=device)
+            except TypeError:
+                instance = cls()
+        _MODEL_INSTANCE = instance
+        logger.info("omnivoice_load_done repo=%s device=%s", repo, device)
+        return instance
+
+
+def reset_omnivoice_model() -> None:
+    """Drop the cached OmniVoice instance so the next call reloads.
+
+    Used by tests and by Settings flows that intentionally swap the repo.
+    """
+    global _MODEL_INSTANCE
+    with _MODEL_LOCK:
+        _MODEL_INSTANCE = None
+
+
+def _model_generate(
+    model: Any,
+    *,
+    text: str,
+    ref_audio: str | Path,
+    ref_text: str,
+    language: str,
+    num_step: int,
+    guidance_scale: float,
+) -> Any:
+    """Call ``OmniVoice.generate`` with the kwarg shape upstream uses.
+
+    Returns whatever the model returns (typically a torch tensor or a list of
+    tensors at ``model.sampling_rate``). Caller is responsible for writing
+    audio to disk via ``_audio_to_wav``.
+    """
+    return model.generate(
+        text=text,
+        language=language if language and language.lower() != "auto" else None,
+        ref_audio=str(ref_audio) if ref_audio else None,
+        ref_text=ref_text or None,
+        num_step=int(num_step),
+        guidance_scale=float(guidance_scale),
+    )
+
+
+def _audio_to_wav(audio: Any, out_path: Path, *, sample_rate: int) -> None:
+    """Write an audio tensor / numpy array / list to ``out_path`` as 16-bit WAV."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(audio, list) and audio:
+        audio = audio[0]
+    try:
+        import torch  # type: ignore
+
+        if isinstance(audio, torch.Tensor):
+            audio = audio.detach().to("cpu").float().numpy()
+    except Exception:
+        pass
+    array = np.asarray(audio, dtype=np.float32)
+    if array.ndim > 1:
+        array = np.squeeze(array)
+    if array.ndim != 1:
+        raise OmniVoiceUnavailable(
+            f"OmniVoice produced unexpected audio shape: {array.shape!r}"
+        )
+    sf.write(str(out_path), array, sample_rate, subtype="PCM_16")
 
 
 def synthesize_omnivoice_to_wav(
@@ -112,30 +231,28 @@ def synthesize_omnivoice_to_wav(
     language: str = OMNIVOICE_DEFAULT_LANGUAGE,
     num_step: int = 32,
     guidance_scale: float = 2.0,
-    **kwargs: Any,
+    model_repo: str | None = None,
+    **_: Any,
 ) -> Path:
-    """Synthesize text to a WAV file using the optional OmniVoice runtime."""
-    fn = _load_omnivoice_entrypoint()
+    """Synthesize text to a WAV file using a cached OmniVoice model.
+
+    This function intentionally does not import a one-shot ``synthesize``
+    helper. It reuses the same in-process model instance for every frame in a
+    TTS run, avoiding repeated checkpoint loads.
+    """
     out = Path(out_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        result = fn(
-            text=text,
-            out_path=str(out),
-            ref_audio=str(ref_audio),
-            ref_text=ref_text,
-            language=language,
-            num_step=num_step,
-            guidance_scale=guidance_scale,
-            **kwargs,
-        )
-    except TypeError:
-        # Fallback for simpler community APIs.
-        result = fn(text, str(ref_audio), ref_text, str(out))
-    if result:
-        result_path = Path(result)
-        if result_path.exists() and result_path != out:
-            out.write_bytes(result_path.read_bytes())
+    model = get_omnivoice_model(model_repo=model_repo)
+    audio = _model_generate(
+        model,
+        text=text,
+        ref_audio=ref_audio,
+        ref_text=ref_text,
+        language=language,
+        num_step=num_step,
+        guidance_scale=guidance_scale,
+    )
+    sample_rate = int(getattr(model, "sampling_rate", 24000) or 24000)
+    _audio_to_wav(audio, out, sample_rate=sample_rate)
     if not out.exists():
         raise OmniVoiceUnavailable("OmniVoice did not produce a WAV file.")
     return out

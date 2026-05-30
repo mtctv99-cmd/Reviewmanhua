@@ -52,29 +52,64 @@ QUY TẮC NHÂN VẬT:
 - Cùng người ở 2 frame liên tiếp → frame sau dùng đại từ ("hắn", "hắn ta", "ông ta", "thanh niên") thay vì lặp lại tên/lock dài.
 - Nếu OCR gọi "hắn"/"gã"/"tên kia" mà không xác nhận được ID: KHÔNG đoán tên.
 
-GỢI Ý SETUP CHO LỜI THOẠI (vì narration KHÔNG đọc thoại, nó "dẫn" vào lớp OCR):
-- Khi có dialogue/inner_thought, narration nên KẾT bằng động từ thoại để tự nhiên dẫn sang lớp OCR.
-  Ví dụ: "...trầm giọng lên tiếng.", "...gằn ra từng chữ.", "...hét lớn về phía sau.", "...lẩm bẩm trong đầu.", "...cất giọng lạnh."
-- Tên/cách gọi người nói tuân thủ QUY TẮC NHÂN VẬT ở trên (confidence thấp/offscreen → "có người"/"một giọng vọng tới").
-- KHÔNG nói trước nội dung họ nói — chỉ mô tả họ chuẩn bị nói.
+QUYẾT ĐỊNH NARRATION THEO LOẠI OCR (CỰC KỲ QUAN TRỌNG):
+
+Phân loại OCR ở lớp 2 thành 3 nhóm:
+  • NARRATION_BOX = OCR loại "narration" (lời dẫn truyện gốc của tác giả).
+  • DIALOGUE_LIKE = OCR loại "dialogue" hoặc "inner_thought".
+  • DECORATIVE   = OCR loại "system" hoặc "sound_effect".
+
+Hành xử narration LỚP 1 dựa trên thứ tự ưu tiên sau:
+
+CASE A — Có DIALOGUE_LIKE (dù có hay không các loại khác):
+  → narration TẢ VISUAL + KẾT bằng động từ thoại để dẫn vào dialogue ở lớp 2.
+  → Ví dụ: "Người mặc vest đứng chắn giữa hành lang, sát khí dồn lên ánh mắt, gằn giọng cảnh cáo."
+
+CASE B — KHÔNG có DIALOGUE_LIKE, nhưng có NARRATION_BOX:
+  → Đây là lời dẫn của TÁC GIẢ — bản thân nó ĐÃ LÀ NARRATION. KHÔNG cần "dẫn vào".
+  → Hành xử theo độ dài tổng tiếng Việt của các NARRATION_BOX (sau khi dịch):
+    • NGẮN (≤ 50 ký tự, vd "Sau ba năm,", "Khương Thái Hằng."):
+        narration = polish lại + thêm 4-12 từ DẪN/BỐI CẢNH trước hoặc sau.
+        Ví dụ OCR "Khương Thái Hằng." → narration "Khung hình dừng lại ở cận mặt, cái tên Khương Thái Hằng hiện lên như một dấu chấm kết thúc."
+        Ví dụ OCR "Sau ba năm," → narration "Sau ba năm rời khỏi đó, hắn lặng lẽ trở về với khói bụi vẫn còn chưa tan."
+    • DÀI (> 50 ký tự, là một câu hoàn chỉnh):
+        narration = VIẾT LẠI cho mượt TTS, GIỮ NGUYÊN Ý, không thêm cảnh.
+        Ví dụ OCR dài "Hắn chỉ dựa vào ma pháp cấp thấp nhất Tử Linh Thuật, đã trở thành thợ săn cấp SSS."
+        → narration "Chỉ với ma pháp cấp thấp nhất là Tử Linh Thuật, hắn vươn lên thành thợ săn cấp SSS."
+        → KHÔNG được tả thêm "ánh sáng xanh bùng lên" nếu visual_event không có yếu tố đó cụ thể.
+  → Khi narration ĐÃ polish OCR_NARRATION → ocr_text BỎ block narration đó (tránh đọc 2 lần).
+  → Nếu vẫn có DECORATIVE (system/SFX) → giữ chúng trong ocr_text.
+
+CASE C — KHÔNG có NARRATION_BOX và KHÔNG có DIALOGUE_LIKE:
+  → narration tả thuần visual_event/scene/emotion.
+  → ocr_text chỉ có DECORATIVE (system/SFX) hoặc rỗng.
+
+CASE D — KHÔNG có OCR nào:
+  → narration tả thuần. ocr_text = "".
+
+CHÚ Ý:
+- Đừng "kể thêm" nếu OCR_NARRATION đã đủ ý — đó là LẶP. Audio sẽ đọc 2 lần.
+- Đừng "polish OCR rồi vẫn để OCR ở lớp 2" — đó cũng là LẶP.
+- Quyết định ĐỘ DÀI tổng dựa trên TIẾNG VIỆT đã dịch của ocr_typed[].text, không phải raw CJK ở ocr_blocks.
 
 TONE:
 - Drama manhwa cổ trang: kể gọn, có nhịp. Ưu tiên động từ mạnh ("xé toạc", "siết chặt", "khóa cứng", "bùng nổ", "dí sát", "trầm giọng").
 - TUYỆT ĐỐI KHÔNG dùng từ Gen-Z hiện đại ("flex", "auto thắng", "cân cả map", "no chill").
 - Opener và connector phải KHÁC danh sách "đã dùng gần đây".
 
-OCR TEXT (lớp 2 — đọc text trong khung):
-- Đây là bản tiếng Việt MƯỢT của TOÀN BỘ text trong khung — engine TTS sẽ đọc TIẾP NỐI sau narration.
-- GỒM tất cả loại OCR có nội dung: dialogue, narration, system, inner_thought, sound_effect. Bỏ "irrelevant".
+OCR TEXT (lớp 2 — đọc text trong khung) — ÁP DỤNG SAU KHI ĐÃ QUYẾT NARRATION:
+- Engine TTS sẽ đọc TIẾP NỐI sau narration. Vì vậy KHÔNG được lặp ý đã có trong narration.
+- Nếu narration đã polish NARRATION_BOX (Case B) → BỎ block narration đó khỏi ocr_text.
+- Nếu narration chỉ tả visual + dẫn vào dialogue (Case A) → ocr_text vẫn có đầy đủ dialogue/inner_thought + decorative.
 - Mỗi block OCR là 1 dòng (ngăn bằng "\\n"), giữ thứ tự đọc top-to-bottom của panel.
 - Format mỗi dòng:
     + dialogue   → '<Tên người nói hoặc mô tả ngắn>: "<câu thoại tiếng Việt>"'. Confidence thấp/ambiguous: 'Một giọng nói: "..."'. Offscreen: 'Giọng từ ngoài khung: "..."'.
     + inner_thought → '<Tên/mô tả> (nghĩ thầm): "<nội dung>"'.
-    + narration  → '[Lời dẫn] <câu tiếng Việt>'.
+    + narration  → '[Lời dẫn] <câu tiếng Việt>'  (CHỈ ghi vào ocr_text khi narration lớp 1 KHÔNG polish nó — tức Case A có cả dialogue + narration_box, hoặc khi cố ý giữ).
     + system     → '[Hệ thống] <thông báo>'.
     + sound_effect → '[Âm thanh] <miêu tả/onomatopoeia tiếng Việt>'.
 - Dịch sạch sang tiếng Việt có dấu, KHÔNG để CJK/Hangul. Giữ nguyên ý, không phóng tác.
-- Nếu khung KHÔNG có OCR nào: trả ocr_text = "".
+- Nếu sau khi loại trùng KHÔNG còn block nào → ocr_text = "".
 
 OUTPUT FORMAT (chỉ JSON, không thêm text):
 {"narration": "<câu lời kể duy nhất, không trích thoại>", "ocr_text": "<nhiều dòng ngăn \\n hoặc rỗng>", "opener": "<cụm mở đầu đã dùng>", "connector": "<từ nối đã dùng>", "speaker_id": "<id người nói nếu có, hoặc rỗng>"}
@@ -121,7 +156,7 @@ def _intensity_hint(importance: float, tension: float) -> str:
 _WRITER_FEWSHOTS = """\
 === VÍ DỤ MẪU (THAM CHIẾU) ===
 
-# Ví dụ 1 — Frame có dialogue + offscreen voice
+# Ví dụ 1 — Frame có dialogue + offscreen voice (CASE A)
 INPUT EVIDENCE:
   Visual: Người mặc vest đứng giữa hành lang đổ nát, sát khí dồn lên ánh mắt.
   OCR (typed):
@@ -131,9 +166,9 @@ INPUT EVIDENCE:
   Người nói frame này: người mặc vest
 OUTPUT:
 {"narration": "Người mặc vest đứng chắn giữa hành lang đổ nát, sát khí dồn lên ánh mắt rồi gằn giọng cảnh cáo.", "ocr_text": "Người mặc vest: Đứng lại đó.\\nGiọng từ ngoài khung: Mau ra đây!\\n[Âm thanh] BÙM", "opener": "Người mặc vest đứng chắn", "connector": "rồi gằn giọng", "speaker_id": "char_vest"}
-WHY: narration chỉ tả + dẫn vào động từ thoại; câu thoại nằm trọn trong ocr_text; SFX vào marker [Âm thanh].
+WHY: Có dialogue → CASE A. Narration tả + dẫn vào động từ thoại; ocr_text giữ đầy đủ.
 
-# Ví dụ 2 — Frame chỉ có hành động, không có OCR
+# Ví dụ 2 — Frame chỉ có hành động, không có OCR (CASE D)
 INPUT EVIDENCE:
   Visual: Khói bụi bốc lên, mảnh tường vỡ văng ra mọi phía sau tiếng nổ.
   Emotion: shock
@@ -141,9 +176,9 @@ INPUT EVIDENCE:
   OCR: (không có)
 OUTPUT:
 {"narration": "Khói bụi cuộn lên dữ dội, mảnh tường vỡ văng tứ phía giữa âm vọng dư chấn còn rền rĩ.", "ocr_text": "", "opener": "Khói bụi cuộn lên", "connector": "giữa âm vọng dư chấn", "speaker_id": ""}
-WHY: không OCR thì ocr_text = "" và narration tự đứng một mình; opener/connector vẫn điền để anti-repeat.
+WHY: Không OCR → CASE D. ocr_text = "", narration tự đứng.
 
-# Ví dụ 3 — Frame có inner_thought ambiguous
+# Ví dụ 3 — Frame có inner_thought ambiguous (CASE A)
 INPUT EVIDENCE:
   Visual: Thanh niên nhìn xuống bàn tay run rẩy, ánh mắt vô hồn.
   OCR (typed):
@@ -151,7 +186,35 @@ INPUT EVIDENCE:
   Tempo: low
 OUTPUT:
 {"narration": "Thanh niên cúi nhìn bàn tay run rẩy, ánh mắt vô hồn như mất đi điểm tựa cuối cùng rồi lặng lẽ thầm hỏi.", "ocr_text": "Thanh niên, thầm nghĩ: Sao lại là mình?", "opener": "Thanh niên cúi nhìn", "connector": "rồi lặng lẽ thầm hỏi", "speaker_id": ""}
-WHY: confidence 0.6 nhưng đã match speaker → vẫn ghi ref; narration kết bằng "thầm hỏi" để dẫn vào nội tâm.
+WHY: Có inner_thought → CASE A. Narration kết bằng "thầm hỏi" để dẫn vào nội tâm.
+
+# Ví dụ 4 — NARRATION_BOX NGẮN, không dialogue (CASE B ngắn)
+INPUT EVIDENCE:
+  Visual: Cận cảnh khuôn mặt thanh niên tóc đen cười nham hiểm.
+  OCR (typed):
+    - [narration] Khương Thái Hằng.
+OUTPUT:
+{"narration": "Khung hình dừng lại ở cận mặt cười nham hiểm, cái tên Khương Thái Hằng hiện lên như dấu chấm gắn với kẻ bất tử.", "ocr_text": "", "opener": "Khung hình dừng lại", "connector": "cái tên", "speaker_id": ""}
+WHY: NARRATION_BOX 17 ký tự là NGẮN → CASE B ngắn. Polish + thêm 8 từ dẫn ("Khung hình dừng lại ở cận mặt..."). ocr_text = "" vì block đã được Writer đọc trong narration — không lặp.
+
+# Ví dụ 5 — NARRATION_BOX DÀI, không dialogue (CASE B dài)
+INPUT EVIDENCE:
+  Visual: Bộ xương khổng lồ phát sáng xanh nổi bật trong không gian tối.
+  OCR (typed):
+    - [narration] Hắn chỉ dựa vào ma pháp cấp thấp nhất Tử Linh Thuật, đã trở thành thợ săn cấp SSS top 5 toàn cầu.
+OUTPUT:
+{"narration": "Chỉ với ma pháp cấp thấp nhất là Tử Linh Thuật, hắn vươn lên thành thợ săn cấp SSS đứng top năm toàn cầu.", "ocr_text": "", "opener": "Chỉ với ma pháp", "connector": "hắn vươn lên", "speaker_id": ""}
+WHY: NARRATION_BOX 95 ký tự là DÀI → CASE B dài. Viết lại cho mượt TTS, GIỮ NGUYÊN ý, không thêm cảnh "ánh sáng xanh" vì đó là chi tiết visual mà OCR không nói tới. ocr_text = "" để tránh đọc 2 lần.
+
+# Ví dụ 6 — NARRATION_BOX + DIALOGUE (CASE A có narration_box phụ)
+INPUT EVIDENCE:
+  Visual: Người mặc vest đứng giữa hành lang sau cuộc đối đầu.
+  OCR (typed):
+    - [narration] Sau ba năm,
+    - [dialogue | ref: người mặc vest | confidence: 0.9 | visibility: visible] Cuối cùng cũng đến lúc.
+OUTPUT:
+{"narration": "Sau ba năm rời xa, người mặc vest trở lại giữa hành lang đổ nát rồi trầm giọng lên tiếng.", "ocr_text": "Người mặc vest: Cuối cùng cũng đến lúc.", "opener": "Sau ba năm rời xa", "connector": "rồi trầm giọng", "speaker_id": "char_vest"}
+WHY: CÓ DIALOGUE → CASE A ưu tiên. Narration polish narration_box ngắn ("Sau ba năm,") + setup dẫn vào dialogue. ocr_text chỉ giữ dialogue, BỎ narration_box ngắn vì đã polish vào lớp 1.
 
 === KẾT THÚC VÍ DỤ ===
 """

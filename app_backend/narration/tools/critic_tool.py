@@ -64,6 +64,24 @@ PHÂN LOẠI OCR LỚP 2:
   - Frame chỉ có [Lời dẫn]/[Hệ thống]/[Âm thanh] và KHÔNG có dialogue → narration kết bình thường,
     KHÔNG bắt buộc "dẫn vào lớp OCR".
 
+QUYẾT ĐỊNH NARRATION-vs-OCR_NARRATION (CỰC KỲ QUAN TRỌNG cho chấm điểm):
+
+Khi OCR lớp 2 chứa NARRATION_BOX (loại "narration"), Writer ĐƯỢC PHÉP làm 1 trong 3:
+  (i)  Polish narration_box vào narration lớp 1 → ocr_text BỎ block đó.
+       Đây là cách làm KHUYẾN KHÍCH vì narration_box vốn là lời dẫn của tác giả,
+       chỉ cần viết lại cho mượt TTS, KHÔNG cần "kể thêm" vào lớp narrator.
+  (ii) Giữ narration_box ở ocr_text → narration lớp 1 tả thuần visual.
+       Chấp nhận khi visual_event đủ phong phú để tả riêng mà không trùng narration_box.
+  (iii) Vừa polish vừa giữ → LẶP. Đây là LỖI nặng, TRỪ điểm.
+
+QUY TẮC CHẤM:
+  - Nếu narration lớp 1 và ocr_text CÙNG nói 1 ý (lặp): trừ mạnh, cảnh báo issue "lặp ý OCR_NARRATION".
+  - Nếu narration polish được narration_box gọn gàng + ocr_text BỎ block đó: ✓ tốt, score cao.
+  - Nếu narration_box NGẮN (≤ 50 ký tự) mà narration lớp 1 chỉ tả visual không liên quan: chấp nhận
+    nhưng nhắc "có thể tận dụng narration_box vào lớp 1 cho gọn".
+  - Nếu narration_box DÀI mà narration lớp 1 đi tả thêm chi tiết visual không có trong evidence:
+    trừ mạnh — Writer đang fabricate.
+
 Chấm thang 0-10 dựa trên rubric MỚI:
   9-10 — TTS-perfect: 1 câu duy nhất, mở mạnh, bám sát visual_event. Nếu có dialogue ở lớp 2 thì kết bằng
          động từ thoại; nếu chỉ có narration_box/SFX/system thì kết tự nhiên đều OK.

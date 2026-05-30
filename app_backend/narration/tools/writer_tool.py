@@ -60,11 +60,24 @@ CASE A — OCR có dialogue/inner_thought (có người nói thật):
 CASE B — OCR là narration_box (lời dẫn của tác giả, không có dialogue):
   → NGẮN (≤ 50 ký tự VD "Khương Thái Hằng.", "Sau ba năm,"):
       Polish vào câu narrator dẫn 4-12 từ bối cảnh quanh nó.
-      Ví dụ: "Sau ba năm rời xa giới tu hành, hắn lặng lẽ quay lưng bước đi giữa khói bụi vẫn còn chưa tan."
+      BẮT BUỘC giữ NGUYÊN VĂN tên/cụm từ chính của OCR — KHÔNG paraphrase
+      thành "một cái tên hiện lên" hay "danh hiệu" chung chung.
+      ✓ ĐÚNG OCR "Khương Thái Hằng." → "Cận cảnh khuôn mặt thanh niên tóc đen
+        nhếch mép cười, cái tên Khương Thái Hằng hiện lên như dấu chấm gắn
+        liền với kẻ bất tử."
+      ✗ SAI OCR "Khương Thái Hằng." → "Một cái tên gắn liền với sức mạnh
+        phản công hiện lên trong tâm trí kẻ đối diện." (bỏ tên + suy diễn)
+      ✓ ĐÚNG OCR "Sau ba năm," → "Sau ba năm rời xa giới tu hành, hắn lặng
+        lẽ trở về với khói bụi vẫn còn chưa tan."
   → DÀI (> 50 ký tự):
-      VIẾT LẠI cho mượt TTS, GIỮ NGUYÊN Ý, không thêm cảnh không có trong visual.
-      Ví dụ OCR "Hắn chỉ dựa vào ma pháp cấp thấp nhất Tử Linh Thuật, đã trở thành thợ săn cấp SSS."
-      → "Chỉ với ma pháp cấp thấp nhất là Tử Linh Thuật, hắn vươn lên thành thợ săn cấp SSS đứng top năm toàn cầu."
+      VIẾT LẠI cho mượt TTS, GIỮ NGUYÊN Ý + THUẬT NGỮ CHÍNH (tên hội, tên
+      kỹ năng, danh hiệu, tên nhân vật), không thêm cảnh không có trong
+      visual.
+      ✓ ĐÚNG OCR "Hắn chỉ dựa vào ma pháp cấp thấp nhất Tử Linh Thuật, đã
+        trở thành thợ săn cấp SSS." → "Chỉ với ma pháp cấp thấp nhất là
+        Tử Linh Thuật, hắn vươn lên thành thợ săn cấp SSS đứng top năm
+        toàn cầu."
+      ✗ SAI bỏ "Tử Linh Thuật" hoặc "SSS" — đây là thuật ngữ khóa, BẮT BUỘC giữ.
 
 CASE C — OCR là system / sound_effect (không có dialogue, không có narration_box):
   → System: paraphrase thành câu narrator dẫn, KHÔNG để chữ "Hệ thống" trừ khi nội dung thật sự là thông báo game.

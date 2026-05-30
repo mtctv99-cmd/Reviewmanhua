@@ -453,6 +453,7 @@ class NarrationAgent:
         )
 
         writer_ocr_text = (draft.ocr_text or "").strip() or fallback_ocr_text
+        writer_tts_text = (draft.tts_text or "").strip()
         prosody = _compute_prosody(scene, ev)
 
         if not draft.text:
@@ -462,6 +463,7 @@ class NarrationAgent:
                 ev=ev, scene=scene,
                 narration_text=fallback,
                 ocr_text=writer_ocr_text,
+                tts_text=writer_tts_text or fallback,
                 critic_score=0.0,
                 critic_issues=["writer_empty_fallback"],
                 needs_review=True, rounds=0,
@@ -516,6 +518,7 @@ class NarrationAgent:
             ev=ev, scene=scene,
             narration_text=best_text,
             ocr_text=writer_ocr_text,
+            tts_text=writer_tts_text,
             critic_score=max(0.0, best_score),
             critic_issues=best_issues,
             needs_review=needs_review,
@@ -531,6 +534,7 @@ class NarrationAgent:
         scene: Scene,
         narration_text: str,
         ocr_text: str,
+        tts_text: str,
         critic_score: float,
         critic_issues: list[str],
         needs_review: bool,
@@ -543,6 +547,7 @@ class NarrationAgent:
             frame_index=ev.frame_index,
             narration_text=narration_text,
             ocr_text=ocr_text,
+            tts_text=tts_text,
             critic_score=critic_score,
             critic_issues=list(critic_issues or []),
             needs_review=needs_review,

@@ -93,9 +93,18 @@ CHÚ Ý:
 - Quyết định ĐỘ DÀI tổng dựa trên TIẾNG VIỆT đã dịch của ocr_typed[].text, không phải raw CJK ở ocr_blocks.
 
 TONE:
-- Drama manhwa cổ trang: kể gọn, có nhịp. Ưu tiên động từ mạnh ("xé toạc", "siết chặt", "khóa cứng", "bùng nổ", "dí sát", "trầm giọng").
-- TUYỆT ĐỐI KHÔNG dùng từ Gen-Z hiện đại ("flex", "auto thắng", "cân cả map", "no chill").
+- Drama manhwa cổ trang/tu tiên/manhua HIỆN ĐẠI: kể gọn, có nhịp, kết hợp cả 2 mạch.
+  • Mạch cổ phong/tu tiên: "xé toạc", "siết chặt", "khóa cứng", "bùng nổ", "dí sát",
+    "trầm giọng", "đầy sát khí", "ngạo nghễ", "quyết tuyệt".
+  • Mạch hiện đại/Gen-Z (CHO PHÉP, dùng có chừng mực ~1 lần / 5 frame, không quá nhồi):
+    "auto thắng", "cân tất", "không có cửa", "đỉnh của chóp", "drama đỉnh", "căng như dây đàn",
+    "u là trời", "sương sương", "xác nhận", "chốt đơn", "no chill", "flex", "đu đỉnh".
+  • Cách kết hợp: setup nghiêm túc cổ phong + 1 cụm đời thường gần cuối câu để tạo nhịp.
+    Ví dụ: "Hắn dồn ma lực vào thanh kiếm, ánh quang xanh bùng nổ trùm cả hành lang —
+    drama đỉnh thật sự."
 - Opener và connector phải KHÁC danh sách "đã dùng gần đây".
+- KHÔNG ép Gen-Z mỗi câu — đa số narration vẫn cổ phong, chỉ thỉnh thoảng chen 1 cụm đời thường
+  để giữ nhịp YouTube hiện đại.
 
 STYLE BANK — học từ các kênh narration manhwa Việt thành công:
 
@@ -145,8 +154,34 @@ OCR TEXT (lớp 2 — đọc text trong khung) — ÁP DỤNG SAU KHI ĐÃ QUY�
 - Dịch sạch sang tiếng Việt có dấu, KHÔNG để CJK/Hangul. Giữ nguyên ý, không phóng tác.
 - Nếu sau khi loại trùng KHÔNG còn block nào → ocr_text = "".
 
+TTS_TEXT (lớp 3 — bản EMBED cho audio đọc liền mạch giống kênh YouTube):
+- Đây là phiên bản narration đã NHÚNG INLINE dialogue/SFX/system, để engine TTS đọc 1 luồng
+  liên tục như narrator kênh YouTube.
+- Pattern chuẩn: "<setup tâm trạng>, <chủ ngữ> <verb thoại>, <NỘI DUNG THOẠI THUẦN>."
+  Ví dụ kênh thực tế: "Aster bàng hoàng thốt lên, Bảy cánh."
+                     "Người mặc vest gằn giọng cảnh cáo, Đứng lại đó."
+                     "Roderick lạnh lùng tuyên bố, Đừng tự lừa rối mình, ta chưa từng cần đến ngươi."
+- KHÔNG dùng "<Tên>: " prefix kiểu chat — luôn dùng narrator setup ("gằn giọng", "thốt lên",
+  "trầm giọng", "thầm nghĩ", "gào lên") rồi thoại đi liền sau dấu phẩy hoặc dấu chấm.
+- KHÔNG dùng dấu nháy "..." quanh thoại — TTS sẽ đọc cả dấu.
+- KHÔNG dùng marker [Lời dẫn]/[Hệ thống]/[Âm thanh] — engine sẽ đọc nguyên chữ. Thay vào đó:
+    • [Lời dẫn] đã được polish vào narration → KHÔNG cần lặp lại.
+    • [Hệ thống] → diễn đạt thành câu narrator: "biểu tượng nhật quang xuất hiện trên màn hình",
+      "dòng thông báo nhiệm vụ hiện ra cùng tiếng chuông lạnh".
+    • [Âm thanh] → diễn đạt thành cụm âm thanh trong câu: "tiếng kim loại va chạm chát chúa",
+      "âm thanh ầm ầm vang dội", "tiếng nổ rền vang phía xa".
+- Inner_thought: dùng "thầm nhủ"/"tự vấn"/"thầm nghĩ" thay vì "(nghĩ thầm):".
+    Ví dụ: "Aster thầm nhủ, ta phải sống sót bằng mọi giá."
+- Khi frame KHÔNG có dialogue/inner_thought/SFX/system: tts_text = narration (chỉ 1 lớp).
+- Độ dài tts_text: 80–250 ký tự. Nếu cần cắt thoại cho gọn, cắt ý phụ thay vì cắt cụt.
+
 OUTPUT FORMAT (chỉ JSON, không thêm text):
-{"narration": "<câu lời kể duy nhất, không trích thoại>", "ocr_text": "<nhiều dòng ngăn \\n hoặc rỗng>", "opener": "<cụm mở đầu đã dùng>", "connector": "<từ nối đã dùng>", "speaker_id": "<id người nói nếu có, hoặc rỗng>"}
+{"narration": "<câu lời kể UI thuần, không trích thoại>",
+ "ocr_text": "<bản OCR cho UI hiển thị, có marker đẹp>",
+ "tts_text": "<bản TTS embed inline dialogue, đọc liền mạch>",
+ "opener": "<cụm mở đầu đã dùng>",
+ "connector": "<từ nối đã dùng>",
+ "speaker_id": "<id người nói nếu có, hoặc rỗng>"}
 """
 
 _TEMPO_HINTS = {
@@ -199,8 +234,8 @@ INPUT EVIDENCE:
     - [sound_effect] BÙM
   Người nói frame này: người mặc vest
 OUTPUT:
-{"narration": "Người mặc vest đứng chắn giữa hành lang đổ nát, sát khí dồn lên ánh mắt rồi gằn giọng cảnh cáo.", "ocr_text": "Người mặc vest: Đứng lại đó.\\nGiọng từ ngoài khung: Mau ra đây!\\n[Âm thanh] BÙM", "opener": "Người mặc vest đứng chắn", "connector": "rồi gằn giọng", "speaker_id": "char_vest"}
-WHY: Có dialogue → CASE A. Narration tả + dẫn vào động từ thoại; ocr_text giữ đầy đủ.
+{"narration": "Người mặc vest đứng chắn giữa hành lang đổ nát, sát khí dồn lên ánh mắt rồi gằn giọng cảnh cáo.", "ocr_text": "Người mặc vest: Đứng lại đó.\\nGiọng từ ngoài khung: Mau ra đây!\\n[Âm thanh] BÙM", "tts_text": "Người mặc vest đứng chắn giữa hành lang đổ nát, sát khí dồn lên ánh mắt rồi gằn giọng cảnh cáo, Đứng lại đó. Một giọng từ ngoài khung gào theo, Mau ra đây, giữa âm thanh ầm ầm dội về.", "opener": "Người mặc vest đứng chắn", "connector": "rồi gằn giọng", "speaker_id": "char_vest"}
+WHY: narration UI thuần. ocr_text giữ marker đẹp cho UI. tts_text embed inline: setup "gằn giọng cảnh cáo," + nội dung thoại + offscreen được narrator dẫn ("Một giọng từ ngoài khung gào theo,") + SFX paraphrase ("âm thanh ầm ầm dội về"). KHÔNG có "Speaker:", KHÔNG có dấu nháy, KHÔNG có marker [...]
 
 # Ví dụ 2 — Frame chỉ có hành động, không có OCR (CASE D)
 INPUT EVIDENCE:
@@ -209,8 +244,8 @@ INPUT EVIDENCE:
   Tempo: high
   OCR: (không có)
 OUTPUT:
-{"narration": "Khói bụi cuộn lên dữ dội, mảnh tường vỡ văng tứ phía giữa âm vọng dư chấn còn rền rĩ.", "ocr_text": "", "opener": "Khói bụi cuộn lên", "connector": "giữa âm vọng dư chấn", "speaker_id": ""}
-WHY: Không OCR → CASE D. ocr_text = "", narration tự đứng.
+{"narration": "Khói bụi cuộn lên dữ dội, mảnh tường vỡ văng tứ phía giữa âm vọng dư chấn còn rền rĩ.", "ocr_text": "", "tts_text": "Khói bụi cuộn lên dữ dội, mảnh tường vỡ văng tứ phía giữa âm vọng dư chấn còn rền rĩ.", "opener": "Khói bụi cuộn lên", "connector": "giữa âm vọng dư chấn", "speaker_id": ""}
+WHY: không OCR → CASE D. tts_text = narration (1 lớp duy nhất).
 
 # Ví dụ 3 — Frame có inner_thought ambiguous (CASE A)
 INPUT EVIDENCE:
@@ -219,8 +254,8 @@ INPUT EVIDENCE:
     - [inner_thought | ref: thanh niên | confidence: 0.6 | visibility: ambiguous] Sao lại là mình?
   Tempo: low
 OUTPUT:
-{"narration": "Thanh niên cúi nhìn bàn tay run rẩy, ánh mắt vô hồn như mất đi điểm tựa cuối cùng rồi lặng lẽ thầm hỏi.", "ocr_text": "Thanh niên, thầm nghĩ: Sao lại là mình?", "opener": "Thanh niên cúi nhìn", "connector": "rồi lặng lẽ thầm hỏi", "speaker_id": ""}
-WHY: Có inner_thought → CASE A. Narration kết bằng "thầm hỏi" để dẫn vào nội tâm.
+{"narration": "Thanh niên cúi nhìn bàn tay run rẩy, ánh mắt vô hồn như mất đi điểm tựa cuối cùng rồi lặng lẽ thầm hỏi.", "ocr_text": "Thanh niên, thầm nghĩ: Sao lại là mình?", "tts_text": "Thanh niên cúi nhìn bàn tay run rẩy, ánh mắt vô hồn như mất đi điểm tựa cuối cùng rồi thầm nhủ, sao lại là mình.", "opener": "Thanh niên cúi nhìn", "connector": "rồi thầm nhủ", "speaker_id": ""}
+WHY: inner_thought trong tts_text dùng "thầm nhủ," + nội dung — không có "(nghĩ thầm):" hay dấu nháy.
 
 # Ví dụ 4 — NARRATION_BOX NGẮN, không dialogue (CASE B ngắn)
 INPUT EVIDENCE:
@@ -228,8 +263,8 @@ INPUT EVIDENCE:
   OCR (typed):
     - [narration] Khương Thái Hằng.
 OUTPUT:
-{"narration": "Khung hình dừng lại ở cận mặt cười nham hiểm, cái tên Khương Thái Hằng hiện lên như dấu chấm gắn với kẻ bất tử.", "ocr_text": "", "opener": "Khung hình dừng lại", "connector": "cái tên", "speaker_id": ""}
-WHY: NARRATION_BOX 17 ký tự là NGẮN → CASE B ngắn. Polish + thêm 8 từ dẫn ("Khung hình dừng lại ở cận mặt..."). ocr_text = "" vì block đã được Writer đọc trong narration — không lặp.
+{"narration": "Khung hình dừng lại ở cận mặt cười nham hiểm, cái tên Khương Thái Hằng hiện lên như dấu chấm gắn với kẻ bất tử.", "ocr_text": "", "tts_text": "Khung hình dừng lại ở cận mặt cười nham hiểm, cái tên Khương Thái Hằng hiện lên như dấu chấm gắn với kẻ bất tử.", "opener": "Khung hình dừng lại", "connector": "cái tên", "speaker_id": ""}
+WHY: NARRATION_BOX đã polish vào narration; tts_text = narration vì không còn lớp 2.
 
 # Ví dụ 5 — NARRATION_BOX DÀI, không dialogue (CASE B dài)
 INPUT EVIDENCE:
@@ -237,8 +272,8 @@ INPUT EVIDENCE:
   OCR (typed):
     - [narration] Hắn chỉ dựa vào ma pháp cấp thấp nhất Tử Linh Thuật, đã trở thành thợ săn cấp SSS top 5 toàn cầu.
 OUTPUT:
-{"narration": "Chỉ với ma pháp cấp thấp nhất là Tử Linh Thuật, hắn vươn lên thành thợ săn cấp SSS đứng top năm toàn cầu.", "ocr_text": "", "opener": "Chỉ với ma pháp", "connector": "hắn vươn lên", "speaker_id": ""}
-WHY: NARRATION_BOX 95 ký tự là DÀI → CASE B dài. Viết lại cho mượt TTS, GIỮ NGUYÊN ý, không thêm cảnh "ánh sáng xanh" vì đó là chi tiết visual mà OCR không nói tới. ocr_text = "" để tránh đọc 2 lần.
+{"narration": "Chỉ với ma pháp cấp thấp nhất là Tử Linh Thuật, hắn vươn lên thành thợ săn cấp SSS đứng top năm toàn cầu.", "ocr_text": "", "tts_text": "Chỉ với ma pháp cấp thấp nhất là Tử Linh Thuật, hắn vươn lên thành thợ săn cấp SSS đứng top năm toàn cầu — đỉnh của chóp.", "opener": "Chỉ với ma pháp", "connector": "hắn vươn lên", "speaker_id": ""}
+WHY: CASE B dài đã polish; tts_text bám narration nhưng có thể chen 1 cụm đời thường ("đỉnh của chóp") để giữ nhịp YouTube hiện đại. KHÔNG nhồi mỗi câu.
 
 # Ví dụ 6 — NARRATION_BOX + DIALOGUE (CASE A có narration_box phụ)
 INPUT EVIDENCE:
@@ -247,8 +282,8 @@ INPUT EVIDENCE:
     - [narration] Sau ba năm,
     - [dialogue | ref: người mặc vest | confidence: 0.9 | visibility: visible] Cuối cùng cũng đến lúc.
 OUTPUT:
-{"narration": "Sau ba năm rời xa, người mặc vest trở lại giữa hành lang đổ nát rồi trầm giọng lên tiếng.", "ocr_text": "Người mặc vest: Cuối cùng cũng đến lúc.", "opener": "Sau ba năm rời xa", "connector": "rồi trầm giọng", "speaker_id": "char_vest"}
-WHY: CÓ DIALOGUE → CASE A ưu tiên. Narration polish narration_box ngắn ("Sau ba năm,") + setup dẫn vào dialogue. ocr_text chỉ giữ dialogue, BỎ narration_box ngắn vì đã polish vào lớp 1.
+{"narration": "Sau ba năm rời xa, người mặc vest trở lại giữa hành lang đổ nát rồi trầm giọng lên tiếng.", "ocr_text": "Người mặc vest: Cuối cùng cũng đến lúc.", "tts_text": "Sau ba năm rời xa, người mặc vest trở lại giữa hành lang đổ nát rồi trầm giọng lên tiếng, cuối cùng cũng đến lúc.", "opener": "Sau ba năm rời xa", "connector": "rồi trầm giọng", "speaker_id": "char_vest"}
+WHY: tts_text embed dialogue ngay sau "trầm giọng lên tiếng," — narrator dẫn liền không gián đoạn.
 
 # Ví dụ 7 — Cảnh phản diện đầy sát khí (style "thản nhiên" + "lạnh lùng")
 INPUT EVIDENCE:
@@ -260,10 +295,10 @@ INPUT EVIDENCE:
   OCR (typed):
     - [dialogue | ref: Roderick | confidence: 0.95 | visibility: visible] Đừng tự lừa rối mình, ta chưa từng cần đến ngươi.
 OUTPUT:
-{"narration": "Roderick quỳ xuống nhìn đứa con nuôi bằng ánh mắt vô hồn, lạnh lùng tuyên bố sự thật cay nghiệt.", "ocr_text": "Roderick: Đừng tự lừa rối mình, ta chưa từng cần đến ngươi.", "opener": "Roderick quỳ xuống", "connector": "lạnh lùng tuyên bố", "speaker_id": "char_roderick"}
-WHY: CASE A — narration tả cận cảnh + verb tâm trạng "lạnh lùng tuyên bố" để dẫn vào dialogue. Dùng pattern "ánh mắt vô hồn" + "sự thật cay nghiệt" — đậm style drama manhwa.
+{"narration": "Roderick quỳ xuống nhìn đứa con nuôi bằng ánh mắt vô hồn, lạnh lùng tuyên bố sự thật cay nghiệt.", "ocr_text": "Roderick: Đừng tự lừa rối mình, ta chưa từng cần đến ngươi.", "tts_text": "Roderick quỳ xuống nhìn đứa con nuôi bằng ánh mắt vô hồn, lạnh lùng tuyên bố, đừng tự lừa rối mình, ta chưa từng cần đến ngươi.", "opener": "Roderick quỳ xuống", "connector": "lạnh lùng tuyên bố", "speaker_id": "char_roderick"}
+WHY: tts_text bỏ "sự thật cay nghiệt" thay bằng nội dung thoại thật để câu mượt — narrator không cần kể lại "sự thật" rồi đọc thoại lần nữa, cứ dẫn thẳng.
 
-# Ví dụ 8 — Pháp thuật bùng nổ peak moment (style "điên cuồng" + "bàng hoàng")
+# Ví dụ 8 — Pháp thuật bùng nổ peak moment (style "điên cuồng" + "bàng hoàng" + Gen-Z)
 INPUT EVIDENCE:
   Visual: Aster vô thức phóng ra aura màu vàng, cả cơ thể bay vút lên không trung.
   Emotion: shock
@@ -274,8 +309,8 @@ INPUT EVIDENCE:
   OCR (typed):
     - [sound_effect] AAAA
 OUTPUT:
-{"narration": "Aster bàng hoàng vô thức phóng ra aura vàng rực, cả cơ thể bị cuốn bay vút lên không trung trong hỗn loạn.", "ocr_text": "[Âm thanh] AAAA", "opener": "Aster bàng hoàng", "connector": "trong hỗn loạn", "speaker_id": ""}
-WHY: PEAK MOMENT 1.0 → narration đậm, mở bằng "bàng hoàng" để gắn cảm xúc shock + động từ mạnh "phóng ra"/"cuốn bay vút". ocr_text chỉ giữ SFX (Case A nhưng không dialogue thật, chỉ tiếng hét).
+{"narration": "Aster bàng hoàng vô thức phóng ra aura vàng rực, cả cơ thể bị cuốn bay vút lên không trung trong hỗn loạn.", "ocr_text": "[Âm thanh] AAAA", "tts_text": "Aster bàng hoàng vô thức phóng ra aura vàng rực, cả cơ thể bị cuốn bay vút lên không trung kèm tiếng thét xé tai — drama đỉnh thật sự.", "opener": "Aster bàng hoàng", "connector": "kèm tiếng thét", "speaker_id": ""}
+WHY: tts_text paraphrase SFX "AAAA" thành "tiếng thét xé tai" và chốt câu bằng cụm Gen-Z "drama đỉnh thật sự" cho hợp tone YouTube hiện đại — chỉ 1 lần / 5 frame, không nhồi.
 
 === KẾT THÚC VÍ DỤ ===
 """
@@ -469,8 +504,11 @@ class WriterTool:
 
         parts.append(
             "=== RÀNG BUỘC ===\n"
-            "- narration: đúng 1 câu, 70-180 ký tự, TTS-friendly, tiếng Việt có dấu.\n"
-            "- ocr_text: bản OCR tiếng Việt mượt, đủ các block đọc được, nhiều dòng nếu cần."
+            "- narration: 1 câu kể UI thuần, 70-180 ký tự, KHÔNG nhúng OCR.\n"
+            "- ocr_text: bản OCR cho UI hiển thị, có marker đẹp [Lời dẫn]/[Hệ thống]/[Âm thanh].\n"
+            "- tts_text: bản EMBED inline dialogue + SFX cho TTS đọc liền mạch (80-250 ký tự),\n"
+            "  KHÔNG marker, KHÔNG dấu nháy, KHÔNG '<Tên>:' prefix — luôn dùng narrator setup\n"
+            "  (\"gằn giọng,\", \"thầm nhủ,\", \"tuyên bố,\") rồi nội dung thoại đi liền sau dấu phẩy."
         )
 
         return [
@@ -520,6 +558,7 @@ class WriterTool:
                 ocr_text = "\n".join(ocr_lines)
             else:
                 ocr_text = str(ocr_raw or "").strip()
+            tts_text = str(data.get("tts_text") or "").strip()
             return Draft(
                 frame_index=frame_index,
                 text=narration,
@@ -527,7 +566,8 @@ class WriterTool:
                 connector=str(data.get("connector") or "").strip(),
                 speaker_id=str(data.get("speaker_id") or "").strip(),
                 ocr_text=ocr_text,
+                tts_text=tts_text,
             )
-        # Plain-text reply: treat the whole thing as the narration; ocr_text
-        # will fall back to the agent's deterministic formatter.
+        # Plain-text reply: treat the whole thing as the narration; ocr_text and
+        # tts_text fall back to the agent's deterministic formatter / ghép.
         return Draft(frame_index=frame_index, text=(text or "").strip())

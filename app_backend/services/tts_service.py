@@ -168,6 +168,30 @@ def _clean_ocr_for_tts(ocr_text: str) -> str:
     return " ".join(cleaned)
 
 
+def _resolve_tts_source(frame: dict[str, Any]) -> str:
+    """Pick the right text to feed the TTS engine for a single frame.
+
+    Hybrid 3-output: writer trả 3 layer (narration UI / ocr UI / tts_text
+    embed). Khi pipeline đã sinh `tts_text` (bản đã embed inline dialogue +
+    SFX để engine đọc liền mạch giống style YouTube manhwa Việt), ta dùng
+    nó luôn — KHÔNG ghép `narration + ocr_text` nữa vì sẽ trùng/lặp.
+
+    Fallback ngược: project cũ chỉ có `text` + `text_export` → vẫn ghép
+    như cũ.
+    """
+    pst = frame.get("pipeline_state") or {}
+    tts_embed = ""
+    if isinstance(pst, dict):
+        tts_embed = (pst.get("tts_text") or "").strip()
+    if tts_embed:
+        return tts_embed
+    txt = (frame.get("text") or "").strip()
+    if not txt and isinstance(pst, dict):
+        txt = (pst.get("narration_text") or pst.get("caption") or "").strip()
+    ocr = (frame.get("text_export") or "").strip()
+    return _compose_tts_source(txt, ocr)
+
+
 def _compose_tts_source(narration: str, ocr_text: str) -> str:
     """Combine the writer's narration with the polished OCR transcript so a
     single audio per frame includes both spoken layers (l\u1eddi d\u1eabn + tho\u1ea1i trong
@@ -769,12 +793,7 @@ class TtsService:
         if mode == "all":
             parts: list[str] = []
             for frame in frames:
-                txt = (frame.get("text") or "").strip()
-                pst = frame.get("pipeline_state") or {}
-                if not txt and isinstance(pst, dict):
-                    txt = (pst.get("narration_text") or pst.get("caption") or "").strip()
-                ocr = (frame.get("text_export") or "").strip()
-                combined = _compose_tts_source(txt, ocr)
+                combined = _resolve_tts_source(frame)
                 processed = _preprocess_tts_text(combined)
                 if processed:
                     parts.append(processed)
@@ -814,12 +833,7 @@ class TtsService:
             if callable(cancel_check) and cancel_check():
                 raise asyncio.CancelledError()
             idx = int(frame.get("index", 0))
-            txt = (frame.get("text") or "").strip()
-            pst = frame.get("pipeline_state") or {}
-            if not txt and isinstance(pst, dict):
-                txt = (pst.get("narration_text") or pst.get("caption") or "").strip()
-            ocr = (frame.get("text_export") or "").strip()
-            combined = _compose_tts_source(txt, ocr)
+            combined = _resolve_tts_source(frame)
             txt = _preprocess_tts_text(combined)
             pct = 5 + int(((len(results) + 1) / max(1, total_frames)) * 25)
             if not txt:

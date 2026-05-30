@@ -94,6 +94,10 @@ class Draft:
     connector: str = ""
     speaker_id: str = ""
     ocr_text: str = ""
+    # 3rd output: narration đã embed inline dialogue + SFX cho TTS đọc liền mạch
+    # giống style narrator manhwa Việt YouTube (vd "Aster bàng hoàng thốt lên,
+    # Bảy cánh"). Khi rỗng, TTS fallback về ghép `text + ocr_text`.
+    tts_text: str = ""
 
 
 @dataclass(slots=True)
@@ -115,6 +119,7 @@ class FrameResult:
     frame_index: int
     narration_text: str = ""
     ocr_text: str = ""
+    tts_text: str = ""  # Audio version đã embed inline dialogue + SFX
     critic_score: float = 0.0
     critic_issues: list[str] = field(default_factory=list)
     needs_review: bool = False

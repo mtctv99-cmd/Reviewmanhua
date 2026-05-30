@@ -113,6 +113,9 @@ class NarrationPipelineService:
                     "speaker_id": getattr(result, "speaker_id", "") or "",
                     "needs_review": bool(getattr(result, "needs_review", False)),
                     "prosody": dict(getattr(result, "prosody", {}) or {}),
+                    # tts_text — bản EMBED inline dialogue + SFX cho TTS đọc liền mạch.
+                    # Khác với narration (UI thuần) và ocr_text (UI có marker).
+                    "tts_text": getattr(result, "tts_text", "") or "",
                 }
                 save_meta_fn(frame_index, meta)
 

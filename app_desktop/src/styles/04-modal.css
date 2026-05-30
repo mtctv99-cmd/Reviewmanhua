@@ -1,0 +1,347 @@
+/* Popup chọn thư mục ảnh (lồng trong CropModal / cửa cắt riêng) */
+.crop-import-folder-overlay {
+  z-index: calc(var(--z-modal) + 100);
+  background: var(--overlay-backdrop);
+  backdrop-filter: none;
+}
+
+.crop-import-folder-modal.modal-content,
+.crop-import-folder-modal.modal-panel {
+  max-width: min(420px, calc(100vw - 48px));
+}
+
+.crop-import-folder-modal .modal-header {
+  margin-bottom: 8px;
+}
+
+.crop-import-folder-lead {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.crop-import-folder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.crop-import-folder-error {
+  margin-bottom: 10px;
+}
+
+.download-crop-standalone-no-session {
+  align-items: flex-start;
+}
+
+.download-crop-standalone-no-session-text {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.modal-header h2 {
+  font-size: clamp(18px, 2.4vw, 20px);
+  font-weight: var(--font-bold);
+  margin: 4px 0 0;
+  color: var(--text-primary);
+}
+
+.close-btn,
+.modal-close {
+  background: none;
+  border: none;
+  color: var(--text-label);
+  font-size: 20px;
+  cursor: pointer;
+  line-height: 1;
+  border-radius: var(--radius-sm);
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background var(--duration-fast) var(--ease-out);
+}
+
+.close-btn:hover,
+.modal-close:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/*
+ * Popup chuẩn (Modal.tsx): giới hạn chiều cao viewport + cuộn phần nội dung.
+ * Không áp cho .download-crop-modal (layout riêng, đã có max-height / vùng cuộn nội bộ).
+ */
+.modal-panel.modern-popup:not(.download-crop-modal) {
+  display: flex;
+  flex-direction: column;
+  max-height: min(92vh, calc(100dvh - 32px));
+  overflow: hidden;
+  min-height: 0;
+}
+
+.modal-panel.modern-popup:not(.download-crop-modal) .modal-header {
+  flex-shrink: 0;
+}
+
+.modal-panel.modern-popup:not(.download-crop-modal) .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+
+.modal-panel.modern-popup:not(.download-crop-modal) .modal-footer {
+  flex-shrink: 0;
+}
+
+/* Không bọc .modal-body (resume / import): cuộn cả panel */
+.modal-panel.modern-popup:not(.download-crop-modal):not(:has(.modal-body)) {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+
+.download-crop-modal {
+  max-width: min(960px, calc(100vw - 48px));
+  padding: 0;
+  overflow: hidden;
+}
+
+.download-crop-modal--wide {
+  max-width: min(1080px, calc(100vw - 40px));
+}
+
+/* Một khung duy nhất: bỏ cảm giác “hộp trong hộp”, bo góc nhẹ */
+.download-crop-modal--tool.modern-popup,
+.download-crop-modal--image-first.modern-popup {
+  border-radius: var(--modal-chrome-radius);
+  border: 1px solid var(--modal-chrome-border);
+  box-shadow: var(--modal-chrome-shadow);
+}
+
+.download-crop-modal--image-first.modern-popup {
+  display: flex;
+  flex-direction: column;
+  width: min(94vw, 1040px);
+  max-width: min(94vw, 1040px);
+  max-height: min(90vh, 780px);
+  min-width: 480px;
+  min-height: 260px;
+  /* Cho phép kéo góc phải-dưới để đổi kích thước panel (cần overflow ≠ visible) */
+  overflow: auto;
+  resize: both;
+  box-sizing: border-box;
+}
+
+/* Cửa sổ Electron riêng (cropTool=1): nội dung lấp đầy khung, resize do khung hệ thống */
+html.crop-tool-window,
+html.crop-tool-window body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+html.crop-tool-window #root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.crop-tool-standalone-root {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  overflow: hidden;
+  box-sizing: border-box;
+  /* fixed + inset đã full viewport; không dùng flex:1 trên #root (fixed không tham gia flex flow đúng cách) */
+  width: 100%;
+  height: 100%;
+  min-height: 100%;
+}
+
+.download-crop-modal--standalone-window.modern-popup {
+  width: 100% !important;
+  max-width: none !important;
+  height: 100% !important;
+  max-height: none !important;
+  min-width: 0 !important;
+  /* Ghi đè min-height: 260px từ .download-crop-modal--image-first — cần 0 để flex con lấp dọc */
+  min-height: 0 !important;
+  flex: 1 1 auto;
+  resize: none;
+  overflow: hidden;
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+  padding: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+.download-crop-shell--dense {
+  padding: 8px 10px 10px;
+  gap: 6px;
+  max-height: none;
+}
+
+.download-crop-modal--tool.modern-popup:not(.download-crop-modal--standalone-window) {
+  display: flex;
+  flex-direction: column;
+  max-height: min(92vh, 760px);
+}
+
+.download-crop-modal--tool .download-crop-shell--dense {
+  max-height: min(92vh, 760px);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.download-crop-modal--tool .download-form-container {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+
+.download-crop-modal--tool .download-form-container::-webkit-scrollbar {
+  width: 8px;
+}
+
+.download-crop-modal--tool .download-form-container::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.download-crop-modal--standalone-window .download-crop-shell--dense {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+.download-crop-shell--crop.download-crop-shell--dense {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Modal cắt: tối thiểu chrome, tối đa vùng ảnh */
+.download-crop-modal--image-first .download-crop-shell--crop.download-crop-shell--dense {
+  padding: 6px 8px 8px;
+  gap: 2px;
+  /* Trước đây .download-crop-shell { max-height: 82vh } áp cả shell cắt → vùng làm việc không full cửa */
+  max-height: none !important;
+}
+
+/* Cửa cắt riêng (image-first + standalone): ghi đè padding modal, sát title bar hệ thống */
+.download-crop-modal--image-first.download-crop-modal--standalone-window .download-crop-shell--crop.download-crop-shell--dense {
+  padding: 4px 8px 8px;
+  gap: 4px;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.download-crop-modal--image-first.download-crop-modal--standalone-window .download-crop-content.download-crop-content--crop.download-crop-content--fill {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.download-crop-modal--image-first.download-crop-modal--standalone-window .download-crop-canvas-panel.download-crop-crop-focus {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.download-crop-modal--image-first.download-crop-modal--standalone-window .download-crop-preview-scroll.download-crop-preview--crop {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.download-crop-modal--image-first.download-crop-modal--standalone-window .download-crop-crop-top-row {
+  padding-top: 2px;
+}
+
+.download-crop-modal--image-first .download-crop-header--toolbar {
+  padding: 0 0 4px;
+  gap: 8px;
+}
+
+.download-crop-modal--image-first .download-crop-header--toolbar h2 {
+  font-size: 14px;
+}
+
+.download-crop-modal--image-first .download-crop-crop-focus {
+  padding: 2px 4px 4px;
+  gap: 2px;
+}
+
+.download-crop-modal--image-first .download-crop-canvas-panel--flush {
+  gap: 2px;
+}
+
+.download-crop-header--toolbar {
+  flex-shrink: 0;
+  align-items: center;
+  margin: 0;
+  padding: 0 0 8px;
+  gap: 12px;
+  border-bottom: 1px solid var(--border-default);
+}
+
+/* Electron cửa sổ không khung: kéo từ tiêu đề modal = di chuyển cửa sổ ứng dụng */
+.download-crop-modal .download-crop-header--toolbar {
+  -webkit-app-region: drag;
+}
+
+.download-crop-modal .download-crop-header--toolbar button,
+.download-crop-modal .download-crop-header--toolbar .close-btn {
+  -webkit-app-region: no-drag;
+}
+
+.download-crop-header--toolbar h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: var(--font-bold);
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.download-crop-header--toolbar .close-btn--compact {
+  margin-top: 0;
+}
+
+.close-btn--compact {
+  font-size: 20px;
+  padding: 2px 6px;
+  line-height: 1;
+}
+

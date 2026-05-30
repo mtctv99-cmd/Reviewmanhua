@@ -1,0 +1,94 @@
+
+:root {
+  /* color-scheme: đặt trong tokens.css (:root + [data-theme="light"]) — không set ở đây để tránh ghi đè chế độ sáng */
+
+  /* Shared app token aliases */
+  --mk-accent: var(--accent-primary);
+  --mk-accent-rgb: var(--accent-rgb);
+  --bg-dark-deep: var(--bg-app);
+  --bg-dark-surface: var(--bg-surface);
+  --bg-dark-panel: var(--bg-elevated);
+  --accent-orange: var(--accent-primary);
+  --font-family: var(--font-sans);
+
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  /* Theo token sáng/tối — tránh nền trong suốt (frameless cũ) làm lộ màu Electron cố định */
+  background: var(--bg-app);
+}
+
+html,
+body,
+#root {
+  background: var(--bg-app);
+  margin: 0;
+  min-height: 100vh;
+  overflow: hidden;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* Custom Scrollbar — đồng bộ palette MK Studio */
+::-webkit-scrollbar {
+  width: var(--scrollbar-width);
+  height: var(--scrollbar-width);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 10px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+body,
+#root {
+  margin: 0;
+  min-height: 100vh;
+  overflow-x: hidden;
+  animation: fadeIn 0.8s ease-out;
+}
+
+/* Host cho createPortal (Tải ảnh / Cắt) — không tô nền; overlay con có z-index */
+#modal-portal {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+#modal-portal:empty {
+  display: none;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+@keyframes pulse-soft {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+button,
+textarea {
+  font: inherit;
+}
+

@@ -8,7 +8,7 @@ describe("useRenderProfileStore", () => {
     const { result } = renderHook(() => useRenderProfileStore());
     act(() => result.current.setTtsField("voice_id", "v1"));
     expect(result.current.profile.tts.voice_id).toBe("v1");
-    expect(result.current.profile.tts.engine).toBe("edge");
+    expect(result.current.profile.tts.engine).toBe("omnivoice");
   });
 
   it("hydrate ghi de toan bo profile", () => {

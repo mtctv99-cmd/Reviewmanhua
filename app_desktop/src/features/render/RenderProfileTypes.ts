@@ -1,4 +1,4 @@
-export type TtsEngineId = "edge" | "google" | "vbee" | "f5_vivoice" | "omnivoice";
+export type TtsEngineId = "edge" | "google" | "vbee" | "omnivoice";
 export type BackgroundMode = "blur" | "solid" | "image";
 export type TransitionType = "none" | "fade" | "wipe" | "slide" | "dissolve";
 export type LogoPosition = "br" | "bl" | "tr" | "tl";
@@ -10,9 +10,8 @@ export type FpsValue = 30 | 60;
 export type RenderProfileTts = {
   engine: TtsEngineId;
   voice_id: string;
-  f5_model_dir: string;
-  f5_ref_audio_path: string;
-  f5_ref_text: string;
+  ref_audio_path: string;
+  ref_text: string;
   omnivoice_num_step: number | null;
   omnivoice_guidance_scale: number | null;
 };
@@ -102,11 +101,10 @@ export type RenderProfile = {
 export function createDefaultRenderProfile(): RenderProfile {
   return {
     tts: {
-      engine: "edge",
+      engine: "omnivoice",
       voice_id: "",
-      f5_model_dir: "",
-      f5_ref_audio_path: "",
-      f5_ref_text: "",
+      ref_audio_path: "",
+      ref_text: "",
       omnivoice_num_step: null,
       omnivoice_guidance_scale: null,
     },

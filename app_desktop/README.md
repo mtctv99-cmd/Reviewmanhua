@@ -9,7 +9,7 @@ Electron + React frontend cho MK Studio. Backend FastAPI được spawn bởi El
 - **Download & Crop Workflow**: AI-assisted image cropping with whitespace detection
 - **Settings Management**: AI provider configuration and model presets
 - **Real-time Updates**: SSE event streaming for job status updates
-- **Portable Release**: Windows zip release with bundled backend, ffmpeg, and F5 ViVoice assets
+- **Portable Release**: Windows zip release with bundled backend, ffmpeg, and OmniVoice voice-ref assets
 - **Error Handling**: Comprehensive error display and recovery
 
 ## Requirements

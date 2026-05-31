@@ -35,7 +35,7 @@ def test_settings_load_ai_settings(seeded_ai_settings):
 
 def test_tts_tool_defaults_roundtrip():
     cur = Settings.load_tts_tool_defaults()
-    assert cur["engine"] in ("edge", "google", "vbee", "f5_vivoice", "omnivoice")
+    assert cur["engine"] in ("edge", "google", "vbee", "omnivoice")
     assert cur["mode"] in ("all", "per_frame")
     saved = Settings.save_tts_tool_defaults(
         engine="edge", voice_id=cur["voice_id"], mode="per_frame"

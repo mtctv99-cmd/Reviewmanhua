@@ -102,12 +102,11 @@ class SaveVbeeTtsRequest(BaseModel):
 class SaveTtsToolDefaultsRequest(BaseModel):
     """Mặc định cho công cụ TTS / render (engine, giọng, phạm vi đọc)."""
 
-    engine: str = "edge"
+    engine: str = "omnivoice"
     voice_id: str = ""
     mode: str = "per_frame"
-    f5_model_dir: Optional[str] = None
-    f5_ref_audio_path: Optional[str] = None
-    f5_ref_text: Optional[str] = None
+    ref_audio_path: Optional[str] = None
+    ref_text: Optional[str] = None
     omnivoice_num_step: Optional[int] = None
     omnivoice_guidance_scale: Optional[float] = None
 

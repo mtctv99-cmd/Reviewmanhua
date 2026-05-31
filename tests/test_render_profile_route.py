@@ -26,7 +26,7 @@ def test_get_render_profile_returns_defaults(client):
     body = response.json()
     assert body["ok"] is True
     profile = body["data"]["profile"]
-    assert profile["tts"]["engine"] == "edge"
+    assert profile["tts"]["engine"] == "omnivoice"
     assert profile["output"]["resolution"] == "720p"
     assert "voices_by_engine" in body["data"]["options"]
 

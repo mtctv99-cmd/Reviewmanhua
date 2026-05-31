@@ -905,3 +905,120 @@ Keep entries short. Append one dated section whenever logic or features change.
 - **Backend (Plan A):** Thêm `RenderProfile` pydantic schema, endpoint `GET/POST /render/profile`, migration mềm từ `tts_tool_defaults` + `render_tool_defaults` cũ. `RenderVideoService.run(profile=...)` resolve profile body (ephemeral) hoặc fallback global. `/pipeline/render-video` và `/pipeline/render-full` nhận `profile` optional trong body, truyền xuống job manager. Alias `/settings/render-tool-defaults` + `/settings/tts-tool-defaults` giữ nguyên.
 - **Frontend (Plan B):** Viết lại `RenderSettingsModal` thành layout CapCut-style: preview tĩnh trên + 12 tab hybrid + footer 3 nút (Đóng / Lưu mặc định / Render ngay). Phase 1 sáng đèn 7 tab (TTS, Audio, Animation, Background blur, Transition fade, Logo, Output 720p); 5 tab phase 2/3 disabled badge "🔒 Sắp có". `useRenderProfileStore` (useReducer) cập nhật live, preview re-render < 16ms. Bỏ nút TTS riêng ở ribbon — gộp vào tab TTS. Xoá `TtsModal.tsx` + `ModalContainers.tsx` (dead code), tách `ttsAssetUrl` ra util riêng. `usePipelineJobs` thêm option `profile` cho `/pipeline/render-video` và `/pipeline/render-full`.
 - **Tests:** 5 file test backend mới (`test_render_profile_schema`, `test_render_profile_settings`, `test_render_profile_route`, `test_render_video_service_profile`, `test_pipeline_render_routes_profile`) — 23 test. Frontend thêm 2 test (`RenderProfileTypes`, `useRenderProfileStore`) — 5 test. Toàn bộ backend pytest 353 passed (12 skipped), frontend tsc + vitest sạch.
+
+
+## 2026-05-31 — Render modal UI polish (theme tokens + UI kit)
+
+- **Layout cố định**: .render-settings-modal đổi sang width: clamp(960px, 90vw, 1080px) + height: min(92vh, 880px). Panel tab dùng `flex: 1 1 auto` + `overflow-y: auto` nên chuyển tab không nhảy cao/thấp.
+- **Tabstrip**: 1 hàng, cuộn ngang khi tràn (`flex-wrap: nowrap`), active dùng underline accent token thay vì khối xanh dương cứng. Hover/focus dùng `--bg-hover`/`--border-focus`.
+- **UI kit**: 12 tab dùng helper mới Field, Slider, ToggleSwitch, BrowsePathField (eatures/render/tabs/_shared.tsx). Select native gắn class `modern-select` để theo theme tối/sáng. Slider/toggle render theo token (--accent-primary, --bg-active, --text-on-accent).
+- **Tab khóa (phase 2/3)**: bỏ `<fieldset disabled>` (gây "tô đen") — thay bằng EmptyState của UI kit kèm icon Lock (Phosphor). Tab strip vẫn có badge 🔒 + `title` mô tả.
+- **Tooltip**: nút × đóng (	itle="Đóng cửa sổ render (Esc)"), 3 nút footer, mỗi tab strip, nút "Chọn…" trong BrowsePathField. Khi Render ngay bị disable do thiếu frame có hiển thị lý do.
+- **Dọn dẹp**: gỡ FrameStrip + state selectedFrameIndex (dải thumbnail thừa); preview luôn dùng rames[0]. Loại LockedBanner không còn dùng. Modal có ria-labelledby="render-settings-title".
+- **Verify**: `npx tsc --noEmit`, `npx vite build` và `npx vitest run src/features/render` pass. Các test fail trong eatures/editor/__tests__ đã hỏng từ trước (xác nhận bằng stash).
+
+
+## 2026-05-31 — Ribbon editor polish
+
+- Tab Trang chủ: bỏ nút "Mới" (đang ở trong project rồi), giữ "Mở" (vẫn disabled vì chưa triển khai).
+- Bỏ class `primary-accent` (tô đậm vàng) ở nút "Nhập ảnh" — trước đây nổi bật hơn các nút khác không cần thiết.
+- Bỏ `primary-accent` ở nút "AI" trong tab Cài đặt để đồng nhất với các nút còn lại.
+- File: `app_desktop/src/pages/editor/EditorRibbon.tsx`. Verify: `npx tsc --noEmit` + `npx vite build` pass.
+
+
+## 2026-05-31 — Nút "Mở" trong ribbon hoạt động trở lại
+
+- Trước đây nút "Mở" ở tab Trang chủ bị code cứng `disabled` với tooltip "Tính năng chưa triển khai" — chỉ là placeholder UI, không có handler nào trong codebase.
+- Giờ nối thẳng vào `onCloseProject` (luồng đóng project hiện có): click "Mở" sẽ đóng project hiện tại và quay về StartScreen để chọn project khác. Tooltip mới: "Mở project khác (đóng project hiện tại)".
+- File: `app_desktop/src/pages/editor/EditorRibbon.tsx`. Verify: `npx tsc --noEmit` + `npx vite build` pass.
+
+
+## 2026-05-31 — Nút "Mở" mở file explorer chọn .mk (giống Start)
+
+- Sửa lại: thay vì đóng project (giống nút Đóng), nút "Mở" giờ mở hộp thoại chọn file `.mk`/`.json` rồi load thẳng project đó trong editor — đúng hành vi như nút "Mở dự án" ở màn hình Start.
+- Thêm `handleOpenProject` + cờ `openProjectPending` vào `useEditorProjectActions.ts`: gọi `getDesktopBridge().browseFile()` (filter .mk/.json), cancel job đang chạy nếu có, `POST /projects/open`, rồi `refreshWorkspaceState(true, true)`. Có trạng thái spinner "Đang mở…".
+- Wiring qua `EditorWorkspacePage.tsx` → prop `onOpenProject` + `openProjectPending` xuống `EditorRibbon.tsx`.
+- Verify: `npx tsc --noEmit` + `npx vite build` pass.
+
+
+## 2026-05-31 — Ribbon: thay ký tự Unicode bằng icon Phosphor
+
+- Status indicator (●/✓) thay bằng `WarningCircle`/`CheckCircle` của Phosphor — đồng bộ với toàn bộ icon ribbon. Class `.status-indicator` chuyển sang `inline-flex` để align icon + chữ.
+- Nút Retry (↵) thay bằng `ArrowClockwise` icon — cùng family icon đã import trong ribbon.
+- File: `app_desktop/src/pages/editor/EditorRibbon.tsx`, `app_desktop/src/styles/07-editor.css`. Verify: tsc + vite build pass.
+
+
+## 2026-05-31 — Ribbon: chuẩn hóa Retry + placeholder theo UI kit
+
+- Nút Retry trong pill lỗi: thay `<button class="ribbon-retry-btn">` bằng `<Button variant="danger" size="sm">` của UI kit; CSS chỉ còn chỉnh kích thước cho vừa pill (`.ribbon-retry-btn.btn`).
+- Placeholder "Không có công cụ" (tab Công cụ khi rỗng): thay button giả disabled bằng `EmptyState` của UI kit, bọc trong `.ribbon-tool-empty`.
+- File: `app_desktop/src/pages/editor/EditorRibbon.tsx`, `app_desktop/src/styles/07-editor.css`. Verify: tsc + vite build pass.
+
+
+## 2026-05-31 — Pixel skin cho render modal (đồng bộ pixel-game-ui)
+
+- Phát hiện dự án đã có sẵn lớp pixel skin (`pixel-theme.css` + `pixel-game-ui.css`, active qua `main.tsx`). Không tạo lớp mới — chỉ áp pixel cho các class render modal vốn "lọt lưới".
+- Các class được pixel hóa trong `pixel-game-ui.css` (cuối file, đúng cascade):
+  - `.render-modal__tabstrip` + `.render-modal__tab`: bottom-border 3px, font pixel, active có emboss bevel + gold (giống `.tab`).
+  - `.render-modal__panel` / `.render-preview` / `.render-modal__footer`: viền cứng 2-3px + bóng khối, radius 0.
+  - `.render-slider`: track inset bevel, thumb vuông gold viền đen, press đảo emboss.
+  - `.render-toggle`: track + thumb vuông, inset bevel; checked = gold.
+  - `.empty-state-card` + `.empty-state-title`: double-border + bóng khối, tiêu đề font pixel.
+- Verify: `npx vite build` pass (CSS 174KB → 177KB).
+
+
+## 2026-05-31 — Ribbon button: card khối + bóng pixel (đồng bộ Start)
+
+- Áp pixel skin cho `.ribbon-button` (cả nút trên + nút --bottom Run/Render/Xóa/Đóng): nền `--bg-elevated`, viền 2px `--pixel-border-outer`, bóng khối `1px 1px 0 #000` mặc định, hover lên `--emboss-up`, active đảo thành `--emboss-down` + dịch 1-2px.
+- Trạng thái active/primary-accent dùng nền gold (accent) + bóng emboss-up; danger (Xóa) đỏ; render gold; close + run parchment.
+- Đồng bộ với pattern khối có sẵn ở Start (`hero-card`, `tool-row-start`).
+- File: `app_desktop/src/styles/pixel-game-ui.css` (cuối file). Verify: vite build pass.
+
+
+## 2026-05-31 — Tải/Cắt: rõ nghĩa origin + chip project + pixel standalone
+
+- DownloadModal: đổi label `originLabel` "Trình soạn"/"Màn chính" → "Mở từ project"/"Mở độc lập" cho rõ ngữ cảnh.
+- CropModal: thêm chip `download-crop-origin-chip` ở header khi `launchOrigin === "editor"` — báo "Phiên cắt thuộc project hiện tại" (gold + viền pixel).
+- Pixel skin cho cửa standalone: header có border-bottom 3px, banner có viền 2px + bóng khối — nhất quán với khối ở Start.
+- Files: `DownloadModal.tsx`, `CropModal.tsx`, `05-download-crop.css`, `pixel-game-ui.css`. Verify: tsc + vite build pass.
+
+
+## 2026-05-31 — Start: nút card pixel + fix modal Tải/Cắt bị đè
+
+- Fix bug: `#modal-portal` thiếu `z-index` nên modal Tải/Cắt mở từ Start bị các card (action-card-hero, tool-row) đè lên. Thêm `z-index: 1000` cho `#modal-portal` trong `01-globals.css`.
+- Áp phong cách nút pixel (giống ribbon-button trong editor) cho `.action-card-hero` ở Start: viền 2px, bóng khối, hover emboss-up, active đảo emboss-down + dịch 2px. Primary = gold, secondary = parchment.
+- Files: `app_desktop/src/styles/01-globals.css`, `app_desktop/src/styles/pixel-game-ui.css`. Verify: vite build pass.
+
+
+## 2026-05-31 — Rà soát & đồng bộ toàn bộ trạng thái UI
+
+- ErrorDisplay: emoji ⚠️ → icon `Warning` (Phosphor); nút Thử lại/Đóng → `<Button>` UI kit; dọn CSS nút cũ trong ErrorBoundary.css.
+- Loading text-only thêm `<Spinner>`: CropProjectSessionPickerModal, RenderSettingsModal, DownloadModal (banner khởi tạo phiên). CSS căn ngang Spinner + text.
+- Disabled đồng bộ: thêm token `--opacity-disabled: 0.5` (tokens.css), áp cho nav-button, recent-row, modern-select, copilot-remove, ribbon-button, giant buttons, titlebar-icon (gom 0.35/0.4/0.45/0.55/0.7 về 1 giá trị).
+- Empty state: `.empty-state` (frame list) đổi sang viền pixel (2px dashed, radius 0).
+- Hover/active pixel cho Start rows: recent-row-item, tool-row-start có emboss-up khi hover, emboss-down khi active; list-item.active dùng border accent thay outline.
+- Focus ring đồng bộ: ribbon-tab, render-modal__tab, action-card-hero, recent/tool rows dùng outline accent + offset.
+- Files: ErrorDisplay.tsx, ErrorBoundary.css, CropProjectSessionPickerModal.tsx, RenderSettingsModal.tsx, DownloadModal.tsx, 05-download-crop.css, tokens.css, 03/06/07-*.css, 08-misc.css, pixel-game-ui.css. Verify: tsc + vite build pass (CSS 177→180KB).
+
+
+## 2026-05-31 — Build 0.1.20 (full) + 0.1.21 (lite) với F5 auto-download
+
+- Thêm logic auto-download model F5 ViVoice từ HuggingFace (`hynt/F5-TTS-Vietnamese-ViVoice`) trong `app_backend/services/f5_vivoice_tts.py`: hàm `_ensure_vivoice_checkpoint_files` tự kéo `model_last.pt` + `config.json` (rename thành `vocab.txt`) khi user dùng F5 lần đầu mà thiếu file.
+- Wiring vào `resolve_vivoice_checkpoint_paths`: nếu user không chỉ định model_dir thì dùng default (resources bundled hoặc `data/f5-vivoice/model`); nếu thiếu file thì gọi auto-download trước khi raise error.
+- Tạo `app_desktop/scripts/set-bundle-mode.mjs` toggle bundle f5: `full` thêm `f5-vivoice-bundle` (5GB), `lite` bỏ.
+- Thêm npm script `pack:win:full` và `pack:win:lite` để build 2 biến thể.
+- Output:
+  - `MK Studio-0.1.20-win.zip` — bản full kèm model F5 (~5.4 GB).
+  - `MK Studio-0.1.21-win.zip` — bản lite không kèm model (~750 MB), khi user dùng F5 lần đầu app sẽ tự tải model về `data/f5-vivoice/model`.
+- Verify: py_compile + electron-builder cả 2 build pass.
+
+## 2026-05-31 — Bỏ hẳn F5-TTS, chỉ còn OmniVoice làm engine local
+
+- Xóa engine F5 ViVoice: gỡ `app_backend/services/f5_vivoice_tts.py`, `app_backend/utils/f5_voice_catalog.py`, `app_backend/utils/vivoice_data_dir.py` và test `tests/test_f5_vivoice_tts.py`.
+- Tách `wav_to_mp3` sang `app_backend/utils/audio_codec.py`; OmniVoice không còn import F5.
+- Thay catalog giọng ref bằng `app_backend/utils/voice_ref_catalog.py` (`resolve_voice_ref`, `has_voice_ref`, `list_voice_refs_for_ui`) + `app_backend/utils/voice_ref_data_dir.py` (`voice_ref_data_roots`, env mới `MK_STUDIO_VOICE_REF_ROOT`, vẫn đọc `MK_STUDIO_F5_DATA_ROOT` cũ).
+- `TtsService`: bỏ auto-repair F5, nhánh `f5_vivoice`, field `f5_md/f5_ra/f5_rt` đổi sang `ref_audio/ref_text`; engine list/`voices_by_engine` chỉ còn omnivoice/vbee/edge/google. OmniVoice giữ retry 2 lần + warmup model.
+- Schema/route: `RunTtsRequest`, `RenderProfileTtsBlock`, `SaveTtsToolDefaultsRequest` bỏ field `f5_*`, dùng `ref_audio_path`/`ref_text`; default engine = `omnivoice` (Literal bỏ `f5_vivoice`).
+- `Settings`: load/save/migrate tts defaults dùng `ref_audio_path`/`ref_text` (tự đọc key cũ `f5_ref_*` để tương thích settings.json đã ghi).
+- Frontend: `RenderProfileTypes` bỏ `f5_*`, default engine `omnivoice`; `TtsTab` gỡ panel cấu hình F5; cập nhật test vitest.
+- Đóng gói: `backend-process.ts` đổi sang `MK_STUDIO_VOICE_REF_ROOT` + thư mục `voice-refs`; `set-bundle-mode.mjs` dùng `voice-refs-bundle`; `build-portable-win.ps1` bỏ precheck F5, cờ PyInstaller `f5_tts/vocos/ema_pytorch` và block bundle model F5 + Vocos. Vbee giữ lại để tạo ref giọng Ngọc Huyền cho OmniVoice.

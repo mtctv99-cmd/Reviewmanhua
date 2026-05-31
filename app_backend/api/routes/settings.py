@@ -335,20 +335,15 @@ def save_tts_tool_defaults(payload: SaveTtsToolDefaultsRequest) -> ApiResponse:
         engine=payload.engine,
         voice_id=payload.voice_id,
         mode=payload.mode,
-        f5_model_dir=(
-            payload.f5_model_dir
-            if payload.f5_model_dir is not None
-            else str(current.get("f5_model_dir") or "")
+        ref_audio_path=(
+            payload.ref_audio_path
+            if payload.ref_audio_path is not None
+            else str(current.get("ref_audio_path") or "")
         ),
-        f5_ref_audio_path=(
-            payload.f5_ref_audio_path
-            if payload.f5_ref_audio_path is not None
-            else str(current.get("f5_ref_audio_path") or "")
-        ),
-        f5_ref_text=(
-            payload.f5_ref_text
-            if payload.f5_ref_text is not None
-            else str(current.get("f5_ref_text") or "")
+        ref_text=(
+            payload.ref_text
+            if payload.ref_text is not None
+            else str(current.get("ref_text") or "")
         ),
         omnivoice_num_step=payload.omnivoice_num_step,
         omnivoice_guidance_scale=payload.omnivoice_guidance_scale,

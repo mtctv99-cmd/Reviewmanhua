@@ -18,7 +18,7 @@ def _clamp_int(value: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, int(value)))
 
 
-TtsEngineId = Literal["edge", "google", "vbee", "f5_vivoice", "omnivoice"]
+TtsEngineId = Literal["edge", "google", "vbee", "omnivoice"]
 BackgroundMode = Literal["blur", "solid", "image"]
 TransitionType = Literal["none", "fade", "wipe", "slide", "dissolve"]
 LogoPosition = Literal["br", "bl", "tr", "tl"]
@@ -33,11 +33,10 @@ class RenderProfileTtsBlock(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    engine: TtsEngineId = "edge"
+    engine: TtsEngineId = "omnivoice"
     voice_id: str = ""
-    f5_model_dir: str = ""
-    f5_ref_audio_path: str = ""
-    f5_ref_text: str = ""
+    ref_audio_path: str = ""
+    ref_text: str = ""
     omnivoice_num_step: Optional[int] = None
     omnivoice_guidance_scale: Optional[float] = None
 

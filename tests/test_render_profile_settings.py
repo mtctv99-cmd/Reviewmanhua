@@ -15,7 +15,7 @@ def isolated_settings_file(tmp_path, monkeypatch):
 
 def test_render_profile_default_when_missing():
     profile = Settings.load_render_profile()
-    assert profile["tts"]["engine"] == "edge"
+    assert profile["tts"]["engine"] == "omnivoice"
     assert profile["audio"]["frame_silence_seconds"] == 0.35
     assert profile["logo"]["enabled"] is False
     assert profile["background"]["mode"] == "blur"

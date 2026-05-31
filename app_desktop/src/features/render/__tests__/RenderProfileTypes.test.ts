@@ -5,7 +5,7 @@ import { createDefaultRenderProfile } from "../RenderProfileTypes";
 describe("createDefaultRenderProfile", () => {
   it("tra ve shape phase 1 day du", () => {
     const p = createDefaultRenderProfile();
-    expect(p.tts.engine).toBe("edge");
+    expect(p.tts.engine).toBe("omnivoice");
     expect(p.audio.frame_silence_seconds).toBe(0.35);
     expect(p.audio.master_volume).toBe(1);
     expect(p.animation.auto_zoom_enabled).toBe(true);

@@ -34,14 +34,6 @@ $oldBundledBackendExe = Join-Path $root "app_desktop\backend-bundle\mk-studio-ba
 Remove-Item -LiteralPath $oldBackendExe -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $oldBundledBackendExe -Force -ErrorAction SilentlyContinue
 
-$requiredF5Modules = @("f5_tts", "torch", "torchaudio", "soundfile", "vocos")
-$requiredF5ModulesCsv = $requiredF5Modules -join ","
-$missingF5Modules = & $pyExe -c "import importlib.util; mods='$requiredF5ModulesCsv'.split(','); print(' '.join([m for m in mods if importlib.util.find_spec(m) is None]))"
-$missingF5ModulesText = (($missingF5Modules | Out-String).Trim())
-if ($missingF5ModulesText) {
-  throw "Python dung de build thieu F5 TTS modules: $missingF5Modules. Hay cai F5 vao Python nay truoc khi build."
-}
-
 $pyiWorkPath = Join-Path $env:LOCALAPPDATA "Temp\mkstudio-pyinstaller-build"
 if (Test-Path $pyiWorkPath) {
   Remove-Item -LiteralPath $pyiWorkPath -Recurse -Force -ErrorAction SilentlyContinue
@@ -60,20 +52,15 @@ Invoke-Native $pyExe -m PyInstaller --noconfirm --clean --onefile --name mk-stud
   --collect-all gtts `
   --collect-all fastembed `
   --collect-all playwright `
-  --collect-all f5_tts `
   --collect-binaries torch `
   --collect-data torch `
   --collect-binaries torchaudio `
   --collect-data torchaudio `
   --collect-all soundfile `
-  --collect-all vocos `
-  --collect-all ema_pytorch `
   --collect-submodules app_backend `
   --hidden-import torch `
   --hidden-import torchaudio `
   --hidden-import soundfile `
-  --hidden-import vocos `
-  --hidden-import ema_pytorch `
   --hidden-import numpy `
   --hidden-import PIL `
   --hidden-import PIL.Image `
@@ -123,58 +110,6 @@ if (-not $ffmpegInfo.ffprobe -or -not (Test-Path $ffmpegInfo.ffprobe)) {
 Copy-Item -Force $ffmpegInfo.ffmpeg (Join-Path $ffmpegBundleDir "ffmpeg.exe")
 Copy-Item -Force $ffmpegInfo.ffprobe (Join-Path $ffmpegBundleDir "ffprobe.exe")
 
-$f5BundleDir = Join-Path (Get-Location) "f5-vivoice-bundle"
-if (Test-Path $f5BundleDir) {
-  Remove-Item -LiteralPath $f5BundleDir -Recurse -Force
-}
-New-Item -ItemType Directory -Force -Path (Join-Path $f5BundleDir "model") | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $f5BundleDir "f5_voice_refs") | Out-Null
-$f5SourceModel = Join-Path $root "data\vbee\F5-TTS-Vietnamese-ViVoice"
-if (-not (Test-Path (Join-Path $f5SourceModel "model_last.pt")) -or -not (Test-Path (Join-Path $f5SourceModel "vocab.txt"))) {
-  $f5SourceModel = Join-Path $root "data\vbee\f5_vivoice"
-}
-if (-not (Test-Path (Join-Path $f5SourceModel "model_last.pt")) -or -not (Test-Path (Join-Path $f5SourceModel "vocab.txt"))) {
-  throw "Khong tim thay model F5 ViVoice trong data\vbee."
-}
-Copy-Item -Force (Join-Path $f5SourceModel "model_last.pt") (Join-Path $f5BundleDir "model\model_last.pt")
-Copy-Item -Force (Join-Path $f5SourceModel "vocab.txt") (Join-Path $f5BundleDir "model\vocab.txt")
-$f5RefsSource = Join-Path $root "data\vbee\f5_voice_refs"
-if (-not (Test-Path $f5RefsSource)) {
-  throw "Khong tim thay ref F5 trong data\vbee\f5_voice_refs."
-}
-Copy-Item -Recurse -Force (Join-Path $f5RefsSource "*") (Join-Path $f5BundleDir "f5_voice_refs")
-
-$vocosBundleDir = Join-Path $f5BundleDir "vocos-mel-24khz"
-$vocosCandidates = @(
-  (Join-Path $root "data\vbee\vocos-mel-24khz"),
-  (Join-Path $root "data\vocos-mel-24khz")
-)
-$hfHome = if ($env:HF_HOME) { $env:HF_HOME } else { Join-Path $env:USERPROFILE ".cache\huggingface" }
-$vocosSnapshots = Join-Path $hfHome "hub\models--charactr--vocos-mel-24khz\snapshots"
-if (Test-Path $vocosSnapshots) {
-  $snapshotCandidates = Get-ChildItem -LiteralPath $vocosSnapshots -Directory |
-    Sort-Object LastWriteTime -Descending |
-    ForEach-Object { $_.FullName }
-  $vocosCandidates += $snapshotCandidates
-}
-$vocosSource = $null
-foreach ($candidate in $vocosCandidates) {
-  if (
-    $candidate -and
-    (Test-Path (Join-Path $candidate "config.yaml")) -and
-    (Test-Path (Join-Path $candidate "pytorch_model.bin"))
-  ) {
-    $vocosSource = $candidate
-    break
-  }
-}
-if (-not $vocosSource) {
-  throw "Khong tim thay Vocos local cache (config.yaml + pytorch_model.bin). Hay render F5 mot lan de tai Vocos hoac dat MK_STUDIO_VOCOS_LOCAL_PATH."
-}
-New-Item -ItemType Directory -Force -Path $vocosBundleDir | Out-Null
-Copy-Item -Force (Join-Path $vocosSource "config.yaml") (Join-Path $vocosBundleDir "config.yaml")
-Copy-Item -Force (Join-Path $vocosSource "pytorch_model.bin") (Join-Path $vocosBundleDir "pytorch_model.bin")
-Write-Host "[2/3] Bundled Vocos: $vocosSource"
 
 $portableSettingsDir = Join-Path $desktopDir "portable-settings"
 $portableSettingsFile = Join-Path $portableSettingsDir "settings.json"

@@ -8,13 +8,12 @@ import sys
 from typing import Any
 
 from app_backend.core.settings import Settings
-from app_backend.utils.f5_voice_catalog import has_f5_voice_ref
+from app_backend.utils.voice_ref_catalog import has_voice_ref
 from app_backend.utils.ffmpeg_locate import (
     resolve_ffmpeg_bin,
     resolve_ffprobe_bin,
     video_encoder_args,
 )
-from app_backend.utils.vivoice_data_dir import default_f5_vivoice_model_dir
 
 logger = logging.getLogger("MKStudio.SystemCapabilities")
 
@@ -123,34 +122,6 @@ class SystemCapabilitiesService:
             else _fail("Thiếu API key Vbee.", {"network_required": True})
         )
 
-        model_dir = default_f5_vivoice_model_dir()
-        f5_deps = {
-            "f5_tts": _module_available("f5_tts"),
-            "torch": _module_available("torch"),
-            "torchaudio": _module_available("torchaudio"),
-            "soundfile": _module_available("soundfile"),
-        }
-        missing = [name for name, available in f5_deps.items() if not available]
-        if not model_dir:
-            engines["f5_vivoice"] = _fail(
-                "Thiếu model F5 ViVoice (vocab.txt + model_last.pt).",
-                {"model_dir": "", "deps": f5_deps, "ref_ready": has_f5_voice_ref()},
-            )
-        elif missing:
-            engines["f5_vivoice"] = _fail(
-                "Thiếu dependency F5: " + ", ".join(missing),
-                {"model_dir": model_dir, "deps": f5_deps, "ref_ready": has_f5_voice_ref()},
-            )
-        elif not has_f5_voice_ref():
-            engines["f5_vivoice"] = _fail(
-                "Thiếu ref audio/text cho giọng F5.",
-                {"model_dir": model_dir, "deps": f5_deps, "ref_ready": False},
-            )
-        else:
-            engines["f5_vivoice"] = _ok(
-                {"model_dir": model_dir, "deps": f5_deps, "ref_ready": True}
-            )
-
         omni_deps = {
             "omnivoice": _module_available("omnivoice"),
             "torch": _module_available("torch"),
@@ -171,7 +142,7 @@ class SystemCapabilitiesService:
             logger.warning("omnivoice_capability_probe_failed: %s", exc)
 
         omni_missing = [name for name, ok in omni_deps.items() if not ok]
-        omni_ref_ready = has_f5_voice_ref()
+        omni_ref_ready = has_voice_ref()
         if omni_missing:
             engines["omnivoice"] = _fail(
                 "Thiếu dependency OmniVoice: " + ", ".join(omni_missing),

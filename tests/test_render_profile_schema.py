@@ -15,7 +15,7 @@ from app_backend.api.schemas.render_profile import (
 def test_render_profile_defaults_round_trip():
     profile = RenderProfile()
     dumped = profile.model_dump()
-    assert dumped["tts"]["engine"] == "edge"
+    assert dumped["tts"]["engine"] == "omnivoice"
     assert dumped["tts"]["voice_id"] == ""
     assert dumped["audio"]["frame_silence_seconds"] == 0.35
     assert dumped["audio"]["master_volume"] == 1.0

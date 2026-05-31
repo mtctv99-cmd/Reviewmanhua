@@ -160,19 +160,23 @@ function resolveBundledFfmpegEnv(): Record<string, string> {
   return out;
 }
 
-function resolveBundledF5Env(): Record<string, string> {
+function resolveBundledVoiceRefEnv(): Record<string, string> {
   const out: Record<string, string> = {};
-  const explicit = process.env.MK_STUDIO_F5_DATA_ROOT?.trim();
+  const explicit =
+    process.env.MK_STUDIO_VOICE_REF_ROOT?.trim() || process.env.MK_STUDIO_F5_DATA_ROOT?.trim();
   if (explicit && fs.existsSync(explicit)) {
-    out.MK_STUDIO_F5_DATA_ROOT = explicit;
+    out.MK_STUDIO_VOICE_REF_ROOT = explicit;
     return out;
   }
 
   const resources = process.env.MK_STUDIO_RESOURCES_PATH;
   if (resources) {
-    const bundled = path.join(resources, "f5-vivoice");
-    if (fs.existsSync(bundled)) {
-      out.MK_STUDIO_F5_DATA_ROOT = bundled;
+    for (const sub of ["voice-refs", "f5-vivoice"]) {
+      const bundled = path.join(resources, sub);
+      if (fs.existsSync(bundled)) {
+        out.MK_STUDIO_VOICE_REF_ROOT = bundled;
+        break;
+      }
     }
   }
   return out;
@@ -203,7 +207,7 @@ export async function startBackend(): Promise<BackendHandle> {
   console.log("backend_spawn", resolved);
 
   const ffmpegEnv = resolveBundledFfmpegEnv();
-  const f5Env = resolveBundledF5Env();
+  const voiceRefEnv = resolveBundledVoiceRefEnv();
   const backendHost = process.env.MK_STUDIO_BACKEND_HOST ?? "127.0.0.1";
   const explicitBackendUrl = process.env.MK_STUDIO_BACKEND_URL?.trim();
   const explicitBackendPort = process.env.MK_STUDIO_BACKEND_PORT?.trim();
@@ -230,7 +234,7 @@ export async function startBackend(): Promise<BackendHandle> {
     PYTHONIOENCODING: "utf-8",
     PYTHONUTF8: "1",
     ...ffmpegEnv,
-    ...f5Env,
+    ...voiceRefEnv,
   };
 
   let child: ChildProcess;

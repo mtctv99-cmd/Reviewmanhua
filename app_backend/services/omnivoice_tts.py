@@ -23,7 +23,7 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
-from app_backend.services.f5_vivoice_tts import wav_to_mp3
+from app_backend.utils.audio_codec import wav_to_mp3
 
 logger = logging.getLogger("MKStudio.OmniVoice")
 

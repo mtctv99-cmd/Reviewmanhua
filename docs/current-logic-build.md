@@ -105,7 +105,7 @@ Logic hien tai:
 - Moi audio co sidecar `frame_000xx.mp3.json` de resume nhanh hon.
 - File moi duoc ghi qua `.tmp.mp3` roi replace sang `.mp3`, tranh resume nham file dang ghi do.
 - Progress detail bao ro `reused_existing`, `generated`, `skipped`, `current`, `total_frames`.
-- F5 ViVoice co timeout/retry theo frame. Neu engine da chon khong san sang, app bao loi, khong tu doi sang engine khac.
+- OmniVoice co timeout/retry theo frame. Neu engine da chon khong san sang, app bao loi, khong tu doi sang engine khac.
 
 De tiep tuc TTS tu giua chung, chi can trong thu muc project co `tts/` voi mot so `frame_000xx.mp3` da tao truoc. App se tiep tuc cac frame sau thay vi lam lai tu dau.
 
@@ -133,7 +133,7 @@ Script se:
 1. build `dist\mk-studio-backend.exe` bang PyInstaller;
 2. copy backend vao `app_desktop\backend-bundle`;
 3. copy ffmpeg/ffprobe vao `app_desktop\ffmpeg-bundle`;
-4. copy F5 ViVoice model, voice refs, Vocos vao `app_desktop\f5-vivoice-bundle`;
+4. copy voice refs (Ngoc Huyen) vao `app_desktop\voice-refs-bundle`;
 5. chay `npm run pack:win`;
 6. moi lan build tu tang patch version.
 
@@ -173,4 +173,4 @@ Invoke-RestMethod http://127.0.0.1:8765/health
 Invoke-RestMethod http://127.0.0.1:8765/tts/options
 ```
 
-Can thay `/health` OK va `f5_vivoice.available = true`.
+Can thay `/health` OK va `omnivoice.available = true`.

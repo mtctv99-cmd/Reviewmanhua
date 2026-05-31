@@ -665,9 +665,8 @@ class Settings:
             "engine": "omnivoice",
             "voice_id": "ngoc_huyen",
             "mode": "per_frame",
-            "f5_model_dir": "",
-            "f5_ref_audio_path": "",
-            "f5_ref_text": "",
+            "ref_audio_path": "",
+            "ref_text": "",
             "omnivoice_num_step": 32,
             "omnivoice_guidance_scale": 2.0,
         }
@@ -677,15 +676,17 @@ class Settings:
         raw = Settings._read_json_blob("tts_tool_defaults", {})
         base = Settings._default_tts_tool_defaults()
         engine = str(raw.get("engine") or base["engine"]).strip().lower()
-        if engine not in ("edge", "google", "vbee", "f5_vivoice", "omnivoice"):
+        if engine not in ("edge", "google", "vbee", "omnivoice"):
             engine = base["engine"]
         mode = str(raw.get("mode") or base["mode"]).strip().lower()
         if mode not in ("all", "per_frame"):
             mode = base["mode"]
         voice_id = str(raw.get("voice_id") or base["voice_id"]).strip() or base["voice_id"]
-        f5_model_dir = str(raw.get("f5_model_dir") or "").strip()
-        f5_ref_audio_path = str(raw.get("f5_ref_audio_path") or "").strip()
-        f5_ref_text = str(raw.get("f5_ref_text") or "").strip()
+        # Tương thích key cũ ``f5_ref_audio_path`` / ``f5_ref_text`` từ settings.json đã ghi.
+        ref_audio_path = str(
+            raw.get("ref_audio_path") or raw.get("f5_ref_audio_path") or ""
+        ).strip()
+        ref_text = str(raw.get("ref_text") or raw.get("f5_ref_text") or "").strip()
         omnivoice_num_step = Settings._clamp_omnivoice_num_step(
             raw.get("omnivoice_num_step"), base["omnivoice_num_step"]
         )
@@ -696,9 +697,8 @@ class Settings:
             "engine": engine,
             "voice_id": voice_id,
             "mode": mode,
-            "f5_model_dir": f5_model_dir,
-            "f5_ref_audio_path": f5_ref_audio_path,
-            "f5_ref_text": f5_ref_text,
+            "ref_audio_path": ref_audio_path,
+            "ref_text": ref_text,
             "omnivoice_num_step": omnivoice_num_step,
             "omnivoice_guidance_scale": omnivoice_guidance_scale,
         }
@@ -709,14 +709,13 @@ class Settings:
         voice_id: str,
         mode: str,
         *,
-        f5_model_dir: str = "",
-        f5_ref_audio_path: str = "",
-        f5_ref_text: str = "",
+        ref_audio_path: str = "",
+        ref_text: str = "",
         omnivoice_num_step=None,
         omnivoice_guidance_scale=None,
     ) -> dict:
         eng = str(engine or "").strip().lower()
-        if eng not in ("edge", "google", "vbee", "f5_vivoice", "omnivoice"):
+        if eng not in ("edge", "google", "vbee", "omnivoice"):
             eng = Settings._default_tts_tool_defaults()["engine"]
         m = str(mode or "").strip().lower()
         if m not in ("all", "per_frame"):
@@ -740,9 +739,8 @@ class Settings:
             "engine": eng,
             "voice_id": vid,
             "mode": m,
-            "f5_model_dir": str(f5_model_dir or "").strip(),
-            "f5_ref_audio_path": str(f5_ref_audio_path or "").strip(),
-            "f5_ref_text": str(f5_ref_text or "").strip(),
+            "ref_audio_path": str(ref_audio_path or "").strip(),
+            "ref_text": str(ref_text or "").strip(),
             "omnivoice_num_step": Settings._clamp_omnivoice_num_step(
                 step_src, base["omnivoice_num_step"]
             ),
@@ -867,11 +865,10 @@ class Settings:
         legacy_render = Settings.load_render_tool_defaults()
         return {
             "tts": {
-                "engine": legacy_tts.get("engine", "edge"),
+                "engine": legacy_tts.get("engine", "omnivoice"),
                 "voice_id": legacy_tts.get("voice_id", ""),
-                "f5_model_dir": legacy_tts.get("f5_model_dir", ""),
-                "f5_ref_audio_path": legacy_tts.get("f5_ref_audio_path", ""),
-                "f5_ref_text": legacy_tts.get("f5_ref_text", ""),
+                "ref_audio_path": legacy_tts.get("ref_audio_path", ""),
+                "ref_text": legacy_tts.get("ref_text", ""),
                 "omnivoice_num_step": legacy_tts.get("omnivoice_num_step"),
                 "omnivoice_guidance_scale": legacy_tts.get("omnivoice_guidance_scale"),
             },

@@ -2,19 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import importlib
 import json
 import logging
 import re
-import site
-import subprocess
-import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 from app_backend.core.settings import Settings
-from app_backend.services.f5_vivoice_tts import synthesize_f5_vivoice_to_mp3
 from app_backend.services.omnivoice_tts import (
     OMNIVOICE_DEFAULT_LANGUAGE,
     get_omnivoice_model,
@@ -23,14 +18,16 @@ from app_backend.services.omnivoice_tts import (
 from app_backend.services.project_service import ProjectService
 from app_backend.services.system_capabilities import SystemCapabilitiesService
 from app_backend.services.vbee_tts_client import DEFAULT_VBEE_VOICE_CODE, synthesize_vbee_to_file
-from app_backend.utils.f5_voice_catalog import NGOC_HUYEN_VOICE_ID, list_f5_voices_for_ui
-from app_backend.utils.vivoice_data_dir import default_f5_vivoice_model_dir
+from app_backend.utils.voice_ref_catalog import (
+    NGOC_HUYEN_VOICE_ID,
+    list_voice_refs_for_ui,
+)
 
 logger = logging.getLogger("MKStudio.TtsService")
 
 MAX_COMBINED_TTS_CHARS = 20000
-DEFAULT_F5_SYNTH_TIMEOUT_SEC = 1800
-DEFAULT_F5_SYNTH_ATTEMPTS = 2
+DEFAULT_TTS_SYNTH_TIMEOUT_SEC = 1800
+DEFAULT_OMNIVOICE_SYNTH_ATTEMPTS = 2
 ProgressCb = Callable[[str, int, dict[str, Any] | None], None]
 
 GOOGLE_VOICES: list[dict[str, str]] = [{"id": "vi", "name": "Tiếng Việt", "locale": "vi"}]
@@ -38,71 +35,17 @@ FALLBACK_TTS_VOICES = {
     "edge": "vi-VN-HoaiMyNeural",
     "google": "vi",
     "vbee": DEFAULT_VBEE_VOICE_CODE,
-    "f5_vivoice": NGOC_HUYEN_VOICE_ID,
     "omnivoice": NGOC_HUYEN_VOICE_ID,
 }
-F5_REPAIR_TIMEOUT_SEC = 1800
-F5_REPAIR_PACKAGES = ("git+https://github.com/SWivid/F5-TTS.git", "soundfile")
-F5_REQUIRED_MODULES = ("f5_tts", "torch", "torchaudio", "soundfile", "vocos")
 
 
 def _is_vietnamese_locale(locale: str) -> bool:
     return (locale or "").strip().lower().replace("_", "-").startswith("vi")
 
 
-def _f5_required_modules_available() -> bool:
-    importlib.invalidate_caches()
-    return all(importlib.util.find_spec(name) is not None for name in F5_REQUIRED_MODULES)
-
-
-def _try_add_base_python_site_packages_for_f5() -> str | None:
-    if _f5_required_modules_available():
-        return None
-    base_prefix = Path(getattr(sys, "base_prefix", "") or "")
-    current_prefix = Path(getattr(sys, "prefix", "") or "")
-    if not base_prefix or base_prefix == current_prefix:
-        return None
-    candidates = [
-        base_prefix / "Lib" / "site-packages",
-        base_prefix
-        / "lib"
-        / f"python{sys.version_info.major}.{sys.version_info.minor}"
-        / "site-packages",
-    ]
-    for candidate in candidates:
-        if not candidate.is_dir() or str(candidate) in sys.path:
-            continue
-        site.addsitedir(str(candidate))
-        if _f5_required_modules_available():
-            logger.warning("tts_f5_base_python_site_added: %s", candidate)
-            return f"Đã dùng F5 dependencies có sẵn từ Python gốc: {candidate}"
-    return None
-
-
-def _run_f5_auto_repair(reason: str) -> str:
-    existing_message = _try_add_base_python_site_packages_for_f5()
-    if existing_message:
-        return existing_message
-    logger.warning("tts_f5_auto_repair_start: %s", reason)
-    proc = subprocess.run(
-        [sys.executable, "-m", "pip", "install", *F5_REPAIR_PACKAGES],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=F5_REPAIR_TIMEOUT_SEC,
-    )
-    output = "\n".join(part for part in (proc.stdout, proc.stderr) if part).strip()
-    if proc.returncode != 0:
-        raise ValueError(f"Tự cài F5 thất bại trong Python hiện tại. {output[-2000:]}")
-    importlib.invalidate_caches()
-    return "Đã tự cài/repair F5 dependencies vào Python hiện tại."
-
-
 def _resolve_available_tts_engine(
     engine: str,
     voice_id: str,
-    *,
-    auto_repair: bool = True,
 ) -> tuple[str, str, str | None]:
     requested = engine if engine in FALLBACK_TTS_VOICES else "edge"
     caps = SystemCapabilitiesService().tts_engines()
@@ -110,12 +53,6 @@ def _resolve_available_tts_engine(
         return requested, voice_id.strip() or FALLBACK_TTS_VOICES[requested], None
 
     reason = str((caps.get(requested) or {}).get("reason") or "engine không sẵn sàng")
-    if requested == "f5_vivoice" and auto_repair:
-        repair_message = _run_f5_auto_repair(reason)
-        caps = SystemCapabilitiesService().tts_engines()
-        if bool((caps.get(requested) or {}).get("available")):
-            return requested, voice_id.strip() or FALLBACK_TTS_VOICES[requested], repair_message
-        reason = str((caps.get(requested) or {}).get("reason") or reason)
     raise ValueError(
         f"Engine TTS đã chọn chưa sẵn sàng: {requested}. {reason} "
         "App sẽ không tự đổi sang engine khác."
@@ -406,15 +343,14 @@ class TtsService:
         return True
 
     @staticmethod
-    def _settings_hash(engine: str, voice_id: str, f5_md: str, f5_ra: str, f5_rt: str) -> str:
+    def _settings_hash(engine: str, voice_id: str, ref_audio: str, ref_text: str) -> str:
         raw = json.dumps(
             {
                 "engine": engine,
                 "voice": voice_id,
-                "f5_model_dir": str(Path(f5_md).expanduser()) if f5_md else "",
-                "f5_ref_audio_path": str(Path(f5_ra).expanduser()) if f5_ra else "",
-                "f5_ref_text_hash": hashlib.md5(
-                    f5_rt.encode("utf-8"), usedforsecurity=False
+                "ref_audio_path": str(Path(ref_audio).expanduser()) if ref_audio else "",
+                "ref_text_hash": hashlib.md5(
+                    ref_text.encode("utf-8"), usedforsecurity=False
                 ).hexdigest()[:16],
             },
             ensure_ascii=False,
@@ -431,9 +367,8 @@ class TtsService:
         root: Path,
         engine: str,
         voice_id: str,
-        f5_md: str,
-        f5_ra: str,
-        f5_rt: str,
+        ref_audio: str,
+        ref_text: str,
     ) -> dict[str, Any]:
         voice_meta = DEFAULT_VBEE_VOICE_CODE if engine == "vbee" else voice_id
         return {
@@ -441,7 +376,7 @@ class TtsService:
             "engine": engine,
             "voice": voice_meta,
             "source_hash": self._text_hash(txt),
-            "settings_hash": self._settings_hash(engine, voice_meta, f5_md, f5_ra, f5_rt),
+            "settings_hash": self._settings_hash(engine, voice_meta, ref_audio, ref_text),
             "frame_index": row_index,
             "updated_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
         }
@@ -455,9 +390,8 @@ class TtsService:
         root: Path,
         engine: str,
         voice_id: str,
-        f5_md: str,
-        f5_ra: str,
-        f5_rt: str,
+        ref_audio: str,
+        ref_text: str,
     ) -> dict[str, Any] | None:
         if not self._audio_file_looks_ready(out_file):
             return None
@@ -468,9 +402,8 @@ class TtsService:
             root=root,
             engine=engine,
             voice_id=voice_id,
-            f5_md=f5_md,
-            f5_ra=f5_ra,
-            f5_rt=f5_rt,
+            ref_audio=ref_audio,
+            ref_text=ref_text,
         )
         manifest = self._read_manifest(out_file)
         if manifest:
@@ -494,16 +427,17 @@ class TtsService:
 
     async def get_options(self) -> dict[str, Any]:
         edge_voices = await _list_edge_voices()
-        f5_voices = await asyncio.to_thread(list_f5_voices_for_ui)
-        if not f5_voices:
-            f5_voices = [{"id": NGOC_HUYEN_VOICE_ID, "name": "Ngọc Huyền", "locale": "vi-VN"}]
+        local_voices = await asyncio.to_thread(list_voice_refs_for_ui)
+        if not local_voices:
+            local_voices = [
+                {"id": NGOC_HUYEN_VOICE_ID, "name": "Ngọc Huyền", "locale": "vi-VN"}
+            ]
         readiness = SystemCapabilitiesService().tts_engines()
         engines = [
+            {"id": "omnivoice", "name": "OmniVoice (local, đa ngôn ngữ)"},
+            {"id": "vbee", "name": "Vbee TTS"},
             {"id": "edge", "name": "Microsoft Edge TTS"},
             {"id": "google", "name": "Google TTS (gTTS)"},
-            {"id": "vbee", "name": "Vbee TTS"},
-            {"id": "f5_vivoice", "name": "F5-TTS ViVoice (local)"},
-            {"id": "omnivoice", "name": "OmniVoice (local, đa ngôn ngữ)"},
         ]
         for engine in engines:
             cap = readiness.get(engine["id"]) or {}
@@ -511,7 +445,6 @@ class TtsService:
             if cap.get("reason"):
                 engine["reason"] = str(cap.get("reason"))
         return {
-            "vivoice_default_model_dir": default_f5_vivoice_model_dir(),
             "engines": engines,
             "engine_status": readiness,
             "voices_by_engine": {
@@ -524,8 +457,7 @@ class TtsService:
                         "locale": "vi-VN",
                     }
                 ],
-                "f5_vivoice": f5_voices,
-                "omnivoice": f5_voices,
+                "omnivoice": local_voices,
             },
         }
 
@@ -551,36 +483,20 @@ class TtsService:
     async def _synth_vbee(self, text: str, out_path: Path) -> None:
         await asyncio.to_thread(synthesize_vbee_to_file, text, out_path)
 
-    def _resolve_f5_paths(
+    def _resolve_voice_ref(
         self,
         voice_id: str,
-        f5_model_dir: str,
-        f5_ref_audio_path: str,
-        f5_ref_text: str,
-    ) -> tuple[str, str, str]:
+        ref_audio_path: str,
+        ref_text: str,
+    ) -> tuple[str, str]:
         defaults = Settings.load_tts_tool_defaults()
-        md = (f5_model_dir or defaults.get("f5_model_dir") or "").strip()
-        if not md:
-            md = default_f5_vivoice_model_dir()
-        ra = (f5_ref_audio_path or defaults.get("f5_ref_audio_path") or "").strip()
-        rt = (f5_ref_text or defaults.get("f5_ref_text") or "").strip()
+        ra = (ref_audio_path or defaults.get("ref_audio_path") or "").strip()
+        rt = (ref_text or defaults.get("ref_text") or "").strip()
         if ra and rt:
-            return md, ra, rt
-        from app_backend.utils.f5_voice_catalog import resolve_f5_voice_ref
+            return ra, rt
+        from app_backend.utils.voice_ref_catalog import resolve_voice_ref
 
-        ra2, rt2 = resolve_f5_voice_ref(voice_id)
-        return md, ra2, rt2
-
-    async def _synth_f5_vivoice(self, text: str, out_path: Path, md: str, ra: str, rt: str) -> None:
-        await asyncio.to_thread(
-            synthesize_f5_vivoice_to_mp3,
-            gen_text=text,
-            ref_audio_path=ra,
-            ref_text=rt,
-            model_dir=md,
-            out_mp3=out_path,
-            timeout_sec=DEFAULT_F5_SYNTH_TIMEOUT_SEC,
-        )
+        return resolve_voice_ref(voice_id)
 
     async def _synth_omnivoice(self, text: str, out_path: Path, ra: str, rt: str) -> None:
         await asyncio.to_thread(
@@ -601,9 +517,8 @@ class TtsService:
         voice_id: str,
         out_file: Path,
         *,
-        f5_md: str,
-        f5_ra: str,
-        f5_rt: str,
+        ref_audio: str,
+        ref_text: str,
     ) -> None:
         temp_file = out_file.with_name(f"{out_file.stem}.tmp{out_file.suffix}")
         temp_file.unlink(missing_ok=True)
@@ -613,10 +528,8 @@ class TtsService:
             await asyncio.to_thread(self._synth_google, text, voice_id, temp_file)
         elif engine == "vbee":
             await self._synth_vbee(text, temp_file)
-        elif engine == "f5_vivoice":
-            await self._synth_f5_vivoice(text, temp_file, f5_md, f5_ra, f5_rt)
         elif engine == "omnivoice":
-            await self._synth_omnivoice(text, temp_file, f5_ra, f5_rt)
+            await self._synth_omnivoice(text, temp_file, ref_audio, ref_text)
         else:
             raise ValueError("Engine không hỗ trợ.")
         temp_file.replace(out_file)
@@ -628,14 +541,13 @@ class TtsService:
         voice_id: str,
         out_file: Path,
         *,
-        f5_md: str,
-        f5_ra: str,
-        f5_rt: str,
+        ref_audio: str,
+        ref_text: str,
         frame_index: int,
         progress_callback: ProgressCb | None = None,
         base_detail: dict[str, Any] | None = None,
     ) -> None:
-        attempts = DEFAULT_F5_SYNTH_ATTEMPTS if engine in ("f5_vivoice", "omnivoice") else 1
+        attempts = DEFAULT_OMNIVOICE_SYNTH_ATTEMPTS if engine == "omnivoice" else 1
         last_error: Exception | None = None
         for attempt in range(1, attempts + 1):
             try:
@@ -649,10 +561,9 @@ class TtsService:
                             "frame_index": frame_index,
                         }
                     )
-                    if engine in ("f5_vivoice", "omnivoice"):
-                        engine_label = "F5" if engine == "f5_vivoice" else "OmniVoice"
+                    if engine == "omnivoice":
                         message = (
-                            f"TTS frame {frame_index + 1}: {engine_label} đang load/sinh audio"
+                            f"TTS frame {frame_index + 1}: OmniVoice đang load/sinh audio"
                             + (f" (lần {attempt}/{attempts})" if attempts > 1 else "")
                             + ". CPU có thể mất vài phút ở frame đầu…"
                         )
@@ -668,9 +579,8 @@ class TtsService:
                     engine,
                     voice_id,
                     out_file,
-                    f5_md=f5_md,
-                    f5_ra=f5_ra,
-                    f5_rt=f5_rt,
+                    ref_audio=ref_audio,
+                    ref_text=ref_text,
                 )
                 return
             except asyncio.TimeoutError as exc:
@@ -690,7 +600,7 @@ class TtsService:
             out_file.with_name(f"{out_file.stem}.tmp{out_file.suffix}").unlink(missing_ok=True)
         message = str(last_error or "").strip()
         if isinstance(last_error, asyncio.TimeoutError) and not message:
-            message = f"quá thời gian {DEFAULT_F5_SYNTH_TIMEOUT_SEC}s"
+            message = f"quá thời gian {DEFAULT_TTS_SYNTH_TIMEOUT_SEC}s"
         raise RuntimeError(
             f"TTS frame {frame_index + 1} lỗi sau {attempts} lần: {message}"
         ) from last_error
@@ -735,9 +645,8 @@ class TtsService:
         engine: str,
         voice_id: str,
         *,
-        f5_model_dir: str = "",
-        f5_ref_audio_path: str = "",
-        f5_ref_text: str = "",
+        ref_audio_path: str = "",
+        ref_text: str = "",
         omnivoice_num_step: int | None = None,
         omnivoice_guidance_scale: float | None = None,
         skip_existing_per_frame_files: bool = False,
@@ -755,16 +664,10 @@ class TtsService:
 
         pipeline = self._ps.manager.get_pipeline_settings()
         tts_block = dict(pipeline.get("tts") or {})
-        f5_md = f5_ra = f5_rt = ""
-        if engine == "f5_vivoice":
-            f5_md, f5_ra, f5_rt = self._resolve_f5_paths(
-                voice_id, f5_model_dir, f5_ref_audio_path, f5_ref_text
-            )
-            if not f5_md:
-                raise ValueError("F5 ViVoice: thiếu thư mục model (vocab.txt + model_last.pt).")
-        elif engine == "omnivoice":
-            _md, f5_ra, f5_rt = self._resolve_f5_paths(
-                voice_id, f5_model_dir, f5_ref_audio_path, f5_ref_text
+        ref_audio = ref_text_resolved = ""
+        if engine == "omnivoice":
+            ref_audio, ref_text_resolved = self._resolve_voice_ref(
+                voice_id, ref_audio_path, ref_text
             )
             omni_defaults = Settings.load_tts_tool_defaults()
             step_value = (
@@ -779,7 +682,7 @@ class TtsService:
             )
             self._omnivoice_num_step = Settings._clamp_omnivoice_num_step(step_value)
             self._omnivoice_guidance_scale = Settings._clamp_omnivoice_guidance(guidance_value)
-            if not f5_ra or not f5_rt:
+            if not ref_audio or not ref_text_resolved:
                 raise ValueError(
                     "OmniVoice: thiếu ref audio/text giọng. Mở TTS → chọn Vbee để app tạo ref, "
                     "hoặc đặt ref.mp3 + ref.txt vào data/vbee/f5_voice_refs/ngoc_huyen."
@@ -808,7 +711,12 @@ class TtsService:
             to_speak, truncated = soft_truncate(combined_text, MAX_COMBINED_TTS_CHARS)
             out_file = tts_dir / "combined.mp3"
             await self._synth_selected_engine(
-                to_speak, engine, voice_id, out_file, f5_md=f5_md, f5_ra=f5_ra, f5_rt=f5_rt
+                to_speak,
+                engine,
+                voice_id,
+                out_file,
+                ref_audio=ref_audio,
+                ref_text=ref_text_resolved,
             )
             tts_block["combined"] = {
                 "audio_path": _rel(out_file, root),
@@ -867,9 +775,8 @@ class TtsService:
                     root=root,
                     engine=engine,
                     voice_id=voice_id,
-                    f5_md=f5_md,
-                    f5_ra=f5_ra,
-                    f5_rt=f5_rt,
+                    ref_audio=ref_audio,
+                    ref_text=ref_text_resolved,
                 )
                 if skip_existing_per_frame_files
                 else None
@@ -919,9 +826,8 @@ class TtsService:
                 engine,
                 voice_id,
                 out_file,
-                f5_md=f5_md,
-                f5_ra=f5_ra,
-                f5_rt=f5_rt,
+                ref_audio=ref_audio,
+                ref_text=ref_text_resolved,
                 frame_index=idx,
                 progress_callback=progress_callback,
                 base_detail=base_detail,
@@ -938,9 +844,8 @@ class TtsService:
                 root=root,
                 engine=engine,
                 voice_id=voice_id,
-                f5_md=f5_md,
-                f5_ra=f5_ra,
-                f5_rt=f5_rt,
+                ref_audio=ref_audio,
+                ref_text=ref_text_resolved,
             )
             self._write_manifest(out_file, meta)
             self._set_frame_tts(idx, meta)

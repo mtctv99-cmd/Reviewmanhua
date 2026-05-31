@@ -6,6 +6,7 @@ from app_backend.api.deps import get_container
 from app_backend.api.schemas.common import ApiResponse
 from app_backend.api.schemas.projects import (
     PipelineRenderFullRequest,
+    PipelineRenderVideoRequest,
     PipelineRunBatchRequest,
     PipelineRunFrameRequest,
 )
@@ -109,9 +110,11 @@ async def run_batch(
 
 @router.post("/render-video", response_model=ApiResponse)
 async def render_video(
+    payload: PipelineRenderVideoRequest = PipelineRenderVideoRequest(),
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
-    job = await container.job_manager.enqueue_render_video()
+    profile_dict = payload.profile.model_dump() if payload.profile is not None else None
+    job = await container.job_manager.enqueue_render_video(profile=profile_dict)
     return ApiResponse(data=job.to_dict())
 
 
@@ -120,9 +123,11 @@ async def render_full(
     payload: PipelineRenderFullRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
+    profile_dict = payload.profile.model_dump() if payload.profile is not None else None
     job = await container.job_manager.enqueue_render_full(
         force_text=bool(payload.force_text),
         start_frame_index=payload.start_frame_index,
+        profile=profile_dict,
     )
     return ApiResponse(data=job.to_dict())
 

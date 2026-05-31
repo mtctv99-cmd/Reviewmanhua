@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { fetchJson, NO_TIMEOUT } from "../../api/client";
+import type { RenderProfile } from "../../features/render/RenderProfileTypes";
 import { useEventStream, type JobEvent, type PipelineFrameEvent } from "../../hooks/useEventStream";
 import { showToast } from "../../components/ui";
 import { fetchJsonCached, apiCache } from "../../utils/requestCache";
@@ -51,6 +52,7 @@ type QueueBatchRunOptions = {
 type QueueFullRenderOptions = {
   forceText?: boolean;
   startFrameIndex?: number;
+  profile?: RenderProfile;
 };
 
 const TERMINAL_JOB_STATUSES = new Set(["completed", "failed", "cancelled"]);
@@ -315,6 +317,7 @@ export function usePipelineJobs({
   const enqueueRenderVideo = useCallback(async (options?: {
     skipBusyCheck?: boolean;
     skipClientCanRenderCheck?: boolean;
+    profile?: RenderProfile;
   }): Promise<boolean> => {
     const skipBusyCheck = options?.skipBusyCheck ?? false;
     const skipClientCanRenderCheck = options?.skipClientCanRenderCheck ?? false;
@@ -330,7 +333,7 @@ export function usePipelineJobs({
     try {
       const response = await fetchJson<ApiResponse<JobEvent>>("/pipeline/render-video", {
         method: "POST",
-        body: JSON.stringify({}),
+        body: JSON.stringify(options?.profile ? { profile: options.profile } : {}),
         timeout: NO_TIMEOUT,
       });
       const jobId = response.data?.id ?? null;
@@ -348,9 +351,12 @@ export function usePipelineJobs({
     }
   }, [canRenderVideo, frames.length, generatorBusy, setStatusText]);
 
-  const handleRenderVideo = useCallback(async () => {
-    await enqueueRenderVideo();
-  }, [enqueueRenderVideo]);
+  const handleRenderVideo = useCallback(
+    async (profile?: RenderProfile) => {
+      await enqueueRenderVideo(profile ? { profile } : undefined);
+    },
+    [enqueueRenderVideo],
+  );
 
   const queueFullRender = useCallback(async (options?: QueueFullRenderOptions) => {
     if (generatorBusy || jobLaunchPending || frames.length === 0) {
@@ -366,6 +372,7 @@ export function usePipelineJobs({
         body: JSON.stringify({
           force_text: options?.forceText ?? false,
           start_frame_index: options?.startFrameIndex ?? 0,
+          ...(options?.profile ? { profile: options.profile } : {}),
         }),
         timeout: NO_TIMEOUT,
       });

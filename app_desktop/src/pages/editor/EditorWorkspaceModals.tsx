@@ -3,7 +3,6 @@ import { X } from "@phosphor-icons/react";
 import { Button, ConfirmModal, Modal, iconSize, iconWeight } from "../../components/ui";
 import { RenderSettingsModal } from "../../features/render/RenderSettingsModal";
 import { StoryMemoryModal } from "../../features/storyMemory/StoryMemoryModal";
-import { TtsModal } from "../../features/tts/TtsModal";
 import type {
   Frame,
   AISettings,
@@ -38,8 +37,6 @@ type RenderVideoJobState = {
 };
 
 type EditorWorkspaceModalsProps = {
-  showTtsModal: boolean;
-  setShowTtsModal: React.Dispatch<React.SetStateAction<boolean>>;
   showStoryMemoryModal: boolean;
   setShowStoryMemoryModal: React.Dispatch<React.SetStateAction<boolean>>;
   showRenderSettingsModal: boolean;
@@ -47,7 +44,7 @@ type EditorWorkspaceModalsProps = {
   frames: Frame[];
   refreshWorkspaceState: (forceFresh?: boolean, clearDrafts?: boolean) => Promise<void>;
   canRenderVideo: boolean;
-  handleRenderVideo: () => Promise<void>;
+  handleRenderVideo: (profile?: import("../../features/render/RenderProfileTypes").RenderProfile) => Promise<void>;
   renderVideoJob: RenderVideoJobState | null;
   setRenderVideoJob: React.Dispatch<React.SetStateAction<RenderVideoJobState | null>>;
   renderVideoJobIdRef: React.MutableRefObject<string | null>;
@@ -172,8 +169,6 @@ export function buildRenderVideoProgressDetailText(detail: RenderVideoProgressDe
 
 export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
   const {
-    showTtsModal,
-    setShowTtsModal,
     showStoryMemoryModal,
     setShowStoryMemoryModal,
     showRenderSettingsModal,
@@ -238,13 +233,6 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
 
   return (
     <>
-      <TtsModal
-        open={showTtsModal}
-        onClose={() => setShowTtsModal(false)}
-        frames={frames.map((f) => ({ index: f.index, text: f.text }))}
-        onCompleted={() => void refreshWorkspaceState()}
-      />
-
       <StoryMemoryModal
         open={showStoryMemoryModal}
         onClose={() => setShowStoryMemoryModal(false)}
@@ -256,11 +244,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         onClose={() => setShowRenderSettingsModal(false)}
         frames={frames.map((f) => ({ index: f.index, text: f.text }))}
         canRender={canRenderVideo}
-        onRenderStarted={() => void handleRenderVideo()}
-        onOpenTtsSettings={async () => {
-          setShowRenderSettingsModal(false);
-          setShowTtsModal(true);
-        }}
+        onRenderStarted={(profile) => void handleRenderVideo(profile)}
       />
 
       <Modal

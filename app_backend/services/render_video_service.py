@@ -529,6 +529,15 @@ class RenderVideoService:
             raise ValueError("Chưa mở project.")
         return Path(fp).resolve().parent
 
+    @staticmethod
+    def _resolve_profile(profile):
+        """Body profile (ephemeral) thắng; ngược lại đọc global đã migrate."""
+        from app_backend.api.schemas.render_profile import RenderProfile
+
+        if profile is not None:
+            return RenderProfile.model_validate(profile).model_dump()
+        return Settings.load_render_profile()
+
     def _resolve_frame_image_path(self, frame: dict[str, Any], work_dir: Path) -> Path | None:
         img = (frame.get("image") or "").strip()
         vid = (frame.get("video_reup") or "").strip()
@@ -558,6 +567,7 @@ class RenderVideoService:
         engine: str,
         on_progress: ProgressCb | None = None,
         cancel_check=None,
+        profile: dict | None = None,
     ) -> dict[str, Any]:
         def prog(msg: str, pct: int, detail: dict[str, Any] | None = None) -> None:
             if on_progress:
@@ -566,11 +576,14 @@ class RenderVideoService:
         ffmpeg = resolve_ffmpeg_bin()
         ffprobe = resolve_ffprobe_bin()
         enc_name, _ = video_encoder_args(ffmpeg)
-        rt = Settings.load_render_tool_defaults()
+        rt_profile = profile if profile is not None else Settings.load_render_profile()
+        audio_block = rt_profile.get("audio") or {}
+        animation_block = rt_profile.get("animation") or {}
+        logo_block = rt_profile.get("logo") or {}
         frame_silence_seconds = float(
-            rt.get("frame_silence_seconds") or DEFAULT_FRAME_SILENCE_SECONDS
+            audio_block.get("frame_silence_seconds") or DEFAULT_FRAME_SILENCE_SECONDS
         )
-        auto_zoom_enabled = bool(rt.get("auto_zoom_enabled", True))
+        auto_zoom_enabled = bool(animation_block.get("auto_zoom_enabled", True))
         root = self._project_root()
         frames = self._ps.list_frames()
         work_root = root / "render_work"
@@ -675,11 +688,11 @@ class RenderVideoService:
             _concat_simple(ffmpeg, segments, out_file)
 
         logo_applied = False
-        if bool(rt.get("logo_enabled")):
-            lp = str(rt.get("logo_file_path") or "").strip()
+        if bool(logo_block.get("enabled")):
+            lp = str(logo_block.get("file_path") or "").strip()
             if lp:
-                p = Path(lp)
-                if p.is_file():
+                logo_path = Path(lp)
+                if logo_path.is_file():
                     prog(
                         "Đang gắn logo…",
                         93,
@@ -694,11 +707,11 @@ class RenderVideoService:
                         _apply_logo_overlay(
                             ffmpeg,
                             out_file,
-                            p,
+                            logo_path,
                             tmp_logo,
-                            str(rt.get("logo_position") or "br"),
-                            int(rt.get("logo_margin_px") or 16),
-                            float(rt.get("logo_max_width_pct") or 12.0),
+                            str(logo_block.get("position") or "br"),
+                            int(logo_block.get("margin_px") or 16),
+                            float(logo_block.get("max_width_pct") or 12.0),
                         )
                         out_file.unlink(missing_ok=True)
                         tmp_logo.rename(out_file)
@@ -739,12 +752,19 @@ class RenderVideoService:
             "auto_zoom": auto_zoom_count,
         }
 
-    async def run(self, on_progress: ProgressCb | None = None, cancel_check=None) -> dict[str, Any]:
+    async def run(
+        self,
+        on_progress: ProgressCb | None = None,
+        cancel_check=None,
+        profile: dict | None = None,
+    ) -> dict[str, Any]:
         from app_backend.core.project_state_manager import ProjectStateManager
 
         # Initialize state manager
         project_root = self._project_root()
         state_manager = ProjectStateManager(project_root)
+
+        resolved_profile = self._resolve_profile(profile)
 
         # Check dependencies
         frames = self._ps.list_frames()
@@ -783,13 +803,13 @@ class RenderVideoService:
             if cancel_check and cancel_check():
                 return {"status": "cancelled", "message": "Đã dừng render video."}
 
-            defaults = Settings.load_tts_tool_defaults()
-            engine = str(defaults.get("engine") or "edge")
-            voice_id = str(defaults.get("voice_id") or "").strip()
+            tts_block = resolved_profile.get("tts") or {}
+            engine = str(tts_block.get("engine") or "edge")
+            voice_id = str(tts_block.get("voice_id") or "").strip()
             if engine == "vbee":
                 voice_id = voice_id or DEFAULT_VBEE_VOICE_CODE
             elif not voice_id:
-                raise ValueError("Chưa có giọng mặc định TTS. Mở TTS → Lưu mặc định.")
+                raise ValueError("Chưa có giọng mặc định TTS. Mở Render → tab TTS → Lưu mặc định.")
 
             if on_progress:
                 on_progress(
@@ -842,6 +862,7 @@ class RenderVideoService:
                 engine,
                 on_progress,
                 cancel_check,
+                resolved_profile,
             )
             if result.get("status") == "cancelled":
                 return result

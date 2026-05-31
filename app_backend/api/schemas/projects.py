@@ -2,6 +2,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app_backend.api.schemas.render_profile import RenderProfile
+
 
 class OpenProjectRequest(BaseModel):
     path: str
@@ -75,9 +77,14 @@ class PipelineRunBatchRequest(BaseModel):
     start_frame_index: int | None = None
 
 
+class PipelineRenderVideoRequest(BaseModel):
+    profile: RenderProfile | None = None
+
+
 class PipelineRenderFullRequest(BaseModel):
     force_text: bool = False
     start_frame_index: int | None = None
+    profile: RenderProfile | None = None
 
 
 class RunToolRequest(BaseModel):

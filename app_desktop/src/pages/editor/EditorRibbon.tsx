@@ -52,7 +52,6 @@ interface EditorRibbonProps {
   importingType: "images" | "text" | null;
   onOpenAISettings: () => void;
   onOpenStoryMemory: () => void;
-  onOpenTts: () => void;
   onOpenRenderSettings: () => void;
   onToolAction: (toolId: string) => void;
   onUndo: () => void;
@@ -124,7 +123,6 @@ export const EditorRibbon = React.memo(function EditorRibbon({
   importingType,
   onOpenAISettings,
   onOpenStoryMemory,
-  onOpenTts,
   onOpenRenderSettings,
   onToolAction,
   onUndo,
@@ -245,10 +243,6 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                     </button>
                   );
                 })}
-              <button type="button" className="ribbon-button" onClick={onOpenTts} data-tooltip="TTS" aria-label="TTS">
-                <SpeakerHigh className="ribbon-btn-icon" weight="regular" />
-                <span>TTS</span>
-              </button>
               <button type="button" className="ribbon-button" onClick={onOpenRenderSettings} data-tooltip="Render Settings" aria-label="Render Settings">
                 <VideoCamera className="ribbon-btn-icon" weight="regular" />
                 <span>Render</span>

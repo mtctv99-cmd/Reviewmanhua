@@ -11,7 +11,6 @@ from fastapi.responses import JSONResponse
 # HF cache cho local embedding — phải chạy trước khi tải model embedding.
 import app_backend.bootstrap  # noqa: F401
 from app_backend.adapters.ai.embedding_factory import ensure_local_embedding_warmup
-from app_backend.services.omnivoice_tts import unload_omnivoice_model
 from app_backend.api.routes import (
     assets,
     bootstrap,
@@ -22,12 +21,14 @@ from app_backend.api.routes import (
     memory,
     pipeline,
     projects,
+    render,
     settings,
     story,
     system,
     tools,
     tts,
 )
+from app_backend.services.omnivoice_tts import unload_omnivoice_model
 
 _DEFAULT_ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
 _DEFAULT_ALLOWED_ORIGIN_REGEX = (
@@ -163,6 +164,7 @@ def create_app() -> FastAPI:
     app.include_router(system.router)
     app.include_router(memory.router)
     app.include_router(events.router)
+    app.include_router(render.router)
     return app
 
 

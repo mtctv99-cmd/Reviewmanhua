@@ -135,16 +135,41 @@ class Settings:
                 "vision_images_per_call": 5,
                 "rag": {"enabled": True, "top_k": 6, "deep_top_k": 10, "per_scene": True},
                 "call_profiles": {
-                    "scene_plan": {"backend": "provider", "model": "", "temperature": 0.2,
-                                   "max_tokens": 1200, "fallback": ["copilot"]},
-                    "vision": {"backend": "copilot", "model": "copilot", "temperature": 0.3,
-                               "max_tokens": 1500, "fallback": ["provider"]},
-                    "writer": {"backend": "provider", "model": "", "temperature": 0.55,
-                               "max_tokens": 600, "fallback": ["copilot"]},
-                    "critic": {"backend": "provider", "model": "", "temperature": 0.0,
-                               "max_tokens": 400, "fallback": []},
-                    "repair": {"backend": "provider", "model": "", "temperature": 0.5,
-                               "max_tokens": 400, "fallback": ["copilot"]},
+                    "scene_plan": {
+                        "backend": "provider",
+                        "model": "",
+                        "temperature": 0.2,
+                        "max_tokens": 1200,
+                        "fallback": ["copilot"],
+                    },
+                    "vision": {
+                        "backend": "copilot",
+                        "model": "copilot",
+                        "temperature": 0.3,
+                        "max_tokens": 1500,
+                        "fallback": ["provider"],
+                    },
+                    "writer": {
+                        "backend": "provider",
+                        "model": "",
+                        "temperature": 0.55,
+                        "max_tokens": 600,
+                        "fallback": ["copilot"],
+                    },
+                    "critic": {
+                        "backend": "provider",
+                        "model": "",
+                        "temperature": 0.0,
+                        "max_tokens": 400,
+                        "fallback": [],
+                    },
+                    "repair": {
+                        "backend": "provider",
+                        "model": "",
+                        "temperature": 0.5,
+                        "max_tokens": 400,
+                        "fallback": ["copilot"],
+                    },
                 },
             },
             "prompt_versions": {
@@ -335,9 +360,11 @@ class Settings:
             ),
             "narration_engine_v3": Settings._deep_merge(
                 defaults.get("narration_engine_v3", {}),
-                merged.get("narration_engine_v3", {})
-                if isinstance(merged.get("narration_engine_v3"), dict)
-                else {},
+                (
+                    merged.get("narration_engine_v3", {})
+                    if isinstance(merged.get("narration_engine_v3"), dict)
+                    else {}
+                ),
             ),
             "prompt_versions": {
                 "analysis": str(
@@ -531,9 +558,11 @@ class Settings:
             "narration_pipeline": Settings._normalize_narration_pipeline(
                 settings.get("narration_pipeline")
             ),
-            "narration_engine_v3": settings.get("narration_engine_v3", {})
-            if isinstance(settings.get("narration_engine_v3"), dict)
-            else {},
+            "narration_engine_v3": (
+                settings.get("narration_engine_v3", {})
+                if isinstance(settings.get("narration_engine_v3"), dict)
+                else {}
+            ),
             "prompt_versions": dict(settings.get("prompt_versions") or {}),
             "models": models,
         }
@@ -811,3 +840,73 @@ class Settings:
         }
         Settings._write_json_blob("render_tool_defaults", out)
         return Settings.load_render_tool_defaults()
+
+    @staticmethod
+    def _default_render_profile() -> dict:
+        from app_backend.api.schemas.render_profile import RenderProfile
+
+        return RenderProfile().model_dump()
+
+    @staticmethod
+    def _migrate_render_profile_from_legacy() -> dict:
+        """Map render_tool_defaults + tts_tool_defaults cu vao RenderProfile moi.
+
+        Chi chay khi key ``render_profile`` trong VA co it nhat 1 trong 2 key
+        legacy ton tai thuc su trong settings.json. Neu ca hai deu trong, tra
+        ve ``{}`` de schema dung default RenderProfile (engine=edge,...).
+
+        KHONG xoa key cu vi ``/settings/render-tool-defaults`` va
+        ``/settings/tts-tool-defaults`` van la alias doc/ghi tuong thich cho
+        frontend chua doi sang ``/render/profile``.
+        """
+        raw_tts = Settings._read_value("tts_tool_defaults", None)
+        raw_render = Settings._read_value("render_tool_defaults", None)
+        if not isinstance(raw_tts, dict) and not isinstance(raw_render, dict):
+            return {}
+        legacy_tts = Settings.load_tts_tool_defaults()
+        legacy_render = Settings.load_render_tool_defaults()
+        return {
+            "tts": {
+                "engine": legacy_tts.get("engine", "edge"),
+                "voice_id": legacy_tts.get("voice_id", ""),
+                "f5_model_dir": legacy_tts.get("f5_model_dir", ""),
+                "f5_ref_audio_path": legacy_tts.get("f5_ref_audio_path", ""),
+                "f5_ref_text": legacy_tts.get("f5_ref_text", ""),
+                "omnivoice_num_step": legacy_tts.get("omnivoice_num_step"),
+                "omnivoice_guidance_scale": legacy_tts.get("omnivoice_guidance_scale"),
+            },
+            "audio": {
+                "frame_silence_seconds": float(legacy_render.get("frame_silence_seconds", 0.35)),
+                "master_volume": 1.0,
+            },
+            "animation": {
+                "auto_zoom_enabled": bool(legacy_render.get("auto_zoom_enabled", True)),
+            },
+            "logo": {
+                "enabled": bool(legacy_render.get("logo_enabled", False)),
+                "file_path": legacy_render.get("logo_file_path", ""),
+                "position": legacy_render.get("logo_position", "br"),
+                "margin_px": int(legacy_render.get("logo_margin_px", 16)),
+                "max_width_pct": float(legacy_render.get("logo_max_width_pct", 12.0)),
+            },
+        }
+
+    @staticmethod
+    def load_render_profile() -> dict:
+        from app_backend.api.schemas.render_profile import RenderProfile
+
+        raw = Settings._read_json_blob("render_profile", None)
+        if not isinstance(raw, dict) or not raw:
+            raw = Settings._migrate_render_profile_from_legacy()
+        validated = RenderProfile.model_validate(raw)
+        return validated.model_dump()
+
+    @staticmethod
+    def save_render_profile(payload: dict) -> dict:
+        """Save profile (da validate). Tra ve profile da clamp/normalize."""
+        from app_backend.api.schemas.render_profile import RenderProfile
+
+        validated = RenderProfile.model_validate(payload or {})
+        out = validated.model_dump()
+        Settings._write_json_blob("render_profile", out)
+        return out

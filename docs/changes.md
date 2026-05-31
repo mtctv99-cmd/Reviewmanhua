@@ -899,3 +899,9 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Streaming pipeline now seeds `PermanentContext` from the current project's selected Story arc before Run/Run Frame.
 - Story profile, manual notes, lore docs, and character records become hard context for Vision/Summary/Writer prompts.
 - Seeded character locks preserve canonical names and relationship metadata so reusable story memory can span many chapter projects.
+
+## 2026-05-31 — Render redesign (Plan A backend + Plan B frontend)
+
+- **Backend (Plan A):** Thêm `RenderProfile` pydantic schema, endpoint `GET/POST /render/profile`, migration mềm từ `tts_tool_defaults` + `render_tool_defaults` cũ. `RenderVideoService.run(profile=...)` resolve profile body (ephemeral) hoặc fallback global. `/pipeline/render-video` và `/pipeline/render-full` nhận `profile` optional trong body, truyền xuống job manager. Alias `/settings/render-tool-defaults` + `/settings/tts-tool-defaults` giữ nguyên.
+- **Frontend (Plan B):** Viết lại `RenderSettingsModal` thành layout CapCut-style: preview tĩnh trên + 12 tab hybrid + footer 3 nút (Đóng / Lưu mặc định / Render ngay). Phase 1 sáng đèn 7 tab (TTS, Audio, Animation, Background blur, Transition fade, Logo, Output 720p); 5 tab phase 2/3 disabled badge "🔒 Sắp có". `useRenderProfileStore` (useReducer) cập nhật live, preview re-render < 16ms. Bỏ nút TTS riêng ở ribbon — gộp vào tab TTS. Xoá `TtsModal.tsx` + `ModalContainers.tsx` (dead code), tách `ttsAssetUrl` ra util riêng. `usePipelineJobs` thêm option `profile` cho `/pipeline/render-video` và `/pipeline/render-full`.
+- **Tests:** 5 file test backend mới (`test_render_profile_schema`, `test_render_profile_settings`, `test_render_profile_route`, `test_render_video_service_profile`, `test_pipeline_render_routes_profile`) — 23 test. Frontend thêm 2 test (`RenderProfileTypes`, `useRenderProfileStore`) — 5 test. Toàn bộ backend pytest 353 passed (12 skipped), frontend tsc + vitest sạch.

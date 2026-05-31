@@ -13,7 +13,7 @@ import { fetchJson, getBackendUrl, requireDesktopBridge } from "../../api/client
 import { fetchJsonCached, apiCache } from "../../utils/requestCache";
 import { EditorFrameList } from "../../features/editor/EditorFrameList";
 import { EditorFrameListVirtualized } from "../../features/editor/EditorFrameListVirtualized";
-import { ttsAssetUrl } from "../../features/tts/TtsModal";
+import { ttsAssetUrl } from "../../features/tts/ttsAssetUrl";
 import type { JobEvent } from "../../hooks/useEventStream";
 import { Button, EmptyState, Skeleton, showToast } from "../../components/ui";
 import { createLogger } from "../../lib/logger";
@@ -53,7 +53,6 @@ export function EditorWorkspacePage({
   const [statusText, setStatusText] = useState(STATUS_IDLE);
   const [importingType, setImportingType] = useState<"images" | "text" | null>(null);
   const [showStoryMemoryModal, setShowStoryMemoryModal] = useState(false);
-  const [showTtsModal, setShowTtsModal] = useState(false);
   const [showRenderSettingsModal, setShowRenderSettingsModal] = useState(false);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
   const [ttsPlaying, setTtsPlaying] = useState<"combined" | number | null>(null);
@@ -405,10 +404,6 @@ export function EditorWorkspacePage({
       onOpenCrop();
       return;
     }
-    if (toolId === "tts") {
-      setShowTtsModal(true);
-      return;
-    }
     if (!selectedFrame) {
       setStatusText("Chọn một dòng để chạy công cụ.");
       return;
@@ -691,7 +686,6 @@ export function EditorWorkspacePage({
         importingType={importingType}
         onOpenAISettings={() => void openAISettingsModal()}
         onOpenStoryMemory={() => setShowStoryMemoryModal(true)}
-        onOpenTts={() => setShowTtsModal(true)}
         onOpenRenderSettings={() => setShowRenderSettingsModal(true)}
         onToolAction={(toolId) => void handleToolAction(toolId)}
         onUndo={() => void handleUndo()}
@@ -867,8 +861,6 @@ export function EditorWorkspacePage({
       )}
 
       <EditorWorkspaceModals
-        showTtsModal={showTtsModal}
-        setShowTtsModal={setShowTtsModal}
         showStoryMemoryModal={showStoryMemoryModal}
         setShowStoryMemoryModal={setShowStoryMemoryModal}
         showRenderSettingsModal={showRenderSettingsModal}

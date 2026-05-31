@@ -19,7 +19,11 @@ import {
   Stop,
   Trash,
   X,
+  DownloadSimple,
+  Crop,
+  BookOpen,
 } from "@phosphor-icons/react";
+import type { Icon } from "@phosphor-icons/react";
 
 import { Spinner, ThemeToggle } from "../../components/ui";
 import { RIBBON_TAB_LABELS } from "./editorUtils";
@@ -64,6 +68,29 @@ interface EditorRibbonProps {
 }
 
 const STATUS_IDLE = "Sẵn sàng";
+
+/**
+ * Map tool.id → icon phù hợp ý nghĩa thay vì cùng dùng Wrench.
+ * Backend trả về danh sách tool có id cố định: download-images, crop-images,
+ * story-memory, ai-settings, tts. Mỗi cái cần icon riêng để user phân biệt
+ * trên ribbon thay vì thấy 5 cờ-lê giống hệt.
+ */
+function getToolIcon(toolId: string): Icon {
+  switch (toolId) {
+    case "download-images":
+      return DownloadSimple;
+    case "crop-images":
+      return Crop;
+    case "story-memory":
+      return BookOpen;
+    case "tts":
+      return SpeakerHigh;
+    case "ai-settings":
+      return Sparkle;
+    default:
+      return Wrench;
+  }
+}
 
 export function formatPipelineProgressPill(
   progress: { label: string; frameCompleted?: number; frameTotal?: number } | null,
@@ -138,11 +165,11 @@ export const EditorRibbon = React.memo(function EditorRibbon({
         <>
           <div className="ribbon-group ribbon-group--compact">
             <div className="ribbon-actions large">
-              <button className="ribbon-button primary-accent" type="button" disabled title="Tính năng chưa triển khai">
+              <button className="ribbon-button primary-accent" type="button" disabled data-tooltip="Tính năng chưa triển khai" aria-label="Mới (chưa triển khai)">
                 <FilePlus className="ribbon-btn-icon" weight="regular" />
                 <span>Mới</span>
               </button>
-              <button type="button" className="ribbon-button" disabled title="Tính năng chưa triển khai">
+              <button type="button" className="ribbon-button" disabled data-tooltip="Tính năng chưa triển khai" aria-label="Mở (chưa triển khai)">
                 <FolderOpen className="ribbon-btn-icon" weight="regular" />
                 <span>Mở</span>
               </button>
@@ -150,7 +177,8 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 type="button"
                 className="ribbon-button"
                 disabled={isPreviewMode}
-                title="Lưu project (Ctrl/Cmd+S)"
+                data-tooltip="Lưu project (Ctrl/Cmd+S)"
+                aria-label="Lưu project (Ctrl/Cmd+S)"
                 onClick={onSaveProject}
               >
                 <FloppyDisk className="ribbon-btn-icon" weight="regular" />
@@ -201,23 +229,27 @@ export const EditorRibbon = React.memo(function EditorRibbon({
             <div className="ribbon-actions large">
               {tools
                 .filter((t) => t.id !== "tts" && t.id !== "ai-settings")
-                .map((tool) => (
-                  <button
-                    key={tool.id}
-                    type="button"
-                    className="ribbon-button ribbon-button--tool"
-                    onClick={() => onToolAction(tool.id)}
-                    title={tool.description || tool.title}
-                  >
-                    <Wrench className="ribbon-btn-icon" weight="regular" />
-                    <span>{tool.title}</span>
-                  </button>
-                ))}
-              <button type="button" className="ribbon-button" onClick={onOpenTts} title="TTS">
+                .map((tool) => {
+                  const ToolIcon = getToolIcon(tool.id);
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      className="ribbon-button ribbon-button--tool"
+                      onClick={() => onToolAction(tool.id)}
+                      data-tooltip={tool.description || tool.title}
+                      aria-label={tool.description || tool.title}
+                    >
+                      <ToolIcon className="ribbon-btn-icon" weight="regular" />
+                      <span>{tool.title}</span>
+                    </button>
+                  );
+                })}
+              <button type="button" className="ribbon-button" onClick={onOpenTts} data-tooltip="TTS" aria-label="TTS">
                 <SpeakerHigh className="ribbon-btn-icon" weight="regular" />
                 <span>TTS</span>
               </button>
-              <button type="button" className="ribbon-button" onClick={onOpenRenderSettings} title="Render Settings">
+              <button type="button" className="ribbon-button" onClick={onOpenRenderSettings} data-tooltip="Render Settings" aria-label="Render Settings">
                 <VideoCamera className="ribbon-btn-icon" weight="regular" />
                 <span>Render</span>
               </button>
@@ -238,11 +270,11 @@ export const EditorRibbon = React.memo(function EditorRibbon({
         <>
           <div className="ribbon-group">
             <div className="ribbon-actions large">
-              <button type="button" className="ribbon-button primary-accent" onClick={onOpenAISettings} title="AI Settings">
+              <button type="button" className="ribbon-button primary-accent" onClick={onOpenAISettings} data-tooltip="AI Settings" aria-label="AI Settings">
                 <Sparkle className="ribbon-btn-icon" weight="regular" />
                 <span>AI</span>
               </button>
-              <button type="button" className="ribbon-button" onClick={onOpenStoryMemory} title="Story Memory">
+              <button type="button" className="ribbon-button" onClick={onOpenStoryMemory} data-tooltip="Story Memory" aria-label="Story Memory">
                 <Notebook className="ribbon-btn-icon" weight="regular" />
                 <span>Memory</span>
               </button>
@@ -321,7 +353,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
               <button
                 type="button"
                 className="titlebar-icon-btn"
-                title="Hoàn tác"
+                data-tooltip="Hoàn tác"
                 aria-label="Hoàn tác"
                 disabled={!project?.can_undo}
                 onClick={onUndo}
@@ -331,7 +363,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
               <button
                 type="button"
                 className="titlebar-icon-btn"
-                title="Làm lại"
+                data-tooltip="Làm lại"
                 aria-label="Làm lại"
                 disabled={!project?.can_redo}
                 onClick={onRedo}
@@ -350,11 +382,18 @@ export const EditorRibbon = React.memo(function EditorRibbon({
               type="button"
               className="ribbon-button ribbon-button--bottom ribbon-button--run"
               disabled={stoppingJob || (!generatorBusy && frames.length === 0)}
-              title={
+              data-tooltip={
                 generatorBusy
                   ? "Dừng quá trình xử lý"
                   : frames.length === 0
                     ? "Chưa có frame để xử lý."
+                    : "Run pipeline tạo lời"
+              }
+              aria-label={
+                generatorBusy
+                  ? "Dừng quá trình xử lý"
+                  : frames.length === 0
+                    ? "Chưa có frame để xử lý"
                     : "Run pipeline tạo lời"
               }
               onClick={onRunBatch}
@@ -370,9 +409,16 @@ export const EditorRibbon = React.memo(function EditorRibbon({
               type="button"
               className="ribbon-button ribbon-button--bottom ribbon-button--render"
               disabled={stoppingJob || jobLaunchPending || frames.length === 0}
-              title={
+              data-tooltip={
                 frames.length === 0
                   ? "Chưa có frame để render."
+                  : canRenderVideo
+                    ? "Render video hoàn chỉnh"
+                    : "Sinh text, TTS, ghép segment và xuất video"
+              }
+              aria-label={
+                frames.length === 0
+                  ? "Chưa có frame để render"
                   : canRenderVideo
                     ? "Render video hoàn chỉnh"
                     : "Sinh text, TTS, ghép segment và xuất video"
@@ -386,7 +432,8 @@ export const EditorRibbon = React.memo(function EditorRibbon({
               type="button"
               className="ribbon-button ribbon-button--bottom ribbon-button--danger"
               disabled={frames.length === 0}
-              title="Xóa toàn bộ"
+              data-tooltip="Xóa toàn bộ"
+              aria-label="Xóa toàn bộ"
               onClick={onClearAll}
             >
               <Trash className="ribbon-btn-icon" weight="regular" />
@@ -396,7 +443,8 @@ export const EditorRibbon = React.memo(function EditorRibbon({
             <button
               type="button"
               className="ribbon-button ribbon-button--bottom ribbon-button--close"
-              title={project?.dirty ? "Đóng dự án (có thay đổi chưa lưu)" : "Đóng dự án"}
+              data-tooltip={project?.dirty ? "Đóng dự án (có thay đổi chưa lưu)" : "Đóng dự án"}
+              aria-label={project?.dirty ? "Đóng dự án (có thay đổi chưa lưu)" : "Đóng dự án"}
               onClick={onCloseProject}
             >
               <X className="ribbon-btn-icon" weight="regular" />
@@ -412,7 +460,8 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 <button
                   type="button"
                   className="ribbon-button ribbon-button--tts-play"
-                  title={ttsPlaying === "combined" ? "Tạm dừng TTS gộp" : "Phát TTS gộp"}
+                  data-tooltip={ttsPlaying === "combined" ? "Tạm dừng TTS gộp" : "Phát TTS gộp"}
+                  aria-label={ttsPlaying === "combined" ? "Tạm dừng TTS gộp" : "Phát TTS gộp"}
                   onClick={onToggleTtsCombined}
                 >
                   {ttsPlaying === "combined" ? (

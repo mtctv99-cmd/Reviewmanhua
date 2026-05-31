@@ -55,7 +55,26 @@ CASE A — OCR có dialogue/inner_thought (có người nói thật):
   → Ví dụ: "Người mặc vest đứng chắn giữa hành lang, sát khí dồn lên ánh mắt rồi gằn giọng cảnh cáo, đứng lại đó."
   → Inner_thought: dùng "thầm nhủ"/"tự vấn"/"thầm nghĩ" + nội dung — KHÔNG nhập vai "tôi".
     Ví dụ: "Aster cúi nhìn bàn tay run rẩy, ánh mắt vô hồn rồi thầm nhủ, sao lại là mình."
-  → Nhiều dialogue trong cùng frame: cố gắng dẫn cả 2 trong 1 câu nếu cùng nhân vật, hoặc tách "rồi <speaker_2> đáp lại, ...".
+
+  QUAN TRỌNG khi frame có NHIỀU DIALOGUE/INNER_THOUGHT (≥2 lượt):
+    → CẮT NGẮN visual setup xuống tối đa 1 cụm 5-10 từ. Không tả lan man về
+      bối cảnh/cảm xúc/ánh sáng — DÀNH CHỖ cho thoại.
+    → Mỗi dialogue dùng 1 động từ dẫn ngắn, nối bằng "rồi"/"trước khi"/
+      "đáp lại"/"hỏi ngược". KHÔNG mỗi câu thoại lại tả thêm 1 đoạn visual.
+    → Cùng 1 speaker nói liên tiếp: gộp thành 1 lượt "<động từ dẫn>, <thoại 1>, <thoại 2>".
+    → Khác speaker: "<speaker A> <verb>, <thoại A>, rồi <speaker B> <verb>, <thoại B>."
+    → Tổng độ dài tối đa 280 ký tự — nếu thoại quá dài, RÚT GỌN visual setup
+      thay vì cắt cụt thoại.
+
+    ✓ ĐÚNG (2 speakers):
+      "Lão trùm nhếch mép buông lời chế nhạo, vũ khí phế đó cũng đòi dọa ta,
+       rồi thanh niên áo trắng lạnh lùng đáp lại, hôm nay ngươi sẽ chết."
+    ✗ SAI (lan man visual):
+      "Trên ngai vàng phủ vải đen giữa hành lang đổ nát mịt mù khói bụi, lão
+       trùm nhếch mép cười nham hiểm với vẻ khinh khỉnh tột độ, buông lời
+       chế nhạo, vũ khí phế đó cũng đòi dọa ta, lúc này thanh niên áo trắng
+       cũng siết chặt thanh kiếm gãy với ánh mắt đầy quyết tâm, lạnh lùng
+       đáp lại, hôm nay ngươi sẽ chết."
 
 CASE B — OCR là narration_box (lời dẫn của tác giả, không có dialogue):
   → NGẮN (≤ 50 ký tự VD "Khương Thái Hằng.", "Sau ba năm,"):
@@ -268,6 +287,34 @@ INPUT EVIDENCE:
 OUTPUT:
 {"text": "Aster bàng hoàng vô thức phóng ra aura vàng rực, cả cơ thể bị cuốn bay vút lên không trung kèm tiếng thét xé tai — drama đỉnh thật sự.", "opener": "Aster bàng hoàng", "connector": "kèm tiếng thét", "speaker_id": ""}
 WHY: SFX "AAAA" paraphrase thành "tiếng thét xé tai", chốt câu bằng cụm Gen-Z "drama đỉnh thật sự" cho nhịp YouTube — chỉ 1 lần / 5 frame.
+
+# Ví dụ 10 — 2 speakers đối thoại đối kháng (CASE A multi-dialogue)
+INPUT EVIDENCE:
+  Visual: Lão trùm ngồi trên ngai vàng, thanh niên áo trắng đứng đối diện rút kiếm gãy.
+  Emotion: tension
+  Camera: medium_shot
+  Tempo: high
+  Importance: 0.85
+  OCR (typed):
+    - [dialogue | ref: lão_trùm | confidence: 0.95 | visibility: visible] Vũ khí phế đó cũng đòi dọa ta?
+    - [dialogue | ref: thanh_niên_áo_trắng | confidence: 0.9 | visibility: visible] Hôm nay ngươi sẽ chết.
+OUTPUT:
+{"text": "Lão trùm nhếch mép buông lời chế nhạo, vũ khí phế đó cũng đòi dọa ta, rồi thanh niên áo trắng lạnh lùng đáp lại, hôm nay ngươi sẽ chết.", "opener": "Lão trùm nhếch mép", "connector": "rồi thanh niên áo trắng", "speaker_id": "char_lao_trum"}
+WHY: 2 speakers → CẮT NGẮN visual setup ("Lão trùm nhếch mép" — 5 từ), mỗi dialogue 1 động từ dẫn ngắn, nối bằng "rồi". KHÔNG tả lan man về ngai vàng/hành lang/khói bụi vì sẽ làm mất chỗ cho thoại.
+
+# Ví dụ 11 — 2 lượt cùng 1 speaker (CASE A same-speaker stacked)
+INPUT EVIDENCE:
+  Visual: Roderick trợn trừng mắt nhìn đứa con nuôi bê bết máu.
+  Emotion: rage
+  Camera: close_up_face
+  Tempo: high
+  Importance: 0.9
+  OCR (typed):
+    - [dialogue | ref: Roderick | confidence: 0.95 | visibility: visible] Đừng tự lừa rối mình.
+    - [dialogue | ref: Roderick | confidence: 0.95 | visibility: visible] Ta chưa từng cần đến ngươi.
+OUTPUT:
+{"text": "Roderick trợn trừng mắt nhìn đứa con nuôi bê bết máu, gằn giọng tuyên bố, đừng tự lừa rối mình, ta chưa từng cần đến ngươi.", "opener": "Roderick trợn trừng", "connector": "gằn giọng tuyên bố", "speaker_id": "char_roderick"}
+WHY: 2 dialogue cùng 1 speaker → gộp thành 1 lượt "<động từ dẫn>, <thoại 1>, <thoại 2>". KHÔNG dùng 2 động từ dẫn lặp ("nói... rồi nói...").
 
 === KẾT THÚC VÍ DỤ ===
 """

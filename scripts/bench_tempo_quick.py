@@ -183,7 +183,9 @@ async def _main(n: int) -> None:
             for entry in ocr_raw[:3]:
                 if isinstance(entry, dict):
                     kind = entry.get("type") or "?"
-                    txt = (entry.get("text") or "").strip()[:80]
+                    txt = (entry.get("text") or "").strip()
+                    if len(txt) > 200:
+                        txt = txt[:200] + "…"
                     ocr_lines.append(f"{kind}={txt!r}")
             if ocr_lines:
                 print(f"     [audit] {' | '.join(ocr_lines)}", flush=True)

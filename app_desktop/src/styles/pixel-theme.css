@@ -9,6 +9,12 @@
  *
  * Body + input keep IBM Plex Sans. Do not disable smoothing globally:
  * Vietnamese text must remain smooth and readable.
+ *
+ * Cascade: file load SAU index.css (source order) nên thắng base/theme bằng
+ * order. !important ở đây dùng để thắng cả các base rule vốn cũng có
+ * !important (vd 07-editor.css .ribbon-* svg). KHÔNG dùng @layer: @layer đảo
+ * precedence của !important (earlier layer wins) → base !important sẽ thắng
+ * ngược pixel, làm hỏng ribbon icon. Xem ghi chú trong index.css.
  */
 
 /* ===== 1. Shape lock: không bo góc bất cứ đâu ===== */
@@ -57,8 +63,8 @@ progress::-moz-progress-bar {
 .card,
 .metric-chip,
 .tool-card {
-  border-width: 2px !important;
-  border-style: solid !important;
+  border-width: 2px;
+  border-style: solid;
 }
 
 /* ===== 5. Press / hover feedback (kiểu nút vật lý) ===== */
@@ -86,38 +92,40 @@ select:focus-visible,
   box-shadow: none !important;
 }
 
-/* ===== 7. Scanline overlay toàn màn (tĩnh, không cản tương tác) ===== */
-body::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 9998; /* dưới --z-critical (9999) */
-  pointer-events: none;
-  background: repeating-linear-gradient(
+/* ===== 7. Scanline overlay toàn màn =====
+ * Trước đây dùng body::after position:fixed z-index:9998 làm overlay trên đầu
+ * mọi thứ → cuộc chiến z-index với images/modals (xem pixel-game-ui section 12).
+ * Đổi sang background-image của body: scanline trở thành ambient texture nằm
+ * SAU content có background đặc (cards/panels/images tự che). Body trong
+ * 01-globals.css đặt `background: var(--bg-app)` (shorthand chỉ set
+ * background-color), nên thêm background-image ở đây sẽ stack đúng:
+ *   bg-app (color) phía dưới + gradient scanline phía trên (cùng layer body).
+ * background-attachment: fixed để scanline đứng yên kể cả khi panel con scroll. */
+body {
+  background-image: repeating-linear-gradient(
     to bottom,
     rgba(0, 0, 0, 0.06) 0,
     rgba(0, 0, 0, 0.06) 1px,
     transparent 1px,
     transparent 3px
   );
+  background-attachment: fixed;
 }
-[data-theme="light"] body::after {
+[data-theme="light"] body {
   background-image: repeating-linear-gradient(
     to bottom,
     rgba(45, 42, 38, 0.05) 0,
     rgba(45, 42, 38, 0.05) 1px,
     transparent 1px,
     transparent 3px
-  ) !important;
+  );
 }
 
-/* ===== 8. Con trỏ pixel ===== */
-/* Mũi tên pixel cho chrome; input giữ text, interactive giữ pointer (usability). */
+/* ===== 8. Con trỏ ===== */
+/* Bỏ SVG pixel cursor: bị giật trên Windows khi di chuột nhanh. Trả về cursor
+   hệ thống mặc định; input/textarea/contenteditable giữ cursor text. */
 html {
-  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' shape-rendering='crispEdges'%3E%3Cpath d='M1 1 L1 13 L4 10 L6 15 L8 14 L6 9 L11 9 Z' fill='%23f3efe9' stroke='%23000000' stroke-width='1'/%3E%3C/svg%3E") 1 1, default;
-}
-[data-theme="light"] html {
-  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' shape-rendering='crispEdges'%3E%3Cpath d='M1 1 L1 13 L4 10 L6 15 L8 14 L6 9 L11 9 Z' fill='%233d3a36' stroke='%23f4f1eb' stroke-width='1'/%3E%3C/svg%3E") 1 1, default;
+  cursor: default;
 }
 input,
 textarea,
@@ -147,15 +155,22 @@ textarea,
   }
 }
 
-/* ===== 10. Font pixel theo cụm ===== */
-/* Tiêu đề, nút, label, badge → Handjet uppercase. GIỮ body + input là IBM Plex Sans. */
+/* ===== 10. Font pixel theo cụm =====
+ * Tiêu đề, nút, label, badge → Handjet. GIỮ body + input là IBM Plex Sans.
+ *
+ * UPPERCASE chỉ áp lên label NGẮN (1-3 từ): tab, badge, kicker, section-label.
+ * Heading dài có dấu tiếng Việt ("Lưu project (Ctrl/Cmd+S)", "Tạo dự án mới",
+ * tên project trong card-title…) GIỮ case tự nhiên — chữ HOA tiếng Việt khó
+ * đọc rõ rệt vì dấu nằm cao trên thân chữ. Letter-spacing 0.03em đủ giữ
+ * cảm giác pixel mà không cần uppercase.
+ */
+
+/* Khối A: pixel font, KHÔNG uppercase (heading dài + label thường có dấu) */
 .btn,
 .card-title,
 .brand-title,
 .recent-section-title,
 .ui-title-section,
-.ui-kicker,
-.section-label,
 .modal-header h2,
 .download-crop-header--toolbar h2,
 .ai-settings-header h3,
@@ -168,15 +183,22 @@ textarea,
 .titlebar-logo,
 .input-label,
 .input-group-modern label,
+.exit-btn-minimal,
+.download-crop-side-title {
+  font-family: var(--font-pixel);
+  letter-spacing: 0.03em;
+}
+
+/* Khối B: pixel font + uppercase (label ngắn, không-dấu hoặc 1-2 từ) */
+.ui-kicker,
+.section-label,
 .tab,
 .ui-meta-pill,
 .ui-badge,
-.tool-row-badge,
-.exit-btn-minimal,
-.download-crop-side-title {
-  font-family: var(--font-pixel) !important;
+.tool-row-badge {
+  font-family: var(--font-pixel);
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.05em;
 }
 
 /* Tiêu đề lớn thêm bóng chữ pixel */
@@ -195,27 +217,18 @@ textarea,
 .download-crop-zoom-value,
 .metric-block strong,
 .metric-chip strong {
-  font-family: var(--font-pixel-num) !important;
+  font-family: var(--font-pixel-num);
 }
 
-/* Tắt antialias CHỈ cho chữ pixel/số (giữ body tiếng Việt mượt) */
-h1, h2, h3, h4,
-.btn,
-.brand-title,
-.recent-section-title,
-.ui-title-section,
-.card-title,
-.ui-kicker,
-.section-label,
-.titlebar-logo,
-.tab,
-.ui-meta-pill,
-.ui-badge,
-.tool-row-badge,
+/* Smoothing: GIỮ antialias cho mọi heading + button + tab — đảm bảo dấu
+   tiếng Việt (á, ả, ê, ư, ô...) hiển thị mượt, không vỡ.
+   Chỉ TẮT smoothing cho số VT323 vì số không có dấu. */
 .download-tool-stat strong,
 .ribbon-progress-eta,
 .ribbon-error-count,
-.download-crop-zoom-value {
+.download-crop-zoom-value,
+.metric-block strong,
+.metric-chip strong {
   -webkit-font-smoothing: none;
   font-smooth: never;
 }
@@ -226,53 +239,33 @@ h1, h2, h3, h4,
 .tool-row-start,
 .recent-empty-placeholder,
 .start-info-panel {
-  border-width: 2px !important;
-  border-style: solid !important;
+  border-width: 2px;
+  border-style: solid;
 }
 
 .action-card-hero,
 .recent-row-item,
 .tool-row-start {
-  box-shadow: var(--shadow-sm) !important;
+  box-shadow: var(--shadow-sm);
 }
 
 .action-card-hero:hover,
 .recent-row-item:hover,
 .tool-row-start.is-actionable:hover {
-  border-color: var(--border-accent) !important;
-  box-shadow: var(--shadow-sm) !important;
+  border-color: var(--border-accent);
+  box-shadow: var(--shadow-sm);
 }
 
 .action-card-hero:active,
 .recent-row-item:active,
 .tool-row-start.is-actionable:active {
-  transform: translate(2px, 2px) !important;
-  box-shadow: none !important;
+  transform: translate(2px, 2px);
+  box-shadow: none;
 }
 
-/* ===== 12. "Giant" buttons trong index.css (gradient + màu hardcode) ===== */
-/* Color Lock: nút run vốn xanh lá → đưa về accent terracotta cho nhất quán. */
-.generator-giant-btn,
-.run-all-giant-btn {
-  background-image: none !important;
-  background-color: var(--accent-primary) !important;
-  color: var(--text-inverse) !important;
-  border: 2px solid #000 !important;
-  box-shadow: var(--shadow-sm) !important;
-  font-family: var(--font-pixel) !important;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  transition: none !important;
-}
-.generator-giant-btn:hover:not(:disabled),
-.run-all-giant-btn:hover:not(:disabled) {
-  background-color: var(--accent-hover) !important;
-  background-image: none !important;
-  transform: none !important;
-  box-shadow: var(--shadow-sm) !important;
-}
-.generator-giant-btn:active:not(:disabled),
-.run-all-giant-btn:active:not(:disabled) {
-  transform: translate(2px, 2px) !important;
-  box-shadow: none !important;
-}
+/* ===== 12. "Giant" buttons =====
+ * Đã được pixel-game-ui.css section 16 đảm nhiệm hoàn toàn (size 36px,
+ * emboss-up shadow, run-all = success green, render-video = bg-elevated).
+ * Trước đây block ở đây ép tất cả về accent terracotta, nhưng pixel-game-ui
+ * load sau nên ghi đè 100% → block cũ thành dead code. Đã xoá để đỡ nhiễu
+ * khi đọc/debug cascade. */

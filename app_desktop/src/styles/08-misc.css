@@ -326,13 +326,13 @@
 }
 
 .ribbon-button--tts-play {
-  width: auto !important;
+  width: auto;
   min-width: 76px;
-  min-height: 44px !important;
-  flex-direction: row !important;
-  gap: 6px !important;
-  padding: 6px 10px !important;
-  font-size: 10px !important;
+  min-height: 44px;
+  flex-direction: row;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 10px;
 }
 
 .preview-placeholder {
@@ -360,6 +360,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* KEEP !important: a11y override — phải thắng mọi animation rule khác */
   body,
   #root {
     animation: none !important;
@@ -369,6 +370,7 @@
     transform: none;
   }
 
+  /* KEEP !important: a11y override — thắng frame-processing-scan / blink animations */
   .frame-row.processing::after,
   .frame-processing-dot,
   .blink,

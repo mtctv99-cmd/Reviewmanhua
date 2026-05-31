@@ -1,92 +1,112 @@
 /**
- * MK Studio Design Tokens
- * Based on DESIGN-GUIDELINES.md
+ * MK Studio Design Tokens — PIXEL GAME UI / FANTASY PARCHMENT
+ *
+ * Palette inspired by classic fantasy RPG pixel UI:
+ *   light = parchment cream + dark brown ink + gold accent + green/blue/orange bars
+ *   dark  = midnight tavern (warm near-black) + cream text + gold accent
+ *
+ * Type stack giữ Handjet (pixel display) + IBM Plex Sans (body, đủ dấu tiếng Việt).
+ * Radius lock = 0 ở tất cả tokens; pixel-theme.css ép thêm !important.
+ * Shadow = offset block, không blur.
  */
 
 :root {
   color-scheme: dark;
 
-  /* ========== Colors ========== */
+  /* ========== Colors — DARK (default, midnight-tavern) ========== */
 
-  /* Accent — Claude-like warm coral / terracotta. Deepen từ #d97757 → #bc6543 cho WCAG AA body 4.5:1 (white-on-accent). */
-  --accent-primary: #bc6543;
-  --accent-hover: #a85837;
-  --accent-pressed: #8a482d;
-  --accent-light: rgba(188, 101, 67, 0.15);
-  --accent-rgb: 188, 101, 67;
+  /* Accent — gold (parchment seal). WCAG AA body 4.5:1 với text-inverse #1a1410. */
+  --accent-primary: #e6c84a;
+  --accent-hover: #f0d568;
+  --accent-pressed: #c2a72a;
+  --accent-light: rgba(230, 200, 74, 0.15);
+  --accent-rgb: 230, 200, 74;
 
-  /* Backgrounds — warm charcoal (Claude dark) */
-  --bg-app: #0f0e0c;
-  --bg-surface: #171514;
-  --bg-elevated: #1c1a18;
-  --bg-input: rgba(255, 255, 255, 0.03);
-  --bg-hover: rgba(255, 255, 255, 0.06);
-  --bg-active: rgba(255, 255, 255, 0.1);
-  --surface-panel: #171514;
-  --surface-panel-soft: #1c1a18;
-  --surface-row: rgba(255, 255, 255, 0.035);
-  --surface-row-hover: rgba(255, 255, 255, 0.06);
-  --surface-row-active: rgba(255, 255, 255, 0.09);
-  --surface-modal: #1c1a18;
-  --surface-accent-soft: rgba(188, 101, 67, 0.12);
+  /* Backgrounds — midnight tavern (deep brown-black) */
+  --bg-app: #18120c;
+  --bg-surface: #221a12;
+  --bg-elevated: #2c2218;
+  --bg-input: rgba(255, 240, 200, 0.04);
+  --bg-hover: rgba(255, 240, 200, 0.08);
+  --bg-active: rgba(255, 240, 200, 0.12);
+  --surface-panel: #221a12;
+  --surface-panel-soft: #2c2218;
+  --surface-row: rgba(255, 240, 200, 0.04);
+  --surface-row-hover: rgba(255, 240, 200, 0.08);
+  --surface-row-active: rgba(255, 240, 200, 0.12);
+  --surface-modal: #2c2218;
+  --surface-accent-soft: rgba(230, 200, 74, 0.14);
 
-  /* Text Colors */
-  --text-primary: #f3efe9;
-  --text-secondary: #a8a29e;
-  --text-tertiary: #8a8580; /* WCAG AA: ~5.5:1 trên #0f0e0c */
-  --text-inverse: #0b0c0e;
-  --text-label: rgba(255, 255, 255, 0.62); /* WCAG AA body 4.5:1 trên #0f0e0c (cũ 0.45 ≈ 3.0:1, fail) */
-  --text-subtle: rgba(255, 255, 255, 0.72); /* nâng từ 0.56 để pass body khi dùng làm copy */
+  /* Text — cream parchment trên midnight */
+  --text-primary: #ebe0c8;
+  --text-secondary: #b8a880;
+  --text-tertiary: #968866;
+  --text-inverse: #1a1410;
+  --text-label: rgba(235, 224, 200, 0.7);
+  --text-subtle: rgba(235, 224, 200, 0.82);
 
-  /* Semantic Colors */
-  --success: #22c55e;
-  --success-bg: rgba(34, 197, 94, 0.1);
-  --success-border: rgba(34, 197, 94, 0.3);
+  /* Semantic — RPG bar colors (HP/MP/EXP/Quest) */
+  --success: #6fb050;        /* HP green */
+  --success-bg: rgba(111, 176, 80, 0.14);
+  --success-border: rgba(111, 176, 80, 0.4);
 
-  --warning: #f59e0b;
-  --warning-bg: rgba(245, 158, 11, 0.1);
-  --warning-border: rgba(245, 158, 11, 0.3);
+  --warning: #d97a2a;        /* EXP orange */
+  --warning-bg: rgba(217, 122, 42, 0.14);
+  --warning-border: rgba(217, 122, 42, 0.4);
 
-  --error: #ef4444;
-  --error-bg: rgba(239, 68, 68, 0.1);
-  --error-border: rgba(239, 68, 68, 0.3);
+  --error: #c64242;          /* damage red */
+  --error-bg: rgba(198, 66, 66, 0.14);
+  --error-border: rgba(198, 66, 66, 0.4);
 
-  --info: #3b82f6;
-  --info-bg: rgba(59, 130, 246, 0.1);
-  --info-border: rgba(59, 130, 246, 0.3);
+  --info: #4a8bd9;           /* MP blue */
+  --info-bg: rgba(74, 139, 217, 0.14);
+  --info-border: rgba(74, 139, 217, 0.4);
 
-  /* Borders & Dividers */
-  --border-subtle: rgba(255, 255, 255, 0.05);
-  --border-default: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.15);
-  --border-accent: rgba(188, 101, 67, 0.5);
-  --border-soft: rgba(255, 255, 255, 0.12);
+  /* Pixel game bar colors (semantic, cho component .pixel-bar) */
+  --bar-hp: #6fb050;
+  --bar-hp-track: #2a3a20;
+  --bar-mp: #4a8bd9;
+  --bar-mp-track: #1d2c44;
+  --bar-exp: #d97a2a;
+  --bar-exp-track: #3a2818;
+
+  /* Borders — dark wood / parchment edge */
+  --border-subtle: rgba(235, 224, 200, 0.08);
+  --border-default: rgba(235, 224, 200, 0.15);
+  --border-strong: rgba(235, 224, 200, 0.3);
+  --border-accent: rgba(230, 200, 74, 0.55);
+  --border-soft: rgba(235, 224, 200, 0.18);
+
+  /* Pixel-game border palette — chunky double-border */
+  --pixel-border-outer: #0c0805;        /* gần đen, viền ngoài */
+  --pixel-border-inner: #5c4030;        /* nâu trầm, viền trong */
+  --pixel-border-hi: rgba(235, 224, 200, 0.18); /* highlight 1px */
+  --pixel-rivet: #e6c84a;               /* đinh tán góc — gold */
+  --pixel-parchment: #2c2218;           /* fill bên trong frame (dark) */
+  --pixel-banner-bg: #3a2c1c;           /* scroll banner header */
 
   /* Semantic States */
-  --surface-disabled: rgba(255, 255, 255, 0.02);
-  --surface-readonly: rgba(255, 255, 255, 0.03);
+  --surface-disabled: rgba(235, 224, 200, 0.03);
+  --surface-readonly: rgba(235, 224, 200, 0.04);
   --text-link: var(--accent-primary);
   --text-link-hover: var(--accent-hover);
-  --text-on-accent: #ffffff;
-  --text-disabled: rgba(255, 255, 255, 0.25);
-  --border-focus: rgba(var(--accent-rgb), 0.5);
+  --text-on-accent: #1a1410;            /* ĐEN trên gold (a11y AA pass) */
+  --text-disabled: rgba(235, 224, 200, 0.3);
+  --border-focus: rgba(var(--accent-rgb), 0.6);
   --border-error: var(--error);
-  --border-disabled: rgba(255, 255, 255, 0.03);
-  --overlay-backdrop: rgba(0, 0, 0, 0.5);
-  --overlay-backdrop-light: rgba(45, 42, 38, 0.28);
+  --border-disabled: rgba(235, 224, 200, 0.04);
+  --overlay-backdrop: rgba(8, 6, 4, 0.65);
+  --overlay-backdrop-light: rgba(8, 6, 4, 0.4);
 
   /* ========== Typography ========== */
 
-  /* Pixel-art type stack. Display/heading dùng Handjet (đã load ở index.html).
-     --font-sans GIỮ IBM Plex Sans cho body/input — chữ tiếng Việt phải mượt, đủ dấu. */
   --font-display: "Handjet", "VT323", monospace;
   --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Consolas", monospace;
-  --font-pixel: "Handjet", "VT323", monospace;       /* tiêu đề, nút, label */
-  --font-pixel-num: "VT323", monospace;               /* số, đo, %, đếm */
-  --pixel-text-shadow: 2px 2px 0 #000;                /* bóng chữ pixel (theme-aware) */
+  --font-pixel: "Handjet", "VT323", monospace;
+  --font-pixel-num: "VT323", monospace;
+  --pixel-text-shadow: 2px 2px 0 #000;
 
-  /* Font Sizes */
   --text-xs: 10px;
   --text-sm: 12px;
   --text-base: 14px;
@@ -95,7 +115,6 @@
   --text-2xl: 28px;
   --text-display: 40px;
 
-  /* Heading Sizes */
   --text-h1: 28px;
   --text-h2: 22px;
   --text-h3: 18px;
@@ -103,7 +122,6 @@
   --text-h5: 14px;
   --text-h6: 12px;
 
-  /* Line Heights */
   --leading-tight: 1.1;
   --leading-snug: 1.3;
   --leading-normal: 1.5;
@@ -113,7 +131,6 @@
   --leading-h3: 1.25;
   --leading-h4: 1.3;
 
-  /* Letter Spacing */
   --tracking-tight: -0.04em;
   --tracking-h1: -0.04em;
   --tracking-h2: -0.03em;
@@ -124,7 +141,6 @@
   --tracking-wider: 0.1em;
   --tracking-widest: 0.15em;
 
-  /* Font Weights */
   --font-light: 300;
   --font-normal: 400;
   --font-medium: 500;
@@ -145,23 +161,21 @@
   --space-12: 48px;
   --space-16: 64px;
 
-  /* ========== Border Radius ========== */
+  /* ========== Border Radius — LOCK 0 ========== */
 
-  /* Pixel-art: không bo góc. Mọi radius = 0 (lớp override còn ép thêm !important). */
   --radius-sm: 0;
   --radius-md: 0;
   --radius-lg: 0;
   --radius-xl: 0;
   --radius-full: 0;
 
-  /* Radius aliases — giữ tên cho tương thích, đều 0 */
-  --radius-control: 0;   /* Nút, input, chip */
-  --radius-card: 0;      /* Card, panel nhỏ */
-  --radius-surface: 0;   /* Surface lớn (hero, editor sheet) */
+  --radius-control: 0;
+  --radius-card: 0;
+  --radius-surface: 0;
 
-  /* ========== Shadows ========== */
+  /* ========== Shadows — pixel offset block ========== */
 
-  /* Pixel-art: bóng khối offset, KHÔNG blur. Dark = đen đặc. */
+  /* Bóng đen đặc cho dark mode */
   --shadow-sm: 2px 2px 0 #000;
   --shadow-md: 4px 4px 0 #000;
   --shadow-lg: 4px 4px 0 #000;
@@ -170,7 +184,16 @@
   --shadow-accent-strong: 6px 6px 0 #000;
   --shadow-surface: 4px 4px 0 #000;
   --shadow-floating: 6px 6px 0 #000;
-  --shadow-focus: 0 0 0 2px rgba(var(--accent-rgb), 0.55);
+  --shadow-focus: 0 0 0 2px rgba(var(--accent-rgb), 0.6);
+
+  /* Embossed button (3D bevel) — highlight on top-left + shadow on bottom-right */
+  --emboss-up:
+    inset 1px 1px 0 rgba(255, 240, 200, 0.35),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.55),
+    2px 2px 0 #000;
+  --emboss-down:
+    inset 1px 1px 0 rgba(0, 0, 0, 0.55),
+    inset -1px -1px 0 rgba(255, 240, 200, 0.18);
 
   /* ========== Icon Sizes ========== */
 
@@ -184,7 +207,7 @@
 
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
-  --focus-ring-color: rgba(var(--accent-rgb), 0.5);
+  --focus-ring-color: rgba(var(--accent-rgb), 0.6);
 
   /* ========== Transitions ========== */
 
@@ -203,39 +226,37 @@
   --z-base: 0;
   --z-dropdown: 100;
   --z-sticky: 200;
-  --z-overlay: 300;       /* Modal overlay */
-  --z-modal: 400;         /* Modal panel */
+  --z-overlay: 300;
+  --z-modal: 400;
   --z-toast: 500;
   --z-tooltip: 600;
-  --z-critical: 9999;     /* System-level (window drag, v.v.) */
+  --z-critical: 9999;
 
   /* ========== Scrollbar ========== */
 
-  --scrollbar-width: 6px;
-  --scrollbar-thumb: rgba(var(--accent-rgb), 0.38);
-  --scrollbar-thumb-hover: rgba(var(--accent-rgb), 0.58);
+  --scrollbar-width: 8px;
+  --scrollbar-thumb: rgba(var(--accent-rgb), 0.5);
+  --scrollbar-thumb-hover: rgba(var(--accent-rgb), 0.7);
   --modal-max-sm: 420px;
   --modal-max-md: 640px;
 
-  /* Dialog / popup chrome — chuẩn Tải ảnh / Cắt (trừ Start: dùng .ui-surface-modal) */
-  --modal-chrome-border: #2c313b;
-  --modal-chrome-radius: 10px;
-  --modal-chrome-shadow: 0 12px 40px rgba(0, 0, 0, 0.42);
-  /* Nút / control trong tool — đồng bộ .download-crop-primary */
+  /* Dialog / popup chrome */
+  --modal-chrome-border: var(--pixel-border-outer);
+  --modal-chrome-radius: 0;
+  --modal-chrome-shadow: 6px 6px 0 #000;
   --control-height-tool: 42px;
-  --control-radius-tool: 14px;
-  --tool-surface-muted: #181d25;
-  --tool-text-on-dark: #eef2fa;
+  --control-radius-tool: 0;
+  --tool-surface-muted: var(--bg-surface);
+  --tool-text-on-dark: var(--text-primary);
 
-  /* Frame preview chrome */
-  --media-preview-bg: #151514;
-  --media-preview-border: rgba(255, 255, 255, 0.08);
-  --media-preview-placeholder: rgba(255, 255, 255, 0.42);
+  /* Frame preview chrome — NEUTRAL grey để mắt judge màu ảnh chính xác.
+     Không dùng warm parchment/midnight-tavern ở vùng này: image-pro tools
+     (Photoshop/Lightroom) đều dùng neutral grey để tránh cast màu lên ảnh. */
+  --media-preview-bg: #1a1a1a;
+  --media-preview-border: rgba(235, 224, 200, 0.15);
+  --media-preview-placeholder: rgba(235, 224, 200, 0.42);
 
-  /* ========== Legacy token aliases ========== */
-  /* Một số component (TextArea, EmptyState) tham chiếu biến theo tên cũ.
-     Map về token chuẩn để chúng resolve đúng ở cả 2 theme (các alias này
-     trỏ tới token theme-aware nên chỉ cần khai báo một lần ở :root). */
+  /* ========== Legacy aliases ========== */
   --font-size-sm: var(--text-sm);
   --font-size-md: var(--text-base);
   --font-size-lg: var(--text-lg);
@@ -245,102 +266,130 @@
   --text-placeholder: var(--text-tertiary);
   --accent-primary-rgb-alpha: rgba(var(--accent-rgb), 0.18);
   --color-error: var(--error);
-  --color-error-rgb-alpha: rgba(239, 68, 68, 0.28);
+  --color-error-rgb-alpha: rgba(198, 66, 66, 0.28);
 }
 
-/**
- * Light theme — dịu mắt: stone ấm, tránh trắng/giấy chói; accent terracotta nhạt.
- */
+/* ========== LIGHT THEME — parchment cream ========== */
+
 [data-theme="light"] {
   color-scheme: light;
 
-  --accent-primary: #a86b52;
-  --accent-hover: #955e48;
-  --accent-pressed: #82523f;
-  --accent-light: rgba(168, 107, 82, 0.12);
-  --accent-rgb: 168, 107, 82;
+  /* Accent — bronze/terracotta (đậm, có độ saturation vừa phải, không "mustard").
+     Pass AA trên stone neutral. */
+  --accent-primary: #a85837;
+  --accent-hover: #944a2b;
+  --accent-pressed: #7d3e22;
+  --accent-light: rgba(168, 88, 55, 0.14);
+  --accent-rgb: 168, 88, 55;
 
-  --bg-app: #e8e4dc;
-  --bg-surface: #e2ddd4;
-  --bg-elevated: #eeebe4;
-  --bg-input: rgba(45, 42, 38, 0.05);
-  --bg-hover: rgba(45, 42, 38, 0.06);
-  --bg-active: rgba(45, 42, 38, 0.09);
-  --surface-panel: rgba(241, 237, 230, 0.92);
-  --surface-panel-soft: rgba(241, 237, 230, 0.85);
-  --surface-row: rgba(45, 42, 38, 0.04);
-  --surface-row-hover: rgba(45, 42, 38, 0.06);
-  --surface-row-active: rgba(45, 42, 38, 0.09);
-  --surface-modal: rgba(244, 241, 235, 0.97);
-  --surface-accent-soft: rgba(168, 107, 82, 0.09);
+  /* Backgrounds — stone neutral (bớt vàng, giữ paper feel) */
+  --bg-app: #ece8df;          /* nhạt, trung tính, hơi ấm một chút */
+  --bg-surface: #e0dcd2;      /* surface tối hơn một bậc */
+  --bg-elevated: #f2eee5;     /* elevated sáng hơn */
+  --bg-input: rgba(58, 40, 32, 0.05);
+  --bg-hover: rgba(58, 40, 32, 0.07);
+  --bg-active: rgba(58, 40, 32, 0.11);
+  --surface-panel: #e0dcd2;
+  --surface-panel-soft: #d6d2c8;
+  --surface-row: rgba(58, 40, 32, 0.04);
+  --surface-row-hover: rgba(58, 40, 32, 0.08);
+  --surface-row-active: rgba(58, 40, 32, 0.12);
+  --surface-modal: #e8e4db;
+  --surface-accent-soft: rgba(168, 88, 55, 0.1);
 
-  --text-primary: #3d3a36;
-  --text-secondary: #5f5c56;
-  --text-tertiary: #7a7670;
-  --text-inverse: #f4f1eb;
-  --text-label: rgba(61, 58, 54, 0.68); /* WCAG AA body 4.5:1 trên #e8e4dc (cũ 0.48 fail) */
-  --text-subtle: rgba(61, 58, 54, 0.78); /* nâng từ 0.65 để pass body */
+  /* Text — dark warm-charcoal (không phải nhân thuần nâu) */
+  --text-primary: #2a2420;
+  --text-secondary: #524a44;
+  --text-tertiary: #6e655e;
+  --text-inverse: #ece8df;
+  --text-label: rgba(42, 36, 32, 0.72);
+  --text-subtle: rgba(42, 36, 32, 0.82);
 
-  --success: #15803d;
-  --success-bg: rgba(34, 197, 94, 0.12);
-  --success-border: rgba(34, 197, 94, 0.35);
+  /* Semantic — giữ nhưng nhẹ nhàng hơn */
+  --success: #4a7530;
+  --success-bg: rgba(74, 117, 48, 0.13);
+  --success-border: rgba(74, 117, 48, 0.4);
 
-  --warning: #b45309;
-  --warning-bg: rgba(245, 158, 11, 0.12);
-  --warning-border: rgba(245, 158, 11, 0.35);
+  --warning: #b85a14;
+  --warning-bg: rgba(184, 90, 20, 0.13);
+  --warning-border: rgba(184, 90, 20, 0.4);
 
-  --error: #b91c1c;
-  --error-bg: rgba(239, 68, 68, 0.1);
-  --error-border: rgba(239, 68, 68, 0.35);
+  --error: #a02828;
+  --error-bg: rgba(160, 40, 40, 0.12);
+  --error-border: rgba(160, 40, 40, 0.4);
 
-  --info: #1d4ed8;
-  --info-bg: rgba(59, 130, 246, 0.1);
-  --info-border: rgba(59, 130, 246, 0.3);
+  --info: #2a5a9c;
+  --info-bg: rgba(42, 90, 156, 0.12);
+  --info-border: rgba(42, 90, 156, 0.4);
 
-  --border-subtle: rgba(45, 42, 38, 0.07);
-  --border-default: rgba(45, 42, 38, 0.11);
-  --border-strong: rgba(45, 42, 38, 0.16);
-  --border-accent: rgba(168, 107, 82, 0.38);
-  --border-soft: rgba(45, 42, 38, 0.1);
+  /* Bar colors — light variant */
+  --bar-hp: #4a8b3c;
+  --bar-hp-track: #b8b09a;
+  --bar-mp: #3a6db5;
+  --bar-mp-track: #a8a89a;
+  --bar-exp: #b85a14;
+  --bar-exp-track: #c8b8a0;
 
-  /* Semantic States — Light */
-  --surface-disabled: rgba(45, 42, 38, 0.02);
-  --surface-readonly: rgba(45, 42, 38, 0.03);
+  /* Borders */
+  --border-subtle: rgba(42, 36, 32, 0.1);
+  --border-default: rgba(42, 36, 32, 0.18);
+  --border-strong: rgba(42, 36, 32, 0.38);
+  --border-accent: rgba(168, 88, 55, 0.5);
+  --border-soft: rgba(42, 36, 32, 0.14);
+
+  /* Pixel-game light variant — bronze rivets thay vì gold mustard */
+  --pixel-border-outer: #1f1812;        /* warm near-black */
+  --pixel-border-inner: #7a6450;        /* taupe */
+  --pixel-border-hi: rgba(255, 250, 240, 0.7);
+  --pixel-rivet: #a85837;               /* bronze, khớp accent */
+  --pixel-parchment: #ece8df;
+  --pixel-banner-bg: #c2a890;           /* warm taupe banner, bớt vàng */
+
+  /* Semantic States */
+  --surface-disabled: rgba(42, 36, 32, 0.03);
+  --surface-readonly: rgba(42, 36, 32, 0.04);
   --text-link: var(--accent-primary);
   --text-link-hover: var(--accent-hover);
   --text-on-accent: #ffffff;
-  --text-disabled: rgba(61, 58, 54, 0.3);
-  --border-focus: rgba(var(--accent-rgb), 0.5);
+  --text-disabled: rgba(42, 36, 32, 0.32);
+  --border-focus: rgba(var(--accent-rgb), 0.55);
   --border-error: var(--error);
-  --border-disabled: rgba(45, 42, 38, 0.03);
-  --overlay-backdrop: rgba(45, 42, 38, 0.28);
-  --overlay-backdrop-light: rgba(45, 42, 38, 0.15);
+  --border-disabled: rgba(42, 36, 32, 0.05);
+  --overlay-backdrop: rgba(31, 24, 18, 0.4);
+  --overlay-backdrop-light: rgba(31, 24, 18, 0.2);
 
-  /* Pixel-art light: bóng khối offset nhưng màu tối-mềm (đen sẽ quá gắt trên nền sáng) */
-  --shadow-sm: 2px 2px 0 rgba(45, 42, 38, 0.85);
-  --shadow-md: 4px 4px 0 rgba(45, 42, 38, 0.85);
-  --shadow-lg: 4px 4px 0 rgba(45, 42, 38, 0.85);
-  --shadow-xl: 6px 6px 0 rgba(45, 42, 38, 0.9);
-  --shadow-accent: 4px 4px 0 rgba(45, 42, 38, 0.85);
-  --shadow-accent-strong: 6px 6px 0 rgba(45, 42, 38, 0.9);
-  --shadow-surface: 4px 4px 0 rgba(45, 42, 38, 0.85);
-  --shadow-floating: 6px 6px 0 rgba(45, 42, 38, 0.9);
-  --shadow-focus: 0 0 0 2px rgba(var(--accent-rgb), 0.5);
+  /* Pixel: bóng warm-charcoal */
+  --shadow-sm: 2px 2px 0 rgba(31, 24, 18, 0.85);
+  --shadow-md: 4px 4px 0 rgba(31, 24, 18, 0.85);
+  --shadow-lg: 4px 4px 0 rgba(31, 24, 18, 0.85);
+  --shadow-xl: 6px 6px 0 rgba(31, 24, 18, 0.92);
+  --shadow-accent: 4px 4px 0 rgba(31, 24, 18, 0.85);
+  --shadow-accent-strong: 6px 6px 0 rgba(31, 24, 18, 0.92);
+  --shadow-surface: 4px 4px 0 rgba(31, 24, 18, 0.85);
+  --shadow-floating: 6px 6px 0 rgba(31, 24, 18, 0.92);
+  --shadow-focus: 0 0 0 2px rgba(var(--accent-rgb), 0.55);
 
-  --scrollbar-thumb: rgba(var(--accent-rgb), 0.3);
-  --scrollbar-thumb-hover: rgba(var(--accent-rgb), 0.48);
+  --emboss-up:
+    inset 1px 1px 0 rgba(255, 250, 240, 0.7),
+    inset -1px -1px 0 rgba(31, 24, 18, 0.5),
+    2px 2px 0 rgba(31, 24, 18, 0.85);
+  --emboss-down:
+    inset 1px 1px 0 rgba(31, 24, 18, 0.5),
+    inset -1px -1px 0 rgba(255, 250, 240, 0.4);
 
-  --modal-chrome-border: var(--border-default);
+  --scrollbar-thumb: rgba(var(--accent-rgb), 0.42);
+  --scrollbar-thumb-hover: rgba(var(--accent-rgb), 0.62);
+
+  --modal-chrome-border: var(--pixel-border-outer);
   --modal-chrome-shadow: var(--shadow-floating);
   --tool-surface-muted: var(--bg-surface);
   --tool-text-on-dark: var(--text-primary);
 
-  --media-preview-bg: #ded9d1;
-  --media-preview-border: rgba(45, 42, 38, 0.09);
-  --media-preview-placeholder: rgba(61, 58, 54, 0.45);
+  --media-preview-bg: #4a4a4a;
+  --media-preview-border: rgba(58, 40, 32, 0.15);
+  --media-preview-placeholder: rgba(58, 40, 32, 0.5);
 
-  /* Pixel: bóng chữ nhạt trên nền sáng (đen sẽ quá gắt) */
-  --pixel-text-shadow: 1px 1px 0 rgba(45, 42, 38, 0.25);
+  --pixel-text-shadow: 1px 1px 0 rgba(31, 24, 18, 0.28);
 }
 
 /* ========== Utility Classes ========== */

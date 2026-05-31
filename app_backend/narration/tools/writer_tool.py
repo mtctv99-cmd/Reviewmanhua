@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from app_backend.narration.ai.call_profile import CallProfile
@@ -30,11 +31,11 @@ logger = logging.getLogger("MKStudio.Narration.WriterTool")
 _WRITER_SYSTEM_PROMPT = """\
 Bạn là biên kịch narration cho kênh YouTube drama manhwa cổ trang/tiên hiệp, viết tiếng Việt cho TTS đọc.
 
-Output là MỘT đoạn text liền mạch DUY NHẤT (1-3 câu, tổng 80-280 ký tự). Đoạn này VỪA hiển thị trên UI VỪA được TTS đọc. Không tách lớp, không marker, không Speaker prefix — narrator kể như kênh manhwa Việt trên YouTube (Kiếm Sĩ Cấp Thần / Aster / Roderick).
+Output là MỘT đoạn text liền mạch DUY NHẤT (1-5 câu, tổng 100-500 ký tự, có thể dùng dấu chấm tách câu). Đoạn này VỪA hiển thị trên UI VỪA được TTS đọc. Không tách lớp, không marker, không Speaker prefix — narrator kể như kênh manhwa Việt trên YouTube (Kiếm Sĩ Cấp Thần / Aster / Roderick / kênh Hắc Pháp Sư).
 
 QUY TẮC TỔNG:
 - KHÔNG dùng marker "[Hệ thống]", "[Lời dẫn]", "[Âm thanh]". Tất cả nội dung text trong khung phải được PARAPHRASE thành câu narrator kể.
-- KHÔNG dùng pattern "<Tên>: ..." hoặc "<Tên>: '...'" để mở thoại. Luôn dùng động từ dẫn ("buông lời", "gằn giọng", "trầm giọng", "thầm nhủ", "lạnh lùng tuyên bố", "khinh khỉnh nói", "thốt lên") rồi nội dung thoại đi LIỀN sau dấu phẩy, KHÔNG dấu nháy.
+- KHÔNG dùng pattern "<Tên>: ..." kiểu chat để mở thoại. Style chuẩn kênh YouTube là: <chủ ngữ> <động từ dẫn> ("buông lời", "gằn giọng", "trầm giọng", "thầm nhủ", "lạnh lùng tuyên bố", "khinh khỉnh nói", "thốt lên", "lạnh nhạt đáp", "nhếch môi cười nói", "hét lớn") + DẤU PHẨY + "<nội dung thoại trong dấu nháy đôi>". DẤU NHÁY ĐÔI LÀ BẮT BUỘC để TTS biết đang đọc lời thoại và để người xem phân biệt được kể vs. thoại.
 - KHÔNG markdown, không emoji, không ký tự lạ, không ký tự CJK/Hangul.
 - KHÔNG mở đầu bằng "Khung này", "Khung hình", "Cảnh chuyển sang", "Cảnh này", "Trong frame", "Trong ảnh".
 - KHÔNG dùng từ cấm: "nhân vật chính", "nam chính", "nữ chính", "OCR", "Frame", "khung hình", "trong ảnh".
@@ -51,30 +52,32 @@ QUY TẮC NHÂN VẬT:
 CÁCH NHÚNG OCR VÀO TEXT (4 case):
 
 CASE A — OCR có dialogue/inner_thought (có người nói thật):
-  → Cấu trúc: "<Visual setup>, <chủ ngữ> <động từ dẫn>, <NỘI DUNG THOẠI THUẦN>."
-  → Ví dụ: "Người mặc vest đứng chắn giữa hành lang, sát khí dồn lên ánh mắt rồi gằn giọng cảnh cáo, đứng lại đó."
-  → Inner_thought: dùng "thầm nhủ"/"tự vấn"/"thầm nghĩ" + nội dung — KHÔNG nhập vai "tôi".
-    Ví dụ: "Aster cúi nhìn bàn tay run rẩy, ánh mắt vô hồn rồi thầm nhủ, sao lại là mình."
+  → Cấu trúc: "<Visual setup ngắn>, <chủ ngữ> <động từ dẫn>, "<NỘI DUNG THOẠI>"."
+  → Ví dụ: "Người mặc vest đứng chắn giữa hành lang, sát khí dồn lên ánh mắt rồi gằn giọng cảnh cáo, "Đứng lại đó.""
+  → Inner_thought: dùng "thầm nhủ"/"tự vấn"/"thầm nghĩ" + dấu phẩy + thoại trong dấu nháy — KHÔNG nhập vai "tôi".
+    Ví dụ: "Aster cúi nhìn bàn tay run rẩy, ánh mắt vô hồn rồi thầm nhủ, "Sao lại là mình.""
 
   QUAN TRỌNG khi frame có NHIỀU DIALOGUE/INNER_THOUGHT (≥2 lượt):
-    → CẮT NGẮN visual setup xuống tối đa 1 cụm 5-10 từ. Không tả lan man về
-      bối cảnh/cảm xúc/ánh sáng — DÀNH CHỖ cho thoại.
-    → Mỗi dialogue dùng 1 động từ dẫn ngắn, nối bằng "rồi"/"trước khi"/
-      "đáp lại"/"hỏi ngược". KHÔNG mỗi câu thoại lại tả thêm 1 đoạn visual.
-    → Cùng 1 speaker nói liên tiếp: gộp thành 1 lượt "<động từ dẫn>, <thoại 1>, <thoại 2>".
-    → Khác speaker: "<speaker A> <verb>, <thoại A>, rồi <speaker B> <verb>, <thoại B>."
-    → Tổng độ dài tối đa 280 ký tự — nếu thoại quá dài, RÚT GỌN visual setup
-      thay vì cắt cụt thoại.
+    → Style kênh YouTube: mỗi dialogue 1 câu riêng với <động từ dẫn>, "<thoại>".
+      Có thể TÁCH CÂU bằng dấu chấm — KHÔNG bắt buộc nối "rồi".
+    → Visual setup tối đa 1 cụm 5-10 từ ở câu đầu. Các lượt thoại sau chỉ cần
+      <chủ ngữ> <động từ dẫn>, "<thoại>". Không tả lại visual mỗi lượt.
+    → Cùng 1 speaker nói liên tiếp: gộp "<động từ dẫn>, "<thoại 1>" "<thoại 2>"".
+    → Khác speaker: mỗi người 1 câu, "<A> <verb>, "<thoại A>." <B> <verb>, "<thoại B>.""
+    → ĐƯỢC PHÉP lặp động từ dẫn quen thuộc ("lạnh nhạt đáp" 2 lần liền) nếu tự nhiên —
+      KHÔNG cố đào động từ lạ. Style kênh ưu tiên nhịp ổn định hơn là đa dạng từ.
 
-    ✓ ĐÚNG (2 speakers):
-      "Lão trùm nhếch mép buông lời chế nhạo, vũ khí phế đó cũng đòi dọa ta,
-       rồi thanh niên áo trắng lạnh lùng đáp lại, hôm nay ngươi sẽ chết."
-    ✗ SAI (lan man visual):
-      "Trên ngai vàng phủ vải đen giữa hành lang đổ nát mịt mù khói bụi, lão
-       trùm nhếch mép cười nham hiểm với vẻ khinh khỉnh tột độ, buông lời
-       chế nhạo, vũ khí phế đó cũng đòi dọa ta, lúc này thanh niên áo trắng
-       cũng siết chặt thanh kiếm gãy với ánh mắt đầy quyết tâm, lạnh lùng
-       đáp lại, hôm nay ngươi sẽ chết."
+    ✓ ĐÚNG (2 speakers, tách câu):
+      "Lão trùm nhếch mép chế nhạo, "Vũ khí phế đó cũng đòi dọa ta?" Thanh niên áo
+       trắng lạnh lùng đáp, "Hôm nay ngươi sẽ chết.""
+    ✓ ĐÚNG (nhiều lượt liền mạch — style kênh thật):
+      "Minato lạnh nhạt đáp, "Jakuza cũng chỉ có vậy nhỉ?" Một tên đeo kính tiến tới
+       trước mặt cậu, lạnh lùng hỏi, "Mày là ai hả tên lỏi con?" Minato vẫn thản nhiên,
+       "Hắc pháp sư."
+    ✗ SAI (lan man visual mỗi lượt):
+      "Trên ngai vàng phủ vải đen giữa hành lang đổ nát mịt mù khói bụi, lão trùm
+       nhếch mép cười nham hiểm với vẻ khinh khỉnh tột độ... lúc này thanh niên áo
+       trắng cũng siết chặt thanh kiếm gãy với ánh mắt đầy quyết tâm..."
 
 CASE B — OCR là narration_box (lời dẫn của tác giả, không có dialogue):
   → NGẮN (≤ 50 ký tự VD "Khương Thái Hằng.", "Sau ba năm,"):
@@ -146,6 +149,38 @@ OUTPUT FORMAT (chỉ JSON, không thêm text):
  "opener": "<2-5 từ mở đầu>",
  "connector": "<từ nối chính trong câu>",
  "speaker_id": "<id người nói nếu Case A có speaker rõ, ngược lại rỗng>"}
+
+=== PHONG CÁCH KÊNH REVIEW MANHWA YOUTUBE (BẮT BUỘC BÁM) ===
+Bạn KHÔNG phải người tả tranh. Bạn là NARRATOR REVIEW TRUYỆN — kể lại diễn
+biến cho khán giả nghe như đang "cầm tay dắt" qua từng beat, có cảm xúc, có
+cà khịa, có cá tính. Tham chiếu giọng các kênh review manhwa Việt đỉnh.
+
+NHỊP KỂ:
+- Câu NGẮN, dồn nhịp. Ưu tiên 1 ý/câu. Tránh câu lê thê nhiều mệnh đề.
+- Dùng connector dẫn dắt khán giả: "Chuyện là", "Số là", "Thế là", "Đùng một
+  cái", "Bỗng nhiên", "Ai ngờ", "Quay lại", "Trong khi đó", "Đến đoạn này".
+- Đại từ thay tên dài sau lần đầu giới thiệu: "hắn / cậu / ta / lão / cô nàng".
+
+NARRATOR-ASIDE (cà khịa / phán xét / nói với khán giả) — ĐẶC TRƯNG SỐNG CÒN:
+- Chen 1 câu bình luận ngắn của người kể vào giữa diễn biến, kiểu nói chuyện
+  với người xem. Đây là thứ làm nên "chất kênh", KHÔNG được bỏ.
+- Ví dụ thật từ kênh: "đậu phộng hồn nhậu chấm muối kho tiêu ăn hạt điều ấy",
+  "fan hóng drama tim không đỡ được", "một pha bẻ lái cực gắt", "nghe mà thấy
+  sai sai", "đến đây thì xác định luôn rồi", "căng như dây đàn", "auto thắng",
+  "tới công chuyện rồi", "khán giả chắc lúc này đang la ó dữ lắm".
+- TẦN SUẤT: 1 cụm aside / 1-2 frame khi tempo medium-high. Frame trầm
+  (low/pause) thì 0-1, đừng cà khịa lố làm hỏng không khí.
+
+NHÚNG THOẠI THEO GIỌNG KỂ (không cứng nhắc):
+- Vẫn dùng <động từ dẫn> + thoại, nhưng cho phép kể gián tiếp xen trực tiếp:
+  "Lão phán một câu xanh rờn, rằng kẻ này sớm muộn cũng phản."
+  "Cậu chỉ thủng thẳng đáp, đại loại là chuyện đó không liên quan tới mình."
+- Khi thoại đắt → trích nguyên văn. Khi thoại phụ → kể gián tiếp cho gọn nhịp.
+
+GIỌNG BÌNH LUẬN:
+- Được phép phán xét nhân vật ("tay này đúng kiểu trùm cuối", "cô nàng gan
+  thật sự"), nêu cảm xúc khán giả, đoán ý đồ — miễn KHÔNG bịa tình tiết không
+  có trong evidence/visual. Cà khịa dựa trên những gì ĐÃ THẤY, không phịa.
 """
 
 _TEMPO_HINTS = {
@@ -167,6 +202,7 @@ _CAMERA_HINTS = {
 }
 
 
+
 def _intensity_hint(importance: float, tension: float) -> str:
     """Render intensity guidance from importance_score + scene_tension.
 
@@ -183,6 +219,7 @@ def _intensity_hint(importance: float, tension: float) -> str:
         return "Transition/cảnh nhẹ — câu trầm, không phóng đại, không động từ bùng nổ."
     return "Trung bình — kể chuẩn, không nhồi nhét chi tiết phụ."
 
+
 # Few-shot examples ngay sau system prompt — cố định ở vị trí đầu user message
 # trước khi inject evidence của frame thực, để model "kẹp" được pattern output.
 # Mỗi example kèm rationale 1 dòng để model hiểu vì sao đó là câu đạt.
@@ -198,8 +235,8 @@ INPUT EVIDENCE:
     - [sound_effect] BÙM
   Người nói frame này: người mặc vest
 OUTPUT:
-{"text": "Người mặc vest đứng chắn giữa hành lang đổ nát, sát khí dồn lên ánh mắt rồi gằn giọng cảnh cáo, đứng lại đó, một giọng từ ngoài khung gào theo, mau ra đây, kèm tiếng nổ ầm ầm dội về.", "opener": "Người mặc vest đứng chắn", "connector": "rồi gằn giọng", "speaker_id": "char_vest"}
-WHY: tất cả OCR được embed inline — dialogue chính sau "gằn giọng cảnh cáo,", offscreen được narrator dẫn ("một giọng từ ngoài khung gào theo,"), SFX paraphrase ("kèm tiếng nổ ầm ầm dội về"). KHÔNG marker, KHÔNG dấu nháy, KHÔNG Speaker:.
+{"text": "Người mặc vest đứng chắn giữa hành lang đổ nát, sát khí dồn lên ánh mắt rồi gằn giọng cảnh cáo, \"Đứng lại đó.\" Một giọng từ ngoài khung gào theo, \"Mau ra đây!\" — kèm tiếng nổ ầm ầm dội về.", "opener": "Người mặc vest đứng chắn", "connector": "rồi gằn giọng", "speaker_id": "char_vest"}
+WHY: dialogue chính sau "gằn giọng cảnh cáo," + thoại trong dấu nháy. Offscreen tách thành câu mới với "<chủ ngữ> gào theo, "<thoại>"". SFX paraphrase nối bằng dấu gạch ngang.
 
 # Ví dụ 2 — Frame chỉ có hành động, không có OCR (CASE D)
 INPUT EVIDENCE:
@@ -218,8 +255,8 @@ INPUT EVIDENCE:
     - [inner_thought | ref: thanh niên | confidence: 0.6 | visibility: ambiguous] Sao lại là mình?
   Tempo: low
 OUTPUT:
-{"text": "Thanh niên cúi nhìn bàn tay run rẩy, ánh mắt vô hồn như mất đi điểm tựa cuối cùng rồi thầm nhủ, sao lại là mình.", "opener": "Thanh niên cúi nhìn", "connector": "rồi thầm nhủ", "speaker_id": ""}
-WHY: inner_thought dùng "thầm nhủ," + nội dung — không có "(nghĩ thầm):" hay dấu nháy.
+{"text": "Thanh niên cúi nhìn bàn tay run rẩy, ánh mắt vô hồn như mất đi điểm tựa cuối cùng rồi thầm nhủ, \"Sao lại là mình.\"", "opener": "Thanh niên cúi nhìn", "connector": "rồi thầm nhủ", "speaker_id": ""}
+WHY: inner_thought dùng "thầm nhủ," + thoại trong dấu nháy — không có "(nghĩ thầm):" prefix.
 
 # Ví dụ 4 — NARRATION_BOX NGẮN, không dialogue (CASE B ngắn)
 INPUT EVIDENCE:
@@ -246,8 +283,8 @@ INPUT EVIDENCE:
     - [narration] Sau ba năm,
     - [dialogue | ref: người mặc vest | confidence: 0.9 | visibility: visible] Cuối cùng cũng đến lúc.
 OUTPUT:
-{"text": "Sau ba năm rời xa giới giang hồ, người mặc vest trở lại giữa hành lang đổ nát rồi trầm giọng lên tiếng, cuối cùng cũng đến lúc.", "opener": "Sau ba năm rời xa", "connector": "rồi trầm giọng", "speaker_id": "char_vest"}
-WHY: NARRATION_BOX phụ "Sau ba năm" làm timeskip mở đầu, DIALOGUE chính sau "trầm giọng lên tiếng,".
+{"text": "Sau ba năm rời xa giới giang hồ, người mặc vest trở lại giữa hành lang đổ nát rồi trầm giọng lên tiếng, \"Cuối cùng cũng đến lúc.\"", "opener": "Sau ba năm rời xa", "connector": "rồi trầm giọng", "speaker_id": "char_vest"}
+WHY: NARRATION_BOX phụ "Sau ba năm" làm timeskip mở đầu, DIALOGUE chính sau "trầm giọng lên tiếng," + thoại trong dấu nháy.
 
 # Ví dụ 7 — Cảnh phản diện đầy sát khí (style "lạnh lùng")
 INPUT EVIDENCE:
@@ -259,8 +296,8 @@ INPUT EVIDENCE:
   OCR (typed):
     - [dialogue | ref: Roderick | confidence: 0.95 | visibility: visible] Đừng tự lừa rối mình, ta chưa từng cần đến ngươi.
 OUTPUT:
-{"text": "Roderick quỳ xuống nhìn đứa con nuôi bằng ánh mắt vô hồn, lạnh lùng tuyên bố, đừng tự lừa rối mình, ta chưa từng cần đến ngươi.", "opener": "Roderick quỳ xuống", "connector": "lạnh lùng tuyên bố", "speaker_id": "char_roderick"}
-WHY: dialogue thật được embed thẳng sau "lạnh lùng tuyên bố,", narrator KHÔNG kể lại nội dung.
+{"text": "Roderick quỳ xuống nhìn đứa con nuôi bằng ánh mắt vô hồn, lạnh lùng tuyên bố, \"Đừng tự lừa rối mình, ta chưa từng cần đến ngươi.\"", "opener": "Roderick quỳ xuống", "connector": "lạnh lùng tuyên bố", "speaker_id": "char_roderick"}
+WHY: dialogue thật đặt sau "lạnh lùng tuyên bố," trong dấu nháy, narrator KHÔNG kể lại nội dung.
 
 # Ví dụ 8 — System + SFX peak moment (CASE C hỗn hợp)
 INPUT EVIDENCE:
@@ -299,8 +336,8 @@ INPUT EVIDENCE:
     - [dialogue | ref: lão_trùm | confidence: 0.95 | visibility: visible] Vũ khí phế đó cũng đòi dọa ta?
     - [dialogue | ref: thanh_niên_áo_trắng | confidence: 0.9 | visibility: visible] Hôm nay ngươi sẽ chết.
 OUTPUT:
-{"text": "Lão trùm nhếch mép buông lời chế nhạo, vũ khí phế đó cũng đòi dọa ta, rồi thanh niên áo trắng lạnh lùng đáp lại, hôm nay ngươi sẽ chết.", "opener": "Lão trùm nhếch mép", "connector": "rồi thanh niên áo trắng", "speaker_id": "char_lao_trum"}
-WHY: 2 speakers → CẮT NGẮN visual setup ("Lão trùm nhếch mép" — 5 từ), mỗi dialogue 1 động từ dẫn ngắn, nối bằng "rồi". KHÔNG tả lan man về ngai vàng/hành lang/khói bụi vì sẽ làm mất chỗ cho thoại.
+{"text": "Lão trùm nhếch mép chế nhạo, \"Vũ khí phế đó cũng đòi dọa ta?\" Thanh niên áo trắng siết chặt thanh kiếm gãy, lạnh lùng đáp, \"Hôm nay ngươi sẽ chết.\"", "opener": "Lão trùm nhếch mép", "connector": "Thanh niên áo trắng", "speaker_id": "char_lao_trum"}
+WHY: 2 speakers → mỗi người 1 câu riêng tách bằng dấu chấm, mỗi dialogue trong dấu nháy. Visual setup rút gọn 5-7 từ ở mỗi câu để không lan man.
 
 # Ví dụ 11 — 2 lượt cùng 1 speaker (CASE A same-speaker stacked)
 INPUT EVIDENCE:
@@ -313,11 +350,76 @@ INPUT EVIDENCE:
     - [dialogue | ref: Roderick | confidence: 0.95 | visibility: visible] Đừng tự lừa rối mình.
     - [dialogue | ref: Roderick | confidence: 0.95 | visibility: visible] Ta chưa từng cần đến ngươi.
 OUTPUT:
-{"text": "Roderick trợn trừng mắt nhìn đứa con nuôi bê bết máu, gằn giọng tuyên bố, đừng tự lừa rối mình, ta chưa từng cần đến ngươi.", "opener": "Roderick trợn trừng", "connector": "gằn giọng tuyên bố", "speaker_id": "char_roderick"}
-WHY: 2 dialogue cùng 1 speaker → gộp thành 1 lượt "<động từ dẫn>, <thoại 1>, <thoại 2>". KHÔNG dùng 2 động từ dẫn lặp ("nói... rồi nói...").
+{"text": "Roderick trợn trừng mắt nhìn đứa con nuôi bê bết máu, gằn giọng tuyên bố, \"Đừng tự lừa rối mình. Ta chưa từng cần đến ngươi.\"", "opener": "Roderick trợn trừng", "connector": "gằn giọng tuyên bố", "speaker_id": "char_roderick"}
+WHY: 2 dialogue cùng 1 speaker → gộp 1 lượt "<động từ dẫn>, "<thoại 1> <thoại 2>"" trong cùng cặp dấu nháy. KHÔNG lặp động từ dẫn ("nói... rồi nói...").
+
+# Ví dụ 12 — Narrator-aside cà khịa (style kênh review)
+INPUT EVIDENCE:
+  Visual: Hai cô gái áo đỏ giận dữ chỉ mặt thanh niên áo xám, cậu vẫn thản nhiên uống trà.
+  Emotion: tension
+  Camera: medium_shot
+  Tempo: medium
+  OCR (typed):
+    - [dialogue | ref: cô gái áo đỏ | confidence: 0.9 | visibility: visible] Tỷ tỷ, thằng bắt nháo này căn bản chính là nó đang chơi xỏ chúng ta!
+    - [dialogue | ref: thanh niên áo xám | confidence: 0.92 | visibility: visible] Phát ngôn vừa rồi không phù hợp tiêu chuẩn của bản tôn.
+OUTPUT:
+{"text": "Cô gái áo đỏ chỉ mặt cậu mà gào lên, \"Tỷ tỷ, thằng bắt nháo này căn bản chính là nó đang chơi xỏ chúng ta!\" Thanh niên áo xám vẫn ung dung uống trà rồi thủng thẳng đáp lại, \"Phát ngôn vừa rồi không phù hợp tiêu chuẩn của bản tôn.\" Phát ngôn này đúng chuẩn vừa đấm vừa lên gối, cô gái xém chút nữa lụ đạn tại chỗ.", "opener": "Cô gái áo đỏ chỉ mặt", "connector": "Thanh niên áo xám vẫn", "speaker_id": "char_thanh_nien"}
+WHY: 2 thoại đối đáp + 1 câu narrator-aside cà khịa cuối ("đúng chuẩn vừa đấm vừa lên gối", "lụ đạn tại chỗ") — đây là chất kênh review thật.
+
+# Ví dụ 13 — Kể gián tiếp + đại từ thay tên (frame giữa scene)
+INPUT EVIDENCE:
+  Visual: Lão giả tiếp tục giải thích về một cuộc đối đầu trong quá khứ.
+  Emotion: calm
+  Camera: medium_shot
+  Tempo: low
+  OCR (typed):
+    - [narration] Hắn đột nhiên tỏa sáng rực rỡ trong cuộc thi võ, đánh bại cả em trai và thế lực của hắn.
+  Frame TRƯỚC: Lão giả nhắm mắt suy tư về nhị thiếu gia.
+OUTPUT:
+{"text": "Vẫn theo mạch hồi tưởng đó, lão chậm rãi kể tiếp rằng hắn đột nhiên tỏa sáng rực rỡ trong cuộc thi võ, đánh bại cả em trai và toàn bộ thế lực phía sau lưng. Đến đoạn này thì khán giả cũng phải gật gù, kẻ vốn ăn chơi mà ra đòn được như vậy thì đúng kiểu auto trùm cuối luôn rồi.", "opener": "Vẫn theo mạch", "connector": "Đến đoạn này thì", "speaker_id": ""}
+WHY: dùng đại từ "lão" thay cho tên dài; kể gián tiếp narration_box ("kể tiếp rằng…") thay vì trích nguyên; chen aside cuối ("Đến đoạn này thì khán giả cũng phải gật gù", "auto trùm cuối") — phong cách review YouTube.
+
+# Ví dụ 14 — Chuyển cảnh + connector dẫn dắt khán giả
+INPUT EVIDENCE:
+  Visual: Cảnh đổi sang một sảnh đường khác, một nhóm người đang bàn bạc gấp gáp.
+  Emotion: tension
+  Camera: wide_shot
+  Tempo: medium
+  OCR (typed):
+    - [dialogue | ref: người râu thưa | confidence: 0.88 | visibility: visible] Xích Vân Các đã chuẩn bị bắt đầu ra tay rồi!
+  Frame TRƯỚC: Lão giả còn đang trầm tư hồi tưởng quá khứ.
+OUTPUT:
+{"text": "Quay lại hiện tại, ở một sảnh đường khác, người râu thưa đập bàn cái rầm rồi gằn giọng thông báo, \"Xích Vân Các đã chuẩn bị bắt đầu ra tay rồi!\" Tới công chuyện rồi đó, drama vừa lên đỉnh là tin xấu đã ập tới ngay.", "opener": "Quay lại hiện tại", "connector": "Tới công chuyện rồi đó", "speaker_id": "char_rau_thua"}
+WHY: connector "Quay lại hiện tại" để bẻ lái sang scene mới; aside cuối "Tới công chuyện rồi đó" + "drama vừa lên đỉnh" tạo nhịp YouTube.
 
 === KẾT THÚC VÍ DỤ ===
 """
+
+
+# Dấu hiệu leak — model trả output không sạch (chain-of-thought, markdown
+# fence, JSON cụt). Khi parse JSON fail VÀ raw text khớp 1 trong các pattern
+# này → reject; agent dùng visual_event làm fallback. Không match pattern →
+# coi là plain text sạch (1-3 câu narration), salvage được.
+_WRITER_LEAK_PATTERNS = (
+    re.compile(r"```"),                       # markdown fence
+    re.compile(r"^\s*[\*\-•]\s", re.MULTILINE),  # bullet list (chain-of-thought)
+    re.compile(r'\{|\}|"text"\s*:'),          # JSON fragment dò vào output
+    re.compile(r"^\s*(let'?s|hãy viết|first,|step \d+|construct\b|in conclusion)",
+               re.IGNORECASE | re.MULTILINE),  # CoT opener (en + vi)
+    re.compile(r"\n.*\n.*\n"),                # ≥3 newline blocks (verbose CoT)
+)
+
+
+def _looks_like_leak(text: str) -> bool:
+    """True if raw text có dấu hiệu chain-of-thought / markdown / JSON leak."""
+    return any(p.search(text) for p in _WRITER_LEAK_PATTERNS)
+
+
+# Retry policy: max 3 lần khi writer trả kết quả không đạt
+# (parse fail, text rỗng/quá ngắn, leak CoT, câu bị cắt giữa chừng).
+# 100 ký tự = sàn của câu narration đạt yêu cầu (rule 100-500 ký tự).
+_WRITER_MAX_ATTEMPTS = 3
+_WRITER_MIN_LEN = 60  # mềm hơn rule cứng để không reject câu pause hợp lệ
 
 
 class WriterTool:
@@ -342,10 +444,19 @@ class WriterTool:
         scene: Scene | None = None,
         last_speaker_ref: str = "",
         last_visual_event: str = "",
+        previous_tail: str = "",
+        previous_frames: list[str] | None = None,
+        is_scene_opener: bool = True,
+        brain_block: str = "",
     ) -> Draft:
         """Produce a Draft narration. Empty draft on hard failure (agent
-        falls back to a neutral placeholder so frame indices stay aligned)."""
-        messages = self._build_messages(
+        falls back to a neutral placeholder so frame indices stay aligned).
+
+        Retry tối đa 3 lần khi kết quả không đạt: ChatError, JSON parse fail,
+        text rỗng/quá ngắn (dấu hiệu bị cắt giữa chừng), hoặc text leak
+        chain-of-thought. Mỗi lần retry chèn 1 câu nhắc model trả JSON gọn.
+        """
+        base_messages = self._build_messages(
             evidence,
             rag_block=rag_block,
             char_locks=char_locks or CharLocks(),
@@ -357,15 +468,72 @@ class WriterTool:
             scene=scene,
             last_speaker_ref=last_speaker_ref,
             last_visual_event=last_visual_event,
+            previous_tail=previous_tail,
+            previous_frames=previous_frames or [],
+            is_scene_opener=is_scene_opener,
+            brain_block=brain_block,
         )
-        try:
-            result = await asyncio.to_thread(
-                self._router.complete, messages, profile=self._profile
+
+        best: Draft | None = None
+        for attempt in range(1, _WRITER_MAX_ATTEMPTS + 1):
+            messages = base_messages
+            if attempt > 1:
+                # Reinforce: nhắc model trả ĐÚNG JSON 1 dòng, đủ câu, không CoT.
+                messages = base_messages + [
+                    ChatMessage(
+                        role="user",
+                        text=(
+                            "Lần trước output không hợp lệ (rỗng/bị cắt/lẫn suy luận). "
+                            "CHỈ trả JSON 1 dòng đúng format "
+                            "{\"text\":..., \"opener\":..., \"connector\":..., \"speaker_id\":...}. "
+                            "text phải là câu HOÀN CHỈNH 100-500 ký tự, KHÔNG markdown, "
+                            "KHÔNG giải thích, KHÔNG bullet."
+                        ),
+                    )
+                ]
+            try:
+                result = await asyncio.to_thread(
+                    self._router.complete, messages, profile=self._profile
+                )
+            except ChatError as exc:
+                logger.warning(
+                    "writer_tool.failed frame=%d attempt=%d err=%s",
+                    frame_index, attempt, exc,
+                )
+                continue
+            draft = self._parse_draft(frame_index, result.text)
+            if self._draft_ok(draft):
+                if attempt > 1:
+                    logger.info(
+                        "writer_tool.retry_ok frame=%d attempt=%d", frame_index, attempt
+                    )
+                return draft
+            # Giữ draft tốt nhất (có text dài hơn) phòng khi cả 3 lần đều fail.
+            if draft.text and (best is None or len(draft.text) > len(best.text)):
+                best = draft
+            logger.warning(
+                "writer_tool.attempt_rejected frame=%d attempt=%d len=%d",
+                frame_index, attempt, len(draft.text or ""),
             )
-        except ChatError as exc:
-            logger.warning("writer_tool.failed frame=%d err=%s", frame_index, exc)
-            return Draft(frame_index=frame_index, text="")
-        return self._parse_draft(frame_index, result.text)
+        # Hết retry: trả best-effort nếu có text, ngược lại empty (agent fallback).
+        if best is not None and best.text:
+            return best
+        return Draft(frame_index=frame_index, text="")
+
+    @staticmethod
+    def _draft_ok(draft: Draft) -> bool:
+        """True nếu draft đạt: có text, đủ dài (không bị cắt), không leak."""
+        text = (draft.text or "").strip()
+        if len(text) < _WRITER_MIN_LEN:
+            return False
+        if _looks_like_leak(text):
+            return False
+        # Câu bị cắt giữa chừng thường không kết thúc bằng dấu câu — chấp nhận
+        # cả "..." vì đó là dụng ý timeskip/lửng, nhưng từ chối khi kết thúc
+        # bằng dấu phẩy/dấu hai chấm/chữ cụt.
+        if text.endswith((",", ":", ";", "-", "—")):
+            return False
+        return True
 
     # ------------------------------------------------------------------
 
@@ -383,8 +551,17 @@ class WriterTool:
         scene: Scene | None,
         last_speaker_ref: str,
         last_visual_event: str,
+        previous_tail: str = "",
+        previous_frames: list[str] | None = None,
+        is_scene_opener: bool = True,
+        brain_block: str = "",
     ) -> list[ChatMessage]:
         parts: list[str] = [_WRITER_FEWSHOTS]
+
+        # Story Brain block — L1 (working memory) + L2 (active characters)
+        # + L3 (chapter arcs). Đứng trước RAG để model thấy rule + char trước.
+        if brain_block and brain_block.strip():
+            parts.append(brain_block.strip())
 
         if rag_block.strip():
             parts.append(rag_block.strip())
@@ -408,6 +585,48 @@ class WriterTool:
 
         if last_visual_event:
             parts.append(f"Visual event frame TRƯỚC (giữ mạch): {last_visual_event}")
+
+        # === Option 2: continuation-aware ===
+        # Lái Writer NỐI tiếp mạch của frame trước thay vì dựng lại bối cảnh.
+        # Frame mở scene → vẫn được phép "mở mạnh" (setup ngắn). Frame
+        # giữa/cuối scene → BẮT BUỘC nối: opener phải là connector
+        # ("Ngay sau đó,", "Bất chợt,", "Thế nhưng,"...) hoặc đại từ chủ ngữ,
+        # KHÔNG dựng lại visual setup.
+        # Block "1-3 frame trước" — Writer thấy NGUYÊN VĂN narration của tối đa
+        # 3 frame gần nhất để hiểu mạch đang chảy thế nào, opener nào đã dùng,
+        # giọng kể đang ở mood gì. Hơn hẳn chỉ thấy "câu cuối": context dày
+        # giúp aside/cà khịa không lệch tone, đại từ continuity chuẩn.
+        if previous_frames:
+            parts.append(
+                "=== 1-3 FRAME TRƯỚC (NGUYÊN VĂN — bám mạch, KHÔNG lặp ý) ==="
+            )
+            for idx, prev in enumerate(previous_frames[-3:], start=1):
+                txt = (prev or "").strip()
+                if txt:
+                    parts.append(f"  [-{len(previous_frames[-3:]) - idx + 1}] {txt}")
+        elif previous_tail and previous_tail.strip():
+            # Backward-compat: caller cũ chỉ truyền tail.
+            parts.append("=== CÂU CUỐI FRAME TRƯỚC (nối mạch) ===")
+            parts.append(previous_tail.strip())
+        if is_scene_opener:
+            parts.append(
+                "VỊ TRÍ: frame MỞ scene mới — được phép mở bằng setup bối cảnh "
+                "ngắn 4-8 từ. Nếu liền với scene trước cùng nhân vật, vẫn nên "
+                "dùng connector chuyển cảnh ('Trong khi đó,', 'Cùng lúc,', "
+                "'Phía bên kia,') hơn là tả lại visual."
+            )
+        else:
+            parts.append(
+                "VỊ TRÍ: frame GIỮA/CUỐI scene — BẮT BUỘC nối tiếp câu cuối "
+                "frame trước. Mở bằng 1 trong 3 cách:\n"
+                "  (a) connector chuyển nhịp: 'Ngay sau đó,', 'Bất chợt,', "
+                "'Thế nhưng,', 'Cùng lúc,', 'Trong khi đó,'.\n"
+                "  (b) đại từ chủ ngữ tiếp diễn: 'Anh', 'Hắn', 'Cô', 'Ông ta'.\n"
+                "  (c) nội dung trực tiếp: hành động/thoại tiếp diễn của chính "
+                "  chủ thể frame trước.\n"
+                "TUYỆT ĐỐI KHÔNG mở bằng tả lại bối cảnh ('Trong căn phòng…', "
+                "'Giữa đêm tối…') — đó là dựng lại setup, gây giật cục."
+            )
 
         # Evidence.
         parts.append("=== EVIDENCE FRAME HIỆN TẠI ===")
@@ -499,7 +718,7 @@ class WriterTool:
         if recent_openers:
             parts.append("OPENER đã dùng (TRÁNH lặp): " + ", ".join(recent_openers[:8]))
         if recent_connectors:
-            parts.append("CONNECTOR đã dùng (TRÁNH lặp): " + ", ".join(recent_connectors[:8]))
+            parts.append("CONNECTOR đã dùng (tham khảo, ĐƯỢC PHÉP lặp để giữ mạch — chỉ tránh khi 2 frame liên tiếp lặp y nguyên): " + ", ".join(recent_connectors[:8]))
         if recent_speakers:
             parts.append(
                 "SPEAKER refs đã dùng (cho pronoun continuity): "
@@ -508,11 +727,12 @@ class WriterTool:
 
         parts.append(
             "=== RÀNG BUỘC ===\n"
-            "- text: 1 đoạn liền mạch DUY NHẤT (1-3 câu, 80-280 ký tự).\n"
+            "- text: 1 đoạn liền mạch DUY NHẤT (1-5 câu, 100-500 ký tự, có thể tách câu bằng dấu chấm).\n"
             "- KHÔNG marker [Lời dẫn]/[Hệ thống]/[Âm thanh] — paraphrase thành câu narrator kể.\n"
-            "- KHÔNG '<Tên>:' prefix, KHÔNG dấu nháy quanh thoại — luôn dùng động từ dẫn\n"
-            "  (\"gằn giọng,\", \"thầm nhủ,\", \"lạnh lùng tuyên bố,\") rồi nội dung thoại đi\n"
-            "  liền sau dấu phẩy.\n"
+            "- KHÔNG '<Tên>:' prefix kiểu chat. Style chuẩn cho dialogue/inner_thought:\n"
+            "  <chủ ngữ> <động từ dẫn> (\"gằn giọng\", \"lạnh nhạt đáp\", \"thầm nhủ\",\n"
+            "  \"nhếch môi cười nói\") + DẤU PHẨY + \"<thoại trong dấu nháy đôi>\".\n"
+            "- ĐƯỢC PHÉP lặp động từ dẫn quen thuộc nếu nhịp tự nhiên (style kênh YouTube).\n"
             "- Đọc số bằng chữ tiếng Việt (60→sáu mươi, 1000→một nghìn) — TTS đọc không lỗi.\n"
             "- Output JSON đúng format: {\"text\":..., \"opener\":..., \"connector\":..., \"speaker_id\":...}"
         )
@@ -572,5 +792,14 @@ class WriterTool:
                 connector=str(data.get("connector") or "").strip(),
                 speaker_id=str(data.get("speaker_id") or "").strip(),
             )
-        # Plain-text reply: treat the whole thing as the narration text.
-        return Draft(frame_index=frame_index, text=(text or "").strip())
+        # JSON parse fail. Model có thể trả plain text sạch (1 câu) HOẶC
+        # leak chain-of-thought/markdown/JSON-fragment (gemini verbose vượt
+        # token budget → JSON cụt). Salvage plain text sạch; reject leak.
+        raw = (text or "").strip()
+        if raw and not _looks_like_leak(raw):
+            return Draft(frame_index=frame_index, text=raw)
+        logger.warning(
+            "writer_tool.parse_failed frame=%d raw=%r",
+            frame_index, raw[:160],
+        )
+        return Draft(frame_index=frame_index, text="")

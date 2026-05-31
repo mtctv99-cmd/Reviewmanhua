@@ -116,21 +116,57 @@ def _build_embedder(runtime: dict[str, Any]):
 
 
 def _registry_from_story(project_service: Any) -> tuple[dict[str, Any], str]:
-    """Build the character registry + story_id from the project's story seed.
+    """Build the character registry + story_id từ binding của project.
 
-    Returns ``({}, "")`` when the project has no story arc bound — the agent
-    still runs, just without seeded names or RAG.
+    Returns ``({}, "")`` khi project chưa bind story — agent vẫn chạy,
+    chỉ thiếu character registry + RAG. Đọc story_id từ file ``.mk``,
+    rồi dùng StoryContextService + Story Brain để build registry.
     """
+    manager = getattr(project_service, "manager", None)
+    get_ctx = getattr(manager, "get_story_context", None) if manager else None
+    if not callable(get_ctx):
+        return {}, ""
     try:
-        from app_backend.narration.story_context_bridge import load_story_context_seed
-
-        seed = load_story_context_seed(project_service)
+        story_ctx = get_ctx() or {}
+        story_id = str(story_ctx.get("story_id") or "").strip()
     except Exception:
-        logger.warning("engine_builder.story_seed_failed")
         return {}, ""
-    if seed is None:
+    if not story_id:
         return {}, ""
-    return dict(seed.characters), seed.story_id
+    try:
+        from app_backend.core.story_context_service import StoryContextService
+        from app_backend.story_brain.loader import load_seed
+
+        seed = load_seed(story_id, StoryContextService.get_instance())
+    except Exception:
+        logger.warning("engine_builder.story_seed_failed story=%s", story_id)
+        return {}, story_id
+
+    # VisionTool registry expects dict[char_id, dict] với usage_rule + descriptors.
+    registry: dict[str, Any] = {}
+    for c in seed.characters:
+        descriptors: list[str] = []
+        if c.appearance:
+            descriptors.append(f"ngoai_hinh: {c.appearance}")
+        if c.role:
+            descriptors.append(f"vai_tro: {c.role}")
+        if c.aliases:
+            descriptors.append("alias: " + ", ".join(c.aliases[:5]))
+        if c.status_notes:
+            descriptors.append(f"trang_thai: {c.status_notes}")
+        usage_rule = "can_name" if c.confidence >= 0.75 else "neutral_ref"
+        registry[c.character_id] = {
+            "display_name": c.canonical_name,
+            "visual_descriptors": descriptors,
+            "usage_rule": usage_rule,
+            "character_reference_lock": c.canonical_name if usage_rule == "can_name" else "",
+            "relationships": {
+                "speech_style": c.speech_style,
+                "role": c.role,
+                "aliases": ", ".join(c.aliases[:8]) if c.aliases else "",
+            },
+        }
+    return registry, story_id
 
 
 def build_agent(
@@ -151,6 +187,15 @@ def build_agent(
         )
 
     profiles = resolve_call_profiles(ai_settings)
+
+    # Diagnostic: log model that engine ACTUALLY uses per call site, để user
+    # verify settings save có landing không. Đối chiếu với UI sau khi save.
+    main_model_log = str((runtime.get("models") or {}).get("main_model") or "")
+    profile_models_log = {site: p.model for site, p in profiles.items()}
+    logger.info(
+        "engine_builder.boot main_model=%r call_profiles=%s base_url=%s",
+        main_model_log, profile_models_log, runtime.get("base_url"),
+    )
 
     def prof(site: str) -> CallProfile:
         return profiles.get(site) or CallProfile(call_site=site)
@@ -196,4 +241,5 @@ def build_agent(
         event_hub=event_hub,
         config=config,
         registry=registry,
+        story_context_service=story_context_service,
     )

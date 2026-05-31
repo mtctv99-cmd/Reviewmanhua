@@ -4,6 +4,97 @@
 
 Keep entries short. Append one dated section whenever logic or features change.
 
+## 2026-06-01 — Download Tool: Cải thiện luồng tạo truyện mới
+
+- Form "Tạo truyện mới" giờ hiển thị đầy đủ: Tên + Link + Số chap + Vị trí lưu.
+- Người dùng thiết lập xong tất cả rồi mới bấm "Lưu & Tải" (trước đây phải tải 1 chap trước mới thiết lập được).
+- Sau khi tải xong, save_dir được lock vào session (crop_draft) để "Lưu ảnh thô" dùng luôn không hỏi lại.
+- `activateCreateSeries` reset chapterCount về 1 và xoá saveDir khi chuyển sang mode tạo mới.
+- Thêm CSS `.download-tool-v2-browse-row` cho layout chọn thư mục.
+
+## 2026-05-31 — Story Brain + Writer Upgrade + Legacy Cleanup
+
+### Story Brain (mới)
+- Tạo package `app_backend/story_brain/` (models, packer, loader).
+- 4 lớp memory: WorkingMemory (L1), CharacterCard (L2), ChapterArc (L3), RAG (L4).
+- `ContextPack` immutable, render riêng cho Writer/Vision/Critic/ScenePlanner.
+- `BrainLoader` đọc DB hiện tại → build pack. Pack rỗng = backward-compat.
+- Wire vào `engine_builder` + `NarrationAgent` + `WriterTool` (param `brain_block`).
+- 13 unit tests mới (`tests/story_brain/test_story_brain.py`).
+- Design doc: `docs/story_brain_design.md`.
+
+### Writer Upgrade (narration quality)
+- Thêm `_YT_STYLE_GUIDE` — phong cách kênh review YouTube (narrator-aside, Gen-Z, câu ngắn).
+- Thêm 3 few-shot mới (12/13/14) trích từ transcript YouTube thật.
+- Block "1-3 frame trước" (previous_frames) thay cho chỉ tail — Writer thấy nguyên văn 3 frame gần nhất.
+- Option 2 continuation-aware: `previous_tail` + `is_scene_opener` + `previous_frames`.
+- Loosen connector anti-repeat (cho phép lặp để giữ mạch).
+
+### Critic Upgrade
+- Rubric mới công nhận narrator-aside / Gen-Z (không phạt aside hợp lý).
+- Hard-fail khi `extraction_failed=True` (score 0-2, chống hallucinate).
+
+### Legacy Cleanup
+- DROP 10 bảng DB chết: `review_*` (8), `story_bible_entries`, `story_bible_suggestions`.
+- Xóa `StoryBibleService` + routes `/bible/*` + schemas + test.
+- Xóa 4 character rác ("unknown_person_*") trong DB.
+- Xóa 34 demo/artifact files từ phiên debug.
+- DB còn 8 bảng core: stories, project_bindings, chapters, frames, memory_docs, vector_chunks, characters, lore_docs.
+- 356 tests pass, 0 fail.
+
+### Settings
+- Vision model đổi sang `kr/claude-sonnet-4.6` (Copilot crash loop).
+- Writer/Critic/Repair/ScenePlanner đổi sang `kr/claude-sonnet-4.6` (gemini 429).
+- max_tokens nâng: writer=2000, critic=1500, repair=1500, vision=4000, scene_plan=2000.
+- Inject 9 Copilot accounts vào settings (backup ở `.bak_before_copilot`).
+
+### Known Issues
+- `story_context` chưa bind trong file `.mk` → brain pack rỗng khi Run.
+- `characters` table rỗng → cần populate (WikiBuilder hoặc manual).
+- `story_profile` (tone/style) chưa set cho bất kỳ story nào.
+- Copilot vision crash loop ("upload file chưa sẵn sàng") — dùng provider thay thế.
+
+
+### Story Brain Phase 2 (cùng ngày, sau cleanup)
+
+**StoryBrainStore facade** (`app_backend/story_brain/store.py`)
+- API: `list_stories_with_data` (filter rỗng, không leak rác).
+- API: `get_style_profile` / `set_style_profile` merge-update.
+- API: `list_characters` / `upsert_character` / `delete_character` trả `CharacterCard`.
+- API: `set_chapter_summary` (dùng cho WikiBuilder).
+- 7 unit tests.
+
+**WikiBuilder** (`app_backend/story_brain/builder.py`)
+- Consolidate sau mỗi run-batch hoàn tất: extract characters + chapter summary + key facts.
+- Single LLM call (không tool-loop), rẻ và predictable.
+- Khi router unavailable → fallback simple (chỉ index visual_event).
+- 3 unit tests.
+
+**Pipeline integration** (`app_backend/services/narration_pipeline_service.py`)
+- Sau `agent.run()` hoàn tất + status="completed" → tự động chạy WikiBuilder.consolidate.
+- Đọc story_id từ project file `.mk` → bỏ qua nếu chưa bind.
+- Lỗi consolidate không block run (try/except + log).
+
+**Project ↔ Brain UX (đã có sẵn, verify)**
+- `POST /projects/create` nhận `story_id` (optional).
+- Frontend `StartScreenPage.tsx` đã có dropdown chọn story arc + nút "Mới" tạo inline.
+- Backend `create_project()` bind story vào project_uid + ghi `story_context` vào file `.mk`.
+
+**Total tests**: 363 pass, 8 skipped (tăng 7 từ 356).
+
+## 2026-05-31
+
+### Build: fix frozen-backend crash + slim packaging
+- Root cause: portable build báo "không kết nối backend" vì PyInstaller gom nhầm `.pyc` mồ côi trong `app_backend/**/__pycache__` (vd `story_agent_runtime` đã xoá ở source), khiến exe crash ngay lúc khởi động với `ModuleNotFoundError: app_backend.services.story_agent._tts_guard`.
+- `mk-studio-backend.spec`: tự xoá toàn bộ `__pycache__` dưới `app_backend` trước khi Analysis; thêm `_strip_model_assets()` loại `.safetensors/.ckpt/.pth/.gguf` khỏi datas/binaries để bundle nhẹ (weights tải runtime từ HF cache); bỏ `collect_all` cho F5/vocos/ema_pytorch (đã gỡ F5).
+- `scripts/build-portable-win.ps1`: build backend qua spec file thay vì CLI flags (một nguồn chân lý); sửa biến `$desktopDir` chưa định nghĩa ở bước bundle portable-settings.
+- Verify: backend exe trong `win-unpacked` khởi động sạch, `/health` trả 200; portable zip `MK Studio-0.1.24-win.zip` build OK.
+
+### Desktop: splash loading + tự dọn backend zombie
+- `backend-process.ts`: thêm `killOrphanBackends()` (taskkill theo tên exe, chỉ Windows, không đụng dev `python -m`) và `killBackendTree()` (taskkill `/T` để diệt cả worker của PyInstaller onefile — tránh process con giữ port 8765 gây "không kết nối backend" ở lần mở sau).
+- `main.ts`: dọn zombie trước khi spawn; thêm splash window (logo + spinner + status tiếng Việt) hiện ngay lúc boot, cập nhật trạng thái theo từng bước, chỉ mở main window khi `/health` 200 rồi đóng splash. Nếu backend timeout vẫn mở UI (Start screen có retry riêng). `before-quit` chuyển sang `killBackendTree`.
+- Verify: cold-start onefile ~30-105s vẫn hiển thị loading mượt; sau khi tắt còn 0 process sót, port 8765 trả về trống; build `MK Studio-0.1.25-win.zip` OK.
+
 ## 2026-05-30
 
 ### Narration Engine v3: agent-only pipeline, legacy V→S→W removed
@@ -1022,3 +1113,33 @@ Keep entries short. Append one dated section whenever logic or features change.
 - `Settings`: load/save/migrate tts defaults dùng `ref_audio_path`/`ref_text` (tự đọc key cũ `f5_ref_*` để tương thích settings.json đã ghi).
 - Frontend: `RenderProfileTypes` bỏ `f5_*`, default engine `omnivoice`; `TtsTab` gỡ panel cấu hình F5; cập nhật test vitest.
 - Đóng gói: `backend-process.ts` đổi sang `MK_STUDIO_VOICE_REF_ROOT` + thư mục `voice-refs`; `set-bundle-mode.mjs` dùng `voice-refs-bundle`; `build-portable-win.ps1` bỏ precheck F5, cờ PyInstaller `f5_tts/vocos/ema_pytorch` và block bundle model F5 + Vocos. Vbee giữ lại để tạo ref giọng Ngọc Huyền cho OmniVoice.
+
+## 2026-05-31 – Crop tool: thay session picker bằng resume choice modal
+
+- Bỏ màn hình danh sách chọn phiên (CropProjectSessionPickerModal) khi mở crop.
+- Khi có phiên gần nhất: hiển thị CropResumeChoiceModal (Tiếp tục phiên / Phiên mới / Hủy).
+- Khi không có phiên: vào thẳng flow chọn thư mục ảnh (CropImportFolderModal).
+- Xóa state/loaders liên quan đến danh sách session picker (cropSessions, projectCropSessions, v.v.).
+- Giữ nguyên logic resume hydrate crop_draft trong CropModal.
+
+## 2026-05-31 – Download tool: redesign layout 2 cột (Library + Detail)
+
+- Thay giao diện cũ (MRU grid + picker modal + phase after riêng) bằng layout 2 cột:
+  - Cột trái: danh sách truyện (search, dot trạng thái, MRU sort, nút thêm mới).
+  - Cột phải: detail series đang chọn (link, counter, advanced collapse, history 6 chap gần nhất).
+- Header hiển thị title "Tải truyện" + tên series đang chọn (không còn sr-only).
+- Bỏ modal-trong-modal (showSeriesPicker) → danh sách luôn hiện ở cột trái.
+- After-download inline: hiện stats + 3 action (Crop / Lưu thô / Tải tiếp) ngay trong detail pane.
+- Sticky CTA (nút Tải tiếp) luôn ở đáy cột phải.
+- Progress bar inline trong CTA area.
+- Advanced options (headless, url increment, cookie) ẩn trong <details>.
+- Thêm search filter truyện ở cột trái.
+- CSS v2 append vào DownloadModal.css, dùng token chuẩn từ tokens.css.
+
+## 2026-05-31 — Editor ribbon: bỏ tab strip, gộp nút thành 1 dải
+
+- Bỏ tab strip (Trang chủ/Công cụ/Cài đặt) trong `EditorRibbon.tsx`; gộp toàn bộ nút (Mở, Lưu, Nhập ảnh, Nhập text, các tool, Render, AI, Memory) vào một dải ngang duy nhất với divider phân nhóm.
+- Titlebar layout mới: trạng thái pipeline/run (progress pill, badge lỗi + Retry, đèn processing) căn trái; nhóm quick action (chỉ báo Đã lưu/Chưa lưu, ThemeToggle, Hoàn tác, Làm lại) căn phải. Không hiển thị tên project.
+- Gỡ state `activeTab`/`setActiveTab`, hotkey Ctrl+1..4 trong `EditorWorkspacePage.tsx`; xóa type `RibbonTab` (`editorTypes.ts`) và `RIBBON_TAB_LABELS` (`editorUtils.ts`).
+- CSS `07-editor.css`: thay `.ribbon-tab-strip/.ribbon-tabs/.ribbon-tab*` bằng `.ribbon-titlebar/.ribbon-titlebar-status/.ribbon-titlebar-actions`; thêm `.ribbon-divider` + `.ribbon-actions--unified`; dọn `.ribbon-meta*`, `.titlebar-logo*`, `.titlebar-quick-actions`, `.titlebar-status-group`, `.ribbon-tab-icon`.
+- Verify: `tsc --noEmit` sạch, vitest `EditorRibbon.test.tsx` pass (2/2), `renderer:build` pass.

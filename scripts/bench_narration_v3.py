@@ -48,9 +48,10 @@ PROJECT = os.environ.get(
     r"D:\OneDrive - MSFT\1. Manhwa\Luân Hồi Của Bất Tử Vương\project\1-50part2\1-50part2.mk",
 )
 
-VISION_MODEL = os.environ.get("MK_BENCH_VISION_MODEL", "kr/claude-sonnet-4.6")
-TEXT_MODEL = os.environ.get("MK_BENCH_TEXT_MODEL", "kr/claude-sonnet-4.6")
+VISION_MODEL = os.environ.get("MK_BENCH_VISION_MODEL", "kr/claude-sonnet-4.5")
+TEXT_MODEL = os.environ.get("MK_BENCH_TEXT_MODEL", "kr/glm-5")
 SCORE_MODEL = os.environ.get("MK_BENCH_SCORE_MODEL", "kr/claude-haiku-4.5")
+PLAN_MODEL = os.environ.get("MK_BENCH_PLAN_MODEL", "kr/claude-haiku-4.5")
 
 
 class _RetryingProviderAdapter(ProviderChatAdapter):
@@ -86,7 +87,7 @@ class _RetryingProviderAdapter(ProviderChatAdapter):
 
 def _profiles() -> dict[str, CallProfile]:
     return {
-        "scene_plan": CallProfile(call_site="scene_plan", backend="provider", model=TEXT_MODEL, temperature=0.2, max_tokens=1200),
+        "scene_plan": CallProfile(call_site="scene_plan", backend="provider", model=PLAN_MODEL, temperature=0.2, max_tokens=1200),
         "vision": CallProfile(call_site="vision", backend="provider", model=VISION_MODEL, temperature=0.3, max_tokens=2000),
         "writer": CallProfile(call_site="writer", backend="provider", model=TEXT_MODEL, temperature=0.55, max_tokens=600),
         "critic": CallProfile(call_site="critic", backend="provider", model=SCORE_MODEL, temperature=0.0, max_tokens=400),
@@ -149,12 +150,33 @@ async def _main(n: int) -> None:
     for r in results:
         flag = " [needs_review]" if r.needs_review else ""
         scores.append(r.critic_score)
-        print(f"[{r.frame_index:>3}] score={r.critic_score:.1f} rounds={r.rounds}{flag}")
-        print(f"      {r.narration_text}")
+        # Show tempo + importance to verify _sync_tempo_with_vision is firing.
+        tempo_label = f"{r.scene_tempo:>6}" if r.scene_tempo else "------"
+        purpose_label = (r.scene_purpose or "?")[:14]
+        print(
+            f"[{r.frame_index:>3}] score={r.critic_score:.1f} rounds={r.rounds} "
+            f"tempo={tempo_label} purpose={purpose_label:<14} "
+            f"imp={r.importance_score:.2f} ten={r.scene_tension:.2f}{flag}"
+        )
+        print(f"      narr: {r.narration_text}")
+        if r.ocr_text:
+            ocr_one = r.ocr_text.replace("\n", " | ")[:120]
+            print(f"      ocr : {ocr_one}")
+        if r.tts_text and r.tts_text != r.narration_text:
+            tts_one = r.tts_text.replace("\n", " | ")[:120]
+            print(f"      tts : {tts_one}")
     print("=" * 70)
     avg = sum(scores) / len(scores) if scores else 0.0
     review = sum(1 for r in results if r.needs_review)
+    # Tempo sync sanity check: count frames where tempo doesn't fit purpose.
+    misaligned = [
+        r for r in results
+        if r.scene_purpose == "impact" and r.scene_tempo not in {"high"}
+        or r.scene_purpose == "tension_rise" and r.scene_tempo not in {"high", "medium"}
+        or r.scene_purpose == "reveal" and r.scene_tempo == "low"
+    ]
     print(f"\nframes={len(results)}  avg_score={avg:.2f}  needs_review={review}  "
+          f"tempo_misaligned={len(misaligned)}  "
           f"time={dt:.1f}s  ({dt / max(1, len(results)):.1f}s/frame)")
 
 

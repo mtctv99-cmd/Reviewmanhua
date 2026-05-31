@@ -182,23 +182,24 @@ html.crop-tool-window #root {
   min-height: 100%;
 }
 
+/* standalone-window thắng image-first nhờ specificity (0,2,0 vs 0,2,0) + source order — không cần !important */
 .download-crop-modal--standalone-window.modern-popup {
-  width: 100% !important;
-  max-width: none !important;
-  height: 100% !important;
-  max-height: none !important;
-  min-width: 0 !important;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  min-width: 0;
   /* Ghi đè min-height: 260px từ .download-crop-modal--image-first — cần 0 để flex con lấp dọc */
-  min-height: 0 !important;
+  min-height: 0;
   flex: 1 1 auto;
   resize: none;
   overflow: hidden;
   border-radius: 0;
   border: none;
   box-shadow: none;
-  padding: 0 !important;
-  display: flex !important;
-  flex-direction: column !important;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .download-crop-shell--dense {
@@ -255,8 +256,9 @@ html.crop-tool-window #root {
 .download-crop-modal--image-first .download-crop-shell--crop.download-crop-shell--dense {
   padding: 6px 8px 8px;
   gap: 2px;
-  /* Trước đây .download-crop-shell { max-height: 82vh } áp cả shell cắt → vùng làm việc không full cửa */
-  max-height: none !important;
+  /* Trước đây .download-crop-shell { max-height: 82vh } áp cả shell cắt → vùng làm việc không full cửa.
+     Nay 05-download-crop.css đã có :not(.download-crop-shell--crop) ở rule max-height nên không còn xung đột. */
+  max-height: none;
 }
 
 /* Cửa cắt riêng (image-first + standalone): ghi đè padding modal, sát title bar hệ thống */

@@ -84,17 +84,6 @@
   background: var(--bg-active);
 }
 
-[data-theme="light"] .download-crop-mode-switch {
-  background: var(--bg-surface);
-  border-color: var(--border-default);
-}
-
-[data-theme="light"] .download-crop-feature-pill {
-  border-color: var(--border-default);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-}
-
 [data-theme="light"] .download-crop-side-title {
   color: var(--text-label);
 }
@@ -109,12 +98,6 @@
 
 [data-theme="light"] .download-crop-banner.success {
   color: #14532d;
-}
-
-[data-theme="light"] .download-crop-step {
-  border-color: var(--border-default);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
 }
 
 [data-theme="light"] .ui-meta-pill {
@@ -488,25 +471,6 @@
   background: var(--info-bg);
 }
 
-/* Download crop section pill */
-[data-theme="light"] .download-crop-section-pill {
-  background: var(--bg-elevated);
-  border-color: var(--border-default);
-  color: var(--text-primary);
-}
-
-/* Download crop step */
-[data-theme="light"] .download-crop-step.active {
-  border-color: var(--info-border);
-  background: var(--info-bg);
-  color: var(--text-primary);
-}
-
-[data-theme="light"] .download-crop-step.complete {
-  border-color: var(--success-border);
-  color: var(--success);
-}
-
 /* Download crop banner */
 [data-theme="light"] .download-crop-banner.error {
   background: var(--error-bg);
@@ -518,13 +482,6 @@
   background: var(--success-bg);
   border-color: var(--success-border);
   color: var(--success);
-}
-
-/* Download crop import gate */
-[data-theme="light"] .download-crop-import-gate {
-  background: var(--info-bg);
-  border-color: var(--info-border);
-  color: var(--text-primary);
 }
 
 /* Text export preview */
@@ -551,11 +508,6 @@
 }
 
 /* Download crop toolbar */
-[data-theme="light"] .download-crop-toolbar--crop {
-  border-color: var(--border-subtle);
-}
-
-/* Download crop content finish wrap */
 [data-theme="light"] .download-crop-content--finish-wrap {
   border-color: var(--border-default);
   background: var(--bg-app);
@@ -563,33 +515,6 @@
 
 [data-theme="light"] .download-crop-content--finish-wrap .download-crop-sidecard {
   border-color: var(--border-default);
-}
-
-/* Download crop layout */
-[data-theme="light"] .download-tool-layout {
-  border-color: var(--border-default);
-  background: var(--bg-app);
-}
-
-[data-theme="light"] .download-tool-session {
-  border-color: var(--border-default);
-  background: var(--bg-input);
-}
-
-[data-theme="light"] .download-tool-advanced {
-  border-color: var(--border-default);
-  background: var(--bg-input);
-}
-
-/* Download crop content tool grid */
-[data-theme="light"] .download-crop-content--tool-grid {
-  border-color: var(--border-default);
-  background: var(--bg-app);
-}
-
-[data-theme="light"] .download-crop-content--tool-grid .download-crop-sidecard {
-  border-color: var(--border-default);
-  background: var(--bg-input);
 }
 
 /* Download crop header toolbar */
@@ -644,12 +569,6 @@
 [data-theme="light"] .download-crop-secondary:hover,
 [data-theme="light"] .download-crop-ghost:hover {
   background: var(--bg-active);
-}
-
-/* Download crop mode switch */
-[data-theme="light"] .download-crop-mode-switch {
-  background: var(--bg-surface);
-  border-color: var(--border-default);
 }
 
 /* Crop tool standalone root */

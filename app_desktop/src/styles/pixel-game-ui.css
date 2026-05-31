@@ -1,0 +1,1478 @@
+/**
+ * pixel-game-ui.css — Fantasy RPG pixel UI primitives.
+ *
+ * Phân lớp cuối cascade (sau index.css, sau pixel-theme.css). Cung cấp
+ * patterns thị giác mà tokens không thể diễn tả bằng biến đơn giản:
+ *
+ *  - .pixel-frame         double-border + corner rivets (panels, cards, modals)
+ *  - .pixel-frame-banner  scroll banner header (modal title)
+ *  - .pixel-button        embossed bevel button (3D giả lập)
+ *  - .pixel-bar           segmented HP/MP/EXP-style bar
+ *  - .pixel-input-sunken  inset input field (depressed bevel)
+ *  - .pixel-tab           pixel-tab style cho .tab/.tabs-list
+ *
+ * Override layer cũng remap các class hiện có (.card, .hero-card, .panel-card,
+ * .modal-panel, .btn-primary, .input, .tab) sang look pixel-game mà không cần
+ * touch markup. Markup giữ nguyên — chỉ CSS đổi.
+ *
+ * Cascade: file load SAU pixel-theme.css (source order). !important được giữ
+ * vì nhiều base rule trong 07-editor / 08-misc cũng dùng !important — pixel
+ * thắng base nhờ source order. KHÔNG dùng @layer: layer đảo precedence của
+ * !important (earlier layer wins) → base !important sẽ thắng ngược pixel.
+ */
+
+/* ============================================================
+ * 1. Double-border frame primitive — LARGE PANELS ONLY
+ *
+ * Rivets ::before có inset: 4px nên CHỈ áp lên panel lớn (≥ 200px²).
+ * Elements nhỏ (chip, badge, icon-chip, popup, context-menu) chỉ lấy
+ * 2px solid border + offset shadow, không rivets.
+ *
+ * Hiệu quả thị giác:
+ *   ┌─■──────────■─┐
+ *   │ ░░░░░░░░░░░░ │
+ *   │              │
+ *   └─■──────────■─┘
+ * ============================================================ */
+
+.pixel-frame,
+.card,
+.hero-card,
+.panel-card,
+.workspace-panel,
+.action-card-hero,
+.recent-row-item,
+.tool-row-start,
+.recent-empty-placeholder,
+.start-info-panel,
+.modal-panel {
+  position: relative;
+  background: var(--pixel-parchment);
+  border: 3px solid var(--pixel-border-outer) !important;
+  box-shadow:
+    inset 0 0 0 2px var(--pixel-border-inner),
+    inset 0 0 0 3px var(--pixel-border-outer),
+    var(--shadow-md);
+  border-radius: 0 !important;
+}
+
+/* Corner rivets — 4 chấm gold ở 4 góc inset (ONLY large panels) */
+.pixel-frame::before,
+.card::before,
+.hero-card::before,
+.panel-card::before,
+.workspace-panel::before,
+.modal-panel::before,
+.action-card-hero::before,
+.recent-row-item::before,
+.tool-row-start::before,
+.start-info-panel::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 0 0, var(--pixel-rivet) 0, var(--pixel-rivet) 2px, transparent 2.5px),
+    radial-gradient(circle at 100% 0, var(--pixel-rivet) 0, var(--pixel-rivet) 2px, transparent 2.5px),
+    radial-gradient(circle at 0 100%, var(--pixel-rivet) 0, var(--pixel-rivet) 2px, transparent 2.5px),
+    radial-gradient(circle at 100% 100%, var(--pixel-rivet) 0, var(--pixel-rivet) 2px, transparent 2.5px);
+  background-size: 5px 5px, 5px 5px, 5px 5px, 5px 5px;
+  background-position: top left, top right, bottom left, bottom right;
+  background-repeat: no-repeat;
+  z-index: 1;
+}
+
+/* Đảm bảo content nội dung nằm trên rivets */
+.pixel-frame > *,
+.card > *,
+.hero-card > *,
+.panel-card > *,
+.workspace-panel > *,
+.modal-panel > *,
+.action-card-hero > *,
+.recent-row-item > *,
+.tool-row-start > *,
+.start-info-panel > * {
+  position: relative;
+  z-index: 2;
+}
+
+/* Standalone tool window (Electron, fullscreen ~1080×800): KHÔNG rivets.
+   Rivets inset 4px thiết kế cho card nhỏ; trên cửa sổ fullscreen 4 chấm vàng
+   nằm lọt thỏm ở góc màn → nhiễu, lệch tỉ lệ. Cửa sổ này cũng không cần viền
+   3px pixel-frame vì đã là cả khung app. */
+.download-crop-modal--standalone-window::before {
+  display: none !important;
+}
+
+/* Small elements: 2px border + offset shadow only (KHÔNG rivets) */
+.modern-popup,
+.frame-context-menu,
+.metric-chip,
+.tool-card {
+  background: var(--bg-elevated) !important;
+  border: 2px solid var(--pixel-border-outer) !important;
+  border-radius: 0 !important;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Hover state — sáng border + shadow vẫn block, không slide */
+.card-clickable:hover,
+.card-hover:hover,
+.action-card-hero:hover,
+.recent-row-item:hover,
+.tool-row-start.is-actionable:hover {
+  border-color: var(--pixel-rivet) !important;
+  box-shadow:
+    inset 0 0 0 2px var(--pixel-border-inner),
+    inset 0 0 0 3px var(--pixel-rivet),
+    var(--shadow-md) !important;
+  transform: none;
+}
+
+/* Press — sụt vào (translate + bỏ shadow) */
+.card-clickable:active,
+.action-card-hero:active,
+.recent-row-item:active,
+.tool-row-start.is-actionable:active {
+  transform: translate(2px, 2px) !important;
+  box-shadow:
+    inset 0 0 0 2px var(--pixel-border-inner),
+    inset 0 0 0 3px var(--pixel-border-outer) !important;
+}
+
+/* ============================================================
+ * 2. Scroll banner — header bên trong modal/panel
+ * ============================================================ */
+
+.pixel-frame-banner,
+.modal-header,
+.download-crop-header--toolbar,
+.ai-settings-header,
+.settings-section-head {
+  position: relative;
+  background: var(--pixel-banner-bg);
+  border-bottom: 2px solid var(--pixel-border-outer);
+  box-shadow: inset 0 -1px 0 var(--pixel-border-inner);
+  padding: 12px 18px;
+  margin: 0;
+}
+
+.pixel-frame-banner::before,
+.modal-header::before,
+.download-crop-header--toolbar::before,
+.ai-settings-header::before,
+.settings-section-head::before {
+  content: "";
+  position: absolute;
+  inset: 0 4px;
+  bottom: -2px;
+  height: 2px;
+  background-image:
+    radial-gradient(circle at 0 0, var(--pixel-rivet) 1.5px, transparent 2px),
+    radial-gradient(circle at 100% 0, var(--pixel-rivet) 1.5px, transparent 2px);
+  background-size: 4px 4px;
+  background-position: top left, top right;
+  background-repeat: no-repeat;
+}
+
+.modal-header h2,
+.download-crop-header--toolbar h2,
+.ai-settings-header h3,
+.settings-section-head h3 {
+  color: var(--text-primary);
+  text-shadow: var(--pixel-text-shadow);
+  letter-spacing: 0.06em;
+}
+
+/* ============================================================
+ * 3. Embossed pixel button (3D bevel)
+ *
+ * Kĩ thuật: border 2px outer + box-shadow combo
+ *   - inset highlight 1px ở top-left
+ *   - inset shadow 1px ở bottom-right
+ *   - outer shadow 2px offset block (đen/nâu)
+ * Nút PRESS = đảo bevel + dịch transform 2px
+ * ============================================================ */
+
+.pixel-button,
+.btn-primary,
+.btn-secondary,
+.btn-danger,
+.generator-giant-btn,
+.run-all-giant-btn,
+.primary-button,
+.secondary-button,
+.nav-button {
+  position: relative;
+  border: 2px solid var(--pixel-border-outer);
+  border-radius: 0;
+  box-shadow: var(--emboss-up);
+  font-family: var(--font-pixel);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  transition: none;
+}
+
+/* PRIMARY = gold, text đen — accent */
+.btn-primary,
+.generator-giant-btn,
+.run-all-giant-btn,
+.primary-button,
+.nav-button.active {
+  background: var(--accent-primary);
+  background-image: none;
+  color: var(--text-on-accent);
+}
+
+.btn-primary:hover:not(:disabled),
+.generator-giant-btn:hover:not(:disabled),
+.run-all-giant-btn:hover:not(:disabled),
+.primary-button:hover:not(:disabled),
+.nav-button.active:hover:not(:disabled) {
+  background: var(--accent-hover);
+  background-image: none;
+  box-shadow: var(--emboss-up);
+  transform: none;
+}
+
+/* SECONDARY = parchment surface, text dark */
+.btn-secondary,
+.secondary-button,
+.nav-button {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.btn-secondary:hover:not(:disabled),
+.secondary-button:hover:not(:disabled),
+.nav-button:hover:not(:disabled) {
+  background: var(--bg-active);
+  border-color: var(--pixel-rivet);
+  box-shadow: var(--emboss-up);
+}
+
+/* DANGER = red */
+.btn-danger {
+  background: var(--error);
+  color: #fff;
+}
+
+.btn-danger:hover:not(:disabled) {
+  filter: brightness(1.1);
+  box-shadow: var(--emboss-up);
+}
+
+/* PRESS — đảo bevel + dịch.
+   box-shadow GIỮ !important: pixel-theme.css có rule cùng selector ":active { box-shadow: none !important }",
+   bỏ ra thì pixel-theme thắng → mất bevel khi nhấn. */
+.pixel-button:active:not(:disabled),
+.btn-primary:active:not(:disabled),
+.btn-secondary:active:not(:disabled),
+.btn-danger:active:not(:disabled),
+.generator-giant-btn:active:not(:disabled),
+.run-all-giant-btn:active:not(:disabled),
+.primary-button:active:not(:disabled),
+.secondary-button:active:not(:disabled),
+.nav-button:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: var(--emboss-down) !important;
+}
+
+/* DISABLED */
+.btn:disabled,
+.pixel-button:disabled,
+.generator-giant-btn:disabled,
+.run-all-giant-btn:disabled,
+.primary-button:disabled,
+.secondary-button:disabled,
+.nav-button:disabled {
+  opacity: 0.45;
+  filter: saturate(0.5);
+  cursor: not-allowed;
+  box-shadow: var(--emboss-down);
+  transform: translate(1px, 1px);
+}
+
+/* ============================================================
+ * 4. Segmented bar (HP/MP/EXP)
+ *
+ * Markup hỗ trợ:
+ *   <div class="pixel-bar pixel-bar-hp"
+ *        style="--bar-fill: 67%">
+ *     <div class="pixel-bar-fill"></div>
+ *   </div>
+ *
+ * Cũng auto-skin native <progress> để các progress bar có sẵn được lift.
+ * ============================================================ */
+
+.pixel-bar {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 14px;
+  background: var(--bar-hp-track);
+  border: 2px solid var(--pixel-border-outer);
+  box-shadow: inset 0 0 0 1px var(--pixel-border-inner);
+  overflow: hidden;
+}
+
+.pixel-bar-fill {
+  display: block;
+  height: 100%;
+  width: var(--bar-fill, 0%);
+  background-color: var(--bar-hp);
+  /* Repeat segment lines để tạo cảm giác chia ô (cũ-school RPG) */
+  background-image:
+    linear-gradient(
+      to right,
+      transparent 0,
+      transparent calc(100% - 1px),
+      rgba(0, 0, 0, 0.35) calc(100% - 1px),
+      rgba(0, 0, 0, 0.35) 100%
+    );
+  background-size: 8px 100%;
+  background-repeat: repeat-x;
+  transition: width var(--duration-base) var(--ease-out);
+  /* Inner highlight để tạo "shine" trên thanh */
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.pixel-bar-mp { background: var(--bar-mp-track); }
+.pixel-bar-mp .pixel-bar-fill { background-color: var(--bar-mp); }
+.pixel-bar-exp { background: var(--bar-exp-track); }
+.pixel-bar-exp .pixel-bar-fill { background-color: var(--bar-exp); }
+
+/* Auto-skin native progress (background CSS) */
+progress {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 14px;
+  background: var(--bar-hp-track);
+  border: 2px solid var(--pixel-border-outer);
+  border-radius: 0;
+  box-shadow: inset 0 0 0 1px var(--pixel-border-inner);
+  overflow: hidden;
+}
+progress::-webkit-progress-bar {
+  background: var(--bar-hp-track);
+  border-radius: 0;
+}
+progress::-webkit-progress-value {
+  background: var(--bar-hp) !important;
+  background-image: none !important;
+  border-radius: 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+progress::-moz-progress-bar {
+  background: var(--bar-hp) !important;
+  background-image: none !important;
+  border-radius: 0;
+}
+
+/* ============================================================
+ * 5. Sunken / inset inputs (depressed bevel — opposite of button)
+ * ============================================================ */
+
+.pixel-input-sunken,
+.input,
+.modern-select,
+textarea,
+input[type="text"],
+input[type="number"],
+input[type="email"],
+input[type="password"],
+input[type="search"],
+input[type="url"] {
+  background: var(--bg-input);
+  border: 2px solid var(--pixel-border-outer);
+  border-radius: 0;
+  box-shadow:
+    inset 1px 1px 0 rgba(0, 0, 0, 0.35),
+    inset -1px -1px 0 rgba(255, 240, 200, 0.12);
+  color: var(--text-primary);
+  padding: 10px 12px;
+  font-family: var(--font-sans);
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+.pixel-input-sunken:focus,
+.input:focus,
+.modern-select:focus,
+textarea:focus,
+input[type="text"]:focus,
+input[type="number"]:focus,
+input[type="email"]:focus,
+input[type="password"]:focus,
+input[type="search"]:focus,
+input[type="url"]:focus {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+  border-color: var(--accent-primary);
+}
+
+/* ============================================================
+ * 6. Pixel tabs — game menu style (active tab nhô lên 1px, có gold underline)
+ * ============================================================ */
+
+.tabs-list {
+  border-bottom: 3px solid var(--pixel-border-outer);
+  padding: 0 var(--space-2);
+  background: transparent;
+}
+
+.tab {
+  position: relative;
+  background: transparent;
+  border: 2px solid transparent;
+  border-bottom: none;
+  border-radius: 0;
+  color: var(--text-secondary);
+  font-family: var(--font-pixel);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: var(--space-2) var(--space-4);
+  bottom: -3px;
+}
+
+.tab:hover:not(.tab-active) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.tab-active,
+.tab[aria-selected="true"],
+.tab.active {
+  color: var(--text-on-accent);
+  background: var(--accent-primary);
+  border: 2px solid var(--pixel-border-outer);
+  border-bottom: 3px solid var(--accent-primary);
+  box-shadow: var(--emboss-up);
+}
+
+/* ============================================================
+ * 7. Status pills / badges — pixel chip
+ * ============================================================ */
+
+.ui-meta-pill,
+.ui-badge,
+.tool-row-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 2px solid var(--pixel-border-outer);
+  border-radius: 0;
+  background: var(--surface-accent-soft);
+  color: var(--text-primary);
+  font-family: var(--font-pixel);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  padding: 4px 8px;
+  box-shadow: 1px 1px 0 var(--pixel-border-outer);
+}
+
+/* ============================================================
+ * 8. Scrollbar — pixel style
+ * ============================================================ */
+
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-input);
+  border-left: 2px solid var(--pixel-border-outer);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--accent-primary);
+  border: 2px solid var(--pixel-border-outer);
+  border-radius: 0;
+  box-shadow: var(--emboss-up);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-hover);
+}
+
+/* ============================================================
+ * 9. Dialog overlay — darken bg
+ * ============================================================ */
+
+.modal-overlay {
+  background: var(--overlay-backdrop);
+  backdrop-filter: none;
+}
+
+/* ============================================================
+ * 10. Recent row icon chip — gold gem feel
+ * ============================================================ */
+
+.ui-icon-chip {
+  background: var(--surface-accent-soft);
+  border: 2px solid var(--pixel-border-outer);
+  border-radius: 0;
+  box-shadow: 1px 1px 0 var(--pixel-border-outer);
+}
+
+/* KEEP !important: base `.tool-row-start.is-actionable:hover .ui-icon-chip` (spec 0,3,1)
+   trong 03-shell-start.css cao hơn selector này (0,2,1) → bỏ ra thì chip mất gold hover. */
+.ui-surface-row:hover .ui-icon-chip {
+  background: var(--accent-primary) !important;
+  border-color: var(--pixel-rivet) !important;
+  transform: none;
+}
+
+/* ============================================================
+ * 11. Reduced-motion: disable transforms on press
+ * ============================================================ */
+
+@media (prefers-reduced-motion: reduce) {
+  .card-clickable:active,
+  .action-card-hero:active,
+  .recent-row-item:active,
+  .tool-row-start.is-actionable:active,
+  .pixel-button:active:not(:disabled),
+  .btn-primary:active:not(:disabled),
+  .btn-secondary:active:not(:disabled),
+  .btn-danger:active:not(:disabled),
+  .generator-giant-btn:active:not(:disabled),
+  .run-all-giant-btn:active:not(:disabled),
+  .primary-button:active:not(:disabled),
+  .secondary-button:active:not(:disabled),
+  .nav-button:active:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+/* ============================================================
+ * 12. Image well chrome — pixel border quanh ảnh
+ *
+ * (Trước đây section này còn ép .preview-image-real / .frame-media /
+ * .download-crop-canvas-panel… lên z-index 9999 để "thoát" scanline overlay
+ * body::after. Scanline giờ là background-image của body — nằm SAU content
+ * có nền đặc — nên ảnh tự che scanline, không cần đôn z-index. Khối z-index
+ * war đã bỏ.)
+ *
+ * Image well chrome: bóng pixel CHỈ áp lên innermost wrapper của ảnh.
+ *   - .media-container = innermost holder ảnh trong editor frame → áp pixel
+ *     border + stretch 100% (mirror với .frame-text-editor-wrap bên phải)
+ *   - Crop tool KHÔNG dùng rule này: canvas-panel--flush muốn flush không
+ *     viền, và "image well" thật của crop là .download-crop-preview (đã có
+ *     nền/viền riêng trong 05-download-crop.css). Ép pixel border + 100% flex
+ *     ở đây từng phá grid .download-crop-content--crop → đã gỡ.
+ *   - .frame-media = padding wrapper (parent của media-container) → KHÔNG áp
+ *     border riêng để tránh 2 lớp box lồng nhau. Background giữ trong suốt để
+ *     parent .frame-row định màu nền.
+ * ============================================================ */
+.media-container {
+  background: var(--media-preview-bg);
+  border: 2px solid var(--pixel-border-outer);
+  box-shadow: inset 0 0 0 1px var(--pixel-border-inner);
+  border-radius: 0;
+  /* Stretch full aspect-wrap để cân với .frame-text-editor-wrap bên phải.
+     Ảnh bên trong dùng object-fit: contain (đã có sẵn) để không bị méo. */
+  width: 100%;
+  height: 100%;
+  min-height: 100%;
+  flex: 1 1 100%;
+}
+
+/* Aspect wrapper cũng phải stretch full để media-container nhận height đầy đủ */
+.media-aspect-wrap {
+  width: 100%;
+  height: 100%;
+  flex: 1 1 100%;
+}
+
+.frame-media {
+  background: transparent;
+  border: none;
+  border-right: 3px solid var(--pixel-border-outer);
+  box-shadow: 1px 0 0 var(--pixel-border-inner);
+  padding: 6px;
+  /* Đảm bảo column flex stretch full chiều dọc của .frame-row */
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: stretch;
+}
+
+/* ============================================================
+ * 14. Editor frame-row — pixel border thay 1px subtle
+ *
+ * .frame-row là card scroll list (nhiều cái cùng lúc) → KHÔNG dùng rivets
+ * vì sẽ rối. Chỉ 2px outer border + offset block shadow để vẫn cảm giác
+ * pixel game nhưng đỡ visual noise.
+ *
+ * Active/processing/failed states giữ semantic màu nhưng đảo từ blur
+ * shadow → offset block + border accent đậm (đúng pixel-art rule).
+ * ============================================================ */
+
+.frame-row {
+  border: 2px solid var(--pixel-border-outer);
+  border-radius: 0;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.frame-row:hover {
+  border-color: var(--pixel-rivet);
+  box-shadow: var(--shadow-sm);
+  transform: none;
+  background: var(--surface-row-hover);
+}
+
+.frame-row.active {
+  border-color: var(--accent-primary);
+  background: var(--bg-elevated);
+  box-shadow:
+    inset 0 0 0 1px var(--accent-primary),
+    var(--shadow-sm);
+}
+
+/* Processing — đảo blur shadow sang offset block warning, viền vàng warning */
+.frame-row.processing {
+  border-color: var(--warning);
+  box-shadow:
+    inset 0 0 0 1px var(--warning),
+    2px 2px 0 var(--warning);
+  background: var(--bg-surface);
+}
+
+.frame-row.processing.active {
+  border-color: var(--warning);
+  background: var(--bg-elevated);
+  box-shadow:
+    inset 0 0 0 2px var(--warning),
+    2px 2px 0 var(--warning);
+}
+
+/* Failed — error red, không blur */
+.frame-row.failed {
+  border-color: var(--error);
+  box-shadow:
+    inset 0 0 0 1px var(--error),
+    2px 2px 0 var(--error);
+}
+
+/* ============================================================
+ * 15. Editor frame symmetry — text side mirror image side
+ *
+ * Trước fix:
+ *   .frame-media  padding 6px
+ *   .frame-text   padding 12px 14px 14px  ← lệch, có khung trống bao quanh
+ *
+ * Sau fix:
+ *   Cả 2 cột cùng padding 6px. Textarea bên phải fill kín
+ *   .frame-text-editor-wrap → đối xứng visually với image bên trái.
+ * ============================================================ */
+
+.frame-text {
+  padding: 6px;
+}
+
+.frame-text-editor-wrap {
+  height: 100%;
+  /* Sunken pixel border quanh wrap để mirror media-container bên trái.
+     Background giữ var(--bg-input) để cảm giác "depressed" như nút bị nhấn. */
+  background: var(--bg-input);
+  border: 2px solid var(--pixel-border-outer);
+  box-shadow:
+    inset 1px 1px 0 rgba(0, 0, 0, 0.35),
+    inset -1px -1px 0 var(--pixel-border-inner);
+}
+
+/* Textarea bên trong fill kín wrap, không có border riêng (border của wrap đã đảm nhiệm)
+   để tránh chồng 2 lớp border. Section 5 sunken inputs có thể vẫn match — ưu tiên rule
+   chung của pixel-game-ui.css (selector cụ thể hơn ở đây) thông qua context cha. */
+.frame-text-editor-wrap > textarea,
+.frame-text-editor-wrap textarea {
+  width: 100%;
+  height: 100%;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  padding: 8px 10px;
+  resize: none;
+}
+
+/* Frame status note — pill nhỏ trên top-right của text side. Hiện border 14px
+   radius (cong) → break pixel rule. Force vuông + offset block.
+   KEEP !important trên border-width/border-style: variants .error/.warn (spec 0,2,0)
+   trong 07-editor.css set `border: 1px solid rgba(...)` shorthand sẽ override các sub-prop
+   border-width/style cùng specificity — bỏ !important sẽ làm border tụt về 1px. */
+.frame-status-note {
+  border-radius: 0;
+  border-width: 2px !important;
+  border-style: solid !important;
+  box-shadow: 1px 1px 0 var(--pixel-border-outer);
+}
+
+/* ============================================================
+ * 16. Ribbon / titlebar / toolbar — unify, anti-jump, declutter
+ *
+ * Vấn đề trước fix:
+ *  - .ribbon-tab.active border-left 2px + padding-left 7px → tab active
+ *    width != tab thường → mỗi lần đổi tab → reflow 1-2px
+ *  - .ribbon-panel min-height 58px → khi tab có ít button → height nhảy
+ *  - .ribbon-button (46px) vs .ribbon-button--wide (64px) vs --run/view/close
+ *    (36px) → 3 size khác nhau, không nhất quán
+ *  - 3 size icon (11/14/15/16px) trong cùng ribbon
+ *  - Label 9px dưới icon ribbon-button → quá nhỏ, khó đọc, thừa
+ *
+ * Fix:
+ *  - Tab active: dùng background fill + border-bottom 2px (không thay đổi
+ *    width). Width tab giữ cố định nhờ padding 0 8px ở mọi state.
+ *  - ribbon-panel: HEIGHT cố định 56px (không min-height) → never reflow
+ *  - Tất cả icon ribbon: 16px (kể cả tab) → 1 size duy nhất
+ *  - Tất cả button ribbon: 44px width fixed → 1 size duy nhất
+ *  - Bỏ label 9px → button thành icon-only, dùng tooltip (title attribute
+ *    đã có sẵn ở component, không touch markup)
+ *  - Text inside ribbon-tab giữ kích thước normal 12px, không tracking ép
+ * ============================================================ */
+
+/* Ribbon shell — height fixed, không min-height */
+.ribbon-shell {
+  border-bottom: 2px solid var(--pixel-border-outer);
+}
+
+/* Tab strip — 1 row only, height fixed */
+.ribbon-tab-strip {
+  height: 32px;
+  min-height: 32px;
+  align-items: center;
+  border-bottom: 2px solid var(--pixel-border-outer);
+}
+
+.ribbon-tabs {
+  height: 32px;
+  min-height: 32px;
+  align-items: center;
+  gap: 1px;
+}
+
+/* Tab — fixed padding ALL states (anti-jump). Active dùng fill, không
+   border-left (tránh 2px width shift). */
+.ribbon-tab {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 12px;          /* ALL states padding 0 12px */
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  border: none;
+  border-bottom: 2px solid transparent; /* placeholder để tránh jump */
+  background: transparent;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ribbon-tab:hover:not(.active) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.ribbon-tab.active {
+  /* KHÔNG đổi width, KHÔNG border-left + padding-left */
+  padding: 0 12px;
+  border-left: none;
+  background: var(--accent-primary);
+  border-bottom: 2px solid var(--accent-primary);
+  color: var(--text-on-accent);
+}
+
+.ribbon-tab svg,
+.ribbon-tab .ribbon-tab-icon {
+  width: 14px;
+  height: 14px;
+  opacity: 1;
+}
+
+.ribbon-tab.active svg {
+  color: var(--text-on-accent);
+}
+
+/* Ribbon panel — HEIGHT FIXED. Never min-height. */
+.ribbon-panel {
+  height: 56px;
+  min-height: 56px;
+  max-height: 56px;
+  padding: 0 12px;
+  align-items: center;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: var(--bg-input) !important;
+  border-bottom: 1px solid var(--pixel-border-inner);
+}
+
+.ribbon-panel-content,
+.ribbon-panel-fixed {
+  align-items: center;
+  height: 100%;
+  flex-wrap: nowrap;
+}
+
+.ribbon-panel-fixed {
+  border-left: 2px solid var(--pixel-border-inner);
+  margin-left: 8px;
+  padding-left: 8px;
+}
+
+/* Ribbon group — height auto fit panel, no min-height.
+   Không dùng vertical divider giữa nhóm (Home tab có vách ngăn cạnh Lưu/Nhập ảnh
+   gây cảm giác bị chia vụn). Dùng spacing đều thay vì line decoration. */
+.ribbon-group {
+  height: 100%;
+  min-height: 0;
+  padding: 0 4px 0 0;
+  border-right: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.ribbon-group:last-child {
+  border-right: none;
+}
+
+.ribbon-group--guided {
+  gap: 8px;
+}
+
+/* Bỏ ribbon-group-intro / ribbon-group-label — chiếm chỗ thừa */
+.ribbon-group-intro {
+  display: none;
+}
+
+.ribbon-group-label {
+  display: none;
+}
+
+.ribbon-group-kicker {
+  display: none;
+}
+
+/* Ribbon button — UNIFIED 44px x 40px, ICON ONLY (label ẩn) */
+.ribbon-button {
+  width: 44px;
+  min-width: 44px;
+  max-width: 44px;
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  padding: 0;
+  display: inline-flex;
+  flex-direction: row;     /* row, không column nữa */
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  border: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+/* Bỏ label text trong ribbon-button — dùng tooltip (title) */
+.ribbon-button > span {
+  display: none;
+}
+
+/* Ribbon button --wide cũng cùng size 44px (không cần nới ra 64px) */
+.ribbon-button--wide {
+  width: 44px;
+  min-width: 44px;
+  max-width: 44px;
+}
+
+/* Tất cả icon trong ribbon-button: 16px duy nhất */
+.ribbon-button svg,
+.ribbon-button .ribbon-btn-icon {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  opacity: 1;
+}
+
+.ribbon-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--pixel-border-inner);
+  transform: none;
+}
+
+.ribbon-button.active,
+.ribbon-button.primary-accent {
+  color: var(--accent-primary) !important;
+  background: var(--surface-accent-soft) !important;
+  border-color: var(--accent-primary) !important;
+}
+
+.ribbon-button:disabled {
+  opacity: 0.4;
+  background: transparent;
+  border-color: transparent;
+}
+
+/* --run / --view / --close trong fixed panel: cùng size 36x36 (icon-only đã có sẵn) */
+.ribbon-button--run,
+.ribbon-button--view,
+.ribbon-button--close {
+  width: 36px;
+  min-width: 36px;
+  max-width: 36px;
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
+  padding: 0;
+  border: 2px solid var(--pixel-border-outer);
+  border-radius: 0;
+}
+
+.ribbon-button--run svg,
+.ribbon-button--view svg,
+.ribbon-button--close svg {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.ribbon-button--run {
+  background: var(--accent-primary);
+  color: var(--text-on-accent) !important;
+}
+
+.ribbon-button--run:hover:not(:disabled) {
+  background: var(--accent-hover) !important;
+}
+
+.ribbon-button--view {
+  background: var(--bg-elevated);
+  color: var(--text-primary) !important;
+}
+
+.ribbon-button--close {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary) !important;
+}
+
+.ribbon-button--close:hover:not(:disabled) {
+  background: var(--error) !important;
+  color: #fff !important;
+  border-color: var(--error) !important;
+  transform: none;
+}
+
+.ribbon-button--close:active:not(:disabled) {
+  transform: translate(1px, 1px);
+}
+
+/* --bottom buttons (run all, render video) */
+.ribbon-button--bottom {
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 2px solid var(--pixel-border-outer);
+  border-radius: 0;
+}
+
+.ribbon-button--bottom .ribbon-btn-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.ribbon-actions--bottom {
+  height: 100%;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Titlebar quick actions — đồng bộ với ribbon */
+.titlebar-quick-actions {
+  height: 100%;
+  align-items: center;
+  gap: 1px;
+  padding: 0 6px;
+  border-color: var(--pixel-border-inner);
+  border-left-width: 2px;
+  border-right-width: 2px;
+}
+
+.titlebar-icon-btn {
+  width: 32px;
+  min-width: 32px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.titlebar-icon-btn svg {
+  width: 14px;
+  height: 14px;
+  opacity: 1;
+}
+
+.titlebar-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--pixel-border-inner);
+}
+
+.titlebar-icon-btn--close:hover:not(:disabled) {
+  background: var(--error);
+  color: #fff;
+  border-color: var(--error);
+  transform: none;
+}
+
+.titlebar-icon-btn--close:active:not(:disabled) {
+  transform: translate(1px, 1px);
+}
+
+.titlebar-divider,
+.ribbon-bottom-divider {
+  width: 2px;
+  background: var(--pixel-border-inner) !important;
+  height: 18px;
+  margin: 0 4px;
+}
+
+/* Generator giant + render-video-giant + run-all-giant: cùng pixel button */
+.generator-giant-btn,
+.render-video-giant-btn,
+.run-all-giant-btn {
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
+  background-image: none;
+  border-radius: 0;
+  border: 2px solid var(--pixel-border-outer);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  box-shadow: var(--emboss-up);
+  transition: none;
+  transform: none;
+}
+
+.generator-giant-btn:hover:not(:disabled),
+.render-video-giant-btn:hover:not(:disabled),
+.run-all-giant-btn:hover:not(:disabled) {
+  transform: none;
+  box-shadow: var(--emboss-up);
+}
+
+.generator-giant-btn:active:not(:disabled),
+.render-video-giant-btn:active:not(:disabled),
+.run-all-giant-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: var(--emboss-down) !important;
+}
+
+.run-all-giant-btn {
+  background: var(--success);
+  color: #fff;
+}
+
+.render-video-giant-btn {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+/* ============================================================
+ * 18. Text weight — phân cấp 3 tầng (body / heading / label)
+ *
+ * Pixel-art UI cần text đậm để không chìm vào surface, NHƯNG nếu
+ * khóa cứng body 600 thì heading 800 chỉ chênh 200 → mất tương phản
+ * phân cấp. Cách dùng: bump heading/button/label đậm rõ; body bám
+ * 500 (medium) — vẫn đậm hơn 400 mặc định nhưng còn chỗ cho heading
+ * vươn cao.
+ *
+ * KHÔNG khóa font-weight trên div/span/p/li nữa — caption/hint vẫn
+ * có thể nhẹ hơn khi cần. Tận dụng :where() để giữ specificity 0,
+ * dễ override ở component cụ thể mà không cần !important.
+ *
+ * Lưu ý: IBM Plex Sans variable font có 500/600/700/800, weight nào
+ * cũng render dấu tiếng Việt mượt.
+ * ============================================================ */
+
+/* Body baseline — medium thay vì regular, KHÔNG !important để component
+   có thể giảm xuống cho caption/hint khi cần. */
+body {
+  font-weight: 500;
+}
+
+/* Heading + giant button — đậm rõ để có "punch" trên surface pixel */
+.btn-primary,
+.btn-danger,
+.generator-giant-btn,
+.run-all-giant-btn,
+.render-video-giant-btn,
+.primary-button,
+.card-title,
+.brand-title,
+.recent-section-title,
+.ui-title-section,
+.modal-header h2,
+.download-crop-header--toolbar h2,
+.ai-settings-header h3,
+.settings-section-head h3,
+h1,
+h2,
+h3,
+h4 {
+  font-weight: 800 !important;
+}
+
+/* Button + tab + label — semibold-bold (chênh 1 bậc với heading 800) */
+.btn,
+.btn-secondary,
+.secondary-button,
+.nav-button,
+.tab,
+.ui-kicker,
+.ui-meta-pill,
+.ui-badge,
+.tool-row-badge,
+.ribbon-tab,
+.ribbon-button,
+.ribbon-button--bottom,
+.titlebar-icon-btn,
+.input-label,
+.input-group-modern label,
+.status-indicator,
+.frame-status-note {
+  font-weight: 700;
+}
+
+/* Pixel tooltip cũng đậm rõ */
+[data-tooltip]:where(
+  .ribbon-button,
+  .ribbon-button--run,
+  .ribbon-button--view,
+  .ribbon-button--close,
+  .ribbon-button--bottom,
+  .titlebar-icon-btn,
+  .ribbon-tab,
+  .generator-giant-btn,
+  .run-all-giant-btn,
+  .render-video-giant-btn
+)::after {
+  font-weight: 800 !important;
+}
+
+/* ============================================================
+ * 17. Pixel game tooltip — bong bóng pixel cho ribbon/titlebar buttons
+ *
+ * Cơ chế: đọc attr(data-tooltip) từ button, render bằng pseudo ::after.
+ * - Dùng data-tooltip (KHÔNG dùng title) để tránh native OS tooltip pop
+ *   chồng lên sau ~500ms. Component giữ aria-label riêng cho screen reader.
+ * - Chỉ áp lên element CÓ data-tooltip → :where() match selector class
+ * - Hiện sau 150ms delay (đủ tránh chớp khi vô tình vuốt qua, không lề mề)
+ * - Style: pixel border 2px outer + 1px inner highlight + offset shadow
+ * - Mũi tên (tail) vẽ bằng pseudo ::before
+ * - Tooltip KHÔNG uppercase: nội dung có thể là câu tiếng Việt có dấu
+ *   ("Lưu project (Ctrl/Cmd+S)") → chữ HOA khó đọc.
+ * ============================================================ */
+
+[data-tooltip]:where(
+  .ribbon-button,
+  .ribbon-button--run,
+  .ribbon-button--view,
+  .ribbon-button--close,
+  .ribbon-button--bottom,
+  .titlebar-icon-btn,
+  .ribbon-tab,
+  .generator-giant-btn,
+  .run-all-giant-btn,
+  .render-video-giant-btn
+) {
+  position: relative;
+}
+
+[data-tooltip]:where(
+  .ribbon-button,
+  .ribbon-button--run,
+  .ribbon-button--view,
+  .ribbon-button--close,
+  .ribbon-button--bottom,
+  .titlebar-icon-btn,
+  .ribbon-tab,
+  .generator-giant-btn,
+  .run-all-giant-btn,
+  .render-video-giant-btn
+)::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 10px;
+  background: var(--pixel-parchment);
+  color: var(--text-primary);
+  border: 2px solid var(--pixel-border-outer);
+  box-shadow:
+    inset 0 0 0 1px var(--pixel-border-inner),
+    2px 2px 0 var(--pixel-border-outer);
+  font-family: var(--font-pixel);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  max-width: 240px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 80ms ease-out,
+    visibility 80ms;
+  transition-delay: 150ms;
+  z-index: 10000;
+}
+
+/* Mũi tên tail trỏ lên button — vẽ bằng pseudo ::before của tooltip wrapper */
+[data-tooltip]:where(
+  .ribbon-button,
+  .ribbon-button--run,
+  .ribbon-button--view,
+  .ribbon-button--close,
+  .ribbon-button--bottom,
+  .titlebar-icon-btn,
+  .ribbon-tab,
+  .generator-giant-btn,
+  .run-all-giant-btn,
+  .render-video-giant-btn
+)::before {
+  content: "";
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-bottom: 6px solid var(--pixel-border-outer);
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 80ms ease-out,
+    visibility 80ms;
+  transition-delay: 150ms;
+  z-index: 10001;
+}
+
+/* Hiện tooltip khi hover hoặc focus-visible */
+[data-tooltip]:where(
+  .ribbon-button,
+  .ribbon-button--run,
+  .ribbon-button--view,
+  .ribbon-button--close,
+  .ribbon-button--bottom,
+  .titlebar-icon-btn,
+  .ribbon-tab,
+  .generator-giant-btn,
+  .run-all-giant-btn,
+  .render-video-giant-btn
+):hover::after,
+[data-tooltip]:where(
+  .ribbon-button,
+  .ribbon-button--run,
+  .ribbon-button--view,
+  .ribbon-button--close,
+  .ribbon-button--bottom,
+  .titlebar-icon-btn,
+  .ribbon-tab,
+  .generator-giant-btn,
+  .run-all-giant-btn,
+  .render-video-giant-btn
+):focus-visible::after,
+[data-tooltip]:where(
+  .ribbon-button,
+  .ribbon-button--run,
+  .ribbon-button--view,
+  .ribbon-button--close,
+  .ribbon-button--bottom,
+  .titlebar-icon-btn,
+  .ribbon-tab,
+  .generator-giant-btn,
+  .run-all-giant-btn,
+  .render-video-giant-btn
+):hover::before,
+[data-tooltip]:where(
+  .ribbon-button,
+  .ribbon-button--run,
+  .ribbon-button--view,
+  .ribbon-button--close,
+  .ribbon-button--bottom,
+  .titlebar-icon-btn,
+  .ribbon-tab,
+  .generator-giant-btn,
+  .run-all-giant-btn,
+  .render-video-giant-btn
+):focus-visible::before {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* Ribbon-tab tooltip nằm ở dưới (top: 100%+8px ok), nhưng titlebar-icon-btn ở
+   thanh trên cùng nên cũng nằm dưới — hoạt động đúng theo default. */
+
+/* Reduced motion: bỏ delay, tooltip hiện ngay */
+@media (prefers-reduced-motion: reduce) {
+  [data-tooltip]:where(
+    .ribbon-button,
+    .ribbon-button--run,
+    .ribbon-button--view,
+    .ribbon-button--close,
+    .ribbon-button--bottom,
+    .titlebar-icon-btn,
+    .ribbon-tab,
+    .generator-giant-btn,
+    .run-all-giant-btn,
+    .render-video-giant-btn
+  )::after,
+  [data-tooltip]:where(
+    .ribbon-button,
+    .ribbon-button--run,
+    .ribbon-button--view,
+    .ribbon-button--close,
+    .ribbon-button--bottom,
+    .titlebar-icon-btn,
+    .ribbon-tab,
+    .generator-giant-btn,
+    .run-all-giant-btn,
+    .render-video-giant-btn
+  )::before {
+    transition: none !important;
+  }
+}
+
+/* ============================================================
+ * 13. Pixel font legibility — bump weight + size
+ *
+ * Handjet là variable font, default weight 400 → quá mảnh trên màn hình
+ * thường. Bump lên 700 + text-shadow nhẹ để có "punch", dễ đọc hơn.
+ * Áp thêm cho toàn bộ heading/button/label/tab đã được mark pixel.
+ * ============================================================ */
+
+/* Heading + button + label dùng pixel font — bump weight 700 */
+.btn,
+.btn-primary,
+.btn-secondary,
+.btn-danger,
+.generator-giant-btn,
+.run-all-giant-btn,
+.primary-button,
+.secondary-button,
+.nav-button,
+.tab,
+.card-title,
+.brand-title,
+.recent-section-title,
+.ui-title-section,
+.ui-kicker,
+.section-label,
+.modal-header h2,
+.download-crop-header--toolbar h2,
+.ai-settings-header h3,
+.settings-section-head h3,
+.tts-legend,
+.render-settings-title,
+.action-card-hero .card-body-center h3,
+.tool-row-title,
+.info-name,
+.titlebar-logo,
+.input-label,
+.input-group-modern label,
+.ui-meta-pill,
+.ui-badge,
+.tool-row-badge,
+.exit-btn-minimal,
+.download-crop-side-title,
+h1, h2, h3, h4,
+h1[class], h2[class], h3[class], h4[class] {
+  font-weight: 700;
+}
+
+/* Bump size 1 bậc cho heading + button — pixel font đọc nhỏ hơn sans
+   cùng px nên cần size cao hơn 1-2px để cân bằng. */
+.btn-sm {
+  font-size: 13px;
+}
+
+.btn-md,
+.btn,
+.primary-button,
+.secondary-button,
+.nav-button {
+  font-size: 15px;
+}
+
+.btn-lg,
+.generator-giant-btn,
+.run-all-giant-btn {
+  font-size: 17px;
+}
+
+.tab {
+  font-size: 13px;
+}
+
+.card-title,
+.tool-row-title,
+.info-name {
+  font-size: 16px;
+}
+
+.brand-title,
+.recent-section-title,
+.ui-title-section {
+  font-size: 22px;
+}
+
+.modal-header h2,
+.download-crop-header--toolbar h2,
+.ai-settings-header h3,
+.settings-section-head h3 {
+  font-size: 18px;
+}
+
+.ui-kicker,
+.ui-meta-pill,
+.ui-badge,
+.tool-row-badge {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Text-shadow nhẹ cho heading lớn — tạo độ punch trên surface stone/midnight.
+   Light mode dùng warm-charcoal shadow, dark mode dùng đen đặc. */
+.brand-title,
+.recent-section-title,
+.ui-title-section,
+.card-title,
+.modal-header h2,
+.download-crop-header--toolbar h2,
+.action-card-hero .card-body-center h3 {
+  text-shadow: 1px 1px 0 var(--pixel-border-outer);
+}
+
+/* Heading siêu lớn → 2px shadow để có chiều sâu */
+.brand-title,
+.recent-section-title {
+  text-shadow: 2px 2px 0 var(--pixel-border-outer);
+}

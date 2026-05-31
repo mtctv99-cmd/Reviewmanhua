@@ -4,6 +4,14 @@
  * 8 file 0*-*.css (split theo line range, KHÔNG phân loại lại) để giữ
  * nguyên thứ tự khai báo cũ. Chỉnh sửa ở từng file con; thêm import mới
  * thì cộng vào cuối nhóm tương ứng.
+ *
+ * Thử nghiệm @layer (May 2026): wrap pixel-theme + pixel-game vào @layer
+ * pixel-base / pixel-game đã FAIL vì @layer ĐẢO precedence của !important
+ * (earlier layer wins). Một số rule trong base (vd 07-editor.css
+ * .ribbon-tab svg / .ribbon-button svg !important) vốn được pixel-game
+ * !important thắng bằng source order, sau khi vào layer thì base lại
+ * thắng → ribbon icon thu về 11/14px thay vì 14/16px. Đã rollback,
+ * giữ source-order cascade cũ.
  * ===================================================================== */
 
 /* Tokens + theme overrides + scale (load đầu, các file dưới phụ thuộc) */

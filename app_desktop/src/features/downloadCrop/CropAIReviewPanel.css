@@ -190,6 +190,9 @@
 }
 
 .crop-ai-review-excluded-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 2px 8px;
   background: var(--warning-bg);
   border: 1px solid var(--warning-border);
@@ -250,27 +253,6 @@
   color: var(--text-primary);
 }
 
-/* Inline progress bar — hiện khi AI suggest đang chạy */
-.crop-ai-progress-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 16px;
-  background: var(--surface-accent-soft);
-  border-bottom: 1px solid var(--border-subtle);
-  animation: crop-ai-progress-pulse 1.5s ease-in-out infinite;
-}
-
-@keyframes crop-ai-progress-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.7; }
-}
-
-.crop-ai-progress-text {
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-}
-
 /* Confidence label color theo tier — tránh hardcode hex trong .tsx */
 .crop-ai-review-excluded-confidence.is-high {
   color: var(--success);
@@ -282,4 +264,101 @@
 
 .crop-ai-review-excluded-confidence.is-low {
   color: var(--error);
+}
+
+/* ============================================================
+ * Drawer mode — panel trượt từ phải, không che vùng canvas khi
+ * đóng. Overlay backdrop nhẹ để vùng cắt vẫn nhìn thấy được.
+ * ============================================================ */
+
+.crop-ai-review-drawer-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.18);
+  z-index: 50;
+  animation: crop-ai-fade-in var(--duration-fast) var(--ease-out);
+}
+
+.crop-ai-review-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(420px, 92%);
+  z-index: 51;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated);
+  border-left: 1px solid var(--border-default);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.32);
+  overflow: hidden;
+  animation: crop-ai-slide-in var(--duration-base) var(--ease-out);
+}
+
+/* Khi ở chế độ drawer, panel bên trong reset margin/border */
+.crop-ai-review-drawer .crop-ai-review-panel {
+  flex: 1;
+  margin-bottom: 0;
+  border: none;
+  border-radius: 0;
+  overflow-y: auto;
+}
+
+.crop-ai-review-drawer-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+  z-index: 52;
+  transition: background var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.crop-ai-review-drawer-close:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+@keyframes crop-ai-slide-in {
+  from {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes crop-ai-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crop-ai-review-drawer,
+  .crop-ai-review-drawer-overlay {
+    animation: none;
+  }
+}
+
+/* Mobile: drawer chiếm full width */
+@media (max-width: 768px) {
+  .crop-ai-review-drawer {
+    width: 100%;
+  }
 }

@@ -1,4 +1,5 @@
 import { type JSX } from "react";
+import { Warning, X } from "@phosphor-icons/react";
 
 import type { CropSuggestionResult } from "./downloadCropShared";
 
@@ -36,7 +37,27 @@ export function CropAIReviewPanel({
   };
 
   return (
-    <div className="crop-ai-review-panel">
+    <>
+      <div
+        className="crop-ai-review-drawer-overlay"
+        role="presentation"
+        onClick={onDismiss}
+      />
+      <div
+        className="crop-ai-review-drawer"
+        role="dialog"
+        aria-modal="false"
+        aria-label="Gợi ý cắt AI"
+      >
+        <button
+          type="button"
+          className="crop-ai-review-drawer-close"
+          onClick={onDismiss}
+          aria-label="Đóng bảng gợi ý"
+        >
+          <X size={16} weight="regular" />
+        </button>
+        <div className="crop-ai-review-panel">
       <div className="crop-ai-review-header">
         <h3 className="crop-ai-review-title">Gợi ý AI</h3>
         <div className="crop-ai-review-tiers">
@@ -128,7 +149,10 @@ export function CropAIReviewPanel({
                         {getConfidenceLabel(confidence)} ({Math.round(confidence * 100)}%)
                       </div>
                       {isUnsure && (
-                        <div className="crop-ai-review-excluded-badge">⚠️ Chưa chắc</div>
+                        <div className="crop-ai-review-excluded-badge">
+                          <Warning size={12} weight="regular" aria-hidden />
+                          Chưa chắc
+                        </div>
                       )}
                     </div>
                   );
@@ -164,6 +188,8 @@ export function CropAIReviewPanel({
           </div>
         </div>
       )}
-    </div>
+        </div>
+      </div>
+    </>
   );
 }

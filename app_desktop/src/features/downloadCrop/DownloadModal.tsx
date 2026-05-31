@@ -610,36 +610,6 @@ export function DownloadModal({
     seriesBusyState === "deleting";
   const missingSeriesSelection = !showCreateSeries && !selectedSeriesId;
   const startDisabled = controlsDisabled || missingSeriesSelection;
-  const selectedSeriesStatusLabel = !selectedSeries
-    ? "Chưa chọn"
-    : selectedSeries.status === "ready"
-      ? "Sẵn sàng tải tiếp"
-      : selectedSeries.status === "needs_link_update"
-        ? "Cần cập nhật link"
-        : "Đang lỗi";
-  const selectedSeriesStatusTone = !selectedSeries
-    ? "idle"
-    : selectedSeries.status === "ready"
-      ? "ready"
-      : "warning";
-  const detailTitle = showCreateSeries
-    ? "Tạo truyện mới"
-    : selectedSeries?.name || "Chọn truyện để tải tiếp";
-  const detailDescription = showCreateSeries
-    ? "Lưu truyện một lần rồi những lần sau chỉ cần chọn truyện và tải tiếp."
-    : selectedSeries
-      ? "Tool sẽ tự dùng link kế tiếp đã lưu và nhắc bạn khi cần cập nhật link."
-      : "Chọn một truyện ở cột bên trái hoặc tạo truyện mới để bắt đầu.";
-  const historyDescription = showCreateSeries
-    ? "Lịch sử chap sẽ xuất hiện sau khi bạn lưu truyện và tải lần đầu."
-    : selectedSeries
-      ? "Danh sách chap đã tải của truyện này."
-      : "Chọn một truyện để xem lịch sử chap và link nguồn.";
-  const selectedSeriesMeta = selectedSeries
-    ? `${selectedSeries.chapter_count} chap • ${selectedSeriesStatusLabel}`
-    : seriesList.length
-      ? "Chưa chọn truyện cũ"
-      : "Chưa có truyện đã lưu";
   const isHappymhUrl =
     sourceUrl.toLowerCase().includes("happymh") ||
     (selectedSeries?.next_url || "").toLowerCase().includes("happymh") ||
@@ -790,36 +760,6 @@ export function DownloadModal({
                 </div>
               ) : null}
 
-              <div className="download-series-toolbar" style={{ display: 'none' }}>
-                <div className="download-series-toolbar-actions">
-                  <Button
-                    type="button"
-                    variant={showCreateSeries ? "primary" : "secondary"}
-                    onClick={activateCreateSeries}
-                    disabled={controlsDisabled}
-                  >
-                    Truyện mới
-                  </Button>
-                  <Button
-                    type="button"
-                    variant={!showCreateSeries && selectedSeries ? "primary" : "ghost"}
-                    onClick={() => setShowSeriesPicker(true)}
-                    disabled={controlsDisabled || seriesList.length === 0}
-                  >
-                    Chọn truyện cũ
-                  </Button>
-                </div>
-                <div className={`download-series-current ${showCreateSeries ? "is-create" : ""}`}>
-                  <span className="download-series-current-label">
-                    {showCreateSeries ? "Đang tạo mới" : "Truyện đang chọn"}
-                  </span>
-                  <strong className="download-series-current-title">
-                    {showCreateSeries ? "Tạo truyện mới" : selectedSeries?.name || "Chưa chọn truyện cũ"}
-                  </strong>
-                  <span className="download-series-current-meta">{showCreateSeries ? "Lưu một lần để dùng lại về sau." : selectedSeriesMeta}</span>
-                </div>
-              </div>
-
               {/* Form Stack (NEW) */}
               <div className="download-form-container">
                 <div className="download-form-stack">
@@ -900,7 +840,7 @@ export function DownloadModal({
 
                       <div className="download-form-actions-split">
                         <div className="download-form-row">
-                          <label htmlFor="download-modal-chapter-count" style={{ display: 'inline-block', marginRight: '8px' }}>Tải thêm</label>
+                          <label htmlFor="download-modal-chapter-count">Tải thêm</label>
                           <input
                             id="download-modal-chapter-count"
                             type="number"
@@ -913,14 +853,13 @@ export function DownloadModal({
                             }}
                             disabled={missingSeriesSelection}
                             title="1–50 chap"
-                            style={{ width: "80px" }}
                           />
-                          <span className="download-form-hint" aria-hidden="true" style={{ marginLeft: '8px' }}>
+                          <span className="download-form-hint" aria-hidden="true">
                             / 50 chap tối đa
                           </span>
                         </div>
 
-                        <div className="download-form-actions-left" style={{ display: 'flex', gap: '8px' }}>
+                        <div className="download-form-actions-left">
                           {!showCreateSeries && selectedSeries ? (
                             <>
                               <Button
@@ -946,10 +885,10 @@ export function DownloadModal({
                     </div>
 
                     {/* Advanced Options */}
-                    <details className="download-advanced" style={{ marginTop: '16px' }}>
-                      <summary className="download-advanced-summary" style={{ cursor: 'pointer', padding: '8px 0', borderTop: '1px solid var(--border-subtle)' }}>Tùy chọn nâng cao</summary>
-                      <div className="download-advanced-body" style={{ padding: '8px 0', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                        <label className="download-crop-toggle" style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                    <details className="download-advanced">
+                      <summary className="download-advanced-summary">Tùy chọn nâng cao</summary>
+                      <div className="download-advanced-body">
+                        <label className="download-crop-toggle">
                           <input
                             type="checkbox"
                             checked={headless}
@@ -958,7 +897,7 @@ export function DownloadModal({
                           <span>Trình duyệt headless</span>
                         </label>
 
-                        <label className="download-crop-toggle" style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                        <label className="download-crop-toggle">
                           <input
                             type="checkbox"
                             checked={allowUrlIncrement}
@@ -967,7 +906,7 @@ export function DownloadModal({
                           <span>Tự tăng số chương trong URL</span>
                         </label>
 
-                        <div className="input-group-modern" style={{ marginTop: '8px' }}>
+                        <div className="input-group-modern">
                           <label htmlFor="download-happymh-cookie">
                             Cookie HappyMH (tùy chọn)
                           </label>
@@ -995,7 +934,7 @@ export function DownloadModal({
                     </details>
 
                     {/* Primary Actions */}
-                    <div className="download-form-actions" style={{ display: 'flex', gap: '12px', marginTop: '24px' }}>
+                    <div className="download-form-actions">
                       <Button
                         type="button"
                         variant="primary"
@@ -1011,7 +950,7 @@ export function DownloadModal({
                     </div>
 
                     {/* Session Info */}
-                    <div className="download-session-strip" aria-label="Chi tiết phiên" style={{ marginTop: '16px', fontSize: 'var(--text-xs)', color: 'var(--text-tertiary)', display: 'flex', gap: '16px' }}>
+                    <div className="download-session-strip" aria-label="Chi tiết phiên">
                       <span>
                         <strong>Phiên:</strong> <code>{session.session_id}</code>
                       </span>
@@ -1022,47 +961,43 @@ export function DownloadModal({
 
                     {/* Download Progress */}
                     {busyState === "download" && liveDownloadProgress ? (
-                      <div className="download-progress-container" role="status" aria-live="polite" style={{ marginTop: '24px' }}>
-                        <div className="download-progress-label" style={{ marginBottom: '8px' }}>{liveDownloadProgress.message}</div>
+                      <div className="download-progress-container" role="status" aria-live="polite">
+                        <div className="download-progress-label">{liveDownloadProgress.message}</div>
                         <div
                           className="download-progress-track"
                           role="progressbar"
                           aria-valuemin={0}
                           aria-valuemax={100}
                           aria-valuenow={Math.max(0, Math.min(100, liveDownloadProgress.percent ?? 0))}
-                          style={{ height: '8px', background: 'var(--bg-surface)', borderRadius: '4px', overflow: 'hidden' }}
                         >
                           <div
                             className="download-progress-fill"
                             style={{
-                              height: '100%',
-                              background: 'var(--accent-primary)',
-                              transition: 'width 0.3s ease',
                               width: `${Math.max(0, Math.min(100, liveDownloadProgress.percent ?? 0))}%`,
                             }}
                           />
                         </div>
-                        <p className="download-form-hint" style={{ marginTop: '8px' }}>Trình duyệt nền đang chạy.</p>
+                        <p className="download-form-hint">Trình duyệt nền đang chạy.</p>
                       </div>
                     ) : null}
 
                     {/* History */}
                     {!showCreateSeries && selectedSeries && selectedSeriesChapters.length > 0 ? (
-                      <div className="download-history-container" style={{ marginTop: '32px', borderTop: '1px solid var(--border-subtle)', paddingTop: '16px' }}>
-                        <div className="download-history-header" style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '16px' }}>
-                          <h4 style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--text-primary)' }}>Lịch sử tải chap</h4>
-                          <span className="download-history-count" style={{ fontSize: 'var(--text-xs)', background: 'var(--bg-surface)', padding: '2px 8px', borderRadius: '12px' }}>
+                      <div className="download-history-container">
+                        <div className="download-history-header">
+                          <h4>Lịch sử tải chap</h4>
+                          <span className="download-history-count">
                             {selectedSeriesChapters.length}
                           </span>
                         </div>
-                        <div className="download-history-list" style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '200px', overflowY: 'auto' }}>
+                        <div className="download-history-list">
                           {selectedSeriesChapters.map((chapter, idx) => (
-                            <div key={idx} className="download-history-row" style={{ display: 'flex', justifyContent: 'space-between', padding: '8px', background: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)' }}>
-                              <div className="download-history-row-main" style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                <span className="download-history-row-title" style={{ fontSize: 'var(--text-sm)', fontWeight: 500 }}>
+                            <div key={idx} className="download-history-row">
+                              <div className="download-history-row-main">
+                                <span className="download-history-row-title">
                                   {chapter.chapter_label}
                                 </span>
-                                <div className="download-history-row-meta" style={{ fontSize: 'var(--text-xs)', color: 'var(--text-tertiary)', display: 'flex', gap: '8px' }}>
+                                <div className="download-history-row-meta">
                                   <span>{formatChapterStatusLabel(chapter.status)}</span>
                                   <span>{formatHistoryTimestamp(chapter.created_at)}</span>
                                 </div>
@@ -1073,7 +1008,6 @@ export function DownloadModal({
                                   className="download-history-row-link"
                                   onClick={() => openExternalUrl(chapter.source_url!)}
                                   title="Mở link chương"
-                                  style={{ background: 'transparent', border: 'none', color: 'var(--accent-primary)', cursor: 'pointer' }}
                                 >
                                   Mở
                                 </button>
@@ -1088,24 +1022,24 @@ export function DownloadModal({
               </div>
             </>
           ) : phase === PHASE_AFTER && session ? (
-            <div className="download-after-container" style={{ padding: '32px', textAlign: 'center' }}>
-              <h3 style={{ fontSize: 'var(--text-xl)', marginBottom: '24px' }}>Tải xong!</h3>
-              <div className="download-after-stats" style={{ display: 'flex', justifyContent: 'center', gap: '32px', marginBottom: '32px' }}>
-                <div className="download-after-stat" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                  <strong style={{ fontSize: '2rem', color: 'var(--accent-primary)' }}>{session.downloaded_count}</strong>
-                  <span style={{ color: 'var(--text-secondary)' }}>Chap tải được</span>
+            <div className="download-after-container">
+              <h3>Tải xong!</h3>
+              <div className="download-after-stats">
+                <div className="download-after-stat">
+                  <strong>{session.downloaded_count}</strong>
+                  <span>Chap tải được</span>
                 </div>
-                <div className="download-after-stat" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                  <strong style={{ fontSize: '2rem', color: 'var(--accent-primary)' }}>
+                <div className="download-after-stat">
+                  <strong>
                     {typeof session.file_size_bytes === "number"
                       ? (session.file_size_bytes / 1024 / 1024).toFixed(1)
                       : "0.0"}
                   </strong>
-                  <span style={{ color: 'var(--text-secondary)' }}>MB</span>
+                  <span>MB</span>
                 </div>
               </div>
-              <p className="download-after-lead" style={{ marginBottom: '16px', color: 'var(--text-primary)' }}>Bạn muốn làm gì tiếp theo?</p>
-              <div className="download-after-actions" style={{ display: 'flex', justifyContent: 'center', gap: '16px' }}>
+              <p className="download-after-lead">Bạn muốn làm gì tiếp theo?</p>
+              <div className="download-after-actions">
                 <Button
                   type="button"
                   variant="primary"

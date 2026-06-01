@@ -423,7 +423,7 @@ class NarrationAgent:
         # Dual pipeline: chạy Scene Plan + Vision scene đầu song song
         # Vision scene đầu dùng analyze_frames (không cần Scene), Plan xong sẽ align
         MAX_BATCH = 5
-        pre_frames = [f for f in frames if f.index < MAX_BATCH]
+        pre_frames = frames[:MAX_BATCH]
         vision_pipeline: asyncio.Task | None = None
         plan_pipeline: asyncio.Task | None = None
 

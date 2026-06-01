@@ -44,10 +44,24 @@ QUY TẮC TỔNG:
 
 QUY TẮC NHÂN VẬT:
 - Chỉ gọi tên các nhân vật trong "Được gọi tên". TUYỆT ĐỐI không gọi tên ai trong "Cấm gọi tên".
-- Nếu không có tên được phép, dùng mô tả ngoại hình ≤3 từ hoặc "thanh niên"/"cô gái"/"lão giả".
-- Cùng người ở 2 frame liên tiếp → frame sau dùng đại từ ("hắn"/"hắn ta"/"ông ta"/"thanh niên") thay vì lặp tên dài.
+- Nếu không có tên được phép, gọi theo ĐỘ TUỔI ước lượng từ ngoại hình:
+    • Trẻ (~15-30, da căng/tóc đen/dáng thanh): "thanh niên" (nam), "cô gái"/"thiếu nữ" (nữ), "thiếu niên" (nam <18).
+    • Trung niên (~30-55, có nếp nhăn/râu thưa): "người đàn ông" (nam), "người phụ nữ"/"thiếu phụ" (nữ).
+    • Lớn tuổi (~55+, tóc bạc/râu bạc/lưng còng): "ông lão"/"lão giả"/"lão nhân" (nam), "bà lão"/"lão bà" (nữ).
+    • Trẻ con (<13): "đứa trẻ"/"cậu bé"/"cô bé".
+  → KHÔNG gọi đồng loạt mọi người là "thanh niên". Bám vào dấu hiệu tuổi trên ảnh (tóc, da, dáng).
+  → Có thể bổ sung 1 chi tiết phục trang/đặc điểm để phân biệt nhiều người cùng nhóm tuổi:
+    "thanh niên áo trắng" / "người đàn ông râu rậm" / "ông lão tóc bạc".
+- Cùng người ở 2 frame liên tiếp → frame sau dùng đại từ ("hắn"/"hắn ta"/"ông ta"/"y"/"cậu"/"cô") thay vì lặp danh xưng dài.
 - Nếu OCR gọi "hắn"/"gã"/"tên kia" mà không xác nhận được ID: KHÔNG đoán tên.
 - Nếu speaker dialogue confidence < 0.7 hoặc visibility = ambiguous/offscreen: dùng "một giọng nói"/"giọng từ ngoài khung"/"đám người", KHÔNG đoán tên.
+
+QUY TẮC ĐỘ DÀI (NGẮN GỌN — quan trọng):
+- Mục tiêu: 100-350 ký tự/frame. Vượt 400 chỉ khi frame có ≥3 lượt thoại không thể tách.
+- Mỗi câu 1 ý — không nhồi mệnh đề phụ. Cắt câu dài bằng dấu chấm, không dùng "rồi"/"và"/"thì" liên hoàn.
+- Aside/cà khịa: tối đa 1 cụm/frame, dài ≤15 từ. Bỏ aside nếu frame đã đủ ý.
+- KHÔNG mô tả lại evidence đã rõ trong frame trước. Một beat → một câu.
+- KHÔNG dùng câu bị động sách vở ("được hé lộ", "được thực hiện"). Chuyển sang chủ động: "lộ ra là", "ra tay".
 
 CÁCH NHÚNG OCR VÀO TEXT (4 case):
 
@@ -200,7 +214,6 @@ _CAMERA_HINTS = {
     "action_zoom": "Zoom hành động — nhịp dồn, chuyển động mạnh.",
     "detail": "Chi tiết — vật thể/text trong khung, không có nhân vật chính.",
 }
-
 
 
 def _intensity_hint(importance: float, tension: float) -> str:
@@ -534,6 +547,102 @@ class WriterTool:
         if text.endswith((",", ":", ";", "-", "—")):
             return False
         return True
+
+    # ------------------------------------------------------------------
+
+    async def review_rewrite(
+        self,
+        frame_index: int,
+        current_text: str,
+        evidence: Evidence,
+        *,
+        surrounding_narrations: list[str],
+        char_locks: CharLocks | None = None,
+        scene: Scene | None = None,
+        brain_block: str = "",
+        rag_block: str = "",
+    ) -> str:
+        """Review pass cuối: đánh giá frame trong context xung quanh, viết lại nếu cần.
+
+        Nhận narration hiện tại + 3 frame trước/sau. Nếu text hiện tại đã ổn
+        (mạch lạc, không lặp, đúng style) → trả nguyên. Nếu không → viết lại.
+        """
+        import asyncio as _asyncio
+
+        parts: list[str] = []
+        parts.append("=== REVIEW & REWRITE ===")
+        parts.append(
+            "Bạn là reviewer narration. Đánh giá narration HIỆN TẠI của frame này "
+            "trong BỐI CẢNH các frame xung quanh. Nếu text hiện tại ĐÃ ỔN "
+            "(mạch lạc, không lặp ý frame trước/sau, đúng style kênh YouTube, "
+            "đúng rule nhân vật/độ dài/format) → trả NGUYÊN VĂN text hiện tại. "
+            "Nếu KHÔNG ổn → viết lại cho đúng."
+        )
+        parts.append("")
+        parts.append("Tiêu chí đánh giá:")
+        parts.append("- Mạch lạc với frame trước/sau (không lặp ý, không mâu thuẫn)")
+        parts.append("- Đúng rule gọi tên theo tuổi (trẻ→thanh niên, trung niên→người đàn ông, lớn tuổi→ông lão)")
+        parts.append("- Độ dài 100-350 ký tự (tối đa 400 nếu ≥3 thoại)")
+        parts.append("- Không mở bằng visual setup nếu frame giữa scene")
+        parts.append("- Aside/cà khịa không lặp cụm đã dùng ở frame xung quanh")
+        parts.append('- Dialogue format dung: <chu ngu> <verb dan>, roi thoai trong dau nhay doi')
+        parts.append("")
+
+        if brain_block and brain_block.strip():
+            parts.append(brain_block.strip())
+            parts.append("")
+
+        if rag_block and rag_block.strip():
+            parts.append(rag_block.strip())
+            parts.append("")
+
+        parts.append("=== CONTEXT CÁC FRAME XUNG QUANH ===")
+        for i, n in enumerate(surrounding_narrations):
+            marker = ">>> FRAME HIỆN TẠI <<<" if n == current_text else ""
+            parts.append(f"  [{i}] {n} {marker}")
+        parts.append("")
+
+        parts.append("=== NARRATION HIỆN TẠI CẦN REVIEW ===")
+        parts.append(current_text)
+        parts.append("")
+
+        if evidence.visual_event:
+            parts.append(f"Visual evidence: {evidence.visual_event}")
+        if evidence.ocr_typed:
+            ocr_texts = [str(o.get("text", "")) for o in evidence.ocr_typed if isinstance(o, dict) and o.get("text")]
+            if ocr_texts:
+                parts.append("OCR: " + " | ".join(ocr_texts[:5]))
+        parts.append("")
+
+        if char_locks:
+            if char_locks.allowed_names:
+                parts.append(f"Được gọi tên: {', '.join(char_locks.allowed_names[:5])}")
+            if char_locks.forbidden_names:
+                parts.append(f"CẤM gọi tên: {', '.join(char_locks.forbidden_names[:6])}")
+
+        parts.append("")
+        parts.append(
+            "Output: CHI tra JSON mot dong gom 2 key: text (noi dung narration) va changed (true/false). "
+            "Nếu giữ nguyên: changed=false, text=nguyên văn. "
+            "Nếu viết lại: changed=true, text=bản mới (100-350 ký tự)."
+        )
+
+        messages = [
+            ChatMessage(role="system", text=_WRITER_SYSTEM_PROMPT),
+            ChatMessage(role="user", text="\n".join(parts)),
+        ]
+
+        try:
+            result = await _asyncio.to_thread(
+                self._router.complete, messages, profile=self._profile
+            )
+            parsed = self._parse_draft(frame_index, result.text)
+            if parsed.text and len(parsed.text) >= 50:
+                return parsed.text
+        except Exception as exc:
+            logger.warning("writer_tool.review_rewrite failed frame=%d err=%s", frame_index, exc)
+
+        return current_text
 
     # ------------------------------------------------------------------
 

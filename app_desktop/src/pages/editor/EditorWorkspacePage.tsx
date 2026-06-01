@@ -28,7 +28,6 @@ import type {
   EditorWorkspaceProps,
   Frame,
   FrameContextMenuState,
-  RibbonTab,
 } from "./editorTypes";
 import { useFrameAutosave } from "./useFrameAutosave";
 import { useEditorWorkspaceData } from "./useEditorWorkspaceData";
@@ -49,7 +48,6 @@ export function EditorWorkspacePage({
   hasCropSession,
   refreshToken,
 }: EditorWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<RibbonTab>("home");
   const [statusText, setStatusText] = useState(STATUS_IDLE);
   const [importingType, setImportingType] = useState<"images" | "text" | null>(null);
   const [showStoryMemoryModal, setShowStoryMemoryModal] = useState(false);
@@ -177,6 +175,8 @@ export function EditorWorkspacePage({
     handleRedo,
     confirmClearAllFrames,
     handleInsertFrame,
+    handleOpenProject,
+    openProjectPending,
     handleSaveProject,
     handleCloseProject,
     handleDiscardCloseProject,
@@ -381,9 +381,6 @@ export function EditorWorkspacePage({
         setStatusText("Nhập xong.");
 
         await refreshWorkspaceState();
-
-        // Back to Home tab after import
-        setActiveTab("home");
       }
     } catch (err) {
       logger.error("Nhập file thất bại", err, { type });
@@ -612,12 +609,6 @@ export function EditorWorkspacePage({
           if (selectedFrameRef.current) handleRunFrame(selectedFrameRef.current.index);
           return;
         }
-        if (["1", "2", "3", "4"].includes(e.key)) {
-          e.preventDefault();
-          const tabs: RibbonTab[] = ["home", "tool", "settings"];
-          setActiveTab(tabs[parseInt(e.key) - 1]);
-          return;
-        }
       }
 
       if (!isInput) {
@@ -664,8 +655,6 @@ export function EditorWorkspacePage({
   return (
     <section className="page page-editor">
       <EditorRibbon
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
         statusText={statusText}
         project={project}
         frames={frames}
@@ -681,6 +670,8 @@ export function EditorWorkspacePage({
         ttsPlaying={ttsPlaying}
         isPreviewMode={isPreviewMode}
         tools={tools}
+        onOpenProject={() => void handleOpenProject()}
+        openProjectPending={openProjectPending}
         onSaveProject={() => void handleSaveProject()}
         onImportFiles={(type) => void handleImportFiles(type)}
         importingType={importingType}

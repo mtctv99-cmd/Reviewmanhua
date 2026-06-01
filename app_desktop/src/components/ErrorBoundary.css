@@ -99,34 +99,4 @@
   flex-shrink: 0;
 }
 
-.error-button {
-  padding: 0.5rem 1rem;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  font-size: 0.875rem;
-  cursor: pointer;
-  transition: all var(--duration-fast) var(--ease-out);
-}
-
-.error-button-retry {
-  background: var(--accent-primary);
-  color: var(--text-on-accent, #ffffff);
-  border-color: transparent;
-}
-
-.error-button-retry:hover {
-  background: var(--accent-hover);
-}
-
-.error-button-dismiss {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.error-button-dismiss:hover {
-  background: var(--bg-active);
-}
-
-.error-button:active {
-  transform: translateY(1px);
-}
+/* Nút Retry/Đóng dùng <Button> UI kit; không cần style riêng */

@@ -61,7 +61,7 @@ export function Modal({
   return (
     <div
       className={`modal-shell modal-overlay ${shellClassName}`.trim()}
-      role="presentation"
+      role="none"
       onClick={closeOnBackdropClick ? handleBackdrop : undefined}
     >
       <div

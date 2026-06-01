@@ -9,7 +9,6 @@ retryable ChatError moves to the next backend in the chain. This is where
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 from app_backend.narration.ai.call_profile import (
     BACKEND_COPILOT,
@@ -66,13 +65,20 @@ class ChatRouter:
         last_error: Exception | None = None
         for port in chain:
             try:
+                logger.info(
+                    "chat_router.dispatch call_site=%s backend=%s model=%r",
+                    profile.call_site,
+                    port.name,
+                    profile.model,
+                )
                 result = port.complete(messages, profile=profile)
-                if len(chain) > 1:
-                    logger.info(
-                        "chat_router.ok call_site=%s backend=%s",
-                        profile.call_site,
-                        port.name,
-                    )
+                logger.info(
+                    "chat_router.ok call_site=%s backend=%s model=%r used_model=%r",
+                    profile.call_site,
+                    port.name,
+                    profile.model,
+                    getattr(result, "model", None),
+                )
                 return result
             except RateLimited as exc:
                 last_error = exc

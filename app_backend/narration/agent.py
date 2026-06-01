@@ -21,7 +21,6 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-from app_backend.narration.ai.chat_port import ChatError
 from app_backend.narration.events import (
     BATCH_STAGE_CHANGED,
     FRAME_COMPLETED,
@@ -433,7 +432,79 @@ class NarrationAgent:
                     self._state.last_visual_event = ev.visual_event
             self._state.remember_scene(scene, evidence_list)
 
+        # Review pass cuối: lấy frame có needs_review=True hoặc score thấp,
+        # đưa vào Writer.review_rewrite với context 3 frame trước+sau để
+        # đánh giá trong bối cảnh tổng thể và viết lại nếu cần.
+        if not (cancel_check and cancel_check()):
+            await self._review_pass(produced)
+
         return produced
+
+    async def _review_pass(self, produced: list[FrameResult]) -> None:
+        """Self-review: với mỗi frame needs_review hoặc score < threshold,
+        đưa narration của 3 frame trước + 3 frame sau làm context, gọi
+        Writer.review_rewrite để đánh giá và viết lại nếu chưa đúng.
+
+        Cập nhật trực tiếp narration_text của frame trong list produced.
+        """
+        threshold = float(self._cfg.critic_threshold or 7.0)
+        candidates = [
+            (i, r) for i, r in enumerate(produced)
+            if r.needs_review or (r.critic_score and r.critic_score < threshold)
+        ]
+        if not candidates:
+            return
+
+        logger.info("agent.review_pass.start candidates=%d total=%d", len(candidates), len(produced))
+
+        # Build evidence cache by frame_index (recover from FrameResult fields)
+        from app_backend.narration.models import Evidence
+        from app_backend.narration.tools.character_tool import CharLocks
+
+        for pos, result in candidates:
+            # Lấy 3 frame trước + 3 frame sau (narration text)
+            start = max(0, pos - 3)
+            end = min(len(produced), pos + 4)
+            surrounding = [produced[i].narration_text for i in range(start, end)]
+
+            # Reconstruct minimal Evidence từ FrameResult để Writer có context
+            ev = Evidence(
+                frame_index=result.frame_index,
+                visual_event=result.visual_event or "",
+                scene=result.scene_description or "",
+                emotion=result.emotion or "",
+                ocr_typed=list(result.ocr_raw_typed or []),
+                importance_score=float(result.importance_score or 0.0),
+                scene_tension=float(result.scene_tension or 0.0),
+                confidence=float(result.vision_confidence or 0.0),
+                characters_visible=list(result.characters_visible or []),
+                unmatched_candidates=list(result.unmatched_candidates or []),
+            )
+
+            try:
+                new_text = await self._writer.review_rewrite(
+                    result.frame_index,
+                    result.narration_text,
+                    ev,
+                    surrounding_narrations=surrounding,
+                    char_locks=CharLocks(),
+                    brain_block=self._brain_block_writer,
+                    rag_block=self._scene_rag_block,
+                )
+            except Exception as exc:
+                logger.warning("agent.review_pass.failed frame=%d err=%s", result.frame_index, exc)
+                continue
+
+            new_text = (new_text or "").strip()
+            if new_text and new_text != result.narration_text:
+                logger.info(
+                    "agent.review_pass.rewritten frame=%d old_len=%d new_len=%d",
+                    result.frame_index, len(result.narration_text), len(new_text),
+                )
+                result.narration_text = new_text
+                result.needs_review = False
+
+        logger.info("agent.review_pass.done")
 
     # ------------------------------------------------------------------
     # scene-level steps

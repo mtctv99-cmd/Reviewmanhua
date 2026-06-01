@@ -13,6 +13,7 @@ already understands, and normalise the reply into a ChatResult.
 from __future__ import annotations
 
 import base64
+import logging
 import mimetypes
 from typing import Any
 
@@ -26,6 +27,8 @@ from app_backend.narration.ai.chat_port import (
 )
 
 _COPILOT_MAX_IMAGES = 5
+
+logger = logging.getLogger("MKStudio.Narration.ChatAdapters")
 
 
 def _extract_text(raw: dict) -> str:
@@ -142,8 +145,23 @@ class ProviderChatAdapter:
 
     def complete(self, messages: list[ChatMessage], *, profile: CallProfile) -> ChatResult:
         payload_messages = _to_openai_messages(messages, inline_images=True)
-        chosen_model = (profile.model or self._default_model or "gpt-4o-mini").strip()
+        # Model thực sự gọi: ưu tiên model cấu hình cho call_site này; khi
+        # trống (UI chọn "Dùng Model chính") mới rơi về main_model. KHÔNG còn
+        # silent fallback sang model khác hay literal "gpt-4o-mini" — nếu model
+        # này lỗi, ta raise lên ChatRouter để nó fallback theo backend chain
+        # (ví dụ sang Copilot) đúng như cấu hình, không âm thầm đổi model.
+        chosen_model = (profile.model or "").strip() or self._default_model
+        if not chosen_model:
+            raise ChatError(
+                f"Chưa cấu hình model cho call_site={profile.call_site} "
+                "(model cho site này rỗng và main_model cũng trống).",
+                backend=self.name,
+            )
         effective_max_tokens = self._resolve_max_tokens(chosen_model, profile.max_tokens)
+        logger.info(
+            "provider_adapter.call call_site=%s model=%r temperature=%s max_tokens=%s",
+            profile.call_site, chosen_model, profile.temperature, effective_max_tokens,
+        )
         try:
             raw = self._client.chat_completion(
                 payload_messages,

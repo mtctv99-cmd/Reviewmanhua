@@ -37,6 +37,10 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [aiSettingsLoading, setAiSettingsLoading] = useState(false);
   const [aiSettingsSaving, setAiSettingsSaving] = useState(false);
+  // Guard: chỉ true sau khi GET /settings/ai trả về thành công. Nếu user
+  // bấm Save trong khi flag = false, ta abort — tránh trường hợp save
+  // EMPTY_AI_SETTINGS đè lên file đĩa (data loss).
+  const [aiSettingsLoaded, setAiSettingsLoaded] = useState(false);
   const [modelsLoading, setModelsLoading] = useState(false);
 
   // Engine mode: copilot (default) or provider (OpenAI-compatible)
@@ -90,13 +94,19 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
   const openAISettingsModal = useCallback(async () => {
     setShowAISettingsModal(true);
     setAiSettingsLoading(true);
+    setAiSettingsLoaded(false);
     setCopilotAccountsLoading(true);
+    let loadedSettings: AISettings | null = null;
     try {
       const response = await fetchJson<ApiResponse<AISettings>>("/settings/ai");
       const normalized = normalizeAISettings(response.data);
       setAiSettings(normalized);
       setEngineMode(deriveEngineMode(normalized));
-      setAvailableModels([]);
+      setAiSettingsLoaded(true);
+      loadedSettings = normalized;
+      // KHÔNG wipe availableModels ở đây — wipe khiến user tưởng save thất
+      // bại (dropdown trống dù aiSettings đã có model đúng). Giữ list cũ và
+      // refresh ngầm bên dưới sau khi load settings.
     } catch (reason) {
       setAiSettings(normalizeAISettings());
       showToast.error(reason instanceof Error ? reason.message : "Không tải được cài đặt AI.");
@@ -118,6 +128,30 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
       );
     } finally {
       setCopilotAccountsLoading(false);
+    }
+
+    // Auto-load model list ngầm khi modal mở — nếu đã có base_url + api_key
+    // (lần thứ 2 trở đi). Tránh tình trạng dropdown trống làm user tưởng
+    // settings chưa lưu, dù aiSettings đã có model đúng từ backend.
+    if (loadedSettings?.base_url && loadedSettings.api_key) {
+      try {
+        const resp = await fetchJson<ApiResponse<{ models: string[] }>>(
+          "/settings/ai/load-models",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              base_url: loadedSettings.base_url,
+              api_key: loadedSettings.api_key,
+            }),
+          },
+        );
+        const models = resp.data?.models ?? [];
+        if (models.length > 0) {
+          setAvailableModels(models);
+        }
+      } catch {
+        // Im lặng — user vẫn có thể bấm "Tải models" thủ công nếu cần.
+      }
     }
   }, []);
 
@@ -259,6 +293,14 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
   }, [aiSettings.base_url, aiSettings.api_key]);
 
   const handleSaveAISettings = useCallback(async () => {
+    // Guard: nếu settings chưa load xong từ backend (state vẫn là
+    // EMPTY_AI_SETTINGS), abort save ngay để KHÔNG đè defaults rỗng lên
+    // file đĩa. Đây là root cause của data loss khi user bấm "Lưu tất cả"
+    // trước khi GET /settings/ai kịp trả về.
+    if (!aiSettingsLoaded) {
+      showToast.error("Cài đặt AI chưa load xong. Đợi 1 giây rồi bấm Lưu lại.");
+      return;
+    }
     setAiSettingsSaving(true);
     try {
       const response = await fetchJson<ApiResponse<AISettings>>("/settings/ai", {
@@ -286,7 +328,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     } finally {
       setAiSettingsSaving(false);
     }
-  }, [aiSettings, engineMode, setStatusText]);
+  }, [aiSettings, engineMode, setStatusText, aiSettingsLoaded]);
 
   // Single-button save: batch AI settings + Copilot accounts in one click so
   // the modal footer has one obvious primary action.

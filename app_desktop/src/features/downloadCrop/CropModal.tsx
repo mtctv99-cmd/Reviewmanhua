@@ -1,6 +1,5 @@
 import {
   type MouseEvent,
-  type PointerEvent,
   memo,
   useCallback,
   useEffect,
@@ -11,13 +10,10 @@ import {
 } from "react";
 import {
   MagnifyingGlass,
-  Drop,
   ArrowCounterClockwise,
   ArrowClockwise,
   Scissors,
-  Eraser,
   Sparkle,
-  Question,
   X,
   Plus,
   Minus,
@@ -35,10 +31,8 @@ import "./CropAIReviewPanel.css";
 
 import {
   CROP_PREVIEW_FIT_WIDTH,
-  DEFAULT_BLUR_RADIUS,
   type CropSuggestionResult,
   type CropSuggestionTier,
-  type DownloadCropBlurArea,
   type DownloadCropDraft,
   type DownloadCropLaunchOrigin,
   type DownloadCropSession,
@@ -58,9 +52,6 @@ type ApiResponse<T> = {
 };
 
 type CropStep = "crop" | "finish";
-
-const CROP_TOOLTIP =
-  "Trái: thêm đường cắt. Phải trên đường cam: xóa đường. Phải trên ảnh: loại khúc. Giữ Ctrl + kéo chuột phải: bôi mờ. Chuột phải trên viền xanh vùng mờ: xóa vùng đó. «Bỏ cắt» / «Bỏ mờ» xóa hết.";
 
 /** Hệ số nhân trên scale “vừa khung ngang”; mặc định nhỏ để xem toàn chiều cao webtoon. */
 const PREVIEW_ZOOM_MIN = 0.1;
@@ -114,28 +105,6 @@ const CropPreviewImage = memo(function CropPreviewImage({
   );
 });
 
-/** Các điểm cách đều trên đoạn (ax,ay)→(bx,by) để bôi mờ liên tục khi kéo. */
-function stampsAlongSegment(ax: number, ay: number, bx: number, by: number, step: number): { x: number; y: number }[] {
-  const out: { x: number; y: number }[] = [];
-  const dx = bx - ax;
-  const dy = by - ay;
-  const dist = Math.hypot(dx, dy);
-  if (dist < 0.001) {
-    return out;
-  }
-  const ux = dx / dist;
-  const uy = dy / dist;
-  let t = step;
-  while (t <= dist + 1e-6) {
-    out.push({
-      x: Math.round(ax + ux * t),
-      y: Math.round(ay + uy * t),
-    });
-    t += step;
-  }
-  return out;
-}
-
 type CropModalProps = {
   sessionId: string | null;
   launchOrigin: DownloadCropLaunchOrigin;
@@ -171,8 +140,6 @@ export function CropModal({
 
   const [cuts, setCuts] = useState<number[]>([]);
   const [excludedSections, setExcludedSections] = useState<number[]>([]);
-  const [blurAreas, setBlurAreas] = useState<DownloadCropBlurArea[]>([]);
-  const [blurRadius, setBlurRadius] = useState(DEFAULT_BLUR_RADIUS);
   const [previewZoom, setPreviewZoom] = useState(PREVIEW_ZOOM_DEFAULT);
 
   // AI suggest metadata (for section sidebar)
@@ -192,8 +159,6 @@ export function CropModal({
 
   const dialogPanelRef = useRef<HTMLDivElement>(null);
   const previewScrollRef = useRef<HTMLDivElement>(null);
-  const blurBrushActiveRef = useRef(false);
-  const blurLastStampRef = useRef<{ x: number; y: number } | null>(null);
   const draftSaveRequestIdRef = useRef(0);
   const suggestRequestIdRef = useRef(0);
   const saveCropRequestIdRef = useRef(0);
@@ -203,15 +168,14 @@ export function CropModal({
 
   /** Push current state to history before mutating. */
   const saveToHistory = useCallback(() => {
-    pushSnapshot({ cuts, excludedSections, blurAreas });
-  }, [pushSnapshot, cuts, excludedSections, blurAreas]);
+    pushSnapshot({ cuts, excludedSections, blurAreas: [] });
+  }, [pushSnapshot, cuts, excludedSections]);
 
   const handleUndo = useCallback(() => {
     const snapshot = undo();
     if (snapshot) {
       setCuts(snapshot.cuts);
       setExcludedSections(snapshot.excludedSections);
-      setBlurAreas(snapshot.blurAreas);
     }
   }, [undo]);
 
@@ -220,7 +184,6 @@ export function CropModal({
     if (snapshot) {
       setCuts(snapshot.cuts);
       setExcludedSections(snapshot.excludedSections);
-      setBlurAreas(snapshot.blurAreas);
     }
   }, [redo]);
 
@@ -325,24 +288,6 @@ export function CropModal({
       } else {
         setExcludedSections([]);
       }
-      if (Array.isArray(draft.blur_areas)) {
-        setBlurAreas(
-          draft.blur_areas
-            .filter((a: unknown) => a && typeof a === "object")
-            .map((a: { x?: number; y?: number; radius?: number }) => ({
-              x: Math.max(0, Math.round(Number(a.x ?? 0))),
-              y: Math.max(0, Math.round(Number(a.y ?? 0))),
-              radius: Math.max(1, Math.round(Number(a.radius ?? DEFAULT_BLUR_RADIUS))),
-            })),
-        );
-      } else {
-        setBlurAreas([]);
-      }
-      const br =
-        typeof draft.blur_radius === "number" && Number.isFinite(draft.blur_radius)
-          ? Math.min(180, Math.max(12, Math.round(draft.blur_radius)))
-          : DEFAULT_BLUR_RADIUS;
-      setBlurRadius(br);
       const pz =
         typeof draft.preview_zoom === "number" && Number.isFinite(draft.preview_zoom)
           ? clampPreviewZoom(draft.preview_zoom)
@@ -371,21 +316,11 @@ export function CropModal({
       initSnapshot({
         cuts: Array.isArray(draft.cuts) ? normalizeCuts(draft.cuts, h) : [],
         excludedSections: Array.isArray(draft.excluded_sections) ? draft.excluded_sections.map((x) => Number(x)) : [],
-        blurAreas: Array.isArray(draft.blur_areas)
-          ? draft.blur_areas
-              .filter((a: unknown) => a && typeof a === "object")
-              .map((a: { x?: number; y?: number; radius?: number }) => ({
-                x: Math.max(0, Math.round(Number(a.x ?? 0))),
-                y: Math.max(0, Math.round(Number(a.y ?? 0))),
-                radius: Math.max(1, Math.round(Number(a.radius ?? DEFAULT_BLUR_RADIUS))),
-              }))
-          : [],
+        blurAreas: [],
       });
     } else {
       setCuts([]);
       setExcludedSections([]);
-      setBlurAreas([]);
-      setBlurRadius(DEFAULT_BLUR_RADIUS);
       setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
       setStep("crop");
       setFinalizeMode("save_only");
@@ -424,8 +359,8 @@ export function CropModal({
       const draftPayload = {
         cuts: normalizeCuts(cuts, session.stitched_height),
         excluded_sections: excludedSections,
-        blur_areas: blurAreas,
-        blur_radius: blurRadius,
+        blur_areas: [],
+        blur_radius: 0,
         preview_zoom: previewZoomRef.current,
         step,
         finalize_mode: finalizeMode,
@@ -463,8 +398,6 @@ export function CropModal({
     busyState,
     cuts,
     excludedSections,
-    blurAreas,
-    blurRadius,
     step,
     finalizeMode,
     saveDir,
@@ -542,11 +475,6 @@ export function CropModal({
     }));
   }, [cuts, session?.stitched_height]);
 
-  useEffect(() => {
-    blurBrushActiveRef.current = false;
-    blurLastStampRef.current = null;
-  }, [session?.session_id]);
-
   async function handleImportFromFolder() {
     try {
       const pick = await requireDesktopBridge("Nhập ảnh từ thư mục").browseDirectory();
@@ -571,8 +499,6 @@ export function CropModal({
       setSession(loaded.data);
       setCuts([]);
       setExcludedSections([]);
-      setBlurAreas([]);
-      setBlurRadius(DEFAULT_BLUR_RADIUS);
       setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
       setStep("crop");
       setFinalizeMode("save_only");
@@ -739,7 +665,6 @@ export function CropModal({
     const currentSessionId = session.session_id;
     const currentCuts = cuts;
     const currentExcludedSections = excludedSections;
-    const currentBlurAreas = blurAreas;
     const currentStitchedHeight = session.stitched_height;
 
     try {
@@ -753,7 +678,7 @@ export function CropModal({
           body: JSON.stringify({
             cuts: normalizeCuts(currentCuts, currentStitchedHeight),
             excluded_sections: currentExcludedSections,
-            blur_areas: currentBlurAreas,
+            blur_areas: [],
           }),
         },
       );
@@ -797,95 +722,6 @@ export function CropModal({
     setCuts((current) => normalizeCuts([...current, y], session.stitched_height));
   }
 
-  const endBlurBrush = useCallback((el: HTMLDivElement, pointerId: number) => {
-    if (!blurBrushActiveRef.current) {
-      return;
-    }
-    blurBrushActiveRef.current = false;
-    blurLastStampRef.current = null;
-    try {
-      if (el.hasPointerCapture(pointerId)) {
-        el.releasePointerCapture(pointerId);
-      }
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
-  const handlePreviewPointerDown = useCallback(
-    (event: PointerEvent<HTMLDivElement>) => {
-      if (!session || event.button !== 2 || !event.ctrlKey) {
-        return;
-      }
-      const target = event.target as HTMLElement;
-      if (target.closest(".download-crop-cut-line, .download-crop-blur-dot")) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      saveToHistory();
-      const rect = event.currentTarget.getBoundingClientRect();
-      const x = (event.clientX - rect.left) / previewScale;
-      const y = (event.clientY - rect.top) / previewScale;
-      blurBrushActiveRef.current = true;
-      blurLastStampRef.current = { x, y };
-      setBlurAreas((prev) => [...prev, { x: Math.round(x), y: Math.round(y), radius: blurRadius }]);
-      event.currentTarget.setPointerCapture(event.pointerId);
-    },
-    [session, previewScale, blurRadius],
-  );
-
-  const handlePreviewPointerMove = useCallback(
-    (event: PointerEvent<HTMLDivElement>) => {
-      if (!session || !blurBrushActiveRef.current) {
-        return;
-      }
-      if (!event.ctrlKey || (event.buttons & 2) === 0) {
-        endBlurBrush(event.currentTarget, event.pointerId);
-        return;
-      }
-      const rect = event.currentTarget.getBoundingClientRect();
-      const x = (event.clientX - rect.left) / previewScale;
-      const y = (event.clientY - rect.top) / previewScale;
-      const last = blurLastStampRef.current;
-      if (!last) {
-        return;
-      }
-      const step = Math.max(6, blurRadius * 0.35);
-      const stamps = stampsAlongSegment(last.x, last.y, x, y, step);
-      if (stamps.length === 0) {
-        return;
-      }
-      blurLastStampRef.current = stamps[stamps.length - 1]!;
-      setBlurAreas((prev) => [
-        ...prev,
-        ...stamps.map((p) => ({ x: p.x, y: p.y, radius: blurRadius })),
-      ]);
-    },
-    [session, previewScale, blurRadius, endBlurBrush],
-  );
-
-  const handlePreviewPointerUp = useCallback(
-    (event: PointerEvent<HTMLDivElement>) => {
-      if (event.button === 2) {
-        endBlurBrush(event.currentTarget, event.pointerId);
-      }
-    },
-    [endBlurBrush],
-  );
-
-  const handlePreviewLostPointerCapture = useCallback(() => {
-    blurBrushActiveRef.current = false;
-    blurLastStampRef.current = null;
-  }, []);
-
-  const handlePreviewPointerCancel = useCallback(
-    (event: PointerEvent<HTMLDivElement>) => {
-      endBlurBrush(event.currentTarget, event.pointerId);
-    },
-    [endBlurBrush],
-  );
-
   function removeCutByNormalizedValue(cut: number) {
     saveToHistory();
     setCuts((prev) => prev.filter((value) => Math.round(value) !== cut));
@@ -906,12 +742,8 @@ export function CropModal({
       if (!session) {
         return;
       }
-      if (event.ctrlKey) {
-        event.preventDefault();
-        return;
-      }
       const target = event.target as HTMLElement;
-      if (target.closest(".download-crop-cut-line, .download-crop-blur-dot")) {
+      if (target.closest(".download-crop-cut-line")) {
         return;
       }
       event.preventDefault();
@@ -989,6 +821,13 @@ export function CropModal({
             </div>
           )}
 
+          {launchOrigin === "editor" ? (
+            <div className="download-crop-origin-chip" role="status">
+              <span className="download-crop-origin-chip__dot" aria-hidden />
+              <span>Phiên cắt thuộc project hiện tại</span>
+            </div>
+          ) : null}
+
           {error ? <div className="download-crop-banner error">{error}</div> : null}
           {successMessage ? (
             <div className="download-crop-banner success">
@@ -1020,144 +859,6 @@ export function CropModal({
           {step === "crop" && session ? (
             <div className="download-crop-content download-crop-content--crop download-crop-content--fill">
               <div className="download-crop-canvas-panel download-crop-crop-focus download-crop-canvas-panel--flush">
-                <div className="download-crop-crop-top-row download-crop-flat-header crop-toolbar">
-                  {/* LEFT: ZOOM & BLUR — icon-only compact row */}
-                  <div className="crop-toolbar-cluster">
-                    {/* Zoom stepper */}
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={() => setPreviewZoom((z) => clampPreviewZoom(z - PREVIEW_ZOOM_STEP))}
-                      title="Thu nhỏ (Ctrl+cuộn)"
-                      aria-label="Thu nhỏ"
-                    ><Minus size={iconSize.sm} weight={iconWeight.regular} /></button>
-                    <span
-                      className="crop-toolbar-readout"
-                      title={`Zoom: ${Math.round(previewZoom * 100)}%`}
-                      aria-live="polite"
-                    >
-                      <MagnifyingGlass weight={iconWeight.regular} size={iconSize.xs} />
-                      {Math.round(previewZoom * 100)}%
-                    </span>
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={() => setPreviewZoom((z) => clampPreviewZoom(z + PREVIEW_ZOOM_STEP))}
-                      title="Phóng to (Ctrl+cuộn)"
-                      aria-label="Phóng to"
-                    ><Plus size={iconSize.sm} weight={iconWeight.regular} /></button>
-
-                    <span className="crop-toolbar-divider" aria-hidden="true" />
-
-                    {/* Blur stepper */}
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={() => setBlurRadius((r) => Math.max(24, r - 4))}
-                      title="Giảm bán kính mờ"
-                      aria-label="Giảm blur"
-                    ><Minus size={iconSize.sm} weight={iconWeight.regular} /></button>
-                    <span
-                      className="crop-toolbar-readout crop-toolbar-readout--blur"
-                      title={`Blur radius: ${blurRadius}px`}
-                    >
-                      <Drop weight={iconWeight.regular} size={iconSize.xs} />
-                      {blurRadius}
-                    </span>
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={() => setBlurRadius((r) => Math.min(180, r + 4))}
-                      title="Tăng bán kính mờ"
-                      aria-label="Tăng blur"
-                    ><Plus size={iconSize.sm} weight={iconWeight.regular} /></button>
-                  </div>
-
-                  {/* RIGHT: COMPACT TOOLS & MAIN ACTIONS */}
-                  <div className="crop-toolbar-cluster crop-toolbar-cluster--actions">
-                    {/* Undo / Redo */}
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={handleUndo}
-                      disabled={!canUndo()}
-                      title="Hoàn tác (Ctrl+Z)"
-                      aria-label="Hoàn tác"
-                      aria-keyshortcuts="Control+Z"
-                    ><ArrowCounterClockwise weight={iconWeight.regular} size={iconSize.sm} /></button>
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={handleRedo}
-                      disabled={!canRedo()}
-                      title="Làm lại (Ctrl+Y)"
-                      aria-label="Làm lại"
-                      aria-keyshortcuts="Control+Y"
-                    ><ArrowClockwise weight={iconWeight.regular} size={iconSize.sm} /></button>
-
-                    <span className="crop-toolbar-divider" aria-hidden="true" />
-
-                    {/* Icon-only utility buttons */}
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={() => { saveToHistory(); setCuts([]); }}
-                      title="Xóa hết đường cắt"
-                      aria-label="Bỏ cắt"
-                    ><Scissors weight={iconWeight.regular} size={iconSize.sm} /></button>
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={() => { saveToHistory(); setBlurAreas([]); }}
-                      title="Xóa hết vùng mờ"
-                      aria-label="Bỏ mờ"
-                    ><Eraser weight={iconWeight.regular} size={iconSize.sm} /></button>
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={() => void handleSuggestCrop()}
-                      disabled={busyState !== 'idle'}
-                      title="Gợi ý cắt tự động"
-                      aria-label="Gợi ý cắt"
-                    >{busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Sparkle weight={iconWeight.regular} size={iconSize.sm} />}</button>
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      title={CROP_TOOLTIP}
-                      aria-label="Hướng dẫn"
-                    ><Question weight={iconWeight.regular} size={iconSize.sm} /></button>
-
-                    <span className="crop-toolbar-divider" aria-hidden="true" />
-
-                    {/* Thoát + Export */}
-                    <button
-                      type="button"
-                      className="download-crop-ghost crop-toolbar-action crop-toolbar-action--ghost"
-                      onClick={onClose}
-                      disabled={busyState !== 'idle'}
-                      title="Đóng [Esc]"
-                    >Thoát</button>
-                    <button
-                      type="button"
-                      className="download-crop-primary crop-toolbar-action crop-toolbar-action--export"
-                      onClick={() => void handleSaveCrop()}
-                      disabled={busyState !== 'idle'}
-                      title="Lưu & xuất [Ctrl+S]"
-                      aria-keyshortcuts="Control+S"
-                      aria-busy={busyState === 'crop' || undefined}
-                    >
-                      {busyState === 'crop' ? (
-                        <>
-                          <Spinner size={12} />
-                          <span>Đang xuất…</span>
-                        </>
-                      ) : (
-                        'Export'
-                      )}
-                    </button>
-                  </div>
-                </div>
-
                 {/* Inline AI progress bar */}
                 {/* AI Review Panel — drawer trượt từ phải khi có suggestion hoặc đang loading */}
                 {(suggestionResult || busyState === "suggest") && (
@@ -1207,23 +908,19 @@ export function CropModal({
                 <div
                   ref={previewScrollRef}
                   className="download-crop-preview-scroll download-crop-preview--crop"
-                  title="Ctrl + chuột phải kéo: bôi mờ. Ctrl + cuộn: thu phóng."
+                  title="Ctrl + cuộn: thu phóng."
                 >
                   <div
-                    className="download-crop-preview download-crop-preview--blur-brush"
+                    className="download-crop-preview"
                     style={{
                       width: `${layoutCanvasW * previewScale}px`,
                       height: `${session.stitched_height * previewScale}px`,
                     }}
                     onClick={handlePreviewClick}
-                    onPointerDown={handlePreviewPointerDown}
-                    onPointerMove={handlePreviewPointerMove}
-                    onPointerUp={handlePreviewPointerUp}
-                    onPointerCancel={handlePreviewPointerCancel}
-                    onLostPointerCapture={handlePreviewLostPointerCapture}
+
                     onContextMenu={handlePreviewContextMenu}
                     role="application"
-                    aria-label="Ảnh ghép: trái thêm đường cắt; phải trên đường cam xóa đường; phải trên ảnh loại khúc; Ctrl và chuột phải kéo để mờ"
+                    aria-label="Ảnh ghép: trái thêm đường cắt; phải trên đường cam xóa đường; phải trên ảnh loại khúc"
                   >
                     {fileLayouts.map((file) => (
                       <CropPreviewImage
@@ -1293,43 +990,106 @@ export function CropModal({
                         ));
                       })}
 
-                    {blurAreas.map((area, index) => (
-                      <div
-                        key={`blur-${index}-${area.x}-${area.y}`}
-                        className="download-crop-blur-dot"
-                        style={{
-                          left: `${(area.x - area.radius) * previewScale}px`,
-                          top: `${(area.y - area.radius) * previewScale}px`,
-                          width: `${area.radius * 2 * previewScale}px`,
-                          height: `${area.radius * 2 * previewScale}px`,
-                        }}
-                        title="Chuột phải: xóa vùng mờ này"
-                        onClick={(event) => event.stopPropagation()}
-                        onContextMenu={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          saveToHistory();
-                          setBlurAreas((current) => current.filter((_, itemIndex) => itemIndex !== index));
-                        }}
-                      />
-                    ))}
+
                   </div>
                 </div>
               </div>
-              <CropSectionSidebar
-                sections={sections}
-                excludedSections={excludedSections}
-                aiReasons={aiReasons}
-                aiExcludedIndices={aiExcludedIndices}
-                onToggleExclude={(index) => { saveToHistory(); toggleExcludedSection(index); }}
-                onScrollToSection={(sectionStart) => {
-                  const el = previewScrollRef.current;
-                  if (el) {
-                    el.scrollTop = sectionStart * previewScale;
-                  }
-                }}
-                previewScale={previewScale}
-              />
+              <aside className="crop-right-panel">
+                <CropSectionSidebar
+                  sections={sections}
+                  excludedSections={excludedSections}
+                  aiReasons={aiReasons}
+                  aiExcludedIndices={aiExcludedIndices}
+                  onToggleExclude={(index) => { saveToHistory(); toggleExcludedSection(index); }}
+                  onScrollToSection={(sectionStart) => {
+                    const el = previewScrollRef.current;
+                    if (el) {
+                      el.scrollTop = sectionStart * previewScale;
+                    }
+                  }}
+                  previewScale={previewScale}
+                />
+
+                <div className="crop-right-controls">
+                  <div className="crop-right-controls__row">
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={() => setPreviewZoom((z) => clampPreviewZoom(z - PREVIEW_ZOOM_STEP))}
+                      title="Thu nhỏ (Ctrl+cuộn)"
+                      aria-label="Thu nhỏ"
+                    ><Minus size={iconSize.sm} weight={iconWeight.regular} /></button>
+                    <span
+                      className="crop-toolbar-readout"
+                      title={`Zoom: ${Math.round(previewZoom * 100)}%`}
+                      aria-live="polite"
+                    >
+                      <MagnifyingGlass weight={iconWeight.regular} size={iconSize.xs} />
+                      {Math.round(previewZoom * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={() => setPreviewZoom((z) => clampPreviewZoom(z + PREVIEW_ZOOM_STEP))}
+                      title="Phóng to (Ctrl+cuộn)"
+                      aria-label="Phóng to"
+                    ><Plus size={iconSize.sm} weight={iconWeight.regular} /></button>
+                    <span className="crop-toolbar-divider" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={handleUndo}
+                      disabled={!canUndo()}
+                      title="Hoàn tác (Ctrl+Z)"
+                      aria-label="Hoàn tác"
+                      aria-keyshortcuts="Control+Z"
+                    ><ArrowCounterClockwise weight={iconWeight.regular} size={iconSize.sm} /></button>
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={handleRedo}
+                      disabled={!canRedo()}
+                      title="Làm lại (Ctrl+Y)"
+                      aria-label="Làm lại"
+                      aria-keyshortcuts="Control+Y"
+                    ><ArrowClockwise weight={iconWeight.regular} size={iconSize.sm} /></button>
+                    <span className="crop-toolbar-divider" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={() => { saveToHistory(); setCuts([]); }}
+                      title="Xóa hết đường cắt"
+                      aria-label="Bỏ cắt"
+                    ><Scissors weight={iconWeight.regular} size={iconSize.sm} /></button>
+                    <button
+                      type="button"
+                      className="download-crop-zoom-btn"
+                      onClick={() => void handleSuggestCrop()}
+                      disabled={busyState !== 'idle'}
+                      title="Gợi ý cắt tự động"
+                      aria-label="Gợi ý cắt"
+                    >{busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Sparkle weight={iconWeight.regular} size={iconSize.sm} />}</button>
+                  </div>
+                  <button
+                    type="button"
+                    className="download-crop-primary crop-toolbar-action crop-toolbar-action--export crop-right-controls__export"
+                    onClick={() => void handleSaveCrop()}
+                    disabled={busyState !== 'idle'}
+                    title="Lưu & xuất [Ctrl+S]"
+                    aria-keyshortcuts="Control+S"
+                    aria-busy={busyState === 'crop' || undefined}
+                  >
+                    {busyState === 'crop' ? (
+                      <>
+                        <Spinner size={12} />
+                        <span>Đang xuất…</span>
+                      </>
+                    ) : (
+                      'Export'
+                    )}
+                  </button>
+                </div>
+              </aside>
             </div>
           ) : null}
 

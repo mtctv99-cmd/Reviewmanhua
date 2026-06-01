@@ -14,6 +14,9 @@
  * giữ source-order cascade cũ.
  * ===================================================================== */
 
+/* Local fonts (offline-first) */
+@import './00-fonts.css';
+
 /* Tokens + theme overrides + scale (load đầu, các file dưới phụ thuộc) */
 @import './tokens.css';
 @import './theme-claude-overrides.css';

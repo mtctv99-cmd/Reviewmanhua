@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { PencilSimple, Trash } from "@phosphor-icons/react";
 
 import { fetchJson } from "../../api/client";
+import "./StoryMemoryModal.css";
 import {
   Button,
   EmptyState,

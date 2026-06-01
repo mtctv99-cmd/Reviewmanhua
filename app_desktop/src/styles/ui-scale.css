@@ -5,10 +5,11 @@ body,
   font-size: 14px; /* Đồng bộ với --text-base trong tokens.css */
 }
 
-h1 { font-size: 28px; font-family: var(--font-pixel); font-weight: var(--font-bold); line-height: var(--leading-h1); letter-spacing: var(--tracking-h1); text-transform: uppercase; text-shadow: var(--pixel-text-shadow); }
-h2 { font-size: 22px; font-family: var(--font-pixel); font-weight: var(--font-bold); line-height: var(--leading-h2); letter-spacing: var(--tracking-h2); text-transform: uppercase; text-shadow: var(--pixel-text-shadow); }
-h3 { font-size: 18px; font-family: var(--font-pixel); font-weight: var(--font-bold); line-height: var(--leading-h3); letter-spacing: var(--tracking-h3); text-transform: uppercase; }
-h4 { font-size: 16px; font-family: var(--font-pixel); font-weight: var(--font-semibold); line-height: var(--leading-h4); letter-spacing: var(--tracking-h4); text-transform: uppercase; }
+/* KHÔNG uppercase heading: chữ HOA tiếng Việt có dấu (Ả, Ắ, Ệ) khó đọc. Giữ pixel font + tracking. Label ngắn không dấu vẫn uppercase qua pixel-theme khối B. */
+h1 { font-size: 28px; font-family: var(--font-pixel); font-weight: var(--font-bold); line-height: var(--leading-h1); letter-spacing: var(--tracking-h1); text-shadow: var(--pixel-text-shadow); }
+h2 { font-size: 22px; font-family: var(--font-pixel); font-weight: var(--font-bold); line-height: var(--leading-h2); letter-spacing: var(--tracking-h2); text-shadow: var(--pixel-text-shadow); }
+h3 { font-size: 18px; font-family: var(--font-pixel); font-weight: var(--font-bold); line-height: var(--leading-h3); letter-spacing: var(--tracking-h3); }
+h4 { font-size: 16px; font-family: var(--font-pixel); font-weight: var(--font-semibold); line-height: var(--leading-h4); letter-spacing: var(--tracking-h4); }
 h5 { font-size: 14px; font-weight: var(--font-medium); line-height: var(--leading-snug); }
 h6 { font-size: 12px; font-weight: var(--font-medium); line-height: var(--leading-normal); color: var(--text-secondary); }
 

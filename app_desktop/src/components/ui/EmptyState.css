@@ -10,7 +10,7 @@
 
 .empty-state-card:hover {
   border-color: rgba(var(--accent-rgb), 0.22);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--shadow-md);
 }
 
 .empty-state-content {

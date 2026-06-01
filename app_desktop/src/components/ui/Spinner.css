@@ -3,10 +3,6 @@
   color: currentColor;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 /*

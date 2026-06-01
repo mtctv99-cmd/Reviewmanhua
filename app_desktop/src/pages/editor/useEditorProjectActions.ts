@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 
-import { fetchJson } from "../../api/client";
+import { fetchJson, getDesktopBridge } from "../../api/client";
 import { showToast } from "../../components/ui";
 import { createLogger } from "../../lib/logger";
 import type { ApiResponse, Frame, ProjectSummary } from "./editorTypes";
@@ -47,6 +47,7 @@ export function useEditorProjectActions({
   const [frameDeletePending, setFrameDeletePending] = useState<number | null>(null);
   const [clearAllPending, setClearAllPending] = useState(false);
   const [closeProjectDiscardPending, setCloseProjectDiscardPending] = useState(false);
+  const [openProjectPending, setOpenProjectPending] = useState(false);
 
   const isUnsavedDraftWithoutPath = useCallback((summary: ProjectSummary | null) => {
     if (!summary || summary.path) {
@@ -268,6 +269,66 @@ export function useEditorProjectActions({
     }
   }, [frames, setFrames, setSelectedFrameIndex, setStatusText]);
 
+  const handleOpenProject = useCallback(async () => {
+    if (openProjectPending) {
+      return;
+    }
+    const desktopApi = getDesktopBridge();
+    if (!desktopApi) {
+      showToast.error("Không tìm thấy API desktop. Thử tải lại (ví dụ Alt+R).");
+      return;
+    }
+
+    let targetPath: string | null = null;
+    try {
+      const resp = await desktopApi.browseFile({
+        filters: [{ name: "Dự án MK", extensions: ["mk", "json"] }],
+      });
+      if (resp.ok && resp.path) {
+        targetPath = resp.path;
+      } else {
+        return;
+      }
+    } catch {
+      showToast.error("Không mở được hộp thoại chọn file.");
+      return;
+    }
+
+    setOpenProjectPending(true);
+    setStatusText("Đang mở dự án…");
+    try {
+      if (activeJobId) {
+        await fetchJson<ApiResponse<Record<string, unknown>>>(
+          `/pipeline/cancel-job/${activeJobId}`,
+          { method: "POST" },
+        ).catch(() => undefined);
+        setActiveJobId(null);
+      }
+      discardPendingAutosaves();
+      await fetchJson<ApiResponse<unknown>>("/projects/open", {
+        method: "POST",
+        body: JSON.stringify({ path: targetPath }),
+      });
+      await refreshWorkspaceState(true, true);
+      setSelectedFrameIndex(0);
+      setStatusText("Đã mở dự án.");
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : "Không mở được dự án.";
+      setStatusText(message);
+      showToast.error(message);
+    } finally {
+      setOpenProjectPending(false);
+    }
+  }, [
+    activeJobId,
+    discardPendingAutosaves,
+    openProjectPending,
+    refreshWorkspaceState,
+    setActiveJobId,
+    setSelectedFrameIndex,
+    setStatusText,
+  ]);
+
   return {
     frameDeletePending,
     setFrameDeletePending,
@@ -281,6 +342,8 @@ export function useEditorProjectActions({
     handleRedo,
     confirmClearAllFrames,
     handleInsertFrame,
+    openProjectPending,
+    handleOpenProject,
     handleSaveProject,
     handleCloseProject,
     handleDiscardCloseProject,

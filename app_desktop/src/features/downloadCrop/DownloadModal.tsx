@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BookOpen, DotsThree, Plus, Trash, Warning, X } from "@phosphor-icons/react";
+import { BookOpen, DotsThree, MagnifyingGlass, Plus, Trash, Warning, X } from "@phosphor-icons/react";
 
 import { fetchJson, NO_TIMEOUT, openExternalUrl, requireDesktopBridge } from "../../api/client";
 import { fetchJsonCached, requestDeduplicator } from "../../utils/requestCache";
-import { Button, ConfirmModal, Modal, Skeleton, TextArea, iconSize, iconWeight, showToast } from "../../components/ui";
+import { Button, ConfirmModal, Modal, Skeleton, Spinner, TextArea, iconSize, iconWeight, showToast } from "../../components/ui";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { SessionManager } from "../../services/SessionManager";
 
@@ -32,7 +32,6 @@ type DownloadModalProps = {
   onDownloadComplete: (sessionId: string) => void;
   onChooseCrop: (sessionId: string) => void;
   onSavedDownloadsOnly?: () => void;
-  /** `standalone` = cửa sổ Electron riêng, không phủ overlay trên app chính. */
   presentation?: "modal" | "standalone";
 };
 
@@ -46,7 +45,6 @@ const HISTORY_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat("vi-VN", {
   timeStyle: "short",
 });
 
-/** Lỗi trùng lịch sử chap: hiển thị banner cảnh báo (không ẩn) để người dùng luôn thấy phản hồi khi bấm Tải tiếp. */
 function getDownloadErrorBannerClassName(message: string): string {
   const normalized = message.trim();
   if (
@@ -79,14 +77,6 @@ function formatChapterStatusLabel(status: string): string {
   return status || "Không rõ";
 }
 
-function formatHistorySessionLabel(sessionValue: string | null | undefined): string {
-  const normalized = (sessionValue || "").trim();
-  if (!normalized) {
-    return "Phiên tạm";
-  }
-  return `Phiên ${normalized.slice(-8)}`;
-}
-
 export function DownloadModal({
   sessionId = null,
   launchOrigin,
@@ -106,9 +96,7 @@ export function DownloadModal({
   const [chapterCount, setChapterCount] = useState(1);
   const [headless, setHeadless] = useState(false);
   const [allowUrlIncrement, setAllowUrlIncrement] = useState(true);
-  const [liveDownloadProgress, setLiveDownloadProgress] = useState<DownloadCropDownloadProgress | null>(
-    null,
-  );
+  const [liveDownloadProgress, setLiveDownloadProgress] = useState<DownloadCropDownloadProgress | null>(null);
   const [seriesList, setSeriesList] = useState<DownloadSeries[]>([]);
   const [selectedSeriesId, setSelectedSeriesId] = useState("");
   const [selectedSeries, setSelectedSeries] = useState<DownloadSeries | null>(null);
@@ -117,12 +105,13 @@ export function DownloadModal({
     "idle" | "loading" | "creating" | "updating" | "deleting"
   >("idle");
   const [showCreateSeries, setShowCreateSeries] = useState(false);
-  const [showSeriesPicker, setShowSeriesPicker] = useState(false);
   const [newSeriesName, setNewSeriesName] = useState("");
+  const [newSeriesSaveDir, setNewSeriesSaveDir] = useState("");
   const [linkEditMode, setLinkEditMode] = useState(false);
   const [seriesLoadError, setSeriesLoadError] = useState("");
   const [confirmDeleteSeries, setConfirmDeleteSeries] = useState<DownloadSeries | null>(null);
   const [happymhCookieHeader, setHappymhCookieHeader] = useState("");
+  const [seriesSearch, setSeriesSearch] = useState("");
 
   const dialogPanelRef = useRef<HTMLDivElement>(null);
   const completedDownloadSessionRef = useRef<string | null>(null);
@@ -172,8 +161,6 @@ export function DownloadModal({
       if (nextSession.status === "downloaded" && nextSession.downloaded_count > 0) {
         notifyDownloadCompleted(nextSession.session_id);
       }
-
-      // Save to SessionManager
       SessionManager.saveSession(nextSession);
     },
     [notifyDownloadCompleted, onSessionRegistered],
@@ -282,11 +269,12 @@ export function DownloadModal({
           return seriesItems[0]?.id ?? "";
         });
         if (!seriesItems.length) {
-          setSelectedSeries(null);
-          setSelectedSeriesChapters([]);
+          setShowCreateSeries(true);
         }
       } catch (reason) {
-        setSeriesLoadError(reason instanceof Error ? reason.message : "Không tải được danh sách truyện.");
+        setSeriesLoadError(
+          reason instanceof Error ? reason.message : "Không tải được danh sách truyện.",
+        );
       } finally {
         setSeriesBusyState("idle");
       }
@@ -301,18 +289,20 @@ export function DownloadModal({
         const [seriesResponse, chaptersResponse] = await Promise.all([
           fetchJsonCached<ApiResponse<DownloadSeries>>(
             `/workflows/download-crop/series/${seriesId}`,
-            { cacheTtl: 20000 }
+            { cacheTtl: 10000 },
           ),
           fetchJsonCached<ApiResponse<DownloadSeriesChapter[]>>(
             `/workflows/download-crop/series/${seriesId}/chapters`,
-            { cacheTtl: 20000 }
+            { cacheTtl: 10000 },
           ),
         ]);
         setSelectedSeries(seriesResponse.data);
         setSelectedSeriesChapters(chaptersResponse.data ?? []);
         return seriesResponse.data;
       } catch (reason) {
-        setSeriesLoadError(reason instanceof Error ? reason.message : "Không tải được chi tiết truyện.");
+        setSeriesLoadError(
+          reason instanceof Error ? reason.message : "Không tải được chi tiết truyện.",
+        );
         return null;
       } finally {
         setSeriesBusyState("idle");
@@ -321,51 +311,45 @@ export function DownloadModal({
   }, []);
 
   useEffect(() => {
-    void refreshSeriesList();
-  }, [refreshSeriesList]);
-
-  useEffect(() => {
-    if (!selectedSeriesId) {
-      setSelectedSeries(null);
-      setSelectedSeriesChapters([]);
-      return;
-    }
-    void refreshSelectedSeries(selectedSeriesId);
-  }, [selectedSeriesId, refreshSelectedSeries]);
-
-  useEffect(() => {
     if (!seriesList.length) {
-      setShowCreateSeries(true);
-      setShowSeriesPicker(false);
+      void refreshSeriesList();
     }
   }, [seriesList.length]);
 
   useEffect(() => {
-    if (showCreateSeries || linkEditMode) {
-      return;
+    if (selectedSeriesId && !showCreateSeries) {
+      void refreshSelectedSeries(selectedSeriesId);
     }
-    if (!selectedSeries) {
-      return;
+  }, [selectedSeriesId, showCreateSeries, refreshSelectedSeries]);
+
+  useEffect(() => {
+    if (selectedSeries && !showCreateSeries && !linkEditMode) {
+      const nextUrl = selectedSeries.next_url?.trim() || selectedSeries.seed_url?.trim() || "";
+      setSourceUrl(nextUrl);
     }
-    setSourceUrl(selectedSeries.next_url || selectedSeries.seed_url || "");
   }, [selectedSeries, showCreateSeries, linkEditMode]);
 
   useEffect(() => {
     if (busyState !== "download" || !session?.session_id) {
       return;
     }
-    const sid = session.session_id;
     let cancelled = false;
-    const tick = async () => {
-      if (cancelled) {
+    async function tick() {
+      if (cancelled || !session?.session_id) {
         return;
       }
       try {
-        const r = await fetchJson<ApiResponse<DownloadCropSession>>(`/workflows/download-crop/${sid}`);
-        if (!cancelled) {
+        const r = await fetchJson<ApiResponse<DownloadCropSession>>(
+          `/workflows/download-crop/${session.session_id}`,
+        );
+        if (cancelled) {
+          return;
+        }
+        if (r.data.status === "downloading") {
+          setLiveDownloadProgress(r.data.download_progress ?? null);
+        } else {
           applySessionSnapshot(r.data);
           if (r.data.status !== "downloading" && r.data.series_id) {
-            // ✅ Skip redundant refreshes if series hasn't changed
             if (r.data.series_id !== lastRefreshedSeriesIdRef.current) {
               lastRefreshedSeriesIdRef.current = r.data.series_id;
               void refreshSeriesList(r.data.series_id);
@@ -374,11 +358,10 @@ export function DownloadModal({
           }
         }
       } catch {
-        /* bỏ qua lỗi poll */
+        /* ignore poll errors */
       }
-    };
-    void tick();
-    const id = window.setInterval(() => void tick(), 2000); // ✅ Reduced from 450ms → 2s (4.4x fewer polls)
+    }
+    const id = window.setInterval(() => void tick(), 2000);
     return () => {
       cancelled = true;
       window.clearInterval(id);
@@ -401,10 +384,7 @@ export function DownloadModal({
       setError("");
       const response = await fetchJson<ApiResponse<DownloadSeries>>("/workflows/download-crop/series", {
         method: "POST",
-        body: JSON.stringify({
-          name,
-          source_url: link,
-        }),
+        body: JSON.stringify({ name, source_url: link }),
       });
       const created = response.data;
       setShowCreateSeries(false);
@@ -413,6 +393,7 @@ export function DownloadModal({
       setSelectedSeriesId(created.id);
       await refreshSeriesList(created.id);
       await refreshSelectedSeries(created.id);
+      // newSeriesSaveDir cố tình không reset ở đây — handleStartDownload còn dùng để lock save_dir.
       return created;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Không tạo được truyện mới.");
@@ -438,9 +419,7 @@ export function DownloadModal({
         `/workflows/download-crop/series/${selectedSeriesId}/link`,
         {
           method: "POST",
-          body: JSON.stringify({
-            source_url: sourceUrl.trim(),
-          }),
+          body: JSON.stringify({ source_url: sourceUrl.trim() }),
         },
       );
       const updated = response.data;
@@ -510,7 +489,7 @@ export function DownloadModal({
         return;
       }
     } else if (!activeSeries) {
-      setError("Chọn truyện ở danh sách bên dưới hoặc thêm truyện mới.");
+      setError("Chọn truyện ở danh sách bên trái hoặc thêm truyện mới.");
       return;
     } else if (linkEditMode || activeSeries.status === "needs_link_update") {
       activeSeries = await handleUpdateSelectedSeriesLink();
@@ -544,9 +523,26 @@ export function DownloadModal({
           timeout: NO_TIMEOUT,
         },
       );
-      applySessionSnapshot(response.data);
+      const pendingSaveDir = newSeriesSaveDir.trim();
+      let snapshot = response.data;
+      if (pendingSaveDir && snapshot.status === "downloaded" && snapshot.downloaded_count > 0) {
+        try {
+          const lockResponse = await fetchJson<ApiResponse<DownloadCropSession>>(
+            `/workflows/download-crop/${session.session_id}/crop/save-dir`,
+            {
+              method: "POST",
+              body: JSON.stringify({ save_dir: pendingSaveDir }),
+            },
+          );
+          snapshot = lockResponse.data;
+        } catch {
+          /* save-dir lock is best-effort; user can still pick later */
+        }
+        setNewSeriesSaveDir("");
+      }
+      applySessionSnapshot(snapshot);
       showToast.success(
-        `Đã tải xong ${response.data.downloaded_count ?? 0} chap. Chọn bước tiếp theo để cắt hoặc lưu ảnh gốc.`,
+        `Đã tải xong ${snapshot.downloaded_count ?? 0} chap.`,
       );
       if (activeSeries?.id) {
         await refreshSeriesList(activeSeries.id);
@@ -565,10 +561,14 @@ export function DownloadModal({
       return;
     }
     try {
-      const desktop = requireDesktopBridge("Chọn thư mục lưu");
-      const result = await desktop.browseDirectory();
-      if (!result.ok || !result.path) {
-        return;
+      let targetDir = session.crop_draft?.save_dir?.trim() || "";
+      if (!targetDir) {
+        const desktop = requireDesktopBridge("Chọn thư mục lưu");
+        const result = await desktop.browseDirectory();
+        if (!result.ok || !result.path) {
+          return;
+        }
+        targetDir = result.path;
       }
       setBusyState("finalize");
       setError("");
@@ -578,14 +578,14 @@ export function DownloadModal({
           method: "POST",
           body: JSON.stringify({
             target_mode: "save_downloads_only",
-            save_dir: result.path,
+            save_dir: targetDir,
             project_name: null,
             project_path: null,
           }),
           timeout: 10 * 60 * 1000,
         },
       );
-      showToast.success(`Đã lưu ảnh gốc vào thư mục: ${formatPath(result.path)}`);
+      showToast.success(`Đã lưu ảnh gốc vào thư mục: ${formatPath(targetDir)}`);
       onSavedDownloadsOnly?.();
       onClose();
     } catch (reason) {
@@ -595,7 +595,6 @@ export function DownloadModal({
     }
   }
 
-  const originLabel = launchOrigin === "editor" ? "Trình soạn" : "Màn chính";
   const sourceUrlReadOnly =
     Boolean(selectedSeries) &&
     !showCreateSeries &&
@@ -617,7 +616,6 @@ export function DownloadModal({
 
   function activateCreateSeries() {
     setShowCreateSeries(true);
-    setShowSeriesPicker(false);
     setSelectedSeriesId("");
     setSelectedSeries(null);
     setSelectedSeriesChapters([]);
@@ -625,25 +623,22 @@ export function DownloadModal({
     setLinkEditMode(false);
     setSourceUrl("");
     setNewSeriesName("");
+    setNewSeriesSaveDir("");
+    setChapterCount(1);
     setError("");
   }
 
   function activateSeries(seriesId: string) {
     setShowCreateSeries(false);
-    setShowSeriesPicker(false);
     setConfirmDeleteSeries(null);
     setLinkEditMode(false);
     setSelectedSeriesId(seriesId);
-    // Bump MRU server-side, fire-and-forget
     fetchJson(`/workflows/download-crop/series/${seriesId}/touch`, { method: "POST" }).catch(() => {});
   }
 
-  // Top 4 series MRU cho widget "Truyện đang theo dõi"
-  const recentSeries = seriesList.slice(0, 4);
-
-  // ========== RENDER JSX v3 ==========
-
-  // ========== RENDER JSX v3 ==========
+  const filteredSeriesList = seriesSearch.trim()
+    ? seriesList.filter((s) => s.name.toLowerCase().includes(seriesSearch.toLowerCase()))
+    : seriesList;
 
   return (
     <div
@@ -656,413 +651,444 @@ export function DownloadModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="download-modal-title"
-        className={`modal-panel modal-content modern-popup download-crop-modal download-crop-modal--tool${
+        className={`modal-panel modal-content modern-popup download-crop-modal download-crop-modal--tool download-tool-v2${
           isStandalone ? " download-crop-modal--standalone-window" : ""
         }`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="download-crop-shell download-crop-shell--dense">
-          {/* Header */}
-          <div className="download-crop-header download-crop-header--toolbar download-tool-header download-tool-header--minimal">
-            <h2 id="download-modal-title" className="download-crop-sr-only">
-              Tải ảnh chương
-            </h2>
-            {isStandalone ? null : (
-              <button
-                type="button"
-                className="close-btn close-btn--compact modal-close"
-                onClick={requestClose}
-                aria-label="Đóng"
-              >
-                <X size={iconSize.md} weight={iconWeight.regular} />
-              </button>
-            )}
-          </div>
-
-          {/* Error banners */}
-          {error ? <div className={getDownloadErrorBannerClassName(error)}>{error}</div> : null}
-          {seriesLoadError && session ? (
-            <div className="download-crop-banner error">{seriesLoadError}</div>
-          ) : null}
-
-          {!session && busyState === "session" ? (
-            <div className="download-crop-banner">Đang khởi tạo phiên…</div>
-          ) : null}
-
-          {/* Main content */}
-          {phase === PHASE_FORM && session ? (
-            <>
-              {recentSeries.length > 0 || seriesList.length === 0 ? (
-                <div className="download-mru-widget">
-                  <div className="download-mru-header">
-                    <span className="download-mru-title">
-                      <BookOpen size={iconSize.md} weight={iconWeight.regular} aria-hidden />
-                      Truyện đang theo dõi
-                    </span>
-                    <span className="download-mru-hint">{recentSeries.length > 0 ? "Click để tải tiếp" : "Chưa có truyện nào. Bấm + để thêm"}</span>
-                  </div>
-                  <div className="download-mru-grid">
-                    {recentSeries.map((series) => {
-                      const isActive = series.id === selectedSeriesId && !showCreateSeries;
-                      const needsAttention = series.status !== "ready";
-                      const lastChap = series.last_chapter_label
-                        ? `Chap ${series.last_chapter_label}`
-                        : "Chưa tải chap nào";
-                      return (
-                        <button
-                          key={series.id}
-                          type="button"
-                          className={`download-mru-card ${isActive ? "is-active" : ""} ${needsAttention ? "needs-attention" : ""}`}
-                          onClick={() => activateSeries(series.id)}
-                          disabled={controlsDisabled}
-                          title={series.last_error || "Tải chap tiếp theo"}
-                        >
-                          <div className="download-mru-card-name">{series.name}</div>
-                          <div className="download-mru-card-meta">
-                            <span>{lastChap}</span>
-                            {needsAttention ? (
-                              <span className="download-mru-card-warn">
-                                <Warning size={iconSize.xs} weight={iconWeight.regular} aria-hidden />
-                                cần sửa link
-                              </span>
-                            ) : null}
-                          </div>
-                        </button>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      className={`download-mru-card download-mru-add ${showCreateSeries ? "is-active" : ""}`}
-                      onClick={activateCreateSeries}
-                      disabled={controlsDisabled}
-                      title="Thêm truyện mới"
-                    >
-                      <div className="download-mru-add-icon">
-                        <Plus size={iconSize.lg} weight={iconWeight.regular} aria-hidden />
-                      </div>
-                      <div className="download-mru-add-label">Thêm truyện mới</div>
-                    </button>
-                    {seriesList.length > recentSeries.length ? (
-                      <button
-                        type="button"
-                        className="download-mru-card download-mru-more"
-                        onClick={() => setShowSeriesPicker(true)}
-                        disabled={controlsDisabled}
-                        title="Xem tất cả truyện đã lưu"
-                      >
-                        <div className="download-mru-add-icon">
-                          <DotsThree size={iconSize.lg} weight={iconWeight.regular} aria-hidden />
-                        </div>
-                        <div className="download-mru-add-label">Xem tất cả ({seriesList.length})</div>
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Form Stack (NEW) */}
-              <div className="download-form-container">
-                <div className="download-form-stack">
-                  {/* Form Section */}
-                  <section className="download-form-section">
-                    {/* Header */}
-                    <div className="download-form-section-header">
-                      <div className="download-form-section-title">
-                        <h3>
-                          {showCreateSeries
-                            ? "Tạo truyện mới"
-                            : selectedSeries?.name || "Chọn truyện để tải tiếp"}
-                        </h3>
-                        <p>
-                          {showCreateSeries
-                            ? "Lưu truyện một lần rồi những lần sau chỉ cần chọn truyện và tải tiếp."
-                            : selectedSeries
-                              ? "Tool sẽ tự dùng link kế tiếp đã lưu."
-                              : "Chọn một truyện ở trên hoặc tạo mới."}
-                        </p>
-                      </div>
-                      {!showCreateSeries && selectedSeries ? (
-                        <span
-                          className={`download-form-section-badge ${selectedSeries.status === "ready" ? "ready" : "warning"}`}
-                        >
-                          {selectedSeries.status === "ready" ? "Sẵn sàng" : "Cần sửa"}
-                        </span>
-                      ) : null}
-                    </div>
-
-                    {/* Form Fields */}
-                    <div className="download-form-fields">
-                      {showCreateSeries ? (
-                        <div className="input-group-modern">
-                          <label htmlFor="download-series-name">Tên truyện mới</label>
-                          <input
-                            id="download-series-name"
-                            type="text"
-                            value={newSeriesName}
-                            onChange={(event) => setNewSeriesName(event.target.value)}
-                            placeholder="Ví dụ: Solo Leveling"
-                            autoComplete="off"
-                          />
-                        </div>
-                      ) : null}
-
-                      <div className="input-group-modern">
-                        <label htmlFor="download-modal-url">
-                          {showCreateSeries
-                            ? "Link chap đầu / hiện tại"
-                            : linkEditMode || selectedSeriesNeedsAttention
-                              ? "Cập nhật link chap"
-                              : "Link chap sẽ tải"}
-                        </label>
-                        <input
-                          id="download-modal-url"
-                          type="text"
-                          placeholder="https://…"
-                          value={sourceUrl}
-                          onChange={(event) => setSourceUrl(event.target.value)}
-                          autoComplete="off"
-                          readOnly={sourceUrlReadOnly || missingSeriesSelection}
-                        />
-                        <p className="download-form-hint">
-                          {showCreateSeries
-                            ? "Link này sẽ được lưu để các lần sau tool tự tải chap tiếp theo."
-                            : selectedSeriesNeedsAttention
-                              ? "Tool không suy ra được chap tiếp theo. Hãy cập nhật link."
-                              : "Tool sẽ tự dùng link kế tiếp đã lưu."}
-                        </p>
-                        {isHappymhUrl ? (
-                          <div className="download-crop-banner warning" role="status">
-                            <strong>HappyMH:</strong> Tool sẽ dùng DrissionPage để bắt ảnh từ network.
-                            Nếu vẫn bị Cloudflare, hãy tắt headless và dùng profile/cookie đã xác minh.
-                          </div>
-                        ) : null}
-                      </div>
-
-                      <div className="download-form-actions-split">
-                        <div className="download-form-row">
-                          <label htmlFor="download-modal-chapter-count">Tải thêm</label>
-                          <input
-                            id="download-modal-chapter-count"
-                            type="number"
-                            min={1}
-                            max={50}
-                            value={chapterCount}
-                            onChange={(event) => {
-                              const nextValue = Number(event.target.value || 1);
-                              setChapterCount(Math.min(50, Math.max(1, nextValue)));
-                            }}
-                            disabled={missingSeriesSelection}
-                            title="1–50 chap"
-                          />
-                          <span className="download-form-hint" aria-hidden="true">
-                            / 50 chap tối đa
-                          </span>
-                        </div>
-
-                        <div className="download-form-actions-left">
-                          {!showCreateSeries && selectedSeries ? (
-                            <>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                onClick={() => setLinkEditMode((v) => !v)}
-                                disabled={controlsDisabled}
-                              >
-                                {linkEditMode ? "Hủy cập nhật" : "Cập nhật link"}
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                onClick={() => setConfirmDeleteSeries(selectedSeries)}
-                                disabled={controlsDisabled}
-                              >
-                                Xóa
-                              </Button>
-                            </>
-                          ) : null}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Advanced Options */}
-                    <details className="download-advanced">
-                      <summary className="download-advanced-summary">Tùy chọn nâng cao</summary>
-                      <div className="download-advanced-body">
-                        <label className="download-crop-toggle">
-                          <input
-                            type="checkbox"
-                            checked={headless}
-                            onChange={(event) => setHeadless(event.target.checked)}
-                          />
-                          <span>Trình duyệt headless</span>
-                        </label>
-
-                        <label className="download-crop-toggle">
-                          <input
-                            type="checkbox"
-                            checked={allowUrlIncrement}
-                            onChange={(event) => setAllowUrlIncrement(event.target.checked)}
-                          />
-                          <span>Tự tăng số chương trong URL</span>
-                        </label>
-
-                        <div className="input-group-modern">
-                          <label htmlFor="download-happymh-cookie">
-                            Cookie HappyMH (tùy chọn)
-                          </label>
-                          <TextArea
-                            id="download-happymh-cookie"
-                            value={happymhCookieHeader}
-                            onChange={(event) => {
-                              const next = event.target.value;
-                              setHappymhCookieHeader(next);
-                              try {
-                                localStorage.setItem(HAPPYMH_COOKIE_STORAGE_KEY, next);
-                              } catch {
-                                /* ignore */
-                              }
-                            }}
-                            placeholder="tên=giá_trị; tên2=giá_trị2"
-                            rows={2}
-                            autoComplete="off"
-                          />
-                          <p className="download-form-hint">
-                            Dùng khi DrissionPage/profile vẫn bị chặn; sao chép cookie từ Chrome đã vào được HappyMH.
-                          </p>
-                        </div>
-                      </div>
-                    </details>
-
-                    {/* Primary Actions */}
-                    <div className="download-form-actions">
-                      <Button
-                        type="button"
-                        variant="primary"
-                        onClick={() => void handleStartDownload()}
-                        disabled={startDisabled}
-                        loading={busyState === "download"}
-                      >
-                        {showCreateSeries ? "Lưu truyện & tải" : "Tải tiếp"}
-                      </Button>
-                      <Button type="button" variant="secondary" onClick={requestClose}>
-                        Hủy
-                      </Button>
-                    </div>
-
-                    {/* Session Info */}
-                    <div className="download-session-strip" aria-label="Chi tiết phiên">
-                      <span>
-                        <strong>Phiên:</strong> <code>{session.session_id}</code>
-                      </span>
-                      <span>
-                        <strong>Mở qua:</strong> {originLabel}
-                      </span>
-                    </div>
-
-                    {/* Download Progress */}
-                    {busyState === "download" && liveDownloadProgress ? (
-                      <div className="download-progress-container" role="status" aria-live="polite">
-                        <div className="download-progress-label">{liveDownloadProgress.message}</div>
-                        <div
-                          className="download-progress-track"
-                          role="progressbar"
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={Math.max(0, Math.min(100, liveDownloadProgress.percent ?? 0))}
-                        >
-                          <div
-                            className="download-progress-fill"
-                            style={{
-                              width: `${Math.max(0, Math.min(100, liveDownloadProgress.percent ?? 0))}%`,
-                            }}
-                          />
-                        </div>
-                        <p className="download-form-hint">Trình duyệt nền đang chạy.</p>
-                      </div>
-                    ) : null}
-
-                    {/* History */}
-                    {!showCreateSeries && selectedSeries && selectedSeriesChapters.length > 0 ? (
-                      <div className="download-history-container">
-                        <div className="download-history-header">
-                          <h4>Lịch sử tải chap</h4>
-                          <span className="download-history-count">
-                            {selectedSeriesChapters.length}
-                          </span>
-                        </div>
-                        <div className="download-history-list">
-                          {selectedSeriesChapters.map((chapter, idx) => (
-                            <div key={idx} className="download-history-row">
-                              <div className="download-history-row-main">
-                                <span className="download-history-row-title">
-                                  {chapter.chapter_label}
-                                </span>
-                                <div className="download-history-row-meta">
-                                  <span>{formatChapterStatusLabel(chapter.status)}</span>
-                                  <span>{formatHistoryTimestamp(chapter.created_at)}</span>
-                                </div>
-                              </div>
-                              {chapter.source_url ? (
-                                <button
-                                  type="button"
-                                  className="download-history-row-link"
-                                  onClick={() => openExternalUrl(chapter.source_url!)}
-                                  title="Mở link chương"
-                                >
-                                  Mở
-                                </button>
-                              ) : null}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-                  </section>
-                </div>
-              </div>
-            </>
-          ) : phase === PHASE_AFTER && session ? (
-            <div className="download-after-container">
-              <h3>Tải xong!</h3>
-              <div className="download-after-stats">
-                <div className="download-after-stat">
-                  <strong>{session.downloaded_count}</strong>
-                  <span>Chap tải được</span>
-                </div>
-                <div className="download-after-stat">
-                  <strong>
-                    {typeof session.file_size_bytes === "number"
-                      ? (session.file_size_bytes / 1024 / 1024).toFixed(1)
-                      : "0.0"}
-                  </strong>
-                  <span>MB</span>
-                </div>
-              </div>
-              <p className="download-after-lead">Bạn muốn làm gì tiếp theo?</p>
-              <div className="download-after-actions">
-                <Button
-                  type="button"
-                  variant="primary"
-                  onClick={() => onChooseCrop(session.session_id)}
-                >
-                  Bắt đầu Crop ảnh ghép
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => void handleSaveDownloadsOnly()}
-                >
-                  Lưu ảnh thô ra máy
-                </Button>
-                <Button type="button" variant="secondary" onClick={requestClose}>
-                  Đóng
-                </Button>
-              </div>
+        {/* ===== Header ===== */}
+        <div className="download-tool-v2-header">
+          <div className="download-tool-v2-header-left">
+            <BookOpen size={iconSize.lg} weight={iconWeight.regular} aria-hidden />
+            <div>
+              <h2 id="download-modal-title" className="download-tool-v2-title">
+                Tải truyện
+              </h2>
+              {selectedSeries && !showCreateSeries ? (
+                <p className="download-tool-v2-subtitle">{selectedSeries.name}</p>
+              ) : showCreateSeries ? (
+                <p className="download-tool-v2-subtitle">Thêm truyện mới</p>
+              ) : (
+                <p className="download-tool-v2-subtitle download-tool-v2-subtitle--muted">
+                  Chọn truyện ở cột bên trái
+                </p>
+              )}
             </div>
+          </div>
+          {!isStandalone ? (
+            <button
+              type="button"
+              className="close-btn close-btn--compact modal-close"
+              onClick={requestClose}
+              aria-label="Đóng"
+            >
+              <X size={iconSize.md} weight={iconWeight.regular} />
+            </button>
           ) : null}
         </div>
 
-        {/* Confirm Delete Modal */}
+        {/* ===== Banners (chỉ pin khi cần action) ===== */}
+        {error ? (
+          <div className={`${getDownloadErrorBannerClassName(error)} download-tool-v2-banner`}>
+            {error}
+          </div>
+        ) : null}
+        {seriesLoadError && session ? (
+          <div className="download-crop-banner error download-tool-v2-banner">{seriesLoadError}</div>
+        ) : null}
+
+        {/* ===== Body 2 cột ===== */}
+        {!session && busyState === "session" ? (
+          <div className="download-tool-v2-loading">
+            <Spinner size={20} />
+            <span>Đang khởi tạo phiên…</span>
+          </div>
+        ) : (
+          <div className="download-tool-v2-body">
+            {/* ----- Cột trái: Library ----- */}
+            <aside className="download-tool-v2-library" aria-label="Danh sách truyện">
+              <div className="download-tool-v2-library-search">
+                <MagnifyingGlass size={iconSize.sm} weight={iconWeight.regular} aria-hidden />
+                <input
+                  type="text"
+                  placeholder="Tìm truyện…"
+                  value={seriesSearch}
+                  onChange={(e) => setSeriesSearch(e.target.value)}
+                  aria-label="Tìm truyện"
+                />
+              </div>
+
+              <button
+                type="button"
+                className={`download-tool-v2-library-add${showCreateSeries ? " is-active" : ""}`}
+                onClick={() => activateCreateSeries()}
+                disabled={controlsDisabled}
+              >
+                <Plus size={iconSize.sm} weight={iconWeight.regular} aria-hidden />
+                <span>Thêm truyện mới</span>
+              </button>
+
+              <div className="download-tool-v2-library-list" role="list">
+                {seriesBusyState === "loading" && seriesList.length === 0 ? (
+                  <>
+                    <Skeleton height={48} />
+                    <Skeleton height={48} />
+                    <Skeleton height={48} />
+                  </>
+                ) : filteredSeriesList.length === 0 ? (
+                  <div className="download-tool-v2-library-empty">
+                    {seriesSearch.trim()
+                      ? "Không tìm thấy truyện khớp tên."
+                      : "Chưa có truyện nào. Bấm \"Thêm truyện mới\" để bắt đầu."}
+                  </div>
+                ) : (
+                  filteredSeriesList.map((series) => {
+                    const isActive = !showCreateSeries && selectedSeriesId === series.id;
+                    const needsAttention = series.status !== "ready";
+                    const lastChap = series.last_chapter_label
+                      ? `Chap ${series.last_chapter_label}`
+                      : "Chưa tải";
+                    return (
+                      <div
+                        key={series.id}
+                        role="listitem"
+                        className={`download-tool-v2-library-item${isActive ? " is-active" : ""}${
+                          needsAttention ? " needs-attention" : ""
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          className="download-tool-v2-library-item-main"
+                          onClick={() => activateSeries(series.id)}
+                          disabled={controlsDisabled}
+                          title={series.last_error || series.name}
+                        >
+                          <span
+                            className={`download-tool-v2-library-dot dot-${needsAttention ? "warn" : "ready"}`}
+                            aria-hidden
+                          />
+                          <span className="download-tool-v2-library-item-text">
+                            <span className="download-tool-v2-library-item-name">{series.name}</span>
+                            <span className="download-tool-v2-library-item-meta">
+                              {lastChap} · {series.chapter_count} chap
+                            </span>
+                          </span>
+                          {needsAttention ? (
+                            <Warning size={iconSize.sm} weight={iconWeight.fill} aria-hidden />
+                          ) : null}
+                        </button>
+                        <button
+                          type="button"
+                          className="download-tool-v2-library-item-delete"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteSeries(series);
+                          }}
+                          disabled={controlsDisabled}
+                          aria-label={`Xóa truyện ${series.name}`}
+                          title="Xóa truyện"
+                        >
+                          <Trash size={iconSize.sm} weight={iconWeight.regular} aria-hidden />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="download-tool-v2-library-footer">
+                {seriesList.length} truyện
+              </div>
+            </aside>
+
+            {/* ----- Cột phải: Detail ----- */}
+            <section className="download-tool-v2-detail" aria-label="Chi tiết truyện">
+              {phase === PHASE_AFTER && session ? (
+                <DownloadAfterPanel
+                  session={session}
+                  seriesName={selectedSeries?.name}
+                  onCrop={() => onChooseCrop(session.session_id)}
+                  onSave={() => void handleSaveDownloadsOnly()}
+                  onContinue={() => setPhase(PHASE_FORM)}
+                  busy={busyState === "finalize"}
+                />
+              ) : showCreateSeries ? (
+                <div className="download-tool-v2-detail-pane">
+                  <h3 className="download-tool-v2-detail-title">Tạo truyện mới</h3>
+                  <p className="download-tool-v2-detail-lead">
+                    Lưu một lần, lần sau chỉ cần chọn rồi tải tiếp.
+                  </p>
+                  <div className="download-tool-v2-fields">
+                    <div className="input-group-modern">
+                      <label htmlFor="download-series-name">Tên truyện</label>
+                      <input
+                        id="download-series-name"
+                        type="text"
+                        value={newSeriesName}
+                        onChange={(e) => setNewSeriesName(e.target.value)}
+                        placeholder="Ví dụ: Solo Leveling"
+                        autoComplete="off"
+                      />
+                    </div>
+                    <div className="input-group-modern">
+                      <label htmlFor="download-modal-url">Link chap đầu hoặc chap hiện tại</label>
+                      <input
+                        id="download-modal-url"
+                        type="text"
+                        placeholder="https://…"
+                        value={sourceUrl}
+                        onChange={(e) => setSourceUrl(e.target.value)}
+                        autoComplete="off"
+                      />
+                    </div>
+                    <div className="download-tool-v2-counter-row">
+                      <label htmlFor="download-modal-chapter-count-new">Tải</label>
+                      <input
+                        id="download-modal-chapter-count-new"
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={chapterCount}
+                        onChange={(e) => {
+                          const next = Number(e.target.value || 1);
+                          setChapterCount(Math.min(50, Math.max(1, next)));
+                        }}
+                      />
+                      <span className="download-form-hint">chap (tối đa 50)</span>
+                    </div>
+                    <div className="input-group-modern">
+                      <label htmlFor="download-series-save-dir">Vị trí lưu ảnh</label>
+                      <div className="download-tool-v2-browse-row">
+                        <input
+                          id="download-series-save-dir"
+                          type="text"
+                          placeholder="Chọn thư mục lưu…"
+                          value={newSeriesSaveDir}
+                          readOnly
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          onClick={async () => {
+                            try {
+                              const desktop = requireDesktopBridge("Chọn thư mục lưu");
+                              const result = await desktop.browseDirectory();
+                              if (result.ok && result.path) {
+                                setNewSeriesSaveDir(result.path);
+                              }
+                            } catch { /* ignore */ }
+                          }}
+                          disabled={controlsDisabled}
+                        >
+                          Chọn…
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : selectedSeries ? (
+                <div className="download-tool-v2-detail-pane">
+                  <header className="download-tool-v2-detail-head">
+                    <div>
+                      <h3 className="download-tool-v2-detail-title">{selectedSeries.name}</h3>
+                      <p className="download-tool-v2-detail-lead">
+                        {selectedSeries.status === "ready"
+                          ? "Tool sẽ tự dùng link chap kế tiếp đã lưu."
+                          : "Tool không suy ra được chap tiếp theo. Hãy cập nhật link."}
+                      </p>
+                    </div>
+                    <span
+                      className={`download-tool-v2-status-pill ${
+                        selectedSeries.status === "ready" ? "ready" : "warning"
+                      }`}
+                    >
+                      {selectedSeries.status === "ready" ? "Sẵn sàng" : "Cần sửa"}
+                    </span>
+                  </header>
+
+                  <div className="download-tool-v2-fields">
+                    <div className="input-group-modern">
+                      <label htmlFor="download-modal-url">
+                        {linkEditMode || selectedSeriesNeedsAttention
+                          ? "Cập nhật link chap"
+                          : "Link chap sẽ tải"}
+                      </label>
+                      <input
+                        id="download-modal-url"
+                        type="text"
+                        placeholder="https://…"
+                        value={sourceUrl}
+                        onChange={(e) => setSourceUrl(e.target.value)}
+                        readOnly={sourceUrlReadOnly}
+                        autoComplete="off"
+                      />
+                      {isHappymhUrl ? (
+                        <p className="download-form-hint">
+                          HappyMH: nếu bị Cloudflare, tắt headless hoặc dán cookie ở "Nâng cao".
+                        </p>
+                      ) : null}
+                    </div>
+
+                    <div className="download-tool-v2-counter-row">
+                      <label htmlFor="download-modal-chapter-count">Tải</label>
+                      <input
+                        id="download-modal-chapter-count"
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={chapterCount}
+                        onChange={(e) => {
+                          const next = Number(e.target.value || 1);
+                          setChapterCount(Math.min(50, Math.max(1, next)));
+                        }}
+                      />
+                      <span className="download-form-hint">chap (tối đa 50)</span>
+                      <div className="download-tool-v2-counter-spacer" />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        onClick={() => setLinkEditMode((v) => !v)}
+                        disabled={controlsDisabled}
+                      >
+                        {linkEditMode ? "Hủy sửa link" : "Sửa link"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        onClick={() => setConfirmDeleteSeries(selectedSeries)}
+                        disabled={controlsDisabled}
+                      >
+                        Xóa
+                      </Button>
+                    </div>
+                  </div>
+
+                  <details className="download-advanced">
+                    <summary className="download-advanced-summary">Tùy chọn nâng cao</summary>
+                    <div className="download-advanced-body">
+                      <label className="download-crop-toggle">
+                        <input
+                          type="checkbox"
+                          checked={headless}
+                          onChange={(e) => setHeadless(e.target.checked)}
+                        />
+                        <span>Trình duyệt headless</span>
+                      </label>
+                      <label className="download-crop-toggle">
+                        <input
+                          type="checkbox"
+                          checked={allowUrlIncrement}
+                          onChange={(e) => setAllowUrlIncrement(e.target.checked)}
+                        />
+                        <span>Tự tăng số chương trong URL</span>
+                      </label>
+                      <div className="input-group-modern">
+                        <label htmlFor="download-happymh-cookie">Cookie HappyMH (tùy chọn)</label>
+                        <TextArea
+                          id="download-happymh-cookie"
+                          value={happymhCookieHeader}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            setHappymhCookieHeader(next);
+                            try {
+                              localStorage.setItem(HAPPYMH_COOKIE_STORAGE_KEY, next);
+                            } catch {
+                              /* ignore */
+                            }
+                          }}
+                          placeholder="tên=giá_trị; tên2=giá_trị2"
+                          rows={2}
+                          autoComplete="off"
+                        />
+                      </div>
+                    </div>
+                  </details>
+
+                  {/* History */}
+                  {selectedSeriesChapters.length > 0 ? (
+                    <div className="download-tool-v2-history">
+                      <div className="download-tool-v2-history-head">
+                        <h4>Lịch sử tải</h4>
+                        <span>{selectedSeriesChapters.length} chap</span>
+                      </div>
+                      <div className="download-tool-v2-history-list">
+                        {selectedSeriesChapters.slice(0, 6).map((chapter) => (
+                          <div key={chapter.id} className="download-tool-v2-history-row">
+                            <span className="download-tool-v2-history-row-title">
+                              {chapter.chapter_label || "Không rõ chap"}
+                            </span>
+                            <span className="download-tool-v2-history-row-meta">
+                              {chapter.image_count} ảnh · {formatChapterStatusLabel(chapter.status)} ·{" "}
+                              {formatHistoryTimestamp(chapter.created_at)}
+                            </span>
+                            {chapter.source_url ? (
+                              <button
+                                type="button"
+                                className="download-tool-v2-history-row-link"
+                                onClick={() => openExternalUrl(chapter.source_url!)}
+                                title="Mở link"
+                              >
+                                Mở
+                              </button>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="download-tool-v2-detail-empty">
+                  <BookOpen size={iconSize.xl} weight={iconWeight.regular} aria-hidden />
+                  <p>Chọn một truyện ở cột bên trái để bắt đầu tải.</p>
+                </div>
+              )}
+
+              {/* Sticky CTA */}
+              {phase !== PHASE_AFTER ? (
+                <div className="download-tool-v2-cta">
+                  {busyState === "download" && liveDownloadProgress ? (
+                    <div className="download-tool-v2-progress" role="status" aria-live="polite">
+                      <div className="download-tool-v2-progress-label">
+                        <Spinner size={14} />
+                        <span>{liveDownloadProgress.message || "Đang tải…"}</span>
+                      </div>
+                      <div
+                        className="download-tool-v2-progress-track"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.max(0, Math.min(100, liveDownloadProgress.percent ?? 0))}
+                      >
+                        <div
+                          className="download-tool-v2-progress-fill"
+                          style={{
+                            width: `${Math.max(0, Math.min(100, liveDownloadProgress.percent ?? 0))}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
+                  <div className="download-tool-v2-cta-row">
+                    <Button type="button" variant="ghost" onClick={requestClose}>
+                      Hủy
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      onClick={() => void handleStartDownload()}
+                      disabled={startDisabled}
+                      loading={busyState === "download"}
+                    >
+                      {showCreateSeries ? "Lưu & Tải" : "Tải tiếp"}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          </div>
+        )}
+
         {confirmDeleteSeries ? (
           <ConfirmModal
             title={`Xóa "${confirmDeleteSeries.name}"?`}
@@ -1075,85 +1101,51 @@ export function DownloadModal({
             danger
           />
         ) : null}
+      </div>
+    </div>
+  );
+}
 
-        {showSeriesPicker ? (
-          <Modal
-            open
-            onClose={() => setShowSeriesPicker(false)}
-            panelClassName="download-series-picker-modal"
-            ariaLabelledBy="download-series-picker-title"
-          >
-            <div className="modal-header">
-              <h2 id="download-series-picker-title">Chọn truyện cũ</h2>
-              <button
-                type="button"
-                className="close-btn close-btn--compact modal-close"
-                onClick={() => setShowSeriesPicker(false)}
-                aria-label="Đóng"
-              >
-                <X size={iconSize.md} weight={iconWeight.regular} />
-              </button>
-            </div>
-            <div className="modal-body download-series-picker-body">
-              <p className="download-series-picker-lead">
-                Chọn truyện đã lưu để tải tiếp hoặc cập nhật link khi cần.
-              </p>
-              <div className="download-series-picker-list" role="list" aria-label="Danh sách truyện đã lưu">
-                {seriesBusyState === "loading" && seriesList.length === 0 ? (
-                  <>
-                    <Skeleton height={72} />
-                    <Skeleton height={72} />
-                    <Skeleton height={72} />
-                  </>
-                ) : (
-                  seriesList.map((series) => {
-                  const isActive = !showCreateSeries && selectedSeriesId === series.id;
-                  return (
-                    <div
-                      key={series.id}
-                      className={`download-series-picker-item${isActive ? " active" : ""}`}
-                      role="listitem"
-                    >
-                      <button
-                        type="button"
-                        className="download-series-picker-select"
-                        onClick={() => activateSeries(series.id)}
-                        disabled={controlsDisabled}
-                      >
-                        <span className="download-series-picker-title">{series.name}</span>
-                        <span className="download-series-picker-meta">
-                          {series.chapter_count} chap • {series.status === "ready" ? "Sẵn sàng" : "Cần sửa"}
-                        </span>
-                        <span className="download-series-picker-meta">
-                          {series.next_url?.trim() || series.seed_url?.trim() || "Chưa có link chap"}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className="download-series-picker-delete"
-                        aria-label={`Xóa truyện ${series.name}`}
-                        title="Xóa truyện"
-                        onClick={() => {
-                          setShowSeriesPicker(false);
-                          setConfirmDeleteSeries(series);
-                        }}
-                        disabled={controlsDisabled}
-                      >
-                        <Trash size={iconSize.md} weight={iconWeight.regular} />
-                      </button>
-                    </div>
-                  );
-                })
-                )}
-              </div>
-            </div>
-            <div className="modal-footer">
-              <Button type="button" variant="ghost" onClick={() => setShowSeriesPicker(false)}>
-                Đóng
-              </Button>
-            </div>
-          </Modal>
-        ) : null}
+type DownloadAfterPanelProps = {
+  session: DownloadCropSession;
+  seriesName?: string;
+  onCrop: () => void;
+  onSave: () => void;
+  onContinue: () => void;
+  busy: boolean;
+};
+
+function DownloadAfterPanel({ session, seriesName, onCrop, onSave, onContinue, busy }: DownloadAfterPanelProps) {
+  const sizeMb =
+    typeof session.file_size_bytes === "number"
+      ? (session.file_size_bytes / 1024 / 1024).toFixed(1)
+      : "0.0";
+  return (
+    <div className="download-tool-v2-after">
+      <div className="download-tool-v2-after-head">
+        <h3>Tải xong{seriesName ? ` · ${seriesName}` : ""}</h3>
+        <p>Bạn muốn làm gì tiếp theo?</p>
+      </div>
+      <div className="download-tool-v2-after-stats">
+        <div>
+          <strong>{session.downloaded_count}</strong>
+          <span>chap đã tải</span>
+        </div>
+        <div>
+          <strong>{sizeMb}</strong>
+          <span>MB</span>
+        </div>
+      </div>
+      <div className="download-tool-v2-after-actions">
+        <Button type="button" variant="primary" onClick={onCrop} disabled={busy}>
+          Cắt ảnh ghép
+        </Button>
+        <Button type="button" variant="secondary" onClick={onSave} loading={busy}>
+          Lưu ảnh thô
+        </Button>
+        <Button type="button" variant="ghost" onClick={onContinue} disabled={busy}>
+          Tải tiếp
+        </Button>
       </div>
     </div>
   );

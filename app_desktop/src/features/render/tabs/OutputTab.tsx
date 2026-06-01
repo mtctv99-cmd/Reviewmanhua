@@ -8,19 +8,18 @@ export function OutputTab({ store }: TabProps) {
     <div className="render-tab-grid">
       <Field label="Độ phân giải">
         <select
+          className="modern-select"
           value={output.resolution}
           onChange={(e) =>
             store.setOutputField("resolution", e.target.value as ResolutionId)
           }
         >
           <option value="720p">720p (HD)</option>
-          <option value="1080p" disabled>
-            1080p (sắp có)
-          </option>
         </select>
       </Field>
       <Field label="FPS">
         <select
+          className="modern-select"
           value={output.fps}
           onChange={(e) =>
             store.setOutputField("fps", Number(e.target.value) as FpsValue)
@@ -32,6 +31,7 @@ export function OutputTab({ store }: TabProps) {
       </Field>
       <Field label="Chất lượng">
         <select
+          className="modern-select"
           value={output.quality_preset}
           onChange={(e) =>
             store.setOutputField("quality_preset", e.target.value as QualityPreset)

@@ -34,8 +34,16 @@
 .frame-confidence-dot,
 .render-zoom-dot,
 .status-dot,
+.copilot-account-toggle-track::after,
 ::-webkit-scrollbar-thumb {
   border-radius: 9999px !important;
+}
+
+/* Ngoại lệ pill (bo tròn 2 đầu — KHÔNG full circle): toggle switch track giữ
+   affordance "công tắc", pill badge đếm số. Tiêu chí thêm vào đây: phần tử mà
+   hình pill là tín hiệu nhận diện chức năng (switch/đếm), không phải trang trí. */
+.copilot-account-toggle-track {
+  border-radius: 10px !important;
 }
 
 /* ===== 2. Bỏ mọi backdrop blur (pixel art không dùng blur) ===== */
@@ -67,17 +75,20 @@ progress::-moz-progress-bar {
   border-style: solid;
 }
 
-/* ===== 5. Press / hover feedback (kiểu nút vật lý) ===== */
-button:active:not(:disabled),
-.btn:active:not(:disabled),
-.action-card-hero:active,
-.primary-button:active:not(:disabled),
-.secondary-button:active:not(:disabled),
-.nav-button:active:not(:disabled),
-.recent-row-item:active,
-.tool-row-start.is-actionable:active {
-  transform: translate(2px, 2px);
-  box-shadow: none !important;
+/* ===== 5. Press / hover feedback (kiểu nút vật lý) =====
+   Chỉ áp cho pointer: fine (chuột) để trackpad/touch không giật. */
+@media (pointer: fine) {
+  button:active:not(:disabled),
+  .btn:active:not(:disabled),
+  .action-card-hero:active,
+  .primary-button:active:not(:disabled),
+  .secondary-button:active:not(:disabled),
+  .nav-button:active:not(:disabled),
+  .recent-row-item:active,
+  .tool-row-start.is-actionable:active {
+    transform: translate(2px, 2px);
+    box-shadow: none !important;
+  }
 }
 
 /* ===== 6. Focus ring pixel (accessibility — viền cứng) ===== */
@@ -138,9 +149,9 @@ textarea,
   *,
   *::before,
   *::after {
-    animation-duration: 0.001ms !important;
+    animation-duration: 100ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
+    transition-duration: 100ms !important;
     scroll-behavior: auto !important;
   }
   button:active:not(:disabled),

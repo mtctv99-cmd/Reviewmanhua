@@ -84,10 +84,6 @@
   animation: spin 1s linear infinite;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .crop-ai-review-loading p {
@@ -107,7 +103,7 @@
   flex-wrap: wrap;
   gap: 16px;
   padding: 12px;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--surface-row);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
 }
@@ -129,7 +125,7 @@
 
 .crop-ai-review-notes {
   padding: 10px 12px;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--surface-row);
   border-left: 3px solid var(--accent-primary);
   border-radius: var(--radius-sm);
   font-size: var(--text-sm);
@@ -139,7 +135,7 @@
 .crop-ai-review-excluded,
 .crop-ai-review-unsure {
   padding: 12px;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--surface-row);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
 }
@@ -274,7 +270,7 @@
 .crop-ai-review-drawer-overlay {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.18);
+  background: var(--overlay-backdrop-light);
   z-index: 50;
   animation: crop-ai-fade-in var(--duration-fast) var(--ease-out);
 }

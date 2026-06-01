@@ -55,7 +55,10 @@ export function CropSectionSidebar({
             <div
               key={section.index}
               className={`crop-section-sidebar-item${isExcluded ? " excluded" : ""}`}
+              role="button"
+              tabIndex={0}
               onClick={() => onScrollToSection(section.start)}
+              onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onScrollToSection(section.start); } }}
               title={`Nhấn để cuộn tới khúc #${section.index}`}
             >
               <div className="crop-section-sidebar-item-main">

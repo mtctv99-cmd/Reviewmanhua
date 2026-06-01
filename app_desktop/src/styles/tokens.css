@@ -22,6 +22,12 @@
   --accent-light: rgba(230, 200, 74, 0.15);
   --accent-rgb: 230, 200, 74;
 
+  /* Crop tool overlays — semantic (dark) */
+  --crop-cutline: #ff9f67;
+  --crop-cutline-hover: #ffc49a;
+  --crop-blur: 108, 206, 155;
+  --crop-excluded: 202, 94, 94;
+
   /* Backgrounds — midnight tavern (deep brown-black) */
   --bg-app: #18120c;
   --bg-surface: #221a12;
@@ -40,9 +46,9 @@
   /* Text — cream parchment trên midnight */
   --text-primary: #ebe0c8;
   --text-secondary: #b8a880;
-  --text-tertiary: #968866;
+  --text-tertiary: #a89a72;
   --text-inverse: #1a1410;
-  --text-label: rgba(235, 224, 200, 0.7);
+  --text-label: rgba(235, 224, 200, 0.8);
   --text-subtle: rgba(235, 224, 200, 0.82);
 
   /* Semantic — RPG bar colors (HP/MP/EXP/Quest) */
@@ -61,6 +67,16 @@
   --info: #4a8bd9;           /* MP blue */
   --info-bg: rgba(74, 139, 217, 0.14);
   --info-border: rgba(74, 139, 217, 0.4);
+
+  /* Status text on tinted backgrounds — đậm hơn semantic base để pass AA trên *-bg */
+  --success-text: #8acc6c;
+  --warning-text: #f1a663;
+  --error-text: #ff8a80;
+  --info-text: #7fb0ec;
+  --error-rgb: 198, 66, 66;
+  --warning-rgb: 217, 122, 42;
+  --success-rgb: 111, 176, 80;
+  --info-rgb: 74, 139, 217;
 
   /* Pixel game bar colors (semantic, cho component .pixel-bar) */
   --bar-hp: #6fb050;
@@ -92,6 +108,7 @@
   --text-link-hover: var(--accent-hover);
   --text-on-accent: #1a1410;            /* ĐEN trên gold (a11y AA pass) */
   --text-disabled: rgba(235, 224, 200, 0.3);
+  --opacity-disabled: 0.5;
   --border-focus: rgba(var(--accent-rgb), 0.6);
   --border-error: var(--error);
   --border-disabled: rgba(235, 224, 200, 0.04);
@@ -234,6 +251,9 @@
 
   /* ========== Scrollbar ========== */
 
+  /* Chừa chỗ cho nút min/max/close của Windows ở titlebar (drag region) */
+  --titlebar-controls-width: 140px;
+
   --scrollbar-width: 8px;
   --scrollbar-thumb: rgba(var(--accent-rgb), 0.5);
   --scrollbar-thumb-hover: rgba(var(--accent-rgb), 0.7);
@@ -282,6 +302,12 @@
   --accent-light: rgba(168, 88, 55, 0.14);
   --accent-rgb: 168, 88, 55;
 
+  /* Crop tool overlays — semantic (light) */
+  --crop-cutline: #e07840;
+  --crop-cutline-hover: #c86030;
+  --crop-blur: 60, 160, 110;
+  --crop-excluded: 180, 60, 60;
+
   /* Backgrounds — stone neutral (bớt vàng, giữ paper feel) */
   --bg-app: #ece8df;          /* nhạt, trung tính, hơi ấm một chút */
   --bg-surface: #e0dcd2;      /* surface tối hơn một bậc */
@@ -322,6 +348,16 @@
   --info-bg: rgba(42, 90, 156, 0.12);
   --info-border: rgba(42, 90, 156, 0.4);
 
+  /* Status text on tinted backgrounds (light) */
+  --success-text: #2f5a1c;
+  --warning-text: #8c4108;
+  --error-text: #7c1818;
+  --info-text: #1f4078;
+  --error-rgb: 160, 40, 40;
+  --warning-rgb: 184, 90, 20;
+  --success-rgb: 74, 117, 48;
+  --info-rgb: 42, 90, 156;
+
   /* Bar colors — light variant */
   --bar-hp: #4a8b3c;
   --bar-hp-track: #b8b09a;
@@ -348,8 +384,8 @@
   /* Semantic States */
   --surface-disabled: rgba(42, 36, 32, 0.03);
   --surface-readonly: rgba(42, 36, 32, 0.04);
-  --text-link: var(--accent-primary);
-  --text-link-hover: var(--accent-hover);
+  --text-link: #8c4425;
+  --text-link-hover: #6e3318;
   --text-on-accent: #ffffff;
   --text-disabled: rgba(42, 36, 32, 0.32);
   --border-focus: rgba(var(--accent-rgb), 0.55);

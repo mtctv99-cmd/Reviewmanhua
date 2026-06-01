@@ -6,13 +6,12 @@ import { showToast } from "../../components/ui";
 import { SessionManager } from "../../services/SessionManager";
 import { CropImportFolderModal } from "./CropImportFolderModal";
 import { CropModal } from "./CropModal";
-import { CropProjectSessionPickerModal } from "./CropProjectSessionPickerModal";
+import { CropResumeChoiceModal } from "./CropResumeChoiceModal";
 import { DownloadModal } from "./DownloadModal";
 import type {
   CropSessionSummary,
   DownloadCropLaunchOrigin,
   DownloadCropSession,
-  ProjectCropSessionList,
 } from "./downloadCropShared";
 
 type ApiResponse<T> = {
@@ -23,8 +22,7 @@ type ApiResponse<T> = {
 
 type ToolModalState =
   | { kind: "download" }
-  | { kind: "crop_sessions" }
-  | { kind: "crop_project_sessions" }
+  | { kind: "crop_resume_choice"; sessionId: string }
   | { kind: "crop_import_folder" }
   | { kind: "crop"; sessionId: string | null };
 
@@ -57,16 +55,7 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
   const [toolOrigin, setToolOrigin] = useState<DownloadCropLaunchOrigin>("start_screen");
   const [importFolderBusy, setImportFolderBusy] = useState(false);
   const [importFolderError, setImportFolderError] = useState<string | null>(null);
-  const [projectCropSessions, setProjectCropSessions] = useState<ProjectCropSessionList>({
-    has_project: false,
-    project_path: null,
-    sessions: [],
-  });
-  const [projectCropSessionsLoading, setProjectCropSessionsLoading] = useState(false);
-  const [projectCropSessionsError, setProjectCropSessionsError] = useState<string | null>(null);
-  const [cropSessions, setCropSessions] = useState<CropSessionSummary[]>([]);
-  const [cropSessionsLoading, setCropSessionsLoading] = useState(false);
-  const [cropSessionsError, setCropSessionsError] = useState<string | null>(null);
+  const [resumeBusy, setResumeBusy] = useState(false);
 
   const clearWorkflowSession = useCallback(() => {
     setLastDownloadSessionId(null);
@@ -155,44 +144,6 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
     setToolModal({ kind: "crop", sessionId });
   }, []);
 
-  const loadProjectCropSessions = useCallback(async () => {
-    setProjectCropSessionsLoading(true);
-    setProjectCropSessionsError(null);
-    try {
-      const response = await fetchJson<ApiResponse<ProjectCropSessionList>>(
-        "/workflows/download-crop/project-sessions",
-      );
-      setProjectCropSessions(response.data);
-    } catch (reason) {
-      setProjectCropSessions({
-        has_project: false,
-        project_path: null,
-        sessions: [],
-      });
-      setProjectCropSessionsError(
-        reason instanceof Error ? reason.message : "Không tải được danh sách session crop.",
-      );
-    } finally {
-      setProjectCropSessionsLoading(false);
-    }
-  }, []);
-
-  const loadCropSessions = useCallback(async () => {
-    setCropSessionsLoading(true);
-    setCropSessionsError(null);
-    try {
-      const response = await fetchJson<ApiResponse<CropSessionSummary[]>>("/workflows/download-crop/sessions");
-      setCropSessions(response.data);
-    } catch (reason) {
-      setCropSessions([]);
-      setCropSessionsError(
-        reason instanceof Error ? reason.message : "Không tải được danh sách session crop.",
-      );
-    } finally {
-      setCropSessionsLoading(false);
-    }
-  }, []);
-
   const promptForSaveDirectory = useCallback(async () => {
     const desktop = getDesktopBridge();
     if (!desktop?.browseDirectory) {
@@ -261,6 +212,9 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
       );
       await lockSessionSaveDirectory(loaded.data.session_id, savePick.path);
       const sessionId = loaded.data.session_id;
+      if (toolOrigin === "editor") {
+        await linkSessionToCurrentProject(sessionId, savePick.path);
+      }
       setLastDownloadSessionId(sessionId);
       setToolModal(null);
       await openCropToolWindow(toolOrigin, sessionId);
@@ -269,173 +223,54 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
     } finally {
       setImportFolderBusy(false);
     }
-  }, [lockSessionSaveDirectory, openCropToolWindow, toolOrigin]);
+  }, [linkSessionToCurrentProject, lockSessionSaveDirectory, openCropToolWindow, toolOrigin]);
 
   const openCrop = useCallback(
     (origin: DownloadCropLaunchOrigin) => {
       setToolOrigin(origin);
-      if (origin === "editor") {
-        setToolModal({ kind: "crop_project_sessions" });
-        void loadProjectCropSessions();
+      if (lastDownloadSessionId) {
+        setToolModal({ kind: "crop_resume_choice", sessionId: lastDownloadSessionId });
         return;
       }
-      setToolModal({ kind: "crop_sessions" });
-      void loadCropSessions();
+      setToolModal({ kind: "crop_import_folder" });
     },
-    [loadCropSessions, loadProjectCropSessions],
+    [lastDownloadSessionId],
   );
 
   const closeToolModal = useCallback(() => {
     setImportFolderError(null);
-    setCropSessionsError(null);
-    setProjectCropSessionsError(null);
     setToolModal(null);
   }, []);
 
-  const handleOpenProjectCropSession = useCallback(
-    async (session: CropSessionSummary) => {
+  const handleResumeSession = useCallback(
+    async (sessionId: string) => {
       try {
-        setProjectCropSessionsLoading(true);
-        setProjectCropSessionsError(null);
-        let resolvedSaveDir = session.save_dir?.trim() || "";
-        if (!resolvedSaveDir) {
-          resolvedSaveDir = (await promptForSaveDirectory()) ?? "";
-          if (!resolvedSaveDir) {
-            return;
+        setResumeBusy(true);
+        if (toolOrigin === "editor") {
+          const response = await fetchJson<ApiResponse<DownloadCropSession>>(
+            `/workflows/download-crop/${sessionId}`,
+          );
+          const resolvedSaveDir = response.data.crop_draft?.save_dir?.trim() || "";
+          if (resolvedSaveDir) {
+            await linkSessionToCurrentProject(sessionId, resolvedSaveDir);
           }
-          await lockSessionSaveDirectory(session.session_id, resolvedSaveDir);
         }
-        await linkSessionToCurrentProject(session.session_id, resolvedSaveDir);
-        setLastDownloadSessionId(session.session_id);
         setToolModal(null);
-        await openCropToolWindow("editor", session.session_id);
+        await openCropToolWindow(toolOrigin, sessionId);
       } catch (reason) {
-        setProjectCropSessionsError(
-          reason instanceof Error ? reason.message : "Không mở được session crop.",
+        showToast.error(
+          reason instanceof Error ? reason.message : "Không mở được phiên cắt.",
         );
       } finally {
-        setProjectCropSessionsLoading(false);
+        setResumeBusy(false);
       }
     },
-    [linkSessionToCurrentProject, lockSessionSaveDirectory, openCropToolWindow, promptForSaveDirectory],
+    [linkSessionToCurrentProject, openCropToolWindow, toolOrigin],
   );
 
-  const handleOpenCropSession = useCallback(
-    async (session: CropSessionSummary) => {
-      try {
-        setCropSessionsLoading(true);
-        setCropSessionsError(null);
-        let resolvedSaveDir = session.save_dir?.trim() || "";
-        if (!resolvedSaveDir) {
-          resolvedSaveDir = (await promptForSaveDirectory()) ?? "";
-          if (!resolvedSaveDir) {
-            return;
-          }
-          await lockSessionSaveDirectory(session.session_id, resolvedSaveDir);
-        }
-        setLastDownloadSessionId(session.session_id);
-        setToolModal(null);
-        await openCropToolWindow(toolOrigin, session.session_id);
-      } catch (reason) {
-        setCropSessionsError(
-          reason instanceof Error ? reason.message : "Không mở được session crop.",
-        );
-      } finally {
-        setCropSessionsLoading(false);
-      }
-    },
-    [lockSessionSaveDirectory, openCropToolWindow, promptForSaveDirectory, toolOrigin],
-  );
-
-  const handleCreateProjectCropSession = useCallback(async () => {
-    try {
-      const desktop = getDesktopBridge();
-      if (!desktop?.browseDirectory) {
-        setProjectCropSessionsError("API desktop không khả dụng. Hãy mở app bằng Electron.");
-        return;
-      }
-      setProjectCropSessionsLoading(true);
-      setProjectCropSessionsError(null);
-
-      const sourcePick = await desktop.browseDirectory();
-      if (!sourcePick.ok || !sourcePick.path) {
-        return;
-      }
-
-      const saveDir = await promptForSaveDirectory();
-      if (!saveDir) {
-        return;
-      }
-
-      const created = await fetchJson<ApiResponse<DownloadCropSession>>(
-        "/workflows/download-crop/project-sessions",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            launch_origin: "editor",
-            source_dir: sourcePick.path,
-            save_dir: saveDir,
-          }),
-          timeout: 5 * 60 * 1000,
-        },
-      );
-      const sessionId = created.data.session_id;
-      setLastDownloadSessionId(sessionId);
-      setToolModal(null);
-      await openCropToolWindow("editor", sessionId);
-    } catch (reason) {
-      setProjectCropSessionsError(
-        reason instanceof Error ? reason.message : "Không tạo được session crop mới.",
-      );
-    } finally {
-      setProjectCropSessionsLoading(false);
-    }
-  }, [openCropToolWindow, promptForSaveDirectory]);
-
-  const handleCreateCropSession = useCallback(async () => {
-    try {
-      const desktop = getDesktopBridge();
-      if (!desktop?.browseDirectory) {
-        setCropSessionsError("API desktop không khả dụng. Hãy mở app bằng Electron.");
-        return;
-      }
-      setCropSessionsLoading(true);
-      setCropSessionsError(null);
-
-      const sourcePick = await desktop.browseDirectory();
-      if (!sourcePick.ok || !sourcePick.path) {
-        return;
-      }
-
-      const saveDir = await promptForSaveDirectory();
-      if (!saveDir) {
-        return;
-      }
-
-      const created = await fetchJson<ApiResponse<DownloadCropSession>>("/workflows/download-crop/session", {
-        method: "POST",
-        body: JSON.stringify({ launch_origin: toolOrigin }),
-      });
-      const loaded = await fetchJson<ApiResponse<DownloadCropSession>>(
-        `/workflows/download-crop/${created.data.session_id}/load-from-dir`,
-        {
-          method: "POST",
-          body: JSON.stringify({ source_dir: sourcePick.path }),
-          timeout: 5 * 60 * 1000,
-        },
-      );
-      await lockSessionSaveDirectory(loaded.data.session_id, saveDir);
-      setLastDownloadSessionId(loaded.data.session_id);
-      setToolModal(null);
-      await openCropToolWindow(toolOrigin, loaded.data.session_id);
-    } catch (reason) {
-      setCropSessionsError(
-        reason instanceof Error ? reason.message : "Không tạo được session crop mới.",
-      );
-    } finally {
-      setCropSessionsLoading(false);
-    }
-  }, [lockSessionSaveDirectory, openCropToolWindow, promptForSaveDirectory, toolOrigin]);
+  const handleNewCropSession = useCallback(() => {
+    setToolModal({ kind: "crop_import_folder" });
+  }, []);
 
   const handleDownloadComplete = useCallback(
     (sessionId: string) => {
@@ -485,28 +320,13 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
     }
     return createPortal(
       <>
-        {toolModal.kind === "crop_sessions" ? (
-          <CropProjectSessionPickerModal
-            projectPath={null}
-            sessions={cropSessions}
-            loading={cropSessionsLoading}
-            errorMessage={cropSessionsError}
-            leadText="Chọn một session crop đã lưu để mở lại, hoặc bấm New để tạo phiên mới."
-            emptyDescription="Chưa có session nào. Bấm New để chọn thư mục ảnh nguồn rồi chọn thư mục lưu ảnh cắt."
-            onOpenSession={handleOpenCropSession}
-            onCreateNew={() => void handleCreateCropSession()}
-            onCancel={closeToolModal}
-          />
-        ) : null}
-        {toolModal.kind === "crop_project_sessions" ? (
-          <CropProjectSessionPickerModal
-            hasProject={projectCropSessions.has_project}
-            projectPath={projectCropSessions.project_path}
-            sessions={projectCropSessions.sessions}
-            loading={projectCropSessionsLoading}
-            errorMessage={projectCropSessionsError}
-            onOpenSession={handleOpenProjectCropSession}
-            onCreateNew={() => void handleCreateProjectCropSession()}
+        {toolModal.kind === "crop_resume_choice" ? (
+          <CropResumeChoiceModal
+            onResume={() => {
+              if (resumeBusy) return;
+              void handleResumeSession(toolModal.sessionId);
+            }}
+            onNewSession={handleNewCropSession}
             onCancel={closeToolModal}
           />
         ) : null}
@@ -551,23 +371,16 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
   }, [
     clearWorkflowSession,
     closeToolModal,
-    cropSessions,
-    cropSessionsError,
-    cropSessionsLoading,
     handleChooseCropFromDownload,
-    handleCreateCropSession,
-    handleCreateProjectCropSession,
     handleDownloadComplete,
-    handleOpenCropSession,
-    handleOpenProjectCropSession,
+    handleNewCropSession,
+    handleResumeSession,
     importFolderBusy,
     importFolderError,
     modalPortalHost,
     onOpenEditor,
     onProjectChanged,
-    projectCropSessions,
-    projectCropSessionsError,
-    projectCropSessionsLoading,
+    resumeBusy,
     runImportFolderThenOpenCropWindow,
     toolModal,
     toolOrigin,

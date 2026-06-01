@@ -31,7 +31,11 @@ from app_backend.narration.tools.writer_tool import WriterTool
 logger = logging.getLogger("MKStudio.Narration.EngineBuilder")
 
 
-def _build_provider_adapter(runtime: dict[str, Any]) -> ProviderChatAdapter | None:
+def _build_provider_adapter(
+    runtime: dict[str, Any],
+    *,
+    ai_settings: dict[str, Any] | None = None,
+) -> ProviderChatAdapter | None:
     base_url = str(runtime.get("base_url") or "").strip()
     if not base_url:
         return None
@@ -41,9 +45,14 @@ def _build_provider_adapter(runtime: dict[str, Any]) -> ProviderChatAdapter | No
         transport_profile=str(runtime.get("transport_override") or "auto").strip() or "auto",
     )
     # Per-site CallProfile.model can be empty (UI option "Dùng Model chính");
-    # the adapter falls back to this runtime main_model so the user's pick
-    # actually flows through.
-    main_model = str((runtime.get("models") or {}).get("main_model") or "").strip()
+    # the adapter falls back to this main_model so the user's pick actually
+    # flows through. ``runtime["models"]`` đã bị _build_preset_models map sang
+    # role keys (vision_facts, narrator…) và KHÔNG còn key main_model. Vì vậy
+    # phải đọc thẳng từ ai_settings (raw settings.json).
+    main_model = ""
+    if isinstance(ai_settings, dict):
+        raw_models = ai_settings.get("models") if isinstance(ai_settings.get("models"), dict) else {}
+        main_model = str(raw_models.get("main_model") or "").strip()
     return ProviderChatAdapter(client, default_model=main_model)
 
 
@@ -91,7 +100,7 @@ def build_chat_router(
     if runtime is None:
         runtime = Settings.resolve_ai_runtime()
     if provider_adapter is None:
-        provider_adapter = _build_provider_adapter(runtime)
+        provider_adapter = _build_provider_adapter(runtime, ai_settings=ai_settings)
     if copilot_adapter is None and project_dir is not None:
         copilot_adapter = _build_copilot_adapter(project_dir)
     return ChatRouter(provider=provider_adapter, copilot=copilot_adapter)

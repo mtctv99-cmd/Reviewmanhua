@@ -190,7 +190,6 @@ export type FrameContextMenuState = {
   canDelete: boolean;
 };
 
-export type RibbonTab = "home" | "import" | "tool" | "settings";
 
 export type EditorWorkspaceProps = {
   onBack?: () => void;

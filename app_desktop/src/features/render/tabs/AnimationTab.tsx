@@ -1,43 +1,44 @@
-import { Field, TabProps } from "./_shared";
+import { Field, Slider, TabProps, ToggleSwitch } from "./_shared";
 
 export function AnimationTab({ store }: TabProps) {
   const { animation } = store.profile;
+  const enabled = animation.auto_zoom_enabled;
   return (
     <div className="render-tab-grid">
-      <Field label="Bật zoom tự động (Ken Burns)">
-        <input
-          type="checkbox"
-          checked={animation.auto_zoom_enabled}
-          onChange={(e) => store.setAnimationField("auto_zoom_enabled", e.target.checked)}
+      <Field
+        label="Zoom tự động (Ken Burns)"
+        hint="Phóng to nhẹ theo thời gian để frame tĩnh trông sống động."
+      >
+        <ToggleSwitch
+          checked={enabled}
+          onChange={(next) => store.setAnimationField("auto_zoom_enabled", next)}
+          label={enabled ? "Đang bật" : "Đang tắt"}
+          title="Bật/tắt hiệu ứng Ken Burns"
         />
       </Field>
       <Field label="Mức zoom tối đa">
-        <input
-          type="range"
+        <Slider
+          value={animation.zoom_delta_max}
           min={0}
           max={0.2}
           step={0.01}
-          value={animation.zoom_delta_max}
-          onChange={(e) =>
-            store.setAnimationField("zoom_delta_max", Number(e.target.value))
-          }
-          disabled={!animation.auto_zoom_enabled}
+          disabled={!enabled}
+          onChange={(next) => store.setAnimationField("zoom_delta_max", next)}
+          formatValue={(v) => `${(v * 100).toFixed(0)}%`}
+          ariaLabel="Mức zoom tối đa"
         />
-        <span className="render-tab-field__value">
-          {(animation.zoom_delta_max * 100).toFixed(0)}%
-        </span>
       </Field>
       <Field label="Tốc độ zoom">
-        <input
-          type="range"
+        <Slider
+          value={animation.zoom_speed}
           min={0.5}
           max={2}
           step={0.1}
-          value={animation.zoom_speed}
-          onChange={(e) => store.setAnimationField("zoom_speed", Number(e.target.value))}
-          disabled={!animation.auto_zoom_enabled}
+          disabled={!enabled}
+          onChange={(next) => store.setAnimationField("zoom_speed", next)}
+          formatValue={(v) => `${v.toFixed(1)}x`}
+          ariaLabel="Tốc độ zoom"
         />
-        <span className="render-tab-field__value">{animation.zoom_speed.toFixed(1)}x</span>
       </Field>
     </div>
   );

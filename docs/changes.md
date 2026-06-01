@@ -4,6 +4,35 @@
 
 Keep entries short. Append one dated section whenever logic or features change.
 
+## 2026-06-01 — Crop Tool: Khung phải gộp khúc + controls
+
+- Bỏ thanh toolbar phía trên ảnh; gộp tất cả nút (zoom, undo/redo, bỏ cắt, gợi ý AI) cùng nút Export vào panel `crop-right-panel` bên phải.
+- Panel phải chia 2 phần: trên là danh sách khúc (`CropSectionSidebar`), dưới là khu controls nhỏ gọn (`crop-right-controls`) với 1 hàng nút icon + nút Export full-width, ngăn cách bằng border-top.
+- Vùng cắt giờ chỉ còn 2 cột: ảnh ghép + panel phải, không còn header công cụ ở trên ảnh.
+
+## 2026-06-01 — Crop Tool: Tinh gọn giao diện thanh công cụ
+
+- Bỏ nút "Thoát" trên toolbar (đã có nút X đóng cửa sổ).
+- Chuyển nút "Export" xuống góc phải phía dưới vùng cắt (`.crop-export-footer`).
+- Gom các nút còn lại (zoom, undo/redo, bỏ cắt, gợi ý AI) về một cụm bên phải phía trên, chia ranh với danh sách khúc bên dưới.
+- Bỏ nút "?" (Hướng dẫn) và tooltip `CROP_TOOLTIP`.
+- Gỡ bỏ tính năng bôi mờ: nút tăng/giảm bán kính, nút "Bỏ mờ", brush kéo chuột, các vùng `blur-dot`, state `blurAreas`/`blurRadius`, handler pointer và import liên quan. Payload gửi backend giữ `blur_areas: []` để tương thích API.
+
+## 2026-06-01 - Writer: rule goi ten theo tuoi + viet ngan gon + review pass cuoi
+
+- Them rule goi ten theo do tuoi uoc luong tu ngoai hinh: tre -> thanh nien/co gai, trung nien -> nguoi dan ong/phu nu, lon tuoi -> ong lao/ba lao, tre con -> dua tre. Khong goi dong loat moi nguoi la thanh nien.
+- Them QUY TAC DO DAI: muc tieu 100-350 ky tu/frame (toi da 400 khi >=3 thoai), moi cau 1 y, aside <=15 tu, tranh cau bi dong sach vo. Giu nguyen style kenh YouTube + narrator-aside dang co.
+- Them buoc review cuoi: NarrationAgent._review_pass() chay sau khi tat ca frame xong. Voi frame needs_review hoac score < threshold, lay narration 3 frame truoc + 3 frame sau lam context roi goi WriterTool.review_rewrite() de danh gia trong boi canh tong the va viet lai neu chua dung.
+- Verify: full pytest 362 passed; unit test review_pass xac nhan frame diem thap duoc rewrite, frame dat giu nguyen.
+
+## 2026-06-01 - Fix: AI engine dung dung model da cau hinh cho tung call_site
+
+- ProviderChatAdapter bo vong silent-fallback [profile.model -> main_model -> gpt-4o-mini]. Gio chi dung dung profile.model (hoac main_model khi UI chon Dung Model chinh); model loi thi raise len ChatRouter de fallback theo backend chain dung cau hinh.
+- engine_builder._build_provider_adapter doc main_model tu ai_settings raw (truoc day doc tu runtime[models] da bi _build_preset_models map mat key main_model -> default_model = None).
+- Them call_site summary vao call_profiles defaults (settings.py) va vao settings.json; truoc day summary bi thieu nen roi ve copilot.
+- ChatRouter.complete log ro call_site + backend + model moi lan dispatch de debug khi model bi thay.
+- Tests: them 3 test khang dinh adapter khong silent-fallback, dung default_model khi profile rong, raise khi khong co model. Cap nhat 2 test cu de cap model tuong minh.
+
 ## 2026-06-01 — Download Tool: Cải thiện luồng tạo truyện mới
 
 - Form "Tạo truyện mới" giờ hiển thị đầy đủ: Tên + Link + Số chap + Vị trí lưu.
@@ -11,6 +40,7 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Sau khi tải xong, save_dir được lock vào session (crop_draft) để "Lưu ảnh thô" dùng luôn không hỏi lại.
 - `activateCreateSeries` reset chapterCount về 1 và xoá saveDir khi chuyển sang mode tạo mới.
 - Thêm CSS `.download-tool-v2-browse-row` cho layout chọn thư mục.
+- Thẻ truyện trong danh sách giờ có nút xóa (icon thùng rác) hiện khi hover, không phải mở chi tiết mới xóa được.
 
 ## 2026-05-31 — Story Brain + Writer Upgrade + Legacy Cleanup
 
@@ -1143,3 +1173,62 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Gỡ state `activeTab`/`setActiveTab`, hotkey Ctrl+1..4 trong `EditorWorkspacePage.tsx`; xóa type `RibbonTab` (`editorTypes.ts`) và `RIBBON_TAB_LABELS` (`editorUtils.ts`).
 - CSS `07-editor.css`: thay `.ribbon-tab-strip/.ribbon-tabs/.ribbon-tab*` bằng `.ribbon-titlebar/.ribbon-titlebar-status/.ribbon-titlebar-actions`; thêm `.ribbon-divider` + `.ribbon-actions--unified`; dọn `.ribbon-meta*`, `.titlebar-logo*`, `.titlebar-quick-actions`, `.titlebar-status-group`, `.ribbon-tab-icon`.
 - Verify: `tsc --noEmit` sạch, vitest `EditorRibbon.test.tsx` pass (2/2), `renderer:build` pass.
+
+## 2026-06-01 — UI Overhaul Phase 1-11 (theo docs/plans/2026-05-31-ui-overhaul-detailed-task.md)
+
+### Phase 1: Accessibility
+- Nâng contrast dark: --text-tertiary #968866 -> #a89a72 (~5.2:1), --text-label alpha 0.7 -> 0.8.
+- Light theme: thêm --text-link #8c4425 riêng (đậm hơn accent, pass AA).
+- Thêm --error-text, --warning-text, --success-text, --info-text tokens cho banner text trên tinted bg.
+- Thêm --error-rgb, --warning-rgb, --success-rgb, --info-rgb tokens.
+- Download-crop banner: dùng --error-text/--success-text thay --error/--success.
+- CropSectionSidebar.tsx: thêm role=button, tabIndex=0, onKeyDown cho sidebar items.
+- FrameStatusIndicator.tsx: thêm role=status, aria-label, title, span.sr-only.
+- Modal.tsx: đổi overlay role=presentation -> role=none.
+
+### Phase 2: Bundle fonts local
+- Tải Handjet (400-700), VT323, IBM Plex Sans (300-600) woff2 vào src/assets/fonts/.
+- Tạo styles/00-fonts.css với @font-face local; import đầu cascade.
+- Bỏ Google Fonts link khỏi index.html. Bỏ Source Serif 4 (không dùng).
+
+### Phase 5: Token hoá màu hardcode
+- tokens.css: thêm --crop-cutline, --crop-cutline-hover, --crop-blur, --crop-excluded (dark + light).
+- 05-download-crop.css: thay ~15 hardcoded hex/rgba bằng tokens.
+- 07-editor.css: thay ~25 hardcoded error/warning/danger colors bằng var(--error-rgb), var(--warning-rgb).
+- 06-forms-settings.css: thay ~30 hardcoded colors + custom props lạ bằng tokens chuẩn.
+- theme-claude-overrides.css: thay #dc2626, rgba(220,38,38) bằng var(--error), var(--error-bg).
+- CropAIReviewPanel.css: thay rgba(255,255,255,0.03) bằng var(--surface-row).
+
+### Phase 6: Pixel theme whitelist radius
+- Thêm .copilot-account-toggle-track (pill 10px) và ::after (knob circle) vào whitelist.
+
+### Phase 7: Dọn dead/duplicate CSS
+- Xoá 146 dòng dead .ribbon-button base rules trong 07-editor.css (bị pixel-game-ui override).
+- Gộp @keyframes spin về 01-globals.css; xoá 5 bản duplicate.
+
+### Phase 8: Typography
+- ui-scale.css: bỏ text-transform uppercase khỏi h1-h4 (chữ HOA tiếng Việt có dấu khó đọc).
+
+### Phase 9: Spacing & responsive
+- Thêm --titlebar-controls-width 140px token; thay hardcode 140px/148px.
+- Thêm min-width 720px cho .app-shell.
+- Crop sidebar: width clamp(140px, 18%, 200px).
+
+### Phase 10: Motion
+- prefers-reduced-motion: transition 0.001ms -> 100ms (giữ easing nhẹ).
+- Press translate(2px,2px): wrap trong @media (pointer: fine).
+- Logo glow: infinite -> 3 iterations.
+
+### Phase 11: Performance
+- Bỏ rivets khỏi .recent-row-item và .tool-row-start (row trong list dài).
+
+### Kết quả
+- tsc --noEmit: pass. renderer:build: pass (CSS 283KB, gzip 48KB).
+- 5 test fail pre-existing (scrollIntoView jsdom + fetchpriority React 18) — không liên quan đổi CSS.
+
+### Phase 12: Refactor file lớn
+- StoryMemoryModal: tách 133 dòng CSS (memory-*, story-context-*) từ 07-editor.css ra StoryMemoryModal.css riêng; thêm import trong .tsx.
+- CropModal: đã sạch (0 hardcoded colors, CSS ở 05-download-crop.css, 4 inline styles cho dynamic positioning). Không tách sub-component vì state coupling chặt.
+
+### Pre-existing test failures (chứng minh)
+- 5 tests fail (FrameZoomableMedia fetchpriority + EditorFrameList scrollIntoView) fail y hệt trên code gốc (git stash → run tests → same failures). Không liên quan UI overhaul.

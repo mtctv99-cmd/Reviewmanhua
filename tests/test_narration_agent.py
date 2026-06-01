@@ -134,7 +134,7 @@ def _agent(*, planner, vision, writer, critic, rag=None, character=None,
     return NarrationAgent(
         scene_planner=planner, vision_tool=vision, rag_tool=rag or _FakeRag(),
         character_tool=character or _FakeCharacter(), writer_tool=writer,
-        critic_tool=critic, event_hub=hub or _FakeHub(), config=config, registry=registry,
+        critic_tool=critic, learner_tool=None, event_hub=hub or _FakeHub(), config=config, registry=registry,
     )
 
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { Button, Modal, Spinner, showToast } from "../../components/ui";
 
@@ -199,16 +199,16 @@ export function RenderSettingsModal({
   }, [store]);
 
   const handleRenderNow = useCallback(() => {
-    if (!canRender) {
-      showToast.error("Chưa đủ dữ liệu để render (cần frame có chữ + ảnh/video).");
+    if (frames.length === 0) {
+      showToast.error("Chưa có frame để render.");
       return;
     }
     onRenderStarted(store.profile);
     onClose();
-  }, [canRender, onClose, onRenderStarted, store.profile]);
+  }, [frames.length, onClose, onRenderStarted, store.profile]);
 
-  const renderDisabledTitle = !canRender
-    ? "Cần ít nhất 1 frame có chữ và ảnh/video để render."
+  const renderDisabledTitle = frames.length === 0
+    ? "Chưa có frame nào để render."
     : undefined;
 
   return (
@@ -267,7 +267,7 @@ export function RenderSettingsModal({
         <Button
           variant="primary"
           onClick={handleRenderNow}
-          disabled={loading || !canRender}
+          disabled={loading || frames.length === 0}
           title={renderDisabledTitle ?? "Bắt đầu render với cấu hình hiện tại"}
         >
           Render ngay

@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Any, cast
+
+
+def short_hash(value: str) -> str:
+    return hashlib.md5(value.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
+
+
+def text_hash(text: str) -> str:
+    clean = (text or "").strip()
+    return short_hash(clean) if clean else ""
+
+
+def media_hash(path: str | Path | None) -> str:
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    resolved = Path(raw).expanduser()
+    try:
+        stat = resolved.stat()
+        payload = f"{resolved.resolve()}|{stat.st_size}|{stat.st_mtime_ns}"
+    except OSError:
+        payload = raw
+    return short_hash(payload)
+
+
+def render_settings_hash(*, frame_silence_seconds: float, auto_zoom_enabled: bool) -> str:
+    return short_hash(
+        f"frame_silence_seconds={frame_silence_seconds:.6f}|auto_zoom={int(auto_zoom_enabled)}"
+    )
+
+
+def compute_frame_sync(
+    *,
+    text: str,
+    image_path: str | Path | None,
+    video_reup_path: str | Path | None,
+    pipeline_state: dict[str, Any] | None,
+    segment_path: str | None = None,
+    segment_exists: bool | None = None,
+    render_hash: str = "",
+) -> dict[str, Any]:
+    state: dict[str, Any] = pipeline_state if isinstance(pipeline_state, dict) else {}
+    tts_meta = cast(dict[str, Any], state.get("tts")) if isinstance(state.get("tts"), dict) else cast(dict[str, Any], {})
+    old_sync = cast(dict[str, Any], state.get("sync")) if isinstance(state.get("sync"), dict) else cast(dict[str, Any], {})
+
+    current_text_hash = text_hash(text)
+    current_audio_hash = str(tts_meta.get("source_hash") or old_sync.get("audio_hash") or "")
+    audio_path = str(tts_meta.get("audio_path") or "").strip()
+    current_image_hash = media_hash(video_reup_path or image_path)
+    previous_image_hash = str(old_sync.get("image_hash") or "")
+    previous_render_hash = str(old_sync.get("render_hash") or "")
+    effective_segment_path = str(segment_path or old_sync.get("segment_path") or "")
+    previous_segment_valid = bool(old_sync.get("segment_valid"))
+    if segment_exists is None:
+        segment_file_exists = bool(effective_segment_path)
+    else:
+        segment_file_exists = bool(segment_exists)
+
+    has_text = bool(current_text_hash)
+    has_audio = bool(audio_path)
+    has_media = bool(current_image_hash)
+    audio_stale = has_text and has_audio and current_audio_hash != current_text_hash
+    audio_missing = has_text and not has_audio
+    image_changed = bool(previous_image_hash and previous_image_hash != current_image_hash)
+    render_changed = bool(render_hash and previous_render_hash and previous_render_hash != render_hash)
+    video_stale = bool(audio_stale or image_changed or render_changed)
+    segment_valid = bool(
+        previous_segment_valid
+        and effective_segment_path
+        and segment_file_exists
+        and not video_stale
+        and has_text
+        and has_audio
+        and has_media
+    )
+
+    return {
+        "text_hash": current_text_hash,
+        "audio_hash": current_audio_hash,
+        "audio_path": audio_path,
+        "audio_stale": audio_stale,
+        "audio_missing": audio_missing,
+        "image_hash": current_image_hash,
+        "image_stale": image_changed,
+        "video_stale": video_stale,
+        "segment_path": effective_segment_path,
+        "segment_valid": segment_valid,
+        "render_hash": render_hash or previous_render_hash,
+        "has_text": has_text,
+        "has_audio": has_audio,
+        "has_media": has_media,
+        "ready_to_render": has_text and has_audio and has_media and not audio_stale,
+    }

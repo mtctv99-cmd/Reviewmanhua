@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import asyncio
 import logging
@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from app_backend.bootstrap import CONFIG
 from app_backend.core.settings import Settings
+from app_backend.services.frame_sync import compute_frame_sync, render_settings_hash
 from app_backend.services.project_service import ProjectService
 from app_backend.services.tts_service import TtsService
 from app_backend.services.vbee_tts_client import DEFAULT_VBEE_VOICE_CODE
@@ -27,6 +28,13 @@ from app_backend.utils.media_path_resolver import resolve_media_path
 logger = logging.getLogger("MKStudio.RenderVideo")
 
 ProgressCb = Callable[[str, int, dict[str, Any] | None], None]
+
+
+def _rel(path: Path, root: Path) -> str:
+    try:
+        return path.resolve().relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
 
 # 1280x720 — chuẩn phổ biến cho YouTube 720p
 OUT_W = 1280
@@ -538,20 +546,61 @@ class RenderVideoService:
             return RenderProfile.model_validate(profile).model_dump()
         return Settings.load_render_profile()
 
+    def _frame_extra_roots(self) -> list[Path]:
+        """
+        Quét absolute paths trong image/video_reup của project → thêm parent +
+        grandparent làm allowed root. Cần khi user import ảnh từ OneDrive hoặc
+        ổ khác (ngoài workspace + project dir).
+        Logic này khớp với assets route _roots_from_referenced_media_paths.
+        """
+        roots: list[Path] = []
+        try:
+            rows = self._ps.manager.get_project_data()
+        except Exception:
+            return roots
+        for row in rows:
+            if not row:
+                continue
+            for idx in (0, 1):
+                if len(row) <= idx:
+                    continue
+                p = row[idx]
+                if not p or not isinstance(p, str):
+                    continue
+                s = p.strip()
+                if not s:
+                    continue
+                path = Path(s)
+                if not path.is_absolute():
+                    continue
+                try:
+                    resolved = path.resolve(strict=False)
+                    parent = resolved.parent
+                    roots.append(parent)
+                    gp = parent.parent
+                    if gp != parent:
+                        roots.append(gp)
+                except OSError:
+                    continue
+        return roots
+
     def _resolve_frame_image_path(self, frame: dict[str, Any], work_dir: Path) -> Path | None:
         img = (frame.get("image") or "").strip()
         vid = (frame.get("video_reup") or "").strip()
+        extra_roots = self._frame_extra_roots()
         if img:
             return resolve_media_path(
                 img,
                 project_file=self._ps.manager.file_path,
                 workspace_root=CONFIG.workspace_root,
+                extra_roots=extra_roots,
             )
         if vid:
             p = resolve_media_path(
                 vid,
                 project_file=self._ps.manager.file_path,
                 workspace_root=CONFIG.workspace_root,
+                extra_roots=extra_roots,
             )
             if p is None or not p.is_file():
                 return None
@@ -596,6 +645,14 @@ class RenderVideoService:
         manual_zoom_count = 0
         auto_zoom_count = 0
 
+        render_hash = render_settings_hash(
+            frame_silence_seconds=frame_silence_seconds,
+            auto_zoom_enabled=auto_zoom_enabled,
+        )
+        reused_segment_count = 0
+        regenerated_segment_count = 0
+        sync_updates: list[tuple[int, dict[str, Any]]] = []
+
         valid_count = 0
         for fr in frames:
             if cancel_check and cancel_check():
@@ -606,28 +663,63 @@ class RenderVideoService:
             tts_meta = (pst.get("tts") or {}) if isinstance(pst, dict) else {}
             audio_rel = (tts_meta.get("audio_path") or "").strip()
             if not text or not audio_rel:
-                skipped.append({"frame_index": idx, "reason": "empty_text_or_no_tts"})
+                reason = "no_text" if not text else "no_audio_path"
+                logger.warning(
+                    f"render:frame_skipped idx={idx} reason={reason} "
+                    f"text_len={len(text)} audio_rel='{audio_rel}' "
+                    f"pst_keys={list(pst.keys()) if isinstance(pst, dict) else 'none'}"
+                )
+                skipped.append({"frame_index": idx, "reason": reason})
                 continue
             img_path = self._resolve_frame_image_path(fr, batch_dir)
             if img_path is None:
+                logger.warning(
+                    f"render:frame_skipped idx={idx} reason=no_media "
+                    f"image='{fr.get('image')}' video_reup='{fr.get('video_reup')}'"
+                )
                 skipped.append({"frame_index": idx, "reason": "no_media"})
                 continue
             audio_path = root / audio_rel
             if not audio_path.is_file():
+                logger.warning(
+                    f"render:frame_skipped idx={idx} reason=audio_missing "
+                    f"audio_path='{audio_path}' root='{root}' audio_rel='{audio_rel}'"
+                )
                 skipped.append({"frame_index": idx, "reason": "audio_missing"})
                 continue
 
-            seg_path = batch_dir / f"seg_{valid_count:04d}.mp4"
+            sync_state = compute_frame_sync(
+                text=text,
+                image_path=fr.get("image"),
+                video_reup_path=fr.get("video_reup"),
+                pipeline_state=pst,
+                render_hash=render_hash,
+                segment_exists=bool(
+                    (pst.get("sync") or {}).get("segment_path")
+                    and (root / str((pst.get("sync") or {}).get("segment_path"))).is_file()
+                )
+                if isinstance(pst, dict)
+                else False,
+            )
+            old_segment_rel = str(sync_state.get("segment_path") or "")
+            old_segment_path = root / old_segment_rel if old_segment_rel else None
+            if bool(sync_state.get("segment_valid")) and old_segment_path and old_segment_path.is_file():
+                segments.append(old_segment_path)
+                reused_segment_count += 1
+                valid_count += 1
+                continue
+
+            seg_path = work_root / f"seg_{idx:05d}.mp4"
             pct = 35 + min(50, int((valid_count / max(1, len(frames))) * 50))
             prog(
-                f"Ghép khung {valid_count + 1} (ảnh + giọng)…",
+                f"Ghép khung {valid_count + 1}/{len(frames)}…",
                 pct,
                 {
                     "phase": "render_segments",
                     "stage": "ffmpeg_segment",
                     "current": valid_count + 1,
                     "total_frames": len(frames),
-                    "message": f"Ghép khung {valid_count + 1} (ảnh + giọng)…",
+                    "message": f"Ghép khung {valid_count + 1}/{len(frames)}…",
                 },
             )
             zoom_center = _manual_zoom_center(pst) if isinstance(pst, dict) else None
@@ -645,7 +737,33 @@ class RenderVideoService:
                 frame_silence_seconds,
             )
             segments.append(seg_path)
+            regenerated_segment_count += 1
+            sync_updates.append(
+                (
+                    idx,
+                    compute_frame_sync(
+                        text=text,
+                        image_path=fr.get("image"),
+                        video_reup_path=fr.get("video_reup"),
+                        pipeline_state=pst,
+                        segment_path=_rel(seg_path, root),
+                        segment_exists=True,
+                        render_hash=render_hash,
+                    )
+                    | {"segment_valid": True, "video_stale": False, "image_stale": False},
+                )
+            )
             valid_count += 1
+
+        for frame_index, sync_state in sync_updates:
+            self._ps.manager.update_frame_pipeline_state(
+                frame_index,
+                {"sync": sync_state},
+                record_history=False,
+                emit_change=False,
+            )
+        if sync_updates:
+            self._ps.manager.save_project()
 
         if not segments:
             raise ValueError(
@@ -670,6 +788,8 @@ class RenderVideoService:
                 "skipped": len(skipped),
                 "manual_zoom": manual_zoom_count,
                 "auto_zoom": auto_zoom_count,
+                "reused_segments": reused_segment_count,
+                "regenerated_segments": regenerated_segment_count,
                 "message": "Đang ghép video + chuyển cảnh…",
             },
         )
@@ -731,6 +851,8 @@ class RenderVideoService:
                 "skipped": len(skipped),
                 "manual_zoom": manual_zoom_count,
                 "auto_zoom": auto_zoom_count,
+                "reused_segments": reused_segment_count,
+                "regenerated_segments": regenerated_segment_count,
                 "message": "Hoàn tất render.",
             },
         )
@@ -750,6 +872,8 @@ class RenderVideoService:
             "auto_zoom_enabled": auto_zoom_enabled,
             "manual_zoom": manual_zoom_count,
             "auto_zoom": auto_zoom_count,
+            "reused_segments": reused_segment_count,
+            "regenerated_segments": regenerated_segment_count,
         }
 
     async def run(
@@ -828,6 +952,12 @@ class RenderVideoService:
                 skip_existing_per_frame_files=True,
                 progress_callback=on_progress,
                 cancel_check=cancel_check,
+            )
+            logger.info(
+                "render:tts_result reused=%s generated=%s skipped=%s",
+                tts_result.get("reused_existing", 0) if isinstance(tts_result, dict) else "?",
+                tts_result.get("generated", 0) if isinstance(tts_result, dict) else "?",
+                tts_result.get("skipped", 0) if isinstance(tts_result, dict) else "?",
             )
             if isinstance(tts_result, dict) and tts_result.get("status") == "cancelled":
                 return tts_result

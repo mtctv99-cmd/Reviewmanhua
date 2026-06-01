@@ -88,12 +88,14 @@ class ContextPack:
     story_id: str
     active_characters: tuple[CharacterCard, ...] = ()
     chapter_summaries: tuple[ChapterArc, ...] = ()  # last 3 chaps
+    lessons: tuple[str, ...] = ()                    # story lessons learned
     rag_block: str = ""                              # đã render từ RagTool
 
     def is_empty(self) -> bool:
         return (
             not self.active_characters
             and not self.chapter_summaries
+            and not self.lessons
             and not self.rag_block.strip()
         )
 

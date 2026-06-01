@@ -728,18 +728,19 @@ function buildSplashHtml(): string {
   const bg = THEME_BG.dark;
   return `<!doctype html><html><head><meta charset="utf-8"><title>MK Studio</title>
 <style>
+  *{box-sizing:border-box}
   html,body{margin:0;height:100%;background:${bg};font-family:'Consolas','Courier New',monospace;font-weight:700;-webkit-user-select:none;overflow:hidden;image-rendering:pixelated}
-  .wrap{height:100%;display:flex;align-items:center;justify-content:center;gap:14px;padding:12px 20px}
-  .logo{font-size:13px;color:#e9c987;letter-spacing:2px;text-shadow:2px 2px 0 #4a3520;white-space:nowrap}
-  .bar-wrap{width:160px;height:14px;border:3px solid #e9c987;border-radius:3px;background:#1a1408;box-shadow:inset 0 0 0 1px #0f0e0c;position:relative;flex-shrink:0}
-  .bar-fill{height:100%;width:0%;background:linear-gradient(90deg,#e85d04,#f48c06);border-radius:1px;transition:width 0.3s steps(10);box-shadow:0 0 6px rgba(232,93,4,0.6)}
-  .pct{font-size:9px;color:#cbb98a;letter-spacing:1px;white-space:nowrap}
+  .wrap{height:100%;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:12px;padding:0 16px}
+  .logo{font-size:14px;color:#e9c987;letter-spacing:2px;text-shadow:2px 2px 0 #4a3520;line-height:1}
+  .bar-wrap{width:100%;height:14px;border:2px solid #e9c987;background:#1a1408;box-shadow:inset 0 0 0 1px #0f0e0c;position:relative;overflow:hidden}
+  .bar-fill{height:100%;width:0%;background:linear-gradient(90deg,#e85d04,#f48c06);transition:width 0.3s steps(10);box-shadow:0 0 6px rgba(232,93,4,0.6)}
+  .pct{font-size:11px;color:#cbb98a;letter-spacing:1px;white-space:nowrap;min-width:54px;text-align:right;line-height:1}
   @keyframes blink{0%,100%{opacity:1}50%{opacity:0.3}}
   .blink{animation:blink 1s steps(2) infinite}
 </style></head><body><div class="wrap">
   <div class="logo">MK</div>
   <div class="bar-wrap"><div class="bar-fill" id="bar"></div></div>
-  <div class="pct blink" id="pct">Waiting...</div>
+  <div class="pct blink" id="pct">...</div>
 </div><script>
   window.addEventListener("message",(e)=>{
     if(!e.data) return;

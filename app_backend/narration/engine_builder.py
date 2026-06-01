@@ -23,6 +23,7 @@ from app_backend.narration.ai.router import ChatRouter
 from app_backend.narration.ai.settings_resolver import resolve_call_profiles
 from app_backend.narration.tools.character_tool import CharacterTool
 from app_backend.narration.tools.critic_tool import CriticTool
+from app_backend.narration.tools.learner_tool import LearnerTool
 from app_backend.narration.tools.rag_tool import RagTool
 from app_backend.narration.tools.scene_planner import ScenePlanner
 from app_backend.narration.tools.vision_tool import VisionTool
@@ -237,6 +238,8 @@ def build_agent(
         story_id=story_id,
     )
 
+    learner_tool = LearnerTool(router, prof("critic"))
+
     return NarrationAgent(
         scene_planner=ScenePlanner(router, prof("scene_plan")),
         vision_tool=VisionTool(router, prof("vision")),
@@ -247,6 +250,7 @@ def build_agent(
             router, prof("critic"), prof("repair"),
             threshold=config.critic_threshold,
         ),
+        learner_tool=learner_tool,
         event_hub=event_hub,
         config=config,
         registry=registry,

@@ -1,6 +1,7 @@
 import { X } from "@phosphor-icons/react";
 
 import { Button, ConfirmModal, Modal, iconSize, iconWeight } from "../../components/ui";
+import { getBackendUrl } from "../../api/client";
 import { RenderSettingsModal } from "../../features/render/RenderSettingsModal";
 import { StoryMemoryModal } from "../../features/storyMemory/StoryMemoryModal";
 import type {
@@ -91,7 +92,7 @@ type EditorWorkspaceModalsProps = {
     startFrameIndex?: number;
     renderAfterComplete?: boolean;
   }) => Promise<void>;
-  queueFullRender: (options?: { forceText?: boolean; startFrameIndex?: number }) => Promise<void>;
+  queueFullRender: (options?: { forceText?: boolean; startFrameIndex?: number; profile?: import("../../features/render/RenderProfileTypes").RenderProfile }) => Promise<void>;
 };
 
 function getRenderFrameNumber(detail: RenderVideoProgressDetail): number | null {
@@ -242,9 +243,25 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
       <RenderSettingsModal
         open={showRenderSettingsModal}
         onClose={() => setShowRenderSettingsModal(false)}
-        frames={frames.map((f) => ({ index: f.index, text: f.text }))}
+        frames={frames.map((f) => {
+          const asset = f.image ?? f.video_reup ?? null;
+          return {
+            index: f.index,
+            text: f.text,
+            imageUrl: asset ? `${getBackendUrl()}/assets/${encodeURIComponent(asset)}` : null,
+          };
+        })}
         canRender={canRenderVideo}
-        onRenderStarted={(profile) => void handleRenderVideo(profile)}
+        onRenderStarted={(profile) => {
+          // Đếm frame có text. Nếu MỌI frame đã có text → chỉ render-video (TTS + FFmpeg, KHÔNG chạy lại vision/writer).
+          // Nếu thiếu text → full pipeline (vision → writer → tts → render).
+          const allHaveText = frames.length > 0 && frames.every((f) => (f.text ?? "").trim().length > 0);
+          if (allHaveText) {
+            void handleRenderVideo(profile);
+          } else {
+            void queueFullRender({ forceText: true, startFrameIndex: 0, profile });
+          }
+        }}
       />
 
       <Modal

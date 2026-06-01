@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import asyncio
 import hashlib
@@ -15,6 +15,7 @@ from app_backend.services.omnivoice_tts import (
     get_omnivoice_model,
     synthesize_omnivoice_to_mp3,
 )
+from app_backend.services.frame_sync import compute_frame_sync
 from app_backend.services.project_service import ProjectService
 from app_backend.services.system_capabilities import SystemCapabilitiesService
 from app_backend.services.vbee_tts_client import DEFAULT_VBEE_VOICE_CODE, synthesize_vbee_to_file
@@ -290,6 +291,7 @@ class TtsService:
         cur = dict(old)
         if tts is None:
             cur.pop("tts", None)
+            cur.pop("sync", None)
         else:
             cur["tts"] = tts
         if cur == old:
@@ -395,6 +397,13 @@ class TtsService:
     ) -> dict[str, Any] | None:
         if not self._audio_file_looks_ready(out_file):
             return None
+        # Kiểm tra text hiện tại khớp với audio đã sinh — nếu text đổi thì
+        # KHÔNG reuse audio cũ, buộc sinh lại.
+        manifest = self._read_manifest(out_file)
+        if manifest:
+            saved_hash = manifest.get("source_hash", "")
+            if saved_hash and saved_hash != self._text_hash(txt):
+                return None
         meta = self._build_frame_tts_meta(
             row_index=row_index,
             txt=txt,
@@ -405,7 +414,6 @@ class TtsService:
             ref_audio=ref_audio,
             ref_text=ref_text,
         )
-        manifest = self._read_manifest(out_file)
         if manifest:
             meta.update(manifest)
             meta["audio_path"] = _rel(out_file, root)
@@ -783,6 +791,17 @@ class TtsService:
             )
             if existing_meta is not None:
                 metadata_changed = self._set_frame_tts(idx, existing_meta) or metadata_changed
+                if hasattr(self._ps.manager, "get_project_data"):
+                    rows = self._ps.manager.get_project_data()
+                    if 0 <= idx < len(rows):
+                        _im, _vr, _tr, _te, _zin = rows[idx]
+                        new_sync = compute_frame_sync(
+                            text=str(_tr or (frame.get("pipeline_state") or {}).get("narration_text") or (frame.get("pipeline_state") or {}).get("caption") or ""),
+                            image_path=_im,
+                            video_reup_path=_vr,
+                            pipeline_state=dict(frame.get("pipeline_state") or {}, tts=existing_meta),
+                        )
+                        self._ps.manager.update_frame_pipeline_state(idx, {"sync": new_sync}, record_history=False, emit_change=False)
                 metadata_changed = (
                     self._write_manifest_if_changed(out_file, existing_meta) or metadata_changed
                 )
@@ -849,6 +868,17 @@ class TtsService:
             )
             self._write_manifest(out_file, meta)
             self._set_frame_tts(idx, meta)
+            if hasattr(self._ps.manager, "get_project_data"):
+                rows = self._ps.manager.get_project_data()
+                if 0 <= idx < len(rows):
+                    _im, _vr, _tr, _te, _zin = rows[idx]
+                    new_sync = compute_frame_sync(
+                        text=str(_tr or (frame.get("pipeline_state") or {}).get("narration_text") or (frame.get("pipeline_state") or {}).get("caption") or ""),
+                        image_path=_im,
+                        video_reup_path=_vr,
+                        pipeline_state=dict(frame.get("pipeline_state") or {}, tts=meta),
+                    )
+                    self._ps.manager.update_frame_pipeline_state(idx, {"sync": new_sync}, record_history=False, emit_change=False)
             self._ps.manager.save_project()
             generated_count += 1
             results.append({"frame_index": idx, "audio_path": meta["audio_path"], "skipped": False})

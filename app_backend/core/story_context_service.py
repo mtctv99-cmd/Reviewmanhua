@@ -9,6 +9,7 @@ from app_backend.adapters.ai.openai_compatible_adapter import _parse_first_json_
 from app_backend.core.adapters.story_db import StoryContextSQLiteAdapter
 from app_backend.core.domain.story_context_models import (
     ProjectStoryBinding,
+    StoryLesson,
     StoryMemoryHit,
     StoryRecord,
 )
@@ -99,7 +100,35 @@ class StoryContextService:
     # hoặc TẠO mới (nút) khi tạo project. Dùng ``get_project_story_binding`` để
     # đọc binding hiện tại (trả None nếu chưa gắn).
 
-    # chapter/frame APIs ------------------------------------------------------
+    # ---- story lessons ----
+
+    def list_lessons(
+        self, story_id: str, *, scope: str | None = None, limit: int = 20
+    ) -> list[StoryLesson]:
+        return self.adapter.list_lessons(story_id, scope=scope, limit=limit)
+
+    def add_lesson(
+        self,
+        story_id: str,
+        *,
+        scope: str = "writer",
+        trigger: str = "custom",
+        rule_text: str,
+        confidence: float = 0.8,
+        source: str = "system",
+    ) -> StoryLesson:
+        return self.adapter.add_lesson(
+            story_id, scope=scope, trigger=trigger,
+            rule_text=rule_text, confidence=confidence, source=source,
+        )
+
+    def touch_lesson(self, lesson_id: int) -> None:
+        self.adapter.touch_lesson(lesson_id)
+
+    def delete_lesson(self, lesson_id: int) -> bool:
+        return self.adapter.delete_lesson(lesson_id)
+
+        # chapter/frame APIs ------------------------------------------------------
     def ensure_chapter(self, project_uid: str, story_id: str, chapter_index: int) -> str:
         return self.adapter.ensure_chapter(
             project_uid=project_uid, story_id=story_id, chapter_index=chapter_index

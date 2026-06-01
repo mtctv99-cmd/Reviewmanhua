@@ -6,6 +6,25 @@ export type ApiResponse<T> = {
   error: string | null;
 };
 
+
+export type FrameSyncState = {
+  text_hash?: string;
+  audio_hash?: string;
+  audio_path?: string;
+  audio_stale?: boolean;
+  audio_missing?: boolean;
+  image_hash?: string;
+  image_stale?: boolean;
+  video_stale?: boolean;
+  segment_path?: string;
+  segment_valid?: boolean;
+  render_hash?: string;
+  has_text?: boolean;
+  has_audio?: boolean;
+  has_media?: boolean;
+  ready_to_render?: boolean;
+};
+
 export type PipelineState = {
   status?: string;
   stage?: string;
@@ -19,7 +38,10 @@ export type PipelineState = {
     audio_path?: string;
     engine?: string;
     voice?: string;
+    source_hash?: string;
+    settings_hash?: string;
   };
+  sync?: FrameSyncState;
   composition_mode?: string | null;
   writer_confidence?: string | null;
   narration_text?: string | null;
@@ -51,6 +73,7 @@ export type Frame = {
   text: string;
   text_export: string;
   pipeline_state: PipelineState;
+  sync_status?: FrameSyncState;
 };
 
 export type ProjectSummary = {

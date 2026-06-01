@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import asyncio
 import logging
@@ -527,7 +527,7 @@ class JobManager:
     async def _run_render_full(self, job: Job) -> None:
         try:
             self._logger.info("job_render_full:start id=%s payload=%s", job.id, job.payload)
-            await self._mark_running(job, "Render full: chuẩn bị sinh text…")
+            await self._mark_running(job, "Đang tạo lời…")
             job.progress = 0
             job.progress_detail = {"phase": "text", "stage": "queued", "message": job.message}
             await self._publish(job)
@@ -542,7 +542,7 @@ class JobManager:
             )
             if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "cancelled":
                 await self._mark_cancelled(
-                    job, result=pipeline_result, message="Đã dừng Render ở bước text."
+                    job, result=pipeline_result, message="Đã dừng ở bước text."
                 )
                 return
             if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "paused":
@@ -551,7 +551,7 @@ class JobManager:
                     result=pipeline_result,
                     message=str(
                         pipeline_result.get("message")
-                        or "Render full tạm dừng ở bước text, có thể resume sau."
+                        or "Tạm dừng ở bước text, có thể resume."
                     ),
                 )
                 return
@@ -562,13 +562,13 @@ class JobManager:
                     message=str(
                         pipeline_result.get("error")
                         or pipeline_result.get("message")
-                        or "Render full thất bại ở bước text."
+                        or "Sinh text thất bại."
                     ),
                     log_label="job_render_full",
                 )
                 return
 
-            job.message = "Render full: đang tạo TTS và ghép video…"
+            job.message = "Đang tạo giọng + ghép video…"
             job.progress = max(int(job.progress or 0), 35)
             job.progress_detail = {
                 "phase": "render",
@@ -584,7 +584,7 @@ class JobManager:
             )
             if isinstance(render_result, dict) and render_result.get("status") == "cancelled":
                 await self._mark_cancelled(
-                    job, result=render_result, message="Đã dừng Render ở bước video."
+                    job, result=render_result, message="Đã dừng ở bước video."
                 )
                 return
             result = {
@@ -599,11 +599,11 @@ class JobManager:
             await self._mark_completed(
                 job,
                 result=result,
-                message="Render full hoàn tất.",
+                message="Hoàn tất.",
                 progress_detail={
                     "phase": "completed",
                     "stage": "completed",
-                    "message": "Render full hoàn tất.",
+                    "message": "Hoàn tất.",
                 },
             )
         except asyncio.CancelledError:

@@ -103,6 +103,7 @@ def build_pack(
     *,
     rag_block: str = "",
     active_char_ids: list[str] | None = None,
+    lessons: tuple[str, ...] = (),
 ) -> ContextPack:
     """Biến BrainSeed → ContextPack sẵn sàng inject vào prompt.
 
@@ -124,6 +125,7 @@ def build_pack(
         story_id=seed.story_id,
         active_characters=chars,
         chapter_summaries=arcs,
+        lessons=lessons,
         rag_block=rag_block,
     )
 
@@ -135,6 +137,15 @@ def load_context_pack(
     rag_block: str = "",
     active_char_ids: list[str] | None = None,
 ) -> ContextPack:
-    """Convenience: load + build in one call."""
+    """Convenience: load + build in one call. Also loads lessons."""
     seed = load_seed(story_id, story_context_service)
-    return build_pack(seed, rag_block=rag_block, active_char_ids=active_char_ids)
+    lessons: tuple[str, ...] = ()
+    if story_id and story_id.strip():
+        try:
+            lessons_raw = story_context_service.adapter.list_lessons(
+                story_id, scope="writer", limit=10,
+            )
+            lessons = tuple(l.rule_text for l in lessons_raw if l.rule_text.strip())
+        except Exception:
+            logger.warning("brain_loader.lessons_failed story=%s", story_id)
+    return build_pack(seed, rag_block=rag_block, active_char_ids=active_char_ids, lessons=lessons)

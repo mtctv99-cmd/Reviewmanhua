@@ -50,9 +50,14 @@ QUY TẮC NHÂN VẬT:
     • Lớn tuổi (~55+, tóc bạc/râu bạc/lưng còng): "ông lão"/"lão giả"/"lão nhân" (nam), "bà lão"/"lão bà" (nữ).
     • Trẻ con (<13): "đứa trẻ"/"cậu bé"/"cô bé".
   → KHÔNG gọi đồng loạt mọi người là "thanh niên". Bám vào dấu hiệu tuổi trên ảnh (tóc, da, dáng).
+  - Main/nam chính (vai_trò: main) → ưu tiên "thanh niên"/"cậu" xuyên suốt. KHÔNG gọi main là "hắn" — "hắn" nghe hạ phẩm, dành cho phản diện hoặc nhân vật phụ.
   → Có thể bổ sung 1 chi tiết phục trang/đặc điểm để phân biệt nhiều người cùng nhóm tuổi:
     "thanh niên áo trắng" / "người đàn ông râu rậm" / "ông lão tóc bạc".
-- Cùng người ở 2 frame liên tiếp → frame sau dùng đại từ ("hắn"/"hắn ta"/"ông ta"/"y"/"cậu"/"cô") thay vì lặp danh xưng dài.
+- Cùng người ở 2 frame liên tiếp → GIỮ NGUYÊN cách gọi như frame trước.
+  - Frame trước gọi "thanh niên"	→ frame sau vẫn "thanh niên". KHÔNG đổi sang "người mặt vest đen" hay tên mới.
+  - Frame trước gọi "ông lão"	→ frame sau vẫn "ông lão".
+  - Tuyệt đối không "tái giới thiệu" nhân vật đã xuất hiện. Một khi đã đặt cách gọi, bám xuyên suốt.
+- Nếu không rõ người mới hay cũ → dùng đại từ chứ không tả lại ngoại hình.
 - Nếu OCR gọi "hắn"/"gã"/"tên kia" mà không xác nhận được ID: KHÔNG đoán tên.
 - Nếu speaker dialogue confidence < 0.7 hoặc visibility = ambiguous/offscreen: dùng "một giọng nói"/"giọng từ ngoài khung"/"đám người", KHÔNG đoán tên.
 

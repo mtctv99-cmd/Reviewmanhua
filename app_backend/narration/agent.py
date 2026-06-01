@@ -204,6 +204,7 @@ def _tail_sentences(text: str, max_sentences: int = 2, max_chars: int = 180) -> 
     if not clean:
         return ""
     import re as _re
+
     pieces = _re.split(r"(?<=[.!?\u2026])\s+", clean)
     pieces = [p.strip() for p in pieces if p.strip()]
     if not pieces:
@@ -215,22 +216,35 @@ def _tail_sentences(text: str, max_sentences: int = 2, max_chars: int = 180) -> 
 
 
 def _registry_block(registry: dict[str, Any] | None) -> str:
-    """Render the character registry into a compact prompt block for Vision."""
+    """Render the character registry with ROLES and appearance for better Vision recognition."""
     if not registry:
         return "(empty — chưa có nhân vật nào)"
     lines: list[str] = []
     for char_id, entry in registry.items():
-        get = (lambda k, d="": entry.get(k, d)) if isinstance(entry, dict) else (
-            lambda k, d="": getattr(entry, k, d)
-        )
+        def get(k, default=""):
+            if isinstance(entry, dict):
+                return entry.get(k, default)
+            return getattr(entry, k, default)
+
+        name = get('display_name', '')
+        # Protagonist/Antagonist info helps Vision prioritize re-identification
+        role = str(get('role', '') or get('role_hint', '')).strip().lower()
+        rule = get('usage_rule', 'describe_only')
+
         descriptors = get("visual_descriptors", []) or []
-        desc = ", ".join(str(d) for d in descriptors) if descriptors else "none"
-        lines.append(
-            f"- {char_id}: {get('display_name', '')} | "
-            f"usage_rule: {get('usage_rule', 'describe_only')} | "
-            f"lock: {get('character_reference_lock', '') or '(none)'} | "
-            f"descriptors: [{desc}]"
-        )
+        # Support appearance fields from both legacy and new schema
+        appearance = str(get('appearance_summary', '') or get('appearance', '')).strip()
+        desc_list = [str(d) for d in descriptors]
+        if appearance:
+            desc_list.append(appearance)
+        desc = ", ".join(desc_list) if desc_list else "none"
+
+        line = f"- {char_id}: {name}"
+        if role:
+            line += f" (ROLE: {role})"
+        line += f" | rule: {rule} | descriptors: [{desc}]"
+        lines.append(line)
+
     return "\n".join(lines)
 
 
@@ -242,10 +256,10 @@ def _registry_block(registry: dict[str, Any] | None) -> str:
 #   - HIGH tempo cuts tight — minimal padding so beats stack quickly.
 #   - LOW tempo gets a gentle lead-in to set mood without dragging.
 _TEMPO_PROSODY: dict[str, dict[str, Any]] = {
-    "high":   {"pre_silence_ms": 60,  "post_silence_ms": 80,  "rate": 1.05, "emphasis": "strong"},
-    "medium": {"pre_silence_ms": 120, "post_silence_ms": 180, "rate": 1.0,  "emphasis": "normal"},
-    "low":    {"pre_silence_ms": 200, "post_silence_ms": 260, "rate": 0.95, "emphasis": "soft"},
-    "pause":  {"pre_silence_ms": 320, "post_silence_ms": 420, "rate": 0.9,  "emphasis": "soft"},
+    "high": {"pre_silence_ms": 60, "post_silence_ms": 80, "rate": 1.05, "emphasis": "strong"},
+    "medium": {"pre_silence_ms": 120, "post_silence_ms": 180, "rate": 1.0, "emphasis": "normal"},
+    "low": {"pre_silence_ms": 200, "post_silence_ms": 260, "rate": 0.95, "emphasis": "soft"},
+    "pause": {"pre_silence_ms": 320, "post_silence_ms": 420, "rate": 0.9, "emphasis": "soft"},
 }
 
 # Purpose → tempo mặc định nếu LLM gán lệch quá lớn so với vision evidence.
@@ -303,7 +317,12 @@ def _sync_tempo_with_vision(scene: Scene, evidence_list: list[Evidence]) -> str:
     if new_tempo != original:
         logger.info(
             "agent.tempo_synced scene=%s purpose=%s tempo=%s→%s peak=%.2f avg=%.2f",
-            scene.scene_id, scene.purpose, original, new_tempo, peak, avg,
+            scene.scene_id,
+            scene.purpose,
+            original,
+            new_tempo,
+            peak,
+            avg,
         )
         scene.tempo = new_tempo
     return scene.tempo
@@ -385,10 +404,14 @@ class NarrationAgent:
             return []
         self._state = _RunState()
         # Story Brain: load ContextPack cho toàn run
-        self._brain_pack = load_context_pack(
-            self._cfg.story_id,
-            self._story_context_service,
-        ) if self._story_context_service else None
+        self._brain_pack = (
+            load_context_pack(
+                self._cfg.story_id,
+                self._story_context_service,
+            )
+            if self._story_context_service
+            else None
+        )
         self._brain_block_writer = brain_for_writer(self._brain_pack) if self._brain_pack else ""
         frames_by_index = {f.index: f for f in frames}
         scenes = await self._planner.plan(frames)
@@ -415,7 +438,9 @@ class NarrationAgent:
             await self._emit_stage(scene_pos, "write", "start")
             for frame_pos, ev in enumerate(evidence_list):
                 if cancel_check and cancel_check():
-                    logger.info("agent.cancelled mid-scene=%s frame=%d", scene.scene_id, ev.frame_index)
+                    logger.info(
+                        "agent.cancelled mid-scene=%s frame=%d", scene.scene_id, ev.frame_index
+                    )
                     return produced
                 result = await self._process_frame(
                     ev,
@@ -451,13 +476,16 @@ class NarrationAgent:
         """
         threshold = float(self._cfg.critic_threshold or 7.0)
         candidates = [
-            (i, r) for i, r in enumerate(produced)
+            (i, r)
+            for i, r in enumerate(produced)
             if r.needs_review or (r.critic_score and r.critic_score < threshold)
         ]
         if not candidates:
             return
 
-        logger.info("agent.review_pass.start candidates=%d total=%d", len(candidates), len(produced))
+        logger.info(
+            "agent.review_pass.start candidates=%d total=%d", len(candidates), len(produced)
+        )
 
         # Build evidence cache by frame_index (recover from FrameResult fields)
         from app_backend.narration.models import Evidence
@@ -501,7 +529,9 @@ class NarrationAgent:
             if new_text and new_text != result.narration_text:
                 logger.info(
                     "agent.review_pass.rewritten frame=%d old_len=%d new_len=%d",
-                    result.frame_index, len(result.narration_text), len(new_text),
+                    result.frame_index,
+                    len(result.narration_text),
+                    len(new_text),
                 )
                 old_text = result.narration_text
                 result.narration_text = new_text
@@ -531,9 +561,7 @@ class NarrationAgent:
     # scene-level steps
     # ------------------------------------------------------------------
 
-    async def _vision_for_scene(
-        self, scene: Scene, scene_frames: list[FrameRef]
-    ) -> list[Evidence]:
+    async def _vision_for_scene(self, scene: Scene, scene_frames: list[FrameRef]) -> list[Evidence]:
         block = _registry_block(self._registry)
         # Middle ground: chỉ chuyển ID + emotion arc gần nhất, không đẩy full
         # evidence — đủ để Vision re-identify mà không bias "thấy như trước".
@@ -541,7 +569,8 @@ class NarrationAgent:
         recent_emotions = self._collect_recent_emotions()
 
         evidence_list = await self._vision.analyze(
-            scene, scene_frames,
+            scene,
+            scene_frames,
             registry_block=block,
             last_visual_event=self._state.last_visual_event,
             recent_characters=recent_chars,
@@ -603,12 +632,11 @@ class NarrationAgent:
         # Set per-scene top_k BEFORE calling retrieve so it actually applies
         # to this scene's query (not the next one's).
         self._rag._top_k = max(1, int(top_k))  # noqa: SLF001 (intentional per-scene tune)
-        query = " ".join(
-            ev.visual_event for ev in evidence_list if ev.visual_event
-        ).strip() or scene.core_message_vi
-        char_ids = sorted({
-            c for ev in evidence_list for c in (ev.characters_visible or [])
-        })
+        query = (
+            " ".join(ev.visual_event for ev in evidence_list if ev.visual_event).strip()
+            or scene.core_message_vi
+        )
+        char_ids = sorted({c for ev in evidence_list for c in (ev.characters_visible or [])})
         ctx = self._rag.retrieve(
             story_id=self._cfg.story_id,
             query_text=query,
@@ -623,7 +651,11 @@ class NarrationAgent:
     # ------------------------------------------------------------------
 
     async def _process_frame(
-        self, ev: Evidence, *, scene: Scene, char_locks: CharLocks,
+        self,
+        ev: Evidence,
+        *,
+        scene: Scene,
+        char_locks: CharLocks,
         is_scene_opener: bool = True,
     ) -> FrameResult:
         # Raw OCR (đã phân loại từ vision) — Critic dùng để verify Writer
@@ -631,7 +663,8 @@ class NarrationAgent:
         raw_ocr_block = self._format_ocr_text(ev)
 
         draft = await self._writer.write(
-            ev.frame_index, ev,
+            ev.frame_index,
+            ev,
             rag_block=self._scene_rag_block,
             char_locks=char_locks,
             recent_narrations=self._state.recent_narrations,
@@ -654,11 +687,13 @@ class NarrationAgent:
             fallback = self._fallback_text(ev)
             self._state.remember(Draft(frame_index=ev.frame_index, text=fallback), char_locks)
             return self._build_frame_result(
-                ev=ev, scene=scene,
+                ev=ev,
+                scene=scene,
                 narration_text=fallback,
                 critic_score=0.0,
                 critic_issues=["writer_empty_fallback"],
-                needs_review=True, rounds=0,
+                needs_review=True,
+                rounds=0,
                 speaker_id=draft.speaker_id,
                 prosody=prosody,
             )
@@ -672,7 +707,8 @@ class NarrationAgent:
         text = draft.text
         for rounds in range(1, self._cfg.max_critic_rounds + 1):
             report = await self._critic.review(
-                ev.frame_index, text,
+                ev.frame_index,
+                text,
                 forbidden_names=char_locks.forbidden_names,
                 allowed_names=char_locks.allowed_names,
                 recent_openers=self._state.recent_openers,
@@ -690,7 +726,8 @@ class NarrationAgent:
                 break
             needs_review = True
             repaired = await self._critic.repair(
-                text, report.issues,
+                text,
+                report.issues,
                 forbidden_names=char_locks.forbidden_names,
                 allowed_names=char_locks.allowed_names,
                 evidence=ev,
@@ -702,12 +739,16 @@ class NarrationAgent:
                 if story_id and hasattr(self._learner, "extract_lesson"):
                     try:
                         lesson_text = await self._learner.extract_lesson(
-                            old_text=text, new_text=repaired, issues=report.issues or [],
+                            old_text=text,
+                            new_text=repaired,
+                            issues=report.issues or [],
                         )
                         if lesson_text and self._story_context_service:
                             self._story_context_service.add_lesson(
-                                story_id, scope="writer", trigger="critic_repair",
-                                rule_text=lesson_text
+                                story_id,
+                                scope="writer",
+                                trigger="critic_repair",
+                                rule_text=lesson_text,
                             )
                     except Exception:
                         pass
@@ -716,13 +757,16 @@ class NarrationAgent:
             text = repaired
 
         final_draft = Draft(
-            frame_index=ev.frame_index, text=best_text,
-            opener=draft.opener, connector=draft.connector,
+            frame_index=ev.frame_index,
+            text=best_text,
+            opener=draft.opener,
+            connector=draft.connector,
             speaker_id=draft.speaker_id,
         )
         self._state.remember(final_draft, char_locks)
         return self._build_frame_result(
-            ev=ev, scene=scene,
+            ev=ev,
+            scene=scene,
             narration_text=best_text,
             critic_score=max(0.0, best_score),
             critic_issues=best_issues,

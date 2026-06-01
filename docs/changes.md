@@ -1284,3 +1284,9 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Fixed a bug in `CharacterTool` where unmatched speakers were hardcoded to fall back to the pronoun "thanh niên". The tool now respects the `speaker_ref` returned by the Vision agent (e.g. "ông lão râu trắng", "người đàn bà") for unmatched characters, preserving age/gender continuity.
 - Updated `VisionTool` prompts to strictly require age/gender identifiers in `speaker_ref` and `unmatched_candidates`, eliminating the generic "thanh niên" fallback for non-young characters.
 - Refined `WriterTool` prompt to naturally merge character narration with commentary (no more forced 3-part aside structures) and properly respect age-based character references.
+
+## 2026-06-01 - Vision Context Injection for Main Character Recognition
+- Fixed VisionTool not recognizing the main character/protagonist when `entity_registry` is empty. Now non-empty `xung_ho_policy` values from project settings are automatically injected as entries into the character registry Vision receives, with proper `role: main` markers so Vision can anchor its identification.
+- Enhanced `registry_block` prompt to include `ROLE` markers (main/antagonist) in every registry entry.
+- Added a "CRITICAL CHARACTER CONTEXT" section to the Vision system prompt: instructs the model to re-identify main characters even under appearance changes (face angle, lighting, injury), prioritizing stable traits like hair, eye shape, weapon, scar, and outfit silhouette.
+- Refactored `CharacterTool._speaker_ref` to use Vision-provided `speaker_ref` as fallback when no registry match exists, eliminating the hardcoded "thanh niên" fallback that caused incorrect pronouns.

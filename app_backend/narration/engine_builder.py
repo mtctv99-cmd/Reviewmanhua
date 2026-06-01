@@ -52,7 +52,9 @@ def _build_provider_adapter(
     # phải đọc thẳng từ ai_settings (raw settings.json).
     main_model = ""
     if isinstance(ai_settings, dict):
-        raw_models = ai_settings.get("models") if isinstance(ai_settings.get("models"), dict) else {}
+        raw_models = (
+            ai_settings.get("models") if isinstance(ai_settings.get("models"), dict) else {}
+        )
         main_model = str(raw_models.get("main_model") or "").strip()
     return ProviderChatAdapter(client, default_model=main_model)
 
@@ -73,7 +75,10 @@ def _build_copilot_adapter(project_dir: Path) -> CopilotChatAdapter | None:
     )
 
     headless = os.environ.get("MK_STUDIO_COPILOT_HEADLESS", "1").strip().lower() in {
-        "1", "true", "yes", "on",
+        "1",
+        "true",
+        "yes",
+        "on",
     }
     rotator = AccountRotator(accounts)
     client = RotatingCopilotClient(
@@ -176,6 +181,34 @@ def _registry_from_story(project_service: Any) -> tuple[dict[str, Any], str]:
                 "aliases": ", ".join(c.aliases[:8]) if c.aliases else "",
             },
         }
+
+    # Inject legacy `xung_ho_policy` if no characters found
+    if not registry and hasattr(project_service, "get_pipeline_settings"):
+        try:
+            pl = project_service.get_pipeline_settings() or {}
+            gen = pl.get("generator") or {}
+            bible = gen.get("story_bible") or {}
+            policy = bible.get("xung_ho_policy") or {}
+
+            mapping = {
+                "protagonist_male": ("Nam chính", "main"),
+                "protagonist_female": ("Nữ chính", "main"),
+                "antagonist": ("Phản diện", "antagonist")
+            }
+            for k, (disp, role) in mapping.items():
+                names = policy.get(k) or []
+                if names and isinstance(names, list) and str(names[0]).strip():
+                    primary = str(names[0]).strip()
+                    registry[f"legacy_{k}"] = {
+                        "display_name": disp,
+                        "visual_descriptors": [f"vai_tro: {role}"],
+                        "usage_rule": "can_name",
+                        "character_reference_lock": primary,
+                        "relationships": {"role": role, "aliases": ", ".join(names)}
+                    }
+        except Exception:
+            pass
+
     return registry, story_id
 
 
@@ -204,7 +237,9 @@ def build_agent(
     profile_models_log = {site: p.model for site, p in profiles.items()}
     logger.info(
         "engine_builder.boot main_model=%r call_profiles=%s base_url=%s",
-        main_model_log, profile_models_log, runtime.get("base_url"),
+        main_model_log,
+        profile_models_log,
+        runtime.get("base_url"),
     )
 
     def prof(site: str) -> CallProfile:
@@ -247,7 +282,9 @@ def build_agent(
         character_tool=CharacterTool(),
         writer_tool=WriterTool(router, prof("writer")),
         critic_tool=CriticTool(
-            router, prof("critic"), prof("repair"),
+            router,
+            prof("critic"),
+            prof("repair"),
             threshold=config.critic_threshold,
         ),
         learner_tool=learner_tool,

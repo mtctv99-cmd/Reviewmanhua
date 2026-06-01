@@ -76,6 +76,13 @@ You also receive the current character registry and the last visual event
 from the frame BEFORE this scene. Use the registry only to MATCH visible
 characters, never to invent characters that are not on the panel.
 
+CRITICAL CHARACTER CONTEXT:
+- The registry may mark ROLE: main/protagonist/nam chính/nữ chính/antagonist. Treat these as strong identity anchors.
+- When a visible person matches the main character's descriptors, put that ID in characters_visible and use it as speaker_id when the dialogue tail fits.
+- Do NOT ignore the main character just because their face angle, outfit lighting, injury, or expression changed. Match by stable traits: hair, eye shape, outfit silhouette, weapon, scar, aura, repeated position in scene.
+- If uncertain between main character and a new person, use speaker_ref + speaker_evidence clearly, but still include the likely ID only when confidence is >= 0.7.
+- Never call the main character a generic stranger if the registry descriptors match the panel.
+
 Return ONLY a JSON object of this exact shape (no prose):
 {
   "frames": [

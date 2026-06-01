@@ -7,6 +7,8 @@ import {
   RenderProfileBackground,
   RenderProfileLogo,
   RenderProfileOutput,
+  RenderProfileSubtitle,
+  RenderProfileAspect,
   RenderProfileTransition,
   RenderProfileTts,
   createDefaultRenderProfile,
@@ -15,13 +17,15 @@ import {
 type Action =
   | { type: "hydrate"; profile: RenderProfile }
   | { type: "reset" }
-  | { type: "patchTts"; key: keyof RenderProfileTts; value: unknown }
+  | { type: "patchTts"; key: keyof RenderProfileTts; value: any }
   | { type: "patchAudio"; key: keyof RenderProfileAudio; value: number }
-  | { type: "patchAnimation"; key: keyof RenderProfileAnimation; value: unknown }
-  | { type: "patchBackground"; key: keyof RenderProfileBackground; value: unknown }
-  | { type: "patchTransition"; key: keyof RenderProfileTransition; value: unknown }
-  | { type: "patchLogo"; key: keyof RenderProfileLogo; value: unknown }
-  | { type: "patchOutput"; key: keyof RenderProfileOutput; value: unknown };
+  | { type: "patchAnimation"; key: keyof RenderProfileAnimation; value: any }
+  | { type: "patchBackground"; key: keyof RenderProfileBackground; value: any }
+  | { type: "patchTransition"; key: keyof RenderProfileTransition; value: any }
+  | { type: "patchLogo"; key: keyof RenderProfileLogo; value: any }
+  | { type: "patchOutput"; key: keyof RenderProfileOutput; value: any }
+  | { type: "patchSubtitle"; key: keyof RenderProfileSubtitle; value: any }
+  | { type: "patchAspect"; key: keyof RenderProfileAspect; value: any };
 
 function reducer(state: RenderProfile, action: Action): RenderProfile {
   switch (action.type) {
@@ -52,6 +56,10 @@ function reducer(state: RenderProfile, action: Action): RenderProfile {
       return { ...state, logo: { ...state.logo, [action.key]: action.value } };
     case "patchOutput":
       return { ...state, output: { ...state.output, [action.key]: action.value } };
+    case "patchSubtitle":
+      return { ...state, subtitle: { ...state.subtitle, [action.key]: action.value } };
+    case "patchAspect":
+      return { ...state, aspect: { ...state.aspect, [action.key]: action.value } };
     default:
       return state;
   }
@@ -83,6 +91,14 @@ export type RenderProfileStore = {
     key: K,
     value: RenderProfileOutput[K],
   ) => void;
+  setSubtitleField: <K extends keyof RenderProfileSubtitle>(
+    key: K,
+    value: RenderProfileSubtitle[K],
+  ) => void;
+  setAspectField: <K extends keyof RenderProfileAspect>(
+    key: K,
+    value: RenderProfileAspect[K],
+  ) => void;
 };
 
 export function useRenderProfileStore(): RenderProfileStore {
@@ -106,6 +122,10 @@ export function useRenderProfileStore(): RenderProfileStore {
         dispatch({ type: "patchLogo", key, value }),
       setOutputField: (key: keyof RenderProfileOutput, value: unknown) =>
         dispatch({ type: "patchOutput", key, value }),
+      setSubtitleField: (key: keyof RenderProfileSubtitle, value: unknown) =>
+        dispatch({ type: "patchSubtitle", key, value }),
+      setAspectField: (key: keyof RenderProfileAspect, value: unknown) =>
+        dispatch({ type: "patchAspect", key, value }),
     }),
     [],
   );

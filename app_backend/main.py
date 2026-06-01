@@ -44,7 +44,14 @@ async def _run_embedding_warmup_background() -> None:
     try:
         await asyncio.to_thread(ensure_local_embedding_warmup)
     except Exception:
-        # Warmup chỉ để tối ưu độ trễ lần đầu, không được làm sập backend.
+        pass
+
+async def _run_hardware_probe_background() -> None:
+    try:
+        from app_backend.utils.ffmpeg_locate import resolve_ffmpeg_bin, video_encoder_args
+        bin_path = resolve_ffmpeg_bin()
+        await asyncio.to_thread(video_encoder_args, bin_path)
+    except Exception as exc:
         pass
 
 
@@ -76,6 +83,7 @@ async def _app_lifespan(app: FastAPI):
     loop.set_exception_handler(_client_disconnect_exception_handler(previous_exception_handler))
     # Không block startup vì warmup local embedding có thể mất rất lâu lần đầu.
     app.state.embedding_warmup_task = asyncio.create_task(_run_embedding_warmup_background())
+    app.state.hardware_probe_task = asyncio.create_task(_run_hardware_probe_background())
     try:
         yield
     finally:
@@ -85,6 +93,13 @@ async def _app_lifespan(app: FastAPI):
             task.cancel()
             try:
                 await task
+            except asyncio.CancelledError:
+                pass
+        task_hw = getattr(app.state, "hardware_probe_task", None)
+        if task_hw is not None and not task_hw.done():
+            task_hw.cancel()
+            try:
+                await task_hw
             except asyncio.CancelledError:
                 pass
         # Free OmniVoice singleton + accelerator memory on shutdown.

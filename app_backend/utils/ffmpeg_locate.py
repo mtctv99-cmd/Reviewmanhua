@@ -134,6 +134,22 @@ def video_encoder_args(ffmpeg_bin: str) -> tuple[str, list[str]]:
     """Chọn encoder: NVENC / AMF / QSV nếu có, không thì libx264."""
     if ffmpeg_bin in _encoder_cache:
         return _encoder_cache[ffmpeg_bin]
+    
+    # Try reading from Settings cache
+    try:
+        from app_backend.core.settings import Settings
+        from app_backend.api.schemas.system_settings import AppMode
+        hardware = Settings._read_json_blob("system", {}).get("hardware", {})
+        if hardware.get("ffmpeg_bin") == ffmpeg_bin and "encoder" in hardware:
+            enc = hardware["encoder"]
+            extra = hardware.get("extra_args", [])
+            logger.info("video_encode: loaded from settings cache: %s", enc)
+            t = (enc, extra)
+            _encoder_cache[ffmpeg_bin] = t
+            return t
+    except Exception as exc:
+        pass
+
     try:
         r = subprocess.run(
             [ffmpeg_bin, "-hide_banner", "-encoders"],
@@ -165,6 +181,14 @@ def video_encoder_args(ffmpeg_bin: str) -> tuple[str, list[str]]:
         t = _CPU_ENCODER
 
     _encoder_cache[ffmpeg_bin] = t
+    try:
+        from app_backend.core.settings import Settings
+        system = Settings._read_json_blob("system", {})
+        system["hardware"] = {"ffmpeg_bin": ffmpeg_bin, "encoder": t[0], "extra_args": t[1]}
+        Settings._write_json_blob("system", system)
+    except Exception:
+        pass
+
     return t
 
 

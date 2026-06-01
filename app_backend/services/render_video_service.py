@@ -493,7 +493,7 @@ def _concat_xfade_acrossfade(
         out_label = f"vxf{i}" if i < n - 1 else "outv"
         off = f"{offsets[i - 1]:.6f}"
         v_parts.append(
-            f"{cur_v}{nxt}xfade=transition=fade:duration={fdur}:offset={off}[{out_label}]"
+            f"{cur_v}{nxt}xfade=transition={transition_type}:duration={fdur}:offset={off}[{out_label}]"
         )
         cur_v = f"[{out_label}]"
 
@@ -794,7 +794,13 @@ class RenderVideoService:
             },
         )
         try:
-            if len(segments) > MAX_XFADE_SEGMENTS:
+            transition_block = resolved_profile.get("transition") or {}
+            transition_type = transition_block.get("type", "fade")
+            transition_dur = float(transition_block.get("duration", XFADE_SEC))
+            
+            if transition_type == "none" or transition_dur <= 0.05:
+                _concat_simple(ffmpeg, segments, out_file)
+            elif len(segments) > MAX_XFADE_SEGMENTS:
                 logger.info(
                     "xfade_skipped_too_many_segments segments=%s max=%s",
                     len(segments),
@@ -802,7 +808,7 @@ class RenderVideoService:
                 )
                 _concat_simple(ffmpeg, segments, out_file)
             else:
-                _concat_xfade_acrossfade(ffmpeg, ffprobe, segments, out_file, XFADE_SEC)
+                _concat_xfade_acrossfade(ffmpeg, ffprobe, segments, out_file, transition_dur, transition_type)
         except Exception as first_exc:
             logger.warning("xfade_concat_failed fallback_simple: %s", first_exc)
             _concat_simple(ffmpeg, segments, out_file)

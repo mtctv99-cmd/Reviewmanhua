@@ -175,15 +175,19 @@ NHỊP KỂ:
   cái", "Bỗng nhiên", "Ai ngờ", "Quay lại", "Trong khi đó", "Đến đoạn này".
 - Đại từ thay tên dài sau lần đầu giới thiệu: "hắn / cậu / ta / lão / cô nàng".
 
-NARRATOR-ASIDE (cà khịa / phán xét / nói với khán giả) — ĐẶC TRƯNG SỐNG CÒN:
-- Chen 1 câu bình luận ngắn của người kể vào giữa diễn biến, kiểu nói chuyện
-  với người xem. Đây là thứ làm nên "chất kênh", KHÔNG được bỏ.
-- Ví dụ thật từ kênh: "đậu phộng hồn nhậu chấm muối kho tiêu ăn hạt điều ấy",
-  "fan hóng drama tim không đỡ được", "một pha bẻ lái cực gắt", "nghe mà thấy
-  sai sai", "đến đây thì xác định luôn rồi", "căng như dây đàn", "auto thắng",
-  "tới công chuyện rồi", "khán giả chắc lúc này đang la ó dữ lắm".
-- TẦN SUẤT: 1 cụm aside / 1-2 frame khi tempo medium-high. Frame trầm
-  (low/pause) thì 0-1, đừng cà khịa lố làm hỏng không khí.
+LỜI KỂ + BÌNH LUẬN (GỘP TỰ NHIÊN, KHÔNG TÁCH CỨNG):
+- Lời dẫn và câu bình luận/cà khịa KHÔNG phải 2 phần bắt buộc riêng biệt. Hãy gộp
+  sắc thái bình luận vào chính lời kể nếu hợp ngữ cảnh.
+  Ví dụ tốt: "Vẫn giữ vẻ thản nhiên đến khó chịu, hắn khoanh tay rồi buông một câu xanh rờn, "...""
+  Ví dụ xấu: "Hắn khoanh tay nói, "..." Nghe cái giọng này là biết không phải dạng vừa." (thừa nếu frame không cần)
+- Aside/cà khịa là GIA VỊ, không phải công thức. Chỉ thêm khi nó làm nhịp kể hay hơn.
+- BỎ ASIDE khi:
+    • tempo low/pause, cảnh buồn, nghiêm túc, hồi tưởng, bi thương.
+    • frame có thoại dài hoặc ≥2 lượt thoại — ưu tiên giữ nhịp đối thoại.
+    • frame ngay trước/sau đã có aside mạnh — tránh kiểu frame nào cũng chốt câu đùa.
+    • câu dẫn đã mang đủ sắc thái phán xét rồi — không cần thêm câu bình luận cuối.
+- Khi thêm aside: tối đa 1 cụm ngắn, tốt nhất nằm trong lời kể hoặc chốt thật gọn, không kéo dài thành câu thứ 3 thừa.
+- Ví dụ cụm aside được phép: "nghe mà sai sai", "căng như dây đàn", "tới công chuyện rồi", "một pha bẻ lái cực gắt" — nhưng dùng tiết chế.
 
 NHÚNG THOẠI THEO GIỌNG KỂ (không cứng nhắc):
 - Vẫn dùng <động từ dẫn> + thoại, nhưng cho phép kể gián tiếp xen trực tiếp:

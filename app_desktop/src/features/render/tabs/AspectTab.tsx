@@ -1,18 +1,25 @@
-import { Lock } from "@phosphor-icons/react";
+import { AspectRatio } from "../RenderProfileTypes";
+import { Field, TabProps } from "./_shared";
 
-import { EmptyState } from "../../../components/ui";
-import { iconSize, iconWeight } from "../../../components/ui/iconTokens";
+export function AspectTab({ store }: TabProps) {
+  const { aspect } = store.profile;
 
-import { TabProps } from "./_shared";
-
-export function AspectTab(_props: TabProps) {
   return (
-    <div className="render-tab-locked">
-      <EmptyState
-        icon={<Lock size={iconSize.xl} weight={iconWeight.regular} />}
-        title="Tỉ lệ khung hình"
-        description="Xuất video theo tỉ lệ 9:16 (dọc) hoặc 1:1 (vuông) ngoài 16:9. Tính năng thuộc giai đoạn 2 và đang được phát triển."
-      />
+    <div className="render-tab">
+      <Field label="Tỉ lệ khung hình (Video gốc)">
+        <select
+          className="modern-select"
+          value={aspect.ratio}
+          onChange={(e) => store.setAspectField("ratio", e.target.value as AspectRatio)}
+        >
+          <option value="16:9">16:9 (YouTube, Màn hình ngang)</option>
+          <option value="9:16">9:16 (Shorts, TikTok, Reels)</option>
+          <option value="1:1">1:1 (Facebook, Vuông)</option>
+        </select>
+      </Field>
+      <p className="render-tab-hint" style={{ marginTop: "1rem" }}>
+        Tính năng đổi kích thước màn canvas và crop content đang được tích hợp (Phase 2). Tạm thời video xuất ra sẽ theo 16:9 mặc định.
+      </p>
     </div>
   );
 }

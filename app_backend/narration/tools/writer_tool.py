@@ -722,7 +722,14 @@ class WriterTool:
             for se in surrounding_evidence:
                 idx = se.frame_index
                 vis = ", ".join(str(c) for c in (se.characters_visible or [])[:4])
-                sp = str(se.speaker_ref or "").strip()
+                # speaker_ref chỉ có trong entries ocr_typed, không phải field top-level
+                sp = ""
+                for entry in (se.ocr_typed or []):
+                    if isinstance(entry, dict):
+                        ref = str(entry.get("speaker_ref", "") or "").strip()
+                        if ref:
+                            sp = ref
+                            break
                 line = f"  frame {idx}: visible=[{vis}]"
                 if sp:
                     line += f' speaker="{sp}"'

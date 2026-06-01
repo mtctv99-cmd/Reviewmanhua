@@ -12,6 +12,7 @@ from app_backend.core.domain.story_context_models import (
     CharacterRecord,
     LoreDoc,
     ProjectStoryBinding,
+    StoryLesson,
     StoryMemoryHit,
     StoryProfile,
     StoryRecord,
@@ -195,6 +196,24 @@ class StoryContextSQLiteAdapter:
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY(story_id) REFERENCES stories(story_id)
                 )""")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS story_lessons (
+                    lesson_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    story_id TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'writer',
+                    trigger TEXT NOT NULL DEFAULT 'custom',
+                    rule_text TEXT NOT NULL,
+                    confidence REAL DEFAULT 0.8,
+                    source TEXT DEFAULT 'system',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_used_at TIMESTAMP,
+                    FOREIGN KEY(story_id) REFERENCES stories(story_id)
+                )""")
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_story_lessons_story
+                ON story_lessons(story_id, scope, confidence DESC)
+                """)
             story_columns = {
                 str(row["name"]) for row in conn.execute("PRAGMA table_info(stories)").fetchall()
             }
@@ -311,6 +330,94 @@ class StoryContextSQLiteAdapter:
             project_path=project_path,
         )
 
+    # ---- story_lessons CRUD ----
+
+    def list_lessons(
+        self, story_id: str, *, scope: str | None = None, limit: int = 20
+    ) -> list[StoryLesson]:
+        with self._get_conn() as conn:
+            if scope:
+                rows = conn.execute(
+                    "SELECT * FROM story_lessons WHERE story_id = ? AND scope = ? "
+                    "ORDER BY confidence DESC, updated_at DESC LIMIT ?",
+                    (story_id, scope, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM story_lessons WHERE story_id = ? "
+                    "ORDER BY confidence DESC, updated_at DESC LIMIT ?",
+                    (story_id, limit),
+                ).fetchall()
+            return [self._lesson_from_row(r) for r in rows]
+
+    def add_lesson(
+        self,
+        story_id: str,
+        *,
+        scope: str = "writer",
+        trigger: str = "custom",
+        rule_text: str,
+        confidence: float = 0.8,
+        source: str = "system",
+    ) -> StoryLesson:
+        now = self._utc_now()
+        with self._get_conn() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO story_lessons
+                    (story_id, scope, trigger, rule_text, confidence, source, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (story_id, scope, trigger, rule_text.strip(), confidence, source, now, now),
+            )
+            return StoryLesson(
+                lesson_id=cursor.lastrowid or 0,
+                story_id=story_id,
+                scope=scope,
+                trigger=trigger,
+                rule_text=rule_text.strip(),
+                confidence=confidence,
+                source=source,
+                created_at=now,
+                updated_at=now,
+            )
+
+    def touch_lesson(self, lesson_id: int) -> None:
+        now = self._utc_now()
+        with self._get_conn() as conn:
+            conn.execute(
+                "UPDATE story_lessons SET last_used_at = ? WHERE lesson_id = ?",
+                (now, lesson_id),
+            )
+
+    def delete_lesson(self, lesson_id: int) -> bool:
+        with self._get_conn() as conn:
+            deleted = conn.execute(
+                "DELETE FROM story_lessons WHERE lesson_id = ?", (lesson_id,)
+            ).rowcount
+            return bool(deleted)
+
+    def delete_lessons_for_story(self, story_id: str) -> int:
+        with self._get_conn() as conn:
+            return conn.execute(
+                "DELETE FROM story_lessons WHERE story_id = ?", (story_id,)
+            ).rowcount
+
+    @staticmethod
+    def _lesson_from_row(row: sqlite3.Row) -> StoryLesson:
+        return StoryLesson(
+            lesson_id=int(row["lesson_id"]),
+            story_id=str(row["story_id"]),
+            scope=str(row["scope"] or "writer"),
+            trigger=str(row["trigger"] or "custom"),
+            rule_text=str(row["rule_text"] or ""),
+            confidence=float(row["confidence"] or 0.8),
+            source=str(row["source"] or "system"),
+            created_at=str(row["created_at"] or ""),
+            updated_at=str(row["updated_at"] or ""),
+            last_used_at=str(row["last_used_at"]) if row["last_used_at"] else None,
+        )
+
     def delete_story(self, story_id: str) -> bool:
         with self._get_conn() as conn:
             binding_count = conn.execute(
@@ -405,7 +512,7 @@ class StoryContextSQLiteAdapter:
         with self._get_conn() as conn:
             row = conn.execute(
                 """
-                SELECT * FROM frames 
+                SELECT * FROM frames
                 WHERE frame_id = ? AND image_hash = ? AND pipeline_version = ? AND status = 'completed'
             """,
                 (frame_id, image_hash, pipeline_version),

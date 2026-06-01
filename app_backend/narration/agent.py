@@ -353,6 +353,7 @@ class NarrationAgent:
         character_tool: CharacterTool,
         writer_tool: WriterTool,
         critic_tool: CriticTool,
+        learner_tool: Any,
         event_hub: Any,
         config: AgentConfig | None = None,
         registry: dict[str, Any] | None = None,
@@ -364,6 +365,7 @@ class NarrationAgent:
         self._character = character_tool
         self._writer = writer_tool
         self._critic = critic_tool
+        self._learner = learner_tool
         self._event_hub = event_hub
         self._cfg = config or AgentConfig()
         self._registry = registry or {}
@@ -501,8 +503,27 @@ class NarrationAgent:
                     "agent.review_pass.rewritten frame=%d old_len=%d new_len=%d",
                     result.frame_index, len(result.narration_text), len(new_text),
                 )
+                old_text = result.narration_text
                 result.narration_text = new_text
                 result.needs_review = False
+                # Learn lesson from this rewrite
+                story_id = self._cfg.story_id or ""
+                if story_id and hasattr(self._learner, "extract_lesson"):
+                    try:
+                        lesson_text = await self._learner.extract_lesson(
+                            old_text=old_text,
+                            new_text=new_text,
+                            issues=result.critic_issues or [],
+                        )
+                        if lesson_text and self._story_context_service:
+                            self._story_context_service.add_lesson(
+                                story_id,
+                                scope="writer",
+                                trigger="review_pass",
+                                rule_text=lesson_text,
+                            )
+                    except Exception as ex:
+                        logger.warning("agent.lesson_extract_failed: %s", ex)
 
         logger.info("agent.review_pass.done")
 
@@ -675,6 +696,21 @@ class NarrationAgent:
                 evidence=ev,
                 ocr_text=raw_ocr_block,
             )
+            if repaired and repaired != text and rounds == 1 and self._cfg.story_id:
+                # Learn from first repair if story_id exists
+                story_id = self._cfg.story_id
+                if story_id and hasattr(self._learner, "extract_lesson"):
+                    try:
+                        lesson_text = await self._learner.extract_lesson(
+                            old_text=text, new_text=repaired, issues=report.issues or [],
+                        )
+                        if lesson_text and self._story_context_service:
+                            self._story_context_service.add_lesson(
+                                story_id, scope="writer", trigger="critic_repair",
+                                rule_text=lesson_text
+                            )
+                    except Exception:
+                        pass
             if not repaired or repaired == text:
                 break
             text = repaired

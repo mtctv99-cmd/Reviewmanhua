@@ -1,4 +1,4 @@
-# Logic and Feature Changes
+﻿# Logic and Feature Changes
 
 > Note: đây là changelog lịch sử. Các entry cũ có thể chứa naming legacy đã bị supersede; khi cần current truth, ưu tiên code hiện tại, README, và `CLAUDE.md`.
 
@@ -24,6 +24,16 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Them QUY TAC DO DAI: muc tieu 100-350 ky tu/frame (toi da 400 khi >=3 thoai), moi cau 1 y, aside <=15 tu, tranh cau bi dong sach vo. Giu nguyen style kenh YouTube + narrator-aside dang co.
 - Them buoc review cuoi: NarrationAgent._review_pass() chay sau khi tat ca frame xong. Voi frame needs_review hoac score < threshold, lay narration 3 frame truoc + 3 frame sau lam context roi goi WriterTool.review_rewrite() de danh gia trong boi canh tong the va viet lai neu chua dung.
 - Verify: full pytest 362 passed; unit test review_pass xac nhan frame diem thap duoc rewrite, frame dat giu nguyen.
+
+## 2026-06-01 - Story Lessons v1: Agent tu hoc tu review pass va critic
+
+- Them bang `story_lessons` vao `story_context.db` de luu cac "bai hoc" (rule ngan gon) rut ra khi narration bi chê.
+- Them `LearnerTool` dung LLM de extract 1 rule hanh dong <= 20 chu tu (old_text, new_text, critic_issues).
+- Agent tu dong goi LearnerTool khi:
+  1. `review_pass` cuoi cung quyet dinh viet lai mot frame.
+  2. `critic` repair thanh cong ngay o vong 1 (cai thien dang ke text ban dau).
+- Packer hien thi block `=== BAI HOC DA HOC ===` vao `brain_for_writer`, uu tien cao hon ca character va RAG.
+- Ket qua: Khi he thong tu phat hien loi format, do dai, hay cach goi ten va sua duoc, no se rut kinh nghiem cho cac run sau.
 
 ## 2026-06-01 - Fix: AI engine dung dung model da cau hinh cho tung call_site
 
@@ -1232,3 +1242,36 @@ Keep entries short. Append one dated section whenever logic or features change.
 
 ### Pre-existing test failures (chứng minh)
 - 5 tests fail (FrameZoomableMedia fetchpriority + EditorFrameList scrollIntoView) fail y hệt trên code gốc (git stash → run tests → same failures). Không liên quan UI overhaul.
+
+## 2026-06-01 — Render full từ Studio: tự force_text khi project chưa có text
+
+- `app_desktop/src/pages/editor/EditorWorkspaceModals.tsx`: `onRenderStarted` (nút "Render ngay" trong Studio modal) tự dò `frames.some(f => f.text)`; nếu chưa có frame nào có text thì truyền `forceText: true` cho `queueFullRender`. Trước đây luôn `false` → backend skip hết frame → `render_video_service` raise "Không có khung hợp lệ".
+- Fix tương đương hành vi nút Render trên ribbon đã có sẵn (`!hasAnyFrameText` ở `EditorWorkspacePage.handleRenderFull`).
+
+## 2026-06-01 — Render: bỏ chạy lại pipeline khi đã đủ text
+
+- Vấn đề: nhấn Render khi mọi frame đã có text vẫn chạy lại `/pipeline/render-full` → kéo theo vision/writer chạy lại (tốn thời gian, gọi LLM/Copilot).
+- Fix smart-route ở cả 2 nơi:
+  - `app_desktop/src/pages/editor/EditorWorkspacePage.tsx` (`handleRenderFull` — nút Render ribbon)
+  - `app_desktop/src/pages/editor/EditorWorkspaceModals.tsx` (`onRenderStarted` — nút Render ngay trong Studio)
+  - Logic: nếu `frames.every(f => f.text.trim())` → gọi `handleRenderVideo` (`/pipeline/render-video`, chỉ TTS + FFmpeg, dùng lại audio sẵn có). Nếu thiếu text → `queueFullRender({ forceText: true })` (full pipeline).
+- `render_video_service.run` vốn đã tự lo TTS (skip_existing_per_frame_files=True) nên render-video đủ để xuất video khi text đã sẵn.
+
+## 2026-06-01 — Fix render skip ảnh ngoài workspace (allowed_roots)
+
+- Vấn đề: `render_video_service._resolve_frame_image_path` gọi `resolve_media_path` không truyền `extra_roots` → ảnh ở thư mục ngoài workspace/project dir (vd OneDrive, ổ khác) bị security guardrail reject → render skip tất cả frame → "Không có khung hợp lệ".
+- Fix: thêm `_frame_extra_roots()` quét absolute paths trong project data → thêm parent + grandparent folder làm allowed root (logic khớp `_roots_from_referenced_media_paths` trong assets route). Truyền `extra_roots` vào cả 2 nhánh resolve (image + video_reup).
+- Thêm debug log `render:frame_skipped` + `render:tts_result` để chẩn đoán nhanh khi render fail.
+
+## 2026-06-01 — Frame Sync Tracking & Render Optimization
+
+- Thêm tracking trạng thái đồng bộ (sync) giữa text, audio và media ở cấp độ frame (`pipeline_state.sync`).
+- Tách `_text_hash` và logic hash media ra module riêng `app_backend/services/frame_sync.py` (`compute_frame_sync`, `text_hash`, `media_hash`, `render_settings_hash`).
+- Render video giờ chỉ ghép lại segment FFmpeg khi:
+  - Text thay đổi (làm audio stale).
+  - Media (ảnh/video) thay đổi.
+  - Render profile thay đổi (ví dụ: tắt/bật auto-zoom, đổi frame silence).
+- Nếu frame giữ nguyên các yếu tố trên, render dùng lại file segment mp4 cũ từ `render_work/seg_XXXXX.mp4`.
+- Tự động invalidate segment (đánh dấu `video_stale`) mỗi khi edit nội dung trên editor (qua update_frame).
+- Thêm types frontend `FrameSyncState` vào `editorTypes.ts` và trả kèm `sync_status` trong frame list để UI có thể hiển thị chính xác trạng thái từng khung (thay vì tự tính text hash).
+- Bổ sung `test_frame_sync_tracking.py` đảm bảo logic stale/invalidated/reused segment hoạt động đúng.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { fetchJson, NO_TIMEOUT } from "../../api/client";
 import type { RenderProfile } from "../../features/render/RenderProfileTypes";
@@ -363,9 +363,9 @@ export function usePipelineJobs({
       return;
     }
     setJobLaunchPending(true);
-    setRenderVideoJob({ pct: 0, message: "Đang xếp hàng Render full…" });
+    setRenderVideoJob({ pct: 0, message: "Đang chuẩn bị render…" });
     renderVideoJobIdRef.current = "__pending__";
-    setStatusText("Đang xếp hàng Render full…");
+    setStatusText("Đang chuẩn bị render…");
     try {
       const response = await fetchJson<ApiResponse<JobEvent>>("/pipeline/render-full", {
         method: "POST",
@@ -379,11 +379,11 @@ export function usePipelineJobs({
       const jobId = response.data?.id ?? null;
       renderVideoJobIdRef.current = jobId;
       setActiveJobId(jobId);
-      setStatusText("Đã xếp hàng Render full.");
+      setStatusText("Đã bắt đầu render.");
     } catch (reason) {
       renderVideoJobIdRef.current = null;
       setRenderVideoJob(null);
-      const message = reason instanceof Error ? reason.message : "Render full thất bại.";
+      const message = reason instanceof Error ? reason.message : "Render thất bại.";
       setStatusText(message);
       showToast.error(message);
     } finally {
@@ -564,7 +564,7 @@ export function usePipelineJobs({
       message:
         toMessageString(
           renderEvent.progress_detail?.message ?? renderEvent.message,
-        ).trim() || "Đang Render full…",
+        ).trim() || "Đang render…",
       detail: renderEvent.progress_detail ?? null,
       error: renderEvent.status === "failed" ? renderEvent.error : undefined,
     });

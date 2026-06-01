@@ -1,4 +1,4 @@
-import {
+﻿import {
   type MouseEvent,
   type SyntheticEvent,
   useCallback,
@@ -272,11 +272,18 @@ export function EditorWorkspacePage({
       setShowBatchRunChoiceModal(true);
       return;
     }
+    // Nếu MỌI frame đã có text → chỉ chạy render-video (TTS + FFmpeg). Không chạy lại vision/writer.
+    const allHaveText = frames.every((f) => (f.text ?? "").trim().length > 0);
+    if (allHaveText) {
+      await handleRenderVideo();
+      return;
+    }
     await queueFullRender({ forceText: !hasAnyFrameText, startFrameIndex: 0 });
   }, [
     continueReviewStartIndex,
-    frames.length,
+    frames,
     generatorBusy,
+    handleRenderVideo,
     hasAnyFrameText,
     jobLaunchPending,
     queueFullRender,

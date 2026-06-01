@@ -1,4 +1,4 @@
-/* --- Editor workspace (ribbon + frame grid), dùng token :root phía trên --- */
+﻿/* --- Editor workspace (ribbon + frame grid), dùng token :root phía trên --- */
 .editor-frame-skeletons {
   display: grid;
   gap: 12px;
@@ -932,10 +932,11 @@
 }
 
 .render-video-progress-body {
-  padding-top: 8px;
+  padding-top: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  align-items: stretch;
 }
 
 .render-video-progress-msg {
@@ -954,17 +955,31 @@
 
 .render-video-progress-bar {
   width: 100%;
-  height: 10px;
-  border-radius: var(--radius-full);
-  accent-color: var(--accent-primary, #c9a87c);
+  height: 18px;
+  border-radius: 0;
+  border: 2px solid var(--pixel-border-outer, #e9c987);
+  background: var(--bar-hp-track, #2a3a20);
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,0.3);
+}
+
+.render-video-progress-bar::-webkit-progress-bar {
+  background: var(--bar-hp-track, #2a3a20);
+}
+
+.render-video-progress-bar::-webkit-progress-value {
+  background: var(--accent-primary, #c9a87c);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.25);
+  transition: width 0.3s ease-out;
 }
 
 .render-video-progress-pct {
   margin: 0;
-  font-size: var(--text-xs);
-  letter-spacing: 0.06em;
-  color: var(--text-muted);
-  text-align: right;
+  font-family: var(--font-pixel, monospace);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--accent-primary, #e9c987);
+  text-align: center;
 }
 
 .memory-modal-panel {

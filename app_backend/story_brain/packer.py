@@ -56,6 +56,17 @@ def render_chapter_arcs(arcs: tuple[ChapterArc, ...]) -> str:
             lines.append(f"    cảm xúc: {arc.emotional_arc}")
     return "\n".join(lines)
 
+def render_lessons(lessons: tuple[str, ...]) -> str:
+    """Lessons learned from user corrections / review pass."""
+    if not lessons:
+        return ""
+    lines = ["=== BÀI HỌC ĐÃ HỌC (ưu tiên cao, áp dụng trước khi viết) ==="]
+    for lesson in lessons[:5]:
+        clean = str(lesson or "").strip()
+        if clean:
+            lines.append(f"- {clean}")
+    return "\n".join(lines)
+
 
 def _join(blocks: list[str]) -> str:
     return "\n\n".join(b for b in blocks if b and b.strip())
@@ -64,6 +75,7 @@ def _join(blocks: list[str]) -> str:
 def for_writer(pack: ContextPack) -> str:
     """Writer cần 3 lớp: nhân vật + chap trước + RAG. (Style/tone đã ở system prompt.)"""
     return _join([
+        render_lessons(pack.lessons),
         render_characters(pack.active_characters),
         render_chapter_arcs(pack.chapter_summaries),
         pack.rag_block.strip(),

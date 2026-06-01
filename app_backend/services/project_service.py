@@ -7,6 +7,7 @@ from typing import Any
 
 from app_backend.core.project_manager import ProjectManager
 from app_backend.core.settings import Settings
+from app_backend.services.frame_sync import compute_frame_sync, text_hash
 
 INVALID_PROJECT_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1F]')
 RESERVED_WINDOWS_NAMES = {
@@ -262,12 +263,28 @@ class ProjectService:
 
         return self.get_current_project_summary()
 
+    @staticmethod
+    def _text_hash(text: str) -> str:
+        return text_hash(text)
+
+    def _compute_sync_status(
+        self, display_text: str, pipeline_state: dict, image: str | None, video_reup: str | None
+    ) -> dict:
+        """Tính sync status cho frame — UI/render nhìn vào biết cần làm gì."""
+        return compute_frame_sync(
+            text=display_text,
+            image_path=image,
+            video_reup_path=video_reup,
+            pipeline_state=pipeline_state,
+        )
+
     def _row_to_frame(self, row_index: int, row: tuple[Any, Any, Any, Any, Any]) -> dict[str, Any]:
         image_new, video_reup, text_reup, text_export, zin = row
         pipeline_state = self.manager.get_frame_pipeline_state_by_row(row_index)
         display_text = (
             text_reup or pipeline_state.get("narration_text") or pipeline_state.get("caption") or ""
         )
+        sync_status = self._compute_sync_status(display_text, pipeline_state, image_new, video_reup)
         return {
             "id": row_index,
             "index": row_index,
@@ -277,6 +294,7 @@ class ProjectService:
             "text_export": text_export or "",
             "zin": zin,
             "pipeline_state": pipeline_state,
+            "sync_status": sync_status,
         }
 
     def _remap_pipeline_frame_states(self, mapper) -> None:
@@ -494,6 +512,22 @@ class ProjectService:
         )
         if row_changed:
             changed = True
+            updated_frame = self.get_frame(frame_index)
+            if updated_frame is not None:
+                pipeline_state = updated_frame.get("pipeline_state") or {}
+                self.manager.update_frame_pipeline_state(
+                    frame_index,
+                    {
+                        "sync": compute_frame_sync(
+                            text=str(updated_frame.get("text") or ""),
+                            image_path=updated_frame.get("image"),
+                            video_reup_path=updated_frame.get("video_reup"),
+                            pipeline_state=pipeline_state,
+                        )
+                    },
+                    record_history=False,
+                    emit_change=False,
+                )
         if changed:
             self.manager.save_project()
             return self.get_frame(frame_index)

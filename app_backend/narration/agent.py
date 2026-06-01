@@ -17,6 +17,7 @@ contract is unchanged, and persists via project_service.save_generated_frame_tex
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
@@ -419,6 +420,7 @@ class NarrationAgent:
         total = len(frames)
         produced: list[FrameResult] = []
         completed = 0
+        vision_pipeline: asyncio.Task | None = None
 
         for scene_pos, scene in enumerate(scenes):
             if cancel_check and cancel_check():
@@ -428,8 +430,30 @@ class NarrationAgent:
             if not scene_frames:
                 continue
 
-            await self._emit_stage(scene_pos, "vision", "start")
-            evidence_list = await self._vision_for_scene(scene, scene_frames)
+            # Pipeline: nếu Vision scene này đã chạy background từ scene trước, await kết quả
+            if vision_pipeline is not None:
+                await self._emit_stage(scene_pos, "vision", "start")
+                try:
+                    evidence_list = await vision_pipeline
+                    logger.info("agent.pipeline_vision_hit scene=%s", scene.scene_id)
+                except Exception as exc:
+                    logger.error("agent.pipeline_vision_failed scene=%s err=%s", scene.scene_id, exc)
+                    continue
+                finally:
+                    vision_pipeline = None
+            else:
+                await self._emit_stage(scene_pos, "vision", "start")
+                evidence_list = await self._vision_for_scene(scene, scene_frames)
+
+            # Pipeline: bắt đầu Vision cho scene TIẾP THEO trong background
+            if scene_pos + 1 < len(scenes):
+                next_scene = scenes[scene_pos + 1]
+                next_frames = [frames_by_index[i] for i in next_scene.frame_indices if i in frames_by_index]
+                if next_frames:
+                    vision_pipeline = asyncio.create_task(
+                        self._vision_for_scene(next_scene, next_frames)
+                    )
+                    logger.info("agent.pipeline_vision_started scene=%s -> scene=%s", scene.scene_id, next_scene.scene_id)
 
             await self._emit_stage(scene_pos, "context", "start")
             rag_block = self._rag_for_scene(scene, evidence_list)
@@ -461,6 +485,14 @@ class NarrationAgent:
                 if ev.visual_event:
                     self._state.last_visual_event = ev.visual_event
             self._state.remember_scene(scene, evidence_list)
+
+        # Dọn: await vision pipeline cuối nếu chưa dùng (không ảnh hưởng, tránh task rác)
+        if vision_pipeline is not None and not vision_pipeline.done():
+            vision_pipeline.cancel()
+            try:
+                await vision_pipeline
+            except (asyncio.CancelledError, Exception):
+                pass
 
         # Review pass cuối: lấy frame có needs_review=True hoặc score thấp,
         # đưa vào Writer.review_rewrite với context 3 frame trước+sau để

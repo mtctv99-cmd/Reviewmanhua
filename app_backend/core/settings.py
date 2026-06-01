@@ -149,6 +149,13 @@ class Settings:
                         "max_tokens": 1500,
                         "fallback": ["provider"],
                     },
+                    "summary": {
+                        "backend": "provider",
+                        "model": "",
+                        "temperature": 0.2,
+                        "max_tokens": 1200,
+                        "fallback": ["copilot"],
+                    },
                     "writer": {
                         "backend": "provider",
                         "model": "",

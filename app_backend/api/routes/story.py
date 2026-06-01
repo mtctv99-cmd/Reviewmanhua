@@ -6,24 +6,23 @@ from app_backend.api.schemas.story import (
     CharacterPatch,
     CreateStoryRequest,
     LoreDocCreate,
-    StoryBibleEntryCreate,
-    StoryBibleEntryPatch,
-    StoryBibleSuggestionCreate,
     StoryProfilePatch,
 )
 from app_backend.core.story_context_service import StoryContextService
 
 router = APIRouter(prefix="/story", tags=["story"])
 
-
 @router.get("/stories", response_model=ApiResponse)
 def list_stories() -> ApiResponse:
-    """Danh sách story arc trong DB; nếu trống thì tạo một bản mặc định."""
+    """Danh sách story arc đã tồn tại trong DB.
+
+    Trả mảng rỗng khi DB chưa có story nào — UI hiển thị EmptyState và
+    user TỰ tạo story mới qua nút "Tạo story arc". KHÔNG tự đẻ
+    "Story arc mặc định" silent (cũ): hành vi đó làm dropdown lúc nào
+    cũng có entry rác user không yêu cầu.
+    """
     svc = StoryContextService.get_instance()
     records = svc.list_stories()
-    if not records:
-        svc.create_story("Story arc mặc định")
-        records = svc.list_stories()
     data = [
         {
             "id": r.story_id,
@@ -33,7 +32,6 @@ def list_stories() -> ApiResponse:
         for r in records
     ]
     return ApiResponse(data=data)
-
 
 @router.post("/stories", response_model=ApiResponse)
 def create_story(payload: CreateStoryRequest) -> ApiResponse:
@@ -50,7 +48,6 @@ def create_story(payload: CreateStoryRequest) -> ApiResponse:
         }
     )
 
-
 @router.delete("/stories/{story_id}", response_model=ApiResponse)
 def delete_story(story_id: str) -> ApiResponse:
     clean_story_id = (story_id or "").strip()
@@ -62,9 +59,7 @@ def delete_story(story_id: str) -> ApiResponse:
         raise ValueError("Không thể xóa story arc.")
     return ApiResponse(data={"deleted": True, "story_id": clean_story_id})
 
-
 # --- Story Profile ---
-
 
 @router.get("/stories/{story_id}/profile", response_model=ApiResponse)
 def get_story_profile(story_id: str) -> ApiResponse:
@@ -90,7 +85,6 @@ def get_story_profile(story_id: str) -> ApiResponse:
     except Exception as e:
         return ApiResponse(ok=False, error=str(e))
 
-
 @router.patch("/stories/{story_id}/profile", response_model=ApiResponse)
 def patch_story_profile(story_id: str, payload: StoryProfilePatch) -> ApiResponse:
     """PATCH story profile fields. Requirements: 17.2"""
@@ -102,9 +96,7 @@ def patch_story_profile(story_id: str, payload: StoryProfilePatch) -> ApiRespons
     except Exception as e:
         return ApiResponse(ok=False, error=str(e))
 
-
 # --- Character Registry ---
-
 
 @router.get("/stories/{story_id}/characters", response_model=ApiResponse)
 def list_characters(story_id: str) -> ApiResponse:
@@ -134,7 +126,6 @@ def list_characters(story_id: str) -> ApiResponse:
     except Exception as e:
         return ApiResponse(ok=False, error=str(e))
 
-
 @router.post("/stories/{story_id}/characters", response_model=ApiResponse)
 def create_character(story_id: str, payload: CharacterCreate) -> ApiResponse:
     """POST add character. Requirements: 17.4"""
@@ -157,7 +148,6 @@ def create_character(story_id: str, payload: CharacterCreate) -> ApiResponse:
         )
     except Exception as e:
         return ApiResponse(ok=False, error=str(e))
-
 
 @router.patch("/stories/{story_id}/characters/{character_id}", response_model=ApiResponse)
 def update_character(story_id: str, character_id: str, payload: CharacterPatch) -> ApiResponse:
@@ -186,7 +176,6 @@ def update_character(story_id: str, character_id: str, payload: CharacterPatch) 
     except Exception as e:
         return ApiResponse(ok=False, error=str(e))
 
-
 @router.delete("/stories/{story_id}/characters/{character_id}", response_model=ApiResponse)
 def delete_character(story_id: str, character_id: str) -> ApiResponse:
     """DELETE character. Requirements: 17.6"""
@@ -199,9 +188,7 @@ def delete_character(story_id: str, character_id: str) -> ApiResponse:
     except Exception as e:
         return ApiResponse(ok=False, error=str(e))
 
-
 # --- Lore Docs ---
-
 
 @router.get("/stories/{story_id}/lore-docs", response_model=ApiResponse)
 def list_lore_docs(story_id: str) -> ApiResponse:
@@ -228,7 +215,6 @@ def list_lore_docs(story_id: str) -> ApiResponse:
     except Exception as e:
         return ApiResponse(ok=False, error=str(e))
 
-
 @router.post("/stories/{story_id}/lore-docs", response_model=ApiResponse)
 def create_lore_doc(story_id: str, payload: LoreDocCreate) -> ApiResponse:
     """POST add lore doc. Requirements: 17.8"""
@@ -247,7 +233,6 @@ def create_lore_doc(story_id: str, payload: LoreDocCreate) -> ApiResponse:
     except Exception as e:
         return ApiResponse(ok=False, error=str(e))
 
-
 @router.delete("/stories/{story_id}/lore-docs/{doc_id}", response_model=ApiResponse)
 def delete_lore_doc(story_id: str, doc_id: int) -> ApiResponse:
     """DELETE lore doc. Requirements: 17.9"""
@@ -257,117 +242,5 @@ def delete_lore_doc(story_id: str, doc_id: int) -> ApiResponse:
         if not deleted:
             return ApiResponse(ok=False, error=f"Lore doc {doc_id} not found")
         return ApiResponse(data={"deleted": True, "doc_id": doc_id})
-    except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
-
-
-@router.get("/stories/{story_id}/bible", response_model=ApiResponse)
-def get_story_bible(story_id: str) -> ApiResponse:
-    try:
-        svc = StoryContextService.get_instance()
-        return ApiResponse(data=svc.story_bible.get_bible_snapshot(story_id))
-    except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
-
-
-@router.post("/stories/{story_id}/bible/entries", response_model=ApiResponse)
-def create_story_bible_entry(story_id: str, payload: StoryBibleEntryCreate) -> ApiResponse:
-    try:
-        svc = StoryContextService.get_instance()
-        entry = svc.adapter.upsert_bible_entry(
-            story_id=story_id,
-            entry_type=payload.entry_type,
-            key=payload.key,
-            value=payload.value,
-            locked=payload.locked,
-            source=payload.source,
-            confidence=payload.confidence,
-        )
-        return ApiResponse(data=entry.__dict__)
-    except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
-
-
-@router.patch("/stories/{story_id}/bible/entries/{entry_id}", response_model=ApiResponse)
-def patch_story_bible_entry(
-    story_id: str, entry_id: str, payload: StoryBibleEntryPatch
-) -> ApiResponse:
-    try:
-        svc = StoryContextService.get_instance()
-        entry = svc.adapter.update_bible_entry(
-            story_id=story_id,
-            entry_id=entry_id,
-            fields=payload.model_dump(exclude_none=True),
-        )
-        if entry is None:
-            return ApiResponse(ok=False, error=f"Bible entry {entry_id} not found")
-        return ApiResponse(data=entry.__dict__)
-    except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
-
-
-@router.delete("/stories/{story_id}/bible/entries/{entry_id}", response_model=ApiResponse)
-def delete_story_bible_entry(story_id: str, entry_id: str) -> ApiResponse:
-    try:
-        svc = StoryContextService.get_instance()
-        deleted = svc.adapter.delete_bible_entry(story_id, entry_id)
-        if not deleted:
-            return ApiResponse(ok=False, error=f"Bible entry {entry_id} not found")
-        return ApiResponse(data={"deleted": True, "entry_id": entry_id})
-    except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
-
-
-@router.get("/stories/{story_id}/bible/suggestions", response_model=ApiResponse)
-def list_story_bible_suggestions(story_id: str, status: str = "pending") -> ApiResponse:
-    try:
-        svc = StoryContextService.get_instance()
-        clean_status = status if status else None
-        suggestions = svc.adapter.list_bible_suggestions(story_id, clean_status)
-        return ApiResponse(data=[item.__dict__ for item in suggestions])
-    except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
-
-
-@router.post("/stories/{story_id}/bible/suggestions", response_model=ApiResponse)
-def create_story_bible_suggestion(
-    story_id: str, payload: StoryBibleSuggestionCreate
-) -> ApiResponse:
-    try:
-        svc = StoryContextService.get_instance()
-        suggestion = svc.adapter.add_bible_suggestion(
-            story_id=story_id,
-            patch=payload.patch,
-            source_stage=payload.source_stage,
-            source_frame_index=payload.source_frame_index,
-            reason=payload.reason,
-            confidence=payload.confidence,
-        )
-        return ApiResponse(data=suggestion.__dict__)
-    except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
-
-
-@router.post(
-    "/stories/{story_id}/bible/suggestions/{suggestion_id}/approve", response_model=ApiResponse
-)
-def approve_story_bible_suggestion(story_id: str, suggestion_id: str) -> ApiResponse:
-    try:
-        svc = StoryContextService.get_instance()
-        return ApiResponse(data=svc.story_bible.approve_suggestion(story_id, suggestion_id))
-    except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
-
-
-@router.post(
-    "/stories/{story_id}/bible/suggestions/{suggestion_id}/reject", response_model=ApiResponse
-)
-def reject_story_bible_suggestion(story_id: str, suggestion_id: str) -> ApiResponse:
-    try:
-        svc = StoryContextService.get_instance()
-        rejected = svc.story_bible.reject_suggestion(story_id, suggestion_id)
-        if not rejected:
-            return ApiResponse(ok=False, error=f"Bible suggestion {suggestion_id} not found")
-        return ApiResponse(data={"rejected": True, "suggestion_id": suggestion_id})
     except Exception as e:
         return ApiResponse(ok=False, error=str(e))

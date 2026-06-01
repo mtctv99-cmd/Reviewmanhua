@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { Button, Modal, showToast } from "../../components/ui";
+import { Button, Modal, Spinner, showToast } from "../../components/ui";
 
 import { RenderPreviewCanvas } from "./RenderPreviewCanvas";
 import {
@@ -53,53 +53,27 @@ type TabId =
   | "bgm"
   | "midroll";
 
-type TabSpec = { id: TabId; label: string; phase: 1 | 2 | 3 };
+type TabSpec = {
+  id: TabId;
+  label: string;
+  description: string;
+  phase: 1 | 2 | 3;
+};
 
 const TABS: TabSpec[] = [
-  { id: "tts", label: "Giọng đọc", phase: 1 },
-  { id: "audio", label: "Âm thanh", phase: 1 },
-  { id: "animation", label: "Hiệu ứng", phase: 1 },
-  { id: "background", label: "Nền", phase: 1 },
-  { id: "transition", label: "Chuyển cảnh", phase: 1 },
-  { id: "logo", label: "Logo", phase: 1 },
-  { id: "output", label: "Xuất", phase: 1 },
-  { id: "subtitle", label: "Phụ đề", phase: 2 },
-  { id: "aspect", label: "Tỉ lệ", phase: 2 },
-  { id: "intro_outro", label: "Intro/Outro", phase: 3 },
-  { id: "bgm", label: "Nhạc nền", phase: 3 },
-  { id: "midroll", label: "Mid-roll", phase: 3 },
+  { id: "tts", label: "Giọng đọc", description: "Engine TTS, giọng và tham số đọc", phase: 1 },
+  { id: "audio", label: "Âm thanh", description: "Khoảng lặng và âm lượng tổng", phase: 1 },
+  { id: "animation", label: "Hiệu ứng", description: "Ken Burns / zoom tự động", phase: 1 },
+  { id: "background", label: "Nền", description: "Nền mờ, màu hoặc ảnh nền", phase: 1 },
+  { id: "transition", label: "Chuyển cảnh", description: "Hiệu ứng chuyển giữa các frame", phase: 1 },
+  { id: "logo", label: "Logo", description: "Overlay logo: vị trí, kích thước", phase: 1 },
+  { id: "output", label: "Xuất", description: "Độ phân giải, FPS, chất lượng", phase: 1 },
+  { id: "subtitle", label: "Phụ đề", description: "Phụ đề tự động (đang phát triển)", phase: 2 },
+  { id: "aspect", label: "Tỉ lệ", description: "Tỉ lệ khung hình khác (đang phát triển)", phase: 2 },
+  { id: "intro_outro", label: "Intro/Outro", description: "Intro / Outro (đang phát triển)", phase: 3 },
+  { id: "bgm", label: "Nhạc nền", description: "Nhạc nền + ducking (đang phát triển)", phase: 3 },
+  { id: "midroll", label: "Mid-roll", description: "Mid-roll bumper (đang phát triển)", phase: 3 },
 ];
-
-function FrameStrip({
-  frames,
-  selectedIndex,
-  onSelect,
-}: {
-  frames: RenderSettingsModalFrame[];
-  selectedIndex: number;
-  onSelect: (index: number) => void;
-}) {
-  if (frames.length === 0) return null;
-  return (
-    <div className="render-modal__framestrip">
-      {frames.map((frame, idx) => (
-        <button
-          type="button"
-          key={frame.index}
-          className={`render-modal__frame${idx === selectedIndex ? " is-active" : ""}`}
-          onClick={() => onSelect(idx)}
-          title={`Frame ${frame.index + 1}`}
-        >
-          {frame.imageUrl ? (
-            <img src={frame.imageUrl} alt={`Frame ${frame.index + 1}`} />
-          ) : (
-            <span>{frame.index + 1}</span>
-          )}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 function TabStrip({
   active,
@@ -116,10 +90,11 @@ function TabStrip({
           key={tab.id}
           role="tab"
           aria-selected={active === tab.id}
+          title={tab.description}
           className={`render-modal__tab${active === tab.id ? " is-active" : ""}`}
           onClick={() => onChange(tab.id)}
         >
-          {tab.label}
+          <span className="render-modal__tab-label">{tab.label}</span>
           <TabBadge phase={tab.phase} />
         </button>
       ))}
@@ -175,7 +150,6 @@ export function RenderSettingsModal({
 }: RenderSettingsModalProps) {
   const store = useRenderProfileStore();
   const [activeTab, setActiveTab] = useState<TabId>("tts");
-  const [selectedFrameIndex, setSelectedFrameIndex] = useState(0);
   const [ttsOptions, setTtsOptions] = useState<TtsOptions | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -207,10 +181,7 @@ export function RenderSettingsModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  const selectedFrame = useMemo(
-    () => frames[selectedFrameIndex] ?? frames[0] ?? null,
-    [frames, selectedFrameIndex],
-  );
+  const previewFrame = useMemo(() => frames[0] ?? null, [frames]);
 
   const handleSaveDefault = useCallback(async () => {
     setSaving(true);
@@ -236,19 +207,27 @@ export function RenderSettingsModal({
     onClose();
   }, [canRender, onClose, onRenderStarted, store.profile]);
 
+  const renderDisabledTitle = !canRender
+    ? "Cần ít nhất 1 frame có chữ và ảnh/video để render."
+    : undefined;
+
   return (
     <Modal
       open={open}
       onClose={onClose}
+      ariaLabelledBy="render-settings-title"
       panelClassName="render-settings-modal modern-popup"
     >
       <div className="modal-header render-settings-header">
-        <h2 className="modal-title">Render video</h2>
+        <h2 className="modal-title" id="render-settings-title">
+          Render video
+        </h2>
         <button
           type="button"
-          className="close-btn modal-close"
+          className="close-btn modal-close render-modal__close"
           onClick={onClose}
           aria-label="Đóng"
+          title="Đóng cửa sổ render (Esc)"
         >
           ×
         </button>
@@ -258,21 +237,15 @@ export function RenderSettingsModal({
         <div className="render-modal__preview">
           <RenderPreviewCanvas
             profile={store.profile}
-            frameImageUrl={selectedFrame?.imageUrl ?? null}
+            frameImageUrl={previewFrame?.imageUrl ?? null}
           />
         </div>
-
-        <FrameStrip
-          frames={frames}
-          selectedIndex={selectedFrameIndex}
-          onSelect={setSelectedFrameIndex}
-        />
 
         <TabStrip active={activeTab} onChange={setActiveTab} />
 
         <div className="render-modal__panel">
           {loading ? (
-            <p className="render-modal__loading">Đang tải cấu hình…</p>
+            <div className="render-modal__loading"><Spinner size={18} /><span>Đang tải cấu hình…</span></div>
           ) : (
             <TabContent tabId={activeTab} store={store} ttsOptions={ttsOptions} />
           )}
@@ -280,16 +253,22 @@ export function RenderSettingsModal({
       </div>
 
       <div className="modal-footer render-modal__footer">
-        <Button variant="ghost" onClick={onClose}>
+        <Button variant="ghost" onClick={onClose} title="Đóng cửa sổ">
           Đóng
         </Button>
-        <Button variant="secondary" onClick={handleSaveDefault} disabled={saving || loading}>
+        <Button
+          variant="secondary"
+          onClick={handleSaveDefault}
+          disabled={saving || loading}
+          title="Lưu cấu hình hiện tại làm mặc định cho lần render sau"
+        >
           {saving ? "Đang lưu…" : "Lưu mặc định"}
         </Button>
         <Button
           variant="primary"
           onClick={handleRenderNow}
           disabled={loading || !canRender}
+          title={renderDisabledTitle ?? "Bắt đầu render với cấu hình hiện tại"}
         >
           Render ngay
         </Button>

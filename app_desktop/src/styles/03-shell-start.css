@@ -2,6 +2,7 @@
 .app-shell {
   min-height: 100vh;
   height: 100vh;
+  min-width: 720px;
   display: flex;
   flex-direction: column;
   background: var(--bg-dark-deep);
@@ -93,7 +94,7 @@
 .primary-button:disabled,
 .nav-button:disabled {
   cursor: not-allowed;
-  opacity: 0.55;
+  opacity: var(--opacity-disabled);
 }
 
 .primary-button {
@@ -651,13 +652,14 @@
   display: flex;
   justify-content: flex-end;
   align-items: center;
-  height: 28px;
-  margin: 0 auto 12px;
+  height: 32px;
+  margin: -12px -20px 8px;
   flex-shrink: 0;
-  max-width: min(900px, 100%);
-  width: 100%;
-  padding: 0 4px;
+  width: auto;
+  padding: 0 8px;
+  padding-right: var(--titlebar-controls-width);
   box-sizing: border-box;
+  -webkit-app-region: drag;
 }
 
 .start-content-frame {
@@ -684,7 +686,7 @@
 }
 
 .brand-logo-svg {
-  animation: logo-glow 3s ease-in-out infinite;
+  animation: logo-glow 3s ease-in-out 3;
 }
 
 @keyframes logo-glow {
@@ -881,7 +883,7 @@
 
 .recent-row-item:disabled {
   cursor: progress;
-  opacity: 0.7;
+  opacity: var(--opacity-disabled);
 }
 
 .recent-row-item.is-loading {

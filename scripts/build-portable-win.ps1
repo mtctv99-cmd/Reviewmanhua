@@ -39,37 +39,13 @@ if (Test-Path $pyiWorkPath) {
   Remove-Item -LiteralPath $pyiWorkPath -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-Invoke-Native $pyExe -m PyInstaller --noconfirm --clean --onefile --name mk-studio-backend `
-  --paths "$root" `
+# Build through the spec file so packaging rules (cache cleanup, model-asset
+# strip, excluded modules) live in one place and stay in sync between local
+# and CI builds.
+Invoke-Native $pyExe -m PyInstaller --noconfirm --clean `
   --workpath "$pyiWorkPath" `
   --distpath "$root\dist" `
-  --collect-all uvicorn `
-  --collect-all fastapi `
-  --collect-all starlette `
-  --collect-all pydantic `
-  --collect-all pydantic_core `
-  --collect-all edge_tts `
-  --collect-all gtts `
-  --collect-all fastembed `
-  --collect-all playwright `
-  --collect-binaries torch `
-  --collect-data torch `
-  --collect-binaries torchaudio `
-  --collect-data torchaudio `
-  --collect-all soundfile `
-  --collect-submodules app_backend `
-  --hidden-import torch `
-  --hidden-import torchaudio `
-  --hidden-import soundfile `
-  --hidden-import numpy `
-  --hidden-import PIL `
-  --hidden-import PIL.Image `
-  --exclude-module torch.testing `
-  --exclude-module torch.utils.tensorboard `
-  --exclude-module torchvision `
-  --exclude-module matplotlib `
-  --exclude-module IPython `
-  "$root\app_backend\server_entry.py"
+  "$root\mk-studio-backend.spec"
 
 $bundleDir = Join-Path $root "app_desktop\backend-bundle"
 New-Item -ItemType Directory -Force -Path $bundleDir | Out-Null
@@ -111,7 +87,7 @@ Copy-Item -Force $ffmpegInfo.ffmpeg (Join-Path $ffmpegBundleDir "ffmpeg.exe")
 Copy-Item -Force $ffmpegInfo.ffprobe (Join-Path $ffmpegBundleDir "ffprobe.exe")
 
 
-$portableSettingsDir = Join-Path $desktopDir "portable-settings"
+$portableSettingsDir = Join-Path $root "app_desktop\portable-settings"
 $portableSettingsFile = Join-Path $portableSettingsDir "settings.json"
 New-Item -ItemType Directory -Force -Path $portableSettingsDir | Out-Null
 $rootSettingsFile = Join-Path $root "settings.json"

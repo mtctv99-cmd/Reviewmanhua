@@ -42,12 +42,12 @@ _MARKER_RE = re.compile(r"\[(?:Lời dẫn|Hệ thống|Âm thanh)\]", re.IGNORE
 _SPEAKER_PREFIX_RE = re.compile(
     r"(?:^|[\.\!\?\n]\s*)([A-ZÀ-Ỹ][\wÀ-ỹ ]{0,40}?):\s*[\"“”]?[A-ZÀ-Ỵ“]"
 )
-# Hard-fail: cặp dấu nháy thoại — narrator KHÔNG được trích thoại.
-_QUOTE_PAIR_RE = re.compile("[\"“][^\"“”]{2,}[\"”]")
+# Dấu nháy thoại ĐƯỢC PHÉP (style kênh YouTube manhwa Việt: động từ dẫn +
+# dấu phẩy + "thoại"). Không còn hard-fail — đây là pattern chuẩn của kênh.
 _CJK_RE = re.compile(r"[一-鿿㐀-䶿豈-﫿぀-ゟ゠-ヿ]")
 _HANGUL_RE = re.compile(r"[가-힯ᄀ-ᇿ㄰-㆏]")
 
-_MAX_LEN = 350
+_MAX_LEN = 600
 _MIN_LEN = 30
 _DIVERSITY_WINDOW = 5
 
@@ -57,7 +57,7 @@ Bạn là biên tập viên trưởng cho video kể chuyện manhwa tiếng Vi�
 Output Writer là MỘT đoạn text DUY NHẤT (vừa hiển thị UI vừa TTS đọc), trong đó:
 - Tả visual + cảm xúc + bối cảnh.
 - TẤT CẢ system/SFX/narration_box ĐÃ ĐƯỢC PARAPHRASE thành câu kể tự nhiên (không marker, không "[Hệ thống]"/"[Lời dẫn]"/"[Âm thanh]").
-- Dialogue/inner_thought được EMBED INLINE sau động từ dẫn ("gằn giọng,", "thầm nhủ,", "lạnh lùng tuyên bố,") + nội dung thoại đi liền sau dấu phẩy. KHÔNG có "<Tên>:" prefix, KHÔNG có dấu nháy.
+- Dialogue/inner_thought được kể theo style kênh YouTube manhwa Việt: <động từ dẫn> ("gằn giọng", "lạnh nhạt đáp", "nhếch môi cười nói", "thầm nhủ") + dấu phẩy + "<nội dung thoại trong dấu nháy>". KHÔNG có "<Tên>:" prefix kiểu chat.
 
 INPUT của bạn gồm:
   - Đoạn text cần chấm.
@@ -73,10 +73,31 @@ QUY TẮC CHẤM (rubric 0-10):
   0-2  — không dùng được: CJK/Hangul, mở câu bằng dấu, cụm khung sườn ("Trong ảnh", "Khung này"), suy diễn sai người nói/hành động.
 
 LƯU Ý QUAN TRỌNG:
-- Marker [Lời dẫn]/[Hệ thống]/[Âm thanh], pattern "<Tên>:", cặp dấu nháy thoại đã được hard-fail trước khi đến bạn — bạn KHÔNG cần check những thứ này lại.
+- Marker [Lời dẫn]/[Hệ thống]/[Âm thanh] và pattern "<Tên>:" đã được hard-fail trước khi đến bạn — bạn KHÔNG cần check những thứ này lại.
+- Dấu nháy "..." quanh dialogue ĐƯỢC PHÉP và là pattern chuẩn — KHÔNG hạ điểm vì có dấu nháy.
 - Khi vision confidence thấp (< 0.6), chấm khoan dung; KHÔNG hạ điểm vì narrator tả chung chung.
 - Nếu OCR có dialogue mà text bỏ qua hoàn toàn dialogue đó → 4-5 điểm (lỗi quên cover).
 - Nếu OCR có narration_box mà text viết lại được mượt giữ ý → 8-9 điểm.
+
+NARRATOR-ASIDE / CỤM GEN-Z (BẮT BUỘC ĐỌC KỸ — đây là CHẤT KÊNH, KHÔNG phải lỗi):
+- Style kênh review YouTube CHO PHÉP và KHUYẾN KHÍCH narrator chen 1-2 câu
+  bình luận ngắn ("đúng kiểu no chill", "drama căng như dây đàn", "tới công
+  chuyện rồi", "pha quay xe này", "sét đánh ngang tai", "auto thắng",
+  "flex cực mạnh", "có gì đó sai sai", "khán giả chắc đang la ó dữ lắm").
+  KHÔNG hạ điểm vì có aside/Gen-Z miễn là:
+    (a) câu aside dựa trên những gì ĐÃ THẤY trong evidence/visual.
+    (b) không bịa tình tiết không có trong panel (vd thêm nhân vật mới, thêm
+        đòn đánh không có trong visual_event).
+    (c) tần suất hợp lý: 1 cụm aside / frame là chuẩn; ≥3 cụm thì hơi lố,
+        có thể nêu issue "aside hơi dày" nhưng KHÔNG dưới 7 điểm.
+- Cụm cổ phong/tu tiên ("xé toạc", "ngạo nghễ", "căng như dây đàn") cũng
+  ĐƯỢC PHÉP, không phải lỗi "lệch ngôn ngữ".
+- Phán xét nhân vật ("tay này đúng kiểu trùm cuối", "cô nàng gan thật sự")
+  được phép khi DỰA TRÊN hành động/biểu cảm có trong evidence.
+
+KHI VISION FAIL (extraction_failed=True hoặc visual_event rỗng):
+- Hard-fail: score = 0-2. Writer KHÔNG có gì để bám → mọi narration là bịa,
+  không thể tin cậy. Issue: "vision_extraction_failed — cần re-run vision".
 
 Tối đa 3 issues, mỗi issue ≤ 14 từ, NÊU LỖI CỤ THỂ:
   - "bỏ sót dialogue '<trích>'".
@@ -93,16 +114,16 @@ _REPAIR_SYSTEM_PROMPT = """\
 Bạn là editor sửa narration cho video kể chuyện manhwa 1-LỚP LIỀN MẠCH.
 
 NGUYÊN TẮC SỬA:
-- Output là MỘT đoạn text duy nhất 80-280 ký tự, vừa hiển thị UI vừa TTS đọc.
+- Output là MỘT đoạn text 1-5 câu, 100-500 ký tự, vừa hiển thị UI vừa TTS đọc.
 - KHÔNG marker [Lời dẫn]/[Hệ thống]/[Âm thanh] — paraphrase thành câu narrator kể.
-- KHÔNG pattern "<Tên>:" prefix — dùng động từ dẫn ("gằn giọng,", "thầm nhủ,", "lạnh lùng tuyên bố,") rồi nội dung thoại đi LIỀN sau dấu phẩy, KHÔNG dấu nháy.
+- KHÔNG pattern "<Tên>:" prefix kiểu chat. Kể dialogue theo style kênh YouTube: <động từ dẫn> ("gằn giọng", "lạnh nhạt đáp", "nhếch môi cười nói", "thầm nhủ") + dấu phẩy + "<nội dung thoại trong dấu nháy>".
 - Bám sát visual_event + OCR đã cho. Cover đầy đủ dialogue/system/SFX (nếu có) bằng cách EMBED inline.
 - Giữ NGUYÊN người nói/cách gọi mà hướng dẫn yêu cầu (vd "có người"/"một giọng nói") — không tự đoán tên.
 - Đọc số bằng chữ tiếng Việt (60→sáu mươi, 1000→một nghìn).
 - Câu phải kết thúc gọn.
 
 OUTPUT:
-- Trả về 1 đoạn text tiếng Việt 80-280 ký tự, không markdown, không giải thích, không CJK/Hangul.
+- Trả về 1 đoạn text tiếng Việt 100-500 ký tự, không markdown, không giải thích, không CJK/Hangul.
 - KHÔNG bao quanh JSON; chỉ output đoạn thuần (hệ thống sẽ tự bóc).
 """
 
@@ -229,8 +250,9 @@ class CriticTool:
                 + ocr_text.strip()
             )
         instruction_parts.append(
-            "Viết 1 đoạn tiếng Việt 80-280 ký tự, không marker, không '<Tên>:' prefix, "
-            "không dấu nháy, không CJK, không markdown."
+            "Viết 1 đoạn tiếng Việt 100-500 ký tự, 1-5 câu (có thể tách bằng dấu chấm). "
+            "Không marker, không '<Tên>:' prefix, không CJK, không markdown. "
+            "Dialogue: <động từ dẫn>, \"<thoại>\" (dấu nháy đôi BẮT BUỘC)."
         )
         instruction = " | ".join(instruction_parts)
 
@@ -305,10 +327,8 @@ class CriticTool:
                 f"Pattern '<Tên>:' chat-style: '{speaker_match.group(1).strip()}:' — "
                 "phải dùng động từ dẫn"
             )
-        # Hard reject cặp ngoặc kép thoại — narrator KHÔNG trích thoại
-        # bằng nháy. Phải embed inline sau động từ dẫn + dấu phẩy.
-        if _QUOTE_PAIR_RE.search(clean):
-            hard.append("Có cặp dấu nháy thoại — narrator phải embed inline sau động từ dẫn")
+        # Cặp dấu nháy thoại ĐƯỢC PHÉP — style kênh YouTube manhwa Việt
+        # dùng <động từ dẫn>, "<thoại>". Không còn check ở đây.
 
         for name in forbidden_names:
             if name and re.search(rf"\b{re.escape(name)}\b", clean, re.IGNORECASE):
@@ -455,14 +475,17 @@ class CriticTool:
             logger.warning("critic_tool.score_failed err=%s -> pass-through", exc)
             return (self._threshold, [])
         data = parse_json_object(result.text)
-        # Distinguish "model scored low" from "couldn't parse a score". A valid
-        # numeric score is trusted; anything unparseable falls through to the
-        # threshold (rule checks already cleared) rather than failing a good
-        # line with a phantom 0.0.
+        # Distinguish "model scored low" from "couldn't parse a score". A
+        # valid numeric score is trusted. Khi không parse được (model leak
+        # CoT, trả markdown, etc.), KHÔNG pass-through 7.0 vì có thể đang
+        # phủ điểm cho text bẩn — trả 5.0 (dưới threshold) để loop repair.
         raw_score = data.get("score") if data else None
         if raw_score is None:
-            logger.warning("critic_tool.score_unparsed -> pass-through")
-            return (self._threshold, [])
+            logger.warning(
+                "critic_tool.score_unparsed -> below_threshold raw=%r",
+                (result.text or "")[:160],
+            )
+            return (5.0, ["score_unparsed — output critic không có field score"])
         score = self._coerce_score(raw_score)
         issues_raw = data.get("issues")
         issues = [str(i).strip() for i in issues_raw if str(i).strip()] if isinstance(issues_raw, list) else []

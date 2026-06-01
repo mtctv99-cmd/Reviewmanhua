@@ -1,7 +1,7 @@
 {
   "name": "mk-studio-desktop",
   "private": true,
-  "version": "0.1.18",
+  "version": "0.1.25",
   "main": "dist-electron/main.js",
   "build": {
     "appId": "com.mkstudio.desktop",
@@ -34,13 +34,6 @@
         "filter": [
           "**/*"
         ]
-      },
-      {
-        "from": "f5-vivoice-bundle",
-        "to": "f5-vivoice",
-        "filter": [
-          "**/*"
-        ]
       }
     ],
     "extraFiles": [
@@ -68,7 +61,9 @@
     "desktop:build": "npm run electron:clean && npm run renderer:build && npm run electron:build",
     "desktop:run": "npm run desktop:build && npm run electron:run",
     "icons": "node scripts/generate-app-icon.mjs",
-    "pack:win": "node scripts/bump-build-version.mjs && npm run icons && npm run desktop:build && node scripts/prepare-portable-settings.mjs && electron-builder --win"
+    "pack:win": "node scripts/bump-build-version.mjs && npm run icons && npm run desktop:build && node scripts/prepare-portable-settings.mjs && electron-builder --win",
+    "pack:win:full": "node scripts/set-bundle-mode.mjs full && npm run pack:win",
+    "pack:win:lite": "node scripts/set-bundle-mode.mjs lite && npm run pack:win"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",

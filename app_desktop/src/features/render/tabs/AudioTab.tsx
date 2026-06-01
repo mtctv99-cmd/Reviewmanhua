@@ -1,36 +1,33 @@
-import { Field, TabProps } from "./_shared";
+import { Field, Slider, TabProps } from "./_shared";
 
 export function AudioTab({ store }: TabProps) {
   const { audio } = store.profile;
   return (
     <div className="render-tab-grid">
-      <Field label="Khoảng lặng giữa frame (giây)">
-        <input
-          type="range"
+      <Field
+        label="Khoảng lặng giữa frame"
+        hint="Thêm khoảng lặng giữa các frame để tránh cảm giác liền mạch."
+      >
+        <Slider
+          value={audio.frame_silence_seconds}
           min={0}
           max={3}
           step={0.05}
-          value={audio.frame_silence_seconds}
-          onChange={(e) =>
-            store.setAudioField("frame_silence_seconds", Number(e.target.value))
-          }
+          onChange={(next) => store.setAudioField("frame_silence_seconds", next)}
+          formatValue={(v) => `${v.toFixed(2)}s`}
+          ariaLabel="Khoảng lặng giữa frame"
         />
-        <span className="render-tab-field__value">
-          {audio.frame_silence_seconds.toFixed(2)}s
-        </span>
       </Field>
-      <Field label="Âm lượng tổng">
-        <input
-          type="range"
+      <Field label="Âm lượng tổng" hint="Áp dụng cho toàn bộ track âm thanh.">
+        <Slider
+          value={audio.master_volume}
           min={0}
           max={1.5}
           step={0.05}
-          value={audio.master_volume}
-          onChange={(e) => store.setAudioField("master_volume", Number(e.target.value))}
+          onChange={(next) => store.setAudioField("master_volume", next)}
+          formatValue={(v) => `${Math.round(v * 100)}%`}
+          ariaLabel="Âm lượng tổng"
         />
-        <span className="render-tab-field__value">
-          {Math.round(audio.master_volume * 100)}%
-        </span>
       </Field>
     </div>
   );

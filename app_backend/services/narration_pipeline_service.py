@@ -14,6 +14,8 @@ from typing import Any
 
 from app_backend.events.hub import EventHub
 from app_backend.narration.engine_builder import build_agent, build_chat_router
+from app_backend.story_brain.builder import WikiBuilder
+from app_backend.story_brain.store import StoryBrainStore
 from app_backend.narration.models import FrameRef
 
 logger = logging.getLogger("MKStudio.NarrationPipelineService")
@@ -136,6 +138,33 @@ class NarrationPipelineService:
         narrations = [r.narration_text for r in results]
         cancelled = bool(cancel_check and cancel_check())
         status = "cancelled" if cancelled and len(results) < len(frames) else "completed"
+
+        # Story Brain: WikiBuilder consolidate sau run (auto-extract chars + summary)
+        if status == "completed" and results:
+            try:
+                story_ctx = getattr(self._project_service.manager, "get_story_context", lambda: {})()
+                story_id = str((story_ctx or {}).get("story_id") or "").strip()
+                if story_id:
+                    from app_backend.core.story_context_service import StoryContextService
+                    svc = StoryContextService.get_instance()
+                    store = StoryBrainStore(svc)
+                    router = build_chat_router(project_dir=self._get_project_dir())
+                    from app_backend.narration.ai.settings_resolver import resolve_call_profiles
+                    from app_backend.core.settings import Settings
+                    profiles = resolve_call_profiles(Settings.load_ai_settings())
+                    builder = WikiBuilder(store, router=router, profile=profiles.get("writer"))
+                    project_uid = self._project_service.manager.get_project_uid()
+                    import asyncio
+                    consolidation = await builder.consolidate(
+                        story_id=story_id,
+                        project_uid=project_uid,
+                        chapter_index=1,
+                        frame_results=results,
+                    )
+                    logger.info("narration_pipeline.wiki_consolidate result=%s", consolidation)
+            except Exception as exc:
+                logger.warning("narration_pipeline.wiki_consolidate_failed: %s", exc)
+
         return {"status": status, "total_frames": len(frames), "narrations": narrations}
 
     async def run_batch(

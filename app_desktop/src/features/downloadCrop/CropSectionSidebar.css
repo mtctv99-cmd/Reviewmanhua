@@ -2,9 +2,8 @@
 .crop-section-sidebar {
   display: flex;
   flex-direction: column;
-  width: 180px;
-  min-width: 160px;
-  max-width: 200px;
+  width: clamp(140px, 18%, 200px);
+  min-width: 140px;
   background: var(--bg-elevated);
   border-left: 1px solid var(--border-default);
   overflow: hidden;

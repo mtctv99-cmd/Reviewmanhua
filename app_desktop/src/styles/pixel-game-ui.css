@@ -64,8 +64,6 @@
 .workspace-panel::before,
 .modal-panel::before,
 .action-card-hero::before,
-.recent-row-item::before,
-.tool-row-start::before,
 .start-info-panel::before {
   content: "";
   position: absolute;
@@ -90,8 +88,6 @@
 .workspace-panel > *,
 .modal-panel > *,
 .action-card-hero > *,
-.recent-row-item > *,
-.tool-row-start > *,
 .start-info-panel > * {
   position: relative;
   z-index: 2;
@@ -287,7 +283,7 @@
 .primary-button:disabled,
 .secondary-button:disabled,
 .nav-button:disabled {
-  opacity: 0.45;
+  opacity: var(--opacity-disabled);
   filter: saturate(0.5);
   cursor: not-allowed;
   box-shadow: var(--emboss-down);
@@ -804,8 +800,7 @@ input[type="url"]:focus {
   padding: 0 12px;
   align-items: center;
   flex-wrap: nowrap;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: visible;
   background: var(--bg-input) !important;
   border-bottom: 1px solid var(--pixel-border-inner);
 }
@@ -912,7 +907,7 @@ input[type="url"]:focus {
 }
 
 .ribbon-button:disabled {
-  opacity: 0.4;
+  opacity: var(--opacity-disabled);
   background: transparent;
   border-color: transparent;
 }
@@ -1476,3 +1471,324 @@ h1[class], h2[class], h3[class], h4[class] {
 .recent-section-title {
   text-shadow: 2px 2px 0 var(--pixel-border-outer);
 }
+
+
+/* ============================================================
+ * Pixel skin cho render modal (toggle / slider / tabstrip / panel)
+ * + EmptyState — đồng bộ với pixel-game-ui primitives.
+ * ============================================================ */
+
+/* Render modal tabstrip: bottom border dày kiểu pixel-tab */
+.render-modal__tabstrip {
+  border-bottom: 3px solid var(--pixel-border-outer) !important;
+}
+
+.render-modal__tab {
+  position: relative;
+  font-family: var(--font-pixel) !important;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  border: 2px solid transparent !important;
+  border-bottom: none !important;
+  border-radius: 0 !important;
+  bottom: -3px;
+  transition: none !important;
+}
+
+.render-modal__tab:hover:not(.is-active) {
+  background: var(--bg-hover) !important;
+  color: var(--text-primary) !important;
+}
+
+.render-modal__tab.is-active {
+  background: var(--accent-primary) !important;
+  color: var(--text-on-accent) !important;
+  border: 2px solid var(--pixel-border-outer) !important;
+  border-bottom: 3px solid var(--accent-primary) !important;
+  box-shadow: var(--emboss-up) !important;
+}
+
+
+/* Render modal panel: viền pixel cho vùng nội dung tab */
+.render-modal__panel {
+  border: 2px solid var(--pixel-border-outer) !important;
+  background: var(--bg-elevated);
+  box-shadow: var(--emboss-down);
+}
+
+/* Render preview frame: viền cứng + bóng khối */
+.render-preview {
+  border: 2px solid var(--pixel-border-outer) !important;
+  border-radius: 0 !important;
+  box-shadow: 2px 2px 0 #000;
+}
+
+/* Render footer divider 3px kiểu tabs-list */
+.render-modal__footer {
+  border-top: 3px solid var(--pixel-border-outer) !important;
+}
+
+/* Render slider: thumb vuông kiểu pixel, track có inset bevel */
+.render-slider {
+  height: 22px !important;
+}
+
+.render-slider::-webkit-slider-runnable-track {
+  height: 8px !important;
+  border: 2px solid var(--pixel-border-outer);
+  background: var(--bg-input);
+  box-shadow:
+    inset 1px 1px 0 rgba(0, 0, 0, 0.4),
+    inset -1px -1px 0 rgba(255, 240, 200, 0.1);
+  border-radius: 0 !important;
+}
+
+.render-slider::-moz-range-track {
+  height: 8px !important;
+  border: 2px solid var(--pixel-border-outer);
+  background: var(--bg-input);
+  border-radius: 0 !important;
+}
+
+.render-slider::-webkit-slider-thumb {
+  width: 14px !important;
+  height: 18px !important;
+  border-radius: 0 !important;
+  background: var(--accent-primary) !important;
+  border: 2px solid var(--pixel-border-outer) !important;
+  box-shadow: var(--emboss-up);
+  margin-top: -7px !important;
+}
+
+.render-slider::-moz-range-thumb {
+  width: 14px !important;
+  height: 18px !important;
+  border-radius: 0 !important;
+  background: var(--accent-primary) !important;
+  border: 2px solid var(--pixel-border-outer) !important;
+  box-shadow: var(--emboss-up);
+}
+
+.render-slider:active::-webkit-slider-thumb {
+  transform: translate(1px, 1px);
+  box-shadow: var(--emboss-down) !important;
+}
+
+
+/* Render toggle switch: track + thumb vuông kiểu pixel */
+.render-toggle__track {
+  border-radius: 0 !important;
+  border: 2px solid var(--pixel-border-outer) !important;
+  background: var(--bg-input) !important;
+  box-shadow:
+    inset 1px 1px 0 rgba(0, 0, 0, 0.4),
+    inset -1px -1px 0 rgba(255, 240, 200, 0.1) !important;
+}
+
+.render-toggle__thumb {
+  border-radius: 0 !important;
+  background: var(--text-secondary) !important;
+  border: 1px solid var(--pixel-border-outer);
+  box-shadow: 1px 1px 0 #000;
+}
+
+.render-toggle input:checked + .render-toggle__track {
+  background: var(--accent-primary) !important;
+  border-color: var(--pixel-border-outer) !important;
+}
+
+.render-toggle input:checked + .render-toggle__track .render-toggle__thumb {
+  background: var(--text-on-accent) !important;
+}
+
+.render-toggle__label {
+  font-family: var(--font-pixel);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: var(--text-xs);
+}
+
+/* EmptyState card: double-border + rivets như pixel-frame panel */
+.empty-state-card {
+  position: relative;
+  border: 2px solid var(--pixel-border-outer) !important;
+  border-radius: 0 !important;
+  background: var(--bg-elevated);
+  box-shadow:
+    inset 0 0 0 2px var(--pixel-border-inner),
+    2px 2px 0 #000 !important;
+}
+
+.empty-state-title {
+  font-family: var(--font-pixel);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+
+/* ============================================================
+ * Ribbon button: card/khối + bóng kiểu pixel (đồng bộ với hero-card,
+ * tool-row-start ở Start screen). Giữ kích thước 46x44 / 36x36 cũ —
+ * chỉ thêm border 2px, bg surface, emboss-up nhẹ.
+ * ============================================================ */
+
+.ribbon-button {
+  background: var(--bg-elevated) !important;
+  border: 2px solid var(--pixel-border-outer) !important;
+  border-radius: 0 !important;
+  box-shadow: 1px 1px 0 #000 !important;
+  color: var(--text-primary) !important;
+  transition: none !important;
+}
+
+.ribbon-button:hover:not(:disabled) {
+  background: var(--bg-active) !important;
+  border-color: var(--pixel-rivet) !important;
+  box-shadow: var(--emboss-up) !important;
+  transform: none !important;
+}
+
+.ribbon-button:active:not(:disabled) {
+  transform: translate(1px, 1px) !important;
+  box-shadow: var(--emboss-down) !important;
+}
+
+.ribbon-button.active,
+.ribbon-button.primary-accent {
+  background: var(--accent-primary) !important;
+  color: var(--text-on-accent) !important;
+  border-color: var(--pixel-border-outer) !important;
+  box-shadow: var(--emboss-up) !important;
+}
+
+.ribbon-button:disabled {
+  opacity: 0.5 !important;
+  box-shadow: 1px 1px 0 rgba(0, 0, 0, 0.4) !important;
+}
+
+/* Bottom action buttons (Run/Render/Xóa/Đóng): cũng có khối + bóng */
+.ribbon-button--bottom {
+  border: 2px solid var(--pixel-border-outer) !important;
+  box-shadow: var(--emboss-up) !important;
+}
+
+.ribbon-button--bottom:active:not(:disabled) {
+  transform: translate(2px, 2px) !important;
+  box-shadow: var(--emboss-down) !important;
+}
+
+/* Render button = primary gold */
+.ribbon-button--render {
+  background: var(--accent-primary) !important;
+  color: var(--text-on-accent) !important;
+}
+
+/* Run button = parchment surface */
+.ribbon-button--run {
+  background: var(--bg-elevated) !important;
+}
+
+/* Danger (Xóa) = đỏ */
+.ribbon-button--danger {
+  background: var(--error) !important;
+  color: #fff !important;
+}
+
+/* Close = parchment, nhẹ hơn render */
+.ribbon-button--close {
+  background: var(--bg-elevated) !important;
+}
+
+
+/* Standalone download/crop window: thêm khối + bóng pixel cho header
+   để nhất quán với khối ở Start, dù viền window do Electron vẽ. */
+.download-crop-modal--standalone-window .download-crop-header--toolbar {
+  border-bottom: 3px solid var(--pixel-border-outer);
+  padding-bottom: 4px;
+}
+
+.download-crop-modal--standalone-window .download-crop-banner {
+  border: 2px solid var(--pixel-border-outer) !important;
+  border-radius: 0 !important;
+  box-shadow: 1px 1px 0 #000 !important;
+}
+
+
+/* ============================================================
+ * Start action cards (Tạo/Mở hero) + tool rows: khối + bóng pixel
+ * giống ribbon-button trong editor để 2 màn nhất quán.
+ * ============================================================ */
+
+.action-card-hero {
+  border: 2px solid var(--pixel-border-outer) !important;
+  border-radius: 0 !important;
+  box-shadow: 1px 1px 0 #000 !important;
+  transition: none !important;
+}
+
+.action-card-hero.primary-btn {
+  background: var(--accent-primary) !important;
+  color: var(--text-on-accent) !important;
+  border-color: var(--pixel-border-outer) !important;
+  box-shadow: var(--emboss-up) !important;
+}
+
+.action-card-hero.secondary-btn {
+  background: var(--bg-elevated) !important;
+  color: var(--text-primary) !important;
+}
+
+.action-card-hero:hover:not(:disabled) {
+  border-color: var(--pixel-rivet) !important;
+  box-shadow: var(--emboss-up) !important;
+  transform: none !important;
+}
+
+.action-card-hero:active:not(:disabled) {
+  transform: translate(2px, 2px) !important;
+  box-shadow: var(--emboss-down) !important;
+}
+
+
+/* Start screen rows: hover/active có khối + bóng pixel để khớp ribbon-button */
+.recent-row-item,
+.tool-row-start.is-actionable {
+  border: 2px solid transparent !important;
+  border-radius: 0 !important;
+  transition: none !important;
+}
+
+.recent-row-item:hover:not(:disabled),
+.recent-row-item:focus-visible:not(:disabled),
+.tool-row-start.is-actionable:hover,
+.tool-row-start.is-actionable:focus-visible {
+  border-color: var(--pixel-border-outer) !important;
+  box-shadow: var(--emboss-up) !important;
+  transform: none !important;
+}
+
+.recent-row-item:active:not(:disabled),
+.tool-row-start.is-actionable:active {
+  transform: translate(1px, 1px) !important;
+  box-shadow: var(--emboss-down) !important;
+}
+
+.list-item.active {
+  outline: none !important;
+  border: 2px solid var(--accent-primary) !important;
+  box-shadow: 1px 1px 0 #000 !important;
+}
+
+
+/* Focus ring đồng bộ: dùng outline accent + offset, không box-shadow,
+   tránh chạm với emboss bevel của pixel buttons. */
+.ribbon-tab:focus-visible,
+.render-modal__tab:focus-visible,
+.action-card-hero:focus-visible,
+.recent-row-item:focus-visible,
+.tool-row-start.is-actionable:focus-visible {
+  outline: 2px solid var(--accent-primary) !important;
+  outline-offset: 2px !important;
+}
+
+

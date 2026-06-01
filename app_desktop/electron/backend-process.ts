@@ -318,3 +318,61 @@ export function waitForBackendReady(
     throw new Error(`backend_health_timeout_after_${maxAttempts}_attempts`);
   })();
 }
+
+/**
+ * Best-effort cleanup of orphan backend processes from a previous crashed
+ * launch. We match by exe name so dev mode (python -m app_backend) is left
+ * untouched. Windows-only because that is the only platform where the
+ * frozen-exe layout makes orphans likely (PyInstaller onefile keeps a child
+ * after the parent dies if the GUI was killed via Task Manager).
+ */
+export function killOrphanBackends(exeName = "mk-studio-backend.exe"): Promise<void> {
+  if (process.platform !== "win32") {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const child = spawn(
+      "taskkill",
+      ["/F", "/T", "/IM", exeName],
+      { stdio: "ignore", windowsHide: true },
+    );
+    child.on("error", () => resolve());
+    child.on("exit", () => resolve());
+    setTimeout(() => resolve(), 5000);
+  });
+}
+
+/**
+ * Forcefully terminate the backend including any descendants. PyInstaller
+ * onefile spawns a worker process for the unpacked payload; sending a plain
+ * SIGTERM/Ctrl-Break leaves the worker running and holding the TCP port,
+ * which is exactly what produced the "không kết nối backend" symptom on
+ * subsequent launches.
+ */
+export function killBackendTree(handle: BackendHandle | null): void {
+  if (!handle) return;
+  const child = handle.process;
+  if (child.exitCode !== null) return;
+  if (process.platform === "win32" && child.pid) {
+    try {
+      spawn("taskkill", ["/PID", String(child.pid), "/F", "/T"], {
+        stdio: "ignore",
+        windowsHide: true,
+        detached: true,
+      }).unref();
+      return;
+    } catch {
+      /* fall through to plain kill */
+    }
+  }
+  try {
+    child.kill("SIGTERM");
+    setTimeout(() => {
+      if (child.exitCode === null) {
+        try { child.kill("SIGKILL"); } catch { /* ignore */ }
+      }
+    }, 3000).unref();
+  } catch {
+    /* ignore */
+  }
+}

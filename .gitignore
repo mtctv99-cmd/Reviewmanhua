@@ -106,3 +106,15 @@ backup-*.patch
 
 # Local machine config (API keys, passwords, window state, recent files)
 settings.json
+.narration_engine/
+_vendor/
+_yt_tmp/
+data/
+tts_test_output/
+settings.json.bak_*
+_cleanup.py
+_stt.py
+_stt.log
+*_copilot.log
+ui-*.log
+build_*.log

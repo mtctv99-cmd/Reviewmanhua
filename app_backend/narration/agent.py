@@ -21,7 +21,6 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-from app_backend.narration.ai.chat_port import ChatError
 from app_backend.narration.events import (
     BATCH_STAGE_CHANGED,
     FRAME_COMPLETED,
@@ -42,6 +41,8 @@ from app_backend.narration.tools.rag_tool import RagTool
 from app_backend.narration.tools.scene_planner import ScenePlanner
 from app_backend.narration.tools.vision_tool import VisionTool
 from app_backend.narration.tools.writer_tool import WriterTool
+from app_backend.story_brain.loader import load_context_pack
+from app_backend.story_brain.packer import for_writer as brain_for_writer
 
 logger = logging.getLogger("MKStudio.Narration.Agent")
 
@@ -111,11 +112,13 @@ class _RunState:
     scene_history: list[_SceneMemory] = field(default_factory=list)
     last_visual_event: str = ""
     last_speaker_ref: str = ""
+    last_narration_tail: str = ""
 
     def remember(self, draft: Draft, char_locks: CharLocks) -> None:
         if draft.text:
             self.recent_narrations.append(draft.text)
             self.recent_narrations[:] = self.recent_narrations[-_RECENT_WINDOW:]
+            self.last_narration_tail = _tail_sentences(draft.text)
         if draft.opener:
             self.recent_openers.append(draft.opener)
             self.recent_openers[:] = self.recent_openers[-_RECENT_WINDOW:]
@@ -188,6 +191,27 @@ class _RunState:
         )
         self.scene_history.append(memory)
         self.scene_history[:] = self.scene_history[-_SCENE_HISTORY_WINDOW:]
+
+
+def _tail_sentences(text: str, max_sentences: int = 2, max_chars: int = 180) -> str:
+    """Return the last 1-2 sentences of a narration, for continuation hints.
+
+    Option 2: the agent feeds this back to the Writer so frame N+1 can NOI
+    tiep mach cua frame N (dung dai tu / connector) thay vi dung lai boi canh.
+    Cat theo dau cau cuoi cung; gioi han do dai de prompt khong phinh.
+    """
+    clean = (text or "").strip()
+    if not clean:
+        return ""
+    import re as _re
+    pieces = _re.split(r"(?<=[.!?\u2026])\s+", clean)
+    pieces = [p.strip() for p in pieces if p.strip()]
+    if not pieces:
+        return clean[-max_chars:]
+    tail = " ".join(pieces[-max_sentences:]).strip()
+    if len(tail) > max_chars:
+        tail = tail[-max_chars:]
+    return tail
 
 
 def _registry_block(registry: dict[str, Any] | None) -> str:
@@ -332,6 +356,7 @@ class NarrationAgent:
         event_hub: Any,
         config: AgentConfig | None = None,
         registry: dict[str, Any] | None = None,
+        story_context_service: Any | None = None,
     ) -> None:
         self._planner = scene_planner
         self._vision = vision_tool
@@ -342,6 +367,7 @@ class NarrationAgent:
         self._event_hub = event_hub
         self._cfg = config or AgentConfig()
         self._registry = registry or {}
+        self._story_context_service = story_context_service
 
     async def run(
         self,
@@ -356,6 +382,12 @@ class NarrationAgent:
         if not frames:
             return []
         self._state = _RunState()
+        # Story Brain: load ContextPack cho toàn run
+        self._brain_pack = load_context_pack(
+            self._cfg.story_id,
+            self._story_context_service,
+        ) if self._story_context_service else None
+        self._brain_block_writer = brain_for_writer(self._brain_pack) if self._brain_pack else ""
         frames_by_index = {f.index: f for f in frames}
         scenes = await self._planner.plan(frames)
         total = len(frames)
@@ -379,7 +411,7 @@ class NarrationAgent:
             char_locks = self._character.resolve(scene, evidence_list, self._registry)
 
             await self._emit_stage(scene_pos, "write", "start")
-            for ev in evidence_list:
+            for frame_pos, ev in enumerate(evidence_list):
                 if cancel_check and cancel_check():
                     logger.info("agent.cancelled mid-scene=%s frame=%d", scene.scene_id, ev.frame_index)
                     return produced
@@ -387,6 +419,7 @@ class NarrationAgent:
                     ev,
                     scene=scene,
                     char_locks=char_locks.get(ev.frame_index, CharLocks()),
+                    is_scene_opener=(frame_pos == 0),
                 )
                 completed += 1
                 produced.append(result)
@@ -399,7 +432,79 @@ class NarrationAgent:
                     self._state.last_visual_event = ev.visual_event
             self._state.remember_scene(scene, evidence_list)
 
+        # Review pass cuối: lấy frame có needs_review=True hoặc score thấp,
+        # đưa vào Writer.review_rewrite với context 3 frame trước+sau để
+        # đánh giá trong bối cảnh tổng thể và viết lại nếu cần.
+        if not (cancel_check and cancel_check()):
+            await self._review_pass(produced)
+
         return produced
+
+    async def _review_pass(self, produced: list[FrameResult]) -> None:
+        """Self-review: với mỗi frame needs_review hoặc score < threshold,
+        đưa narration của 3 frame trước + 3 frame sau làm context, gọi
+        Writer.review_rewrite để đánh giá và viết lại nếu chưa đúng.
+
+        Cập nhật trực tiếp narration_text của frame trong list produced.
+        """
+        threshold = float(self._cfg.critic_threshold or 7.0)
+        candidates = [
+            (i, r) for i, r in enumerate(produced)
+            if r.needs_review or (r.critic_score and r.critic_score < threshold)
+        ]
+        if not candidates:
+            return
+
+        logger.info("agent.review_pass.start candidates=%d total=%d", len(candidates), len(produced))
+
+        # Build evidence cache by frame_index (recover from FrameResult fields)
+        from app_backend.narration.models import Evidence
+        from app_backend.narration.tools.character_tool import CharLocks
+
+        for pos, result in candidates:
+            # Lấy 3 frame trước + 3 frame sau (narration text)
+            start = max(0, pos - 3)
+            end = min(len(produced), pos + 4)
+            surrounding = [produced[i].narration_text for i in range(start, end)]
+
+            # Reconstruct minimal Evidence từ FrameResult để Writer có context
+            ev = Evidence(
+                frame_index=result.frame_index,
+                visual_event=result.visual_event or "",
+                scene=result.scene_description or "",
+                emotion=result.emotion or "",
+                ocr_typed=list(result.ocr_raw_typed or []),
+                importance_score=float(result.importance_score or 0.0),
+                scene_tension=float(result.scene_tension or 0.0),
+                confidence=float(result.vision_confidence or 0.0),
+                characters_visible=list(result.characters_visible or []),
+                unmatched_candidates=list(result.unmatched_candidates or []),
+            )
+
+            try:
+                new_text = await self._writer.review_rewrite(
+                    result.frame_index,
+                    result.narration_text,
+                    ev,
+                    surrounding_narrations=surrounding,
+                    char_locks=CharLocks(),
+                    brain_block=self._brain_block_writer,
+                    rag_block=self._scene_rag_block,
+                )
+            except Exception as exc:
+                logger.warning("agent.review_pass.failed frame=%d err=%s", result.frame_index, exc)
+                continue
+
+            new_text = (new_text or "").strip()
+            if new_text and new_text != result.narration_text:
+                logger.info(
+                    "agent.review_pass.rewritten frame=%d old_len=%d new_len=%d",
+                    result.frame_index, len(result.narration_text), len(new_text),
+                )
+                result.narration_text = new_text
+                result.needs_review = False
+
+        logger.info("agent.review_pass.done")
 
     # ------------------------------------------------------------------
     # scene-level steps
@@ -497,7 +602,8 @@ class NarrationAgent:
     # ------------------------------------------------------------------
 
     async def _process_frame(
-        self, ev: Evidence, *, scene: Scene, char_locks: CharLocks
+        self, ev: Evidence, *, scene: Scene, char_locks: CharLocks,
+        is_scene_opener: bool = True,
     ) -> FrameResult:
         # Raw OCR (đã phân loại từ vision) — Critic dùng để verify Writer
         # đã embed inline đầy đủ. KHÔNG ghép vào output text.
@@ -515,6 +621,10 @@ class NarrationAgent:
             scene=scene,
             last_speaker_ref=self._state.last_speaker_ref,
             last_visual_event=self._state.last_visual_event,
+            previous_tail=self._state.last_narration_tail,
+            previous_frames=self._state.recent_narrations[-3:],
+            is_scene_opener=is_scene_opener,
+            brain_block=self._brain_block_writer,
         )
 
         prosody = _compute_prosody(scene, ev)

@@ -65,6 +65,7 @@ body,
 #modal-portal {
   position: fixed;
   inset: 0;
+  z-index: 1000;
   pointer-events: none;
 }
 
@@ -145,3 +146,8 @@ textarea {
   font: inherit;
 }
 
+
+/* Spin: dùng chung cho mọi spinner — tránh duplicate keyframe */
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}

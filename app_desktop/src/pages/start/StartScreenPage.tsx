@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+﻿import { useEffect, useState } from "react";
 import { Plus, FolderOpen, CalendarBlank, Gear, ChatCircle, Toolbox, X } from "@phosphor-icons/react";
 
 import { fetchJson, getDesktopBridge, maximizeDesktopWindow } from "../../api/client";
@@ -388,11 +388,10 @@ export function StartScreenPage({
 
   return (
     <section className="page page-start">
+      <div className="start-top-bar">
+        <ThemeToggle />
+      </div>
       <div className="start-hero-container">
-        <div className="start-top-bar">
-          <ThemeToggle />
-        </div>
-
         <div className="start-content-frame">
           <header className="brand-intro">
             <div className="app-logo-brand">

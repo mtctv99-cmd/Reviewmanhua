@@ -31,13 +31,24 @@ class StoryContextService:
     @classmethod
     def get_instance(cls) -> "StoryContextService":
         if cls._instance is None:
-            # Dữ liệu sẽ được lưu trong thư mục .data ở gốc dự án
-            repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-            db_root = os.path.join(repo_root, "data", "story_context")
-            os.makedirs(db_root, exist_ok=True)
-            db_path = os.path.join(db_root, "story_context.db")
+            # Cho phép override path qua env (test isolation, dev). Nếu không
+            # set, dùng data/story_context/story_context.db ở gốc repo.
+            env_path = os.environ.get("MK_STUDIO_STORY_DB_PATH", "").strip()
+            if env_path:
+                db_path = env_path
+                os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+            else:
+                repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                db_root = os.path.join(repo_root, "data", "story_context")
+                os.makedirs(db_root, exist_ok=True)
+                db_path = os.path.join(db_root, "story_context.db")
             cls._instance = cls(StoryContextSQLiteAdapter(db_path))
         return cls._instance
+
+    @classmethod
+    def reset_instance(cls) -> None:
+        """Drop the cached singleton (test isolation only)."""
+        cls._instance = None
 
     def __init__(self, adapter: StoryContextSQLiteAdapter):
         self.adapter = adapter
@@ -83,19 +94,10 @@ class StoryContextService:
     def get_project_story_binding(self, project_uid: str) -> ProjectStoryBinding | None:
         return self.adapter.get_project_binding(project_uid)
 
-    def ensure_default_story_for_project(
-        self, project_uid: str, project_name: str, project_path: str | None
-    ) -> ProjectStoryBinding:
-        binding = self.adapter.get_project_binding(project_uid)
-        if binding is not None:
-            return binding
-        story = self.adapter.upsert_story(story_name=f"{project_name} (imported)")
-        return self.adapter.bind_project(
-            project_uid=project_uid,
-            project_name=project_name,
-            story_id=story.story_id,
-            project_path=project_path,
-        )
+    # ``ensure_default_story_for_project`` đã gỡ: theo logic mới, project KHÔNG
+    # tự đẻ story "{name} (imported)". User phải CHỌN story có sẵn (dropdown)
+    # hoặc TẠO mới (nút) khi tạo project. Dùng ``get_project_story_binding`` để
+    # đọc binding hiện tại (trả None nếu chưa gắn).
 
     # chapter/frame APIs ------------------------------------------------------
     def ensure_chapter(self, project_uid: str, story_id: str, chapter_index: int) -> str:

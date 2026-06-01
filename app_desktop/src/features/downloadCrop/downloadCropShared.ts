@@ -106,12 +106,6 @@ export type CropSessionSummary = {
   has_crop_draft?: boolean;
 };
 
-export type ProjectCropSessionList = {
-  has_project: boolean;
-  project_path: string | null;
-  sessions: CropSessionSummary[];
-};
-
 export type FinalizeMode =
   | "append_current_project"
   | "save_only"

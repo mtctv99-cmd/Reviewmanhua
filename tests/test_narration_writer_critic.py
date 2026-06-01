@@ -204,7 +204,7 @@ def test_critic_rule_fail_forbidden_token():
 
 def test_critic_rule_fail_too_long():
     critic, _ = _critic()
-    report = _run(critic.review(0, "a" * 400))
+    report = _run(critic.review(0, "a" * 700))
     assert any("dài" in i for i in report.issues)
 
 

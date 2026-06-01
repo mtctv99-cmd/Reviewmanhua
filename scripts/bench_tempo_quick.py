@@ -137,11 +137,9 @@ async def _main(n: int) -> None:
     misaligned = 0
     has_marker = 0
     has_speaker_prefix = 0
-    has_quote = 0
     import re as _re
     marker_re = _re.compile(r"\[(?:Lời dẫn|Hệ thống|Âm thanh)\]", _re.IGNORECASE)
     speaker_re = _re.compile(r"(?:^|[\.\!\?\n]\s*)([A-ZÀ-Ỹ][\wÀ-ỹ ]{0,40}?):\s*[\"“”]?[A-ZÀ-Ỵ“]")
-    quote_re = _re.compile("[\"“][^\"“”]{2,}[\"”]")
 
     for r in results:
         flag = " [REVIEW]" if r.needs_review else ""
@@ -156,7 +154,7 @@ async def _main(n: int) -> None:
             miss = " ⚠tempo-mismatch"
             misaligned += 1
 
-        # Check 1-text rules: marker / speaker prefix / quote pair = SAI.
+        # Check 1-text rules: marker / speaker prefix = SAI. Dấu nháy ĐƯỢC PHÉP.
         text = r.narration_text or ""
         bad_flags: list[str] = []
         if marker_re.search(text):
@@ -165,9 +163,6 @@ async def _main(n: int) -> None:
         if speaker_re.search(text):
             bad_flags.append("SPEAKER:")
             has_speaker_prefix += 1
-        if quote_re.search(text):
-            bad_flags.append("QUOTE")
-            has_quote += 1
         bad = (" ❌" + "/".join(bad_flags)) if bad_flags else ""
 
         print(
@@ -195,12 +190,11 @@ async def _main(n: int) -> None:
         1 for r in results
         if not marker_re.search(r.narration_text or "")
         and not speaker_re.search(r.narration_text or "")
-        and not quote_re.search(r.narration_text or "")
     )
     print(
         f"frames={len(results)}  time={dt:.1f}s  "
         f"misaligned={misaligned}  needs_review={sum(1 for r in results if r.needs_review)}  "
-        f"clean={clean_count}/{len(results)}  marker={has_marker} speaker={has_speaker_prefix} quote={has_quote}",
+        f"clean={clean_count}/{len(results)}  marker={has_marker} speaker={has_speaker_prefix}",
         flush=True,
     )
 

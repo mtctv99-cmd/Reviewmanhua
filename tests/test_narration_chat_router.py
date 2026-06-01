@@ -52,7 +52,7 @@ def test_router_uses_primary_backend():
     router = ChatRouter(provider=provider, copilot=copilot)
     res = router.complete(
         [ChatMessage(role="user", text="hi")],
-        profile=CallProfile(call_site="writer", backend="provider"),
+        profile=CallProfile(call_site="writer", backend="provider", model="test-model"),
     )
     assert res.text == "from-provider"
 
@@ -75,7 +75,7 @@ def test_router_auto_prefers_provider_then_copilot():
     copilot = CopilotChatAdapter(_FakeOpenAIClient(text="C"))
     router = ChatRouter(provider=provider, copilot=copilot)
     res = router.complete([ChatMessage(role="user", text="x")],
-                          profile=CallProfile(call_site="summary", backend="auto"))
+                          profile=CallProfile(call_site="summary", backend="auto", model="test-model"))
     assert res.text == "P"
 
 
@@ -84,3 +84,43 @@ def test_router_raises_when_no_backend():
     with pytest.raises(AllBackendsFailed):
         router.complete([ChatMessage(role="user", text="x")],
                         profile=CallProfile(call_site="writer", backend="provider"))
+
+
+def test_provider_adapter_uses_default_model_when_profile_empty():
+    # Khi profile.model rong (UI: Dung Model chinh), adapter phai dung default_model.
+    client = _FakeOpenAIClient(text='ok')
+    adapter = ProviderChatAdapter(client, default_model='my-main-model')
+    res = adapter.complete(
+        [ChatMessage(role='user', text='hi')],
+        profile=CallProfile(call_site='writer', model='', temperature=0.5),
+    )
+    assert client.calls[0]['model'] == 'my-main-model'
+    assert res.model == 'my-main-model'
+
+
+def test_provider_adapter_no_silent_fallback_to_other_models():
+    # Adapter KHONG duoc tu doi sang model khac khi model chinh loi.
+    from app_backend.core.ports.ai_ports import AIProviderError
+    err = AIProviderError('model not found', error_code='http_404', retryable=False)
+    client = _FakeOpenAIClient(raise_exc=err)
+    adapter = ProviderChatAdapter(client, default_model='main')
+    with pytest.raises(ChatError):
+        adapter.complete(
+            [ChatMessage(role='user', text='hi')],
+            profile=CallProfile(call_site='writer', model='primary-model'),
+        )
+    # Chi goi dung 1 lan voi model da cau hinh, khong thu model khac.
+    assert len(client.calls) == 1
+    assert client.calls[0]['model'] == 'primary-model'
+
+
+def test_provider_adapter_raises_when_no_model_configured():
+    # profile.model rong va default_model rong -> raise ro rang.
+    client = _FakeOpenAIClient()
+    adapter = ProviderChatAdapter(client, default_model='')
+    with pytest.raises(ChatError):
+        adapter.complete(
+            [ChatMessage(role='user', text='hi')],
+            profile=CallProfile(call_site='writer', model=''),
+        )
+    assert client.calls == []

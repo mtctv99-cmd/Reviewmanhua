@@ -8,18 +8,10 @@ import type {
   NarrationCallSite,
   NarrationEngineV3Settings,
   PipelineState,
-  RibbonTab,
   ToolItem,
 } from "./editorTypes";
 
 export const STATUS_IDLE = "Sẵn sàng";
-
-export const RIBBON_TAB_LABELS: Record<RibbonTab, string> = {
-  home: "Trang chủ",
-  import: "Nhập liệu",
-  tool: "Công cụ",
-  settings: "Cài đặt",
-};
 
 export const TOOL_TITLE_FALLBACK: Record<string, string> = {
   "ai-settings": "Cài đặt AI",

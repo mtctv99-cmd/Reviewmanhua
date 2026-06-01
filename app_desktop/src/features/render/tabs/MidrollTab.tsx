@@ -1,16 +1,18 @@
-import { Field, LockedBanner, TabProps } from "./_shared";
+import { Lock } from "@phosphor-icons/react";
 
-export function MidrollTab({ store }: TabProps) {
-  const items = store.profile.midroll;
+import { EmptyState } from "../../../components/ui";
+import { iconSize, iconWeight } from "../../../components/ui/iconTokens";
+
+import { TabProps } from "./_shared";
+
+export function MidrollTab(_props: TabProps) {
   return (
-    <fieldset disabled className="render-tab-grid render-tab-grid--locked">
-      <LockedBanner phase={3} message="Mid-roll: chèn quảng bá / logo bumper giữa video" />
-      <Field label="Số mid-roll đã cấu hình">
-        <input type="number" value={items.length} readOnly />
-      </Field>
-      <Field label="Trạng thái">
-        <input value="(chưa hỗ trợ chỉnh sửa)" readOnly />
-      </Field>
-    </fieldset>
+    <div className="render-tab-locked">
+      <EmptyState
+        icon={<Lock size={iconSize.xl} weight={iconWeight.regular} />}
+        title="Mid-roll"
+        description="Chèn quảng bá hoặc logo bumper giữa video. Tính năng thuộc giai đoạn 3 và đang được phát triển."
+      />
+    </div>
   );
 }

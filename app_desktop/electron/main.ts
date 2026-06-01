@@ -1,9 +1,9 @@
-import type { Rectangle } from "electron";
+﻿import type { Rectangle } from "electron";
 import { app, BrowserWindow, ipcMain, dialog, nativeTheme, screen } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { startBackend, waitForBackendReady, type BackendHandle } from "./backend-process";
+import { startBackend, waitForBackendReady, killOrphanBackends, killBackendTree, type BackendHandle } from "./backend-process";
 import type { NotifyMainWindowPayload } from "./ipc-types";
 
 let diagnosticLogFile: string | null = null;
@@ -369,7 +369,12 @@ ipcMain.handle("system:window-action", (event, { action }) => {
       toggleMaximize(win);
     }
     else if (action === "close") win.close();
-    else if (action === "maximize") win.maximize(); // Lệnh cưỡng bức phóng to
+    else if (action === "maximize") {
+      win.setResizable(true);
+      win.setMaximizable(true);
+      win.setMinimumSize(760, 560);
+      win.maximize();
+    }
     else if (action === "reset-start") {
       if (win.isFullScreen()) {
         win.setFullScreen(false);
@@ -379,7 +384,10 @@ ipcMain.handle("system:window-action", (event, { action }) => {
       } else if (isWindowEffectivelyMaximized(win)) {
         restoreWindowFromMaximized(win);
       }
+      win.setMinimumSize(920, 640);
       win.setSize(920, 640);
+      win.setResizable(false);
+      win.setMaximizable(false);
       win.center();
     }
     console.log("ipc_window_action_after", {
@@ -499,6 +507,16 @@ function applyNativeThemeToWindows(theme: unknown): void {
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.setBackgroundColor(color);
+    try {
+      // Sync caption overlay với theme (Electron ≥ 14, Windows 10+).
+      mainWindow.setTitleBarOverlay({
+        color,
+        symbolColor: t === "light" ? "#1f1d18" : "#ffffff",
+        height: 32,
+      });
+    } catch {
+      /* ignore — non-Windows hoặc API không sẵn sàng */
+    }
   }
   if (cropToolWindow && !cropToolWindow.isDestroyed()) {
     cropToolWindow.setBackgroundColor(color);
@@ -529,7 +547,13 @@ function createToolBrowserWindow(options: ToolBrowserWindowOptions): BrowserWind
     minWidth: options.minWidth ?? 400,
     minHeight: options.minHeight ?? 300,
     show: false,
-    frame: true,
+    frame: false,
+    titleBarStyle: "hidden",
+    titleBarOverlay: {
+      color: THEME_BG.dark,
+      symbolColor: "#ffffff",
+      height: 32,
+    },
     transparent: false,
     backgroundColor: options.backgroundColor ?? THEME_BG.dark,
     ...(appIcon ? { icon: appIcon } : {}),
@@ -697,6 +721,77 @@ function revealWindow(win: BrowserWindow, reason: string): void {
   win.show();
 }
 
+
+let splashWindow: BrowserWindow | null = null;
+
+function buildSplashHtml(): string {
+  const bg = THEME_BG.dark;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>MK Studio</title>
+<style>
+  html,body{margin:0;height:100%;background:${bg};font-family:'Consolas','Courier New',monospace;font-weight:700;-webkit-user-select:none;overflow:hidden;image-rendering:pixelated}
+  .wrap{height:100%;display:flex;align-items:center;justify-content:center;gap:14px;padding:12px 20px}
+  .logo{font-size:13px;color:#e9c987;letter-spacing:2px;text-shadow:2px 2px 0 #4a3520;white-space:nowrap}
+  .bar-wrap{width:160px;height:14px;border:3px solid #e9c987;border-radius:3px;background:#1a1408;box-shadow:inset 0 0 0 1px #0f0e0c;position:relative;flex-shrink:0}
+  .bar-fill{height:100%;width:0%;background:linear-gradient(90deg,#e85d04,#f48c06);border-radius:1px;transition:width 0.3s steps(10);box-shadow:0 0 6px rgba(232,93,4,0.6)}
+  .pct{font-size:9px;color:#cbb98a;letter-spacing:1px;white-space:nowrap}
+  @keyframes blink{0%,100%{opacity:1}50%{opacity:0.3}}
+  .blink{animation:blink 1s steps(2) infinite}
+</style></head><body><div class="wrap">
+  <div class="logo">MK</div>
+  <div class="bar-wrap"><div class="bar-fill" id="bar"></div></div>
+  <div class="pct blink" id="pct">Waiting...</div>
+</div><script>
+  window.addEventListener("message",(e)=>{
+    if(!e.data) return;
+    const bar=document.getElementById("bar");
+    const pct=document.getElementById("pct");
+    if(typeof e.data.pct==="number"&&bar&&pct){
+      bar.style.width=e.data.pct+"%";
+      pct.textContent=e.data.pct<100?e.data.pct+"%":"OK!";
+      if(e.data.pct>=100)pct.classList.remove("blink");
+    }
+  });
+</script></body></html>`;
+}
+
+function createSplashWindow(): void {
+  if (splashWindow && !splashWindow.isDestroyed()) return;
+  splashWindow = new BrowserWindow({
+    width: 360,
+    height: 56,
+    frame: false,
+    resizable: false,
+    movable: true,
+    skipTaskbar: false,
+    alwaysOnTop: false,
+    backgroundColor: THEME_BG.dark,
+    show: false,
+    webPreferences: { contextIsolation: true, nodeIntegration: false },
+  });
+  splashWindow.setMenu(null);
+  splashWindow.once("ready-to-show", () => {
+    splashWindow?.show();
+  });
+  const html = `data:text/html;charset=UTF-8,${encodeURIComponent(buildSplashHtml())}`;
+  void splashWindow.loadURL(html);
+  splashWindow.on("closed", () => { splashWindow = null; });
+}
+
+function setSplashStatus(text: string, pct?: number): void {
+  if (!splashWindow || splashWindow.isDestroyed()) return;
+  const payload = JSON.stringify({ text, pct: typeof pct === "number" ? Math.max(0, Math.min(100, Math.round(pct))) : undefined });
+  splashWindow.webContents
+    .executeJavaScript(`(()=>{const d=${payload};const bar=document.getElementById("bar");const pct=document.getElementById("pct");const msg=document.getElementById("msg");if(typeof d.pct==="number"&&bar&&pct){bar.style.width=d.pct+"%";pct.textContent=d.pct<100?d.pct+"%":"Ready!";if(d.pct>=100)pct.classList.remove("blink");}if(typeof d.text==="string"&&msg)msg.textContent=d.text;})()`)
+    .catch(() => undefined);
+}
+
+function closeSplashWindow(): void {
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    try { splashWindow.close(); } catch { /* ignore */ }
+  }
+  splashWindow = null;
+}
+
 function createWindow() {
   const distHtmlPath = path.resolve(__dirname, "..", "dist", "index.html");
   const devUrl = process.env.MK_STUDIO_RENDERER_URL;
@@ -706,11 +801,20 @@ function createWindow() {
 
   mainWindow = new BrowserWindow({
     title: "MK Studio",
-    ...persistedBounds,
-    minWidth: 760,
-    minHeight: 560,
+    width: 920,
+    height: 640,
+    minWidth: 920,
+    minHeight: 640,
+    resizable: false,
+    maximizable: false,
     show: false,
-    frame: true,
+    frame: false,
+    titleBarStyle: "hidden",
+    titleBarOverlay: {
+      color: THEME_BG.dark,
+      symbolColor: "#ffffff",
+      height: 32,
+    },
     transparent: false,
     backgroundColor: THEME_BG.dark,
     ...(appIcon ? { icon: appIcon } : {}),
@@ -721,11 +825,7 @@ function createWindow() {
     },
   });
 
-  if (!("x" in persistedBounds) || !("y" in persistedBounds)) {
-    mainWindow.center();
-  }
-
-  mainWindow.setMinimumSize(760, 560);
+  mainWindow.center();
 
 
   mainWindow.webContents.once("did-finish-load", async () => {
@@ -743,12 +843,14 @@ function createWindow() {
     if (mainWindow) {
       revealWindow(mainWindow, "ready-to-show");
     }
+    setTimeout(() => closeSplashWindow(), 150);
   });
 
   const showFallbackTimer = setTimeout(() => {
     if (mainWindow) {
       revealWindow(mainWindow, "fallback-timeout");
     }
+    closeSplashWindow();
   }, 5000);
 
   mainWindow.webContents.once("did-finish-load", () => {
@@ -756,6 +858,7 @@ function createWindow() {
     if (mainWindow) {
       revealWindow(mainWindow, "did-finish-load");
     }
+    setTimeout(() => closeSplashWindow(), 150);
   });
 
   mainWindow.on("maximize", () => {
@@ -852,14 +955,23 @@ app
       platform: process.platform,
       versions: process.versions,
     });
+    createSplashWindow();
+    setSplashStatus("Đang dọn tiến trình cũ…", 15);
+    await killOrphanBackends();
+    setSplashStatus("Đang khởi động backend…", 35);
     backendHandle = await startBackend();
-    createWindow();
+    setSplashStatus("Đang chờ backend sẵn sàng…", 65);
     void waitForBackendReady(backendHandle.url)
       .then(() => {
         console.log("backend_health_ready", backendHandle?.url);
+        setSplashStatus("Sẵn sàng — đang mở giao diện…", 100);
+        createWindow();
+        // Splash giữ tới khi renderer load xong (đóng trong did-finish-load)
       })
       .catch((err) => {
         console.error("backend_health_wait_failed", err);
+        setSplashStatus("Backend phản hồi chậm — tiếp tục mở UI…", 90);
+        createWindow();
       });
   })
   .catch((error) => {
@@ -867,7 +979,7 @@ app
   });
 
 app.on("before-quit", () => {
-  shutdownBackend(backendHandle);
+  killBackendTree(backendHandle);
 });
 
 app.on("window-all-closed", () => {

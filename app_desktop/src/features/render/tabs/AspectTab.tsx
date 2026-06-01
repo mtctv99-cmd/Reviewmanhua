@@ -1,17 +1,18 @@
-import { Field, LockedBanner, TabProps } from "./_shared";
+import { Lock } from "@phosphor-icons/react";
 
-export function AspectTab({ store }: TabProps) {
-  const { aspect } = store.profile;
+import { EmptyState } from "../../../components/ui";
+import { iconSize, iconWeight } from "../../../components/ui/iconTokens";
+
+import { TabProps } from "./_shared";
+
+export function AspectTab(_props: TabProps) {
   return (
-    <fieldset disabled className="render-tab-grid render-tab-grid--locked">
-      <LockedBanner phase={2} message="Tỉ lệ khung hình khác 16:9" />
-      <Field label="Tỉ lệ">
-        <select value={aspect.ratio} onChange={() => undefined}>
-          <option value="16:9">16:9 (ngang)</option>
-          <option value="9:16">9:16 (dọc)</option>
-          <option value="1:1">1:1 (vuông)</option>
-        </select>
-      </Field>
-    </fieldset>
+    <div className="render-tab-locked">
+      <EmptyState
+        icon={<Lock size={iconSize.xl} weight={iconWeight.regular} />}
+        title="Tỉ lệ khung hình"
+        description="Xuất video theo tỉ lệ 9:16 (dọc) hoặc 1:1 (vuông) ngoài 16:9. Tính năng thuộc giai đoạn 2 và đang được phát triển."
+      />
+    </div>
   );
 }

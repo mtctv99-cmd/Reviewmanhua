@@ -35,6 +35,23 @@ def isolated_settings_file(tmp_path, monkeypatch):
     monkeypatch.setattr(Settings, "_json_file", str(settings_path))
 
 
+@pytest.fixture(autouse=True)
+def isolated_story_db(tmp_path, monkeypatch):
+    """Cô lập story DB cho mỗi test: trỏ env path → tmp + reset singleton.
+
+    Trước fix này, mọi test gọi StoryContextService.get_instance() đều ghi
+    vào data/story_context/story_context.db ở repo root, đẻ ra hàng nghìn
+    story arc rác (1827 entries từ pytest fixtures). Giờ mỗi test có DB
+    riêng dưới tmp_path và singleton bị reset trước+sau.
+    """
+    db_path = tmp_path / "story_context.db"
+    monkeypatch.setenv("MK_STUDIO_STORY_DB_PATH", str(db_path))
+    from app_backend.core.story_context_service import StoryContextService
+    StoryContextService.reset_instance()
+    yield
+    StoryContextService.reset_instance()
+
+
 @pytest.fixture
 def mock_settings(tmp_path):
     """

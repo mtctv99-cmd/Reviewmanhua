@@ -93,11 +93,11 @@
 }
 
 [data-theme="light"] .download-crop-banner.error {
-  color: #7f1d1d;
+  color: var(--error-text);
 }
 
 [data-theme="light"] .download-crop-banner.success {
-  color: #14532d;
+  color: var(--success-text);
 }
 
 [data-theme="light"] .ui-meta-pill {
@@ -201,9 +201,9 @@
 }
 
 [data-theme="light"] .ribbon-button--close:hover:not(:disabled) {
-  color: #dc2626;
-  background: rgba(220, 38, 38, 0.1);
-  border-color: rgba(220, 38, 38, 0.3);
+  color: var(--error);
+  background: var(--error-bg);
+  border-color: var(--error-border);
 }
 
 [data-theme="light"] .titlebar-icon-btn--run {
@@ -229,8 +229,8 @@
 }
 
 [data-theme="light"] .titlebar-icon-btn--close:hover:not(:disabled) {
-  color: #dc2626;
-  background: rgba(220, 38, 38, 0.1);
+  color: var(--error);
+  background: var(--error-bg);
 }
 
 [data-theme="light"] .titlebar-divider {
@@ -244,7 +244,7 @@
 
 [data-theme="light"] .copilot-account-card:hover {
   border-color: var(--border-accent);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-sm);
 }
 
 [data-theme="light"] .copilot-account-toggle-track {
@@ -253,8 +253,8 @@
 }
 
 [data-theme="light"] .copilot-account-remove:hover:not(:disabled) {
-  color: #dc2626;
-  background: rgba(220, 38, 38, 0.08);
+  color: var(--error);
+  background: var(--error-bg);
 }
 
 [data-theme="light"] .ribbon-bottom-divider {
@@ -284,13 +284,13 @@
 }
 
 [data-theme="light"] .ribbon-button--danger {
-  color: #dc2626;
-  border-color: rgba(220, 38, 38, 0.3);
+  color: var(--error);
+  border-color: var(--error-border);
 }
 
 [data-theme="light"] .ribbon-button--danger:hover:not(:disabled) {
-  background: rgba(220, 38, 38, 0.1);
-  border-color: rgba(220, 38, 38, 0.5);
+  background: var(--error-bg);
+  border-color: rgba(var(--error-rgb), 0.5);
 }
 
 [data-theme="light"] .ribbon-button--close {
@@ -298,9 +298,9 @@
 }
 
 [data-theme="light"] .ribbon-button--close:hover:not(:disabled) {
-  color: #dc2626;
-  background: rgba(220, 38, 38, 0.1);
-  border-color: rgba(220, 38, 38, 0.3);
+  color: var(--error);
+  background: var(--error-bg);
+  border-color: var(--error-border);
 }
 
 /* ========== Missing light theme overrides ========== */

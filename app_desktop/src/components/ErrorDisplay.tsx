@@ -1,5 +1,10 @@
-import { useState } from 'react';
-import { logger } from '../lib/logger';
+import { useState } from "react";
+
+import { Warning } from "@phosphor-icons/react";
+
+import { Button } from "./ui";
+import { iconSize, iconWeight } from "./ui/iconTokens";
+import { logger } from "../lib/logger";
 
 interface ErrorDisplayProps {
   error: Error | string;
@@ -20,27 +25,29 @@ interface ErrorDisplayProps {
  * ```
  */
 export function ErrorDisplay({ error, onRetry, onDismiss }: ErrorDisplayProps) {
-  const errorMessage = typeof error === 'string' ? error : error.message;
+  const errorMessage = typeof error === "string" ? error : error.message;
 
   return (
-    <div className="error-display">
+    <div className="error-display" role="alert">
       <div className="error-display-content">
-        <div className="error-icon">⚠️</div>
+        <div className="error-icon" aria-hidden>
+          <Warning size={iconSize.lg} weight={iconWeight.fill} />
+        </div>
         <div className="error-text">
           <h3>Lỗi</h3>
           <p>{errorMessage}</p>
         </div>
         <div className="error-actions">
-          {onRetry && (
-            <button onClick={onRetry} className="error-button error-button-retry">
+          {onRetry ? (
+            <Button variant="secondary" size="sm" onClick={onRetry}>
               Thử lại
-            </button>
-          )}
-          {onDismiss && (
-            <button onClick={onDismiss} className="error-button error-button-dismiss">
+            </Button>
+          ) : null}
+          {onDismiss ? (
+            <Button variant="ghost" size="sm" onClick={onDismiss}>
               Đóng
-            </button>
-          )}
+            </Button>
+          ) : null}
         </div>
       </div>
     </div>
@@ -49,26 +56,13 @@ export function ErrorDisplay({ error, onRetry, onDismiss }: ErrorDisplayProps) {
 
 /**
  * Hook for managing error state with automatic logging.
- *
- * Usage:
- * ```tsx
- * const { error, setError, clearError, withErrorHandling } = useErrorHandler();
- *
- * const handleAction = withErrorHandling(async () => {
- *   await someAsyncOperation();
- * });
- *
- * if (error) {
- *   return <ErrorDisplay error={error} onRetry={handleAction} onDismiss={clearError} />;
- * }
- * ```
  */
 export function useErrorHandler() {
   const [error, setErrorState] = useState<Error | null>(null);
 
   const setError = (err: Error | string) => {
-    const errorObj = typeof err === 'string' ? new Error(err) : err;
-    logger.error('Error occurred', errorObj);
+    const errorObj = typeof err === "string" ? new Error(err) : err;
+    logger.error("Error occurred", errorObj);
     setErrorState(errorObj);
   };
 

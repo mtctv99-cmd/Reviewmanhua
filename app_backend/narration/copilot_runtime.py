@@ -198,18 +198,21 @@ class RotatingCopilotClient:
         try:
             return self._active_client.chat_completion(messages, **kwargs)
         except AIProviderError as exc:
-            if exc.error_code != "login_required":
+            if exc.error_code in {"copilot_rate_limited", "http_429"}:
+                # Rotate account on rate-limit, then re-raise so ChatRouter
+                # can fall back to provider. Next Copilot call uses fresh account.
+                self.rotate_on_rate_limit()
                 raise
-            self.rotate_on_error(require_password=self._headless)
-            return self._active_client.chat_completion(messages, **kwargs)
+            if exc.error_code == "login_required":
+                self.rotate_on_error(require_password=self._headless)
+                return self._active_client.chat_completion(messages, **kwargs)
+            raise
 
     def close(self) -> None:
         if self._active_client:
             try:
                 self._active_client.close()
             except Exception:
-                logger.exception(
-                    "narration.rotating_client.close_failed pool=%s", self._pool_name
-                )
+                logger.exception("narration.rotating_client.close_failed pool=%s", self._pool_name)
         self._active_client = None
         self._active_account = None

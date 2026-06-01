@@ -472,6 +472,7 @@ class WriterTool:
         last_visual_event: str = "",
         previous_tail: str = "",
         previous_frames: list[str] | None = None,
+        surrounding_evidence: list | None = None,
         is_scene_opener: bool = True,
         brain_block: str = "",
     ) -> Draft:
@@ -496,6 +497,7 @@ class WriterTool:
             last_visual_event=last_visual_event,
             previous_tail=previous_tail,
             previous_frames=previous_frames or [],
+            surrounding_evidence=surrounding_evidence,
             is_scene_opener=is_scene_opener,
             brain_block=brain_block,
         )
@@ -683,6 +685,7 @@ class WriterTool:
         last_visual_event: str,
         previous_tail: str = "",
         previous_frames: list[str] | None = None,
+        surrounding_evidence: list | None = None,
         is_scene_opener: bool = True,
         brain_block: str = "",
     ) -> list[ChatMessage]:
@@ -713,6 +716,19 @@ class WriterTool:
             if hint:
                 parts.append(f"Tone hint: {hint}")
 
+        # Bơm character visibility từ các frame lân cận (Vision đã xem cùng lúc)
+        if surrounding_evidence:
+            surr_lines: list[str] = []
+            for se in surrounding_evidence:
+                idx = se.frame_index
+                vis = ", ".join(str(c) for c in (se.characters_visible or [])[:4])
+                sp = str(se.speaker_ref or "").strip()
+                line = f"  frame {idx}: visible=[{vis}]"
+                if sp:
+                    line += f' speaker="{sp}"'
+                surr_lines.append(line)
+            parts.append("=== NHÂN VẬT CÁC FRAME LÂN CẬN (từ Vision) ===")
+            parts.extend(surr_lines)
         if last_visual_event:
             parts.append(f"Visual event frame TRƯỚC (giữ mạch): {last_visual_event}")
 

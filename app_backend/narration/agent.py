@@ -221,19 +221,20 @@ def _registry_block(registry: dict[str, Any] | None) -> str:
         return "(empty — chưa có nhân vật nào)"
     lines: list[str] = []
     for char_id, entry in registry.items():
+
         def get(k, default=""):
             if isinstance(entry, dict):
                 return entry.get(k, default)
             return getattr(entry, k, default)
 
-        name = get('display_name', '')
+        name = get("display_name", "")
         # Protagonist/Antagonist info helps Vision prioritize re-identification
-        role = str(get('role', '') or get('role_hint', '')).strip().lower()
-        rule = get('usage_rule', 'describe_only')
+        role = str(get("role", "") or get("role_hint", "")).strip().lower()
+        rule = get("usage_rule", "describe_only")
 
         descriptors = get("visual_descriptors", []) or []
         # Support appearance fields from both legacy and new schema
-        appearance = str(get('appearance_summary', '') or get('appearance', '')).strip()
+        appearance = str(get("appearance_summary", "") or get("appearance", "")).strip()
         desc_list = [str(d) for d in descriptors]
         if appearance:
             desc_list.append(appearance)
@@ -442,11 +443,13 @@ class NarrationAgent:
                         "agent.cancelled mid-scene=%s frame=%d", scene.scene_id, ev.frame_index
                     )
                     return produced
+                surr = [evidence_list[i] for i in (frame_pos-1, frame_pos+1) if 0 <= i < len(evidence_list)]
                 result = await self._process_frame(
                     ev,
                     scene=scene,
                     char_locks=char_locks.get(ev.frame_index, CharLocks()),
                     is_scene_opener=(frame_pos == 0),
+                    surrounding_evidence=surr,
                 )
                 completed += 1
                 produced.append(result)
@@ -657,6 +660,7 @@ class NarrationAgent:
         scene: Scene,
         char_locks: CharLocks,
         is_scene_opener: bool = True,
+        surrounding_evidence: list | None = None,
     ) -> FrameResult:
         # Raw OCR (đã phân loại từ vision) — Critic dùng để verify Writer
         # đã embed inline đầy đủ. KHÔNG ghép vào output text.
@@ -677,6 +681,7 @@ class NarrationAgent:
             last_visual_event=self._state.last_visual_event,
             previous_tail=self._state.last_narration_tail,
             previous_frames=self._state.recent_narrations[-3:],
+            surrounding_evidence=surrounding_evidence,
             is_scene_opener=is_scene_opener,
             brain_block=self._brain_block_writer,
         )

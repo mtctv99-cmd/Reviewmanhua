@@ -84,8 +84,6 @@
   animation: spin 1s linear infinite;
 }
 
-}
-
 .crop-ai-review-loading p {
   margin: 0;
   color: var(--text-secondary);

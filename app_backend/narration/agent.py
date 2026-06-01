@@ -416,12 +416,53 @@ class NarrationAgent:
         )
         self._brain_block_writer = brain_for_writer(self._brain_pack) if self._brain_pack else ""
         frames_by_index = {f.index: f for f in frames}
-        scenes = await self._planner.plan(frames)
         total = len(frames)
         produced: list[FrameResult] = []
         completed = 0
-        vision_pipeline: asyncio.Task | None = None
 
+        # Dual pipeline: chạy Scene Plan + Vision scene đầu song song
+        # Vision scene đầu dùng analyze_frames (không cần Scene), Plan xong sẽ align
+        MAX_BATCH = 5
+        pre_frames = [f for f in frames if f.index < MAX_BATCH]
+        vision_pipeline: asyncio.Task | None = None
+        plan_pipeline: asyncio.Task | None = None
+
+        # Bắt đầu Scene Plan trong background
+        await self._emit_stage(0, "plan", "start")
+        plan_pipeline = asyncio.create_task(self._planner.plan(frames))
+
+        # Nếu có đủ frame, bắt đầu Vision batch đầu song song
+        if pre_frames:
+            vision_pipeline = asyncio.create_task(
+                self._vision.analyze_frames(
+                    pre_frames,
+                    registry_block=_registry_block(self._registry),
+                    last_visual_event="",
+                    recent_characters=[],
+                    recent_emotions=[],
+                )
+            )
+            logger.info("agent.dual_pipeline: plan+vision started batch=%d", len(pre_frames))
+
+        # Đợi Scene Plan hoàn thành
+        scenes = await plan_pipeline
+        plan_pipeline = None
+        await self._emit_stage(0, "plan", "done")
+
+        # Merge kết quả pre-vision (nếu có) với scene đầu
+        pre_evidence_map: dict[int, Evidence] = {}
+        if vision_pipeline is not None:
+            try:
+                pre_ev_list = await vision_pipeline
+                for e in pre_ev_list:
+                    pre_evidence_map[e.frame_index] = e
+                logger.info("agent.dual_pipeline: pre_vision done frames=%d", len(pre_ev_list))
+            except Exception as exc:
+                logger.warning("agent.dual_pipeline: pre_vision failed err=%s", exc)
+            finally:
+                vision_pipeline = None
+
+        # Scene loop với pipeline Vision
         for scene_pos, scene in enumerate(scenes):
             if cancel_check and cancel_check():
                 logger.info("agent.cancelled before scene=%s", scene.scene_id)
@@ -430,27 +471,40 @@ class NarrationAgent:
             if not scene_frames:
                 continue
 
-            # Pipeline: nếu Vision scene này đã chạy background từ scene trước, await kết quả
-            if vision_pipeline is not None:
+            # Nếu đã có pre-vision cho scene này, dùng luôn
+            has_pre = all(
+                f.index in pre_evidence_map and not pre_evidence_map[f.index].is_thin()
+                for f in scene_frames
+            )
+            if has_pre:
+                evidence_list = [pre_evidence_map[f.index] for f in scene_frames]
+                logger.info("agent.dual_pipeline_hit scene=%s frames=%d", scene.scene_id, len(scene_frames))
+                for ev in evidence_list:
+                    pre_evidence_map.pop(ev.frame_index, None)
                 await self._emit_stage(scene_pos, "vision", "start")
-                try:
-                    evidence_list = await vision_pipeline
-                    thin_count = sum(1 for e in evidence_list if e.is_thin())
-                    if thin_count > 0 and thin_count / len(evidence_list) >= 0.4:
-                        logger.info("agent.pipeline_vision_quality_fallback scene=%s thin=%d/%d", scene.scene_id, thin_count, len(evidence_list))
-                        evidence_list = await self._vision_for_scene(scene, scene_frames)
-                    else:
-                        logger.info("agent.pipeline_vision_hit scene=%s thin=%d/%d", scene.scene_id, thin_count, len(evidence_list))
-                except Exception as exc:
-                    logger.error("agent.pipeline_vision_failed scene=%s err=%s", scene.scene_id, exc)
-                    continue
-                finally:
-                    vision_pipeline = None
+                await self._emit_stage(scene_pos, "vision", "done")
             else:
-                await self._emit_stage(scene_pos, "vision", "start")
-                evidence_list = await self._vision_for_scene(scene, scene_frames)
+                # Pipeline: nếu Vision scene này đã chạy background từ scene trước, await
+                if vision_pipeline is not None:
+                    await self._emit_stage(scene_pos, "vision", "start")
+                    try:
+                        evidence_list = await vision_pipeline
+                        thin_count = sum(1 for e in evidence_list if e.is_thin())
+                        if thin_count > 0 and thin_count / len(evidence_list) >= 0.4:
+                            logger.info("agent.pipeline_vision_quality_fallback scene=%s thin=%d/%d", scene.scene_id, thin_count, len(evidence_list))
+                            evidence_list = await self._vision_for_scene(scene, scene_frames)
+                        else:
+                            logger.info("agent.pipeline_vision_hit scene=%s thin=%d/%d", scene.scene_id, thin_count, len(evidence_list))
+                    except Exception as exc:
+                        logger.error("agent.pipeline_vision_failed scene=%s err=%s", scene.scene_id, exc)
+                        continue
+                    finally:
+                        vision_pipeline = None
+                else:
+                    await self._emit_stage(scene_pos, "vision", "start")
+                    evidence_list = await self._vision_for_scene(scene, scene_frames)
 
-            # Pipeline: bắt đầu Vision cho scene TIẾP THEO trong background
+            # Bắt đầu Vision cho scene TIẾP THEO trong background
             if scene_pos + 1 < len(scenes):
                 next_scene = scenes[scene_pos + 1]
                 next_frames = [frames_by_index[i] for i in next_scene.frame_indices if i in frames_by_index]
@@ -468,9 +522,7 @@ class NarrationAgent:
             await self._emit_stage(scene_pos, "write", "start")
             for frame_pos, ev in enumerate(evidence_list):
                 if cancel_check and cancel_check():
-                    logger.info(
-                        "agent.cancelled mid-scene=%s frame=%d", scene.scene_id, ev.frame_index
-                    )
+                    logger.info("agent.cancelled mid-scene=%s frame=%d", scene.scene_id, ev.frame_index)
                     return produced
                 surr = [evidence_list[i] for i in (frame_pos-1, frame_pos+1) if 0 <= i < len(evidence_list)]
                 result = await self._process_frame(

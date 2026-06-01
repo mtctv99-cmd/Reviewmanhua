@@ -13,8 +13,8 @@ from app_backend.narration.models import (
     Scene,
 )
 
-
 # --------------------------- fakes ---------------------------
+
 
 class _FakePlanner:
     def __init__(self, scenes):
@@ -32,17 +32,30 @@ class _FakeVision:
         self.single_calls = 0
 
     async def analyze(
-        self, scene, frames, *,
-        registry_block="", last_visual_event="",
-        recent_characters=None, recent_emotions=None,
+        self,
+        scene,
+        frames,
+        *,
+        registry_block="",
+        last_visual_event="",
+        recent_characters=None,
+        recent_emotions=None,
     ):
         self.analyze_calls += 1
         return list(self._map.get(scene.scene_id, []))
 
+    async def analyze_frames(self, frames, **kwargs):
+        # Always return thin frames - pre-batch never matches test's scene
+        return [Evidence(frame_index=f.index, visual_event="", confidence=0.1) for f in frames]
+
     async def analyze_single(
-        self, frame, *,
-        registry_block="", last_visual_event="",
-        recent_characters=None, recent_emotions=None,
+        self,
+        frame,
+        *,
+        registry_block="",
+        last_visual_event="",
+        recent_characters=None,
+        recent_emotions=None,
     ):
         self.single_calls += 1
         return self._single.get(
@@ -75,7 +88,9 @@ class _FakeCharacter:
         self._locks = locks or {}
 
     def resolve(self, scene, evidence_list, registry):
-        return {ev.frame_index: self._locks.get(ev.frame_index, CharLocks()) for ev in evidence_list}
+        return {
+            ev.frame_index: self._locks.get(ev.frame_index, CharLocks()) for ev in evidence_list
+        }
 
 
 class _FakeWriter:
@@ -85,7 +100,9 @@ class _FakeWriter:
 
     async def write(self, frame_index, ev, **kwargs):
         self.calls.append((frame_index, kwargs))
-        return self._drafts.get(frame_index, Draft(frame_index=frame_index, text=f"narration {frame_index}"))
+        return self._drafts.get(
+            frame_index, Draft(frame_index=frame_index, text=f"narration {frame_index}")
+        )
 
 
 class _FakeCritic:
@@ -117,6 +134,7 @@ class _FakeHub:
 
 # --------------------------- helpers ---------------------------
 
+
 def _ev(i, visual="cảnh", conf=0.9):
     return Evidence(frame_index=i, visual_event=visual, confidence=conf)
 
@@ -129,12 +147,29 @@ def _frames(indices):
     return [FrameRef(index=i, image_path="") for i in indices]
 
 
-def _agent(*, planner, vision, writer, critic, rag=None, character=None,
-           hub=None, config=None, registry=None):
+def _agent(
+    *,
+    planner,
+    vision,
+    writer,
+    critic,
+    rag=None,
+    character=None,
+    hub=None,
+    config=None,
+    registry=None,
+):
     return NarrationAgent(
-        scene_planner=planner, vision_tool=vision, rag_tool=rag or _FakeRag(),
-        character_tool=character or _FakeCharacter(), writer_tool=writer,
-        critic_tool=critic, learner_tool=None, event_hub=hub or _FakeHub(), config=config, registry=registry,
+        scene_planner=planner,
+        vision_tool=vision,
+        rag_tool=rag or _FakeRag(),
+        character_tool=character or _FakeCharacter(),
+        writer_tool=writer,
+        critic_tool=critic,
+        learner_tool=None,
+        event_hub=hub or _FakeHub(),
+        config=config,
+        registry=registry,
     )
 
 
@@ -144,12 +179,18 @@ def _run(coro):
 
 # --------------------------- tests ---------------------------
 
+
 def test_one_result_per_frame_and_sse():
     scene = _scene([0, 1, 2])
     vision = _FakeVision({"s0": [_ev(0), _ev(1), _ev(2)]})
     hub = _FakeHub()
-    agent = _agent(planner=_FakePlanner([scene]), vision=vision,
-                   writer=_FakeWriter(), critic=_FakeCritic(), hub=hub)
+    agent = _agent(
+        planner=_FakePlanner([scene]),
+        vision=vision,
+        writer=_FakeWriter(),
+        critic=_FakeCritic(),
+        hub=hub,
+    )
     results = _run(agent.run(_frames([0, 1, 2])))
     assert [r.frame_index for r in results] == [0, 1, 2]
     frame_events = [e for e in hub.events if e[0] == FRAME_COMPLETED]
@@ -159,16 +200,21 @@ def test_one_result_per_frame_and_sse():
 
 
 def test_empty_frames_returns_empty():
-    agent = _agent(planner=_FakePlanner([]), vision=_FakeVision({}),
-                   writer=_FakeWriter(), critic=_FakeCritic())
+    agent = _agent(
+        planner=_FakePlanner([]), vision=_FakeVision({}), writer=_FakeWriter(), critic=_FakeCritic()
+    )
     assert _run(agent.run([])) == []
 
 
 def test_critic_passes_first_round_no_repair():
     scene = _scene([0])
     critic = _FakeCritic()  # default: passed True
-    agent = _agent(planner=_FakePlanner([scene]), vision=_FakeVision({"s0": [_ev(0)]}),
-                   writer=_FakeWriter(), critic=critic)
+    agent = _agent(
+        planner=_FakePlanner([scene]),
+        vision=_FakeVision({"s0": [_ev(0)]}),
+        writer=_FakeWriter(),
+        critic=critic,
+    )
     results = _run(agent.run(_frames([0])))
     assert critic.review_calls == 1
     assert critic.repair_calls == 0
@@ -178,10 +224,19 @@ def test_critic_passes_first_round_no_repair():
 
 def test_critic_loop_hits_max_rounds():
     scene = _scene([0])
-    critic = _FakeCritic(reports=lambda fi, t, n: CriticReport(frame_index=fi, passed=False, score=4.0, issues=["nhạt"]))
+    critic = _FakeCritic(
+        reports=lambda fi, t, n: CriticReport(
+            frame_index=fi, passed=False, score=4.0, issues=["nhạt"]
+        )
+    )
     cfg = AgentConfig(max_critic_rounds=3)
-    agent = _agent(planner=_FakePlanner([scene]), vision=_FakeVision({"s0": [_ev(0)]}),
-                   writer=_FakeWriter(), critic=critic, config=cfg)
+    agent = _agent(
+        planner=_FakePlanner([scene]),
+        vision=_FakeVision({"s0": [_ev(0)]}),
+        writer=_FakeWriter(),
+        critic=critic,
+        config=cfg,
+    )
     results = _run(agent.run(_frames([0])))
     assert critic.review_calls == 3
     assert results[0].needs_review
@@ -192,12 +247,19 @@ def test_critic_loop_keeps_best_scoring_text():
     scene = _scene([0])
     scores = {1: 5.0, 2: 8.0, 3: 3.0}
     critic = _FakeCritic(
-        reports=lambda fi, t, n: CriticReport(frame_index=fi, passed=False, score=scores[n], issues=["x"])
+        reports=lambda fi, t, n: CriticReport(
+            frame_index=fi, passed=False, score=scores[n], issues=["x"]
+        )
     )
     cfg = AgentConfig(max_critic_rounds=3)
     writer = _FakeWriter({0: Draft(frame_index=0, text="original")})
-    agent = _agent(planner=_FakePlanner([scene]), vision=_FakeVision({"s0": [_ev(0)]}),
-                   writer=writer, critic=critic, config=cfg)
+    agent = _agent(
+        planner=_FakePlanner([scene]),
+        vision=_FakeVision({"s0": [_ev(0)]}),
+        writer=writer,
+        critic=critic,
+        config=cfg,
+    )
     results = _run(agent.run(_frames([0])))
     # round2 reviewed "v1" with score 8 (the best). repair#1->"v1", repair#2->"v2".
     assert results[0].narration_text == "v1"
@@ -207,9 +269,12 @@ def test_critic_loop_keeps_best_scoring_text():
 def test_d1_revision_on_thin_evidence():
     scene = _scene([0])
     thin = Evidence(frame_index=0, visual_event="", confidence=0.0)  # is_thin
-    vision = _FakeVision({"s0": [thin]}, single={0: Evidence(frame_index=0, visual_event="rõ", confidence=0.9)})
-    agent = _agent(planner=_FakePlanner([scene]), vision=vision,
-                   writer=_FakeWriter(), critic=_FakeCritic())
+    vision = _FakeVision(
+        {"s0": [thin]}, single={0: Evidence(frame_index=0, visual_event="rõ", confidence=0.9)}
+    )
+    agent = _agent(
+        planner=_FakePlanner([scene]), vision=vision, writer=_FakeWriter(), critic=_FakeCritic()
+    )
     _run(agent.run(_frames([0])))
     assert vision.single_calls == 1
 
@@ -219,8 +284,13 @@ def test_d1_disabled_skips_revision():
     thin = Evidence(frame_index=0, visual_event="", confidence=0.0)
     vision = _FakeVision({"s0": [thin]})
     cfg = AgentConfig(vision_revision_d1=False)
-    agent = _agent(planner=_FakePlanner([scene]), vision=vision,
-                   writer=_FakeWriter(), critic=_FakeCritic(), config=cfg)
+    agent = _agent(
+        planner=_FakePlanner([scene]),
+        vision=vision,
+        writer=_FakeWriter(),
+        critic=_FakeCritic(),
+        config=cfg,
+    )
     _run(agent.run(_frames([0])))
     assert vision.single_calls == 0
 
@@ -229,9 +299,12 @@ def test_empty_writer_draft_uses_fallback():
     scene = _scene([0])
     writer = _FakeWriter({0: Draft(frame_index=0, text="")})
     critic = _FakeCritic()
-    agent = _agent(planner=_FakePlanner([scene]),
-                   vision=_FakeVision({"s0": [_ev(0, visual="Kiếm khách lao tới")]}),
-                   writer=writer, critic=critic)
+    agent = _agent(
+        planner=_FakePlanner([scene]),
+        vision=_FakeVision({"s0": [_ev(0, visual="Kiếm khách lao tới")]}),
+        writer=writer,
+        critic=critic,
+    )
     results = _run(agent.run(_frames([0])))
     assert results[0].narration_text.startswith("Kiếm khách lao tới")
     assert results[0].needs_review
@@ -247,8 +320,9 @@ def test_cancel_stops_mid_run():
         state["n"] += 1
         return state["n"] >= 3  # False, False, True -> 1 frame processed
 
-    agent = _agent(planner=_FakePlanner([scene]), vision=vision,
-                   writer=_FakeWriter(), critic=_FakeCritic())
+    agent = _agent(
+        planner=_FakePlanner([scene]), vision=vision, writer=_FakeWriter(), critic=_FakeCritic()
+    )
     results = _run(agent.run(_frames([0, 1, 2]), cancel_check=cancel))
     assert len(results) == 1
 
@@ -256,9 +330,12 @@ def test_cancel_stops_mid_run():
 def test_on_frame_callback_invoked():
     scene = _scene([0, 1])
     seen = []
-    agent = _agent(planner=_FakePlanner([scene]),
-                   vision=_FakeVision({"s0": [_ev(0), _ev(1)]}),
-                   writer=_FakeWriter(), critic=_FakeCritic())
+    agent = _agent(
+        planner=_FakePlanner([scene]),
+        vision=_FakeVision({"s0": [_ev(0), _ev(1)]}),
+        writer=_FakeWriter(),
+        critic=_FakeCritic(),
+    )
     _run(agent.run(_frames([0, 1]), on_frame=lambda r: seen.append(r.frame_index)))
     assert seen == [0, 1]
 
@@ -266,9 +343,13 @@ def test_on_frame_callback_invoked():
 def test_skip_rag_for_transition_scene():
     scene = _scene([0], purpose="transition")
     rag = _FakeRag(block="should-not-appear")
-    agent = _agent(planner=_FakePlanner([scene]),
-                   vision=_FakeVision({"s0": [_ev(0)]}),
-                   writer=_FakeWriter(), critic=_FakeCritic(), rag=rag)
+    agent = _agent(
+        planner=_FakePlanner([scene]),
+        vision=_FakeVision({"s0": [_ev(0)]}),
+        writer=_FakeWriter(),
+        critic=_FakeCritic(),
+        rag=rag,
+    )
     _run(agent.run(_frames([0])))
     assert rag.calls == 0  # transition scenes skip retrieval
 
@@ -277,9 +358,14 @@ def test_deep_rag_for_reveal_scene_sets_top_k():
     scene = _scene([0], purpose="reveal")
     rag = _FakeRag(block="lore")
     cfg = AgentConfig(rag_top_k=6, rag_deep_top_k=10)
-    agent = _agent(planner=_FakePlanner([scene]),
-                   vision=_FakeVision({"s0": [_ev(0)]}),
-                   writer=_FakeWriter(), critic=_FakeCritic(), rag=rag, config=cfg)
+    agent = _agent(
+        planner=_FakePlanner([scene]),
+        vision=_FakeVision({"s0": [_ev(0)]}),
+        writer=_FakeWriter(),
+        critic=_FakeCritic(),
+        rag=rag,
+        config=cfg,
+    )
     _run(agent.run(_frames([0])))
     assert rag.calls == 1
     assert rag._top_k == 10
@@ -287,9 +373,11 @@ def test_deep_rag_for_reveal_scene_sets_top_k():
 
 # --------------------------- tempo sync ---------------------------
 
+
 def test_sync_tempo_upgrades_low_to_high_for_impact_scene():
     """ScenePlanner gán tempo=low cho scene impact với importance=0.85 → phải nâng lên high."""
     from app_backend.narration.agent import _sync_tempo_with_vision
+
     scene = _scene([0, 1], purpose="impact", tempo="low")
     evs = [
         Evidence(frame_index=0, importance_score=0.85, scene_tension=0.7, confidence=0.9),
@@ -303,6 +391,7 @@ def test_sync_tempo_upgrades_low_to_high_for_impact_scene():
 def test_sync_tempo_upgrades_low_to_medium_for_non_action_scene():
     """importance >= 0.80 + tempo low + purpose không action → nâng lên medium (không cần high)."""
     from app_backend.narration.agent import _sync_tempo_with_vision
+
     scene = _scene([0], purpose="reveal", tempo="low")
     evs = [Evidence(frame_index=0, importance_score=0.82, scene_tension=0.5, confidence=0.9)]
     new_tempo = _sync_tempo_with_vision(scene, evs)
@@ -312,6 +401,7 @@ def test_sync_tempo_upgrades_low_to_medium_for_non_action_scene():
 def test_sync_tempo_downgrades_high_when_vision_quiet():
     """Vision yên ắng (peak <= 0.25) nhưng tempo high → hạ về medium."""
     from app_backend.narration.agent import _sync_tempo_with_vision
+
     scene = _scene([0, 1], purpose="setup", tempo="high")
     evs = [
         Evidence(frame_index=0, importance_score=0.2, scene_tension=0.1, confidence=0.9),
@@ -324,6 +414,7 @@ def test_sync_tempo_downgrades_high_when_vision_quiet():
 def test_sync_tempo_keeps_tempo_when_aligned():
     """ScenePlanner gán đúng tempo=medium cho importance trung bình → không đổi."""
     from app_backend.narration.agent import _sync_tempo_with_vision
+
     scene = _scene([0], purpose="dialogue_exchange", tempo="medium")
     evs = [Evidence(frame_index=0, importance_score=0.5, scene_tension=0.4, confidence=0.9)]
     assert _sync_tempo_with_vision(scene, evs) == "medium"
@@ -333,6 +424,7 @@ def test_sync_tempo_keeps_tempo_when_aligned():
 def test_sync_tempo_handles_empty_evidence():
     """Edge case: vision không trả evidence → tempo giữ nguyên."""
     from app_backend.narration.agent import _sync_tempo_with_vision
+
     scene = _scene([0], purpose="setup", tempo="medium")
     assert _sync_tempo_with_vision(scene, []) == "medium"
 
@@ -341,13 +433,17 @@ def test_sync_tempo_runs_in_pipeline():
     """End-to-end: agent thực sự chạy sync tempo sau vision."""
     scene = _scene([0], purpose="impact", tempo="low")
     high_imp_ev = Evidence(
-        frame_index=0, visual_event="kiếm chém xuống",
-        importance_score=0.9, scene_tension=0.85, confidence=0.9,
+        frame_index=0,
+        visual_event="kiếm chém xuống",
+        importance_score=0.9,
+        scene_tension=0.85,
+        confidence=0.9,
     )
     vision = _FakeVision({"s0": [high_imp_ev]})
     writer = _FakeWriter()
-    agent = _agent(planner=_FakePlanner([scene]), vision=vision,
-                   writer=writer, critic=_FakeCritic())
+    agent = _agent(
+        planner=_FakePlanner([scene]), vision=vision, writer=writer, critic=_FakeCritic()
+    )
     results = _run(agent.run(_frames([0])))
     # Scene tempo đã được sync trước khi writer được gọi.
     assert results[0].scene_tempo == "high"

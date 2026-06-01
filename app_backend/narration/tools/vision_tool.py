@@ -232,6 +232,34 @@ class VisionTool:
         by_index = self._index_evidence(raw_frames if isinstance(raw_frames, list) else [])
         return [by_index.get(f.index) or self._placeholder(f.index) for f in ordered]
 
+    async def analyze_frames(
+        self,
+        frames: list[FrameRef],
+        *,
+        registry_block: str = "",
+        last_visual_event: str = "",
+        recent_characters: list[str] | None = None,
+        recent_emotions: list[str] | None = None,
+    ) -> list[Evidence]:
+        """Analyse frames without a Scene object - pre-scan before Scene Plan."""
+        if not frames:
+            return []
+        messages = self._build_messages(
+            frames, registry_block, last_visual_event,
+            recent_characters or [], recent_emotions or [],
+        )
+        try:
+            result = await asyncio.to_thread(
+                self._router.complete, messages, profile=self._profile
+            )
+        except ChatError as exc:
+            logger.warning("vision_tool.analyze_frames_failed err=%s", exc)
+            return [self._placeholder(f.index) for f in frames]
+        data = parse_json_object(result.text)
+        raw_frames = data.get("frames") if isinstance(data, dict) else None
+        by_index = self._index_evidence(raw_frames if isinstance(raw_frames, list) else [])
+        return [by_index.get(f.index) or self._placeholder(f.index) for f in frames]
+
     async def analyze_single(
         self,
         frame: FrameRef,

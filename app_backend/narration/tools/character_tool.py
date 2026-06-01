@@ -66,6 +66,7 @@ class CharacterTool:
         describe_only_labels: dict[str, list[str]],
     ) -> CharLocks:
         allowed: list[str] = []
+        allowed_descriptors: dict[str, str] = {}
         matched_ids: set[str] = set()
         primary_rule = ""
 
@@ -80,6 +81,9 @@ class CharacterTool:
             name = self._nameable(entry, rule)
             if name:
                 allowed.append(name)
+                desc = self._descriptor(entry)
+                if desc:
+                    allowed_descriptors[name] = desc
             primary_rule = self._stronger_rule(primary_rule, rule)
 
         # 2. OCR name match — a can_name character spoken/written by name.
@@ -95,6 +99,9 @@ class CharacterTool:
                     name = self._nameable(entry, "can_name")
                     if name:
                         allowed.append(name)
+                        desc = self._descriptor(entry)
+                        if desc:
+                            allowed_descriptors[name] = desc
                     primary_rule = self._stronger_rule(primary_rule, "can_name")
 
         # 3. Forbid describe_only names not matched this frame, so the Writer
@@ -110,12 +117,30 @@ class CharacterTool:
 
         return CharLocks(
             allowed_names=list(dict.fromkeys(n for n in allowed if n)),
+            allowed_descriptors=allowed_descriptors,
             forbidden_names=list(dict.fromkeys(f for f in forbidden if f)),
             speaker_ref=speaker_ref,
             usage_rule=primary_rule or "neutral_ref",
         )
 
     # ------------------------------------------------------------------
+
+
+    @staticmethod
+    def _descriptor(entry: Any) -> str:
+        parts: list[str] = []
+        descriptors = _field(entry, "visual_descriptors", []) or []
+        if isinstance(descriptors, list):
+            parts.extend(str(d).strip() for d in descriptors if str(d).strip())
+        appearance = str(_field(entry, "appearance_summary", "") or _field(entry, "appearance", "")).strip()
+        if appearance:
+            parts.append(appearance)
+        relationships = _field(entry, "relationships", {}) or {}
+        if isinstance(relationships, dict):
+            role = str(relationships.get("role") or "").strip()
+            if role:
+                parts.append(f"vai_tro: {role}")
+        return "; ".join(dict.fromkeys(parts))[:300]
 
     @staticmethod
     def _nameable(entry: Any, rule: str) -> str:

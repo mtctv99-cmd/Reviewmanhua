@@ -817,7 +817,11 @@ class WriterTool:
 
         # Naming locks.
         if char_locks.allowed_names:
-            parts.append(f"Được gọi tên: {', '.join(char_locks.allowed_names[:5])}")
+            allowed_fmt = []
+            for name in char_locks.allowed_names[:5]:
+                desc = char_locks.allowed_descriptors.get(name, "")
+                allowed_fmt.append(f"{name} ({desc})" if desc else name)
+            parts.append(f"Được gọi tên: {', '.join(allowed_fmt)}")
         if char_locks.forbidden_names:
             parts.append(f"CẤM gọi tên: {', '.join(char_locks.forbidden_names[:6])}")
         if char_locks.usage_rule:

@@ -31,7 +31,9 @@ class Scene:
 
     scene_id: str
     frame_indices: list[int]
-    purpose: str = "setup"  # setup|tension_rise|reveal|impact|aftermath|transition|dialogue_exchange|character_intro
+    purpose: str = (
+        "setup"  # setup|tension_rise|reveal|impact|aftermath|transition|dialogue_exchange|character_intro
+    )
     tempo: str = "medium"  # high|medium|low|pause
     emotion: str = ""
     primary_beat_frame: int = 0
@@ -79,6 +81,7 @@ class CharLocks:
     """Naming constraints for the writer on a single frame."""
 
     allowed_names: list[str] = field(default_factory=list)
+    allowed_descriptors: dict[str, str] = field(default_factory=dict)
     forbidden_names: list[str] = field(default_factory=list)
     speaker_ref: str = ""
     usage_rule: str = "neutral_ref"  # can_name|neutral_ref|describe_only

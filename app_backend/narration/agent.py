@@ -435,7 +435,12 @@ class NarrationAgent:
                 await self._emit_stage(scene_pos, "vision", "start")
                 try:
                     evidence_list = await vision_pipeline
-                    logger.info("agent.pipeline_vision_hit scene=%s", scene.scene_id)
+                    thin_count = sum(1 for e in evidence_list if e.is_thin())
+                    if thin_count > 0 and thin_count / len(evidence_list) >= 0.4:
+                        logger.info("agent.pipeline_vision_quality_fallback scene=%s thin=%d/%d", scene.scene_id, thin_count, len(evidence_list))
+                        evidence_list = await self._vision_for_scene(scene, scene_frames)
+                    else:
+                        logger.info("agent.pipeline_vision_hit scene=%s thin=%d/%d", scene.scene_id, thin_count, len(evidence_list))
                 except Exception as exc:
                     logger.error("agent.pipeline_vision_failed scene=%s err=%s", scene.scene_id, exc)
                     continue

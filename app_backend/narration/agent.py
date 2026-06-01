@@ -826,6 +826,7 @@ class NarrationAgent:
                 allowed_names=char_locks.allowed_names,
                 evidence=ev,
                 ocr_text=raw_ocr_block,
+                rag_block=self._scene_rag_block,
             )
             if repaired and repaired != text and rounds == 1 and self._cfg.story_id:
                 # Learn from first repair if story_id exists

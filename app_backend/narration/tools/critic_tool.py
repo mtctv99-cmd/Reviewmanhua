@@ -39,9 +39,7 @@ _FORBIDDEN_TOKENS = [
 _MARKER_RE = re.compile(r"\[(?:Lời dẫn|Hệ thống|Âm thanh)\]", re.IGNORECASE)
 # Hard-fail: pattern "<Tên>:" mở thoại kiểu chat. Narrator phải dùng động
 # từ dẫn ("gằn giọng,", "thầm nhủ,") thay vì prefix "Tên: ...".
-_SPEAKER_PREFIX_RE = re.compile(
-    r"(?:^|[\.\!\?\n]\s*)([A-ZÀ-Ỹ][\wÀ-ỹ ]{0,40}?):\s*[\"“”]?[A-ZÀ-Ỵ“]"
-)
+_SPEAKER_PREFIX_RE = re.compile(r"(?:^|[\.\!\?\n]\s*)([A-ZÀ-Ỹ][\wÀ-ỹ ]{0,40}?):\s*[\"“”]?[A-ZÀ-Ỵ“]")
 # Dấu nháy thoại ĐƯỢC PHÉP (style kênh YouTube manhwa Việt: động từ dẫn +
 # dấu phẩy + "thoại"). Không còn hard-fail — đây là pattern chuẩn của kênh.
 _CJK_RE = re.compile(r"[一-鿿㐀-䶿豈-﫿぀-ゟ゠-ヿ]")
@@ -123,7 +121,7 @@ NGUYÊN TẮC SỬA:
 - Câu phải kết thúc gọn.
 
 OUTPUT:
-- Trả về 1 đoạn text tiếng Việt 100-500 ký tự, không markdown, không giải thích, không CJK/Hangul.
+- Trả về 1 đoạn text tiếng Việt, viết tự nhiên đủ ý, không markdown, không giải thích, không CJK/Hangul.
 - KHÔNG bao quanh JSON; chỉ output đoạn thuần (hệ thống sẽ tự bóc).
 """
 
@@ -173,7 +171,9 @@ class CriticTool:
             # dialogue): don't spend a scoring call. score=0, must be fixed.
             logger.info(
                 "critic_tool.review.hard_fail frame=%d issues=%s text=%r",
-                frame_index, hard_issues, text[:120],
+                frame_index,
+                hard_issues,
+                text[:120],
             )
             return CriticReport(
                 frame_index=frame_index,
@@ -199,7 +199,11 @@ class CriticTool:
         passed = score >= self._threshold
         logger.info(
             "critic_tool.review.ai_score frame=%d score=%.2f passed=%s issues=%s text=%r",
-            frame_index, score, passed, ai_issues, text[:120],
+            frame_index,
+            score,
+            passed,
+            ai_issues,
+            text[:120],
         )
         return CriticReport(
             frame_index=frame_index,
@@ -219,6 +223,7 @@ class CriticTool:
         must_include_ocr: list[str] | None = None,
         evidence: Any = None,
         ocr_text: str = "",
+        rag_block: str = "",
     ) -> str:
         """One targeted fix call. Returns original text on failure."""
         instruction_parts = [f"Lỗi cần sửa: {'; '.join(issues)}"] if issues else []
@@ -246,17 +251,18 @@ class CriticTool:
         ocr_block = ""
         if ocr_text and ocr_text.strip():
             ocr_block = (
-                "OCR raw (đã phân loại — text mới PHẢI embed inline tất cả):\n"
-                + ocr_text.strip()
+                "OCR raw (đã phân loại — text mới PHẢI embed inline tất cả):\n" + ocr_text.strip()
             )
         instruction_parts.append(
-            "Viết 1 đoạn tiếng Việt 100-500 ký tự, 1-5 câu (có thể tách bằng dấu chấm). "
+            "Viết 1 đoạn tiếng Việt tự nhiên, đủ ý, súc tích (có thể tách bằng dấu chấm). "
             "Không marker, không '<Tên>:' prefix, không CJK, không markdown. "
-            "Dialogue: <động từ dẫn>, \"<thoại>\" (dấu nháy đôi BẮT BUỘC)."
+            'Dialogue: <động từ dẫn>, "<thoại>" (dấu nháy đôi BẮT BUỘC).'
         )
         instruction = " | ".join(instruction_parts)
 
         user_blocks = []
+        if rag_block and rag_block.strip():
+            user_blocks.append(rag_block.strip())
         if evidence_block:
             user_blocks.append(evidence_block)
         if ocr_block:
@@ -397,14 +403,15 @@ class CriticTool:
             if camera:
                 ev_lines.append(f"Camera: {camera}")
             if importance or tension:
-                ev_lines.append(
-                    f"Importance: {importance:.2f} | Scene tension: {tension:.2f}"
-                )
+                ev_lines.append(f"Importance: {importance:.2f} | Scene tension: {tension:.2f}")
             if confidence:
                 ev_lines.append(
                     f"Vision confidence: {confidence:.2f}"
-                    + (" (THẤP — chấm khoan dung khi narration tả chung chung)"
-                       if confidence < 0.6 else "")
+                    + (
+                        " (THẤP — chấm khoan dung khi narration tả chung chung)"
+                        if confidence < 0.6
+                        else ""
+                    )
                 )
             if chars_visible:
                 ev_lines.append(
@@ -421,8 +428,7 @@ class CriticTool:
                     desc = ", ".join(str(d) for d in desc_list if d)[:120]
                     if ref or desc:
                         cand_lines.append(
-                            f"  • {ref or '(unnamed)'}"
-                            + (f" — {desc}" if desc else "")
+                            f"  • {ref or '(unnamed)'}" + (f" — {desc}" if desc else "")
                         )
                 if cand_lines:
                     ev_lines.append(
@@ -443,9 +449,7 @@ class CriticTool:
             user_blocks.append(scene_line)
 
         if allowed_names:
-            user_blocks.append(
-                "ĐƯỢC gọi tên (registry hợp lệ): " + ", ".join(allowed_names[:8])
-            )
+            user_blocks.append("ĐƯỢC gọi tên (registry hợp lệ): " + ", ".join(allowed_names[:8]))
         if forbidden_names:
             user_blocks.append(
                 "CẤM gọi tên (describe-only / không có trong panel): "
@@ -457,8 +461,7 @@ class CriticTool:
             # so sánh xem ``text`` đã embed inline hết các loại
             # dialogue/system/SFX vào câu kể hay chưa.
             user_blocks.append(
-                "OCR raw (đã phân loại — text PHẢI cover hết bằng paraphrase):\n"
-                + ocr_text.strip()
+                "OCR raw (đã phân loại — text PHẢI cover hết bằng paraphrase):\n" + ocr_text.strip()
             )
         user_blocks.append(f"Text cần chấm:\n{text}")
 
@@ -488,7 +491,11 @@ class CriticTool:
             return (5.0, ["score_unparsed — output critic không có field score"])
         score = self._coerce_score(raw_score)
         issues_raw = data.get("issues")
-        issues = [str(i).strip() for i in issues_raw if str(i).strip()] if isinstance(issues_raw, list) else []
+        issues = (
+            [str(i).strip() for i in issues_raw if str(i).strip()]
+            if isinstance(issues_raw, list)
+            else []
+        )
         return (score, issues)
 
     @staticmethod

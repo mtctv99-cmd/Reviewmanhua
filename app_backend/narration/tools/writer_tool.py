@@ -860,8 +860,8 @@ class WriterTool:
         # Pronoun continuity across frames.
         if last_speaker_ref and char_locks.speaker_ref == last_speaker_ref:
             parts.append(
-                "→ Cùng người nói với frame trước. Dùng đại từ ('hắn ta'/'ông ta'/'thanh niên'), "
-                "KHÔNG lặp lại tên/lock dài."
+                "→ Cùng người nói với frame trước. Dùng NGUYÊN VĂN cách gọi đã dùng ở frame trước, "
+                "KHÔNG lặp lại tên đầy đủ, KHÔNG đổi sang mô tả khác (vd đã gọi 'thanh niên' thì vẫn gọi 'thanh niên')."
             )
 
         # Anti-repeat windows.
@@ -883,8 +883,8 @@ class WriterTool:
 
         parts.append(
             "=== RÀNG BUỘC ===\n"
-            "- text: 1 đoạn liền mạch DUY NHẤT (1-4 câu, 60-300 ký tự, cực kỳ ngắn gọn súc tích).\n"
-            "- KHÔNG tả lê thê bối cảnh. Cắt bỏ mọi tính từ thừa.\n"
+            "- text: 1 đoạn liền mạch DUY NHẤT. Viết tự nhiên súc tích, đủ ý frame — model tự cân nhắc độ dài.\n"
+            "- Giữ nguyên OCR/thoại/tên chính. Chỉ rút gọn phần lời dẫn nếu thừa.\n"
             "- KHÔNG marker [Lời dẫn]/[Hệ thống]/[Âm thanh] — paraphrase thành câu narrator kể.\n"
             "- KHÔNG '<Tên>:' prefix kiểu chat. Style chuẩn cho dialogue/inner_thought:\n"
             '  <chủ ngữ> <động từ dẫn> ("gằn giọng", "lạnh nhạt đáp", "thầm nhủ",\n'

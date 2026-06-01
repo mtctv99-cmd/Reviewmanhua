@@ -42,8 +42,13 @@ _VALID_OCR_TYPES = frozenset(
 )
 _VALID_CONTINUITY = frozenset(
     {
-        "none", "direct_reaction", "speaker_switch", "focus_switch",
-        "consequence", "atmosphere_shift", "thought_followup",
+        "none",
+        "direct_reaction",
+        "speaker_switch",
+        "focus_switch",
+        "consequence",
+        "atmosphere_shift",
+        "thought_followup",
     }
 )
 
@@ -104,6 +109,7 @@ OCR typing rules — classify by VISUAL cues, not only content:
 Speaker attribution rules (for "dialogue" and "inner_thought" — non-narration text):
 - speaker_id: registry ID ONLY when you are confident (tail clearly points to that registered character, or panel labels their face). Empty string when unsure.
 - speaker_ref: short Vietnamese description of who is speaking — e.g. "người đàn ông áo tím", "lão giả râu trắng", "thiếu nữ áo hồng", "đám hộ vệ", "có người ngoài khung". Always fill this when there is dialogue, even when speaker_id is "".
+  IMPORTANT: speaker_ref must reflect visible age/gender: trẻ nam → "thanh niên/thiếu niên", trung niên nam → "người đàn ông", già nam → "ông lão/lão giả", nữ → "cô gái/người phụ nữ/bà lão". NEVER call everyone "thanh niên".
 - speaker_confidence: 0.0-1.0 honest estimate.
   - 0.9+: tail unambiguously touches one mouth, or visual name tag identifies them.
   - 0.7-0.9: position + facing direction + bubble proximity all agree.
@@ -120,7 +126,7 @@ For "narration"/"system"/"sound_effect"/"irrelevant", set speaker_id="", speaker
 Other rules:
 - characters_visible: ONLY IDs present in the provided registry. Unknown people go to unmatched_candidates with a stable local_ref, descriptors, role_hint, confidence.
 - Đám đông / quần chúng (>3 người không có vai cụ thể) → KHÔNG liệt kê từng người vào unmatched_candidates; ghi chú vào "scene" rằng có "đám đông"/"đám hộ vệ"/"binh lính nền" và chỉ thêm 1 entry tổng "crowd_<role>" nếu đám đó có thoại/tương tác.
-- For any character name in visual_event/scene, use the latinized display_name from the registry — NEVER raw Han/Hangul. If unmatched, describe by appearance ("kẻ áo đen", "thiếu niên áo trắng"). Ưu tiên "thanh niên"/"người đàn ông" hơn "gã".
+- For any character name in visual_event/scene, use the latinized display_name from the registry — NEVER raw Han/Hangul. If unmatched, describe by appearance with age/gender ("ông lão tóc bạc", "người đàn ông áo tím", "thiếu nữ áo hồng", "thanh niên áo trắng"). Ưu tiên tuổi/giới đúng hơn từ chung chung; chỉ dùng "thanh niên" khi nhân vật thật sự trẻ.
 
 importance_score rubric (0.0 - 1.0):
 - 0.0 - 0.2: transition thuần, không có drama (đổi địa điểm, frame trống, panel "in-between").
@@ -202,13 +208,14 @@ class VisionTool:
         if not ordered:
             return []
         messages = self._build_messages(
-            ordered, registry_block, last_visual_event,
-            recent_characters or [], recent_emotions or [],
+            ordered,
+            registry_block,
+            last_visual_event,
+            recent_characters or [],
+            recent_emotions or [],
         )
         try:
-            result = await asyncio.to_thread(
-                self._router.complete, messages, profile=self._profile
-            )
+            result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
         except ChatError as exc:
             logger.warning("vision_tool.analyze_failed scene=%s err=%s", scene.scene_id, exc)
             return [self._placeholder(f.index) for f in ordered]
@@ -229,13 +236,14 @@ class VisionTool:
     ) -> Evidence:
         """D1 fallback: re-vision one frame alone for a sharper read."""
         messages = self._build_messages(
-            [frame], registry_block, last_visual_event,
-            recent_characters or [], recent_emotions or [],
+            [frame],
+            registry_block,
+            last_visual_event,
+            recent_characters or [],
+            recent_emotions or [],
         )
         try:
-            result = await asyncio.to_thread(
-                self._router.complete, messages, profile=self._profile
-            )
+            result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
         except ChatError as exc:
             logger.warning("vision_tool.single_failed frame=%d err=%s", frame.index, exc)
             return self._placeholder(frame.index)
@@ -335,8 +343,7 @@ class VisionTool:
             ocr_blocks=self._scrub_list(item.get("ocr_blocks")),
             ocr_typed=self._coerce_ocr_typed(item.get("ocr_typed")),
             characters_visible=[
-                str(c).strip() for c in (item.get("characters_visible") or [])
-                if str(c).strip()
+                str(c).strip() for c in (item.get("characters_visible") or []) if str(c).strip()
             ],
             unmatched_candidates=self._coerce_unmatched(item.get("unmatched_candidates")),
             emotion=str(item.get("emotion") or "").strip(),
@@ -370,22 +377,26 @@ class VisionTool:
             speaker_ref = entry.get("speaker_ref")
             visibility = entry.get("speaker_visibility")
             if not isinstance(visibility, str) or visibility not in {
-                "visible", "offscreen", "ambiguous", "unknown"
+                "visible",
+                "offscreen",
+                "ambiguous",
+                "unknown",
             }:
                 visibility = "unknown"
             evidence_note = entry.get("speaker_evidence")
-            out.append({
-                "text": cleaned,
-                "type": kind,
-                "speaker_id": speaker_id.strip() if isinstance(speaker_id, str) else "",
-                "speaker_ref": speaker_ref.strip() if isinstance(speaker_ref, str) else "",
-                "speaker_confidence": self._clamp(entry.get("speaker_confidence", 0.0)),
-                "speaker_evidence": (
-                    evidence_note.strip()[:120]
-                    if isinstance(evidence_note, str) else ""
-                ),
-                "speaker_visibility": visibility,
-            })
+            out.append(
+                {
+                    "text": cleaned,
+                    "type": kind,
+                    "speaker_id": speaker_id.strip() if isinstance(speaker_id, str) else "",
+                    "speaker_ref": speaker_ref.strip() if isinstance(speaker_ref, str) else "",
+                    "speaker_confidence": self._clamp(entry.get("speaker_confidence", 0.0)),
+                    "speaker_evidence": (
+                        evidence_note.strip()[:120] if isinstance(evidence_note, str) else ""
+                    ),
+                    "speaker_visibility": visibility,
+                }
+            )
         return out
 
     def _coerce_unmatched(self, raw: Any) -> list[dict[str, Any]]:
@@ -396,18 +407,19 @@ class VisionTool:
             if not isinstance(entry, dict):
                 continue
             descriptors = [
-                str(d).strip() for d in (entry.get("visual_descriptors") or [])
-                if str(d).strip()
+                str(d).strip() for d in (entry.get("visual_descriptors") or []) if str(d).strip()
             ][:5]
             role_hint = str(entry.get("role_hint") or "unknown").strip()
             if not descriptors:
                 descriptors = [role_hint if role_hint != "unknown" else f"unknown_{idx}"]
-            out.append({
-                "local_ref": str(entry.get("local_ref") or f"unknown_{idx}").strip(),
-                "visual_descriptors": descriptors,
-                "role_hint": role_hint,
-                "confidence": self._clamp(entry.get("confidence", 0.5)),
-            })
+            out.append(
+                {
+                    "local_ref": str(entry.get("local_ref") or f"unknown_{idx}").strip(),
+                    "visual_descriptors": descriptors,
+                    "role_hint": role_hint,
+                    "confidence": self._clamp(entry.get("confidence", 0.5)),
+                }
+            )
         return out
 
     @staticmethod

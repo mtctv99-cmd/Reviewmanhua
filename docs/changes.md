@@ -1275,3 +1275,12 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Tự động invalidate segment (đánh dấu `video_stale`) mỗi khi edit nội dung trên editor (qua update_frame).
 - Thêm types frontend `FrameSyncState` vào `editorTypes.ts` và trả kèm `sync_status` trong frame list để UI có thể hiển thị chính xác trạng thái từng khung (thay vì tự tính text hash).
 - Bổ sung `test_frame_sync_tracking.py` đảm bảo logic stale/invalidated/reused segment hoạt động đúng.
+
+## 2026-06-01
+- Dọn lỗi lint/format Python backend/tests, sửa lỗi render transition dùng sai scope biến trước build.
+- Xác nhận pytest: 367 passed, 8 skipped; renderer build thành công.
+
+## 2026-06-01 - Character Identity Fixes & Writer Refinements
+- Fixed a bug in `CharacterTool` where unmatched speakers were hardcoded to fall back to the pronoun "thanh niên". The tool now respects the `speaker_ref` returned by the Vision agent (e.g. "ông lão râu trắng", "người đàn bà") for unmatched characters, preserving age/gender continuity.
+- Updated `VisionTool` prompts to strictly require age/gender identifiers in `speaker_ref` and `unmatched_candidates`, eliminating the generic "thanh niên" fallback for non-young characters.
+- Refined `WriterTool` prompt to naturally merge character narration with commentary (no more forced 3-part aside structures) and properly respect age-based character references.

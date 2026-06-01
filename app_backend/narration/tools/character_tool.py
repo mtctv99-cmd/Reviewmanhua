@@ -24,8 +24,6 @@ from app_backend.narration.models import CharLocks, Evidence, Scene
 
 logger = logging.getLogger("MKStudio.Narration.CharacterTool")
 
-_UNCERTAIN_FALLBACK = "thanh niên"
-
 
 def _field(entry: Any, name: str, default: Any = "") -> Any:
     if isinstance(entry, dict):
@@ -52,13 +50,11 @@ class CharacterTool:
                     str(_field(entry, "display_name", "")).strip(),
                     str(_field(entry, "character_reference_lock", "")).strip(),
                 ]
-                describe_only_labels[char_id] = [l for l in labels if l]
+                describe_only_labels[char_id] = [lbl for lbl in labels if lbl]
 
         out: dict[int, CharLocks] = {}
         for ev in evidence_list:
-            out[ev.frame_index] = self._resolve_frame(
-                ev, registry, describe_only_labels
-            )
+            out[ev.frame_index] = self._resolve_frame(ev, registry, describe_only_labels)
         return out
 
     # ------------------------------------------------------------------
@@ -165,21 +161,33 @@ class CharacterTool:
         return False
 
     def _speaker_ref(self, ev: Evidence, registry: dict[str, Any]) -> str:
+        # Nếu có speaker_id khớp registry, dùng tên/lock
         speakers: set[str] = set()
+        v_speaker_ref = ""  # fallback sang speaker_ref trực tiếp từ Vision
         for item in ev.ocr_typed or []:
             if isinstance(item, dict):
                 sp = str(item.get("speaker_id") or "").strip()
                 if sp:
                     speakers.add(sp)
-        if len(speakers) != 1:
-            return ""
-        speaker_id = next(iter(speakers))
-        entry = registry.get(speaker_id)
-        if entry is None:
-            return ""
-        lock = str(_field(entry, "character_reference_lock", "")).strip()
-        name = str(_field(entry, "display_name", "")).strip()
-        rule = str(_field(entry, "usage_rule", ""))
-        if rule == "can_name":
-            return lock or name or _UNCERTAIN_FALLBACK
-        return lock or _UNCERTAIN_FALLBACK
+                # Lấy ref thô từ ảnh nếu có (vd: "ông lão", "người phụ nữ")
+                ref = str(item.get("speaker_ref") or "").strip()
+                if ref and not v_speaker_ref:
+                    v_speaker_ref = ref
+
+        if len(speakers) == 1:
+            speaker_id = next(iter(speakers))
+            entry = registry.get(speaker_id)
+            if entry is not None:
+                lock = str(_field(entry, "character_reference_lock", "")).strip()
+                name = str(_field(entry, "display_name", "")).strip()
+                rule = str(_field(entry, "usage_rule", ""))
+                if rule == "can_name" and (lock or name):
+                    return lock or name
+                if lock:
+                    return lock
+
+        # Nếu không có ID chính xác, dùng mô tả trực quan từ Vision (v_speaker_ref)
+        if v_speaker_ref:
+            return v_speaker_ref
+
+        return ""

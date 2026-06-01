@@ -45,7 +45,9 @@ def _registry():
 
 
 def _resolve(evs, registry=None):
-    return CharacterTool().resolve(_scene([e.frame_index for e in evs]), evs, registry or _registry())
+    return CharacterTool().resolve(
+        _scene([e.frame_index for e in evs]), evs, registry or _registry()
+    )
 
 
 def test_can_name_character_allowed():
@@ -78,7 +80,9 @@ def test_unknown_id_yields_no_allowed_name():
 
 
 def test_ocr_name_match_promotes_can_name():
-    ev = _ev(0, ocr_typed=[{"text": "Lâm Phong, ngươi tới rồi", "type": "dialogue", "speaker_id": ""}])
+    ev = _ev(
+        0, ocr_typed=[{"text": "Lâm Phong, ngươi tới rồi", "type": "dialogue", "speaker_id": ""}]
+    )
     locks = _resolve([ev])
     assert "Lâm Phong" in locks[0].allowed_names
 
@@ -90,26 +94,37 @@ def test_ocr_alias_match():
 
 
 def test_speaker_ref_single_speaker():
-    ev = _ev(0, visible=["c1"], ocr_typed=[
-        {"text": "Ta tới đây", "type": "dialogue", "speaker_id": "c1"},
-    ])
+    ev = _ev(
+        0,
+        visible=["c1"],
+        ocr_typed=[
+            {"text": "Ta tới đây", "type": "dialogue", "speaker_id": "c1"},
+        ],
+    )
     locks = _resolve([ev])
     assert locks[0].speaker_ref == "Lâm Phong"
 
 
 def test_speaker_ref_empty_when_multiple_speakers():
-    ev = _ev(0, ocr_typed=[
-        {"text": "A", "type": "dialogue", "speaker_id": "c1"},
-        {"text": "B", "type": "dialogue", "speaker_id": "c3"},
-    ])
+    ev = _ev(
+        0,
+        ocr_typed=[
+            {"text": "A", "type": "dialogue", "speaker_id": "c1"},
+            {"text": "B", "type": "dialogue", "speaker_id": "c3"},
+        ],
+    )
     locks = _resolve([ev])
     assert locks[0].speaker_ref == ""
 
 
 def test_neutral_ref_speaker_uses_lock_not_name():
-    ev = _ev(0, visible=["c3"], ocr_typed=[
-        {"text": "Hừm", "type": "dialogue", "speaker_id": "c3"},
-    ])
+    ev = _ev(
+        0,
+        visible=["c3"],
+        ocr_typed=[
+            {"text": "Hừm", "type": "dialogue", "speaker_id": "c3"},
+        ],
+    )
     locks = _resolve([ev])
     # neutral_ref: speaker_ref is the lock, not a free name.
     assert locks[0].speaker_ref == "vị trưởng lão"
@@ -136,3 +151,32 @@ def test_empty_registry_safe():
 def test_none_registry_safe():
     locks = CharacterTool().resolve(_scene([0]), [_ev(0, visible=["c1"])], None)
     assert locks[0].allowed_names == []
+
+
+def test_speaker_ref_uses_vision_ref_when_no_registry_match():
+    ev = _ev(
+        0,
+        ocr_typed=[
+            {"text": "Ta", "type": "dialogue", "speaker_id": "", "speaker_ref": "ông lão"},
+        ],
+    )
+    locks = _resolve([ev])
+    assert locks[0].speaker_ref == "ông lão"
+
+
+def test_speaker_ref_prefers_registry_over_vision_ref():
+    ev = _ev(
+        0,
+        visible=["c1"],
+        ocr_typed=[
+            {"text": "Ta", "type": "dialogue", "speaker_id": "c1", "speaker_ref": "thanh niên"},
+        ],
+    )
+    locks = _resolve([ev])
+    assert locks[0].speaker_ref == "Lâm Phong"
+
+
+def test_speaker_ref_empty_when_no_info():
+    ev = _ev(0, ocr_typed=[])
+    locks = _resolve([ev])
+    assert locks[0].speaker_ref == ""

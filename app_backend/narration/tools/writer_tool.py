@@ -31,7 +31,7 @@ logger = logging.getLogger("MKStudio.Narration.WriterTool")
 _WRITER_SYSTEM_PROMPT = """\
 Bạn là biên kịch narration cho kênh YouTube drama manhwa cổ trang/tiên hiệp, viết tiếng Việt cho TTS đọc.
 
-Output là MỘT đoạn text liền mạch DUY NHẤT (1-5 câu, tổng 100-500 ký tự, có thể dùng dấu chấm tách câu). Đoạn này VỪA hiển thị trên UI VỪA được TTS đọc. Không tách lớp, không marker, không Speaker prefix — narrator kể như kênh manhwa Việt trên YouTube (Kiếm Sĩ Cấp Thần / Aster / Roderick / kênh Hắc Pháp Sư).
+Output là MỘT đoạn text liền mạch DUY NHẤT. Tự nhiên, súc tích, đúng nhịp kể — không gò ép độ dài. Đoạn này VỪA hiển thị trên UI VỪA được TTS đọc. Không tách lớp, không marker, không Speaker prefix — narrator kể như kênh manhwa Việt trên YouTube (Kiếm Sĩ Cấp Thần / Aster / Roderick / kênh Hắc Pháp Sư).
 
 QUY TẮC TỔNG:
 - KHÔNG dùng marker "[Hệ thống]", "[Lời dẫn]", "[Âm thanh]". Tất cả nội dung text trong khung phải được PARAPHRASE thành câu narrator kể.
@@ -57,11 +57,13 @@ QUY TẮC NHÂN VẬT:
 - Nếu speaker dialogue confidence < 0.7 hoặc visibility = ambiguous/offscreen: dùng "một giọng nói"/"giọng từ ngoài khung"/"đám người", KHÔNG đoán tên.
 
 QUY TẮC ĐỘ DÀI (NGẮN GỌN — quan trọng):
-- Mục tiêu: 100-350 ký tự/frame. Vượt 400 chỉ khi frame có ≥3 lượt thoại không thể tách.
+- Độ dài để model tự quyết theo ngữ cảnh. Ưu tiên ngắn gọn tự nhiên, không cắt máy móc theo số ký tự.
+- Viết tự nhiên, đúng chất kể chuyện. Không văn hoa quá mức, không tả lan man. Ưu tiên đi thẳng vào hành động/chất liệu của frame.
 - Mỗi câu 1 ý — không nhồi mệnh đề phụ. Cắt câu dài bằng dấu chấm, không dùng "rồi"/"và"/"thì" liên hoàn.
-- Aside/cà khịa: tối đa 1 cụm/frame, dài ≤15 từ. Bỏ aside nếu frame đã đủ ý.
+- Aside/cà khịa: chỉ thêm khi hợp ngữ cảnh; bỏ nếu frame đã đủ ý hoặc thoại đang nặng.
 - KHÔNG mô tả lại evidence đã rõ trong frame trước. Một beat → một câu.
 - KHÔNG dùng câu bị động sách vở ("được hé lộ", "được thực hiện"). Chuyển sang chủ động: "lộ ra là", "ra tay".
+- OCR/thoại/tên/kỹ năng/số liệu đã đọc được phải GIỮ NGUYÊN. Model tự viết phần lời dẫn gọn hơn, không cắt thủ công ý chính.
 
 CÁCH NHÚNG OCR VÀO TEXT (4 case):
 
@@ -418,12 +420,14 @@ WHY: connector "Quay lại hiện tại" để bẻ lái sang scene mới; aside
 # này → reject; agent dùng visual_event làm fallback. Không match pattern →
 # coi là plain text sạch (1-3 câu narration), salvage được.
 _WRITER_LEAK_PATTERNS = (
-    re.compile(r"```"),                       # markdown fence
+    re.compile(r"```"),  # markdown fence
     re.compile(r"^\s*[\*\-•]\s", re.MULTILINE),  # bullet list (chain-of-thought)
-    re.compile(r'\{|\}|"text"\s*:'),          # JSON fragment dò vào output
-    re.compile(r"^\s*(let'?s|hãy viết|first,|step \d+|construct\b|in conclusion)",
-               re.IGNORECASE | re.MULTILINE),  # CoT opener (en + vi)
-    re.compile(r"\n.*\n.*\n"),                # ≥3 newline blocks (verbose CoT)
+    re.compile(r'\{|\}|"text"\s*:'),  # JSON fragment dò vào output
+    re.compile(
+        r"^\s*(let'?s|hãy viết|first,|step \d+|construct\b|in conclusion)",
+        re.IGNORECASE | re.MULTILINE,
+    ),  # CoT opener (en + vi)
+    re.compile(r"\n.*\n.*\n"),  # ≥3 newline blocks (verbose CoT)
 )
 
 
@@ -502,8 +506,8 @@ class WriterTool:
                         text=(
                             "Lần trước output không hợp lệ (rỗng/bị cắt/lẫn suy luận). "
                             "CHỈ trả JSON 1 dòng đúng format "
-                            "{\"text\":..., \"opener\":..., \"connector\":..., \"speaker_id\":...}. "
-                            "text phải là câu HOÀN CHỈNH 100-500 ký tự, KHÔNG markdown, "
+                            '{"text":..., "opener":..., "connector":..., "speaker_id":...}. '
+                            "text phải là câu HOÀN CHỈNH, KHÔNG markdown, "
                             "KHÔNG giải thích, KHÔNG bullet."
                         ),
                     )
@@ -515,22 +519,24 @@ class WriterTool:
             except ChatError as exc:
                 logger.warning(
                     "writer_tool.failed frame=%d attempt=%d err=%s",
-                    frame_index, attempt, exc,
+                    frame_index,
+                    attempt,
+                    exc,
                 )
                 continue
             draft = self._parse_draft(frame_index, result.text)
             if self._draft_ok(draft):
                 if attempt > 1:
-                    logger.info(
-                        "writer_tool.retry_ok frame=%d attempt=%d", frame_index, attempt
-                    )
+                    logger.info("writer_tool.retry_ok frame=%d attempt=%d", frame_index, attempt)
                 return draft
             # Giữ draft tốt nhất (có text dài hơn) phòng khi cả 3 lần đều fail.
             if draft.text and (best is None or len(draft.text) > len(best.text)):
                 best = draft
             logger.warning(
                 "writer_tool.attempt_rejected frame=%d attempt=%d len=%d",
-                frame_index, attempt, len(draft.text or ""),
+                frame_index,
+                attempt,
+                len(draft.text or ""),
             )
         # Hết retry: trả best-effort nếu có text, ngược lại empty (agent fallback).
         if best is not None and best.text:
@@ -585,11 +591,13 @@ class WriterTool:
         parts.append("")
         parts.append("Tiêu chí đánh giá:")
         parts.append("- Mạch lạc với frame trước/sau (không lặp ý, không mâu thuẫn)")
-        parts.append("- Đúng rule gọi tên theo tuổi (trẻ→thanh niên, trung niên→người đàn ông, lớn tuổi→ông lão)")
+        parts.append(
+            "- Đúng rule gọi tên theo tuổi (trẻ→thanh niên, trung niên→người đàn ông, lớn tuổi→ông lão)"
+        )
         parts.append("- Độ dài 100-350 ký tự (tối đa 400 nếu ≥3 thoại)")
         parts.append("- Không mở bằng visual setup nếu frame giữa scene")
         parts.append("- Aside/cà khịa không lặp cụm đã dùng ở frame xung quanh")
-        parts.append('- Dialogue format dung: <chu ngu> <verb dan>, roi thoai trong dau nhay doi')
+        parts.append("- Dialogue format dung: <chu ngu> <verb dan>, roi thoai trong dau nhay doi")
         parts.append("")
 
         if brain_block and brain_block.strip():
@@ -613,7 +621,11 @@ class WriterTool:
         if evidence.visual_event:
             parts.append(f"Visual evidence: {evidence.visual_event}")
         if evidence.ocr_typed:
-            ocr_texts = [str(o.get("text", "")) for o in evidence.ocr_typed if isinstance(o, dict) and o.get("text")]
+            ocr_texts = [
+                str(o.get("text", ""))
+                for o in evidence.ocr_typed
+                if isinstance(o, dict) and o.get("text")
+            ]
             if ocr_texts:
                 parts.append("OCR: " + " | ".join(ocr_texts[:5]))
         parts.append("")
@@ -710,9 +722,7 @@ class WriterTool:
         # giọng kể đang ở mood gì. Hơn hẳn chỉ thấy "câu cuối": context dày
         # giúp aside/cà khịa không lệch tone, đại từ continuity chuẩn.
         if previous_frames:
-            parts.append(
-                "=== 1-3 FRAME TRƯỚC (NGUYÊN VĂN — bám mạch, KHÔNG lặp ý) ==="
-            )
+            parts.append("=== 1-3 FRAME TRƯỚC (NGUYÊN VĂN — bám mạch, KHÔNG lặp ý) ===")
             for idx, prev in enumerate(previous_frames[-3:], start=1):
                 txt = (prev or "").strip()
                 if txt:
@@ -752,8 +762,7 @@ class WriterTool:
         if evidence.camera_focus:
             cam_hint = _CAMERA_HINTS.get(evidence.camera_focus, "")
             parts.append(
-                f"Camera: {evidence.camera_focus}"
-                + (f" — {cam_hint}" if cam_hint else "")
+                f"Camera: {evidence.camera_focus}" + (f" — {cam_hint}" if cam_hint else "")
             )
         # Importance + tension drive intensity. 0.8+ là beat lớn → narration
         # nên đậm chi tiết, ưu tiên động từ mạnh. <=0.3 là transition → câu nhẹ.
@@ -831,23 +840,26 @@ class WriterTool:
         if recent_openers:
             parts.append("OPENER đã dùng (TRÁNH lặp): " + ", ".join(recent_openers[:8]))
         if recent_connectors:
-            parts.append("CONNECTOR đã dùng (tham khảo, ĐƯỢC PHÉP lặp để giữ mạch — chỉ tránh khi 2 frame liên tiếp lặp y nguyên): " + ", ".join(recent_connectors[:8]))
+            parts.append(
+                "CONNECTOR đã dùng (tham khảo, ĐƯỢC PHÉP lặp để giữ mạch — chỉ tránh khi 2 frame liên tiếp lặp y nguyên): "
+                + ", ".join(recent_connectors[:8])
+            )
         if recent_speakers:
             parts.append(
-                "SPEAKER refs đã dùng (cho pronoun continuity): "
-                + ", ".join(recent_speakers[:6])
+                "SPEAKER refs đã dùng (cho pronoun continuity): " + ", ".join(recent_speakers[:6])
             )
 
         parts.append(
             "=== RÀNG BUỘC ===\n"
-            "- text: 1 đoạn liền mạch DUY NHẤT (1-5 câu, 100-500 ký tự, có thể tách câu bằng dấu chấm).\n"
+            "- text: 1 đoạn liền mạch DUY NHẤT (1-4 câu, 60-300 ký tự, cực kỳ ngắn gọn súc tích).\n"
+            "- KHÔNG tả lê thê bối cảnh. Cắt bỏ mọi tính từ thừa.\n"
             "- KHÔNG marker [Lời dẫn]/[Hệ thống]/[Âm thanh] — paraphrase thành câu narrator kể.\n"
             "- KHÔNG '<Tên>:' prefix kiểu chat. Style chuẩn cho dialogue/inner_thought:\n"
-            "  <chủ ngữ> <động từ dẫn> (\"gằn giọng\", \"lạnh nhạt đáp\", \"thầm nhủ\",\n"
-            "  \"nhếch môi cười nói\") + DẤU PHẨY + \"<thoại trong dấu nháy đôi>\".\n"
+            '  <chủ ngữ> <động từ dẫn> ("gằn giọng", "lạnh nhạt đáp", "thầm nhủ",\n'
+            '  "nhếch môi cười nói") + DẤU PHẨY + "<thoại trong dấu nháy đôi>".\n'
             "- ĐƯỢC PHÉP lặp động từ dẫn quen thuộc nếu nhịp tự nhiên (style kênh YouTube).\n"
             "- Đọc số bằng chữ tiếng Việt (60→sáu mươi, 1000→một nghìn) — TTS đọc không lỗi.\n"
-            "- Output JSON đúng format: {\"text\":..., \"opener\":..., \"connector\":..., \"speaker_id\":...}"
+            '- Output JSON đúng format: {"text":..., "opener":..., "connector":..., "speaker_id":...}'
         )
 
         return [
@@ -913,6 +925,7 @@ class WriterTool:
             return Draft(frame_index=frame_index, text=raw)
         logger.warning(
             "writer_tool.parse_failed frame=%d raw=%r",
-            frame_index, raw[:160],
+            frame_index,
+            raw[:160],
         )
         return Draft(frame_index=frame_index, text="")

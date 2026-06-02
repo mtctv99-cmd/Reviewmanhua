@@ -949,6 +949,7 @@ class NarrationAgent:
                 ocr_text=raw_ocr_block,
                 scene=scene,
                 rag_block=self._scene_rag_block,
+                director_plan=ev.director_plan,
             )
             if report.score > best_score:
                 best_score = report.score
@@ -966,6 +967,7 @@ class NarrationAgent:
                 evidence=ev,
                 ocr_text=raw_ocr_block,
                 rag_block=self._scene_rag_block,
+                director_plan=ev.director_plan,
             )
             if repaired and repaired != text and rounds == 1 and self._cfg.story_id:
                 # Learn from first repair if story_id exists

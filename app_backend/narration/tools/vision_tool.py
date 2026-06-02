@@ -77,15 +77,13 @@ from the frame BEFORE this scene. Use the registry only to MATCH visible
 characters, never to invent characters that are not on the panel.
 
 CRITICAL CHARACTER CONTEXT:
-- The registry may mark ROLE: main/protagonist/nam chính/nữ chính/antagonist. Treat these as strong identity anchors.
-- When a visible person matches the main character's descriptors, put that ID in characters_visible and use it as speaker_id when the dialogue tail fits.
-- PROTAGONIST/MIN CHARACTER re-identification (CRITICAL):
-  - Do NOT ignore the main character just because they are wounded, kneeling, bleeding, lying face-down, or in a different pose.
-  - Match by stable traits: hair (color, style), eye shape, outfit silhouette even if torn/dirty, weapons, unique accessories (necklace, gloves, belt), scar, aura.
-  - If a character in the current frame resembles the main character from recent frames but is injured/kneeling/being supported, they are LIKELY THE SAME PERSON. Put the ID in characters_visible.
-  - NEVER describe the main character as "người bị thương" (wounded person), "người nằm" (lying person), "người quỳ" (kneeling person). Use their name/ref from registry.
-- If uncertain between main character and a new person, use speaker_ref + speaker_evidence clearly, but still include the likely ID only when confidence is >= 0.7.
-- Never call the main character a generic stranger if the registry descriptors match the panel.
+- The registry marks ROLE: main/nam chính. Treat những cái tên này như các mốc định danh TUYỆT ĐỐI.
+- PROTAGONIST RE-IDENTIFICATION (HIGHEST PRIORITY):
+  - Nếu nhân vật trong panel khớp từ 65% đặc điểm nhận dạng (tóc, dáng, outfit) với Nam chính (main), PHẢI ưu tiên gán registry ID. Không được gọi là "người lạ/bí ẩn" nếu có cơ sở nhận dạng rõ ràng.
+  - Do NOT ignore the main character because of injury, pose (lying down/kneeling), back-view, or simple clothing changes. Match by hair color/style, eye shape, unique weapons, or aura.
+  - Check "recent_characters" (list from previous frames): identity continuity is vital. If the protagonist was present in the last frame, they are highly likely still present.
+  - Do not reduce a registry-matched main character to only a generic descriptor (e.g. "người bị thương"). Keep the registry ID and add state descriptions separately.
+- Nếu không chắc giữa Nam chính và người mới, hãy ưu tiên Nam chính nếu có bất kỳ manh mối visual nào (tóc, outfit) khớp với Registry.
 
 Return ONLY a JSON object of this exact shape (no prose):
 {
@@ -111,7 +109,7 @@ Return ONLY a JSON object of this exact shape (no prose):
 
 OCR typing rules — classify by VISUAL cues, not only content:
 - "dialogue": speech bubble (rounded, tail to speaker). speaker_id = registry ID if the tail matches, else "".
-- "narration": RECTANGULAR caption box, sharp corners, NO tail — the author's third-person voice (time markers, name reveals, recap). Preserve EXACT wording in "text". speaker_id stays "".
+- "narration": RECTANGULAR caption box, sharp corners, NO tail — the author's third-person voice (time markers, name reveals, recap). Preserve EXACT wording in "text" only when the wording is Vietnamese/Latin; for CJK/Hangul, translate naturally into Vietnamese. speaker_id stays "".
 - "system": status/level-up/quest popups, HUD. speaker_id stays "".
 - "inner_thought": thought bubble (cloud/dashed). speaker_id = thinker's ID if known.
 - "sound_effect": onomatopoeia drawn into art (Ầm, Rẹt). Keep text as-is. speaker_id stays "".
@@ -143,7 +141,7 @@ importance_score rubric (0.0 - 1.0):
 - 0.0 - 0.2: transition thuần, không có drama (đổi địa điểm, frame trống, panel "in-between").
 - 0.3 - 0.4: setup, mô tả bối cảnh, hành động phụ.
 - 0.5: hành động/dialogue thông thường (default; CHỈ dùng khi thật sự không nghiêng về cao hay thấp).
-- 0.6 - 0.7: hành động chính của scene, dialogue mang ý nghĩa, charaqcter beat rõ.
+- 0.6 - 0.7: hành động chính của scene, dialogue mang ý nghĩa, character beat rõ.
 - 0.8 - 0.9: reveal, character_intro với name tag, đòn quyết định.
 - 1.0: peak moment cả chương — phép cuối cùng, twist sống chết, đại đòn kết liễu.
 
@@ -249,13 +247,14 @@ class VisionTool:
         if not frames:
             return []
         messages = self._build_messages(
-            frames, registry_block, last_visual_event,
-            recent_characters or [], recent_emotions or [],
+            frames,
+            registry_block,
+            last_visual_event,
+            recent_characters or [],
+            recent_emotions or [],
         )
         try:
-            result = await asyncio.to_thread(
-                self._router.complete, messages, profile=self._profile
-            )
+            result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
         except ChatError as exc:
             logger.warning("vision_tool.analyze_frames_failed err=%s", exc)
             return [self._placeholder(f.index) for f in frames]

@@ -64,10 +64,10 @@ INPUT của bạn gồm:
   - Tempo của scene.
 
 QUY TẮC CHẤM (rubric 0-10):
-  9-10 — TTS-perfect: 1 đoạn liền mạch, mở mạnh, bám sát visual_event, đã embed mọi OCR vào câu kể tự nhiên (không marker, không prefix), opener chưa xuất hiện gần đây.
-  7-8  — ổn để chạy: cover đúng visual_event + OCR chính, ngữ pháp sạch, có thể opener hơi nhạt hoặc 1 chỗ kể máy móc.
-  5-6  — cần sửa: bỏ sót dialogue/system/SFX quan trọng (text không phản ánh OCR), hoặc tả lệch visual_event, hoặc gọi tên ngoài forbidden_names.
-  3-4  — lỗi nặng: paraphrase sai ý OCR (vd nói boss SSS thành SS), đoán speaker không có trong panel, opener trùng nguyên văn recent.
+  9-10 — TTS-perfect: 1 đoạn liền mạch, mở mạnh, bám sát visual_event và toàn bộ chỉ đạo DIRECTOR PLAN (story_function, must_mention, must_keep_ocr...), đã embed mọi OCR vào câu kể tự nhiên, opener chưa lặp.
+  7-8  — ổn để chạy: cover đúng visual_event + OCR chính + bám sát tối thiểu 80% chỉ đạo Director Plan, ngữ pháp sạch.
+  5-6  — cần sửa: bỏ sót chỉ đạo chính từ DIRECTOR PLAN (ví dụ Director yêu cầu climax nhưng viết thành setup, hoặc bỏ qua must_mention, avoid), bỏ sót dialogue/system/SFX quan trọng, hoặc tả lệch visual.
+  3-4  — lỗi nặng: paraphrase sai ý OCR, vi phạm quy tắc avoid rõ rệt của Director.
   0-2  — không dùng được: CJK/Hangul, mở câu bằng dấu, cụm khung sườn ("Trong ảnh", "Khung này"), suy diễn sai người nói/hành động.
 
 LƯU Ý QUAN TRỌNG:
@@ -77,17 +77,12 @@ LƯU Ý QUAN TRỌNG:
 - Nếu OCR có dialogue mà text bỏ qua hoàn toàn dialogue đó → 4-5 điểm (lỗi quên cover).
 - Nếu OCR có narration_box mà text viết lại được mượt giữ ý → 8-9 điểm.
 
-NARRATOR-ASIDE / CỤM GEN-Z (BẮT BUỘC ĐỌC KỸ — đây là CHẤT KÊNH, KHÔNG phải lỗi):
-- Style kênh review YouTube CHO PHÉP và KHUYẾN KHÍCH narrator chen 1-2 câu
-  bình luận ngắn ("đúng kiểu no chill", "drama căng như dây đàn", "tới công
-  chuyện rồi", "pha quay xe này", "sét đánh ngang tai", "auto thắng",
-  "flex cực mạnh", "có gì đó sai sai", "khán giả chắc đang la ó dữ lắm").
-  KHÔNG hạ điểm vì có aside/Gen-Z miễn là:
-    (a) câu aside dựa trên những gì ĐÃ THẤY trong evidence/visual.
-    (b) không bịa tình tiết không có trong panel (vd thêm nhân vật mới, thêm
-        đòn đánh không có trong visual_event).
-    (c) tần suất hợp lý: 1 cụm aside / frame là chuẩn; ≥3 cụm thì hơi lố,
-        có thể nêu issue "aside hơi dày" nhưng KHÔNG dưới 7 điểm.
+NARRATOR-ASIDE / GEN-Z (CHUẨN MỚI THEO 7814 CÂU TRANSCRIPT):
+- Aside/cà khịa tiết chế: thực tế chỉ 0.7% câu (1/150). Cho phép 1 aside
+  ngắn sau twist hài/face-slap/system. Không thêm sau dialogue nghiêm túc/dài.
+- Embedded judgment gộp vào câu ("quả thực là", "đúng kiểu") ưu tiên hơn aside riêng.
+- ≥3 aside trong 1 frame → max score 7, nêu issue "aside hơi dày".
+- Không dùng slang khi tension cao/cảnh buồn.
 - Cụm cổ phong/tu tiên ("xé toạc", "ngạo nghễ", "căng như dây đàn") cũng
   ĐƯỢC PHÉP, không phải lỗi "lệch ngôn ngữ".
 - Phán xét nhân vật ("tay này đúng kiểu trùm cuối", "cô nàng gan thật sự")
@@ -112,7 +107,7 @@ _REPAIR_SYSTEM_PROMPT = """\
 Bạn là editor sửa narration cho video kể chuyện manhwa 1-LỚP LIỀN MẠCH.
 
 NGUYÊN TẮC SỬA:
-- Output là MỘT đoạn text 1-5 câu, 100-500 ký tự, vừa hiển thị UI vừa TTS đọc.
+- Output là MỘT đoạn text 1-5 câu. Độ dài theo tempo: pause 40-120, normal 60-250, multi-dialogue 80-380 ký tự.
 - KHÔNG marker [Lời dẫn]/[Hệ thống]/[Âm thanh] — paraphrase thành câu narrator kể.
 - KHÔNG pattern "<Tên>:" prefix kiểu chat. Kể dialogue theo style kênh YouTube: <động từ dẫn> ("gằn giọng", "lạnh nhạt đáp", "nhếch môi cười nói", "thầm nhủ") + dấu phẩy + "<nội dung thoại trong dấu nháy>".
 - Bám sát visual_event + OCR đã cho. Cover đầy đủ dialogue/system/SFX (nếu có) bằng cách EMBED inline.
@@ -157,6 +152,7 @@ class CriticTool:
         ocr_text: str = "",
         scene: Any = None,
         rag_block: str = "",
+        director_plan: Any = None,
     ) -> CriticReport:
         hard_issues, soft_issues = self._rule_check(
             text,
@@ -195,6 +191,7 @@ class CriticTool:
             forbidden_names=forbidden_names or [],
             allowed_names=allowed_names or [],
             rag_block=rag_block,
+            director_plan=director_plan,
         )
         passed = score >= self._threshold
         logger.info(
@@ -224,6 +221,7 @@ class CriticTool:
         evidence: Any = None,
         ocr_text: str = "",
         rag_block: str = "",
+        director_plan: Any = None,
     ) -> str:
         """One targeted fix call. Returns original text on failure."""
         instruction_parts = [f"Lỗi cần sửa: {'; '.join(issues)}"] if issues else []
@@ -267,6 +265,22 @@ class CriticTool:
             user_blocks.append(evidence_block)
         if ocr_block:
             user_blocks.append(ocr_block)
+        # DirectorPlan — nhắc Repair bám chỉ đạo cốt truyện khi viết lại
+        if director_plan is not None:
+            dp_parts: list[str] = ["=== DIRECTOR PLAN (bám sát khi sửa) ==="]
+            if getattr(director_plan, "story_function", ""):
+                dp_parts.append(f"Story Function: {director_plan.story_function}")
+            if getattr(director_plan, "beat", ""):
+                dp_parts.append(f"Beat: {director_plan.beat}")
+            if getattr(director_plan, "writer_intent", ""):
+                dp_parts.append(f"Writer Intent: {director_plan.writer_intent}")
+            if getattr(director_plan, "must_keep_ocr", []):
+                dp_parts.append("Must Keep OCR: " + " | ".join(director_plan.must_keep_ocr))
+            if getattr(director_plan, "must_mention", []):
+                dp_parts.append("Must Mention: " + " | ".join(director_plan.must_mention))
+            if getattr(director_plan, "avoid", []):
+                dp_parts.append("Avoid: " + " | ".join(director_plan.avoid))
+            user_blocks.append("\n".join(dp_parts))
         user_blocks.append(f"Hướng dẫn: {instruction}")
         user_blocks.append(f"Câu gốc:\n{text}")
         messages = [
@@ -340,10 +354,19 @@ class CriticTool:
             if name and re.search(rf"\b{re.escape(name)}\b", clean, re.IGNORECASE):
                 hard.append(f"Dùng tên bị cấm: {name}")
 
-        # Narration is now a pure description voice — câu thoại sống ở lớp
-        # ocr_text, không phải narration. Vì vậy không còn check OCR coverage
-        # ở đây; speaker accuracy do AI score chấm.
-        _ = must_include_ocr  # kept for backward signature compatibility
+        # OCR đã nhập vào narration; không được mất text OCR chính.
+        for raw in must_include_ocr:
+            needle = str(raw or "").strip()
+            if not needle or len(needle) < 2:
+                continue
+            # Cho phép paraphrase, nhưng nếu OCR ngắn/thuật ngữ rõ mà biến mất hoàn toàn thì hard fail.
+            compact = re.sub(r"\s+", "", needle.lower())
+            clean_compact = re.sub(r"\s+", "", clean.lower())
+            key_tokens = [tok for tok in re.findall(r"[A-Za-zÀ-ỹ0-9]+", needle) if len(tok) >= 2]
+            token_hits = sum(1 for tok in key_tokens if tok.lower() in clean.lower())
+            if len(compact) <= 24 and compact not in clean_compact and token_hits == 0:
+                hard.append(f"Bỏ sót OCR chính: {needle[:40]}")
+                break
 
         opener = self._detect_opener(clean)
         if opener:
@@ -363,6 +386,7 @@ class CriticTool:
         forbidden_names: list[str] | None = None,
         allowed_names: list[str] | None = None,
         rag_block: str = "",
+        director_plan: Any = None,
     ) -> tuple[float, list[str]]:
         user_blocks: list[str] = []
         # RAG context — Critic sees the same lore Writer received so it can
@@ -463,6 +487,24 @@ class CriticTool:
             user_blocks.append(
                 "OCR raw (đã phân loại — text PHẢI cover hết bằng paraphrase):\n" + ocr_text.strip()
             )
+
+        # Bơm DirectorPlan vào Critic để chấm độ tuân thủ kịch bản
+        if director_plan is not None:
+            dp_parts: list[str] = ["=== DIRECTOR PLAN (chỉ đạo bắt buộc bám) ==="]
+            if getattr(director_plan, "story_function", ""):
+                dp_parts.append(f"Story Function: {director_plan.story_function}")
+            if getattr(director_plan, "beat", ""):
+                dp_parts.append(f"Beat: {director_plan.beat}")
+            if getattr(director_plan, "writer_intent", ""):
+                dp_parts.append(f"Writer Intent: {director_plan.writer_intent}")
+            if getattr(director_plan, "must_keep_ocr", []):
+                dp_parts.append("Must Keep OCR: " + " | ".join(director_plan.must_keep_ocr))
+            if getattr(director_plan, "must_mention", []):
+                dp_parts.append("Must Mention: " + " | ".join(director_plan.must_mention))
+            if getattr(director_plan, "avoid", []):
+                dp_parts.append("Avoid: " + " | ".join(director_plan.avoid))
+            user_blocks.append("\n".join(dp_parts))
+
         user_blocks.append(f"Text cần chấm:\n{text}")
 
         messages = [
@@ -474,9 +516,12 @@ class CriticTool:
                 self._router.complete, messages, profile=self._score_profile
             )
         except ChatError as exc:
-            # Scoring unavailable: pass the text through (rules already cleared).
-            logger.warning("critic_tool.score_failed err=%s -> pass-through", exc)
-            return (self._threshold, [])
+            # Scoring unavailable: do not auto-pass; force repair/review below threshold.
+            logger.warning("critic_tool.score_failed err=%s -> below_threshold", exc)
+            return (
+                max(0.0, float(self._threshold) - 2.0),
+                ["critic_unavailable — cần review lại vì critic backend lỗi"],
+            )
         data = parse_json_object(result.text)
         # Distinguish "model scored low" from "couldn't parse a score". A
         # valid numeric score is trusted. Khi không parse được (model leak

@@ -526,7 +526,7 @@ class NarrationAgent:
                 if cancel_check and cancel_check():
                     logger.info("agent.cancelled mid-scene=%s frame=%d", scene.scene_id, ev.frame_index)
                     return produced
-                surr = [evidence_list[i] for i in (frame_pos-1, frame_pos+1) if 0 <= i < len(evidence_list)]
+                surr = [other for other in evidence_list if other.frame_index != ev.frame_index]
                 result = await self._process_frame(
                     ev,
                     scene=scene,

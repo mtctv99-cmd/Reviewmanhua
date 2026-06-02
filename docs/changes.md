@@ -1307,3 +1307,4 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Fixed `review_pass` context window — was 3 frames before/after, now 15 frames for richer review context.
 - Updated `scene_history` render to 12 (matching `_SCENE_HISTORY_WINDOW`).
 - All call profiles set to `max_tokens=64000` in project `settings.json`; defaults in code remain 80000.
+- gent.py frame loop: surrounding_evidence now passes all other frames in the scene (instead of just 1 before/1 after), giving Writer full scene-level character visibility context.

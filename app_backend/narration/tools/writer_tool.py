@@ -751,10 +751,10 @@ class WriterTool:
         # giúp aside/cà khịa không lệch tone, đại từ continuity chuẩn.
         if previous_frames:
             parts.append("=== 1-3 FRAME TRƯỚC (NGUYÊN VĂN — bám mạch, KHÔNG lặp ý) ===")
-            for idx, prev in enumerate(previous_frames[-5:], start=1):
+            for idx, prev in enumerate(previous_frames[-8:], start=1):
                 txt = (prev or "").strip()
                 if txt:
-                    parts.append(f"  [-{len(previous_frames[-5:]) - idx + 1}] {txt}")
+                    parts.append(f"  [-{len(previous_frames[-8:]) - idx + 1}] {txt}")
         elif previous_tail and previous_tail.strip():
             # Backward-compat: caller cũ chỉ truyền tail.
             parts.append("=== CÂU CUỐI FRAME TRƯỚC (nối mạch) ===")
@@ -867,18 +867,18 @@ class WriterTool:
         # Anti-repeat windows.
         if recent_narrations:
             parts.append("=== NARRATION GẦN ĐÂY (giữ mạch, tránh lặp) ===")
-            for i, n in enumerate(recent_narrations[:10], start=1):
+            for i, n in enumerate(recent_narrations[:15], start=1):
                 parts.append(f"  {i}. {n}")
         if recent_openers:
-            parts.append("OPENER đã dùng (TRÁNH lặp): " + ", ".join(recent_openers[:10]))
+            parts.append("OPENER đã dùng (TRÁNH lặp): " + ", ".join(recent_openers[:15]))
         if recent_connectors:
             parts.append(
                 "CONNECTOR đã dùng (tham khảo, ĐƯỢC PHÉP lặp để giữ mạch — chỉ tránh khi 2 frame liên tiếp lặp y nguyên): "
-                + ", ".join(recent_connectors[:10])
+                + ", ".join(recent_connectors[:15])
             )
         if recent_speakers:
             parts.append(
-                "SPEAKER refs đã dùng (cho pronoun continuity): " + ", ".join(recent_speakers[:6])
+                "SPEAKER refs đã dùng (cho pronoun continuity): " + ", ".join(recent_speakers[:10])
             )
 
         parts.append(

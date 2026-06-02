@@ -1290,3 +1290,8 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Enhanced `registry_block` prompt to include `ROLE` markers (main/antagonist) in every registry entry.
 - Added a "CRITICAL CHARACTER CONTEXT" section to the Vision system prompt: instructs the model to re-identify main characters even under appearance changes (face angle, lighting, injury), prioritizing stable traits like hair, eye shape, weapon, scar, and outfit silhouette.
 - Refactored `CharacterTool._speaker_ref` to use Vision-provided `speaker_ref` as fallback when no registry match exists, eliminating the hardcoded "thanh niên" fallback that caused incorrect pronouns.
+
+## 2026-06-02 - Writer Aside Merge Rule
+- Tightened Writer prompt so dialogue frames use only two parts: concise lead-in with merged tone/commentary + OCR dialogue.
+- Explicitly forbids separate after-dialogue aside/commentary sentences, preventing the previous three-part pattern (lead-in + OCR + aside) that made narration long and inconsistent.
+- Added a regression test asserting the Writer prompt forbids separate asides after dialogue.

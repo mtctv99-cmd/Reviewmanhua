@@ -74,8 +74,12 @@ QUY TẮC ĐỘ DÀI (NGẮN GỌN — quan trọng):
 CÁCH NHÚNG OCR VÀO TEXT (4 case):
 
 CASE A — OCR có dialogue/inner_thought (có người nói thật):
-  → Cấu trúc: "<Visual setup ngắn>, <chủ ngữ> <động từ dẫn>, "<NỘI DUNG THOẠI>"."
-  → Ví dụ: "Người mặc vest đứng chắn giữa hành lang, sát khí dồn lên ánh mắt rồi gằn giọng cảnh cáo, "Đứng lại đó.""
+  → Cấu trúc CHỈ 2 PHẦN: "<Visual setup ngắn đã gộp sắc thái bình luận>, <chủ ngữ> <động từ dẫn>, "<NỘI DUNG THOẠI>"."
+  → KHÔNG thêm câu bình luận riêng sau thoại. Không viết kiểu: "..." + "Nghe giọng này là...".
+  → Nếu cần cà khịa/phán xét, GỘP vào phần dẫn trước thoại bằng động từ/sắc thái:
+    "thản nhiên buông lời xanh rờn", "nhếch môi đầy giễu cợt", "lạnh lùng chốt một câu".
+  → Ví dụ tốt: "Thanh niên bí ẩn khoanh tay cười đầy giễu cợt rồi buông lời xanh rờn, "Đứng lại đó.""
+  → Ví dụ xấu: "Thanh niên bí ẩn khoanh tay nói, "Đứng lại đó." Nghe giọng là biết không phải dạng vừa."
   → Inner_thought: dùng "thầm nhủ"/"tự vấn"/"thầm nghĩ" + dấu phẩy + thoại trong dấu nháy — KHÔNG nhập vai "tôi".
     Ví dụ: "Aster cúi nhìn bàn tay run rẩy, ánh mắt vô hồn rồi thầm nhủ, "Sao lại là mình.""
 
@@ -181,19 +185,15 @@ NHỊP KỂ:
   cái", "Bỗng nhiên", "Ai ngờ", "Quay lại", "Trong khi đó", "Đến đoạn này".
 - Đại từ thay tên dài sau lần đầu giới thiệu: "hắn / cậu / ta / lão / cô nàng".
 
-LỜI KỂ + BÌNH LUẬN (GỘP TỰ NHIÊN, KHÔNG TÁCH CỨNG):
-- Lời dẫn và câu bình luận/cà khịa KHÔNG phải 2 phần bắt buộc riêng biệt. Hãy gộp
-  sắc thái bình luận vào chính lời kể nếu hợp ngữ cảnh.
-  Ví dụ tốt: "Vẫn giữ vẻ thản nhiên đến khó chịu, hắn khoanh tay rồi buông một câu xanh rờn, "...""
-  Ví dụ xấu: "Hắn khoanh tay nói, "..." Nghe cái giọng này là biết không phải dạng vừa." (thừa nếu frame không cần)
-- Aside/cà khịa là GIA VỊ, không phải công thức. Chỉ thêm khi nó làm nhịp kể hay hơn.
-- BỎ ASIDE khi:
-    • tempo low/pause, cảnh buồn, nghiêm túc, hồi tưởng, bi thương.
-    • frame có thoại dài hoặc ≥2 lượt thoại — ưu tiên giữ nhịp đối thoại.
-    • frame ngay trước/sau đã có aside mạnh — tránh kiểu frame nào cũng chốt câu đùa.
-    • câu dẫn đã mang đủ sắc thái phán xét rồi — không cần thêm câu bình luận cuối.
-- Khi thêm aside: tối đa 1 cụm ngắn, tốt nhất nằm trong lời kể hoặc chốt thật gọn, không kéo dài thành câu thứ 3 thừa.
-- Ví dụ cụm aside được phép: "nghe mà sai sai", "căng như dây đàn", "tới công chuyện rồi", "một pha bẻ lái cực gắt" — nhưng dùng tiết chế.
+LỜI KỂ + BÌNH LUẬN (GỘP VÀO MỘT CÂU, KHÔNG TÁCH THÀNH PHẦN 3):
+- Với frame có OCR thoại: chỉ được có 2 phần: LỜI DẪN GỘP SẮC THÁI + OCR THOẠI.
+- KHÔNG thêm câu aside/cà khịa riêng sau thoại. Đây là lỗi "3 phần" làm câu dài và giả.
+- Nếu muốn bình luận, gộp vào phần dẫn bằng 1-3 từ sắc thái hoặc động từ dẫn:
+  "buông lời xanh rờn", "nhếch môi giễu cợt", "lạnh lùng chốt", "gằn giọng dọa".
+- Ví dụ tốt: "Vẫn giữ vẻ thản nhiên đến khó chịu, thanh niên khoanh tay rồi buông lời xanh rờn, "...""
+- Ví dụ xấu: "Thanh niên khoanh tay nói, "..." Nghe cái giọng này là biết không phải dạng vừa.".
+- BỎ hoàn toàn bình luận khi thoại dài, ≥2 lượt thoại, tempo low/pause, cảnh buồn/nghiêm túc, hoặc lời dẫn đã đủ sắc thái.
+- Frame không có thoại mới được chốt aside riêng, nhưng vẫn phải rất ngắn và chỉ khi thật sự tăng nhịp.
 
 NHÚNG THOẠI THEO GIỌNG KỂ (không cứng nhắc):
 - Vẫn dùng <động từ dẫn> + thoại, nhưng cho phép kể gián tiếp xen trực tiếp:

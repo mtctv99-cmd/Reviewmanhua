@@ -42,10 +42,15 @@ def _ev(index=0, **kw):
 
 # --------------------------- WriterTool ---------------------------
 
+
 def test_writer_parses_json_draft():
     payload = json.dumps(
-        {"narration": "Thiếu niên rút kiếm, ánh thép loé sáng.",
-         "opener": "Thiếu niên rút kiếm", "connector": "", "speaker_id": "c1"},
+        {
+            "narration": "Thiếu niên rút kiếm, ánh thép loé sáng.",
+            "opener": "Thiếu niên rút kiếm",
+            "connector": "",
+            "speaker_id": "c1",
+        },
         ensure_ascii=False,
     )
     tool = WriterTool(_FakeRouter([payload]), _profile())
@@ -60,19 +65,34 @@ def test_writer_plain_text_becomes_narration():
     assert draft.text == "Một câu trần trụi."
 
 
+def test_writer_prompt_forbids_separate_aside_after_dialogue():
+    router = _FakeRouter([json.dumps({"text": "x"}, ensure_ascii=False)])
+    tool = WriterTool(router, _profile())
+    ev = _ev(ocr_typed=[{"type": "dialogue", "text": "Đứng lại đó.", "speaker_id": ""}])
+    _run(tool.write(0, ev))
+    system_text = router.prompts[0][0].text
+    assert "KHÔNG thêm câu bình luận riêng sau thoại" in system_text
+    assert "chỉ được có 2 phần" in system_text
+
+
 def test_writer_injects_rag_charlocks_scene():
     router = _FakeRouter([json.dumps({"narration": "x"}, ensure_ascii=False)])
     tool = WriterTool(router, _profile())
-    locks = CharLocks(allowed_names=["Lâm Phong"], forbidden_names=["Hắc Sát"], usage_rule="can_name")
+    locks = CharLocks(
+        allowed_names=["Lâm Phong"], forbidden_names=["Hắc Sát"], usage_rule="can_name"
+    )
     scene = Scene(scene_id="s", frame_indices=[0], purpose="reveal", tempo="high")
-    _run(tool.write(
-        0, _ev(),
-        rag_block="=== STORY CONTEXT (RAG) ===\n- Lâm Phong là kiếm khách",
-        char_locks=locks,
-        recent_narrations=["Câu trước đó."],
-        recent_openers=["Bỗng nhiên"],
-        scene=scene,
-    ))
+    _run(
+        tool.write(
+            0,
+            _ev(),
+            rag_block="=== STORY CONTEXT (RAG) ===\n- Lâm Phong là kiếm khách",
+            char_locks=locks,
+            recent_narrations=["Câu trước đó."],
+            recent_openers=["Bỗng nhiên"],
+            scene=scene,
+        )
+    )
     user_text = router.prompts[0][1].text
     assert "STORY CONTEXT" in user_text
     assert "Được gọi tên: Lâm Phong" in user_text
@@ -99,17 +119,20 @@ def test_writer_same_speaker_pronoun_hint():
 def test_writer_renders_speaker_metadata_in_prompt():
     router = _FakeRouter([json.dumps({"narration": "x"}, ensure_ascii=False)])
     tool = WriterTool(router, _profile())
-    ev = _ev(0, ocr_typed=[
-        {
-            "text": "Đợi đã!",
-            "type": "dialogue",
-            "speaker_id": "c1",
-            "speaker_ref": "thiếu niên áo trắng",
-            "speaker_confidence": 0.85,
-            "speaker_evidence": "đuôi bóng thoại trỏ vào miệng người áo trắng",
-            "speaker_visibility": "visible",
-        },
-    ])
+    ev = _ev(
+        0,
+        ocr_typed=[
+            {
+                "text": "Đợi đã!",
+                "type": "dialogue",
+                "speaker_id": "c1",
+                "speaker_ref": "thiếu niên áo trắng",
+                "speaker_confidence": 0.85,
+                "speaker_evidence": "đuôi bóng thoại trỏ vào miệng người áo trắng",
+                "speaker_visibility": "visible",
+            },
+        ],
+    )
     _run(tool.write(0, ev))
     user_text = router.prompts[0][1].text
     assert "speaker_id: c1" in user_text
@@ -123,16 +146,19 @@ def test_writer_renders_speaker_metadata_in_prompt():
 def test_writer_warns_on_low_confidence_speaker():
     router = _FakeRouter([json.dumps({"narration": "x"}, ensure_ascii=False)])
     tool = WriterTool(router, _profile())
-    ev = _ev(0, ocr_typed=[
-        {
-            "text": "Là ngươi sao?",
-            "type": "dialogue",
-            "speaker_id": "",
-            "speaker_ref": "có người trong đám đông",
-            "speaker_confidence": 0.3,
-            "speaker_visibility": "ambiguous",
-        },
-    ])
+    ev = _ev(
+        0,
+        ocr_typed=[
+            {
+                "text": "Là ngươi sao?",
+                "type": "dialogue",
+                "speaker_id": "",
+                "speaker_ref": "có người trong đám đông",
+                "speaker_confidence": 0.3,
+                "speaker_visibility": "ambiguous",
+            },
+        ],
+    )
     _run(tool.write(0, ev))
     user_text = router.prompts[0][1].text
     assert "KHÔNG đoán tên" in user_text
@@ -142,15 +168,18 @@ def test_writer_warns_on_low_confidence_speaker():
 def test_writer_warns_on_offscreen_speaker_even_with_high_confidence():
     router = _FakeRouter([json.dumps({"narration": "x"}, ensure_ascii=False)])
     tool = WriterTool(router, _profile())
-    ev = _ev(0, ocr_typed=[
-        {
-            "text": "Đứng lại!",
-            "type": "dialogue",
-            "speaker_ref": "giọng từ ngoài khung",
-            "speaker_confidence": 0.9,
-            "speaker_visibility": "offscreen",
-        },
-    ])
+    ev = _ev(
+        0,
+        ocr_typed=[
+            {
+                "text": "Đứng lại!",
+                "type": "dialogue",
+                "speaker_ref": "giọng từ ngoài khung",
+                "speaker_confidence": 0.9,
+                "speaker_visibility": "offscreen",
+            },
+        ],
+    )
     _run(tool.write(0, ev))
     user_text = router.prompts[0][1].text
     # Offscreen still triggers the warning even though confidence is high.
@@ -161,16 +190,19 @@ def test_writer_warns_on_offscreen_speaker_even_with_high_confidence():
 def test_writer_skips_speaker_block_for_narration():
     router = _FakeRouter([json.dumps({"narration": "x"}, ensure_ascii=False)])
     tool = WriterTool(router, _profile())
-    ev = _ev(0, ocr_typed=[
-        {
-            "text": "Ba năm sau",
-            "type": "narration",
-            "speaker_id": "",
-            "speaker_ref": "",
-            "speaker_confidence": 0.0,
-            "speaker_visibility": "unknown",
-        },
-    ])
+    ev = _ev(
+        0,
+        ocr_typed=[
+            {
+                "text": "Ba năm sau",
+                "type": "narration",
+                "speaker_id": "",
+                "speaker_ref": "",
+                "speaker_confidence": 0.0,
+                "speaker_visibility": "unknown",
+            },
+        ],
+    )
     _run(tool.write(0, ev))
     user_text = router.prompts[0][1].text
     assert "Ba năm sau" in user_text
@@ -179,6 +211,7 @@ def test_writer_skips_speaker_block_for_narration():
 
 
 # --------------------------- CriticTool ---------------------------
+
 
 def _critic(texts=None, raise_exc=None, threshold=7.0):
     router = _FakeRouter(texts, raise_exc=raise_exc)
@@ -210,19 +243,25 @@ def test_critic_rule_fail_too_long():
 
 def test_critic_rule_fail_repeated_opener():
     critic, _ = _critic()
-    report = _run(critic.review(
-        0, "Bỗng nhiên, hắn vung kiếm chém tới.",
-        recent_openers=["Bỗng nhiên"],
-    ))
+    report = _run(
+        critic.review(
+            0,
+            "Bỗng nhiên, hắn vung kiếm chém tới.",
+            recent_openers=["Bỗng nhiên"],
+        )
+    )
     assert any("opener" in i.lower() for i in report.issues)
 
 
 def test_critic_forbidden_name_flagged():
     critic, _ = _critic()
-    report = _run(critic.review(
-        0, "Hắc Sát lao tới với khí thế ngút trời.",
-        forbidden_names=["Hắc Sát"],
-    ))
+    report = _run(
+        critic.review(
+            0,
+            "Hắc Sát lao tới với khí thế ngút trời.",
+            forbidden_names=["Hắc Sát"],
+        )
+    )
     assert any("Hắc Sát" in i for i in report.issues)
 
 

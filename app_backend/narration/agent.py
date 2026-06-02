@@ -50,6 +50,8 @@ logger = logging.getLogger("MKStudio.Narration.Agent")
 _RECENT_WINDOW = 45  # narrations/openers/connectors fed back to the writer
 _SCENE_HISTORY_WINDOW = 12  # number of past scenes summarised for continuity
 _SPEAKER_WINDOW = 30  # speaker refs tracked for pronoun continuity
+_WRITER_PREVIOUS_FRAMES_WINDOW = 30  # contiguous frame texts before current frame
+_REVIEW_SURROUNDING_WINDOW = 15  # frame texts before/after review target
 
 
 @dataclass(slots=True)
@@ -552,7 +554,7 @@ class NarrationAgent:
                 pass
 
         # Review pass cuối: lấy frame có needs_review=True hoặc score thấp,
-        # đưa vào Writer.review_rewrite với context 3 frame trước+sau để
+        # đưa vào Writer.review_rewrite với context rộng quanh frame để
         # đánh giá trong bối cảnh tổng thể và viết lại nếu cần.
         if not (cancel_check and cancel_check()):
             await self._review_pass(produced)
@@ -561,7 +563,7 @@ class NarrationAgent:
 
     async def _review_pass(self, produced: list[FrameResult]) -> None:
         """Self-review: với mỗi frame needs_review hoặc score < threshold,
-        đưa narration của 3 frame trước + 3 frame sau làm context, gọi
+        đưa narration của nhiều frame trước + sau làm context, gọi
         Writer.review_rewrite để đánh giá và viết lại nếu chưa đúng.
 
         Cập nhật trực tiếp narration_text của frame trong list produced.
@@ -584,9 +586,10 @@ class NarrationAgent:
         from app_backend.narration.tools.character_tool import CharLocks
 
         for pos, result in candidates:
-            # Lấy 3 frame trước + 3 frame sau (narration text)
-            start = max(0, pos - 3)
-            end = min(len(produced), pos + 4)
+            # Lấy nhiều frame trước + sau (narration text) để review thấy mạch
+            # nhân vật/đại từ rộng hơn, nhất là các frame cần sửa identity.
+            start = max(0, pos - _REVIEW_SURROUNDING_WINDOW)
+            end = min(len(produced), pos + _REVIEW_SURROUNDING_WINDOW + 1)
             surrounding = [produced[i].narration_text for i in range(start, end)]
 
             # Reconstruct minimal Evidence từ FrameResult để Writer có context
@@ -769,7 +772,7 @@ class NarrationAgent:
             last_speaker_ref=self._state.last_speaker_ref,
             last_visual_event=self._state.last_visual_event,
             previous_tail=self._state.last_narration_tail,
-            previous_frames=self._state.recent_narrations[-5:],
+            previous_frames=self._state.recent_narrations[-_WRITER_PREVIOUS_FRAMES_WINDOW:],
             surrounding_evidence=surrounding_evidence,
             is_scene_opener=is_scene_opener,
             brain_block=self._brain_block_writer,

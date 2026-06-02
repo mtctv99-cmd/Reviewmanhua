@@ -1300,3 +1300,10 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Increased Writer's recent narration context from 8 to 10 items and previous-frame context from 3 to 5 items so character identity can be inferred across longer action sequences.
 - Strengthened Vision identity matching for injured/kneeling/lying protagonist cases; main character should not be described as a generic wounded/kneeling person when descriptors match.
 - Added Writer rule preventing generic labels like "người bị thương" for the main character when recent frames establish identity.
+## 2026-06-02 - Wider Context Windows for Writer Identity Stability (64k)
+- Fixed `agent.py`: `previous_frames` was capped at 5 instead of 30, so the writer could not track character identity across long action sequences.
+- Fixed `writer_tool.py` `recent_narrations[:30]` slicing from the oldest end instead of the most recent 30, causing the writer to see stale narration patterns.
+- Fixed same bug for `recent_openers`, `recent_connectors`, `recent_speakers` slices (now all `-30:` / `-20:`).
+- Fixed `review_pass` context window — was 3 frames before/after, now 15 frames for richer review context.
+- Updated `scene_history` render to 12 (matching `_SCENE_HISTORY_WINDOW`).
+- All call profiles set to `max_tokens=64000` in project `settings.json`; defaults in code remain 80000.

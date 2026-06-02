@@ -446,6 +446,7 @@ def _looks_like_leak(text: str) -> bool:
 # 100 ký tự = sàn của câu narration đạt yêu cầu (rule 100-500 ký tự).
 _WRITER_MAX_ATTEMPTS = 3
 _WRITER_MIN_LEN = 60  # mềm hơn rule cứng để không reject câu pause hợp lệ
+_SCENE_HISTORY_RENDER = 12
 
 
 class WriterTool:
@@ -703,7 +704,7 @@ class WriterTool:
         # Prevents the writer from "introducing" the same character/beat twice.
         if scene_history:
             parts.append("=== SCENE HISTORY (đã kể) ===")
-            for line in scene_history[-8:]:
+            for line in scene_history[-_SCENE_HISTORY_RENDER:]:
                 parts.append(f"  • {line}")
 
         # Scene framing.
@@ -867,18 +868,18 @@ class WriterTool:
         # Anti-repeat windows.
         if recent_narrations:
             parts.append("=== NARRATION GẦN ĐÂY (giữ mạch, tránh lặp) ===")
-            for i, n in enumerate(recent_narrations[:30], start=1):
+            for i, n in enumerate(recent_narrations[-30:], start=1):
                 parts.append(f"  {i}. {n}")
         if recent_openers:
-            parts.append("OPENER đã dùng (TRÁNH lặp): " + ", ".join(recent_openers[:30]))
+            parts.append("OPENER đã dùng (TRÁNH lặp): " + ", ".join(recent_openers[-30:]))
         if recent_connectors:
             parts.append(
                 "CONNECTOR đã dùng (tham khảo, ĐƯỢC PHÉP lặp để giữ mạch — chỉ tránh khi 2 frame liên tiếp lặp y nguyên): "
-                + ", ".join(recent_connectors[:30])
+                + ", ".join(recent_connectors[-30:])
             )
         if recent_speakers:
             parts.append(
-                "SPEAKER refs đã dùng (cho pronoun continuity): " + ", ".join(recent_speakers[:20])
+                "SPEAKER refs đã dùng (cho pronoun continuity): " + ", ".join(recent_speakers[-20:])
             )
 
         parts.append(

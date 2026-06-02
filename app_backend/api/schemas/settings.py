@@ -9,7 +9,7 @@ class AgentModelMapping(BaseModel):
 
 
 class MemoryRagSettings(BaseModel):
-    top_k: int = 5
+    top_k: int = 20
 
 
 class NarrationStagePoolSettings(BaseModel):

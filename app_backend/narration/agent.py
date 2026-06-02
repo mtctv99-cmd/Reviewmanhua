@@ -47,11 +47,11 @@ from app_backend.story_brain.packer import for_writer as brain_for_writer
 
 logger = logging.getLogger("MKStudio.Narration.Agent")
 
-_RECENT_WINDOW = 45  # narrations/openers/connectors fed back to the writer
-_SCENE_HISTORY_WINDOW = 12  # number of past scenes summarised for continuity
-_SPEAKER_WINDOW = 30  # speaker refs tracked for pronoun continuity
-_WRITER_PREVIOUS_FRAMES_WINDOW = 30  # contiguous frame texts before current frame
-_REVIEW_SURROUNDING_WINDOW = 15  # frame texts before/after review target
+_RECENT_WINDOW = 500          # ring-buffer size — trimmed by token budget before sending
+_SCENE_HISTORY_WINDOW = 60    # past scenes kept for continuity
+_SPEAKER_WINDOW = 200         # speaker refs for pronoun continuity
+_WRITER_PREVIOUS_FRAMES_WINDOW = 500  # frames before current; budget trims on send
+_REVIEW_SURROUNDING_WINDOW = 50       # frames around a review candidate
 
 
 @dataclass(slots=True)
@@ -714,7 +714,7 @@ class NarrationAgent:
     def _collect_recent_emotions(self) -> list[str]:
         """Last 4 scenes' emotion arc — gives Vision tone continuity hint."""
         out: list[str] = []
-        for memory in self._state.scene_history[-8:]:
+        for memory in self._state.scene_history:
             arc = (memory.emotion_arc or "").strip()
             if arc:
                 out.append(arc)
@@ -773,7 +773,7 @@ class NarrationAgent:
             last_speaker_ref=self._state.last_speaker_ref,
             last_visual_event=self._state.last_visual_event,
             previous_tail=self._state.last_narration_tail,
-            previous_frames=self._state.recent_narrations[-_WRITER_PREVIOUS_FRAMES_WINDOW:],
+            previous_frames=self._state.recent_narrations,
             surrounding_evidence=surrounding_evidence,
             is_scene_opener=is_scene_opener,
             brain_block=self._brain_block_writer,

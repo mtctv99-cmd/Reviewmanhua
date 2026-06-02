@@ -1313,3 +1313,4 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Raised Memory RAG top_k cap from 12 to 40 and frontend default from 5 to 24 so saved settings apply as configured.
 - Wired narration_engine_v3.vision_images_per_call into Agent pre-vision and ScenePlanner scene chunking.
 - Raised narration call-profile token ceiling/defaults from 80k/64k to 120k across backend resolver, settings schema/defaults, frontend AI settings defaults, and local settings.json.
+- Expanded narration context windows and removed fixed writer-side item caps. Writer now packs newest available history within a 480k-character (~120k token rough) prompt budget, trimming only when the budget would be exceeded.

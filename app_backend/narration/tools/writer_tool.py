@@ -446,7 +446,27 @@ def _looks_like_leak(text: str) -> bool:
 # 100 ký tự = sàn của câu narration đạt yêu cầu (rule 100-500 ký tự).
 _WRITER_MAX_ATTEMPTS = 3
 _WRITER_MIN_LEN = 60  # mềm hơn rule cứng để không reject câu pause hợp lệ
-_SCENE_HISTORY_RENDER = 12
+_PROMPT_CHAR_BUDGET = 480_000  # ~120k tokens rough ceiling; trim only if exceeded
+
+def _fit_newest(items: list[str] | None, budget_chars: int = _PROMPT_CHAR_BUDGET) -> list[str]:
+    """Return newest items that fit char budget; no fixed item-count cap."""
+    if not items or budget_chars <= 0:
+        return []
+    out: list[str] = []
+    used = 0
+    for raw in reversed(items):
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        cost = len(text) + 16
+        if out and used + cost > budget_chars:
+            break
+        if cost > budget_chars:
+            text = text[-max(1, budget_chars - 16) :]
+            cost = len(text) + 16
+        out.insert(0, text)
+        used += cost
+    return out
 
 
 class WriterTool:
@@ -691,6 +711,7 @@ class WriterTool:
         brain_block: str = "",
     ) -> list[ChatMessage]:
         parts: list[str] = [_WRITER_FEWSHOTS]
+        _budget = _PROMPT_CHAR_BUDGET
 
         # Story Brain block — L1 (working memory) + L2 (active characters)
         # + L3 (chapter arcs). Đứng trước RAG để model thấy rule + char trước.
@@ -700,12 +721,15 @@ class WriterTool:
         if rag_block.strip():
             parts.append(rag_block.strip())
 
+        _budget = max(0, _PROMPT_CHAR_BUDGET - sum(len(p) for p in parts))
+
         # Scene history — what already happened in earlier scenes of this run.
         # Prevents the writer from "introducing" the same character/beat twice.
         if scene_history:
             parts.append("=== SCENE HISTORY (đã kể) ===")
-            for line in scene_history[-_SCENE_HISTORY_RENDER:]:
+            for line in _fit_newest(scene_history, _budget):
                 parts.append(f"  • {line}")
+            _budget = max(0, _PROMPT_CHAR_BUDGET - sum(len(p) for p in parts))
 
         # Scene framing.
         if scene is not None:
@@ -751,11 +775,11 @@ class WriterTool:
         # giọng kể đang ở mood gì. Hơn hẳn chỉ thấy "câu cuối": context dày
         # giúp aside/cà khịa không lệch tone, đại từ continuity chuẩn.
         if previous_frames:
-            parts.append("=== 1-3 FRAME TRƯỚC (NGUYÊN VĂN — bám mạch, KHÔNG lặp ý) ===")
-            for idx, prev in enumerate(previous_frames[-15:], start=1):
-                txt = (prev or "").strip()
-                if txt:
-                    parts.append(f"  [-{len(previous_frames[-15:]) - idx + 1}] {txt}")
+            parts.append("=== CÁC FRAME TRƯỚC (NGUYÊN VĂN — bám mạch, KHÔNG lặp ý; tự cắt nếu vượt token) ===")
+            fitted = _fit_newest(previous_frames, _budget // 2)
+            for idx, txt in enumerate(fitted, start=1):
+                parts.append(f"  [-{len(fitted) - idx + 1}] {txt}")
+            _budget = max(0, _PROMPT_CHAR_BUDGET - sum(len(p) for p in parts))
         elif previous_tail and previous_tail.strip():
             # Backward-compat: caller cũ chỉ truyền tail.
             parts.append("=== CÂU CUỐI FRAME TRƯỚC (nối mạch) ===")
@@ -868,18 +892,21 @@ class WriterTool:
         # Anti-repeat windows.
         if recent_narrations:
             parts.append("=== NARRATION GẦN ĐÂY (giữ mạch, tránh lặp) ===")
-            for i, n in enumerate(recent_narrations[-30:], start=1):
+            for i, n in enumerate(_fit_newest(recent_narrations, _budget), start=1):
                 parts.append(f"  {i}. {n}")
+            _budget = max(0, _PROMPT_CHAR_BUDGET - sum(len(p) for p in parts))
         if recent_openers:
-            parts.append("OPENER đã dùng (TRÁNH lặp): " + ", ".join(recent_openers[-30:]))
+            parts.append("OPENER đã dùng (TRÁNH lặp): " + ", ".join(_fit_newest(recent_openers, min(_budget, 10_000))))
+            _budget = max(0, _PROMPT_CHAR_BUDGET - sum(len(p) for p in parts))
         if recent_connectors:
             parts.append(
                 "CONNECTOR đã dùng (tham khảo, ĐƯỢC PHÉP lặp để giữ mạch — chỉ tránh khi 2 frame liên tiếp lặp y nguyên): "
-                + ", ".join(recent_connectors[-30:])
+                + ", ".join(_fit_newest(recent_connectors, min(_budget, 10_000)))
             )
+            _budget = max(0, _PROMPT_CHAR_BUDGET - sum(len(p) for p in parts))
         if recent_speakers:
             parts.append(
-                "SPEAKER refs đã dùng (cho pronoun continuity): " + ", ".join(recent_speakers[-20:])
+                "SPEAKER refs đã dùng (cho pronoun continuity): " + ", ".join(_fit_newest(recent_speakers, min(_budget, 5_000)))
             )
 
         parts.append(

@@ -77,13 +77,32 @@ from the frame BEFORE this scene. Use the registry only to MATCH visible
 characters, never to invent characters that are not on the panel.
 
 CRITICAL CHARACTER CONTEXT:
-- The registry marks ROLE: main/nam chính. Treat những cái tên này như các mốc định danh TUYỆT ĐỐI.
-- PROTAGONIST RE-IDENTIFICATION (HIGHEST PRIORITY):
-  - Nếu nhân vật trong panel khớp từ 65% đặc điểm nhận dạng (tóc, dáng, outfit) với Nam chính (main), PHẢI ưu tiên gán registry ID. Không được gọi là "người lạ/bí ẩn" nếu có cơ sở nhận dạng rõ ràng.
-  - Do NOT ignore the main character because of injury, pose (lying down/kneeling), back-view, or simple clothing changes. Match by hair color/style, eye shape, unique weapons, or aura.
-  - Check "recent_characters" (list from previous frames): identity continuity is vital. If the protagonist was present in the last frame, they are highly likely still present.
-  - Do not reduce a registry-matched main character to only a generic descriptor (e.g. "người bị thương"). Keep the registry ID and add state descriptions separately.
-- Nếu không chắc giữa Nam chính và người mới, hãy ưu tiên Nam chính nếu có bất kỳ manh mối visual nào (tóc, outfit) khớp với Registry.
+- The registry marks ROLE: main/nam chính/antagonist. Treat these as strong identity anchors.
+- CHARACTER IDENTIFICATION — 3 TIER SYSTEM (áp dụng cho mọi nhân vật):
+
+  TIER 1 (< 50% khớp đặc điểm visual):
+    → KHÔNG đưa vào characters_visible.
+    → Đưa vào unmatched_candidates với local_ref mô tả ngoại hình (tóc, trang phục, tuổi).
+    → speaker_ref = mô tả ngoại hình tuổi/giới: "thanh niên áo trắng", "ông lão tóc bạc".
+
+  TIER 2 (50%–79% khớp — có cơ sở nhưng chưa chắc):
+    → ĐƯA VÀO characters_visible với registry ID.
+    → speaker_ref = ĐẠI TỪ TUỔI/GIỚI: "thanh niên" / "cậu ta" / "ông lão" / "cô gái".
+    → KHÔNG dùng tên thật trong speaker_ref.
+    → speaker_confidence = 0.5–0.75.
+    → Dùng khi: nhân vật bị thương, quỳ, lưng về phía camera, hoặc thay đổi trang phục nhưng 1-2 đặc điểm chính vẫn khớp (tóc, vũ khí, aura).
+
+  TIER 3 (≥ 80% khớp — chắc chắn):
+    → ĐƯA VÀO characters_visible với registry ID.
+    → speaker_ref = TÊN THẬT hoặc "main" / "nam chính" / "nhà ta" nếu là vai chính.
+    → speaker_confidence = 0.8–1.0.
+    → Dùng khi: nhìn rõ mặt, name tag xác nhận, hoặc ≥3 đặc điểm chính khớp.
+
+- PROTAGONIST CONTINUITY (ưu tiên cao nhất):
+  - Kiểm tra recent_characters: nếu Nam chính xuất hiện frame trước → ưu tiên Tier 2 trở lên cho frame hiện tại kể cả khi bị che khuất 1 phần.
+  - KHÔNG bao giờ gọi Nam chính là "người bí ẩn" / "kẻ lạ" khi đã có ≥2 frame xuất hiện trước đó.
+  - Tóc, aura đặc trưng, vũ khí quen thuộc = manh mối đủ để đưa vào Tier 2.
+  - Bị thương / quỳ / nằm / quay lưng KHÔNG phải lý do hạ xuống Tier 1.
 
 Return ONLY a JSON object of this exact shape (no prose):
 {

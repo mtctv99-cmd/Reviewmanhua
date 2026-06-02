@@ -80,10 +80,11 @@ CRITICAL CHARACTER CONTEXT:
 - The registry marks ROLE: main/nam chính/antagonist. Treat these as strong identity anchors.
 - CHARACTER IDENTIFICATION — 3 TIER SYSTEM (áp dụng cho mọi nhân vật):
 
-  TIER 1 (< 50% khớp đặc điểm visual):
+  TIER 1 (< 50% khớp đặc điểm visual — nhân vật quần chúng hoặc hoàn toàn chưa rõ):
     → KHÔNG đưa vào characters_visible.
-    → Đưa vào unmatched_candidates với local_ref mô tả ngoại hình (tóc, trang phục, tuổi).
-    → speaker_ref = mô tả ngoại hình tuổi/giới: "thanh niên áo trắng", "ông lão tóc bạc".
+    → Đưa vào unmatched_candidates với local_ref mô tả trung lập.
+    → HẠN CHẾ tối đa dùng các từ "người bí ẩn", "kẻ lạ mặt", "người lạ". Thay vào đó, PHẢI gọi bằng các đại từ trung lập dựa trên tuổi/giới: "thanh niên", "ông ta", "cô gái", "cô ta", "ông lão", "người đàn ông". Cách gọi này giữ nhịp tự nhiên và không bao giờ sai.
+    → speaker_ref = mô tả trung lập: "thanh niên áo đen", "ông ta", "cô gái".
 
   TIER 2 (50%–79% khớp — có cơ sở nhưng chưa chắc):
     → ĐƯA VÀO characters_visible với registry ID.

@@ -13,7 +13,7 @@ from typing import Any
 from app_backend.narration.ai.call_profile import CallProfile
 from app_backend.narration.ai.chat_port import ChatMessage
 from app_backend.narration.ai.router import ChatRouter
-from app_backend.narration.models import DirectorPlan, Evidence, Scene
+from app_backend.narration.models import CharLocks, DirectorPlan, Evidence, Scene
 from app_backend.narration.text_utils import parse_json_object
 
 logger = logging.getLogger("MKStudio.Narration.SceneDirector")
@@ -28,6 +28,11 @@ Sau đó, bạn phải đưa ra chỉ đạo sản xuất (DirectorPlan) chi ti�
 
 BẠN KHÔNG ĐƯỢC VIẾT NARRATION HOÀN CHỈNH.
 Bạn chỉ đưa ra chỉ đạo dạng từ khóa/ý chính cực ngắn.
+
+QUY TẮC PHÒNG CHỐNG SPOIL TÊN (Quan trọng):
+- Ở mỗi frame, bạn sẽ được cung cấp Allowed Names (Tên được gọi) và Forbidden Names (Tên cấm gọi).
+- TUYỆT ĐỐI không sử dụng tên thật của nhân vật nằm trong Forbidden Names để chỉ đạo trong field 'beat' và 'must_mention'. Nếu nhân vật bị cấm gọi tên, bạn PHẢI dùng các danh xưng trung lập mô tả ngoại hình/vị trí (ví dụ: "thanh niên áo trắng", "ông lão", "người đàn ông") giống như trong speaker_ref.
+- Việc này để đảm bảo câu chuyện diễn ra bất ngờ và không bị Writer vô ý spoil tên nhân vật trước khi họ tự giới thiệu.
 
 HƯỚNG DẪN ĐỊNH HƯỚNG NHỊP PHIM (story_function & writer_intent):
 - buildup: Khi tension đang tăng nhẹ, chuẩn bị có biến. (Writer intent: câu dồn nén, tập trung hành động chuẩn bị).
@@ -53,6 +58,7 @@ class SceneDirectorTool:
         scene: Scene,
         evidence_list: list[Evidence],
         *,
+        char_locks_map: dict[int, CharLocks] | None = None,
         brain_block: str = "",
         recent_narrations: list[str] | None = None,
     ) -> dict[int, DirectorPlan]:
@@ -81,6 +87,16 @@ class SceneDirectorTool:
             if ev.emotion:
                 ev_parts.append(f"emotion='{ev.emotion}'")
             ev_parts.append(f"tension={ev.scene_tension:.2f} | importance={ev.importance_score:.2f}")
+
+            # Bơm naming policy để Director không spoil tên
+            if char_locks_map and ev.frame_index in char_locks_map:
+                cl = char_locks_map[ev.frame_index]
+                if cl.allowed_names:
+                    ev_parts.append(f"AllowedNames={cl.allowed_names}")
+                if cl.forbidden_names:
+                    ev_parts.append(f"ForbiddenNames={cl.forbidden_names}")
+                if cl.speaker_ref:
+                    ev_parts.append(f"speaker_ref='{cl.speaker_ref}'")
 
             # Đưa OCR vào để Director chỉ định keep
             ocr_texts = []

@@ -564,7 +564,11 @@ class NarrationAgent:
 
             await self._emit_stage(scene_pos, "context", "start")
 
-            # Director pass: sinh DirectorPlan per-frame từ Brain + Evidence
+            # CharacterTool chạy TRƯỚC Director để Director biết naming policy
+            # mà không spoil tên nhân vật chưa được reveal.
+            char_locks = self._character.resolve(scene, evidence_list, self._registry)
+
+            # Director pass: sinh DirectorPlan per-frame từ Brain + Evidence + CharLocks
             # Chạy 1 LLM call/scene trước RAG để Writer không phải tự suy luận plot.
             if self._director is not None:
                 try:
@@ -572,6 +576,7 @@ class NarrationAgent:
                     director_plans = await self._director.direct(
                         scene,
                         evidence_list,
+                        char_locks_map=char_locks,
                         brain_block=brain_director,
                         recent_narrations=self._state.recent_narrations,
                     )
@@ -589,7 +594,6 @@ class NarrationAgent:
             self._scene_rag_block = rag_block
             for ev in evidence_list:
                 frame_rag_blocks[ev.frame_index] = rag_block
-            char_locks = self._character.resolve(scene, evidence_list, self._registry)
 
             await self._emit_stage(scene_pos, "write", "start")
             for frame_pos, ev in enumerate(evidence_list):
@@ -819,11 +823,10 @@ class NarrationAgent:
         return evidence_list
 
     def _collect_recent_characters(self) -> list[str]:
-        """Aggregate character IDs from the last few scenes for Vision hint.
+        """Aggregate character IDs + recent visual states for Vision hint.
 
-        Trả về list dạng "char_id (Nx)" ví dụ "char_vest (5x), crowd_lính (2x)"
-        — Vision dùng để re-identify nhân vật quen. Không gửi visual_event/OCR
-        của scene cũ để tránh bias "thấy như mong đợi".
+        Vision dùng để re-identify nhân vật quen. Trích xuất trạng thái visual
+        gần nhất (quỳ, bị thương, cầm kiếm...) từ core_message/visual_event.
         """
         counts: dict[str, int] = {}
         for memory in self._state.scene_history:
@@ -835,7 +838,33 @@ class NarrationAgent:
             return []
         # Sort theo tần suất xuất hiện giảm dần, chỉ lấy top 8.
         ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
-        return [f"{cid} ({n}x)" for cid, n in ordered]
+
+        out: list[str] = []
+        for cid, n in ordered:
+            # Dò tìm visual state gần nhất của nhân vật này từ history
+            entry = self._registry.get(cid) or {}
+            name = str(entry.get("display_name") or entry.get("character_reference_lock") or cid).strip().lower()
+            rel = entry.get("relationships") or {}
+            aliases = str(rel.get("aliases", "")).strip().lower() if isinstance(rel, dict) else ""
+            names_to_match = [nm for nm in [name] + [a.strip() for a in aliases.split(",")] if len(nm) > 2]
+
+            recent_state = ""
+            for memory in reversed(self._state.scene_history):
+                text_to_search = f"{memory.last_visual_event} | {memory.core_message}".strip()
+                if not text_to_search:
+                    continue
+                text_lower = text_to_search.lower()
+                if any(nm in text_lower for nm in names_to_match):
+                    state_cand = memory.last_visual_event or memory.core_message
+                    if state_cand:
+                        recent_state = state_cand[:120].strip()
+                        break
+
+            if recent_state:
+                out.append(f"{cid} ({n}x, recent state: {recent_state})")
+            else:
+                out.append(f"{cid} ({n}x)")
+        return out
 
     def _collect_recent_emotions(self) -> list[str]:
         """Last 4 scenes' emotion arc — gives Vision tone continuity hint."""
@@ -945,6 +974,7 @@ class NarrationAgent:
                 forbidden_names=char_locks.forbidden_names,
                 allowed_names=char_locks.allowed_names,
                 recent_openers=self._state.recent_openers,
+                recent_narrations=self._state.recent_narrations,
                 evidence=ev,
                 ocr_text=raw_ocr_block,
                 scene=scene,

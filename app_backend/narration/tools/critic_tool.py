@@ -64,10 +64,15 @@ INPUT của bạn gồm:
   - Tempo của scene.
 
 QUY TẮC CHẤM (rubric 0-10):
-  9-10 — TTS-perfect: 1 đoạn liền mạch, mở mạnh, bám sát visual_event và toàn bộ chỉ đạo DIRECTOR PLAN (story_function, must_mention, must_keep_ocr...), đã embed mọi OCR vào câu kể tự nhiên, opener chưa lặp.
+  9-10 — TTS-perfect: 1 đoạn liền mạch, mở mạnh, bám sát visual_event và toàn bộ chỉ đạo DIRECTOR PLAN (story_function, must_mention, must_keep_ocr...), đã embed mọi OCR vào câu kể tự nhiên, opener chưa lặp, KHÔNG lặp ý frame trước.
   7-8  — ổn để chạy: cover đúng visual_event + OCR chính + bám sát tối thiểu 80% chỉ đạo Director Plan, ngữ pháp sạch.
-  5-6  — cần sửa: bỏ sót chỉ đạo chính từ DIRECTOR PLAN (ví dụ Director yêu cầu climax nhưng viết thành setup, hoặc bỏ qua must_mention, avoid), bỏ sót dialogue/system/SFX quan trọng, hoặc tả lệch visual.
-  3-4  — lỗi nặng: paraphrase sai ý OCR, vi phạm quy tắc avoid rõ rệt của Director.
+  5-6  — cần sửa: bỏ sót chỉ đạo chính từ DIRECTOR PLAN (ví dụ Director yêu cầu climax nhưng viết thành setup, hoặc bỏ qua must_mention, avoid), bỏ sót dialogue/system/SFX quan trọng, hoặc tả lệch visual, hoặc LẶP Ý frame trước (cùng beat nhưng không thêm thông tin mới).
+  3-4  — lỗi nặng: paraphrase sai ý OCR, vi phạm quy tắc avoid rõ rệt của Director, lặp nguyên văn câu trước.
+
+PHÁT HIỆN LẶP Ý:
+- So sánh text với RECENT NARRATION (3 frame trước) được cung cấp.
+- Nếu text mô tả cùng hành động/cảm xúc/beat mà frame trước đã kể mà KHÔNG thêm thông tin mới (góc nhìn mới, hệ quả, phản ứng) → hạ xuống 5-6 điểm, issue: "lặp ý frame trước: <mô tả điểm lặp>".
+- Nếu lặp nguyên câu/cụm từ chính → hạ xuống 3-4 điểm.
   0-2  — không dùng được: CJK/Hangul, mở câu bằng dấu, cụm khung sườn ("Trong ảnh", "Khung này"), suy diễn sai người nói/hành động.
 
 LƯU Ý QUAN TRỌNG:
@@ -148,6 +153,7 @@ class CriticTool:
         allowed_names: list[str] | None = None,
         must_include_ocr: list[str] | None = None,
         recent_openers: list[str] | None = None,
+        recent_narrations: list[str] | None = None,
         evidence: Any = None,
         ocr_text: str = "",
         scene: Any = None,
@@ -192,6 +198,7 @@ class CriticTool:
             allowed_names=allowed_names or [],
             rag_block=rag_block,
             director_plan=director_plan,
+            recent_narrations=recent_narrations,
         )
         passed = score >= self._threshold
         logger.info(
@@ -387,6 +394,7 @@ class CriticTool:
         allowed_names: list[str] | None = None,
         rag_block: str = "",
         director_plan: Any = None,
+        recent_narrations: list[str] | None = None,
     ) -> tuple[float, list[str]]:
         user_blocks: list[str] = []
         # RAG context — Critic sees the same lore Writer received so it can
@@ -487,6 +495,16 @@ class CriticTool:
             user_blocks.append(
                 "OCR raw (đã phân loại — text PHẢI cover hết bằng paraphrase):\n" + ocr_text.strip()
             )
+
+        # Recent narrations — Critic dùng để bắt lặp ý, không chỉ lặp opener.
+        if recent_narrations:
+            recent_lines = ["=== RECENT NARRATION (bắt lặp ý, không lặp beat) ==="]
+            for n in recent_narrations[-3:]:
+                clean = str(n or "").strip()
+                if clean:
+                    recent_lines.append(f"- {clean[:260]}")
+            if len(recent_lines) > 1:
+                user_blocks.append("\n".join(recent_lines))
 
         # Bơm DirectorPlan vào Critic để chấm độ tuân thủ kịch bản
         if director_plan is not None:

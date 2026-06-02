@@ -61,6 +61,7 @@ QUY TẮC NHÂN VẬT:
 - Nếu không rõ người mới hay cũ → dùng đại từ chứ không tả lại ngoại hình.
 - Nếu OCR gọi "hắn"/"gã"/"tên kia" mà không xác nhận được ID: KHÔNG đoán tên.
 - Nếu speaker dialogue confidence < 0.7 hoặc visibility = ambiguous/offscreen: dùng "một giọng nói"/"giọng từ ngoài khung"/"đám người", KHÔNG đoán tên.
+- KHÔNG gọi main/nam chính là "người bị thương", "người quỳ", "kẻ lạ" nếu nhân vật đó đã xuất hiện ở các frame gần đây (xem NARRATION GẦN ĐÂY). Người quỳ gối trong hố nứt vẫn LÀ main chính, không phải "người bị thương".
 
 QUY TẮC ĐỘ DÀI (NGẮN GỌN — quan trọng):
 - CỰC NGẮN: 1-3 câu, 40-250 ký tự. Ưu tiên gọn nhất có thể. Nếu OCR narration_box dài đủ ý → ghi nguyên văn, KHÔNG thêm lời dẫn nữa.
@@ -750,10 +751,10 @@ class WriterTool:
         # giúp aside/cà khịa không lệch tone, đại từ continuity chuẩn.
         if previous_frames:
             parts.append("=== 1-3 FRAME TRƯỚC (NGUYÊN VĂN — bám mạch, KHÔNG lặp ý) ===")
-            for idx, prev in enumerate(previous_frames[-3:], start=1):
+            for idx, prev in enumerate(previous_frames[-5:], start=1):
                 txt = (prev or "").strip()
                 if txt:
-                    parts.append(f"  [-{len(previous_frames[-3:]) - idx + 1}] {txt}")
+                    parts.append(f"  [-{len(previous_frames[-5:]) - idx + 1}] {txt}")
         elif previous_tail and previous_tail.strip():
             # Backward-compat: caller cũ chỉ truyền tail.
             parts.append("=== CÂU CUỐI FRAME TRƯỚC (nối mạch) ===")
@@ -866,14 +867,14 @@ class WriterTool:
         # Anti-repeat windows.
         if recent_narrations:
             parts.append("=== NARRATION GẦN ĐÂY (giữ mạch, tránh lặp) ===")
-            for i, n in enumerate(recent_narrations[:8], start=1):
+            for i, n in enumerate(recent_narrations[:10], start=1):
                 parts.append(f"  {i}. {n}")
         if recent_openers:
-            parts.append("OPENER đã dùng (TRÁNH lặp): " + ", ".join(recent_openers[:8]))
+            parts.append("OPENER đã dùng (TRÁNH lặp): " + ", ".join(recent_openers[:10]))
         if recent_connectors:
             parts.append(
                 "CONNECTOR đã dùng (tham khảo, ĐƯỢC PHÉP lặp để giữ mạch — chỉ tránh khi 2 frame liên tiếp lặp y nguyên): "
-                + ", ".join(recent_connectors[:8])
+                + ", ".join(recent_connectors[:10])
             )
         if recent_speakers:
             parts.append(

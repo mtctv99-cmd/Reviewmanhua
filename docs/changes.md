@@ -1295,3 +1295,8 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Tightened Writer prompt so dialogue frames use only two parts: concise lead-in with merged tone/commentary + OCR dialogue.
 - Explicitly forbids separate after-dialogue aside/commentary sentences, preventing the previous three-part pattern (lead-in + OCR + aside) that made narration long and inconsistent.
 - Added a regression test asserting the Writer prompt forbids separate asides after dialogue.
+
+## 2026-06-02 - Identity Continuity and Longer Recent Context
+- Increased Writer's recent narration context from 8 to 10 items and previous-frame context from 3 to 5 items so character identity can be inferred across longer action sequences.
+- Strengthened Vision identity matching for injured/kneeling/lying protagonist cases; main character should not be described as a generic wounded/kneeling person when descriptors match.
+- Added Writer rule preventing generic labels like "người bị thương" for the main character when recent frames establish identity.

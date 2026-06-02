@@ -47,7 +47,7 @@ from app_backend.story_brain.packer import for_writer as brain_for_writer
 
 logger = logging.getLogger("MKStudio.Narration.Agent")
 
-_RECENT_WINDOW = 12  # narrations/openers/connectors fed back to the writer
+_RECENT_WINDOW = 15  # narrations/openers/connectors fed back to the writer
 _SCENE_HISTORY_WINDOW = 6  # number of past scenes summarised for continuity
 _SPEAKER_WINDOW = 8  # speaker refs tracked for pronoun continuity
 
@@ -769,7 +769,7 @@ class NarrationAgent:
             last_speaker_ref=self._state.last_speaker_ref,
             last_visual_event=self._state.last_visual_event,
             previous_tail=self._state.last_narration_tail,
-            previous_frames=self._state.recent_narrations[-3:],
+            previous_frames=self._state.recent_narrations[-5:],
             surrounding_evidence=surrounding_evidence,
             is_scene_opener=is_scene_opener,
             brain_block=self._brain_block_writer,

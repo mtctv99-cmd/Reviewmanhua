@@ -37,11 +37,11 @@ export function resolveToolTitle(toolId: string, toolsList: ToolItem[]): string 
  * default; the others go through the OpenAI-compatible provider.
  */
 export const DEFAULT_CALL_PROFILES: Record<NarrationCallSite, NarrationCallProfile> = {
-  scene_plan: { backend: "provider", model: "", temperature: 0.2, max_tokens: 80000, fallback: ["copilot"] },
-  vision: { backend: "copilot", model: "copilot", temperature: 0.3, max_tokens: 80000, fallback: ["provider"] },
-  writer: { backend: "provider", model: "", temperature: 0.55, max_tokens: 80000, fallback: ["copilot"] },
-  critic: { backend: "provider", model: "", temperature: 0.0, max_tokens: 80000, fallback: ["copilot"] },
-  repair: { backend: "provider", model: "", temperature: 0.5, max_tokens: 80000, fallback: ["copilot"] },
+  scene_plan: { backend: "provider", model: "", temperature: 0.2, max_tokens: 120000, fallback: ["copilot"] },
+  vision: { backend: "copilot", model: "copilot", temperature: 0.3, max_tokens: 120000, fallback: ["provider"] },
+  writer: { backend: "provider", model: "", temperature: 0.55, max_tokens: 120000, fallback: ["copilot"] },
+  critic: { backend: "provider", model: "", temperature: 0.0, max_tokens: 120000, fallback: ["copilot"] },
+  repair: { backend: "provider", model: "", temperature: 0.5, max_tokens: 120000, fallback: ["copilot"] },
 };
 
 export const EMPTY_NARRATION_ENGINE_V3: NarrationEngineV3Settings = {

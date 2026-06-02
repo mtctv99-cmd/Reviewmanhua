@@ -25,21 +25,51 @@ from app_backend.narration.ai.call_profile import (
 # max_tokens được nâng lên 80k cho tất cả site theo yêu cầu — model có chỗ
 # thở khi prompt dài (few-shot Writer + scene history + evidence). Provider
 # nào không hỗ trợ context đó sẽ tự clamp xuống mức của nó, không vỡ flow.
-_MAX_TOKENS_DEFAULT = 80000
+_MAX_TOKENS_DEFAULT = 120000
 
 _DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
-    "scene_plan": {"backend": "provider", "model": "", "temperature": 0.2,
-                   "max_tokens": _MAX_TOKENS_DEFAULT, "fallback": ["copilot"]},
-    "vision":     {"backend": "copilot", "model": "copilot", "temperature": 0.3,
-                   "max_tokens": _MAX_TOKENS_DEFAULT, "fallback": ["provider"]},
-    "summary":    {"backend": "provider", "model": "", "temperature": 0.2,
-                   "max_tokens": _MAX_TOKENS_DEFAULT, "fallback": ["copilot"]},
-    "writer":     {"backend": "provider", "model": "", "temperature": 0.55,
-                   "max_tokens": _MAX_TOKENS_DEFAULT, "fallback": ["copilot"]},
-    "critic":     {"backend": "provider", "model": "", "temperature": 0.0,
-                   "max_tokens": _MAX_TOKENS_DEFAULT, "fallback": []},
-    "repair":     {"backend": "provider", "model": "", "temperature": 0.5,
-                   "max_tokens": _MAX_TOKENS_DEFAULT, "fallback": ["copilot"]},
+    "scene_plan": {
+        "backend": "provider",
+        "model": "",
+        "temperature": 0.2,
+        "max_tokens": _MAX_TOKENS_DEFAULT,
+        "fallback": ["copilot"],
+    },
+    "vision": {
+        "backend": "copilot",
+        "model": "copilot",
+        "temperature": 0.3,
+        "max_tokens": _MAX_TOKENS_DEFAULT,
+        "fallback": ["provider"],
+    },
+    "summary": {
+        "backend": "provider",
+        "model": "",
+        "temperature": 0.2,
+        "max_tokens": _MAX_TOKENS_DEFAULT,
+        "fallback": ["copilot"],
+    },
+    "writer": {
+        "backend": "provider",
+        "model": "",
+        "temperature": 0.55,
+        "max_tokens": _MAX_TOKENS_DEFAULT,
+        "fallback": ["copilot"],
+    },
+    "critic": {
+        "backend": "provider",
+        "model": "",
+        "temperature": 0.0,
+        "max_tokens": _MAX_TOKENS_DEFAULT,
+        "fallback": [],
+    },
+    "repair": {
+        "backend": "provider",
+        "model": "",
+        "temperature": 0.5,
+        "max_tokens": _MAX_TOKENS_DEFAULT,
+        "fallback": ["copilot"],
+    },
 }
 
 _VALID_BACKENDS = {BACKEND_COPILOT, BACKEND_PROVIDER, BACKEND_AUTO}
@@ -108,7 +138,11 @@ def _migrate_from_stage_pools(ai_settings: dict[str, Any]) -> dict[str, dict[str
         if site not in CALL_SITES:
             continue
         provider_label = str(pool.get("provider") or "").strip().lower()
-        backend = BACKEND_COPILOT if provider_label in {"", "copilot", "builtin_copilot"} else BACKEND_PROVIDER
+        backend = (
+            BACKEND_COPILOT
+            if provider_label in {"", "copilot", "builtin_copilot"}
+            else BACKEND_PROVIDER
+        )
         migrated[site] = {"backend": backend, "model": str(pool.get("model") or "").strip()}
     return migrated
 

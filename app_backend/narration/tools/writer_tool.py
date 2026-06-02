@@ -39,6 +39,7 @@ QUY TẮC TỔNG:
 - KHÔNG markdown, không emoji, không ký tự lạ, không ký tự CJK/Hangul.
 - KHÔNG mở đầu bằng "Khung này", "Khung hình", "Cảnh chuyển sang", "Cảnh này", "Trong frame", "Trong ảnh".
 - KHÔNG dùng từ cấm: "nhân vật chính", "nam chính", "nữ chính", "OCR", "Frame", "khung hình", "trong ảnh".
+- VIẾT CỰC GỌN: Chỉ giữ hành động chính + thoại. Bỏ mọi từ đệm, tả cảnh phụ.
 - KHÔNG tự gán vai chính/phản diện. Chỉ dùng tên trong "Được gọi tên".
 - KHÔNG lặp ý câu trước (xem "NARRATION GẦN ĐÂY"); nếu trùng evidence, đẩy góc nhìn mới (chi tiết phụ, phản ứng, hệ quả) thay vì viết lại.
 
@@ -62,7 +63,7 @@ QUY TẮC NHÂN VẬT:
 - Nếu speaker dialogue confidence < 0.7 hoặc visibility = ambiguous/offscreen: dùng "một giọng nói"/"giọng từ ngoài khung"/"đám người", KHÔNG đoán tên.
 
 QUY TẮC ĐỘ DÀI (NGẮN GỌN — quan trọng):
-- Độ dài để model tự quyết theo ngữ cảnh. Ưu tiên ngắn gọn tự nhiên, không cắt máy móc theo số ký tự.
+- CỰC NGẮN: 1-3 câu, 40-250 ký tự. Ưu tiên gọn nhất có thể. Nếu OCR narration_box dài đủ ý → ghi nguyên văn, KHÔNG thêm lời dẫn nữa.
 - Viết tự nhiên, đúng chất kể chuyện. Không văn hoa quá mức, không tả lan man. Ưu tiên đi thẳng vào hành động/chất liệu của frame.
 - Mỗi câu 1 ý — không nhồi mệnh đề phụ. Cắt câu dài bằng dấu chấm, không dùng "rồi"/"và"/"thì" liên hoàn.
 - Aside/cà khịa: chỉ thêm khi hợp ngữ cảnh; bỏ nếu frame đã đủ ý hoặc thoại đang nặng.
@@ -112,15 +113,13 @@ CASE B — OCR là narration_box (lời dẫn của tác giả, không có dialo
         phản công hiện lên trong tâm trí kẻ đối diện." (bỏ tên + suy diễn)
       ✓ ĐÚNG OCR "Sau ba năm," → "Sau ba năm rời xa giới tu hành, hắn lặng
         lẽ trở về với khói bụi vẫn còn chưa tan."
-  → DÀI (> 50 ký tự):
-      VIẾT LẠI cho mượt TTS, GIỮ NGUYÊN Ý + THUẬT NGỮ CHÍNH (tên hội, tên
-      kỹ năng, danh hiệu, tên nhân vật), không thêm cảnh không có trong
-      visual.
-      ✓ ĐÚNG OCR "Hắn chỉ dựa vào ma pháp cấp thấp nhất Tử Linh Thuật, đã
-        trở thành thợ săn cấp SSS." → "Chỉ với ma pháp cấp thấp nhất là
-        Tử Linh Thuật, hắn vươn lên thành thợ săn cấp SSS đứng top năm
-        toàn cầu."
-      ✗ SAI bỏ "Tử Linh Thuật" hoặc "SSS" — đây là thuật ngữ khóa, BẮT BUỘC giữ.
+  → DÀI (≥ 80 ký tự, đã đầy đủ ý):
+      Ghi NGUYÊN VĂN OCR — KHÔNG cần thêm lời dẫn. Chỉ polish nhẹ cho TTS (dấu, xuống dòng).
+      ✓ ĐÚNG: "Hắn chỉ dựa vào ma pháp cấp thấp nhất Tử Linh Thuật, đã
+        trở thành thợ săn cấp SSS." → GIỮ NGUYÊN câu đó.
+  → DÀI NHƯNG THIẾU (≥ 50 ký tự, chưa đủ ý):
+      Viết lại gọn, bám visual, GIỮ NGUYÊN thuật ngữ chính.
+      ✗ SAI bỏ "Tử Linh Thuật" hoặc "SSS" — BẮT BUỘC giữ.
 
 CASE C — OCR là system / sound_effect (không có dialogue, không có narration_box):
   → System: paraphrase thành câu narrator dẫn, KHÔNG để chữ "Hệ thống" trừ khi nội dung thật sự là thông báo game.
@@ -883,7 +882,7 @@ class WriterTool:
 
         parts.append(
             "=== RÀNG BUỘC ===\n"
-            "- text: 1 đoạn liền mạch DUY NHẤT. Viết tự nhiên súc tích, đủ ý frame — model tự cân nhắc độ dài.\n"
+            "- text: 1 đoạn cực ngắn (1-3 câu, 40-250 ký tự). Nếu OCR narration_box dài đủ ý → dùng nguyên.\n"
             "- Giữ nguyên OCR/thoại/tên chính. Chỉ rút gọn phần lời dẫn nếu thừa.\n"
             "- KHÔNG marker [Lời dẫn]/[Hệ thống]/[Âm thanh] — paraphrase thành câu narrator kể.\n"
             "- KHÔNG '<Tên>:' prefix kiểu chat. Style chuẩn cho dialogue/inner_thought:\n"

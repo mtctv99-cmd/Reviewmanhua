@@ -1308,3 +1308,4 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Updated `scene_history` render to 12 (matching `_SCENE_HISTORY_WINDOW`).
 - All call profiles set to `max_tokens=64000` in project `settings.json`; defaults in code remain 80000.
 - gent.py frame loop: surrounding_evidence now passes all other frames in the scene (instead of just 1 before/1 after), giving Writer full scene-level character visibility context.
+- Added provider prompt-size diagnostics: `text_chars`, `approx_text_tokens`, `image_count`, and `image_data_url_chars` so proxy token logs can be compared against the exact payload MK Studio sends.

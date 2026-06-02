@@ -90,6 +90,45 @@ def _to_openai_messages(messages: list[ChatMessage], *, inline_images: bool) -> 
         out.append({"role": m.role, "content": content})
     return out
 
+def _payload_prompt_stats(messages: list[dict]) -> dict[str, int]:
+    """Lightweight prompt stats for debugging proxy token accounting.
+
+    ``text_chars`` excludes image data URLs. ``image_data_url_chars`` is the
+    raw base64 payload length if images are inlined for provider vision fallback.
+    """
+    text_chars = 0
+    image_count = 0
+    image_data_url_chars = 0
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, str):
+            text_chars += len(content)
+            continue
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            part_type = str(part.get("type") or "").strip().lower()
+            if part_type == "text":
+                text_chars += len(str(part.get("text") or ""))
+                continue
+            if part_type != "image_url":
+                continue
+            image_count += 1
+            image_url = part.get("image_url")
+            if isinstance(image_url, dict):
+                image_url = image_url.get("url")
+            url = str(image_url or "")
+            if url.startswith("data:"):
+                image_data_url_chars += len(url)
+    return {
+        "text_chars": text_chars,
+        "approx_text_tokens": max(1, text_chars // 4) if text_chars else 0,
+        "image_count": image_count,
+        "image_data_url_chars": image_data_url_chars,
+    }
+
 
 class ProviderChatAdapter:
     """Wraps OpenAICompatibleClient (OpenAI/Gemini/Ollama)."""
@@ -102,9 +141,17 @@ class ProviderChatAdapter:
     # Conservative — false positives only cost a slightly larger ceiling
     # (the API still bills only what the model actually produced).
     _REASONING_MARKERS = (
-        "gemini-3", "gemini-pro", "gemini-3.1", "gemini-3.5",
-        "thinking", "reasoning", "agentic",
-        "gpt-5", "o1-", "o3-", "o4-",
+        "gemini-3",
+        "gemini-pro",
+        "gemini-3.1",
+        "gemini-3.5",
+        "thinking",
+        "reasoning",
+        "agentic",
+        "gpt-5",
+        "o1-",
+        "o3-",
+        "o4-",
     )
     # Floor for known reasoning models — small reasoning floors burn the
     # whole budget on the hidden trace and never reach the writer.
@@ -158,9 +205,17 @@ class ProviderChatAdapter:
                 backend=self.name,
             )
         effective_max_tokens = self._resolve_max_tokens(chosen_model, profile.max_tokens)
+        prompt_stats = _payload_prompt_stats(payload_messages)
         logger.info(
-            "provider_adapter.call call_site=%s model=%r temperature=%s max_tokens=%s",
-            profile.call_site, chosen_model, profile.temperature, effective_max_tokens,
+            "provider_adapter.call call_site=%s model=%r temperature=%s max_tokens=%s text_chars=%s approx_text_tokens=%s image_count=%s image_data_url_chars=%s",
+            profile.call_site,
+            chosen_model,
+            profile.temperature,
+            effective_max_tokens,
+            prompt_stats["text_chars"],
+            prompt_stats["approx_text_tokens"],
+            prompt_stats["image_count"],
+            prompt_stats["image_data_url_chars"],
         )
         try:
             raw = self._client.chat_completion(

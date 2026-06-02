@@ -6,7 +6,7 @@ import json
 from app_backend.narration.ai.call_profile import CallProfile
 from app_backend.narration.ai.chat_port import ChatError, ChatResult
 from app_backend.narration.models import FrameRef
-from app_backend.narration.tools.scene_planner import MAX_SCENE_FRAMES, ScenePlanner
+from app_backend.narration.tools.scene_planner import DEFAULT_MAX_SCENE_FRAMES, ScenePlanner
 
 
 class _FakeRouter:
@@ -52,15 +52,17 @@ def test_no_router_uses_rule_based():
     scenes = _run(planner.plan(_frames(7)))
     # 7 frames -> two rule-based scenes of <=5.
     assert len(scenes) == 2
-    assert all(len(s.frame_indices) <= MAX_SCENE_FRAMES for s in scenes)
+    assert all(len(s.frame_indices) <= DEFAULT_MAX_SCENE_FRAMES for s in scenes)
     assert [i for s in scenes for i in s.frame_indices] == list(range(7))
 
 
 def test_ai_plan_parsed_and_sorted():
-    payload = _payload([
-        {"frame_indices": [3, 4], "purpose": "reveal", "tempo": "high"},
-        {"frame_indices": [0, 1, 2], "purpose": "setup", "tempo": "medium"},
-    ])
+    payload = _payload(
+        [
+            {"frame_indices": [3, 4], "purpose": "reveal", "tempo": "high"},
+            {"frame_indices": [0, 1, 2], "purpose": "setup", "tempo": "medium"},
+        ]
+    )
     planner = ScenePlanner(_FakeRouter(text=payload), _profile())
     scenes = _run(planner.plan(_frames(5)))
     assert [s.frame_indices for s in scenes] == [[0, 1, 2], [3, 4]]
@@ -77,12 +79,14 @@ def test_ai_dropped_frames_recovered():
 
 
 def test_oversized_ai_scene_is_split():
-    payload = _payload([
-        {"frame_indices": [0, 1, 2, 3, 4, 5, 6], "purpose": "impact", "tempo": "high"},
-    ])
+    payload = _payload(
+        [
+            {"frame_indices": [0, 1, 2, 3, 4, 5, 6], "purpose": "impact", "tempo": "high"},
+        ]
+    )
     planner = ScenePlanner(_FakeRouter(text=payload), _profile())
     scenes = _run(planner.plan(_frames(7)))
-    assert all(len(s.frame_indices) <= MAX_SCENE_FRAMES for s in scenes)
+    assert all(len(s.frame_indices) <= DEFAULT_MAX_SCENE_FRAMES for s in scenes)
     covered = sorted(i for s in scenes for i in s.frame_indices)
     assert covered == list(range(7))
 
@@ -95,9 +99,11 @@ def test_ai_error_falls_back_to_rule_based():
 
 
 def test_invalid_purpose_and_tempo_defaulted():
-    payload = _payload([
-        {"frame_indices": [0, 1], "purpose": "nonsense", "tempo": "warp"},
-    ])
+    payload = _payload(
+        [
+            {"frame_indices": [0, 1], "purpose": "nonsense", "tempo": "warp"},
+        ]
+    )
     planner = ScenePlanner(_FakeRouter(text=payload), _profile())
     scenes = _run(planner.plan(_frames(2)))
     assert scenes[0].purpose == "setup"

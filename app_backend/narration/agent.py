@@ -62,6 +62,7 @@ class AgentConfig:
     max_critic_rounds: int = 3
     rag_top_k: int = 6
     rag_deep_top_k: int = 10
+    vision_images_per_call: int = 5
     vision_revision_d1: bool = True  # D1: re-vision thin frames single-image
     story_id: str = ""
 
@@ -424,8 +425,8 @@ class NarrationAgent:
 
         # Dual pipeline: chạy Scene Plan + Vision scene đầu song song
         # Vision scene đầu dùng analyze_frames (không cần Scene), Plan xong sẽ align
-        MAX_BATCH = 5
-        pre_frames = frames[:MAX_BATCH]
+        max_vision_batch = max(1, min(5, int(self._cfg.vision_images_per_call or 5)))
+        pre_frames = frames[:max_vision_batch]
         vision_pipeline: asyncio.Task | None = None
         plan_pipeline: asyncio.Task | None = None
 

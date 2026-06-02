@@ -43,7 +43,7 @@ class CallProfileSettings(BaseModel):
     backend: str = "provider"
     model: str = ""
     temperature: float = 0.0
-    max_tokens: int = 600
+    max_tokens: int = 80000
     fallback: List[str] = Field(default_factory=list)
 
 

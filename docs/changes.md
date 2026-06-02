@@ -1309,3 +1309,6 @@ Keep entries short. Append one dated section whenever logic or features change.
 - All call profiles set to `max_tokens=64000` in project `settings.json`; defaults in code remain 80000.
 - gent.py frame loop: surrounding_evidence now passes all other frames in the scene (instead of just 1 before/1 after), giving Writer full scene-level character visibility context.
 - Added provider prompt-size diagnostics: `text_chars`, `approx_text_tokens`, `image_count`, and `image_data_url_chars` so proxy token logs can be compared against the exact payload MK Studio sends.
+- Fixed AI settings defaults across backend schema/core settings/frontend: call profile max_tokens now default to 80000 instead of legacy low ceilings.
+- Raised Memory RAG top_k cap from 12 to 40 and frontend default from 5 to 24 so saved settings apply as configured.
+- Wired narration_engine_v3.vision_images_per_call into Agent pre-vision and ScenePlanner scene chunking.

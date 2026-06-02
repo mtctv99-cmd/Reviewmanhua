@@ -37,11 +37,11 @@ export function resolveToolTitle(toolId: string, toolsList: ToolItem[]): string 
  * default; the others go through the OpenAI-compatible provider.
  */
 export const DEFAULT_CALL_PROFILES: Record<NarrationCallSite, NarrationCallProfile> = {
-  scene_plan: { backend: "provider", model: "", temperature: 0.2, max_tokens: 1200, fallback: ["copilot"] },
-  vision: { backend: "copilot", model: "copilot", temperature: 0.3, max_tokens: 1500, fallback: ["provider"] },
-  writer: { backend: "provider", model: "", temperature: 0.55, max_tokens: 600, fallback: ["copilot"] },
-  critic: { backend: "provider", model: "", temperature: 0.0, max_tokens: 400, fallback: [] },
-  repair: { backend: "provider", model: "", temperature: 0.5, max_tokens: 400, fallback: ["copilot"] },
+  scene_plan: { backend: "provider", model: "", temperature: 0.2, max_tokens: 80000, fallback: ["copilot"] },
+  vision: { backend: "copilot", model: "copilot", temperature: 0.3, max_tokens: 80000, fallback: ["provider"] },
+  writer: { backend: "provider", model: "", temperature: 0.55, max_tokens: 80000, fallback: ["copilot"] },
+  critic: { backend: "provider", model: "", temperature: 0.0, max_tokens: 80000, fallback: ["copilot"] },
+  repair: { backend: "provider", model: "", temperature: 0.5, max_tokens: 80000, fallback: ["copilot"] },
 };
 
 export const EMPTY_NARRATION_ENGINE_V3: NarrationEngineV3Settings = {
@@ -49,7 +49,7 @@ export const EMPTY_NARRATION_ENGINE_V3: NarrationEngineV3Settings = {
   critic_threshold: 7.0,
   critic_rounds: 3,
   vision_images_per_call: 5,
-  rag: { enabled: true, top_k: 6, deep_top_k: 10, per_scene: true },
+  rag: { enabled: true, top_k: 24, deep_top_k: 40, per_scene: true },
   call_profiles: { ...DEFAULT_CALL_PROFILES },
 };
 
@@ -64,7 +64,7 @@ export const EMPTY_AI_SETTINGS: AISettings = {
   fallback_model: "",
   reviewer_max_chars: 180,
   memory_rag: {
-    top_k: 5,
+    top_k: 24,
   },
   models: {
     main_model: "gpt-5.4",
@@ -117,7 +117,7 @@ export const REVIEWER_CHAR_PRESETS = [120, 180, 240, 300, 400] as const;
 
 export function normalizeMemoryRagSettings(value?: Partial<MemoryRagSettings> | null): MemoryRagSettings {
   const topK = typeof value?.top_k === "number" && Number.isFinite(value.top_k)
-    ? Math.min(12, Math.max(1, Math.round(value?.top_k ?? 5)))
+    ? Math.min(40, Math.max(1, Math.round(value?.top_k ?? 24)))
     : EMPTY_AI_SETTINGS.memory_rag.top_k;
   return {
     top_k: topK,

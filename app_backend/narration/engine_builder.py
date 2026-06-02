@@ -193,7 +193,7 @@ def _registry_from_story(project_service: Any) -> tuple[dict[str, Any], str]:
             mapping = {
                 "protagonist_male": ("Nam chính", "main"),
                 "protagonist_female": ("Nữ chính", "main"),
-                "antagonist": ("Phản diện", "antagonist")
+                "antagonist": ("Phản diện", "antagonist"),
             }
             for k, (disp, role) in mapping.items():
                 names = policy.get(k) or []
@@ -204,7 +204,7 @@ def _registry_from_story(project_service: Any) -> tuple[dict[str, Any], str]:
                         "visual_descriptors": [f"vai_tro: {role}"],
                         "usage_rule": "can_name",
                         "character_reference_lock": primary,
-                        "relationships": {"role": role, "aliases": ", ".join(names)}
+                        "relationships": {"role": role, "aliases": ", ".join(names)},
                     }
         except Exception:
             pass
@@ -270,13 +270,18 @@ def build_agent(
         max_critic_rounds=int(v3.get("critic_rounds", 3) or 3),
         rag_top_k=top_k,
         rag_deep_top_k=max(top_k, int(rag_cfg.get("deep_top_k", 10) or 10)),
+        vision_images_per_call=max(1, min(5, int(v3.get("vision_images_per_call", 5) or 5))),
         story_id=story_id,
     )
 
     learner_tool = LearnerTool(router, prof("critic"))
 
     return NarrationAgent(
-        scene_planner=ScenePlanner(router, prof("scene_plan")),
+        scene_planner=ScenePlanner(
+            router,
+            prof("scene_plan"),
+            max_scene_frames=config.vision_images_per_call,
+        ),
         vision_tool=VisionTool(router, prof("vision")),
         rag_tool=rag_tool,
         character_tool=CharacterTool(),

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
 
 from app_backend.narration.ai.call_profile import CallProfile
 from app_backend.narration.ai.chat_port import ChatError, ChatMessage
@@ -20,11 +19,17 @@ from app_backend.narration.models import FrameRef, Scene
 
 logger = logging.getLogger("MKStudio.Narration.ScenePlanner")
 
-MAX_SCENE_FRAMES = 5
+DEFAULT_MAX_SCENE_FRAMES = 5
 
 _VALID_PURPOSES = {
-    "setup", "tension_rise", "reveal", "impact", "aftermath",
-    "transition", "dialogue_exchange", "character_intro",
+    "setup",
+    "tension_rise",
+    "reveal",
+    "impact",
+    "aftermath",
+    "transition",
+    "dialogue_exchange",
+    "character_intro",
 }
 _VALID_TEMPO = {"high", "medium", "low", "pause"}
 
@@ -109,11 +114,20 @@ Chỉ trả JSON:
 
 
 class ScenePlanner:
-    def __init__(self, router: ChatRouter | None, profile: CallProfile) -> None:
+    def __init__(
+        self,
+        router: ChatRouter | None,
+        profile: CallProfile,
+        *,
+        max_scene_frames: int = DEFAULT_MAX_SCENE_FRAMES,
+    ) -> None:
         self._router = router
         self._profile = profile
+        self._max_scene_frames = max(1, min(5, int(max_scene_frames or DEFAULT_MAX_SCENE_FRAMES)))
 
-    async def plan(self, frames: list[FrameRef], hints: dict[int, str] | None = None) -> list[Scene]:
+    async def plan(
+        self, frames: list[FrameRef], hints: dict[int, str] | None = None
+    ) -> list[Scene]:
         if not frames:
             return []
         if self._router is not None and self._router.available_backends():
@@ -127,15 +141,14 @@ class ScenePlanner:
 
     async def _ai_plan(self, frames: list[FrameRef], hints: dict[int, str]) -> list[Scene]:
         frames_payload = [
-            {"frame_index": f.index, "hint": (hints.get(f.index, "") or "")[:160]}
-            for f in frames
+            {"frame_index": f.index, "hint": (hints.get(f.index, "") or "")[:160]} for f in frames
         ]
         user = json.dumps({"frames": frames_payload, "total": len(frames)}, ensure_ascii=False)
         import asyncio
+
         result = await asyncio.to_thread(
             self._router.complete,
-            [ChatMessage(role="system", text=_SYSTEM_PROMPT),
-             ChatMessage(role="user", text=user)],
+            [ChatMessage(role="system", text=_SYSTEM_PROMPT), ChatMessage(role="user", text=user)],
             profile=self._profile,
         )
         data = self._parse(result.text)
@@ -146,22 +159,27 @@ class ScenePlanner:
         for i, sc in enumerate(raw_scenes if isinstance(raw_scenes, list) else []):
             if not isinstance(sc, dict):
                 continue
-            idxs = [int(x) for x in (sc.get("frame_indices") or [])
-                    if isinstance(x, (int, float)) and int(x) in valid_indices and int(x) not in seen]
+            idxs = [
+                int(x)
+                for x in (sc.get("frame_indices") or [])
+                if isinstance(x, (int, float)) and int(x) in valid_indices and int(x) not in seen
+            ]
             if not idxs:
                 continue
             seen.update(idxs)
             purpose = str(sc.get("purpose") or "setup")
             tempo = str(sc.get("tempo") or "medium")
-            scenes.append(Scene(
-                scene_id=f"scene_{i}",
-                frame_indices=sorted(idxs),
-                purpose=purpose if purpose in _VALID_PURPOSES else "setup",
-                tempo=tempo if tempo in _VALID_TEMPO else "medium",
-                emotion=str(sc.get("emotion") or ""),
-                primary_beat_frame=int(sc.get("primary_beat_frame", idxs[len(idxs) // 2])),
-                core_message_vi=str(sc.get("core_message_vi") or ""),
-            ))
+            scenes.append(
+                Scene(
+                    scene_id=f"scene_{i}",
+                    frame_indices=sorted(idxs),
+                    purpose=purpose if purpose in _VALID_PURPOSES else "setup",
+                    tempo=tempo if tempo in _VALID_TEMPO else "medium",
+                    emotion=str(sc.get("emotion") or ""),
+                    primary_beat_frame=int(sc.get("primary_beat_frame", idxs[len(idxs) // 2])),
+                    core_message_vi=str(sc.get("core_message_vi") or ""),
+                )
+            )
         # Any frames the LLM dropped get appended as their own rule-based scenes.
         missing = [f for f in frames if f.index not in seen]
         if missing:
@@ -188,39 +206,42 @@ class ScenePlanner:
             return {}
 
     def _enforce_caps(self, scenes: list[Scene], frames: list[FrameRef]) -> list[Scene]:
-        """Split any scene exceeding MAX_SCENE_FRAMES into <=5 chunks."""
+        """Split any scene exceeding configured frame cap into chunks."""
         out: list[Scene] = []
         for sc in scenes:
-            if len(sc.frame_indices) <= MAX_SCENE_FRAMES:
+            if len(sc.frame_indices) <= self._max_scene_frames:
                 out.append(sc)
                 continue
             idxs = sc.frame_indices
-            for j in range(0, len(idxs), MAX_SCENE_FRAMES):
-                chunk = idxs[j:j + MAX_SCENE_FRAMES]
-                out.append(Scene(
-                    scene_id=f"{sc.scene_id}_{j // MAX_SCENE_FRAMES}",
-                    frame_indices=chunk,
-                    purpose=sc.purpose,
-                    tempo=sc.tempo,
-                    emotion=sc.emotion,
-                    primary_beat_frame=chunk[len(chunk) // 2],
-                    core_message_vi=sc.core_message_vi,
-                ))
+            for j in range(0, len(idxs), self._max_scene_frames):
+                chunk = idxs[j : j + self._max_scene_frames]
+                out.append(
+                    Scene(
+                        scene_id=f"{sc.scene_id}_{j // self._max_scene_frames}",
+                        frame_indices=chunk,
+                        purpose=sc.purpose,
+                        tempo=sc.tempo,
+                        emotion=sc.emotion,
+                        primary_beat_frame=chunk[len(chunk) // 2],
+                        core_message_vi=sc.core_message_vi,
+                    )
+                )
         out.sort(key=lambda s: s.frame_indices[0])
         return out
 
-    @staticmethod
-    def _rule_based(frames: list[FrameRef], start_id: int = 0) -> list[Scene]:
+    def _rule_based(self, frames: list[FrameRef], start_id: int = 0) -> list[Scene]:
         scenes: list[Scene] = []
         ordered = sorted(frames, key=lambda f: f.index)
-        for k in range(0, len(ordered), MAX_SCENE_FRAMES):
-            chunk = ordered[k:k + MAX_SCENE_FRAMES]
+        for k in range(0, len(ordered), self._max_scene_frames):
+            chunk = ordered[k : k + self._max_scene_frames]
             idxs = [f.index for f in chunk]
-            scenes.append(Scene(
-                scene_id=f"scene_rb_{start_id + k // MAX_SCENE_FRAMES}",
-                frame_indices=idxs,
-                purpose="setup",
-                tempo="medium",
-                primary_beat_frame=idxs[len(idxs) // 2],
-            ))
+            scenes.append(
+                Scene(
+                    scene_id=f"scene_rb_{start_id + k // self._max_scene_frames}",
+                    frame_indices=idxs,
+                    purpose="setup",
+                    tempo="medium",
+                    primary_beat_frame=idxs[len(idxs) // 2],
+                )
+            )
         return scenes

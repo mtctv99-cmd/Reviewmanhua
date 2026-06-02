@@ -25,6 +25,7 @@ from app_backend.narration.tools.character_tool import CharacterTool
 from app_backend.narration.tools.critic_tool import CriticTool
 from app_backend.narration.tools.learner_tool import LearnerTool
 from app_backend.narration.tools.rag_tool import RagTool
+from app_backend.narration.tools.scene_director import SceneDirectorTool
 from app_backend.narration.tools.scene_planner import ScenePlanner
 from app_backend.narration.tools.vision_tool import VisionTool
 from app_backend.narration.tools.writer_tool import WriterTool
@@ -172,6 +173,7 @@ def _registry_from_story(project_service: Any) -> tuple[dict[str, Any], str]:
         usage_rule = "can_name" if c.confidence >= 0.75 else "neutral_ref"
         registry[c.character_id] = {
             "display_name": c.canonical_name,
+            "role": c.role,
             "visual_descriptors": descriptors,
             "usage_rule": usage_rule,
             "character_reference_lock": c.canonical_name if usage_rule == "can_name" else "",
@@ -283,6 +285,7 @@ def build_agent(
             max_scene_frames=config.vision_images_per_call,
         ),
         vision_tool=VisionTool(router, prof("vision")),
+        scene_director=SceneDirectorTool(router, prof("scene_plan")),
         rag_tool=rag_tool,
         character_tool=CharacterTool(),
         writer_tool=WriterTool(router, prof("writer")),

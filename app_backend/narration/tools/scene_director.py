@@ -1,0 +1,137 @@
+"""SceneDirectorTool — AI per-scene Director (Narrative Brain) layer.
+
+Nhận Brain + Scene + Evidence của toàn scene, trả về chỉ đạo sản xuất chi tiết cho từng frame.
+Chạy 1 LLM call duy nhất cho toàn bộ phân cảnh.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+from app_backend.narration.ai.call_profile import CallProfile
+from app_backend.narration.ai.chat_port import ChatMessage
+from app_backend.narration.ai.router import ChatRouter
+from app_backend.narration.models import DirectorPlan, Evidence, Scene
+from app_backend.narration.text_utils import parse_json_object
+
+logger = logging.getLogger("MKStudio.Narration.SceneDirector")
+
+_DIRECTOR_SYSTEM_PROMPT = """\
+Bạn là Đạo diễn Phân cảnh (Scene Director) kiêm Bộ não Cốt truyện (Narrative Brain) cho kênh YouTube manhwa review.
+Nhiệm vụ của bạn là nhận thông tin của toàn bộ phân cảnh (Scene) gồm mô tả từ Vision và các khung chữ OCR đọc được từ hình ảnh, kết hợp với cốt truyện tổng thể (Brain).
+Sau đó, bạn phải đưa ra chỉ đạo sản xuất (DirectorPlan) chi tiết cho từng frame để biên kịch (Writer) viết tiếp, nhằm đảm bảo:
+1. Nhịp phim (Pacing) đúng ý đồ (tension cao thì dồn dập, tension thấp thì lắng đọng).
+2. OCR thoại/system được giữ NGUYÊN VĂN 100% khi đi vào lời dẫn, tránh bị Writer tự ý dịch lại hoặc tóm tắt mất ý.
+3. Không bị lặp ý hay đi sai mạch logic.
+
+BẠN KHÔNG ĐƯỢC VIẾT NARRATION HOÀN CHỈNH.
+Bạn chỉ đưa ra chỉ đạo dạng từ khóa/ý chính cực ngắn.
+
+HƯỚNG DẪN ĐỊNH HƯỚNG NHỊP PHIM (story_function & writer_intent):
+- buildup: Khi tension đang tăng nhẹ, chuẩn bị có biến. (Writer intent: câu dồn nén, tập trung hành động chuẩn bị).
+- climax: Khoảnh khắc đòn quyết định hoặc câu thoại bùng nổ của nhân vật. (Writer intent: dồn dập, giữ nguyên thoại trong dấu nháy đôi).
+- impact: Khoảnh khắc nổ ra của ma pháp/vũ khí, nổ ầm ầm. (Writer intent: mô tả âm thanh, chấn động dữ dội, câu ngắn).
+- aftermath: Khói bụi tan dần, kết quả chiến trường. (Writer intent: lắng lại, câu kể chậm, tả biểu cảm).
+- dialogue: Trao đổi thoại giữa các nhân vật. (Writer intent: tách rõ nhịp nói từng người, giữ nguyên câu thoại trong dấu nháy).
+- setup / transition: Mở cảnh hoặc chuyển cảnh. (Writer intent: câu kể mượt dẫn mạch, không tả tranh lan man).
+
+YÊU CẦU OUTPUT FORMAT:
+Chỉ trả về JSON một dòng duy nhất theo schema:
+{"frame_plans": [{"frame_index": int, "story_function": str, "beat": str, "must_mention": [str], "must_keep_ocr": [str], "avoid": [str], "writer_intent": str}]}
+"""
+
+
+class SceneDirectorTool:
+    def __init__(self, router: ChatRouter, profile: CallProfile) -> None:
+        self._router = router
+        self._profile = profile
+
+    async def direct(
+        self,
+        scene: Scene,
+        evidence_list: list[Evidence],
+        *,
+        brain_block: str = "",
+        recent_narrations: list[str] | None = None,
+    ) -> dict[int, DirectorPlan]:
+        """Tạo chỉ đạo cho từng frame trong Scene. Trả về dict map frame_index -> DirectorPlan."""
+        if not evidence_list:
+            return {}
+
+        import asyncio
+
+        # Xây dựng User Prompt
+        parts: list[str] = []
+        if brain_block:
+            parts.append(brain_block)
+
+        parts.append(
+            f"=== SCENE HIỆN TẠI ===\n"
+            f"scene_id={scene.scene_id} | purpose={scene.purpose} | tempo={scene.tempo}\n"
+            f"core_message: {scene.core_message_vi or 'Không có'}"
+        )
+
+        parts.append("=== DIỄN BIẾN EVIDENCE & OCR TỪ CÁC FRAME ===")
+        for ev in evidence_list:
+            ev_parts = [f"  frame {ev.frame_index}:"]
+            if ev.visual_event:
+                ev_parts.append(f"visual='{ev.visual_event}'")
+            if ev.emotion:
+                ev_parts.append(f"emotion='{ev.emotion}'")
+            ev_parts.append(f"tension={ev.scene_tension:.2f} | importance={ev.importance_score:.2f}")
+
+            # Đưa OCR vào để Director chỉ định keep
+            ocr_texts = []
+            for o in (ev.ocr_typed or []):
+                if isinstance(o, dict) and o.get("text"):
+                    ocr_texts.append(f"[{o.get('type')}]: {o.get('text')}")
+            if ocr_texts:
+                ev_parts.append(f"OCR={ocr_texts}")
+            parts.append(" | ".join(ev_parts))
+
+        if recent_narrations:
+            parts.append("=== NARRATION CÁC FRAME VỪA KỂ ===")
+            for n in recent_narrations[-3:]:
+                parts.append(f"  • {n}")
+
+        parts.append(
+            "Hãy tạo list frame_plans cho các frame: "
+            + ", ".join(str(ev.frame_index) for ev in evidence_list)
+        )
+
+        messages = [
+            ChatMessage(role="system", text=_DIRECTOR_SYSTEM_PROMPT),
+            ChatMessage(role="user", text="\n\n".join(parts)),
+        ]
+
+        plans: dict[int, DirectorPlan] = {}
+        try:
+            result = await asyncio.to_thread(
+                self._router.complete, messages, profile=self._profile
+            )
+            data = parse_json_object(result.text) or json.loads(result.text)
+            plans_raw = data.get("frame_plans") or []
+            for p in (plans_raw if isinstance(plans_raw, list) else []):
+                idx = int(p.get("frame_index", 0))
+                plans[idx] = DirectorPlan(
+                    story_function=str(p.get("story_function") or "setup"),
+                    beat=str(p.get("beat") or ""),
+                    must_mention=list(p.get("must_mention") or []),
+                    must_keep_ocr=list(p.get("must_keep_ocr") or []),
+                    avoid=list(p.get("avoid") or []),
+                    writer_intent=str(p.get("writer_intent") or ""),
+                )
+        except Exception as exc:
+            logger.warning("scene_director.direct_failed -> fallback empty: %s", exc)
+
+        # Đảm bảo fallback trống cho các frame thiếu
+        for ev in evidence_list:
+            if ev.frame_index not in plans:
+                plans[ev.frame_index] = DirectorPlan(
+                    story_function=scene.purpose,
+                    beat=scene.core_message_vi or ev.visual_event,
+                )
+
+        return plans

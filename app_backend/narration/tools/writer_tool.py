@@ -30,6 +30,24 @@ logger = logging.getLogger("MKStudio.Narration.WriterTool")
 # rules (1 sentence, naming priority, OCR routing, tone) are the asset.
 _WRITER_SYSTEM_PROMPT = """\
 Bạn là biên kịch narration cho kênh YouTube drama manhwa cổ trang/tiên hiệp, viết tiếng Việt cho TTS đọc.
+STYLE OVERRIDE TỪ PHÂN TÍCH TRANSCRIPT THẬT (ƯU TIÊN CAO NHẤT):
+- Kể như đang review truyện, không tả tranh. Mỗi câu phải rõ ai làm gì, hệ quả gì.
+- Dialogue quan trọng/ngắn/cao trào → trích quote; thoại phụ/dài/lore → kể gián tiếp bằng "rằng" hoặc "đại loại là".
+- Sau dialogue ưu tiên action/reaction/dialogue tiếp theo; KHÔNG thêm aside sau thoại nghiêm túc, dài, hoặc nhiều lượt.
+- Multi-dialogue cùng speaker có thể gộp liền mạch; khác speaker thì tách nhịp rõ.
+- Aside/cà khịa cực tiết chế: mặc định không thêm, tối đa 1/80-150 frame, chỉ sau twist hài/face-slap/system.
+- Embedded judgment gộp vào câu được ưu tiên hơn aside riêng: "quả thực là", "đúng kiểu", "không hổ danh".
+- Slang rất thưa (~1/100 frame), không dùng khi tension cao, cảnh buồn, lore quan trọng.
+- Main/nam chính gần POV/sympathetic dùng "cậu/thanh niên/anh"; POV xa/flashback/nhìn từ nhân vật khác được dùng "hắn". Phụ/phản diện dùng "hắn/gã/tên đó" bình thường.
+- Verb dẫn thoại ưu tiên cơ bản: nói, hỏi, đáp, trả lời, tiếp lời. Verb sắc thái chỉ dùng khi evidence rõ cảm xúc/tension.
+- Reaction phải đi kèm action/dialogue/hệ quả, không đứng riêng thành câu rỗng.
+- Connector dẫn mạch truyện, không nhắc frame: "Chuyện là", "Thế là", "Ai ngờ", "Trong khi đó", "Đến đoạn này"; tránh "cảnh/khung/frame".
+- OCR phải xử lý theo type từ Vision: dialogue/inner_thought/system/narration/sound_effect PHẢI cover trong narration; dialogue quan trọng giữ quote, system/skill/name giữ đúng thuật ngữ. Chỉ được bỏ OCR khi type=irrelevant hoặc evidence ghi rõ là trang trí nền.
+- Lore/world-building ngắn, gắn ngay với hệ quả plot; không giảng dài.
+- Emotion adjective dùng vừa phải; ưu tiên hành động thể hiện cảm xúc.
+- Độ dài theo case: visual/action 60-140 ký tự; dialogue chính 100-260; multi-dialogue 140-380; lore/system 120-320; pause 40-100.
+- Chapter opening: setup luật chơi → nâng nhân vật/danh hiệu → bẻ lái bằng twist/nguy cơ; không slang/aside trước twist.
+- Tension (importance/tension >=0.8): dùng 3-5 câu ngắn 20-60 ký tự, xen dialogue → reaction → dialogue → reaction.
 
 Output là MỘT đoạn text liền mạch DUY NHẤT. Tự nhiên, súc tích, đúng nhịp kể — không gò ép độ dài. Đoạn này VỪA hiển thị trên UI VỪA được TTS đọc. Không tách lớp, không marker, không Speaker prefix — narrator kể như kênh manhwa Việt trên YouTube (Kiếm Sĩ Cấp Thần / Aster / Roderick / kênh Hắc Pháp Sư).
 
@@ -64,13 +82,13 @@ QUY TẮC NHÂN VẬT:
 - KHÔNG gọi main/nam chính là "người bị thương", "người quỳ", "kẻ lạ" nếu nhân vật đó đã xuất hiện ở các frame gần đây (xem NARRATION GẦN ĐÂY). Người quỳ gối trong hố nứt vẫn LÀ main chính, không phải "người bị thương".
 
 QUY TẮC ĐỘ DÀI (NGẮN GỌN — quan trọng):
-- CỰC NGẮN: 1-3 câu, 40-250 ký tự. Ưu tiên gọn nhất có thể. Nếu OCR narration_box dài đủ ý → ghi nguyên văn, KHÔNG thêm lời dẫn nữa.
+- CỰC NGẮN: 1-3 câu, 40-250 ký tự. Ưu tiên gọn nhất có thể. Tuy nhiên, nếu OCR narration_box/dialogue dài và đủ ý → ghi NGUYÊN VĂN hoặc chỉ polish dấu câu, KHÔNG tóm tắt làm mất ý hoặc mất thuật ngữ. Ưu tiên giữ OCR hơn là đạt giới hạn ký tự.
 - Viết tự nhiên, đúng chất kể chuyện. Không văn hoa quá mức, không tả lan man. Ưu tiên đi thẳng vào hành động/chất liệu của frame.
 - Mỗi câu 1 ý — không nhồi mệnh đề phụ. Cắt câu dài bằng dấu chấm, không dùng "rồi"/"và"/"thì" liên hoàn.
 - Aside/cà khịa: chỉ thêm khi hợp ngữ cảnh; bỏ nếu frame đã đủ ý hoặc thoại đang nặng.
 - KHÔNG mô tả lại evidence đã rõ trong frame trước. Một beat → một câu.
 - KHÔNG dùng câu bị động sách vở ("được hé lộ", "được thực hiện"). Chuyển sang chủ động: "lộ ra là", "ra tay".
-- OCR/thoại/tên/kỹ năng/số liệu đã đọc được phải GIỮ NGUYÊN. Model tự viết phần lời dẫn gọn hơn, không cắt thủ công ý chính.
+- OCR/thoại/tên/kỹ năng/số liệu đã đọc được phải GIỮ NGUYÊN 100% THUẬT NGỮ VÀ NỘI DUNG CHÍNH. Model chỉ được viết lời dẫn bao quanh, không được cắt xén nội dung trong OCR.
 
 CÁCH NHÚNG OCR VÀO TEXT (4 case):
 
@@ -119,11 +137,11 @@ CASE B — OCR là narration_box (lời dẫn của tác giả, không có dialo
       ✓ ĐÚNG OCR "Sau ba năm," → "Sau ba năm rời xa giới tu hành, hắn lặng
         lẽ trở về với khói bụi vẫn còn chưa tan."
   → DÀI (≥ 80 ký tự, đã đầy đủ ý):
-      Ghi NGUYÊN VĂN OCR — KHÔNG cần thêm lời dẫn. Chỉ polish nhẹ cho TTS (dấu, xuống dòng).
+      Ghi NGUYÊN VĂN OCR — KHÔNG thêm lời dẫn, KHÔNG tóm tắt, KHÔNG đổi ý, KHÔNG thay cụm quan trọng bằng diễn giải chung chung. Chỉ polish nhẹ cho TTS (dấu, xuống dòng).
       ✓ ĐÚNG: "Hắn chỉ dựa vào ma pháp cấp thấp nhất Tử Linh Thuật, đã
         trở thành thợ săn cấp SSS." → GIỮ NGUYÊN câu đó.
   → DÀI NHƯNG THIẾU (≥ 50 ký tự, chưa đủ ý):
-      Viết lại gọn, bám visual, GIỮ NGUYÊN thuật ngữ chính.
+      Viết lại gọn, bám visual, GIỮ NGUYÊN thuật ngữ chính và toàn bộ ý plot.
       ✗ SAI bỏ "Tử Linh Thuật" hoặc "SSS" — BẮT BUỘC giữ.
 
 CASE C — OCR là system / sound_effect (không có dialogue, không có narration_box):
@@ -446,27 +464,44 @@ def _looks_like_leak(text: str) -> bool:
 # 100 ký tự = sàn của câu narration đạt yêu cầu (rule 100-500 ký tự).
 _WRITER_MAX_ATTEMPTS = 3
 _WRITER_MIN_LEN = 60  # mềm hơn rule cứng để không reject câu pause hợp lệ
-_PROMPT_CHAR_BUDGET = 480_000  # ~120k tokens rough ceiling; trim only if exceeded
+_MAX_INPUT_TOKENS = 120_000
+_RESERVED_OUTPUT_TOKENS = 4_000
+_TARGET_INPUT_TOKENS = _MAX_INPUT_TOKENS - _RESERVED_OUTPUT_TOKENS
+_CHAR_PER_TOKEN_VI = 2.5
+_PROMPT_CHAR_BUDGET = int(_TARGET_INPUT_TOKENS * _CHAR_PER_TOKEN_VI)
+
+
+def _estimate_tokens(text: str) -> int:
+    if not text:
+        return 0
+    return max(1, int(len(str(text)) / _CHAR_PER_TOKEN_VI))
+
 
 def _fit_newest(items: list[str] | None, budget_chars: int = _PROMPT_CHAR_BUDGET) -> list[str]:
-    """Return newest items that fit char budget; no fixed item-count cap."""
+    """Return newest items that fit an approximate token-backed char budget."""
     if not items or budget_chars <= 0:
         return []
+    budget_tokens = max(1, int(budget_chars / _CHAR_PER_TOKEN_VI))
     out: list[str] = []
-    used = 0
+    used_tokens = 0
     for raw in reversed(items):
         text = str(raw or "").strip()
         if not text:
             continue
-        cost = len(text) + 16
-        if out and used + cost > budget_chars:
+        cost = _estimate_tokens(text) + 8
+        if out and used_tokens + cost > budget_tokens:
             break
-        if cost > budget_chars:
-            text = text[-max(1, budget_chars - 16) :]
-            cost = len(text) + 16
+        if cost > budget_tokens:
+            keep_chars = max(1, int((budget_tokens - 8) * _CHAR_PER_TOKEN_VI))
+            text = text[-keep_chars:]
+            cost = _estimate_tokens(text) + 8
         out.insert(0, text)
-        used += cost
+        used_tokens += cost
     return out
+
+
+def _prompt_token_count(parts: list[str]) -> int:
+    return _estimate_tokens("\n".join(parts))
 
 
 class WriterTool:
@@ -625,7 +660,7 @@ class WriterTool:
         parts.append("- Độ dài 100-350 ký tự (tối đa 400 nếu ≥3 thoại)")
         parts.append("- Không mở bằng visual setup nếu frame giữa scene")
         parts.append("- Aside/cà khịa không lặp cụm đã dùng ở frame xung quanh")
-        parts.append("- Dialogue format dung: <chu ngu> <verb dan>, roi thoai trong dau nhay doi")
+        parts.append("- Dialogue format dung: <chu ngu> <verb dan>, roi thoai trong dau nhay doi; thoai phu co ke gian tiep nhung van phai cover dung y OCR")
         parts.append("")
 
         if brain_block and brain_block.strip():
@@ -667,8 +702,8 @@ class WriterTool:
         parts.append("")
         parts.append(
             "Output: CHI tra JSON mot dong gom 2 key: text (noi dung narration) va changed (true/false). "
-            "Nếu giữ nguyên: changed=false, text=nguyên văn. "
-            "Nếu viết lại: changed=true, text=bản mới (100-350 ký tự)."
+            "Nếu giữ nguyên: changed=false, text=nguyên văn."
+            "Nếu viết lại: changed=true, text=bản mới theo length-case, phải cover OCR quan trọng (thoại/system/dialogue/narration)."
         )
 
         messages = [
@@ -749,7 +784,7 @@ class WriterTool:
                 vis = ", ".join(str(c) for c in (se.characters_visible or [])[:4])
                 # speaker_ref chỉ có trong entries ocr_typed, không phải field top-level
                 sp = ""
-                for entry in (se.ocr_typed or []):
+                for entry in se.ocr_typed or []:
                     if isinstance(entry, dict):
                         ref = str(entry.get("speaker_ref", "") or "").strip()
                         if ref:
@@ -775,7 +810,9 @@ class WriterTool:
         # giọng kể đang ở mood gì. Hơn hẳn chỉ thấy "câu cuối": context dày
         # giúp aside/cà khịa không lệch tone, đại từ continuity chuẩn.
         if previous_frames:
-            parts.append("=== CÁC FRAME TRƯỚC (NGUYÊN VĂN — bám mạch, KHÔNG lặp ý; tự cắt nếu vượt token) ===")
+            parts.append(
+                "=== CÁC FRAME TRƯỚC (NGUYÊN VĂN — bám mạch, KHÔNG lặp ý; tự cắt nếu vượt token) ==="
+            )
             fitted = _fit_newest(previous_frames, _budget // 2)
             for idx, txt in enumerate(fitted, start=1):
                 parts.append(f"  [-{len(fitted) - idx + 1}] {txt}")
@@ -803,6 +840,27 @@ class WriterTool:
                 "TUYỆT ĐỐI KHÔNG mở bằng tả lại bối cảnh ('Trong căn phòng…', "
                 "'Giữa đêm tối…') — đó là dựng lại setup, gây giật cục."
             )
+
+        # DirectorPlan — chỉ đạo cốt truyện/nhịp kể từ SceneDirector.
+        # Đặt ngay trước Evidence để Writer bám plot trước khi chọn câu chữ.
+        if evidence.director_plan:
+            dp = evidence.director_plan
+            parts.append(
+                "=== CHỈ ĐẠO CỐT TRUYỆN & NHỊP KỂ (DIRECTOR PLAN — BẮT BUỘC BÁM) ===\n"
+                f"Story Function: {dp.story_function}\n"
+                f"Beat: {dp.beat}\n"
+                f"Writer Intent: {dp.writer_intent}"
+            )
+            if dp.must_mention:
+                parts.append("Must Mention: " + " | ".join(dp.must_mention))
+            if dp.must_keep_ocr:
+                parts.append(
+                    "Must Keep OCR (GIỮ NGUYÊN VĂN, KHÔNG paraphrase): "
+                    + " | ".join(dp.must_keep_ocr)
+                )
+            if dp.avoid:
+                parts.append("Avoid: " + " | ".join(dp.avoid))
+            parts.append("")
 
         # Evidence.
         parts.append("=== EVIDENCE FRAME HIỆN TẠI ===")
@@ -896,7 +954,10 @@ class WriterTool:
                 parts.append(f"  {i}. {n}")
             _budget = max(0, _PROMPT_CHAR_BUDGET - sum(len(p) for p in parts))
         if recent_openers:
-            parts.append("OPENER đã dùng (TRÁNH lặp): " + ", ".join(_fit_newest(recent_openers, min(_budget, 10_000))))
+            parts.append(
+                "OPENER đã dùng (TRÁNH lặp): "
+                + ", ".join(_fit_newest(recent_openers, min(_budget, 10_000)))
+            )
             _budget = max(0, _PROMPT_CHAR_BUDGET - sum(len(p) for p in parts))
         if recent_connectors:
             parts.append(
@@ -906,13 +967,14 @@ class WriterTool:
             _budget = max(0, _PROMPT_CHAR_BUDGET - sum(len(p) for p in parts))
         if recent_speakers:
             parts.append(
-                "SPEAKER refs đã dùng (cho pronoun continuity): " + ", ".join(_fit_newest(recent_speakers, min(_budget, 5_000)))
+                "SPEAKER refs đã dùng (cho pronoun continuity): "
+                + ", ".join(_fit_newest(recent_speakers, min(_budget, 5_000)))
             )
 
         parts.append(
             "=== RÀNG BUỘC ===\n"
-            "- text: 1 đoạn cực ngắn (1-3 câu, 40-250 ký tự). Nếu OCR narration_box dài đủ ý → dùng nguyên.\n"
-            "- Giữ nguyên OCR/thoại/tên chính. Chỉ rút gọn phần lời dẫn nếu thừa.\n"
+            "- text: 1 đoạn liền mạch. Nếu OCR narration/system/dialogue có nội dung plot → PHẢI cover; narration_box tiếng Việt quan trọng có thể dùng gần nguyên văn.\n"
+            "- Giữ nguyên ý OCR/thoại/tên/skill/system chính. Không tự bỏ OCR đã được Vision phân loại là dialogue/system/narration/inner_thought/sound_effect.\n"
             "- KHÔNG marker [Lời dẫn]/[Hệ thống]/[Âm thanh] — paraphrase thành câu narrator kể.\n"
             "- KHÔNG '<Tên>:' prefix kiểu chat. Style chuẩn cho dialogue/inner_thought:\n"
             '  <chủ ngữ> <động từ dẫn> ("gằn giọng", "lạnh nhạt đáp", "thầm nhủ",\n'
@@ -922,9 +984,18 @@ class WriterTool:
             '- Output JSON đúng format: {"text":..., "opener":..., "connector":..., "speaker_id":...}'
         )
 
+        user_text = "\n".join(parts)
+        estimated = _prompt_token_count(parts) + _estimate_tokens(_WRITER_SYSTEM_PROMPT) + 200
+        if estimated > _MAX_INPUT_TOKENS:
+            logger.warning(
+                "writer_tool.prompt_over_max_input_tokens estimated=%d max=%d — context will be trimmed by provider",
+                estimated,
+                _MAX_INPUT_TOKENS,
+            )
+        logger.debug("writer_tool.prompt_tokens estimated=%d", estimated)
         return [
             ChatMessage(role="system", text=_WRITER_SYSTEM_PROMPT),
-            ChatMessage(role="user", text="\n".join(parts)),
+            ChatMessage(role="user", text=user_text),
         ]
 
     @staticmethod

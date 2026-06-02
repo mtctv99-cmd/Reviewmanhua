@@ -48,6 +48,18 @@ class Scene:
 
 
 @dataclass(slots=True)
+class DirectorPlan:
+    """Chỉ đạo sản xuất từ SceneDirector (Narrative Brain) cho 1 frame."""
+
+    story_function: str = ""  # buildup|climax|impact|aftermath|dialogue|transition|setup
+    beat: str = ""
+    must_mention: list[str] = field(default_factory=list)
+    must_keep_ocr: list[str] = field(default_factory=list)
+    avoid: list[str] = field(default_factory=list)
+    writer_intent: str = ""
+
+
+@dataclass(slots=True)
 class Evidence:
     """Structured visual evidence extracted from one frame."""
 
@@ -66,6 +78,7 @@ class Evidence:
     scene_tension: float = 0.0
     confidence: float = 0.0
     extraction_failed: bool = False
+    director_plan: DirectorPlan | None = None
 
     def is_thin(self) -> bool:
         """Decision D1: thin/failed evidence triggers single-image re-vision."""

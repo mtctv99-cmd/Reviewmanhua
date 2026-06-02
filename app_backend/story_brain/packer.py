@@ -19,7 +19,6 @@ _MAX_ACTIVE_CHARS = 6
 _MAX_CHAPTER_SUMMARIES = 3
 
 
-
 def render_characters(chars: tuple[CharacterCard, ...]) -> str:
     """L2 block — nhân vật active của scene hiện tại."""
     if not chars:
@@ -56,6 +55,7 @@ def render_chapter_arcs(arcs: tuple[ChapterArc, ...]) -> str:
             lines.append(f"    cảm xúc: {arc.emotional_arc}")
     return "\n".join(lines)
 
+
 def render_lessons(lessons: tuple[str, ...]) -> str:
     """Lessons learned from user corrections / review pass."""
     if not lessons:
@@ -74,12 +74,25 @@ def _join(blocks: list[str]) -> str:
 
 def for_writer(pack: ContextPack) -> str:
     """Writer cần 3 lớp: nhân vật + chap trước + RAG. (Style/tone đã ở system prompt.)"""
-    return _join([
-        render_lessons(pack.lessons),
-        render_characters(pack.active_characters),
-        render_chapter_arcs(pack.chapter_summaries),
-        pack.rag_block.strip(),
-    ])
+    return _join(
+        [
+            render_lessons(pack.lessons),
+            render_characters(pack.active_characters),
+            render_chapter_arcs(pack.chapter_summaries),
+            pack.rag_block.strip(),
+        ]
+    )
+
+
+def for_director(pack: ContextPack) -> str:
+    """Đóng gói Brain dành riêng cho Director (lessons, active characters, chapters)."""
+    return _join(
+        [
+            render_lessons(pack.lessons),
+            render_characters(pack.active_characters),
+            render_chapter_arcs(pack.chapter_summaries),
+        ]
+    )
 
 
 def for_vision(pack: ContextPack) -> str:
@@ -89,10 +102,12 @@ def for_vision(pack: ContextPack) -> str:
 
 def for_critic(pack: ContextPack) -> str:
     """Critic cần nhân vật + RAG (để verify canon)."""
-    return _join([
-        render_characters(pack.active_characters),
-        pack.rag_block.strip(),
-    ])
+    return _join(
+        [
+            render_characters(pack.active_characters),
+            pack.rag_block.strip(),
+        ]
+    )
 
 
 def for_scene_planner(pack: ContextPack) -> str:

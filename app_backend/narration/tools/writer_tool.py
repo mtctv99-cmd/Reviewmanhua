@@ -106,6 +106,7 @@ QUY TẮC NHÂN VẬT:
 - Nếu OCR gọi "hắn"/"gã"/"tên kia" mà không xác nhận được ID: KHÔNG đoán tên.
 - Nếu speaker dialogue confidence < 0.7 hoặc visibility = ambiguous/offscreen: dùng "một giọng nói"/"giọng từ ngoài khung"/"đám người", KHÔNG đoán tên.
 - TUYỆT ĐỐI KHÔNG gọi main/nam chính là "người bí ẩn", "kẻ lạ", "người lạ", "người bị thương", "người quỳ" nếu nhân vật đó đã xuất hiện ở các frame gần đây. Nếu không chắc tên, gọi trung lập theo tuổi/giới: "thanh niên", "cậu ta", "ông ta", "cô gái". Người quỳ gối trong hố nứt vẫn LÀ main chính, không phải "người bị thương".
+- HẠN CHẾ CỰC ĐỘ từ "bí ẩn" (ví dụ: "kẻ bí ẩn", "người bí ẩn", "thanh niên bí ẩn", "bóng đen bí ẩn") cho BẤT KỲ nhân vật nào. Chỉ được dùng khi họ thực sự đeo mặt nạ che kín mặt hoặc bị tác giả cố ý vẽ khuất trong bóng tối. Mọi trường hợp khác dùng đại từ trung lập (thanh niên, cô gái, ông lão).
 
 QUY TẮC ĐỘ DÀI (NGẮN GỌN — quan trọng):
 - CỰC NGẮN: 1-3 câu, 40-250 ký tự. Ưu tiên gọn nhất có thể. Tuy nhiên, nếu OCR narration_box/dialogue dài và đủ ý → ghi NGUYÊN VĂN hoặc chỉ polish dấu câu, KHÔNG tóm tắt làm mất ý hoặc mất thuật ngữ. Ưu tiên giữ OCR hơn là đạt giới hạn ký tự.

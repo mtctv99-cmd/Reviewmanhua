@@ -90,7 +90,7 @@ CRITICAL CHARACTER CONTEXT:
   TIER 1 (< 50% khớp đặc điểm visual — nhân vật quần chúng hoặc hoàn toàn chưa rõ):
     → KHÔNG đưa vào characters_visible.
     → Đưa vào unmatched_candidates với local_ref mô tả trung lập.
-    → TUYỆT ĐỐI KHÔNG dùng các từ "người bí ẩn", "kẻ lạ mặt", "người lạ", "kẻ không rõ danh tính". Bất kể độ chắc chắn thế nào, PHẢI gọi bằng đại từ trung lập dựa trên tuổi/giới: "thanh niên", "ông ta", "cô gái", "cô ta", "ông lão", "người đàn ông". Cách gọi này không bao giờ sai và giữ nhịp tự nhiên.
+    → TUYỆT ĐỐI KHÔNG dùng từ "bí ẩn" hay "bí mật" (ví dụ: "người bí ẩn", "kẻ lạ mặt", "người lạ", "bóng đen bí ẩn", "kẻ không rõ danh tính"). CẤM sử dụng từ "bí ẩn" cho nhân vật trừ khi họ ĐEO MẶT NẠ che kín mặt hoặc HOÀN TOÀN LÀ BÓNG ĐEN do tác giả cố ý vẽ. Nếu không có dấu hiệu đó, PHẢI gọi bằng đại từ trung lập dựa trên tuổi/giới: "thanh niên", "ông ta", "cô gái", "cô ta", "ông lão", "người đàn ông". Cách gọi này không bao giờ sai và giữ nhịp tự nhiên.
     → speaker_ref = mô tả trung lập: "thanh niên áo đen", "ông ta", "cô gái".
 
   TIER 2 (50%–79% khớp — có cơ sở nhưng chưa chắc):

@@ -21,6 +21,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
+from app_backend.narration.visual_history import append_visual_event, load_visual_history_by_budget
 
 from app_backend.narration.events import (
     BATCH_STAGE_CHANGED,
@@ -137,8 +138,16 @@ class _RunState:
     last_speaker_ref: str = ""
     last_narration_tail: str = ""
     chapter_progress_summary: str = ""
+    recent_visual_events: list[str] = field(default_factory=list)
 
-    def remember(self, draft: Draft, char_locks: CharLocks) -> None:
+    def remember(
+        self,
+        draft: Draft,
+        char_locks: CharLocks,
+        visual_event: str = "",
+        project_dir: Any = None,
+        emotion: str = "",
+    ) -> None:
         if draft.text:
             self.recent_narrations.append(draft.text)
             self.recent_narrations[:] = self.recent_narrations[-_RECENT_WINDOW:]
@@ -154,6 +163,16 @@ class _RunState:
             if char_locks.speaker_ref not in self.recent_speakers[-3:]:
                 self.recent_speakers.append(char_locks.speaker_ref)
                 self.recent_speakers[:] = self.recent_speakers[-_SPEAKER_WINDOW:]
+        if visual_event:
+            self.recent_visual_events.append(f"F{draft.frame_index}: {visual_event}")
+            self.recent_visual_events[:] = self.recent_visual_events[-15:]
+            append_visual_event(
+                project_dir,
+                draft.frame_index,
+                visual_event,
+                characters=char_locks.allowed_names if char_locks else [],
+                emotion=emotion,
+            )
 
     def remember_scene(self, scene: Scene, evidence_list: list[Evidence]) -> None:
         last_ev = evidence_list[-1] if evidence_list else None
@@ -406,6 +425,7 @@ class NarrationAgent:
         config: AgentConfig | None = None,
         registry: dict[str, Any] | None = None,
         story_context_service: Any | None = None,
+        project_dir: Any = None,
     ) -> None:
         self._planner = scene_planner
         self._vision = vision_tool
@@ -419,6 +439,7 @@ class NarrationAgent:
         self._cfg = config or AgentConfig()
         self._registry = registry or {}
         self._story_context_service = story_context_service
+        self._project_dir = project_dir
 
     async def run(
         self,
@@ -433,6 +454,7 @@ class NarrationAgent:
         if not frames:
             return []
         self._state = _RunState()
+        self._state.recent_visual_events = load_visual_history_by_budget(self._project_dir, max_tokens=30000)
         # Story Brain: load ContextPack cho toàn run
         self._brain_pack = (
             load_context_pack(
@@ -475,6 +497,7 @@ class NarrationAgent:
                     recent_characters=[],
                     recent_emotions=[],
                     recent_narrations=[],
+                    recent_visual_events=self._state.recent_visual_events,
                 )
             )
             logger.info("agent.dual_pipeline: plan+vision started batch=%d", len(pre_frames))
@@ -528,6 +551,7 @@ class NarrationAgent:
                                     recent_characters=recent_chars,
                                     recent_emotions=recent_emotions,
                                     recent_narrations=self._state.recent_narrations[-5:],
+                                    recent_visual_events=self._state.recent_visual_events,
                                 )
                             )
                         except Exception as exc:
@@ -703,12 +727,7 @@ class NarrationAgent:
         job_id: str | None = None,
         total: int | None = None,
     ) -> None:
-        """Self-review: với mỗi frame needs_review hoặc score < threshold,
-        đưa narration của nhiều frame trước + sau làm context, gọi
-        Writer.review_rewrite để đánh giá và viết lại nếu chưa đúng.
-
-        Cập nhật trực tiếp narration_text của frame trong list produced.
-        """
+        """Self-review song song: các frame cần review được xử lý đồng thời."""
         threshold = float(self._cfg.critic_threshold or 7.0)
         candidates = [
             (i, r)
@@ -719,21 +738,17 @@ class NarrationAgent:
             return
 
         logger.info(
-            "agent.review_pass.start candidates=%d total=%d", len(candidates), len(produced)
+            "agent.review_pass.start candidates=%d total=%d (parallel)", len(candidates), len(produced)
         )
 
-        # Build evidence cache by frame_index (recover from FrameResult fields)
         from app_backend.narration.models import Evidence
         from app_backend.narration.tools.character_tool import CharLocks
 
-        for pos, result in candidates:
-            # Lấy nhiều frame trước + sau (narration text) để review thấy mạch
-            # nhân vật/đại từ rộng hơn, nhất là các frame cần sửa identity.
+        async def _review_one(pos: int, result: FrameResult) -> None:
             start = max(0, pos - _REVIEW_SURROUNDING_WINDOW)
             end = min(len(produced), pos + _REVIEW_SURROUNDING_WINDOW + 1)
             surrounding = [produced[i].narration_text for i in range(start, end)]
 
-            # Reconstruct minimal Evidence từ FrameResult để Writer có context
             ev = Evidence(
                 frame_index=result.frame_index,
                 visual_event=result.visual_event or "",
@@ -761,7 +776,7 @@ class NarrationAgent:
                 )
             except Exception as exc:
                 logger.warning("agent.review_pass.failed frame=%d err=%s", result.frame_index, exc)
-                continue
+                return
 
             new_text = (new_text or "").strip()
             if new_text and new_text != result.narration_text:
@@ -798,6 +813,7 @@ class NarrationAgent:
                     except Exception as ex:
                         logger.warning("agent.lesson_extract_failed: %s", ex)
 
+        await asyncio.gather(*[_review_one(pos, res) for pos, res in candidates])
         logger.info("agent.review_pass.done")
 
     # ------------------------------------------------------------------
@@ -837,6 +853,7 @@ class NarrationAgent:
             recent_characters=recent_chars,
             recent_emotions=recent_emotions,
             recent_narrations=self._state.recent_narrations[-20:],
+            recent_visual_events=self._state.recent_visual_events,
         )
         # D1: re-vision any thin/failed frame on its own for a sharper read.
         if self._cfg.vision_revision_d1:
@@ -851,6 +868,7 @@ class NarrationAgent:
                         recent_characters=recent_chars,
                         recent_emotions=recent_emotions,
                         recent_narrations=self._state.recent_narrations[-20:],
+                        recent_visual_events=self._state.recent_visual_events,
                     )
                     if not retried.is_thin():
                         evidence_list[i] = retried
@@ -979,13 +997,20 @@ class NarrationAgent:
             is_scene_opener=is_scene_opener,
             brain_block=self._brain_block_writer,
             chapter_progress_summary=self._state.chapter_progress_summary,
+            recent_visual_events=self._state.recent_visual_events,
         )
 
         prosody = _compute_prosody(scene, ev)
 
         if not draft.text:
             fallback = self._fallback_text(ev)
-            self._state.remember(Draft(frame_index=ev.frame_index, text=fallback), char_locks)
+            self._state.remember(
+                Draft(frame_index=ev.frame_index, text=fallback),
+                char_locks,
+                visual_event=ev.visual_event if ev.visual_event != "extraction_failed" else "",
+                project_dir=self._project_dir,
+                emotion=ev.emotion,
+            )
             return self._build_frame_result(
                 ev=ev,
                 scene=scene,
@@ -1067,7 +1092,13 @@ class NarrationAgent:
             connector=draft.connector,
             speaker_id=draft.speaker_id,
         )
-        self._state.remember(final_draft, char_locks)
+        self._state.remember(
+            final_draft,
+            char_locks,
+            visual_event=ev.visual_event if ev.visual_event != "extraction_failed" else "",
+            project_dir=self._project_dir,
+            emotion=ev.emotion,
+        )
         return self._build_frame_result(
             ev=ev,
             scene=scene,

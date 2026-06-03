@@ -560,6 +560,7 @@ class WriterTool:
         is_scene_opener: bool = True,
         brain_block: str = "",
         chapter_progress_summary: str = "",
+        recent_visual_events: list[str] | None = None,
     ) -> Draft:
         """Produce a Draft narration. Empty draft on hard failure (agent
         falls back to a neutral placeholder so frame indices stay aligned).
@@ -586,6 +587,7 @@ class WriterTool:
             is_scene_opener=is_scene_opener,
             brain_block=brain_block,
             chapter_progress_summary=chapter_progress_summary,
+            recent_visual_events=recent_visual_events,
         )
 
         best: Draft | None = None
@@ -775,6 +777,7 @@ class WriterTool:
         is_scene_opener: bool = True,
         brain_block: str = "",
         chapter_progress_summary: str = "",
+        recent_visual_events: list[str] | None = None,
     ) -> list[ChatMessage]:
         parts: list[str] = [_WRITER_FEWSHOTS]
         _budget = _PROMPT_CHAR_BUDGET
@@ -786,6 +789,10 @@ class WriterTool:
 
         if chapter_progress_summary and chapter_progress_summary.strip():
             parts.append(f"=== DIỄN BIẾN CHƯƠNG ĐÃ QUA (NGỮ CẢNH TỔNG QUAN) ===\n{chapter_progress_summary.strip()}")
+
+        if recent_visual_events:
+            parts.append("=== MẠCH HÀNH ĐỘNG HÌNH ẢNH GẦN ĐÂY (Visual History) ===")
+            parts.extend(f"  • {line}" for line in recent_visual_events)
 
         if rag_block.strip():
             parts.append(rag_block.strip())

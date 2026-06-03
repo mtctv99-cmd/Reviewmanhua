@@ -41,6 +41,7 @@ class _FakeVision:
         recent_characters=None,
         recent_emotions=None,
         recent_narrations=None,
+        **kwargs,
     ):
         self.analyze_calls += 1
         return list(self._map.get(scene.scene_id, []))
@@ -58,6 +59,7 @@ class _FakeVision:
         recent_characters=None,
         recent_emotions=None,
         recent_narrations=None,
+        **kwargs,
     ):
         self.single_calls += 1
         return self._single.get(
@@ -105,6 +107,9 @@ class _FakeWriter:
         return self._drafts.get(
             frame_index, Draft(frame_index=frame_index, text=f"narration {frame_index}")
         )
+
+    async def review_rewrite(self, frame_index, current_text, evidence, **kwargs):
+        return current_text
 
 
 class _FakeCritic:

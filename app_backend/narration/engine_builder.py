@@ -300,4 +300,5 @@ def build_agent(
         config=config,
         registry=registry,
         story_context_service=story_context_service,
+        project_dir=project_dir,
     )

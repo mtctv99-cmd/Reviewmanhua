@@ -4,6 +4,14 @@
 
 Keep entries short. Append one dated section whenever logic or features change.
 
+## 2026-06-03 — Narration Engine: Thêm Visual History Window (Mạch hành động hình ảnh gần đây)
+
+- Bổ sung `recent_visual_events: list[str]` trượt tối đa 15 frame vào `_RunState` của `NarrationAgent`.
+- Cập nhật hàm `_process_frame` và `remember` trong `NarrationAgent` để lưu trữ visual_event của mỗi frame.
+- Truyền `recent_visual_events` từ `NarrationAgent` sang `WriterTool.write` và nhúng nó vào prompt của `WriterTool` làm mạch hành động hình ảnh gần đây (Visual History).
+- Giúp AI Writer nắm bắt ngữ cảnh trực quan nối tiếp giữa các frame sát sườn cực kỳ mạnh mẽ mà không cần phụ thuộc vào RAG/DB.
+- Chạy unit test `pytest tests/test_narration_agent.py tests/test_narration_writer_critic.py -v` đạt 39/39 PASSED.
+
 ## 2026-06-03 — Narration Engine: Tích hợp bước nén diễn biến & tối ưu hóa ngữ cảnh
 
 - Tích hợp thuộc tính `chapter_progress_summary` vào `_RunState` của `NarrationAgent` để lưu trữ tóm tắt mạch truyện của chương.

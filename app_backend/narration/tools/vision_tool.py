@@ -240,6 +240,7 @@ class VisionTool:
         recent_characters: list[str] | None = None,
         recent_emotions: list[str] | None = None,
         recent_narrations: list[str] | None = None,
+        recent_visual_events: list[str] | None = None,
     ) -> list[Evidence]:
         """Analyse a whole scene (<=5 frames) in one multi-image call.
 
@@ -257,6 +258,7 @@ class VisionTool:
             recent_characters or [],
             recent_emotions or [],
             recent_narrations or [],
+            recent_visual_events=recent_visual_events,
         )
         try:
             result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
@@ -278,6 +280,7 @@ class VisionTool:
         recent_characters: list[str] | None = None,
         recent_emotions: list[str] | None = None,
         recent_narrations: list[str] | None = None,
+        recent_visual_events: list[str] | None = None,
     ) -> list[Evidence]:
         """Analyse frames without a Scene object - pre-scan before Scene Plan."""
         if not frames:
@@ -289,6 +292,7 @@ class VisionTool:
             recent_characters or [],
             recent_emotions or [],
             recent_narrations or [],
+            recent_visual_events=recent_visual_events,
         )
         try:
             result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
@@ -309,6 +313,7 @@ class VisionTool:
         recent_characters: list[str] | None = None,
         recent_emotions: list[str] | None = None,
         recent_narrations: list[str] | None = None,
+        recent_visual_events: list[str] | None = None,
     ) -> Evidence:
         """D1 fallback: re-vision one frame alone for a sharper read."""
         messages = self._build_messages(
@@ -318,6 +323,7 @@ class VisionTool:
             recent_characters or [],
             recent_emotions or [],
             recent_narrations or [],
+            recent_visual_events=recent_visual_events,
         )
         try:
             result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
@@ -350,6 +356,7 @@ class VisionTool:
         recent_characters: list[str],
         recent_emotions: list[str],
         recent_narrations: list[str],
+        recent_visual_events: list[str] | None = None,
     ) -> list[ChatMessage]:
         n = len(frames)
         header_lines = [
@@ -381,6 +388,11 @@ class VisionTool:
             for n in recent_narrations:
                 header_lines.append(f"  • {n[:200]}")
             header_lines.append("⚠ WARNING: Bạn PHẢI trung thực với hình ảnh. Chỉ dùng thông tin trên để nhận diện ID nhân vật. Không được 'thêm' chi tiết visual nếu hình ảnh không có.")
+        if recent_visual_events:
+            header_lines.append("")
+            header_lines.append("=== MẠCH HÀNH ĐỘNG TRỰC QUAN TRƯỚC ĐÓ (Visual History) ===")
+            header_lines.append("Danh sách các hành động trước đó được ghi nhận từ CSV (thứ tự từ cũ đến mới):")
+            header_lines.extend(f"  • {line}" for line in recent_visual_events)
         header_lines.extend(["", "=== NHÃN ẢNH ==="])
         image_paths: list[str] = []
         for i, fr in enumerate(frames, start=1):

@@ -46,10 +46,19 @@ async def test_vision_prompt_has_clothing_mutability_rules():
         registry_block="Lâm Động | áo xám | tóc đen",
         last_visual_event="Lâm Động chạy trốn",
         recent_characters=["char_main"],
-        recent_emotions=["rage"]
+        recent_emotions=["rage"],
+        recent_narrations=[
+            "Lâm Động vừa tung đòn phá vỡ bức tường.",
+            "Cậu ta lảo đảo đứng dậy giữa khói bụi.",
+        ],
     )
 
     sys_msg = router.last_messages[0].text
+    user_msg = router.last_messages[1].text
     assert "CLOTHING & OUT-OF-CHARACTER MUTABILITY" in sys_msg
+    assert "NARRATION CONTEXT LOCK" in sys_msg
     assert "thay đổi trang phục" in sys_msg
     assert "TÓC" in sys_msg or "tóc" in sys_msg
+    assert "NARRATION CONTEXT" in user_msg
+    assert "Lâm Động vừa tung đòn" in user_msg
+    assert "Chỉ dùng thông tin trên để nhận diện ID nhân vật" in user_msg

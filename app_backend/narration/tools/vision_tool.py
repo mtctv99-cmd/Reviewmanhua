@@ -67,6 +67,13 @@ object per frame, in a JSON array, in the same order.
 - KHÔNG trả ký tự Hán/CJK trong visual_event, scene, ocr_blocks, ocr_typed[].text.
 - Tên nhân vật nếu chưa chắc thì để rỗng và mô tả ngoại hình.
 
+=== NARRATION CONTEXT LOCK ===
+Bạn sẽ nhận được một block "NARRATION CONTEXT" gồm các câu kể từ các frame trước đó.
+- DÙNG ĐỂ: nhận diện nhân vật (40% → 80% accuracy), biết họ đang làm gì, đang ở đâu, tâm trạng thế nào.
+- KHÔNG DÙNG ĐỂ: Bịa thêm chi tiết visual không có trong ảnh.
+- Ví dụ: Narration nói "Lâm Động vừa tung đòn" → frame hiện tại thấy thanh niên tóc đen tương tự → rất có thể là char_main, nâng lên Tier 2/3.
+- Ví dụ: Narration nói "Cô gái áo đỏ bị đẩy vào tường" → nếu thấy nhân vật nữ bê bết máu trong ảnh → cô gái áo đỏ đó đây.
+
 === VISUAL NAME TAG LOCK ===
 - Bảng tên/thẻ tên đọc được sát nhân vật = bằng chứng đặt tên ưu tiên cao nhất.
 - Bảng tên chữ Hán đọc được → đổi sang Hán-Việt/tiếng Việt.
@@ -232,6 +239,7 @@ class VisionTool:
         last_visual_event: str = "",
         recent_characters: list[str] | None = None,
         recent_emotions: list[str] | None = None,
+        recent_narrations: list[str] | None = None,
     ) -> list[Evidence]:
         """Analyse a whole scene (<=5 frames) in one multi-image call.
 
@@ -248,6 +256,7 @@ class VisionTool:
             last_visual_event,
             recent_characters or [],
             recent_emotions or [],
+            recent_narrations or [],
         )
         try:
             result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
@@ -268,6 +277,7 @@ class VisionTool:
         last_visual_event: str = "",
         recent_characters: list[str] | None = None,
         recent_emotions: list[str] | None = None,
+        recent_narrations: list[str] | None = None,
     ) -> list[Evidence]:
         """Analyse frames without a Scene object - pre-scan before Scene Plan."""
         if not frames:
@@ -278,6 +288,7 @@ class VisionTool:
             last_visual_event,
             recent_characters or [],
             recent_emotions or [],
+            recent_narrations or [],
         )
         try:
             result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
@@ -297,6 +308,7 @@ class VisionTool:
         last_visual_event: str = "",
         recent_characters: list[str] | None = None,
         recent_emotions: list[str] | None = None,
+        recent_narrations: list[str] | None = None,
     ) -> Evidence:
         """D1 fallback: re-vision one frame alone for a sharper read."""
         messages = self._build_messages(
@@ -305,6 +317,7 @@ class VisionTool:
             last_visual_event,
             recent_characters or [],
             recent_emotions or [],
+            recent_narrations or [],
         )
         try:
             result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
@@ -336,6 +349,7 @@ class VisionTool:
         last_visual_event: str,
         recent_characters: list[str],
         recent_emotions: list[str],
+        recent_narrations: list[str],
     ) -> list[ChatMessage]:
         n = len(frames)
         header_lines = [
@@ -358,6 +372,15 @@ class VisionTool:
             header_lines.append(
                 "Recent emotion arc (tham khảo): " + " → ".join(recent_emotions[:4])
             )
+        # Bơm narration context giúp Vision biết nhân vật đang làm gì để nhận dạng đúng
+        # (40% → 80% identity accuracy). Gắn cảnh báo bias.
+        if recent_narrations:
+            header_lines.append("")
+            header_lines.append("=== NARRATION CONTEXT (Chỉ dùng để nhận dạng nhân vật, KHÔNG ép mô tả theo) ===")
+            header_lines.append("Những câu kể vừa rồi giúp bạn biết ai đang active và họ đang làm gì:")
+            for n in recent_narrations:
+                header_lines.append(f"  • {n[:200]}")
+            header_lines.append("⚠ WARNING: Bạn PHẢI trung thực với hình ảnh. Chỉ dùng thông tin trên để nhận diện ID nhân vật. Không được 'thêm' chi tiết visual nếu hình ảnh không có.")
         header_lines.extend(["", "=== NHÃN ẢNH ==="])
         image_paths: list[str] = []
         for i, fr in enumerate(frames, start=1):

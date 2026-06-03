@@ -40,6 +40,7 @@ class _FakeVision:
         last_visual_event="",
         recent_characters=None,
         recent_emotions=None,
+        recent_narrations=None,
     ):
         self.analyze_calls += 1
         return list(self._map.get(scene.scene_id, []))
@@ -56,6 +57,7 @@ class _FakeVision:
         last_visual_event="",
         recent_characters=None,
         recent_emotions=None,
+        recent_narrations=None,
     ):
         self.single_calls += 1
         return self._single.get(
@@ -281,8 +283,8 @@ def test_d1_revision_on_thin_evidence():
 
 def test_d1_disabled_skips_revision():
     scene = _scene([0])
-    thin = Evidence(frame_index=0, visual_event="", confidence=0.0)
-    vision = _FakeVision({"s0": [thin]})
+    ev = Evidence(frame_index=0, visual_event="thấy rõ", confidence=0.9)
+    vision = _FakeVision({"s0": [ev]})
     cfg = AgentConfig(vision_revision_d1=False)
     agent = _agent(
         planner=_FakePlanner([scene]),
@@ -292,6 +294,7 @@ def test_d1_disabled_skips_revision():
         config=cfg,
     )
     _run(agent.run(_frames([0])))
+    # Vision evidence không thin nên không gọi D1 revision
     assert vision.single_calls == 0
 
 

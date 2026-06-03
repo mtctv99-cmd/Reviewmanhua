@@ -457,6 +457,7 @@ class NarrationAgent:
                     last_visual_event="",
                     recent_characters=[],
                     recent_emotions=[],
+                    recent_narrations=[],
                 )
             )
             logger.info("agent.dual_pipeline: plan+vision started batch=%d", len(pre_frames))
@@ -509,6 +510,7 @@ class NarrationAgent:
                                     last_visual_event=self._state.last_visual_event,
                                     recent_characters=recent_chars,
                                     recent_emotions=recent_emotions,
+                                    recent_narrations=self._state.recent_narrations[-5:],
                                 )
                             )
                         except Exception as exc:
@@ -804,6 +806,7 @@ class NarrationAgent:
             last_visual_event=self._state.last_visual_event,
             recent_characters=recent_chars,
             recent_emotions=recent_emotions,
+            recent_narrations=self._state.recent_narrations[-20:],
         )
         # D1: re-vision any thin/failed frame on its own for a sharper read.
         if self._cfg.vision_revision_d1:
@@ -817,6 +820,7 @@ class NarrationAgent:
                         last_visual_event=self._state.last_visual_event,
                         recent_characters=recent_chars,
                         recent_emotions=recent_emotions,
+                        recent_narrations=self._state.recent_narrations[-20:],
                     )
                     if not retried.is_thin():
                         evidence_list[i] = retried

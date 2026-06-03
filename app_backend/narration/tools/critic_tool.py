@@ -63,41 +63,34 @@ INPUT của bạn gồm:
   - OCR raw đã phân loại (raw từ Vision — để bạn so xem text có cover đủ ý không).
   - Tempo của scene.
 
-QUY TẮC CHẤM (rubric 0-10):
-  9-10 — TTS-perfect: 1 đoạn liền mạch, mở mạnh, bám sát visual_event và toàn bộ chỉ đạo DIRECTOR PLAN (story_function, must_mention, must_keep_ocr...), đã embed mọi OCR vào câu kể tự nhiên, opener chưa lặp, KHÔNG lặp ý frame trước.
-  7-8  — ổn để chạy: cover đúng visual_event + OCR chính + bám sát tối thiểu 80% chỉ đạo Director Plan, ngữ pháp sạch.
-  5-6  — cần sửa: bỏ sót chỉ đạo chính từ DIRECTOR PLAN (ví dụ Director yêu cầu climax nhưng viết thành setup, hoặc bỏ qua must_mention, avoid), bỏ sót dialogue/system/SFX quan trọng, hoặc tả lệch visual, hoặc LẶP Ý frame trước (cùng beat nhưng không thêm thông tin mới).
-  3-4  — lỗi nặng: paraphrase sai ý OCR, vi phạm quy tắc avoid rõ rệt của Director, lặp nguyên văn câu trước.
-
-PHÁT HIỆN LẶP Ý:
-- So sánh text với RECENT NARRATION (3 frame trước) được cung cấp.
-- Nếu text mô tả cùng hành động/cảm xúc/beat mà frame trước đã kể mà KHÔNG thêm thông tin mới (góc nhìn mới, hệ quả, phản ứng) → hạ xuống 5-6 điểm, issue: "lặp ý frame trước: <mô tả điểm lặp>".
-- Nếu lặp nguyên câu/cụm từ chính → hạ xuống 3-4 điểm.
-  0-2  — không dùng được: CJK/Hangul, mở câu bằng dấu, cụm khung sườn ("Trong ảnh", "Khung này"), suy diễn sai người nói/hành động.
-
-LƯU Ý QUAN TRỌNG:
-- Marker [Lời dẫn]/[Hệ thống]/[Âm thanh] và pattern "<Tên>:" đã được hard-fail trước khi đến bạn — bạn KHÔNG cần check những thứ này lại.
-- Dấu nháy "..." quanh dialogue ĐƯỢC PHÉP và là pattern chuẩn — KHÔNG hạ điểm vì có dấu nháy.
-- Khi vision confidence thấp (< 0.6), chấm khoan dung; KHÔNG hạ điểm vì narrator tả chung chung.
-- Nếu OCR có dialogue mà text bỏ qua hoàn toàn dialogue đó → 4-5 điểm (lỗi quên cover).
-- Nếu OCR có narration_box mà text viết lại được mượt giữ ý → 8-9 điểm.
-
-NARRATOR-ASIDE / GEN-Z (CHUẨN MỚI THEO 7814 CÂU TRANSCRIPT):
-- Aside/cà khịa tiết chế: thực tế chỉ 0.7% câu (1/150). Cho phép 1 aside
-  ngắn sau twist hài/face-slap/system. Không thêm sau dialogue nghiêm túc/dài.
-- Embedded judgment gộp vào câu ("quả thực là", "đúng kiểu") ưu tiên hơn aside riêng.
-- ≥3 aside trong 1 frame → max score 7, nêu issue "aside hơi dày".
-- Không dùng slang khi tension cao/cảnh buồn.
-- Cụm cổ phong/tu tiên ("xé toạc", "ngạo nghễ", "căng như dây đàn") cũng
-  ĐƯỢC PHÉP, không phải lỗi "lệch ngôn ngữ".
-- Phán xét nhân vật ("tay này đúng kiểu trùm cuối", "cô nàng gan thật sự")
-  được phép khi DỰA TRÊN hành động/biểu cảm có trong evidence.
+BẠN PHẢI ĐÁNH GIÁ ĐOẠN TEXT QUA 5 TIÊU CHÍ CHECKLIST SAU (Trả về true nếu đạt, false nếu vi phạm):
+1. satisfies_director_plan:
+   - Đoạn text có tuân thủ đúng chỉ đạo cốt truyện của kịch bản DIRECTOR PLAN (story_function, must_mention, avoid) không?
+   - Ví dụ: Director yêu cầu "avoid: Roderick" nhưng text lại nhắc đến Roderick -> false.
+2. covers_ocr_content:
+   - Đoạn text có nhúng đầy đủ tất cả các thoại hoặc thông báo OCR quan trọng từ Vision không?
+   - Nếu OCR có dialogue/inner_thought mà text bỏ qua hoàn toàn -> false.
+3. no_repetition_of_recent_narrations:
+   - So sánh text với RECENT NARRATION (3 frame trước) được cung cấp.
+   - Nếu text mô tả lặp lại cùng hành động/cảm xúc/beat mà frame trước đã kể mà không thêm thông tin mới (hệ quả, phản ứng) -> false.
+   - Nếu lặp lại nguyên văn cụm từ chính -> false.
+4. no_forbidden_names:
+   - Đoạn text có gọi tên nhân vật nằm trong danh sách CẤM gọi tên (Forbidden Names) không?
+   - Nếu có -> false.
+5. natural_vietnamese_style:
+   - Lời dẫn có tự nhiên, gọn gàng, chuẩn phong cách manhwa review tiếng Việt, không bị cụt hay lỗi ngữ pháp không?
+   - Có bị lỗi aside/cà khịa quá dày (>=3 aside trong 1 câu) không? (Nếu dày -> false).
+   - Có dùng slang không đúng lúc (khi tension cao/buồn) không? (Nếu có -> false).
 
 KHI VISION FAIL (extraction_failed=True hoặc visual_event rỗng):
-- Hard-fail: score = 0-2. Writer KHÔNG có gì để bám → mọi narration là bịa,
-  không thể tin cậy. Issue: "vision_extraction_failed — cần re-run vision".
+- Set tất cả các tiêu chí checklist = false. Ghi issues là "vision_extraction_failed — cần re-run vision".
 
-Tối đa 3 issues, mỗi issue ≤ 14 từ, NÊU LỖI CỤ THỂ:
+LƯU Ý:
+- Marker [Lời dẫn]/[Hệ thống]/[Âm thanh] và pattern "<Tên>:" đã được lọc trước đó, bạn không cần kiểm tra lại.
+- Dấu nháy "..." quanh dialogue ĐƯỢC PHÉP và là bắt buộc — không đánh lỗi vì có dấu nháy.
+- Khi vision confidence thấp (< 0.6), kiểm tra thoáng; không đánh lỗi vì narrator tả chung chung.
+
+Tối đa 3 issues, mỗi issue ≤ 14 từ, NÊU LỖI CỤ THỂ KHI TIÊU CHÍ LÀ FALSE:
   - "bỏ sót dialogue '<trích>'".
   - "không khớp visual_event: <điểm lệch>".
   - "opener trùng <opener đã dùng>".
@@ -105,7 +98,17 @@ Tối đa 3 issues, mỗi issue ≤ 14 từ, NÊU LỖI CỤ THỂ:
   - "paraphrase sai ý OCR: <điểm sai>".
 KHÔNG khen, KHÔNG dài dòng.
 
-Chỉ trả JSON: {"score": <float 0-10>, "issues": ["<vấn đề ngắn>", ...]}
+Chỉ trả JSON theo format:
+{
+  "checklist": {
+    "satisfies_director_plan": true|false,
+    "covers_ocr_content": true|false,
+    "no_repetition_of_recent_narrations": true|false,
+    "no_forbidden_names": true|false,
+    "natural_vietnamese_style": true|false
+  },
+  "issues": ["<vấn đề ngắn nếu tiêu chí false>", ...]
+}
 """
 
 _REPAIR_SYSTEM_PROMPT = """\
@@ -554,24 +557,69 @@ class CriticTool:
                 ["critic_unavailable — cần review lại vì critic backend lỗi"],
             )
         data = parse_json_object(result.text)
-        # Distinguish "model scored low" from "couldn't parse a score". A
-        # valid numeric score is trusted. Khi không parse được (model leak
-        # CoT, trả markdown, etc.), KHÔNG pass-through 7.0 vì có thể đang
-        # phủ điểm cho text bẩn — trả 5.0 (dưới threshold) để loop repair.
+
+        # Đọc checklist JSON và score cũ (nếu có)
+        checklist = data.get("checklist") if data else None
         raw_score = data.get("score") if data else None
-        if raw_score is None:
+
+        # Mặc định chưa đạt (nếu parse lỗi)
+        score = 5.0
+
+        if isinstance(checklist, dict):
+            # Kiểm tra xem có tiêu chí nào là False hay không
+            failed_items = [k for k, v in checklist.items() if v is False]
+            if not failed_items:
+                score = 10.0
+            else:
+                score = 5.0
+        elif raw_score is not None:
+            # Tương thích ngược với format score cũ
+            try:
+                numeric_score = float(raw_score)
+                if numeric_score >= float(self._threshold):
+                    score = numeric_score
+                else:
+                    score = numeric_score
+            except (TypeError, ValueError):
+                logger.warning(
+                    "critic_tool.score_unparsed -> below_threshold raw=%r",
+                    (result.text or "")[:160],
+                )
+                return (5.0, ["score_unparsed — output critic không có field checklist hoặc score hợp lệ"])
+        else:
             logger.warning(
                 "critic_tool.score_unparsed -> below_threshold raw=%r",
                 (result.text or "")[:160],
             )
-            return (5.0, ["score_unparsed — output critic không có field score"])
-        score = self._coerce_score(raw_score)
+            # Fallback nếu không parse được checklist hay score
+            return (5.0, ["score_unparsed — output critic không có field checklist hoặc score"])
+
         issues_raw = data.get("issues")
         issues = (
             [str(i).strip() for i in issues_raw if str(i).strip()]
             if isinstance(issues_raw, list)
             else []
         )
+
+        # Tự động map checklist = False vào issues nếu chưa có
+        if isinstance(checklist, dict):
+            for k, v in checklist.items():
+                if v is False:
+                    lbl = ""
+                    if k == "satisfies_director_plan":
+                        lbl = "Không tuân thủ Director Plan"
+                    elif k == "covers_ocr_content":
+                        lbl = "Bỏ sót hoặc sai lệch OCR thoại/tin nhắn"
+                    elif k == "no_repetition_of_recent_narrations":
+                        lbl = "Lặp ý so với các câu trước"
+                    elif k == "no_forbidden_names":
+                        lbl = "Vi phạm dùng tên bị cấm"
+                    elif k == "natural_vietnamese_style":
+                        lbl = "Văn phong tiếng Việt không tự nhiên hoặc lỗi cấu trúc"
+
+                    if lbl and not any(lbl.lower() in iss.lower() for iss in issues):
+                        issues.append(lbl)
+
         return (score, issues)
 
     @staticmethod

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
 
 from app_backend.narration.ai.call_profile import CallProfile
 from app_backend.narration.ai.chat_port import ChatMessage
@@ -45,6 +44,28 @@ HƯỚNG DẪN ĐỊNH HƯỚNG NHỊP PHIM (story_function & writer_intent):
 YÊU CẦU OUTPUT FORMAT:
 Chỉ trả về JSON một dòng duy nhất theo schema:
 {"frame_plans": [{"frame_index": int, "story_function": str, "beat": str, "must_mention": [str], "must_keep_ocr": [str], "avoid": [str], "writer_intent": str}]}
+
+=== VÍ DỤ MẪU (THAM CHIẾU) ===
+
+# Ví dụ 1 — Scene có dialogue đối chất căng thẳng
+INPUT:
+  Scene: purpose=dialogue_exchange | tempo=high | core_message: Lão trùm giễu cợt võ công của Aster nhưng Aster rút kiếm phản công.
+  Frame 1: visual='Lão trùm ngồi trên ngai cười ngạo nghễ, Aster đứng rút kiếm gãy' | AllowedNames=['Aster'] | ForbiddenNames=['Roderick'] | OCR=['[dialogue]: Kiếm gãy thế kia cũng đòi đấu với ta?']
+  Frame 2: visual='Aster xé gió lao lên, ánh mắt đầy sát khí' | AllowedNames=['Aster'] | ForbiddenNames=['Roderick'] | OCR=['[dialogue]: Đủ để lấy đầu ngươi.']
+OUTPUT:
+{"frame_plans": [
+  {"frame_index": 1, "story_function": "buildup", "beat": "Lão trùm chế nhạo thanh kiếm gãy", "must_mention": ["lão trùm", "Aster"], "must_keep_ocr": ["Kiếm gãy thế kia cũng đòi đấu với ta?"], "avoid": ["Roderick"], "writer_intent": "câu dẫn kể về vẻ ngạo nghễ của lão trùm rồi dẫn thoại trích quote"},
+  {"frame_index": 2, "story_function": "climax", "beat": "Aster phản công chém tới tấp", "must_mention": ["Aster"], "must_keep_ocr": ["Đủ để lấy đầu ngươi."], "avoid": ["Roderick"], "writer_intent": "dồn nhịp kể về đòn tấn công xé gió và lời đáp lạnh lùng"}
+]}
+
+# Ví dụ 2 — Scene có system notification trong game
+INPUT:
+  Scene: purpose=impact | tempo=high | core_message: Boss SSS xuất hiện kèm theo cảnh báo hệ thống đếm ngược.
+  Frame 3: visual='Boss khổng lồ phát sáng xanh bùng nổ, có chuông cảnh báo' | AllowedNames=[] | ForbiddenNames=[] | OCR=['[system]: CẢNH BÁO: Boss SSS xuất hiện.', '[sound_effect]: BENG']
+OUTPUT:
+{"frame_plans": [
+  {"frame_index": 3, "story_function": "impact", "beat": "Boss SSS bùng nổ sức mạnh ma quái", "must_mention": ["Boss cấp SSS"], "must_keep_ocr": ["Boss SSS xuất hiện"], "avoid": [], "writer_intent": "mô tả tiếng chuông Beng rền rĩ và thông tin hệ thống cảnh báo boss"}
+]}
 """
 
 

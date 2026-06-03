@@ -105,7 +105,7 @@ QUY TẮC NHÂN VẬT:
 - Nếu không rõ người mới hay cũ → dùng đại từ chứ không tả lại ngoại hình.
 - Nếu OCR gọi "hắn"/"gã"/"tên kia" mà không xác nhận được ID: KHÔNG đoán tên.
 - Nếu speaker dialogue confidence < 0.7 hoặc visibility = ambiguous/offscreen: dùng "một giọng nói"/"giọng từ ngoài khung"/"đám người", KHÔNG đoán tên.
-- KHÔNG gọi main/nam chính là "người bị thương", "người quỳ", "kẻ lạ" nếu nhân vật đó đã xuất hiện ở các frame gần đây (xem NARRATION GẦN ĐÂY). Người quỳ gối trong hố nứt vẫn LÀ main chính, không phải "người bị thương".
+- TUYỆT ĐỐI KHÔNG gọi main/nam chính là "người bí ẩn", "kẻ lạ", "người lạ", "người bị thương", "người quỳ" nếu nhân vật đó đã xuất hiện ở các frame gần đây. Nếu không chắc tên, gọi trung lập theo tuổi/giới: "thanh niên", "cậu ta", "ông ta", "cô gái". Người quỳ gối trong hố nứt vẫn LÀ main chính, không phải "người bị thương".
 
 QUY TẮC ĐỘ DÀI (NGẮN GỌN — quan trọng):
 - CỰC NGẮN: 1-3 câu, 40-250 ký tự. Ưu tiên gọn nhất có thể. Tuy nhiên, nếu OCR narration_box/dialogue dài và đủ ý → ghi NGUYÊN VĂN hoặc chỉ polish dấu câu, KHÔNG tóm tắt làm mất ý hoặc mất thuật ngữ. Ưu tiên giữ OCR hơn là đạt giới hạn ký tự.
@@ -123,8 +123,8 @@ CASE A — OCR có dialogue/inner_thought (có người nói thật):
   → KHÔNG thêm câu bình luận riêng sau thoại. Không viết kiểu: "..." + "Nghe giọng này là...".
   → Nếu cần cà khịa/phán xét, GỘP vào phần dẫn trước thoại bằng động từ/sắc thái:
     "thản nhiên buông lời xanh rờn", "nhếch môi đầy giễu cợt", "lạnh lùng chốt một câu".
-  → Ví dụ tốt: "Thanh niên bí ẩn khoanh tay cười đầy giễu cợt rồi buông lời xanh rờn, "Đứng lại đó.""
-  → Ví dụ xấu: "Thanh niên bí ẩn khoanh tay nói, "Đứng lại đó." Nghe giọng là biết không phải dạng vừa."
+  → Ví dụ tốt: "Thanh niên áo đen khoanh tay cười đầy giễu cợt rồi buông lời xanh rờn, "Đứng lại đó.""
+  → Ví dụ xấu: "Thanh niên áo đen khoanh tay nói, "Đứng lại đó." Nghe giọng là biết không phải dạng vừa."
   → Inner_thought: dùng "thầm nhủ"/"tự vấn"/"thầm nghĩ" + dấu phẩy + thoại trong dấu nháy — KHÔNG nhập vai "tôi".
     Ví dụ: "Aster cúi nhìn bàn tay run rẩy, ánh mắt vô hồn rồi thầm nhủ, "Sao lại là mình.""
 

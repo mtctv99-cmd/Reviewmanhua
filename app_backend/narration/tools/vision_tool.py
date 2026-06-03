@@ -83,7 +83,7 @@ CRITICAL CHARACTER CONTEXT:
   TIER 1 (< 50% khớp đặc điểm visual — nhân vật quần chúng hoặc hoàn toàn chưa rõ):
     → KHÔNG đưa vào characters_visible.
     → Đưa vào unmatched_candidates với local_ref mô tả trung lập.
-    → HẠN CHẾ tối đa dùng các từ "người bí ẩn", "kẻ lạ mặt", "người lạ". Thay vào đó, PHẢI gọi bằng các đại từ trung lập dựa trên tuổi/giới: "thanh niên", "ông ta", "cô gái", "cô ta", "ông lão", "người đàn ông". Cách gọi này giữ nhịp tự nhiên và không bao giờ sai.
+    → TUYỆT ĐỐI KHÔNG dùng các từ "người bí ẩn", "kẻ lạ mặt", "người lạ", "kẻ không rõ danh tính". Bất kể độ chắc chắn thế nào, PHẢI gọi bằng đại từ trung lập dựa trên tuổi/giới: "thanh niên", "ông ta", "cô gái", "cô ta", "ông lão", "người đàn ông". Cách gọi này không bao giờ sai và giữ nhịp tự nhiên.
     → speaker_ref = mô tả trung lập: "thanh niên áo đen", "ông ta", "cô gái".
 
   TIER 2 (50%–79% khớp — có cơ sở nhưng chưa chắc):
@@ -107,7 +107,7 @@ CRITICAL CHARACTER CONTEXT:
 
 - PROTAGONIST CONTINUITY (ưu tiên cao nhất):
   - Kiểm tra recent_characters: nếu Nam chính xuất hiện frame trước → ưu tiên Tier 2 trở lên cho frame hiện tại kể cả khi bị che khuất 1 phần hoặc thay đồ.
-  - KHÔNG bao giờ gọi Nam chính là "người bí ẩn" / "kẻ lạ" khi đã có ≥2 frame xuất hiện trước đó.
+  - TUYỆT ĐỐI KHÔNG gọi Nam chính là "người bí ẩn" / "kẻ lạ" / "người lạ" TRONG MỌI TRƯỜNG HỢP. Kể cả lần đầu gặp cũng PHẢI gọi là "thanh niên" / "ông ta" / "cô gái" / "người đàn ông" dựa trên tuổi/giới.
   - Tóc, aura đặc trưng, vũ khí quen thuộc = manh mối đủ để đưa vào Tier 2.
   - Bị thương / quỳ / nằm / quay lưng / THAY ĐỒ KHÔNG phải lý do hạ xuống Tier 1.
 

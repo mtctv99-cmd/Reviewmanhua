@@ -109,7 +109,7 @@ QUY TẮC NHÂN VẬT:
 - HẠN CHẾ CỰC ĐỘ từ "bí ẩn" (ví dụ: "kẻ bí ẩn", "người bí ẩn", "thanh niên bí ẩn", "bóng đen bí ẩn") cho BẤT KỲ nhân vật nào. Chỉ được dùng khi họ thực sự đeo mặt nạ che kín mặt hoặc bị tác giả cố ý vẽ khuất trong bóng tối. Mọi trường hợp khác dùng đại từ trung lập (thanh niên, cô gái, ông lão).
 
 QUY TẮC ĐỘ DÀI (NGẮN GỌN — quan trọng):
-- CỰC NGẮN: 1-2 câu cho frame thường (tối đa 200 ký tự), tối đa 3 câu cho frame có thoại (tổng dưới 350 ký tự). Tuyệt đối viết gọn nhất có thể. Tuy nhiên, nếu OCR narration_box/dialogue dài và đủ ý → ghi NGUYÊN VĂN hoặc chỉ polish dấu câu, KHÔNG tóm tắt làm mất ý hoặc mất thuật ngữ. Ưu tiên giữ OCR hơn là đạt giới hạn ký tự.
+- CỰC NGẮN: Lời dẫn tối đa 180 ký tự (không tính phần thoại/narration_box đã giữ nguyên). Nếu thoại/narration_box dài → giữ nguyên văn, KHÔNG tóm tắt. Chỉ viết gọn PHẦN KỂ của narrator.
 - Viết tự nhiên, đúng chất kể chuyện. Không văn hoa quá mức, không tả lan man. Ưu tiên đi thẳng vào hành động/chất liệu của frame.
 - Mỗi câu 1 ý — không nhồi mệnh đề phụ. Cắt câu dài bằng dấu chấm, không dùng "rồi"/"và"/"thì" liên hoàn.
 - Aside/cà khịa: chỉ thêm khi hợp ngữ cảnh; bỏ nếu frame đã đủ ý hoặc thoại đang nặng.

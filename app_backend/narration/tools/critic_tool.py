@@ -329,15 +329,23 @@ class CriticTool:
         if not clean:
             return (["Narration rỗng"], soft)
 
-        # Dynamic max characters: 260 ký tự cho frame thường, 380 cho frame có dialogue/system
-        effective_max = max_chars
-        if not must_include_ocr:
-            effective_max = min(effective_max, 260)
+        # Tính độ dài lời dẫn (không tính phần OCR đã khớp nguyên văn)
+        narrator_text = clean
+        for ocr in must_include_ocr:
+            if ocr and ocr in narrator_text:
+                # Chỉ replace 1 lần đầu tiên cho mỗi OCR
+                narrator_text = narrator_text.replace(ocr, "", 1)
 
-        if len(clean) > effective_max:
-            hard.append(f"Quá dài: {len(clean)} ký tự (max {effective_max})")
+        narrator_len = len(narrator_text.strip())
+
+        # Hard fail nếu lời dẫn quá 180 ký tự (không tính thoại)
+        if narrator_len > 180:
+            hard.append(f"Lời dẫn quá dài: {narrator_len} ký tự (max 180, không tính thoại)")
+
+        if len(clean) > max_chars:
+            hard.append(f"Tổng text quá dài: {len(clean)} ký tự (max {max_chars})")
         if len(clean) < min_chars:
-            hard.append(f"Quá ngắn: {len(clean)} ký tự (min {min_chars})")
+            hard.append(f"Tổng text quá ngắn: {len(clean)} ký tự (min {min_chars})")
 
         for pat in _FORBIDDEN_TOKENS:
             if pat.search(clean):

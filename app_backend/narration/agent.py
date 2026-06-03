@@ -226,7 +226,10 @@ def _registry_block(registry: dict[str, Any] | None) -> str:
     """Render the character registry with ROLES and appearance for better Vision recognition."""
     if not registry:
         return "(empty — chưa có nhân vật nào)"
-    lines: list[str] = []
+    lines: list[str] = [
+        "NOTE: Trang phục/màu áo trong descriptors có thể thay đổi theo chap; đừng xem là khóa cứng.",
+        "Ưu tiên stable traits: tóc, mắt/khuôn mặt, dáng người, vũ khí, phụ kiện, aura, name tag.",
+    ]
     for char_id, entry in registry.items():
 
         def get(k, default=""):

@@ -91,19 +91,25 @@ CRITICAL CHARACTER CONTEXT:
     → speaker_ref = ĐẠI TỪ TUỔI/GIỚI: "thanh niên" / "cậu ta" / "ông lão" / "cô gái".
     → KHÔNG dùng tên thật trong speaker_ref.
     → speaker_confidence = 0.5–0.75.
-    → Dùng khi: nhân vật bị thương, quỳ, lưng về phía camera, hoặc thay đổi trang phục nhưng 1-2 đặc điểm chính vẫn khớp (tóc, vũ khí, aura).
+    → Dùng khi: nhân vật bị thương, quỳ, lưng về phía camera, hoặc THAY ĐỔI TRANG PHỤC (ví dụ mặc đồ mới, thay đổi màu áo nhưng tóc/mặt/vũ khí vẫn khớp), hoặc chỉ có 1-2 đặc điểm chính khớp (tóc, vũ khí, aura).
 
   TIER 3 (≥ 80% khớp — chắc chắn):
     → ĐƯA VÀO characters_visible với registry ID.
     → speaker_ref = TÊN THẬT hoặc "main" / "nam chính" / "nhà ta" nếu là vai chính.
     → speaker_confidence = 0.8–1.0.
-    → Dùng khi: nhìn rõ mặt, name tag xác nhận, hoặc ≥3 đặc điểm chính khớp.
+    → Dùng khi: nhìn rõ mặt, name tag xác nhận, hoặc ≥3 đặc điểm chính khớp (bao gồm cả khi đổi trang phục nhưng mặt và tóc giống hệt).
+
+- CLOTHING & OUT-OF-CHARACTER MUTABILITY (QUAN TRỌNG):
+  - Nhân vật manhwa THƯỜNG XUYÊN thay đổi trang phục (đổi màu áo, mặc thêm giáp, rách áo, nhuộm máu). Trang phục trong registry chỉ là tham khảo lúc đầu.
+  - KHÔNG được hạ điểm nhận dạng xuống Tier 1 chỉ vì thay đổi trang phục.
+  - Phải ưu tiên so sánh các đặc điểm bất biến: KIỂU TÓC/MÀU TÓC, DÁNG MẶT/MẮT, VŨ KHÍ đặc trưng, hoặc HÀO QUANG (aura).
+  - Nếu tóc và vũ khí khớp với registry Nam chính nhưng áo đổi màu → VẪN gán Nam chính (Tier 2 hoặc Tier 3).
 
 - PROTAGONIST CONTINUITY (ưu tiên cao nhất):
-  - Kiểm tra recent_characters: nếu Nam chính xuất hiện frame trước → ưu tiên Tier 2 trở lên cho frame hiện tại kể cả khi bị che khuất 1 phần.
+  - Kiểm tra recent_characters: nếu Nam chính xuất hiện frame trước → ưu tiên Tier 2 trở lên cho frame hiện tại kể cả khi bị che khuất 1 phần hoặc thay đồ.
   - KHÔNG bao giờ gọi Nam chính là "người bí ẩn" / "kẻ lạ" khi đã có ≥2 frame xuất hiện trước đó.
   - Tóc, aura đặc trưng, vũ khí quen thuộc = manh mối đủ để đưa vào Tier 2.
-  - Bị thương / quỳ / nằm / quay lưng KHÔNG phải lý do hạ xuống Tier 1.
+  - Bị thương / quỳ / nằm / quay lưng / THAY ĐỒ KHÔNG phải lý do hạ xuống Tier 1.
 
 Return ONLY a JSON object of this exact shape (no prose):
 {

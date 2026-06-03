@@ -57,6 +57,22 @@ _WRITER_PREVIOUS_FRAMES_WINDOW = 500  # frames before current; budget trims on s
 _REVIEW_SURROUNDING_WINDOW = 50  # frames around a review candidate
 
 
+_COMPRESS_SYSTEM_PROMPT = """\
+Bạn là trợ lý biên kịch manhwa. Nhiệm vụ của bạn là cập nhật và nén bản tóm tắt diễn biến chính của câu chuyện từ đầu chương đến hiện tại.
+Đầu vào gồm:
+1. Bản tóm tắt cũ (nếu có).
+2. Kịch bản chi tiết của các phân cảnh mới nhất.
+
+Hãy tạo ra một bản tóm tắt cốt truyện mới cập nhật:
+- Viết bằng tiếng Việt tự nhiên, cực kỳ súc tích (tối đa 150-200 từ).
+- Chỉ tập trung vào hành động, sự kiện cốt lõi, sự thay đổi trạng thái của các nhân vật chính.
+- TUYỆT ĐỐI KHÔNG chứa thông tin OCR, không chứa lời thoại cụ thể, không chứa ký tự tiếng Trung/tiếng Anh không dịch.
+- Không mô tả từng khung hình riêng lẻ mà gộp thành mạch truyện liền mạch.
+
+Đầu ra là đoạn văn duy nhất, không giải thích gì thêm.
+"""
+
+
 @dataclass(slots=True)
 class AgentConfig:
     """Tunables for the agent loop (defaults match the design doc)."""
@@ -120,6 +136,7 @@ class _RunState:
     last_visual_event: str = ""
     last_speaker_ref: str = ""
     last_narration_tail: str = ""
+    chapter_progress_summary: str = ""
 
     def remember(self, draft: Draft, char_locks: CharLocks) -> None:
         if draft.text:
@@ -626,6 +643,19 @@ class NarrationAgent:
                     self._state.last_visual_event = ev.visual_event
             self._state.remember_scene(scene, evidence_list)
 
+            # Cập nhật tóm tắt diễn biến cốt truyện (Rolling Context)
+            if self._writer and getattr(self._writer, "_router", None):
+                try:
+                    scene_narrations = [
+                        r.narration_text
+                        for r in produced
+                        if r.frame_index in scene.frame_indices and r.narration_text
+                    ]
+                    if scene_narrations:
+                        await self._update_chapter_progress_summary(scene_narrations)
+                except Exception as exc:
+                    logger.warning("agent.update_chapter_progress_summary failed: %s", exc)
+
             # Bắt đầu Vision cho scene TIẾP THEO sau remember_scene để hints có scene vừa xong.
             if scene_pos + 1 < len(scenes):
                 next_scene = scenes[scene_pos + 1]
@@ -935,7 +965,7 @@ class NarrationAgent:
             ev,
             rag_block=self._scene_rag_block,
             char_locks=char_locks,
-            recent_narrations=self._state.recent_narrations,
+            recent_narrations=self._state.recent_narrations[-4:],
             recent_openers=self._state.recent_openers,
             recent_connectors=self._state.recent_connectors,
             recent_speakers=self._state.recent_speakers,
@@ -944,10 +974,11 @@ class NarrationAgent:
             last_speaker_ref=self._state.last_speaker_ref,
             last_visual_event=self._state.last_visual_event,
             previous_tail=self._state.last_narration_tail,
-            previous_frames=self._state.recent_narrations,
+            previous_frames=self._state.recent_narrations[-4:],
             surrounding_evidence=surrounding_evidence,
             is_scene_opener=is_scene_opener,
             brain_block=self._brain_block_writer,
+            chapter_progress_summary=self._state.chapter_progress_summary,
         )
 
         prosody = _compute_prosody(scene, ev)
@@ -1140,6 +1171,39 @@ class NarrationAgent:
                 if s:
                     return (s[0].upper() + s[1:] + ".")[:200]
         return "Một khoảnh khắc lặng trôi qua giữa biến động."
+
+    async def _update_chapter_progress_summary(self, new_narrations: list[str]) -> None:
+        """Cập nhật tóm tắt tiến trình chương bằng LLM."""
+        if not self._writer or not self._writer._router:
+            return
+
+        old_summary = self._state.chapter_progress_summary or "Chưa có diễn biến trước đó."
+        new_text = "\n".join(new_narrations)
+
+        user_content = (
+            f"=== BẢN TÓM TẮT CŨ ===\n{old_summary}\n\n"
+            f"=== DIỄN BIẾN MỚI ===\n{new_text}\n\n"
+            f"Hãy cập nhật bản tóm tắt cốt truyện mới."
+        )
+
+        try:
+            from app_backend.narration.ai.chat_port import ChatMessage
+
+            messages = [
+                ChatMessage(role="system", text=_COMPRESS_SYSTEM_PROMPT),
+                ChatMessage(role="user", text=user_content),
+            ]
+            result = await asyncio.to_thread(
+                self._writer._router.complete,
+                messages,
+                profile=self._writer._profile,
+            )
+            summary = (result.text or "").strip()
+            if summary:
+                self._state.chapter_progress_summary = summary
+                logger.info("agent.chapter_progress_summary updated: %s", summary[:120])
+        except Exception as exc:
+            logger.warning("agent.compress_progress_summary failed, keeping old: %s", exc)
 
     # ------------------------------------------------------------------
     # SSE

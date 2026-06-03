@@ -1,8 +1,17 @@
-﻿# Logic and Feature Changes
+# Logic and Feature Changes
 
 > Note: đây là changelog lịch sử. Các entry cũ có thể chứa naming legacy đã bị supersede; khi cần current truth, ưu tiên code hiện tại, README, và `CLAUDE.md`.
 
 Keep entries short. Append one dated section whenever logic or features change.
+
+## 2026-06-03 — Narration Engine: Tích hợp bước nén diễn biến & tối ưu hóa ngữ cảnh
+
+- Tích hợp thuộc tính `chapter_progress_summary` vào `_RunState` của `NarrationAgent` để lưu trữ tóm tắt mạch truyện của chương.
+- Thêm prompt hệ thống `_COMPRESS_SYSTEM_PROMPT` để nén các diễn biến của các scene đã qua thành một đoạn tóm tắt ngắn bằng tiếng Việt (tối đa 200 từ, không chứa OCR/thoại rác).
+- Gọi hàm nén diễn biến `_update_chapter_progress_summary` tự động sau mỗi scene loop trong `NarrationAgent.run`.
+- Cập nhật prompt của `WriterTool` đón nhận `chapter_progress_summary` làm ngữ cảnh nền dài hạn.
+- Tối ưu hóa token: Giới hạn số lượng kịch bản frame chi tiết (`recent_narrations` và `previous_frames`) truyền vào Writer từ 500 frame xuống còn 4 frame gần nhất, giúp Writer tập trung viết mượt mà mà không phình prompt.
+- Đã chạy unit test `pytest tests/test_narration_agent.py tests/test_narration_writer_critic.py -v` đạt 39/39 PASSED.
 
 ## 2026-06-01 — Crop Tool: Khung phải gộp khúc + controls
 
@@ -1314,3 +1323,10 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Wired narration_engine_v3.vision_images_per_call into Agent pre-vision and ScenePlanner scene chunking.
 - Raised narration call-profile token ceiling/defaults from 80k/64k to 120k across backend resolver, settings schema/defaults, frontend AI settings defaults, and local settings.json.
 - Expanded narration context windows and removed fixed writer-side item caps. Writer now packs newest available history within a 480k-character (~120k token rough) prompt budget, trimming only when the budget would be exceeded.
+
+## 2026-06-02 - Narration RUN Review Fixes and Transcript Style Alignment
+- Fixed review pass persistence: rewritten frames are emitted and persisted through `on_frame`, and review rewrite now uses each frame's own scene RAG block instead of the last scene's block.
+- Fixed Critic score backend failure behavior so unavailable scoring no longer auto-passes drafts; it now returns below-threshold review issues.
+- Added token-aware writer prompt packing with a 120k input-token cap, transcript-derived style overrides, restrained aside/slang rules, direct/indirect dialogue handling, chapter opening, tension, reaction, OCR/system, and lore guidance.
+- Improved identity continuity: Vision exposes role anchors, handles injured main-character matching less rigidly, CharacterTool checks speaker confidence/visibility, and foreign-script scrubbing no longer defaults to `hắn`.
+- Hardened narration pipeline: vision failures fall back per frame instead of skipping scenes, pre-vision reuses good frames, background next-scene vision starts after scene memory, RAG queries include OCR/characters, and `continue_review` skips already-passing frames.

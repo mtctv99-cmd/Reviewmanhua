@@ -559,6 +559,7 @@ class WriterTool:
         surrounding_evidence: list | None = None,
         is_scene_opener: bool = True,
         brain_block: str = "",
+        chapter_progress_summary: str = "",
     ) -> Draft:
         """Produce a Draft narration. Empty draft on hard failure (agent
         falls back to a neutral placeholder so frame indices stay aligned).
@@ -584,6 +585,7 @@ class WriterTool:
             surrounding_evidence=surrounding_evidence,
             is_scene_opener=is_scene_opener,
             brain_block=brain_block,
+            chapter_progress_summary=chapter_progress_summary,
         )
 
         best: Draft | None = None
@@ -772,6 +774,7 @@ class WriterTool:
         surrounding_evidence: list | None = None,
         is_scene_opener: bool = True,
         brain_block: str = "",
+        chapter_progress_summary: str = "",
     ) -> list[ChatMessage]:
         parts: list[str] = [_WRITER_FEWSHOTS]
         _budget = _PROMPT_CHAR_BUDGET
@@ -780,6 +783,9 @@ class WriterTool:
         # + L3 (chapter arcs). Đứng trước RAG để model thấy rule + char trước.
         if brain_block and brain_block.strip():
             parts.append(brain_block.strip())
+
+        if chapter_progress_summary and chapter_progress_summary.strip():
+            parts.append(f"=== DIỄN BIẾN CHƯƠNG ĐÃ QUA (NGỮ CẢNH TỔNG QUAN) ===\n{chapter_progress_summary.strip()}")
 
         if rag_block.strip():
             parts.append(rag_block.strip())

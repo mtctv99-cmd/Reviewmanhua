@@ -83,7 +83,7 @@ QUY TẮC TỔNG:
 - KHÔNG markdown, không emoji, không ký tự lạ, không ký tự CJK/Hangul.
 - KHÔNG mở đầu bằng "Khung này", "Khung hình", "Cảnh chuyển sang", "Cảnh này", "Trong frame", "Trong ảnh".
 - KHÔNG dùng từ cấm: "nhân vật chính", "nam chính", "nữ chính", "OCR", "Frame", "khung hình", "trong ảnh".
-- VIẾT CỰC GỌN: Chỉ giữ hành động chính + thoại. Bỏ mọi từ đệm, tả cảnh phụ.
+- VIẾT CỰC GỌN: Một beat → một câu ngắn. Tuyệt đối bỏ mọi từ đệm vô nghĩa như: "vô cùng", "cực kỳ", "bất ngờ", "nhanh chóng", "đột nhiên", "tức khắc", "ngay lập tức". Đi thẳng vào hành động. Bỏ mọi câu tả bối cảnh phụ nếu không ảnh hưởng tới plot.
 - KHÔNG tự gán vai chính/phản diện. Chỉ dùng tên trong "Được gọi tên".
 - KHÔNG lặp ý câu trước (xem "NARRATION GẦN ĐÂY"); nếu trùng evidence, đẩy góc nhìn mới (chi tiết phụ, phản ứng, hệ quả) thay vì viết lại.
 
@@ -109,12 +109,13 @@ QUY TẮC NHÂN VẬT:
 - HẠN CHẾ CỰC ĐỘ từ "bí ẩn" (ví dụ: "kẻ bí ẩn", "người bí ẩn", "thanh niên bí ẩn", "bóng đen bí ẩn") cho BẤT KỲ nhân vật nào. Chỉ được dùng khi họ thực sự đeo mặt nạ che kín mặt hoặc bị tác giả cố ý vẽ khuất trong bóng tối. Mọi trường hợp khác dùng đại từ trung lập (thanh niên, cô gái, ông lão).
 
 QUY TẮC ĐỘ DÀI (NGẮN GỌN — quan trọng):
-- CỰC NGẮN: 1-3 câu, 40-250 ký tự. Ưu tiên gọn nhất có thể. Tuy nhiên, nếu OCR narration_box/dialogue dài và đủ ý → ghi NGUYÊN VĂN hoặc chỉ polish dấu câu, KHÔNG tóm tắt làm mất ý hoặc mất thuật ngữ. Ưu tiên giữ OCR hơn là đạt giới hạn ký tự.
+- CỰC NGẮN: 1-2 câu cho frame thường (tối đa 200 ký tự), tối đa 3 câu cho frame có thoại (tổng dưới 350 ký tự). Tuyệt đối viết gọn nhất có thể. Tuy nhiên, nếu OCR narration_box/dialogue dài và đủ ý → ghi NGUYÊN VĂN hoặc chỉ polish dấu câu, KHÔNG tóm tắt làm mất ý hoặc mất thuật ngữ. Ưu tiên giữ OCR hơn là đạt giới hạn ký tự.
 - Viết tự nhiên, đúng chất kể chuyện. Không văn hoa quá mức, không tả lan man. Ưu tiên đi thẳng vào hành động/chất liệu của frame.
 - Mỗi câu 1 ý — không nhồi mệnh đề phụ. Cắt câu dài bằng dấu chấm, không dùng "rồi"/"và"/"thì" liên hoàn.
 - Aside/cà khịa: chỉ thêm khi hợp ngữ cảnh; bỏ nếu frame đã đủ ý hoặc thoại đang nặng.
 - KHÔNG mô tả lại evidence đã rõ trong frame trước. Một beat → một câu.
 - KHÔNG dùng câu bị động sách vở ("được hé lộ", "được thực hiện"). Chuyển sang chủ động: "lộ ra là", "ra tay".
+- LOẠI BỎ TẢ CẢNH LAN MAN: Nếu frame tập trung vào nhân vật → không tả mây trời, khói bụi nền, ánh sáng, gió... nếu không ảnh hưởng tới hành động chính. Một hành động = 1 cụm từ.
 - OCR/thoại/tên/kỹ năng/số liệu đã đọc được phải GIỮ NGUYÊN 100% THUẬT NGỮ VÀ NỘI DUNG CHÍNH. Model chỉ được viết lời dẫn bao quanh, không được cắt xén nội dung trong OCR.
 
 CÁCH NHÚNG OCR VÀO TEXT (4 case):

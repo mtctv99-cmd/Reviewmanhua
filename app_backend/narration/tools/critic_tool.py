@@ -45,7 +45,7 @@ _SPEAKER_PREFIX_RE = re.compile(r"(?:^|[\.\!\?\n]\s*)([A-ZÀ-Ỹ][\wÀ-ỹ ]{0,4
 _CJK_RE = re.compile(r"[一-鿿㐀-䶿豈-﫿぀-ゟ゠-ヿ]")
 _HANGUL_RE = re.compile(r"[가-힯ᄀ-ᇿ㄰-㆏]")
 
-_MAX_LEN = 600
+_MAX_LEN = 380
 _MIN_LEN = 30
 _DIVERSITY_WINDOW = 5
 
@@ -329,8 +329,13 @@ class CriticTool:
         if not clean:
             return (["Narration rỗng"], soft)
 
-        if len(clean) > max_chars:
-            hard.append(f"Quá dài: {len(clean)} ký tự (max {max_chars})")
+        # Dynamic max characters: 260 ký tự cho frame thường, 380 cho frame có dialogue/system
+        effective_max = max_chars
+        if not must_include_ocr:
+            effective_max = min(effective_max, 260)
+
+        if len(clean) > effective_max:
+            hard.append(f"Quá dài: {len(clean)} ký tự (max {effective_max})")
         if len(clean) < min_chars:
             hard.append(f"Quá ngắn: {len(clean)} ký tự (min {min_chars})")
 

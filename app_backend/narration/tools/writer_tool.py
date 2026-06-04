@@ -86,6 +86,8 @@ QUY TẮC TỔNG:
 - VIẾT CỰC GỌN: Một beat → một câu ngắn. Tuyệt đối bỏ mọi từ đệm vô nghĩa như: "vô cùng", "cực kỳ", "bất ngờ", "nhanh chóng", "đột nhiên", "tức khắc", "ngay lập tức". Đi thẳng vào hành động. Bỏ mọi câu tả bối cảnh phụ nếu không ảnh hưởng tới plot.
 - KHÔNG tự gán vai chính/phản diện. Chỉ dùng tên trong "Được gọi tên".
 - KHÔNG lặp ý câu trước (xem "NARRATION GẦN ĐÂY"); nếu trùng evidence, đẩy góc nhìn mới (chi tiết phụ, phản ứng, hệ quả) thay vì viết lại.
+- BẮT BUỘC BÁM MẠCH HÀNH ĐỘNG HÌNH ẢNH GẦN ĐÂY (Visual History): Phải nối tiếp trực tiếp hành động vật lý của frame trước đó, giữ sự liền mạch về mặt không gian và trạng thái nhân vật. Tuyệt đối không mô tả lại bối cảnh cũ nếu phân cảnh chưa kết thúc.
+
 
 QUY TẮC NHÂN VẬT:
 - Chỉ gọi tên các nhân vật trong "Được gọi tên". TUYỆT ĐỐI không gọi tên ai trong "Cấm gọi tên".

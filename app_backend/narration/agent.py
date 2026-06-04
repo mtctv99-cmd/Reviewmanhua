@@ -451,10 +451,22 @@ class NarrationAgent:
     ) -> list[FrameResult]:
         """Run the full hybrid loop. Returns one FrameResult per input frame,
         in input order. Frames after a cancellation are not produced."""
-        if not frames:
-            return []
+        if frames:
+            from app_backend.narration.visual_history import truncate_visual_history
+            truncate_visual_history(self._project_dir, frames[0].index)
         self._state = _RunState()
         self._state.recent_visual_events = load_visual_history_by_budget(self._project_dir, max_tokens=30000)
+        
+        # Nạp chapter progress summary bền vững từ file
+        self._state.chapter_progress_summary = ""
+        if self._project_dir:
+            from pathlib import Path
+            prog_file = Path(self._project_dir) / "chapter_progress.txt"
+            if prog_file.exists():
+                try:
+                    self._state.chapter_progress_summary = prog_file.read_text(encoding="utf-8").strip()
+                except Exception as exc:
+                    logger.warning("agent.load_chapter_progress_failed: %s", exc)
         # Story Brain: load ContextPack cho toàn run
         self._brain_pack = (
             load_context_pack(
@@ -983,7 +995,7 @@ class NarrationAgent:
             ev,
             rag_block=self._scene_rag_block,
             char_locks=char_locks,
-            recent_narrations=self._state.recent_narrations[-4:],
+            recent_narrations=self._state.recent_narrations[-30:],
             recent_openers=self._state.recent_openers,
             recent_connectors=self._state.recent_connectors,
             recent_speakers=self._state.recent_speakers,
@@ -992,7 +1004,7 @@ class NarrationAgent:
             last_speaker_ref=self._state.last_speaker_ref,
             last_visual_event=self._state.last_visual_event,
             previous_tail=self._state.last_narration_tail,
-            previous_frames=self._state.recent_narrations[-4:],
+            previous_frames=self._state.recent_narrations[-30:],
             surrounding_evidence=surrounding_evidence,
             is_scene_opener=is_scene_opener,
             brain_block=self._brain_block_writer,
@@ -1233,6 +1245,13 @@ class NarrationAgent:
             if summary:
                 self._state.chapter_progress_summary = summary
                 logger.info("agent.chapter_progress_summary updated: %s", summary[:120])
+                if self._project_dir:
+                    try:
+                        from pathlib import Path
+                        prog_file = Path(self._project_dir) / "chapter_progress.txt"
+                        prog_file.write_text(summary, encoding="utf-8")
+                    except Exception as exc:
+                        logger.warning("agent.save_chapter_progress_failed: %s", exc)
         except Exception as exc:
             logger.warning("agent.compress_progress_summary failed, keeping old: %s", exc)
 

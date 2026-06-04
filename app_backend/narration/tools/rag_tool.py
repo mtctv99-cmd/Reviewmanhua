@@ -18,7 +18,7 @@ from typing import Any
 logger = logging.getLogger("MKStudio.Narration.RagTool")
 
 # Doc types worth retrieving for narration writing.
-_DEFAULT_DOC_TYPES = ("manual_note", "story_fact", "character_registry", "frame_caption")
+_DEFAULT_DOC_TYPES = ("manual_note", "story_fact")
 
 
 @dataclass(slots=True)

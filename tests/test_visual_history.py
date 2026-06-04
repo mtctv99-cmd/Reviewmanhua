@@ -23,3 +23,16 @@ def test_visual_history_csv_flow():
         short_history = load_visual_history_by_budget(tmp_path, max_tokens=35)
         assert len(short_history) == 1
         assert "F2: Visual event 2" in short_history[0]
+
+        # Test truncate về frame index 2 (chỉ giữ frame 1)
+        from app_backend.narration.visual_history import truncate_visual_history
+        truncate_visual_history(tmp_path, 2)
+        history_after = load_visual_history_by_budget(tmp_path, max_tokens=1000)
+        assert len(history_after) == 1
+        assert "F1: Visual event 1" in history_after[0]
+
+        # Test truncate toàn bộ (chạy từ frame 0)
+        truncate_visual_history(tmp_path, 0)
+        history_empty = load_visual_history_by_budget(tmp_path, max_tokens=1000)
+        assert len(history_empty) == 0
+

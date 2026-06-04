@@ -4,6 +4,15 @@
 
 Keep entries short. Append one dated section whenever logic or features change.
 
+## 2026-06-04 — Narration Engine: Tối ưu hóa Visual History CSV, RAG & Prompts
+
+- Bổ sung hàm `truncate_visual_history` trong `visual_history.py` để tự động dọn dẹp file CSV khi Rerun (frame index=0) hoặc Resume (frame index > 0), loại bỏ hoàn toàn trùng lặp dữ liệu.
+- Lưu trữ bền vững `chapter_progress_summary` (bản nén tiến trình chương) vào file `chapter_progress.txt` trong thư mục dự án, tự động nạp lại khi khởi động để giữ vững ngữ cảnh chap.
+- Loại bỏ `"character_registry"` và `"frame_caption"` khỏi `_DEFAULT_DOC_TYPES` của RAG trong `rag_tool.py` nhằm tinh gọn ngữ cảnh, tránh thừa thông tin trùng lặp với `Character Cards` của `Story Brain`.
+- Điều chỉnh prompt hệ thống của `VisionTool` (`vision_tool.py`), thay thế `recent_narrations` bằng `recent_visual_events` để Vision bám sát trực quan, tránh bị nhiễu bởi giọng review của YouTube.
+- Tinh chỉnh prompt của `WriterTool` (`writer_tool.py`) bắt buộc tiếp nối trực tiếp hành động vật lý từ Visual History.
+- Chạy unit test `pytest tests/test_visual_history.py tests/test_narration_agent.py tests/test_narration_writer_critic.py -v` đạt 40/40 PASSED.
+
 ## 2026-06-03 — Narration Engine: Thêm Visual History Window (Mạch hành động hình ảnh gần đây)
 
 - Bổ sung `recent_visual_events: list[str]` trượt tối đa 15 frame vào `_RunState` của `NarrationAgent`.

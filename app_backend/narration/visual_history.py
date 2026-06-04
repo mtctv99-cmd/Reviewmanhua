@@ -100,3 +100,48 @@ def load_visual_history_by_budget(project_dir: Path | str | None, max_tokens: in
         current_tokens += cost
 
     return selected_events
+
+def truncate_visual_history(project_dir: Path | str | None, start_frame_index: int) -> None:
+    """Làm sạch file CSV: xoá trắng nếu start_frame_index=0, hoặc chỉ giữ dòng < start_frame_index."""
+    csv_path = get_csv_path(project_dir)
+    if not csv_path or not csv_path.exists():
+        return
+
+    if start_frame_index == 0:
+        try:
+            with open(csv_path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=["frame_index", "visual_event", "characters", "emotion"])
+                writer.writeheader()
+            logger.info("visual_history.truncated_all path=%s", csv_path)
+        except Exception as exc:
+            logger.warning("visual_history.truncate_failed path=%s err=%s", csv_path, exc)
+        return
+
+    rows: list[dict[str, str]] = []
+    try:
+        with open(csv_path, "r", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            if reader.fieldnames and all(col in reader.fieldnames for col in ["frame_index", "visual_event"]):
+                rows = list(reader)
+    except Exception as exc:
+        logger.warning("visual_history.truncate_read_failed path=%s err=%s", csv_path, exc)
+        return
+
+    filtered_rows: list[dict[str, str]] = []
+    for row in rows:
+        try:
+            idx = int(row.get("frame_index") or -1)
+        except ValueError:
+            idx = -1
+        if idx >= 0 and idx < start_frame_index:
+            filtered_rows.append(row)
+
+    try:
+        with open(csv_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=["frame_index", "visual_event", "characters", "emotion"])
+            writer.writeheader()
+            writer.writerows(filtered_rows)
+        logger.info("visual_history.truncated_to frame=%d path=%s kept=%d", start_frame_index, csv_path, len(filtered_rows))
+    except Exception as exc:
+        logger.warning("visual_history.truncate_write_failed path=%s err=%s", csv_path, exc)
+

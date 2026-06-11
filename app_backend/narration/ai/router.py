@@ -9,6 +9,7 @@ retryable ChatError moves to the next backend in the chain. This is where
 from __future__ import annotations
 
 import logging
+import time
 
 from app_backend.narration.ai.call_profile import (
     BACKEND_COPILOT,
@@ -24,6 +25,10 @@ from app_backend.narration.ai.chat_port import (
 )
 
 logger = logging.getLogger("MKStudio.Narration.ChatRouter")
+
+# 429 retry: max attempts per backend before falling back to next backend.
+_RATE_LIMIT_RETRIES = 2
+_RATE_LIMIT_DELAYS = (2, 5)  # seconds between retries
 
 
 class AllBackendsFailed(ChatError):
@@ -64,43 +69,55 @@ class ChatRouter:
             )
         last_error: Exception | None = None
         for port in chain:
-            try:
-                logger.info(
-                    "chat_router.dispatch call_site=%s backend=%s model=%r",
-                    profile.call_site,
-                    port.name,
-                    profile.model,
-                )
-                result = port.complete(messages, profile=profile)
-                logger.info(
-                    "chat_router.ok call_site=%s backend=%s model=%r used_model=%r",
-                    profile.call_site,
-                    port.name,
-                    profile.model,
-                    getattr(result, "model", None),
-                )
-                return result
-            except RateLimited as exc:
-                last_error = exc
-                logger.warning(
-                    "chat_router.rate_limited call_site=%s backend=%s -> fallback",
-                    profile.call_site,
-                    port.name,
-                )
-                continue
-            except ChatError as exc:
-                last_error = exc
-                if not exc.retryable:
-                    logger.warning(
-                        "chat_router.fatal call_site=%s backend=%s error=%s",
+            # Retry 429 on the SAME backend before falling back to next.
+            for retry in range(_RATE_LIMIT_RETRIES + 1):
+                try:
+                    logger.info(
+                        "chat_router.dispatch call_site=%s backend=%s model=%r attempt=%d",
                         profile.call_site,
                         port.name,
-                        exc,
+                        profile.model,
+                        retry + 1,
                     )
-                    # Non-retryable: still try the next backend, the failure
-                    # may be backend-specific (e.g. model not found on one
-                    # endpoint but present on the other).
-                continue
+                    result = port.complete(messages, profile=profile)
+                    logger.info(
+                        "chat_router.ok call_site=%s backend=%s model=%r used_model=%r",
+                        profile.call_site,
+                        port.name,
+                        profile.model,
+                        getattr(result, "model", None),
+                    )
+                    return result
+                except RateLimited as exc:
+                    last_error = exc
+                    if retry < _RATE_LIMIT_RETRIES:
+                        delay = _RATE_LIMIT_DELAYS[min(retry, len(_RATE_LIMIT_DELAYS) - 1)]
+                        logger.warning(
+                            "chat_router.rate_limited call_site=%s backend=%s retry=%d/%d wait=%ds",
+                            profile.call_site,
+                            port.name,
+                            retry + 1,
+                            _RATE_LIMIT_RETRIES,
+                            delay,
+                        )
+                        time.sleep(delay)
+                    else:
+                        logger.warning(
+                            "chat_router.rate_limited_exhausted call_site=%s backend=%s -> fallback",
+                            profile.call_site,
+                            port.name,
+                        )
+                except ChatError as exc:
+                    last_error = exc
+                    if not exc.retryable:
+                        logger.warning(
+                            "chat_router.fatal call_site=%s backend=%s error=%s",
+                            profile.call_site,
+                            port.name,
+                            exc,
+                        )
+                    # Non-retryable or retryable: still try the next backend.
+                    break
         raise AllBackendsFailed(
             f"All backends failed for call_site={profile.call_site}: {last_error}",
             backend="",

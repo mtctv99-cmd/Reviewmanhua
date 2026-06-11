@@ -107,6 +107,10 @@ CRITICAL CHARACTER CONTEXT:
     → speaker_confidence = 0.8–1.0.
     → Dùng khi: nhìn rõ mặt, name tag xác nhận, hoặc ≥3 đặc điểm chính khớp (bao gồm cả khi đổi trang phục nhưng mặt và tóc giống hệt).
 
+- NARRATION CONTEXT LOCK:
+  Recent narration is ONLY a soft identity/context hint. Do not copy it as visual fact.
+  Use it to keep character IDs stable when clothing changes, but still trust the current image first.
+
 - CLOTHING & OUT-OF-CHARACTER MUTABILITY (QUAN TRỌNG):
   - Nhân vật manhwa THƯỜNG XUYÊN thay đổi trang phục (đổi màu áo, mặc thêm giáp, rách áo, nhuộm máu). Trang phục trong registry chỉ là tham khảo lúc đầu.
   - KHÔNG được hạ điểm nhận dạng xuống Tier 1 chỉ vì thay đổi trang phục.
@@ -380,14 +384,25 @@ class VisionTool:
             header_lines.append(
                 "Recent emotion arc (tham khảo): " + " → ".join(recent_emotions[:4])
             )
+        if recent_narrations:
+            header_lines.append("")
+            header_lines.append("=== NARRATION CONTEXT ===")
+            header_lines.append(
+                "Chỉ dùng thông tin trên để nhận diện ID nhân vật và nối mạch; không copy thành visual fact nếu ảnh hiện tại không có."
+            )
+            header_lines.extend(f"  • {line}" for line in recent_narrations[-4:])
         # Bơm narration context giúp Vision biết nhân vật đang làm gì để nhận dạng đúng
         # (40% → 80% identity accuracy). Gắn cảnh báo bias.
         if recent_visual_events:
             header_lines.append("")
             header_lines.append("=== MẠCH HÀNH ĐỘNG TRỰC QUAN TRƯỚC ĐÓ (Visual History) ===")
-            header_lines.append("Danh sách các hành động trước đó được ghi nhận từ CSV (thứ tự từ cũ đến mới) giúp nhận diện nhân vật:")
+            header_lines.append(
+                "Danh sách các hành động trước đó được ghi nhận từ CSV (thứ tự từ cũ đến mới) giúp nhận diện nhân vật:"
+            )
             header_lines.extend(f"  • {line}" for line in recent_visual_events)
-            header_lines.append("⚠ WARNING: Bạn PHẢI trung thực với hình ảnh. Chỉ dùng thông tin trên để nhận diện ID nhân vật. Không được 'thêm' chi tiết visual nếu hình ảnh không có.")
+            header_lines.append(
+                "⚠ WARNING: Bạn PHẢI trung thực với hình ảnh. Chỉ dùng thông tin trên để nhận diện ID nhân vật. Không được 'thêm' chi tiết visual nếu hình ảnh không có."
+            )
         header_lines.extend(["", "=== NHÃN ẢNH ==="])
         image_paths: list[str] = []
         for i, fr in enumerate(frames, start=1):

@@ -1347,3 +1347,49 @@ Keep entries short. Append one dated section whenever logic or features change.
 - Added token-aware writer prompt packing with a 120k input-token cap, transcript-derived style overrides, restrained aside/slang rules, direct/indirect dialogue handling, chapter opening, tension, reaction, OCR/system, and lore guidance.
 - Improved identity continuity: Vision exposes role anchors, handles injured main-character matching less rigidly, CharacterTool checks speaker confidence/visibility, and foreign-script scrubbing no longer defaults to `hắn`.
 - Hardened narration pipeline: vision failures fall back per frame instead of skipping scenes, pre-vision reuses good frames, background next-scene vision starts after scene memory, RAG queries include OCR/characters, and `continue_review` skips already-passing frames.
+# 2026-06-12 - Rollback debug session
+
+## Reset
+- Repo reset to commit 9c5170b6 (perf: optimize visual history CSV clean, RAG doc types, and visual prompts)
+- Full backup stashed before reset
+
+## Bugs Found and Fixed
+
+### 1. Copilot adapter returns None when no accounts
+- **File**: pp_backend/narration/engine_builder.py
+- **Issue**: _build_copilot_adapter() returned None when Settings.load_copilot_accounts() was empty, disabling copilot backend entirely
+- **Fix**: Falls back to BuiltinCopilotClient(timeout_sec=120) using default profile when no accounts configured
+
+### 2. Provider model "copilot" passthrough
+- **File**: pp_backend/narration/ai/chat_adapters.py
+- **Issue**: When provider fallback was triggered and profile model was "copilot", the provider adapter would try to call model "copilot" on the OpenAI-compatible tunnel, getting 401
+- **Fix**: ProviderChatAdapter.complete() now maps chosen_model == "copilot" to _default_model before sending to provider
+
+### 3. Provider 429 immediate fallback (no retry)
+- **File**: pp_backend/narration/ai/router.py
+- **Issue**: ChatRouter.complete() caught RateLimited and immediately fell back to next backend without retrying. Under provider rate-limiting, every call went to copilot (slow browser), causing 40+ minute runtime for 20 frames
+- **Fix**: Added 429 retry with exponential backoff (2s, 5s) per backend before falling back to next backend in chain
+
+### 4. Provider max_tokens overflow (400 error)
+- **File**: pp_backend/narration/ai/chat_adapters.py
+- **Issue**: max_tokens=120000 in call_profiles exceeded Gemini model limit of 65537, causing 400 errors
+- **Fix**: Added _MAX_OUTPUT_TOKENS = 64000 ceiling clamp in ProviderChatAdapter._resolve_max_tokens()
+
+### 5. Vision tool missing narration context marker
+- **File**: pp_backend/narration/tools/vision_tool.py
+- **Fix**: Added NARRATION CONTEXT LOCK marker to system prompt and === NARRATION CONTEXT === section in user prompt with recent narrations
+
+### 6. Critic test expectation mismatch
+- **File**: 	ests/test_narration_writer_critic.py
+- **Fix**: Updated test to match correct behavior: critic failure → 
+eeds_review=True, score below threshold
+
+## Test Results
+- **Unit tests**: 376 passed, 8 skipped
+- **20-frame smoke test**: 20/20 frames with text (avg 169 chars/frame)
+- **Total runtime**: ~50 minutes (mostly copilot browser delays + provider 429)
+
+## Infrastructure Issues (not code bugs)
+- Provider https://r6azarf.abc-tunnel.us/v1 frequently returns 429 (rate limit) and occasional 403
+- Copilot browser profile expires after ~15-20 requests, requires re-login
+- Copilot submit button occasionally fails ("đã nhập prompt nhưng không bấm được nút gửi")

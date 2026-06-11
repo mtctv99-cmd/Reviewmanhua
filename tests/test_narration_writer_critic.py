@@ -281,12 +281,14 @@ def test_critic_ai_score_below_threshold():
     assert "nhạt" in report.issues
 
 
-def test_critic_score_failure_passes_through():
-    # If the scoring call errors, rules already cleared -> treat as threshold.
+def test_critic_score_failure_needs_review():
+    # If the scoring backend errors, do not auto-pass; force a repair/review path.
     critic, _ = _critic(raise_exc=ChatError("down"), threshold=7.0)
     report = _run(critic.review(0, "Một câu narration bình thường đủ dài cho hợp lệ."))
-    assert report.passed
-    assert report.score == 7.0
+    assert not report.passed
+    assert report.needs_review
+    assert report.score < 7.0
+    assert any("critic_unavailable" in issue for issue in report.issues)
 
 
 def test_critic_repair_returns_new_text():

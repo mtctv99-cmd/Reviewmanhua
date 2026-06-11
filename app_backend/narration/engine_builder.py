@@ -68,19 +68,23 @@ def _build_copilot_adapter(project_dir: Path) -> CopilotChatAdapter | None:
     the agent simply runs on the provider only.
     """
     accounts = Settings.load_copilot_accounts()
-    if not accounts:
-        return None
-    from app_backend.narration.copilot_runtime import (
-        AccountRotator,
-        RotatingCopilotClient,
-    )
-
     headless = os.environ.get("MK_STUDIO_COPILOT_HEADLESS", "1").strip().lower() in {
         "1",
         "true",
         "yes",
         "on",
     }
+    if not accounts:
+        from app_backend.copilot_engine.client import BuiltinCopilotClient
+
+        logger.info("narration.copilot.default_profile_enabled project_dir=%s", project_dir)
+        return CopilotChatAdapter(BuiltinCopilotClient(timeout_sec=120))
+
+    from app_backend.narration.copilot_runtime import (
+        AccountRotator,
+        RotatingCopilotClient,
+    )
+
     rotator = AccountRotator(accounts)
     client = RotatingCopilotClient(
         rotator=rotator,

@@ -90,6 +90,7 @@ def _to_openai_messages(messages: list[ChatMessage], *, inline_images: bool) -> 
         out.append({"role": m.role, "content": content})
     return out
 
+
 def _payload_prompt_stats(messages: list[dict]) -> dict[str, int]:
     """Lightweight prompt stats for debugging proxy token accounting.
 
@@ -156,6 +157,7 @@ class ProviderChatAdapter:
     # Floor for known reasoning models — small reasoning floors burn the
     # whole budget on the hidden trace and never reach the writer.
     _REASONING_FLOOR = 4000
+    _MAX_OUTPUT_TOKENS = 64000  # Clamp: Gemini=65537, GPT=16384
 
     def __init__(self, client: Any, *, default_model: str = "") -> None:
         self._client = client
@@ -187,8 +189,8 @@ class ProviderChatAdapter:
         output is emitted. Non-reasoning models pass through unchanged.
         """
         if not cls._is_reasoning_model(model):
-            return max(1, int(requested))
-        return max(int(requested or 0), cls._REASONING_FLOOR)
+            return min(max(1, int(requested)), cls._MAX_OUTPUT_TOKENS)
+        return min(max(int(requested or 0), cls._REASONING_FLOOR), cls._MAX_OUTPUT_TOKENS)
 
     def complete(self, messages: list[ChatMessage], *, profile: CallProfile) -> ChatResult:
         payload_messages = _to_openai_messages(messages, inline_images=True)
@@ -198,6 +200,8 @@ class ProviderChatAdapter:
         # này lỗi, ta raise lên ChatRouter để nó fallback theo backend chain
         # (ví dụ sang Copilot) đúng như cấu hình, không âm thầm đổi model.
         chosen_model = (profile.model or "").strip() or self._default_model
+        if chosen_model.lower() == "copilot" and self._default_model:
+            chosen_model = self._default_model
         if not chosen_model:
             raise ChatError(
                 f"Chưa cấu hình model cho call_site={profile.call_site} "

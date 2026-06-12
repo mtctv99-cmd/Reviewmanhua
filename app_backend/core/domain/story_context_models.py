@@ -75,6 +75,7 @@ class CharacterRecord:
     relationship_notes: str = ""
     status_notes: str = ""
     confidence: float = 1.0
+    revealed_at_chapter: int = 1
     updated_at: str = ""
 
 

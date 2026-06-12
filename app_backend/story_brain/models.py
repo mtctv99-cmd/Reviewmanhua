@@ -36,6 +36,7 @@ class CharacterCard:
     status_notes: str = ""                          # trạng thái hiện tại
     catchphrase: str = ""                           # câu cửa miệng (nếu có)
     confidence: float = 1.0                         # 0..1, từ vision auto-detect
+    revealed_at_chapter: int = 1                    # chapter nhân vật này lộ diện
 
     def display_short(self) -> str:
         """Render gọn cho prompt — 1-2 dòng."""

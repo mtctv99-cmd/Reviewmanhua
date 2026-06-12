@@ -29,6 +29,7 @@ class CharacterCreate(BaseModel):
     relationship_notes: str = ""
     status_notes: str = ""
     confidence: float = 1.0
+    revealed_at_chapter: int = 1
 
 
 class CharacterPatch(BaseModel):
@@ -41,6 +42,7 @@ class CharacterPatch(BaseModel):
     relationship_notes: Optional[str] = None
     status_notes: Optional[str] = None
     confidence: Optional[float] = None
+    revealed_at_chapter: Optional[int] = None
 
 
 class LoreDocCreate(BaseModel):

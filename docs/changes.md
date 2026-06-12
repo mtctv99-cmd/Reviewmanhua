@@ -1393,3 +1393,11 @@ eeds_review=True, score below threshold
 - Provider https://r6azarf.abc-tunnel.us/v1 frequently returns 429 (rate limit) and occasional 403
 - Copilot browser profile expires after ~15-20 requests, requires re-login
 - Copilot submit button occasionally fails ("đã nhập prompt nhưng không bấm được nút gửi")
+
+# 2026-06-12 - Audience-safe character reveal
+
+- Added revealed_at_chapter to Story Brain character records/cards and story API schemas.
+- Added SQLite schema migration for characters.revealed_at_chapter with default 1.
+- Registry builder now reads project current chapter and forces pre-reveal characters to describe_only, preventing early true-name narration while preserving internal Vision identity.
+- Added tests for pre-reveal and revealed character registry behavior.
+

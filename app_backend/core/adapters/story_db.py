@@ -180,6 +180,7 @@ class StoryContextSQLiteAdapter:
                     relationship_notes TEXT,
                     status_notes TEXT,
                     confidence REAL DEFAULT 1.0,
+                    revealed_at_chapter INTEGER DEFAULT 1,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY(story_id) REFERENCES stories(story_id)
                 )""")
@@ -235,6 +236,11 @@ class StoryContextSQLiteAdapter:
             for col, col_type in new_frame_cols.items():
                 if col not in frame_columns:
                     conn.execute(f"ALTER TABLE frames ADD COLUMN {col} {col_type}")
+            character_columns = {
+                str(row["name"]) for row in conn.execute("PRAGMA table_info(characters)").fetchall()
+            }
+            if "revealed_at_chapter" not in character_columns:
+                conn.execute("ALTER TABLE characters ADD COLUMN revealed_at_chapter INTEGER DEFAULT 1")
 
     @staticmethod
     def _utc_now() -> str:
@@ -818,6 +824,7 @@ class StoryContextSQLiteAdapter:
                         relationship_notes=row["relationship_notes"] or "",
                         status_notes=row["status_notes"] or "",
                         confidence=float(row["confidence"] or 1.0),
+                        revealed_at_chapter=int(row["revealed_at_chapter"] or 1),
                         updated_at=row["updated_at"] or "",
                     )
                 )
@@ -836,6 +843,7 @@ class StoryContextSQLiteAdapter:
         relationship_notes: str = "",
         status_notes: str = "",
         confidence: float = 1.0,
+        revealed_at_chapter: int = 1,
     ) -> CharacterRecord:
         import uuid
 
@@ -846,8 +854,8 @@ class StoryContextSQLiteAdapter:
                 """INSERT INTO characters
                    (character_id, story_id, canonical_name, aliases, gender_hint, role,
                     appearance_summary, speech_style, relationship_notes, status_notes,
-                    confidence, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    confidence, revealed_at_chapter, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(character_id) DO UPDATE SET
                      canonical_name=excluded.canonical_name,
                      aliases=excluded.aliases,
@@ -858,6 +866,7 @@ class StoryContextSQLiteAdapter:
                      relationship_notes=excluded.relationship_notes,
                      status_notes=excluded.status_notes,
                      confidence=excluded.confidence,
+                     revealed_at_chapter=excluded.revealed_at_chapter,
                      updated_at=excluded.updated_at
                 """,
                 (
@@ -872,6 +881,7 @@ class StoryContextSQLiteAdapter:
                     relationship_notes,
                     status_notes,
                     confidence,
+                    int(revealed_at_chapter or 1),
                     now,
                 ),
             )
@@ -887,6 +897,7 @@ class StoryContextSQLiteAdapter:
             relationship_notes=relationship_notes,
             status_notes=status_notes,
             confidence=confidence,
+            revealed_at_chapter=int(revealed_at_chapter or 1),
             updated_at=now,
         )
 

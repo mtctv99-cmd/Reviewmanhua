@@ -46,6 +46,7 @@ def _char_from_db(row: Any) -> CharacterCard:
         relationship_notes=str(getattr(row, "relationship_notes", "") or ""),
         status_notes=str(getattr(row, "status_notes", "") or ""),
         confidence=float(getattr(row, "confidence", 1.0) or 1.0),
+        revealed_at_chapter=int(getattr(row, "revealed_at_chapter", 1) or 1),
     )
 
 

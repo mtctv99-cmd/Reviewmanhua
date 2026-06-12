@@ -3,7 +3,7 @@
 import asyncio
 
 from app_backend.narration.ai.chat_port import ChatResult
-from app_backend.narration.engine_builder import build_chat_router
+from app_backend.narration.engine_builder import build_chat_router, _registry_from_story
 
 
 class _FakeProviderAdapter:
@@ -40,6 +40,81 @@ def test_build_router_no_backends_when_empty():
         copilot_adapter=None,
     )
     assert router.available_backends() == []
+
+
+def test_registry_pre_reveal_character_is_describe_only(monkeypatch):
+    from app_backend.story_brain import loader
+
+    class _StoryManager:
+        project_settings = {"story": {"chapter_index": 1}}
+
+        def get_story_context(self):
+            return {"story_id": "s1"}
+
+    class _Project:
+        manager = _StoryManager()
+
+        def get_pipeline_settings(self):
+            return {}
+
+    class _Char:
+        character_id = "kh"
+        canonical_name = "Khương Thái Hằng"
+        aliases = []
+        role = "main"
+        appearance = "thanh niên tóc đen"
+        speech_style = ""
+        status_notes = ""
+        confidence = 1.0
+        revealed_at_chapter = 3
+
+    class _Seed:
+        characters = (_Char(),)
+
+    monkeypatch.setattr(loader, "load_seed", lambda story_id, service: _Seed())
+
+    registry, story_id = _registry_from_story(_Project())
+    assert story_id == "s1"
+    assert registry["kh"]["usage_rule"] == "describe_only"
+    assert registry["kh"]["character_reference_lock"] == ""
+    assert registry["kh"]["revealed_at_chapter"] == 3
+
+
+def test_registry_revealed_character_can_name(monkeypatch):
+    from app_backend.story_brain import loader
+
+    class _StoryManager:
+        project_settings = {"story": {"chapter_index": 3}}
+
+        def get_story_context(self):
+            return {"story_id": "s1"}
+
+    class _Project:
+        manager = _StoryManager()
+
+        def get_pipeline_settings(self):
+            return {}
+
+    class _Char:
+        character_id = "kh"
+        canonical_name = "Khương Thái Hằng"
+        aliases = []
+        role = "main"
+        appearance = "thanh niên tóc đen"
+        speech_style = ""
+        status_notes = ""
+        confidence = 1.0
+        revealed_at_chapter = 3
+
+    class _Seed:
+        characters = (_Char(),)
+
+    monkeypatch.setattr(loader, "load_seed", lambda story_id, service: _Seed())
+
+    registry, story_id = _registry_from_story(_Project())
+    assert story_id == "s1"
+    assert registry["kh"]["usage_rule"] == "can_name"
+    assert registry["kh"]["character_reference_lock"] == "Khương Thái Hằng"
 
 
 # --------------------------- service agent branch ---------------------------

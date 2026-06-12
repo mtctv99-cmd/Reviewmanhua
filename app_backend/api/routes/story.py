@@ -118,6 +118,7 @@ def list_characters(story_id: str) -> ApiResponse:
                     "relationship_notes": c.relationship_notes,
                     "status_notes": c.status_notes,
                     "confidence": c.confidence,
+                    "revealed_at_chapter": getattr(c, "revealed_at_chapter", 1),
                     "updated_at": c.updated_at,
                 }
                 for c in chars
@@ -139,10 +140,11 @@ def create_character(story_id: str, payload: CharacterCreate) -> ApiResponse:
             role=payload.role,
             appearance_summary=payload.appearance_summary,
             speech_style=payload.speech_style,
-            relationship_notes=payload.relationship_notes,
-            status_notes=payload.status_notes,
-            confidence=payload.confidence,
-        )
+        relationship_notes=payload.relationship_notes,
+        status_notes=payload.status_notes,
+        confidence=payload.confidence,
+        revealed_at_chapter=payload.revealed_at_chapter,
+    )
         return ApiResponse(
             data={"character_id": char.character_id, "canonical_name": char.canonical_name}
         )
@@ -171,6 +173,7 @@ def update_character(story_id: str, character_id: str, payload: CharacterPatch) 
             relationship_notes=patch.get("relationship_notes", existing.relationship_notes),
             status_notes=patch.get("status_notes", existing.status_notes),
             confidence=patch.get("confidence", existing.confidence),
+            revealed_at_chapter=patch.get("revealed_at_chapter", getattr(existing, "revealed_at_chapter", 1)),
         )
         return ApiResponse(data={"updated": True, "character_id": character_id})
     except Exception as e:

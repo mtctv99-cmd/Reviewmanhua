@@ -153,6 +153,26 @@ def _registry_from_story(project_service: Any) -> tuple[dict[str, Any], str]:
         return {}, ""
     if not story_id:
         return {}, ""
+
+    current_chapter = 1
+    try:
+        if hasattr(project_service, "get_pipeline_settings"):
+            pipeline_settings = project_service.get_pipeline_settings() or {}
+            current_chapter = int(
+                pipeline_settings.get("current_chapter")
+                or pipeline_settings.get("chapter_index")
+                or current_chapter
+            )
+        manager_settings = getattr(getattr(project_service, "manager", None), "project_settings", {}) or {}
+        story_settings = manager_settings.get("story") or {}
+        current_chapter = int(
+            story_settings.get("current_chapter")
+            or story_settings.get("chapter_index")
+            or current_chapter
+        )
+    except Exception:
+        current_chapter = 1
+
     try:
         from app_backend.core.story_context_service import StoryContextService
         from app_backend.story_brain.loader import load_seed
@@ -174,13 +194,21 @@ def _registry_from_story(project_service: Any) -> tuple[dict[str, Any], str]:
             descriptors.append("alias: " + ", ".join(c.aliases[:5]))
         if c.status_notes:
             descriptors.append(f"trang_thai: {c.status_notes}")
-        usage_rule = "can_name" if c.confidence >= 0.75 else "neutral_ref"
+        revealed_at_chapter = int(getattr(c, "revealed_at_chapter", 1) or 1)
+        if current_chapter < revealed_at_chapter:
+            usage_rule = "describe_only"
+            character_reference_lock = ""
+        else:
+            usage_rule = "can_name" if c.confidence >= 0.75 else "neutral_ref"
+            character_reference_lock = c.canonical_name if usage_rule == "can_name" else ""
         registry[c.character_id] = {
             "display_name": c.canonical_name,
             "role": c.role,
             "visual_descriptors": descriptors,
             "usage_rule": usage_rule,
-            "character_reference_lock": c.canonical_name if usage_rule == "can_name" else "",
+            "character_reference_lock": character_reference_lock,
+            "revealed_at_chapter": revealed_at_chapter,
+            "current_chapter": current_chapter,
             "relationships": {
                 "speech_style": c.speech_style,
                 "role": c.role,

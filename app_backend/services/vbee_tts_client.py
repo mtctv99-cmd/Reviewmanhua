@@ -76,13 +76,11 @@ def get_effective_vbee_tts_url() -> str:
 
 def _auth_headers() -> dict[str, str]:
     token = _resolve_api_key()
+    headers: dict[str, str] = {"Content-Type": "application/json", "Accept": "*/*"}
     if not token:
-        raise ValueError(
-            "Thiếu API key Vbee: thêm VBEE_API_KEY trong .env hoặc lưu trong Cài đặt (Vbee TTS)."
-        )
+        return headers
 
     style = (os.getenv("VBEE_AUTH_STYLE") or "bearer").strip().lower()
-    headers: dict[str, str] = {"Content-Type": "application/json", "Accept": "*/*"}
     if style in ("x-api-key", "apikey", "api_key"):
         headers["X-API-KEY"] = token
         return headers
@@ -159,11 +157,11 @@ def _resolve_timeout_seconds() -> int:
     return max(10, min(1800, value))
 
 
-def synthesize_vbee_to_file(text: str, out_path: Path) -> None:
+def synthesize_vbee_to_file(text: str, out_path: Path, voice_code: str | None = None) -> None:
     url = _resolve_tts_url()
 
     voice = (
-        os.getenv("VBEE_VOICE_CODE") or DEFAULT_VBEE_VOICE_CODE
+        voice_code or os.getenv("VBEE_VOICE_CODE") or DEFAULT_VBEE_VOICE_CODE
     ).strip() or DEFAULT_VBEE_VOICE_CODE
     body = _build_request_body(text, voice)
     headers = _auth_headers()
@@ -189,3 +187,116 @@ def synthesize_vbee_to_file(text: str, out_path: Path) -> None:
         raise ValueError("Vbee: phản hồi rỗng.")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(audio)
+
+
+def fetch_vbee_voices_from_server(url: str, api_key: str) -> list[dict]:
+    style = (os.getenv("VBEE_AUTH_STYLE") or "bearer").strip().lower()
+    headers: dict[str, str] = {"Content-Type": "application/json", "Accept": "*/*"}
+    if api_key:
+        if style in ("x-api-key", "apikey", "api_key"):
+            headers["X-API-KEY"] = api_key
+        else:
+            if api_key.lower().startswith("bearer "):
+                headers["Authorization"] = api_key
+            else:
+                headers["Authorization"] = f"Bearer {api_key}"
+
+    import urllib.parse
+    parsed = urllib.parse.urlparse(url)
+    base_url = f"{parsed.scheme}://{parsed.netloc}"
+
+    candidates = []
+
+    if "/synthesize" in url:
+        candidates.append(url.replace("/synthesize", "/voices"))
+    elif "/tts/text" in url:
+        candidates.append(url.replace("/tts/text", "/voices"))
+        candidates.append(url.replace("/tts/text", "/api/voices"))
+
+    if url.endswith("/tts"):
+        candidates.append(url + "/voices")
+
+    if not url.endswith("/"):
+        candidates.append(url + "/voices")
+    else:
+        candidates.append(url + "voices")
+
+    if parsed.netloc:
+        candidates.append(f"{base_url}/api/voices")
+        candidates.append(f"{base_url}/v1/voices")
+        candidates.append(f"{base_url}/voices")
+
+    unique_candidates = []
+    for c in candidates:
+        if c not in unique_candidates:
+            unique_candidates.append(c)
+
+    data = None
+    last_exc = None
+    
+    for try_url in unique_candidates:
+        logger.info("Fetching Vbee/Cloud voices from URL: %s", try_url)
+        try:
+            resp = requests.get(try_url, headers=headers, timeout=10)
+            resp.raise_for_status()
+            data = resp.json()
+            break
+        except Exception as exc:
+            logger.debug("Failed to fetch voices from %s: %s", try_url, exc)
+            last_exc = exc
+
+    if data is None:
+        raise ValueError(f"Không thể kết nối đến máy chủ Cloud TTS. Vui lòng kiểm tra lại URL. Lỗi cuối: {last_exc}")
+
+    raw_list = []
+    if isinstance(data, list):
+        raw_list = data
+    elif isinstance(data, dict):
+        if "data" in data and isinstance(data["data"], list):
+            raw_list = data["data"]
+        elif "voices" in data and isinstance(data["voices"], list):
+            raw_list = data["voices"]
+        else:
+            for val in data.values():
+                if isinstance(val, list):
+                    raw_list = val
+                    break
+
+    if not raw_list:
+        raise ValueError("Máy chủ trả về phản hồi hợp lệ nhưng không tìm thấy danh sách giọng đọc.")
+
+    voices = []
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        voice_code = (
+            item.get("voice_code")
+            or item.get("voiceCode")
+            or item.get("id")
+            or item.get("code")
+            or item.get("value")
+        )
+        name = (
+            item.get("name")
+            or item.get("voice_name")
+            or item.get("voiceName")
+            or item.get("label")
+            or voice_code
+        )
+        region = item.get("region") or item.get("gender") or item.get("locale") or ""
+
+        if voice_code:
+            voices.append(
+                {
+                    "id": str(voice_code),
+                    "name": str(name),
+                    "locale": str(region) if region else None,
+                }
+            )
+
+    if not voices:
+        raise ValueError(
+            "Không thể phân tích định dạng danh sách giọng đọc từ phản hồi của máy chủ."
+        )
+
+    return voices

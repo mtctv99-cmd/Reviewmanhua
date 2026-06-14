@@ -5,6 +5,7 @@ import { fetchJson } from "../../api/client";
 import "./StoryMemoryModal.css";
 import {
   Button,
+  ConfirmModal,
   EmptyState,
   Modal,
   Skeleton,
@@ -39,11 +40,7 @@ type CurrentProjectSummary = {
   } | null;
 };
 
-type ApiResponse<T> = {
-  ok: boolean;
-  data: T;
-  error: string | null;
-};
+import type { ApiResponse } from "../../api/types";
 
 interface StoryMemoryModalProps {
   open: boolean;
@@ -125,6 +122,32 @@ export function StoryMemoryModal({
   const [newLoreContent, setNewLoreContent] = useState("");
   const [newLoreType, setNewLoreType] = useState("fact");
   const [loreSaving, setLoreSaving] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    open: boolean;
+    title: string;
+    message: string;
+    danger: boolean;
+    onConfirm: () => void;
+  }>({ open: false, title: "", message: "", danger: false, onConfirm: () => {} });
+
+  function askConfirm(title: string, message: string, danger = true): Promise<boolean> {
+    return new Promise((resolve) => {
+      setConfirmState({
+        open: true,
+        title,
+        message,
+        danger,
+        onConfirm: () => {
+          setConfirmState((s) => ({ ...s, open: false }));
+          resolve(true);
+        },
+      });
+    });
+  }
+
+  function handleConfirmCancel() {
+    setConfirmState((s) => ({ ...s, open: false }));
+  }
 
   const shouldUseCurrentProject = useCurrentProject && !preselectedProjectId;
   const hasTargetProject = shouldUseCurrentProject || Boolean(selectedProjectId);
@@ -323,7 +346,7 @@ export function StoryMemoryModal({
   }
 
   async function handleDeleteCharacter(characterId: string) {
-    if (!confirm("Xóa nhân vật này?")) return;
+    if (!await askConfirm("Xóa nhân vật", "Xóa nhân vật này?")) return;
     try {
       const res = await fetchJson<ApiResponse<any>>(`/story/stories/${activeStoryId}/characters/${characterId}`, {
         method: "DELETE",
@@ -357,7 +380,7 @@ export function StoryMemoryModal({
   }
 
   async function handleDeleteLoreDoc(docId: number) {
-    if (!confirm("Xóa lore doc này?")) return;
+    if (!await askConfirm("Xóa lore doc", "Xóa lore doc này?")) return;
     try {
       const res = await fetchJson<ApiResponse<any>>(`/story/stories/${activeStoryId}/lore-docs/${docId}`, {
         method: "DELETE",
@@ -437,7 +460,7 @@ export function StoryMemoryModal({
   }
 
   async function handleDelete(id: string) {
-    if (!confirm("Bạn có chắc muốn xóa ký ức này không? AI sẽ quên chi tiết này.")) {
+    if (!await askConfirm("Xóa ký ức", "Bạn có chắc muốn xóa ký ức này không? AI sẽ quên chi tiết này.")) {
       return;
     }
 
@@ -497,7 +520,7 @@ export function StoryMemoryModal({
     if (!hasTargetProject) {
       return;
     }
-    if (!confirm("Xóa toàn bộ context của project này? AI sẽ quên các fact đã lưu.")) {
+    if (!await askConfirm("Xóa toàn bộ context", "Xóa toàn bộ context của project này? AI sẽ quên các fact đã lưu.")) {
       return;
     }
     setIsClearing(true);
@@ -582,7 +605,8 @@ export function StoryMemoryModal({
 
   async function handleDeleteStory(story: StoryContextOption) {
     if (
-      !confirm(
+      !await askConfirm(
+        "Xóa ngữ cảnh",
         `Xóa ngữ cảnh "${story.name}"? Chỉ ngữ cảnh không còn project dùng mới được xóa.`,
       )
     ) {
@@ -1054,6 +1078,14 @@ export function StoryMemoryModal({
           </div>
         )}
       </div>
+      <ConfirmModal
+        open={confirmState.open}
+        title={confirmState.title}
+        message={confirmState.message}
+        danger={confirmState.danger}
+        onConfirm={confirmState.onConfirm}
+        onCancel={handleConfirmCancel}
+      />
     </Modal>
   );
 }

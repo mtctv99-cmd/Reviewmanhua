@@ -217,7 +217,7 @@ def link_project_session(
     payload: LinkProjectDownloadCropSessionRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
-    data = container.download_crop_service._link_session_to_current_project(
+    data = container.download_crop_service.link_session_to_current_project(
         session_id,
         save_dir=payload.save_dir,
         session_name=payload.session_name,

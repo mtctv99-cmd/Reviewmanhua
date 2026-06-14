@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 
 import { App } from "./app/App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ThemeProvider } from "./theme/ThemeContext";
 import { CropToolWindowRoot } from "./app/CropToolWindowRoot";
 import type { DownloadCropLaunchOrigin } from "./features/downloadCrop/downloadCropShared";
@@ -28,9 +29,11 @@ const rootEl = document.getElementById("root")!;
 if (cropTool) {
   ReactDOM.createRoot(rootEl).render(
     <React.StrictMode>
-      <ThemeProvider>
-        <CropToolWindowRoot sessionId={cropTool.sessionId} launchOrigin={cropTool.launchOrigin} />
-      </ThemeProvider>
+      <ErrorBoundary>
+        <ThemeProvider>
+          <CropToolWindowRoot sessionId={cropTool.sessionId} launchOrigin={cropTool.launchOrigin} />
+        </ThemeProvider>
+      </ErrorBoundary>
     </React.StrictMode>,
   );
 } else {

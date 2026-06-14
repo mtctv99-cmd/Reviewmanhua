@@ -106,14 +106,22 @@ function TabContent({
   tabId,
   store,
   ttsOptions,
+  onUpdateTtsOptions,
 }: {
   tabId: TabId;
   store: ReturnType<typeof useRenderProfileStore>;
   ttsOptions: TtsOptions | null;
+  onUpdateTtsOptions?: (newOptions: TtsOptions) => void;
 }) {
   switch (tabId) {
     case "tts":
-      return <TtsTab store={store} ttsOptions={ttsOptions} />;
+      return (
+        <TtsTab
+          store={store}
+          ttsOptions={ttsOptions}
+          onUpdateTtsOptions={onUpdateTtsOptions}
+        />
+      );
     case "audio":
       return <AudioTab store={store} />;
     case "animation":
@@ -247,7 +255,12 @@ export function RenderSettingsModal({
           {loading ? (
             <div className="render-modal__loading"><Spinner size={18} /><span>Đang tải cấu hình…</span></div>
           ) : (
-            <TabContent tabId={activeTab} store={store} ttsOptions={ttsOptions} />
+            <TabContent
+              tabId={activeTab}
+              store={store}
+              ttsOptions={ttsOptions}
+              onUpdateTtsOptions={(newOptions) => setTtsOptions(newOptions)}
+            />
           )}
         </div>
       </div>

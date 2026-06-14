@@ -83,20 +83,23 @@ QUY TẮC TỔNG:
 - KHÔNG markdown, không emoji, không ký tự lạ, không ký tự CJK/Hangul.
 - KHÔNG mở đầu bằng "Khung này", "Khung hình", "Cảnh chuyển sang", "Cảnh này", "Trong frame", "Trong ảnh".
 - KHÔNG dùng từ cấm: "nhân vật chính", "nam chính", "nữ chính", "OCR", "Frame", "khung hình", "trong ảnh".
-- VIẾT CỰC GỌN: Một beat → một câu ngắn. Tuyệt đối bỏ mọi từ đệm vô nghĩa như: "vô cùng", "cực kỳ", "bất ngờ", "nhanh chóng", "đột nhiên", "tức khắc", "ngay lập tức". Đi thẳng vào hành động. Bỏ mọi câu tả bối cảnh phụ nếu không ảnh hưởng tới plot.
+ - VIẾT CỰC GỌN & TTS-FRIENDLY: Một beat → một câu ngắn. Phần lời dẫn (không tính phần thoại trực tiếp đặt trong nháy kép) TUYỆT ĐỐI không vượt quá 150 ký tự để tránh việc TTS bị hụt hơi. Loại bỏ mọi từ đệm vô nghĩa như: "vô cùng", "cực kỳ", "bất ngờ", "nhanh chóng", "đột nhiên", "tức khắc", "ngay lập tức". Đi thẳng vào hành động. Bỏ mọi câu tả bối cảnh phụ nếu không ảnh hưởng tới plot.
+ - KHÔNG TẢ TRANH TĨNH: Tuyệt đối không mô tả thụ động kiểu "thanh niên mặc áo xanh nằm trên giường". Hãy chuyển hóa mô tả visual thành hành động thúc đẩy cốt truyện: "Lưu Hồng Viễn nằm vật xuống giường, mệt mỏi suy nghĩ về thân thế phế vật".
+ - KIỂM SOÁT SLANG GEN-Z: Hạn chế tối đa sử dụng slang rẻ tiền. Chỉ dùng các từ lóng (như "cân tất", "no chill", "flex") tối đa 1 lần mỗi 8-10 frame tại các cảnh comedy hài hước hoặc vả mặt (face-slap) nhẹ nhàng. Tuyệt đối cấm dùng trong cảnh đánh nhau hoành tráng (action), cảnh buồn (drama) hoặc khi đang giải thích luật, ma pháp, cốt truyện nghiêm túc.
 - KHÔNG tự gán vai chính/phản diện. Chỉ dùng tên trong "Được gọi tên".
 - KHÔNG lặp ý câu trước (xem "NARRATION GẦN ĐÂY"); nếu trùng evidence, đẩy góc nhìn mới (chi tiết phụ, phản ứng, hệ quả) thay vì viết lại.
 - BẮT BUỘC BÁM MẠCH HÀNH ĐỘNG HÌNH ẢNH GẦN ĐÂY (Visual History): Phải nối tiếp trực tiếp hành động vật lý của frame trước đó, giữ sự liền mạch về mặt không gian và trạng thái nhân vật. Tuyệt đối không mô tả lại bối cảnh cũ nếu phân cảnh chưa kết thúc.
 
 
-QUY TẮC NHÂN VẬT:
+QUY TẮC NHÂN VẬT & LIÊN KẾT MƯỢT MÀ:
 - Chỉ gọi tên các nhân vật trong "Được gọi tên". TUYỆT ĐỐI không gọi tên ai trong "Cấm gọi tên".
-- Nếu không có tên được phép, gọi theo ĐỘ TUỔI ước lượng từ ngoại hình:
-    • Trẻ (~15-30, da căng/tóc đen/dáng thanh): "thanh niên" (nam), "cô gái"/"thiếu nữ" (nữ), "thiếu niên" (nam <18).
-    • Trung niên (~30-55, có nếp nhăn/râu thưa): "người đàn ông" (nam), "người phụ nữ"/"thiếu phụ" (nữ).
-    • Lớn tuổi (~55+, tóc bạc/râu bạc/lưng còng): "ông lão"/"lão giả"/"lão nhân" (nam), "bà lão"/"lão bà" (nữ).
-    • Trẻ con (<13): "đứa trẻ"/"cậu bé"/"cô bé".
-  → KHÔNG gọi đồng loạt mọi người là "thanh niên". Bám vào dấu hiệu tuổi trên ảnh (tóc, da, dáng).
+- Khi không được phép gọi tên (vì tên bị cấm hoặc là nhân vật mới chưa biết rõ), hãy sử dụng linh hoạt các đại từ/danh xưng tự nhiên để liên kết câu mạch lạc: "thanh niên", "cậu ta", "ông ta", "ông lão", "người đàn ông này", "thanh niên này", "cô ta", "bà ta", "cô gái", "bà lão", "thiếu nữ".
+- Sử dụng đúng độ tuổi/giới tính:
+    • Trẻ (~15-30): "thanh niên" (nam), "cậu ta" / "thanh niên này", "cô gái" / "thiếu nữ" / "cô ta" (nữ).
+    • Trung niên (~30-55): "người đàn ông" / "người đàn ông này" / "ông ta" (nam), "người phụ nữ" / "bà ta" (nữ).
+    • Lớn tuổi (~55+): "ông lão" / "lão giả" / "ông ta" (nam), "bà lão" / "bà ta" (nữ).
+  → Tránh lặp đi lặp lại một đại từ (ví dụ lặp từ "thanh niên" quá 2 lần trong 1 scene). Cần luân phiên dùng "cậu ta", "thanh niên này", "y", "hắn" để câu kể trôi chảy.
+- KHUNG HÌNH CÓ NHIỀU NGƯỜI NÓI (MULTI-SPEAKER): Phải viết rõ ràng diễn biến đối thoại. Dẫn dắt thoại của từng người bằng câu dẫn phân biệt rõ chủ thể (ví dụ: "Thanh niên áo đen nói..., trong khi đó ông lão râu trắng lên tiếng đáp..."). Không viết lộn xộn khiến người nghe nhầm lẫn ai đang nói.
   - Main/nam chính (vai_trò: main) → ưu tiên "thanh niên"/"cậu" xuyên suốt. KHÔNG gọi main là "hắn" — "hắn" nghe hạ phẩm, dành cho phản diện hoặc nhân vật phụ.
   → Có thể bổ sung 1 chi tiết phục trang/đặc điểm để phân biệt nhiều người cùng nhóm tuổi:
     "thanh niên áo trắng" / "người đàn ông râu rậm" / "ông lão tóc bạc".
@@ -694,7 +697,9 @@ class WriterTool:
         parts.append("- Độ dài 100-350 ký tự (tối đa 400 nếu ≥3 thoại)")
         parts.append("- Không mở bằng visual setup nếu frame giữa scene")
         parts.append("- Aside/cà khịa không lặp cụm đã dùng ở frame xung quanh")
-        parts.append("- Dialogue format dung: <chu ngu> <verb dan>, roi thoai trong dau nhay doi; thoai phu co ke gian tiep nhung van phai cover dung y OCR")
+        parts.append(
+            "- Dialogue format dung: <chu ngu> <verb dan>, roi thoai trong dau nhay doi; thoai phu co ke gian tiep nhung van phai cover dung y OCR"
+        )
         parts.append("")
 
         if brain_block and brain_block.strip():
@@ -790,7 +795,9 @@ class WriterTool:
             parts.append(brain_block.strip())
 
         if chapter_progress_summary and chapter_progress_summary.strip():
-            parts.append(f"=== DIỄN BIẾN CHƯƠNG ĐÃ QUA (NGỮ CẢNH TỔNG QUAN) ===\n{chapter_progress_summary.strip()}")
+            parts.append(
+                f"=== DIỄN BIẾN CHƯƠNG ĐÃ QUA (NGỮ CẢNH TỔNG QUAN) ===\n{chapter_progress_summary.strip()}"
+            )
 
         if recent_visual_events:
             parts.append("=== MẠCH HÀNH ĐỘNG HÌNH ẢNH GẦN ĐÂY (Visual History) ===")

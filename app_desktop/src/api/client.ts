@@ -64,75 +64,90 @@ function normalizeFetchFailure(error: unknown): Error {
 
 export async function fetchJson<T>(
   path: string,
-  init?: RequestInit & { timeout?: number }
+  init?: RequestInit & { timeout?: number; retries?: number; retryDelay?: number }
 ): Promise<T> {
   const timeout = init?.timeout ?? DEFAULT_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timeoutId =
-    timeout > 0 ? setTimeout(() => controller.abort(), timeout) : undefined;
+  const maxRetries = init?.retries ?? 0;
+  const retryDelay = init?.retryDelay ?? 1000;
+  let lastError: Error | null = null;
 
-  const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
-  logger.debug('API request started', { path, requestId, timeout });
-
-  try {
-    const response = await fetch(`${getBackendUrl()}${path}`, {
-      ...init,
-      ...(timeout > 0 ? { signal: controller.signal } : {}),
-      headers: {
-        "Content-Type": "application/json",
-        "X-Request-ID": requestId,
-        ...(init?.headers ?? {}),
-      },
-    });
-    if (timeoutId !== undefined) {
-      clearTimeout(timeoutId);
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelay * Math.pow(2, attempt - 1)));
     }
 
-    const contentType = response.headers.get("content-type") ?? "";
-    const payload = contentType.includes("application/json")
-      ? await response.json().catch(() => null)
-      : null;
+    const controller = new AbortController();
+    const timeoutId =
+      timeout > 0 ? setTimeout(() => controller.abort(), timeout) : undefined;
 
-    if (!response.ok) {
-      const message =
-        payload &&
-        typeof payload === "object" &&
-        "error" in payload &&
-        typeof payload.error === "string" &&
-        payload.error
-          ? payload.error
-          : payload &&
-              typeof payload === "object" &&
-              "detail" in payload &&
-              typeof payload.detail === "string" &&
-              payload.detail
-            ? payload.detail
-            : `Request failed: ${response.status}`;
+    const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+    logger.debug('API request started', { path, requestId, timeout, attempt });
 
-      logger.error('API request failed', new Error(message), {
-        path,
-        requestId,
-        status: response.status,
+    try {
+      const response = await fetch(`${getBackendUrl()}${path}`, {
+        ...init,
+        ...(timeout > 0 ? { signal: controller.signal } : {}),
+        headers: {
+          "Content-Type": "application/json",
+          "X-Request-ID": requestId,
+          ...(init?.headers ?? {}),
+        },
       });
-      throw new Error(message);
-    }
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
 
-    logger.debug('API request completed', { path, requestId, status: response.status });
-    return payload as T;
-  } catch (error: any) {
-    if (timeoutId !== undefined) {
-      clearTimeout(timeoutId);
+      const contentType = response.headers.get("content-type") ?? "";
+      const payload = contentType.includes("application/json")
+        ? await response.json().catch(() => null)
+        : null;
+
+      if (!response.ok) {
+        const message =
+          payload &&
+          typeof payload === "object" &&
+          "error" in payload &&
+          typeof payload.error === "string" &&
+          payload.error
+            ? payload.error
+            : payload &&
+                typeof payload === "object" &&
+                "detail" in payload &&
+                typeof payload.detail === "string" &&
+                payload.detail
+              ? payload.detail
+              : `Request failed: ${response.status}`;
+
+        logger.error('API request failed', new Error(message), {
+          path,
+          requestId,
+          status: response.status,
+        });
+        throw new Error(message);
+      }
+
+      logger.debug('API request completed', { path, requestId, status: response.status });
+      return payload as T;
+    } catch (error: unknown) {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
+      const err = error instanceof Error ? error : new Error(String(error));
+      if (err.name === 'AbortError') {
+        logger.warn('API request timeout', { path, requestId, timeout });
+        lastError = new Error(
+          timeout > 0
+            ? `Request timeout after ${timeout}ms`
+            : 'Request aborted',
+        );
+      } else {
+        lastError = normalizeFetchFailure(err);
+        logger.error('API request error', lastError, { path, requestId });
+      }
+      if (attempt >= maxRetries) {
+        throw lastError;
+      }
     }
-    if (error.name === 'AbortError') {
-      logger.warn('API request timeout', { path, requestId, timeout });
-      throw new Error(
-        timeout > 0
-          ? `Request timeout after ${timeout}ms`
-          : 'Request aborted',
-      );
-    }
-    const normalized = normalizeFetchFailure(error);
-    logger.error('API request error', normalized, { path, requestId });
-    throw normalized;
   }
+  throw lastError ?? new Error('Request failed');
 }

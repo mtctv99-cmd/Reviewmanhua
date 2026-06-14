@@ -1,7 +1,6 @@
 import { fetchJson } from "../../api/client";
+import type { ApiResponse } from "../../api/types";
 import { RenderProfile, createDefaultRenderProfile } from "./RenderProfileTypes";
-
-type ApiResponse<T> = { ok: boolean; data: T; error: string | null };
 
 export type TtsVoice = { id: string; name: string; locale?: string };
 export type TtsEngineDescriptor = { id: string; name: string };

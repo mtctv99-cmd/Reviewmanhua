@@ -44,15 +44,21 @@ async def _run_embedding_warmup_background() -> None:
     try:
         await asyncio.to_thread(ensure_local_embedding_warmup)
     except Exception:
-        pass
+        import logging
+
+        logging.getLogger(__name__).debug("Embedding warmup failed", exc_info=True)
+
 
 async def _run_hardware_probe_background() -> None:
     try:
         from app_backend.utils.ffmpeg_locate import resolve_ffmpeg_bin, video_encoder_args
+
         bin_path = resolve_ffmpeg_bin()
         await asyncio.to_thread(video_encoder_args, bin_path)
-    except Exception as exc:
-        pass
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).debug("Hardware probe failed", exc_info=True)
 
 
 def _is_windows_client_disconnect(exc: BaseException | None) -> bool:

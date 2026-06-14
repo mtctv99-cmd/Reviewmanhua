@@ -1,6 +1,6 @@
 """Unit tests cho ghép offset xfade (render video)."""
 
-from app_backend.services.render_video_service import (
+from app_backend.services.ffmpeg_builder import (
     MAX_XFADE_SEGMENTS,
     _audio_compat_args,
     _build_segment_blur_contain,
@@ -110,9 +110,9 @@ def test_run_ffmpeg_with_cpu_fallback_retries_hardware_failure(monkeypatch):
             R.returncode = 0
         return R()
 
-    monkeypatch.setattr("app_backend.services.render_video_service.subprocess.run", fake_run)
+    monkeypatch.setattr("app_backend.services.ffmpeg_builder.subprocess.run", fake_run)
     monkeypatch.setattr(
-        "app_backend.services.render_video_service.video_encoder_args",
+        "app_backend.services.ffmpeg_builder.video_encoder_args",
         lambda _ffmpeg: ("h264_nvenc", ["-preset", "p4"]),
     )
 
@@ -131,7 +131,7 @@ def test_run_ffmpeg_timeout_becomes_runtime_error(monkeypatch):
     def fake_run(*_args, **_kwargs):
         raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=1, stderr="hung")
 
-    monkeypatch.setattr("app_backend.services.render_video_service.subprocess.run", fake_run)
+    monkeypatch.setattr("app_backend.services.ffmpeg_builder.subprocess.run", fake_run)
 
     try:
         _run_ffmpeg(["ffmpeg"], timeout=1)
@@ -145,18 +145,18 @@ def test_segment_builder_adds_silence_and_compatible_mp4_args(monkeypatch, tmp_p
     captured = {}
 
     monkeypatch.setattr(
-        "app_backend.services.render_video_service.resolve_ffprobe_bin", lambda: "ffprobe"
+        "app_backend.services.ffmpeg_builder.resolve_ffprobe_bin", lambda: "ffprobe"
     )
     monkeypatch.setattr(
-        "app_backend.services.render_video_service._ffprobe_duration_seconds",
+        "app_backend.services.ffmpeg_builder._ffprobe_duration_seconds",
         lambda _ffprobe, _path: 1.0,
     )
     monkeypatch.setattr(
-        "app_backend.services.render_video_service._ffprobe_image_dimensions",
+        "app_backend.services.ffmpeg_builder._ffprobe_image_dimensions",
         lambda _ffprobe, _path: (800, 1200),
     )
     monkeypatch.setattr(
-        "app_backend.services.render_video_service.video_encode_cli_args",
+        "app_backend.services.ffmpeg_builder.video_encode_cli_args",
         lambda _ffmpeg: ["-c:v", "libx264", "-preset", "medium", "-crf", "20"],
     )
 
@@ -164,7 +164,7 @@ def test_segment_builder_adds_silence_and_compatible_mp4_args(monkeypatch, tmp_p
         captured["args"] = args
 
     monkeypatch.setattr(
-        "app_backend.services.render_video_service._run_ffmpeg_with_cpu_fallback",
+        "app_backend.services.ffmpeg_builder._run_ffmpeg_with_cpu_fallback",
         fake_run,
     )
 
@@ -191,18 +191,18 @@ def test_segment_builder_zoom_applies_to_full_video_canvas(monkeypatch, tmp_path
     captured = {}
 
     monkeypatch.setattr(
-        "app_backend.services.render_video_service.resolve_ffprobe_bin", lambda: "ffprobe"
+        "app_backend.services.ffmpeg_builder.resolve_ffprobe_bin", lambda: "ffprobe"
     )
     monkeypatch.setattr(
-        "app_backend.services.render_video_service._ffprobe_duration_seconds",
+        "app_backend.services.ffmpeg_builder._ffprobe_duration_seconds",
         lambda _ffprobe, _path: 2.0,
     )
     monkeypatch.setattr(
-        "app_backend.services.render_video_service._ffprobe_image_dimensions",
+        "app_backend.services.ffmpeg_builder._ffprobe_image_dimensions",
         lambda _ffprobe, _path: (800, 1200),
     )
     monkeypatch.setattr(
-        "app_backend.services.render_video_service.video_encode_cli_args",
+        "app_backend.services.ffmpeg_builder.video_encode_cli_args",
         lambda _ffmpeg: ["-c:v", "libx264"],
     )
 
@@ -210,7 +210,7 @@ def test_segment_builder_zoom_applies_to_full_video_canvas(monkeypatch, tmp_path
         captured["args"] = args
 
     monkeypatch.setattr(
-        "app_backend.services.render_video_service._run_ffmpeg_with_cpu_fallback",
+        "app_backend.services.ffmpeg_builder._run_ffmpeg_with_cpu_fallback",
         fake_run,
     )
 

@@ -44,12 +44,7 @@ import {
 } from "./downloadCropShared";
 import { CropImportFolderModal } from "./CropImportFolderModal";
 import { workflowAssetUrl, workflowAssetPreviewUrl } from "./workflowAsset";
-
-type ApiResponse<T> = {
-  ok: boolean;
-  data: T;
-  error: string | null;
-};
+import type { ApiResponse } from "../../api/types";
 
 type CropStep = "crop" | "finish";
 

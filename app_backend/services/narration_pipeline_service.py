@@ -68,6 +68,7 @@ class NarrationPipelineService:
         start_frame_index: int,
         cancel_check: Any | None,
         job_id: str | None,
+        on_progress: Any | None = None,
     ) -> dict:
         full_rerun_from_start = force and start_frame_index == 0
         if full_rerun_from_start and hasattr(
@@ -134,6 +135,7 @@ class NarrationPipelineService:
             on_frame=_persist,
             cancel_check=cancel_check,
             job_id=job_id,
+            on_progress=on_progress,
         )
         narrations = [r.narration_text for r in results]
         cancelled = bool(cancel_check and cancel_check())
@@ -154,7 +156,6 @@ class NarrationPipelineService:
                     profiles = resolve_call_profiles(Settings.load_ai_settings())
                     builder = WikiBuilder(store, router=router, profile=profiles.get("writer"))
                     project_uid = self._project_service.manager.get_project_uid()
-                    import asyncio
                     consolidation = await builder.consolidate(
                         story_id=story_id,
                         project_uid=project_uid,
@@ -188,6 +189,7 @@ class NarrationPipelineService:
             start_frame_index=start_frame_index,
             cancel_check=cancel_check,
             job_id=job_id,
+            on_progress=on_progress,
         )
 
     async def run_frame(
@@ -213,4 +215,5 @@ class NarrationPipelineService:
             start_frame_index=0,
             cancel_check=cancel_check,
             job_id=job_id,
+            on_progress=on_progress,
         )

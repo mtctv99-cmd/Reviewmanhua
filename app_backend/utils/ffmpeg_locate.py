@@ -24,6 +24,7 @@ _HARDWARE_ENCODERS: tuple[tuple[str, str, list[str]], ...] = (
     ),
     ("h264_amf", "AMD", ["-quality", "quality", "-rc", "vbr_latency", "-b:v", "8M"]),
     ("h264_qsv", "Intel", ["-preset", "medium", "-global_quality", "20"]),
+    ("h264_videotoolbox", "Apple", ["-q:v", "65"]),
 )
 
 

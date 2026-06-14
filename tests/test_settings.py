@@ -55,6 +55,46 @@ def test_save_ai_settings_uses_simplified_public_contract(client):
     }
 
 
+def test_save_ai_settings_retains_existing_models_when_payload_has_blank_values(client):
+    first = client.post(
+        "/settings/ai",
+        json={
+            "provider_name": "OpenAI Compatible",
+            "base_url": "https://api.example.test/v1",
+            "api_key": "",
+            "transport_override": "",
+            "auto_fallback": True,
+            "fallback_model": "",
+            "reviewer_max_chars": 180,
+            "models": {
+                "main_model": "custom-main-model",
+                "crop_model": "custom-crop-model",
+            },
+        },
+    )
+    assert first.status_code == 200
+
+    second = client.post(
+        "/settings/ai",
+        json={
+            "provider_name": "OpenAI Compatible",
+            "base_url": "https://api.example.test/v1",
+            "api_key": "",
+            "transport_override": "",
+            "auto_fallback": True,
+            "fallback_model": "",
+            "reviewer_max_chars": 180,
+            "models": {"main_model": "", "crop_model": ""},
+        },
+    )
+
+    assert second.status_code == 200
+    assert second.json()["data"]["models"] == {
+        "main_model": "custom-main-model",
+        "embedding": "local",
+        "crop_model": "custom-crop-model",
+    }
+
 @pytest.mark.skip(
     reason="Pre-existing: stage_pools shape thêm field pool_key/profile sau dọn legacy; cần update assertion."
 )
@@ -291,3 +331,38 @@ def test_ai_settings_vision_probe_rejects_text_only_response(monkeypatch):
 
     assert result["ok"] is False
     assert "không xác nhận được ảnh probe" in result["message"]
+def test_save_ai_settings_and_copilot_accounts_atomic(client):
+    payload = {
+        "provider_name": "Test Provider Atom",
+        "base_url": "https://api.test-atom.example/v1",
+        "api_key": "test-key-atom",
+        "transport_override": "",
+        "auto_fallback": True,
+        "fallback_model": "",
+        "reviewer_max_chars": 180,
+        "models": {
+            "main_model": "main-model-atom",
+            "crop_model": "crop-model-atom",
+        },
+        "copilot_accounts": [
+            {
+                "id": "acc_atom_1",
+                "label": "Atom Account",
+                "email": "atom@example.com",
+                "password": "atom-password",
+            }
+        ]
+    }
+    response = client.post("/settings/ai", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ok"] is True
+    assert data["data"]["provider_name"] == "Test Provider Atom"
+    assert data["data"]["base_url"] == "https://api.test-atom.example/v1"
+    assert "copilot_accounts" in data["data"]
+    accounts = data["data"]["copilot_accounts"]
+    assert len(accounts) == 1
+    assert accounts[0]["id"] == "acc_atom_1"
+    assert accounts[0]["email"] == "atom@example.com"
+    # Password must not be echoed back
+    assert "password" not in accounts[0] or not accounts[0]["password"]

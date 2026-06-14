@@ -154,7 +154,7 @@ class DownloadCropService:
         session_id = session["session_id"]
         self.load_images_from_directory(session_id, source_dir=resolved_source)
         self.set_session_save_dir(session_id, save_dir=resolved_save)
-        return self._link_session_to_current_project(
+        return self.link_session_to_current_project(
             session_id,
             source_dir=resolved_source,
             save_dir=resolved_save,
@@ -178,7 +178,7 @@ class DownloadCropService:
         session["project_path"] = summary.get("path")
         return session
 
-    def _link_session_to_current_project(
+    def link_session_to_current_project(
         self,
         session_id: str,
         *,
@@ -904,7 +904,7 @@ class DownloadCropService:
             append_mode=True,
             is_reup_target=False,
         )
-        session = self._link_session_to_current_project(session_id, save_dir=save_dir)
+        session = self.link_session_to_current_project(session_id, save_dir=save_dir)
         session["status"] = "completed"
         session["error"] = None
         self._refresh_session_project_context(session)
@@ -959,7 +959,7 @@ class DownloadCropService:
             append_mode=True,
             is_reup_target=False,
         )
-        session = self._link_session_to_current_project(session_id, save_dir=save_dir)
+        session = self.link_session_to_current_project(session_id, save_dir=save_dir)
         session["status"] = "completed"
         session["error"] = None
         self._refresh_session_project_context(session)
@@ -989,7 +989,7 @@ class DownloadCropService:
             append_mode=True,
             is_reup_target=False,
         )
-        session = self._link_session_to_current_project(session_id, save_dir=save_dir)
+        session = self.link_session_to_current_project(session_id, save_dir=save_dir)
         session["status"] = "completed"
         session["error"] = None
         self._refresh_session_project_context(session)

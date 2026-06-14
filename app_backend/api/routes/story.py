@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from app_backend.api.schemas.common import ApiResponse
 from app_backend.api.schemas.story import (
@@ -83,7 +83,7 @@ def get_story_profile(story_id: str) -> ApiResponse:
             }
         )
     except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
 
 @router.patch("/stories/{story_id}/profile", response_model=ApiResponse)
 def patch_story_profile(story_id: str, payload: StoryProfilePatch) -> ApiResponse:
@@ -94,7 +94,7 @@ def patch_story_profile(story_id: str, payload: StoryProfilePatch) -> ApiRespons
         svc.adapter.update_story_profile(story_id, fields)
         return ApiResponse(data={"updated": True, "story_id": story_id})
     except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
 
 # --- Character Registry ---
 
@@ -125,7 +125,7 @@ def list_characters(story_id: str) -> ApiResponse:
             ]
         )
     except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/stories/{story_id}/characters", response_model=ApiResponse)
 def create_character(story_id: str, payload: CharacterCreate) -> ApiResponse:
@@ -149,7 +149,7 @@ def create_character(story_id: str, payload: CharacterCreate) -> ApiResponse:
             data={"character_id": char.character_id, "canonical_name": char.canonical_name}
         )
     except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
 
 @router.patch("/stories/{story_id}/characters/{character_id}", response_model=ApiResponse)
 def update_character(story_id: str, character_id: str, payload: CharacterPatch) -> ApiResponse:
@@ -159,7 +159,7 @@ def update_character(story_id: str, character_id: str, payload: CharacterPatch) 
         chars = svc.adapter.get_characters(story_id)
         existing = next((c for c in chars if c.character_id == character_id), None)
         if not existing:
-            return ApiResponse(ok=False, error=f"Character {character_id} not found")
+            raise HTTPException(status_code=404, detail=f"Character {character_id} not found")
         patch = payload.model_dump(exclude_none=True)
         svc.adapter.upsert_character(
             story_id=story_id,
@@ -176,8 +176,10 @@ def update_character(story_id: str, character_id: str, payload: CharacterPatch) 
             revealed_at_chapter=patch.get("revealed_at_chapter", getattr(existing, "revealed_at_chapter", 1)),
         )
         return ApiResponse(data={"updated": True, "character_id": character_id})
+    except HTTPException:
+        raise
     except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
 
 @router.delete("/stories/{story_id}/characters/{character_id}", response_model=ApiResponse)
 def delete_character(story_id: str, character_id: str) -> ApiResponse:
@@ -186,10 +188,12 @@ def delete_character(story_id: str, character_id: str) -> ApiResponse:
         svc = StoryContextService.get_instance()
         deleted = svc.adapter.delete_character(character_id, story_id=story_id)
         if not deleted:
-            return ApiResponse(ok=False, error=f"Character {character_id} not found")
+            raise HTTPException(status_code=404, detail=f"Character {character_id} not found")
         return ApiResponse(data={"deleted": True, "character_id": character_id})
+    except HTTPException:
+        raise
     except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
 
 # --- Lore Docs ---
 
@@ -216,7 +220,7 @@ def list_lore_docs(story_id: str) -> ApiResponse:
             ]
         )
     except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/stories/{story_id}/lore-docs", response_model=ApiResponse)
 def create_lore_doc(story_id: str, payload: LoreDocCreate) -> ApiResponse:
@@ -234,7 +238,7 @@ def create_lore_doc(story_id: str, payload: LoreDocCreate) -> ApiResponse:
         )
         return ApiResponse(data={"doc_id": doc.doc_id})
     except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))
 
 @router.delete("/stories/{story_id}/lore-docs/{doc_id}", response_model=ApiResponse)
 def delete_lore_doc(story_id: str, doc_id: int) -> ApiResponse:
@@ -243,7 +247,9 @@ def delete_lore_doc(story_id: str, doc_id: int) -> ApiResponse:
         svc = StoryContextService.get_instance()
         deleted = svc.adapter.delete_lore_doc(doc_id, story_id=story_id)
         if not deleted:
-            return ApiResponse(ok=False, error=f"Lore doc {doc_id} not found")
+            raise HTTPException(status_code=404, detail=f"Lore doc {doc_id} not found")
         return ApiResponse(data={"deleted": True, "doc_id": doc_id})
+    except HTTPException:
+        raise
     except Exception as e:
-        return ApiResponse(ok=False, error=str(e))
+        raise HTTPException(status_code=500, detail=str(e))

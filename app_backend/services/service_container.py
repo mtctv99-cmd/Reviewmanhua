@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+
 from app_backend.events.hub import EventHub
 from app_backend.jobs.manager import JobManager
 from app_backend.services.download_crop_service import DownloadCropService
@@ -13,6 +15,7 @@ from app_backend.services.tts_service import TtsService
 
 class ServiceContainer:
     _instance: ServiceContainer | None = None
+    _lock: threading.Lock = threading.Lock()
 
     def __init__(self) -> None:
         self.event_hub = EventHub()
@@ -45,5 +48,12 @@ class ServiceContainer:
     @classmethod
     def get_instance(cls) -> ServiceContainer:
         if cls._instance is None:
-            cls._instance = cls()
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = cls()
         return cls._instance
+
+    @classmethod
+    def reset_instance(cls) -> None:
+        with cls._lock:
+            cls._instance = None

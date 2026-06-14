@@ -23,6 +23,7 @@ class _FakeProviderAdapter:
 
 # --------------------------- router assembly ---------------------------
 
+
 def test_build_router_with_injected_provider():
     router = build_chat_router(
         runtime={"base_url": "x", "api_key": ""},
@@ -119,6 +120,7 @@ def test_registry_revealed_character_can_name(monkeypatch):
 
 # --------------------------- service agent branch ---------------------------
 
+
 class _FakeManager:
     file_path = None
 
@@ -171,11 +173,12 @@ def test_agent_branch_runs_and_persists(monkeypatch, tmp_path):
     monkeypatch.setattr(svc, "_get_project_dir", lambda: tmp_path)
 
     # Stub build_agent so no real network/Copilot is needed.
-    from app_backend.narration.agent import NarrationAgent
     from app_backend.narration.models import FrameResult
 
     class _StubAgent:
-        async def run(self, frames, *, on_frame=None, cancel_check=None, job_id=None):
+        async def run(
+            self, frames, *, on_frame=None, cancel_check=None, job_id=None, on_progress=None
+        ):
             out = []
             for f in frames:
                 r = FrameResult(frame_index=f.index, narration_text=f"line {f.index}")

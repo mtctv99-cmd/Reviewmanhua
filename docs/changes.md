@@ -4,6 +4,16 @@
 
 Keep entries short. Append one dated section whenever logic or features change.
 
+## 2026-06-12 — TTS: Bổ sung cấu hình Cloud TTS linh hoạt và tự động tải giọng đọc
+
+- Thêm chức năng `fetch_vbee_voices_from_server` trong `vbee_tts_client.py` để tự động dò tìm và tải danh sách giọng đọc từ Cloud TTS server qua URL và API Key được cung cấp.
+- Cập nhật `synthesize_vbee_to_file` để nhận tham số `voice_code` và truyền trực tiếp xuống API thay vì dùng cứng cấu hình mặc định.
+- Cập nhật `Settings` trong `settings.py` để lưu trữ và tải danh sách giọng đọc của Vbee/Cloud TTS.
+- Cập nhật `TtsService.get_options` trong `tts_service.py` để trả về danh sách giọng đọc Cloud TTS được tải động từ cấu hình thay vì mặc định tĩnh.
+- Bổ sung UI cấu hình URL Server và API Key trực tiếp trong tab Giọng đọc (`TtsTab.tsx`) khi chọn engine `vbee` cùng nút "Lưu & tải giọng" giúp tự động lưu và tải mới danh sách giọng đọc.
+- Bổ sung và chạy thành công các bộ test tương ứng trong `test_tts_soft_truncate.py`.
+
+
 ## 2026-06-04 — Narration Engine: Tối ưu hóa Visual History CSV, RAG & Prompts
 
 - Bổ sung hàm `truncate_visual_history` trong `visual_history.py` để tự động dọn dẹp file CSV khi Rerun (frame index=0) hoặc Resume (frame index > 0), loại bỏ hoàn toàn trùng lặp dữ liệu.
@@ -1401,3 +1411,30 @@ eeds_review=True, score below threshold
 - Registry builder now reads project current chapter and forces pre-reveal characters to describe_only, preventing early true-name narration while preserving internal Vision identity.
 - Added tests for pre-reveal and revealed character registry behavior.
 
+# 2026-06-12 - Fix AI settings model resetting
+
+- Fixed an issue where saving empty models in POST payload (which can happen on the frontend during certain save cycles or before models load) overwrote the stored `main_model` and `crop_model` in `settings.json` with empty strings, triggering a default reset (`gpt-5.4` / `gpt-5-mini`) on subsequent page loads.
+- Modified `app_backend/api/routes/settings.py` to prevent writing empty model names when updating configuration, keeping the current stored models instead.
+- Added integration test `test_save_ai_settings_retains_existing_models_when_payload_has_blank_values` in `tests/test_settings.py`.
+ - Fixed a race condition in `handleSaveAll` (`useEditorAISettings.ts`) where concurrent API calls to save AI settings and Copilot accounts overwrote `settings.json` in parallel, leading to loss of newly entered URL and API keys. Sourced sequential await calls instead.
+ - Added `threading.RLock()` in `app_backend/core/settings.py` to ensure thread-safe operations during read-modify-write operations on `settings.json`.
+ - Optimized Narration Agent (`app_backend/narration/agent.py`) pre-run Vision preload logic to run image batches in parallel (using `asyncio.gather` with a concurrency lock limit of 4), speeding up the start phase of the narration flow significantly.
+ - Tightened `_WRITER_SYSTEM_PROMPT` in `app_backend/narration/tools/writer_tool.py` by forcing a 150-character limit on narration text (excluding quotes) to prevent TTS breathlessness, restricting passive visual descriptions in favor of active plot-driven actions, and strictly controlling Gen-Z slang frequency (max 1/8-10 frames, forbidden in action/drama/lore beats).
+
+# 2026-06-12 - Restructure AI Settings UI
+
+- Restructured tabs in the AI Settings Modal (`app_desktop/src/pages/editor/EditorAISettingsModal.tsx`):
+  - Merged OpenAI-compatible Provider (URL & API Key) with the Copilot accounts list into a unified **Provider & Copilot** tab.
+  - Moved all model selection configurations—including the main model dropdown, per-site model overrides, and the Crop tool model selection—into the **Engine & Models** tab.
+  - Simplified tab navigation down to three clear panels: **Engine & Models**, **Provider & Copilot**, and **Phong cách** (Narration Style).
+  - Removed the Engine Mode radio selector cards from the UI to clean up the interface.
+  - Added the **Vision** call site into the per-site model settings overrides.
+  - Integrated `Tài khoản Copilot (miễn phí)` directly as an option in the per-site dropdown pickers.
+  - Updated `handleCallProfileModelChange` in `useEditorAISettings.ts` to automatically toggle the backend to `"copilot"` when the model `"copilot"` is selected, and `"provider"` otherwise, resolving default-reset issues.
+
+
+
+# 2026-06-12 - Vision pre-run lookahead & prompt optimization
+
+- Refactored NarrationAgent.run to perform sequential pre-run Vision on all frames first, passing lookahead context to the Scene Planner and Writer.
+- Optimized system prompts in vision_tool.py and writer_tool.py for smooth pronoun tracking ("thanh niên", "cậu ta", "ông lão", etc.) and multi-speaker dialog distinction.

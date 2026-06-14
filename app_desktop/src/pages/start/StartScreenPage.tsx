@@ -1,15 +1,10 @@
-﻿import { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Plus, FolderOpen, CalendarBlank, Gear, ChatCircle, Toolbox, X } from "@phosphor-icons/react";
 
 import { fetchJson, getDesktopBridge, maximizeDesktopWindow } from "../../api/client";
+import type { ApiResponse } from "../../api/types";
 import { Button, Input, Modal, Skeleton, EmptyState, showToast, ThemeToggle, Spinner } from "../../components/ui";
 import { StoryMemoryModal } from "../../features/storyMemory/StoryMemoryModal";
-
-type ApiResponse<T> = {
-  ok: boolean;
-  data: T;
-  error: string | null;
-};
 
 type RecentProject = {
   id?: string;

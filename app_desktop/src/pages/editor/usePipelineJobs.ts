@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { fetchJson, NO_TIMEOUT } from "../../api/client";
 import type { RenderProfile } from "../../features/render/RenderProfileTypes";
@@ -317,7 +317,7 @@ export function usePipelineJobs({
   const enqueueRenderVideo = useCallback(async (options?: {
     skipBusyCheck?: boolean;
     skipClientCanRenderCheck?: boolean;
-    profile?: RenderProfile;
+    profile?: RenderProfile & { force_tts?: boolean };
   }): Promise<boolean> => {
     const skipBusyCheck = options?.skipBusyCheck ?? false;
     const skipClientCanRenderCheck = options?.skipClientCanRenderCheck ?? false;
@@ -330,10 +330,17 @@ export function usePipelineJobs({
     setRenderVideoJob({ pct: 0, message: "Đang xếp hàng render…" });
     renderVideoJobIdRef.current = "__pending__";
     setStatusText("Đang xếp hàng render video…");
+    
+    // Tách riêng force_tts ra khỏi profile nếu có
+    const { force_tts, ...restProfile } = options?.profile ?? {};
+    
     try {
       const response = await fetchJson<ApiResponse<JobEvent>>("/pipeline/render-video", {
         method: "POST",
-        body: JSON.stringify(options?.profile ? { profile: options.profile } : {}),
+        body: JSON.stringify({ 
+            ...(Object.keys(restProfile).length > 0 ? { profile: restProfile } : {}),
+            force_tts: force_tts ?? false 
+        }),
         timeout: NO_TIMEOUT,
       });
       const jobId = response.data?.id ?? null;
@@ -352,7 +359,7 @@ export function usePipelineJobs({
   }, [canRenderVideo, frames.length, generatorBusy, setStatusText]);
 
   const handleRenderVideo = useCallback(
-    async (profile?: RenderProfile) => {
+    async (profile?: RenderProfile & { force_tts?: boolean }) => {
       await enqueueRenderVideo(profile ? { profile } : undefined);
     },
     [enqueueRenderVideo],

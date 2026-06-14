@@ -79,6 +79,7 @@ class PipelineRunBatchRequest(BaseModel):
 
 class PipelineRenderVideoRequest(BaseModel):
     profile: RenderProfile | None = None
+    force_tts: bool = False
 
 
 class PipelineRenderFullRequest(BaseModel):

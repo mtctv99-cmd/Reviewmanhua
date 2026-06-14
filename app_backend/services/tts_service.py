@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 import hashlib
@@ -458,14 +458,7 @@ class TtsService:
             "voices_by_engine": {
                 "edge": edge_voices,
                 "google": GOOGLE_VOICES,
-                "vbee": [
-                    {
-                        "id": DEFAULT_VBEE_VOICE_CODE,
-                        "name": "Ngọc Huyền",
-                        "locale": "vi-VN",
-                    }
-                ],
-                "omnivoice": local_voices,
+                "vbee": Settings.load_vbee_tts().get("voices") or [],
             },
         }
 
@@ -488,8 +481,8 @@ class TtsService:
             gcode = lc.split("-")[0]
         gTTS(text=text, lang=gcode).save(str(out_path))
 
-    async def _synth_vbee(self, text: str, out_path: Path) -> None:
-        await asyncio.to_thread(synthesize_vbee_to_file, text, out_path)
+    async def _synth_vbee(self, text: str, out_path: Path, voice_id: str | None = None) -> None:
+        await asyncio.to_thread(synthesize_vbee_to_file, text, out_path, voice_id)
 
     def _resolve_voice_ref(
         self,
@@ -535,7 +528,7 @@ class TtsService:
         elif engine == "google":
             await asyncio.to_thread(self._synth_google, text, voice_id, temp_file)
         elif engine == "vbee":
-            await self._synth_vbee(text, temp_file)
+            await self._synth_vbee(text, temp_file, voice_id)
         elif engine == "omnivoice":
             await self._synth_omnivoice(text, temp_file, ref_audio, ref_text)
         else:
@@ -647,6 +640,14 @@ class TtsService:
             detail["audio_path"] = audio_path
         progress_callback(message, pct, detail)
 
+    async def run_stream(
+        self,
+        *args,
+        **kwargs,
+    ):
+        async for item in self.run(*args, **kwargs):
+            yield item
+
     async def run(
         self,
         mode: str,
@@ -660,7 +661,7 @@ class TtsService:
         skip_existing_per_frame_files: bool = False,
         progress_callback: ProgressCb | None = None,
         cancel_check=None,
-    ) -> dict[str, Any]:
+    ):
         engine, voice_id, fallback_message = _resolve_available_tts_engine(engine, voice_id)
         root = _project_root(self._ps)
         tts_dir = root / "tts"
@@ -737,12 +738,13 @@ class TtsService:
             self._ps.manager.project_settings["pipeline"] = pipeline
             self._ps.manager.mark_as_modified()
             self._ps.manager.save_project()
-            return {
+            yield {
                 "mode": "all",
                 "combined": tts_block["combined"],
                 "frames": None,
                 "engine_fallback": fallback_message,
             }
+            return
 
         results: list[dict[str, Any]] = []
         reused_count = 0
@@ -760,7 +762,9 @@ class TtsService:
             if not txt:
                 metadata_changed = self._set_frame_tts(idx, None) or metadata_changed
                 skipped_count += 1
-                results.append({"frame_index": idx, "skipped": True, "reason": "empty"})
+                res = {"frame_index": idx, "skipped": True, "reason": "empty"}
+                results.append(res)
+                yield res
                 self._emit_tts_progress(
                     progress_callback,
                     message=f"TTS frame {idx + 1}/{total_frames}: bỏ qua vì trống.",
@@ -806,14 +810,14 @@ class TtsService:
                     self._write_manifest_if_changed(out_file, existing_meta) or metadata_changed
                 )
                 reused_count += 1
-                results.append(
-                    {
-                        "frame_index": idx,
-                        "audio_path": existing_meta["audio_path"],
-                        "skipped": False,
-                        "reused_existing": True,
-                    }
-                )
+                res = {
+                    "frame_index": idx,
+                    "audio_path": existing_meta["audio_path"],
+                    "skipped": False,
+                    "reused_existing": True,
+                }
+                results.append(res)
+                yield res
                 self._emit_tts_progress(
                     progress_callback,
                     message=(
@@ -840,17 +844,23 @@ class TtsService:
                 "generated": generated_count,
                 "skipped": skipped_count,
             }
-            await self._synth_selected_engine_with_retry(
-                txt,
-                engine,
-                voice_id,
-                out_file,
-                ref_audio=ref_audio,
-                ref_text=ref_text_resolved,
-                frame_index=idx,
-                progress_callback=progress_callback,
-                base_detail=base_detail,
-            )
+            try:
+                await self._synth_selected_engine_with_retry(
+                    txt,
+                    engine,
+                    voice_id,
+                    out_file,
+                    ref_audio=ref_audio,
+                    ref_text=ref_text_resolved,
+                    frame_index=idx,
+                    progress_callback=progress_callback,
+                    base_detail=base_detail,
+                )
+            except Exception as e:
+                logger.error(f"TTS frame {idx} failed, skipping: {e}")
+                results.append({"frame_index": idx, "skipped": True, "error": str(e)})
+                continue
+
             # TTS Director: apply prosody silence padding from Pool_X
             # hints. Non-fatal — failure leaves the original audio.
             prosody = self._frame_prosody(idx)
@@ -881,7 +891,9 @@ class TtsService:
                     self._ps.manager.update_frame_pipeline_state(idx, {"sync": new_sync}, record_history=False, emit_change=False)
             self._ps.manager.save_project()
             generated_count += 1
-            results.append({"frame_index": idx, "audio_path": meta["audio_path"], "skipped": False})
+            res = {"frame_index": idx, "audio_path": meta["audio_path"], "skipped": False}
+            results.append(res)
+            yield res
             self._emit_tts_progress(
                 progress_callback,
                 message=f"TTS frame {idx + 1}/{total_frames}: tạo audio xong.",
@@ -897,7 +909,7 @@ class TtsService:
 
         if metadata_changed:
             self._ps.manager.save_project()
-        return {
+        yield {
             "mode": "per_frame",
             "combined": None,
             "frames": results,

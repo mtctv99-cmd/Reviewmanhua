@@ -60,6 +60,9 @@ class RagTool:
         self._top_k = max(1, int(top_k))
         self._enabled = enabled
 
+    def set_top_k(self, value: int) -> None:
+        self._top_k = max(1, int(value))
+
     def _embed_query(self, query_text: str) -> list[float] | None:
         if self._embedder is None or not query_text.strip():
             return None

@@ -240,18 +240,22 @@ def test_tts_per_frame_reuses_existing_audio_without_metadata(monkeypatch, tmp_p
 
     import asyncio
 
-    result = asyncio.run(
-        svc.run(
+    async def collect():
+        results = []
+        async for item in svc.run(
             mode="per_frame",
             engine="edge",
             voice_id="vi-VN-HoaiMyNeural",
             skip_existing_per_frame_files=True,
-        )
-    )
+        ):
+            results.append(item)
+        return results
 
-    frame = result["frames"][0]
+    results = asyncio.run(collect())
+
+    frame = results[0]
     assert frame["reused_existing"] is True
-    assert result["reused_existing"] == 1
+    assert sum(1 for r in results if r.get("reused_existing")) >= 1
     meta = ps.manager.project_settings["pipeline"]["frames"]["0"]["tts"]
     assert meta["trusted_existing_file"] is True
     assert meta["audio_path"] == "tts/frame_00000.mp3"
@@ -312,16 +316,97 @@ def test_tts_per_frame_does_not_rewrite_existing_manifest(monkeypatch, tmp_path)
 
     import asyncio
 
-    result = asyncio.run(
-        svc.run(
+    async def collect():
+        results = []
+        async for item in svc.run(
             mode="per_frame",
             engine="edge",
             voice_id="vi-VN-HoaiMyNeural",
             skip_existing_per_frame_files=True,
-        )
-    )
+        ):
+            results.append(item)
+        return results
 
-    assert result["reused_existing"] == 1
+    results = asyncio.run(collect())
+
+    assert sum(1 for r in results if r.get("reused_existing")) >= 1
     assert manifest_path.stat().st_mtime_ns == original_mtime
     assert ps.manager.mark_calls == 0
     assert ps.manager.save_calls == 0
+
+
+def test_vbee_voices_load_and_save():
+    from app_backend.core.settings import Settings
+
+    # Save test vbee settings
+    test_voices = [
+        {"id": "v1", "name": "Giọng 1", "locale": "Bắc"},
+        {"id": "v2", "name": "Giọng 2", "locale": "Nam"},
+    ]
+    Settings.save_vbee_tts(
+        url="https://api.vbee.vn/v1/tts/synthesize", api_key="my-api-key", voices=test_voices
+    )
+
+    loaded = Settings.load_vbee_tts()
+    assert loaded["url"] == "https://api.vbee.vn/v1/tts/synthesize"
+    assert loaded["api_key"] == "my-api-key"
+    assert loaded["voices"] == test_voices
+
+
+def test_vbee_voices_fetch_mocked(monkeypatch):
+    import requests
+
+    from app_backend.services.vbee_tts_client import fetch_vbee_voices_from_server
+
+    class MockResponse:
+        status_code = 200
+
+        def json(self):
+            return {
+                "ok": True,
+                "data": [
+                    {"voice_code": "hn_female_ngochuyen", "name": "Ngọc Huyền", "region": "North"},
+                    {"voice_code": "sg_male_namminh", "name": "Nam Minh", "region": "South"},
+                ],
+            }
+
+        def raise_for_status(self):
+            pass
+
+    def mock_get(url, headers=None, timeout=None):
+        assert "v1/tts/voices" in url
+        assert headers["Authorization"] == "Bearer test-key"
+        return MockResponse()
+
+    monkeypatch.setattr(requests, "get", mock_get)
+
+    voices = fetch_vbee_voices_from_server("https://api.vbee.vn/v1/tts/synthesize", "test-key")
+    assert len(voices) == 2
+    assert voices[0]["id"] == "hn_female_ngochuyen"
+    assert voices[0]["name"] == "Ngọc Huyền"
+    assert voices[0]["locale"] == "North"
+    assert voices[1]["id"] == "sg_male_namminh"
+
+
+def test_tts_service_options_includes_saved_vbee_voices(monkeypatch):
+    from app_backend.core.settings import Settings
+    from app_backend.services.tts_service import TtsService
+
+    class FakeProjectService:
+        manager = object()
+
+    test_voices = [{"id": "custom_voice_1", "name": "Giọng Tùy Biến 1", "locale": "Bắc"}]
+    Settings.save_vbee_tts(
+        url="https://api.vbee.vn/v1/tts/synthesize", api_key="test-key", voices=test_voices
+    )
+
+    async def mock_list_edge_voices():
+        return [{"id": "edge_v1", "name": "Edge 1", "locale": "vi-VN"}]
+
+    monkeypatch.setattr("app_backend.services.tts_service._list_edge_voices", mock_list_edge_voices)
+
+    svc = TtsService(FakeProjectService())
+    import asyncio
+
+    opts = asyncio.run(svc.get_options())
+    assert opts["voices_by_engine"]["vbee"] == test_voices

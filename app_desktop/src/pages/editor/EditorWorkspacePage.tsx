@@ -1,4 +1,4 @@
-﻿import {
+import {
   type MouseEvent,
   type SyntheticEvent,
   useCallback,
@@ -267,26 +267,15 @@ export function EditorWorkspacePage({
     if (generatorBusy || jobLaunchPending || frames.length === 0) {
       return;
     }
-    if (hasAnyFrameText && continueReviewStartIndex !== null) {
-      setBatchRunChoiceAutoRender(true);
-      setShowBatchRunChoiceModal(true);
-      return;
-    }
-    // Nếu MỌI frame đã có text → chỉ chạy render-video (TTS + FFmpeg). Không chạy lại vision/writer.
-    const allHaveText = frames.every((f) => (f.text ?? "").trim().length > 0);
-    if (allHaveText) {
-      await handleRenderVideo();
-      return;
-    }
-    await queueFullRender({ forceText: !hasAnyFrameText, startFrameIndex: 0 });
+    // Hỏi choice luôn, không cần check `hasAnyFrameText`
+    setBatchRunChoiceAutoRender(true);
+    setShowBatchRunChoiceModal(true);
   }, [
-    continueReviewStartIndex,
-    frames,
     generatorBusy,
-    handleRenderVideo,
-    hasAnyFrameText,
     jobLaunchPending,
-    queueFullRender,
+    frames.length,
+    setBatchRunChoiceAutoRender,
+    setShowBatchRunChoiceModal
   ]);
 
   function setProjectDirtyState(dirty: boolean) {

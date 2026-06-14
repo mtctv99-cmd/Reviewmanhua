@@ -250,13 +250,18 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     setAiSettings((current) => {
       const v3 = normalizeNarrationEngineV3(current.narration_engine_v3);
       const existing = v3.call_profiles[site] ?? v3.call_profiles.writer;
+      const isCopilot = model.trim().toLowerCase() === "copilot";
       return {
         ...current,
         narration_engine_v3: {
           ...v3,
           call_profiles: {
             ...v3.call_profiles,
-            [site]: { ...existing, model: model.trim() },
+            [site]: { 
+              ...existing, 
+              model: model.trim(),
+              backend: isCopilot ? "copilot" : "provider",
+            },
           },
         },
       };
@@ -303,7 +308,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }
     setAiSettingsSaving(true);
     try {
-      const response = await fetchJson<ApiResponse<AISettings>>("/settings/ai", {
+      const response = await fetchJson<ApiResponse<AISettings & { copilot_accounts?: CopilotAccount[] }>>("/settings/ai", {
         method: "POST",
         body: JSON.stringify({
           engine_mode: engineMode,
@@ -318,9 +323,23 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
           memory_rag: aiSettings.memory_rag,
           models: { ...aiSettings.models },
           narration_engine_v3: aiSettings.narration_engine_v3,
+          copilot_accounts: copilotAccounts.map((account) => ({
+            id: account.id,
+            label: account.label,
+            email: account.email,
+            password: account.password,
+          })),
         }),
       });
-      setAiSettings(normalizeAISettings(response.data));
+      
+      const newSettings = normalizeAISettings(response.data);
+      setAiSettings(newSettings);
+      
+      if (response.data?.copilot_accounts) {
+        setCopilotAccounts(normalizeCopilotAccountList(response.data.copilot_accounts));
+      }
+      
+      showToast.success("Đã lưu tất cả cài đặt.");
       setStatusText("Đã lưu cài đặt AI");
       window.setTimeout(() => setStatusText(STATUS_IDLE), 1600);
     } catch (reason) {
@@ -328,13 +347,13 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     } finally {
       setAiSettingsSaving(false);
     }
-  }, [aiSettings, engineMode, setStatusText, aiSettingsLoaded]);
+  }, [aiSettings, engineMode, copilotAccounts, setStatusText, aiSettingsLoaded]);
 
   // Single-button save: batch AI settings + Copilot accounts in one click so
   // the modal footer has one obvious primary action.
   const handleSaveAll = useCallback(async () => {
-    await Promise.all([handleSaveAISettings(), handleSaveCopilotAccounts()]);
-  }, [handleSaveAISettings, handleSaveCopilotAccounts]);
+    await handleSaveAISettings();
+  }, [handleSaveAISettings]);
 
   return {
     showAISettingsModal,

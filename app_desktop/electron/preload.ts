@@ -23,15 +23,29 @@ const desktopBridge: DesktopBridge = {
 
 contextBridge.exposeInMainWorld("mkStudioDesktop", desktopBridge);
 
-ipcRenderer.on("app:navigate", (_event, payload: { view: string }) => {
+const _ipcListeners: Array<{ channel: string; handler: (...args: any[]) => void }> = [];
+
+function _registerIpcListener(channel: string, handler: (...args: any[]) => void) {
+  ipcRenderer.on(channel, handler);
+  _ipcListeners.push({ channel, handler });
+}
+
+window.addEventListener("beforeunload", () => {
+  for (const { channel, handler } of _ipcListeners) {
+    ipcRenderer.removeListener(channel, handler);
+  }
+  _ipcListeners.length = 0;
+});
+
+_registerIpcListener("app:navigate", (_event, payload: { view: string }) => {
   window.dispatchEvent(new CustomEvent("mk-studio-navigate", { detail: payload }));
 });
-ipcRenderer.on("app:project-changed", () => {
+_registerIpcListener("app:project-changed", () => {
   window.dispatchEvent(new CustomEvent("mk-studio-project-changed"));
 });
-ipcRenderer.on("app:workflow-finished", () => {
+_registerIpcListener("app:workflow-finished", () => {
   window.dispatchEvent(new CustomEvent("mk-studio-workflow-finished"));
 });
-ipcRenderer.on("app:session-registered", (_event, payload: { sessionId: string }) => {
+_registerIpcListener("app:session-registered", (_event, payload: { sessionId: string }) => {
   window.dispatchEvent(new CustomEvent("mk-studio-session-registered", { detail: payload }));
 });

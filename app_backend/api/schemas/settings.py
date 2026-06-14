@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -80,6 +82,7 @@ class SaveAISettingsRequest(BaseModel):
     narration_pipeline: NarrationPipelineSettings = Field(default_factory=NarrationPipelineSettings)
     narration_engine_v3: Optional[NarrationEngineV3Settings] = None
     models: AgentModelMapping = Field(default_factory=AgentModelMapping)
+    copilot_accounts: Optional[List[CopilotAccountInput]] = None
 
 
 class LoadAIModelsRequest(BaseModel):

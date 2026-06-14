@@ -13,12 +13,7 @@ import type {
   DownloadCropLaunchOrigin,
   DownloadCropSession,
 } from "./downloadCropShared";
-
-type ApiResponse<T> = {
-  ok: boolean;
-  data: T;
-  error: string | null;
-};
+import type { ApiResponse } from "../../api/types";
 
 type ToolModalState =
   | { kind: "download" }

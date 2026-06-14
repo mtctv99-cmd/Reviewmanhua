@@ -23,12 +23,14 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 from app_backend.narration.visual_history import append_visual_event, load_visual_history_by_budget
 
-from app_backend.narration.events import (
-    BATCH_STAGE_CHANGED,
-    FRAME_COMPLETED,
-    batch_stage_changed_payload,
-    frame_completed_payload,
+from app_backend.narration.agent_events import emit_stage, emit_frame
+from app_backend.narration.agent_context import (
+    tail_sentences,
+    collect_recent_characters,
+    collect_recent_emotions,
+    update_chapter_progress_summary,
 )
+
 from app_backend.narration.models import (
     CharLocks,
     Draft,
@@ -56,22 +58,6 @@ _SCENE_HISTORY_WINDOW = 60  # past scenes kept for continuity
 _SPEAKER_WINDOW = 200  # speaker refs for pronoun continuity
 _WRITER_PREVIOUS_FRAMES_WINDOW = 500  # frames before current; budget trims on send
 _REVIEW_SURROUNDING_WINDOW = 50  # frames around a review candidate
-
-
-_COMPRESS_SYSTEM_PROMPT = """\
-Bạn là trợ lý biên kịch manhwa. Nhiệm vụ của bạn là cập nhật và nén bản tóm tắt diễn biến chính của câu chuyện từ đầu chương đến hiện tại.
-Đầu vào gồm:
-1. Bản tóm tắt cũ (nếu có).
-2. Kịch bản chi tiết của các phân cảnh mới nhất.
-
-Hãy tạo ra một bản tóm tắt cốt truyện mới cập nhật:
-- Viết bằng tiếng Việt tự nhiên, cực kỳ súc tích (tối đa 150-200 từ).
-- Chỉ tập trung vào hành động, sự kiện cốt lõi, sự thay đổi trạng thái của các nhân vật chính.
-- TUYỆT ĐỐI KHÔNG chứa thông tin OCR, không chứa lời thoại cụ thể, không chứa ký tự tiếng Trung/tiếng Anh không dịch.
-- Không mô tả từng khung hình riêng lẻ mà gộp thành mạch truyện liền mạch.
-
-Đầu ra là đoạn văn duy nhất, không giải thích gì thêm.
-"""
 
 
 @dataclass(slots=True)
@@ -151,7 +137,7 @@ class _RunState:
         if draft.text:
             self.recent_narrations.append(draft.text)
             self.recent_narrations[:] = self.recent_narrations[-_RECENT_WINDOW:]
-            self.last_narration_tail = _tail_sentences(draft.text)
+            self.last_narration_tail = tail_sentences(draft.text)
         if draft.opener:
             self.recent_openers.append(draft.opener)
             self.recent_openers[:] = self.recent_openers[-_RECENT_WINDOW:]
@@ -234,28 +220,6 @@ class _RunState:
         )
         self.scene_history.append(memory)
         self.scene_history[:] = self.scene_history[-_SCENE_HISTORY_WINDOW:]
-
-
-def _tail_sentences(text: str, max_sentences: int = 2, max_chars: int = 180) -> str:
-    """Return the last 1-2 sentences of a narration, for continuation hints.
-
-    Option 2: the agent feeds this back to the Writer so frame N+1 can NOI
-    tiep mach cua frame N (dung dai tu / connector) thay vi dung lai boi canh.
-    Cat theo dau cau cuoi cung; gioi han do dai de prompt khong phinh.
-    """
-    clean = (text or "").strip()
-    if not clean:
-        return ""
-    import re as _re
-
-    pieces = _re.split(r"(?<=[.!?\u2026])\s+", clean)
-    pieces = [p.strip() for p in pieces if p.strip()]
-    if not pieces:
-        return clean[-max_chars:]
-    tail = " ".join(pieces[-max_sentences:]).strip()
-    if len(tail) > max_chars:
-        tail = tail[-max_chars:]
-    return tail
 
 
 def _registry_block(registry: dict[str, Any] | None) -> str:
@@ -448,23 +412,44 @@ class NarrationAgent:
         on_frame: Callable[[FrameResult], Awaitable[None] | None] | None = None,
         cancel_check: Callable[[], bool] | None = None,
         job_id: str | None = None,
+        on_progress: Callable[[str, int, dict | None], None] | None = None,
     ) -> list[FrameResult]:
         """Run the full hybrid loop. Returns one FrameResult per input frame,
         in input order. Frames after a cancellation are not produced."""
+        def _report_progress(msg: str, completed_count: int, total_count: int, frame_idx: int | None = None):
+            if not on_progress:
+                return
+            pct = int((completed_count / total_count) * 100) if total_count > 0 else 0
+            detail = {
+                "phase": "text",
+                "completed": completed_count,
+                "total_frames": total_count,
+            }
+            if frame_idx is not None:
+                detail["frame_index"] = frame_idx
+                detail["current_frame"] = frame_idx + 1
+            on_progress(msg, pct, detail)
+
         if frames:
             from app_backend.narration.visual_history import truncate_visual_history
+
             truncate_visual_history(self._project_dir, frames[0].index)
         self._state = _RunState()
-        self._state.recent_visual_events = load_visual_history_by_budget(self._project_dir, max_tokens=30000)
-        
+        self._state.recent_visual_events = load_visual_history_by_budget(
+            self._project_dir, max_tokens=30000
+        )
+
         # Nạp chapter progress summary bền vững từ file
         self._state.chapter_progress_summary = ""
         if self._project_dir:
             from pathlib import Path
+
             prog_file = Path(self._project_dir) / "chapter_progress.txt"
             if prog_file.exists():
                 try:
-                    self._state.chapter_progress_summary = prog_file.read_text(encoding="utf-8").strip()
+                    self._state.chapter_progress_summary = prog_file.read_text(
+                        encoding="utf-8"
+                    ).strip()
                 except Exception as exc:
                     logger.warning("agent.load_chapter_progress_failed: %s", exc)
         # Story Brain: load ContextPack cho toàn run
@@ -483,56 +468,92 @@ class NarrationAgent:
         frame_rag_blocks: dict[int, str] = {}
         completed = 0
 
-        # Dual pipeline: chạy Scene Plan + Vision scene đầu song song
-        # Vision scene đầu dùng analyze_frames (không cần Scene), Plan xong sẽ align
+        # PRE-RUN VISION FOR ALL FRAMES: Chạy Vision trước cho toàn bộ danh sách frames
+        # Giúp gom preview visual trước khi chạy Planner và Writer, tăng độ chính xác của ngữ cảnh.
         max_vision_batch = max(1, min(5, int(self._cfg.vision_images_per_call or 5)))
-        pre_frames = frames[:max_vision_batch]
-        vision_pipeline: asyncio.Task | None = None
-        plan_pipeline: asyncio.Task | None = None
+        pre_evidence_map: dict[int, Evidence] = {}
 
-        # Bắt đầu Scene Plan trong background
+        last_vis = self._state.last_visual_event
+        recent_visual_events = list(self._state.recent_visual_events)
+
+        # Chia frames thành các batch nhỏ và chạy song song (concurrency=4) để tối ưu tốc độ tối đa
+        batches = [
+            frames[i : i + max_vision_batch] for i in range(0, len(frames), max_vision_batch)
+        ]
+        sem = asyncio.Semaphore(4)
+        completed_batches = 0
+        total_batches = len(batches)
+
+        async def analyze_batch(batch_pos: int, batch: list[FrameRef]):
+            nonlocal completed_batches
+            async with sem:
+                await self._emit_stage(0, "vision_preload", f"batch {batch_pos+1}/{len(batches)}")
+                try:
+                    ev_list = await self._vision.analyze_frames(
+                        batch,
+                        registry_block=_registry_block(self._registry),
+                        last_visual_event=last_vis,
+                        recent_characters=self._collect_recent_characters(),
+                        recent_emotions=self._collect_recent_emotions(),
+                        recent_narrations=self._state.recent_narrations[-20:],
+                        recent_visual_events=recent_visual_events,
+                    )
+                    logger.info(
+                        "agent.pre_run_vision: finished batch %d/%d, frames=%d",
+                        batch_pos + 1,
+                        len(batches),
+                        len(ev_list),
+                    )
+                    completed_batches += 1
+                    msg = f"Preload visual: {completed_batches}/{total_batches} batches done"
+                    preload_completed = int((completed_batches / total_batches) * (len(frames) * 0.15))
+                    _report_progress(msg, preload_completed, len(frames))
+                    return batch_pos, ev_list
+                except Exception as exc:
+                    logger.warning(
+                        "agent.pre_run_vision batch=%d failed err=%s", batch_pos + 1, exc
+                    )
+                    fallback_evs = [self._fallback_evidence_for_scene(None, [f])[0] for f in batch]
+                    completed_batches += 1
+                    msg = f"Preload visual: {completed_batches}/{total_batches} batches done (with warning)"
+                    preload_completed = int((completed_batches / total_batches) * (len(frames) * 0.15))
+                    _report_progress(msg, preload_completed, len(frames))
+                    return batch_pos, fallback_evs
+
+        tasks = [analyze_batch(i, batch) for i, batch in enumerate(batches)]
+        results = await asyncio.gather(*tasks)
+
+        # Sắp xếp lại kết quả theo thứ tự batch ban đầu để cập nhật chính xác
+        results.sort(key=lambda x: x[0])
+        for _, ev_list in results:
+            for ev in ev_list:
+                pre_evidence_map[ev.frame_index] = ev
+                if ev.visual_event and ev.visual_event != "extraction_failed":
+                    last_vis = ev.visual_event
+                    recent_visual_events.append(f"F{ev.frame_index}: {ev.visual_event}")
+                    recent_visual_events = recent_visual_events[-15:]
+
+        # Bắt đầu Scene Plan bằng hints từ pre-run Vision
+        _report_progress("Planning scenes from visual hints...", int(len(frames) * 0.15), len(frames))
         await self._emit_stage(0, "plan", "start")
+        hints = {
+            ev.frame_index: ev.visual_event
+            for ev in pre_evidence_map.values()
+            if ev.visual_event and ev.visual_event != "extraction_failed"
+        }
         plan_context = brain_for_scene_planner(self._brain_pack) if self._brain_pack else ""
         try:
-            plan_coro = self._planner.plan(frames, story_context=plan_context)
-        except TypeError:
-            plan_coro = self._planner.plan(frames)
-        plan_pipeline = asyncio.create_task(plan_coro)
-
-        # Nếu có đủ frame, bắt đầu Vision batch đầu song song
-        if pre_frames:
-            vision_pipeline = asyncio.create_task(
-                self._vision.analyze_frames(
-                    pre_frames,
-                    registry_block=_registry_block(self._registry),
-                    last_visual_event="",
-                    recent_characters=[],
-                    recent_emotions=[],
-                    recent_narrations=[],
-                    recent_visual_events=self._state.recent_visual_events,
-                )
-            )
-            logger.info("agent.dual_pipeline: plan+vision started batch=%d", len(pre_frames))
-
-        # Đợi Scene Plan hoàn thành
-        scenes = await plan_pipeline
-        plan_pipeline = None
-        await self._emit_stage(0, "plan", "done")
-
-        # Merge kết quả pre-vision (nếu có) với scene đầu
-        pre_evidence_map: dict[int, Evidence] = {}
-        if vision_pipeline is not None:
+            scenes = await self._planner.plan(frames, hints=hints)
+        except Exception as exc:
+            logger.warning("agent.scene_planner.failed: %s", exc)
             try:
-                pre_ev_list = await vision_pipeline
-                for e in pre_ev_list:
-                    pre_evidence_map[e.frame_index] = e
-                logger.info("agent.dual_pipeline: pre_vision done frames=%d", len(pre_ev_list))
-            except Exception as exc:
-                logger.warning("agent.dual_pipeline: pre_vision failed err=%s", exc)
-            finally:
-                vision_pipeline = None
+                scenes = await self._planner.plan(frames, story_context=plan_context)
+            except TypeError:
+                scenes = await self._planner.plan(frames)
+        await self._emit_stage(0, "plan", "done")
+        _report_progress("Planning scenes completed.", int(len(frames) * 0.18), len(frames))
 
-        # Scene loop với pipeline Vision
+        # Scene loop reuse evidence
         for scene_pos, scene in enumerate(scenes):
             if cancel_check and cancel_check():
                 logger.info("agent.cancelled before scene=%s", scene.scene_id)
@@ -541,84 +562,35 @@ class NarrationAgent:
             if not scene_frames:
                 continue
 
-            # Nếu đã có pre-vision, reuse frame tốt; chỉ re-analyze frame thin/missing.
-            pre_hits = {f.index: pre_evidence_map.get(f.index) for f in scene_frames}
-            if any(ev is not None and not ev.is_thin() for ev in pre_hits.values()):
-                await self._emit_stage(scene_pos, "vision", "start")
-                block = _registry_block(self._registry)
-                recent_chars = self._collect_recent_characters()
-                recent_emotions = self._collect_recent_emotions()
-                evidence_list = []
-                for frame in scene_frames:
-                    ev = pre_hits.get(frame.index)
-                    if ev is not None and not ev.is_thin():
-                        evidence_list.append(ev)
-                    else:
-                        try:
-                            evidence_list.append(
-                                await self._vision.analyze_single(
-                                    frame,
-                                    registry_block=block,
-                                    last_visual_event=self._state.last_visual_event,
-                                    recent_characters=recent_chars,
-                                    recent_emotions=recent_emotions,
-                                    recent_narrations=self._state.recent_narrations[-5:],
-                                    recent_visual_events=self._state.recent_visual_events,
-                                )
-                            )
-                        except Exception as exc:
-                            logger.warning(
-                                "agent.pre_vision_single_fallback frame=%d err=%s", frame.index, exc
-                            )
-                            evidence_list.extend(self._fallback_evidence_for_scene(scene, [frame]))
-                    pre_evidence_map.pop(frame.index, None)
-                _sync_tempo_with_vision(scene, evidence_list)
-                logger.info(
-                    "agent.dual_pipeline_partial_hit scene=%s frames=%d",
-                    scene.scene_id,
-                    len(scene_frames),
-                )
-                await self._emit_stage(scene_pos, "vision", "done")
-            else:
-                # Pipeline: nếu Vision scene này đã chạy background từ scene trước, await
-                if vision_pipeline is not None:
-                    await self._emit_stage(scene_pos, "vision", "start")
+            await self._emit_stage(scene_pos, "vision", "start")
+            evidence_list = []
+            block = _registry_block(self._registry)
+            recent_chars = self._collect_recent_characters()
+            recent_emotions = self._collect_recent_emotions()
+
+            for frame in scene_frames:
+                ev = pre_evidence_map.get(frame.index)
+                # D1 Decision: Tự phục hồi frame bị thin/failed
+                if self._cfg.vision_revision_d1 and (ev is None or ev.is_thin()):
                     try:
-                        evidence_list = await vision_pipeline
-                        thin_count = sum(1 for e in evidence_list if e.is_thin())
-                        if thin_count > 0 and thin_count / len(evidence_list) >= 0.4:
-                            logger.info(
-                                "agent.pipeline_vision_quality_fallback scene=%s thin=%d/%d",
-                                scene.scene_id,
-                                thin_count,
-                                len(evidence_list),
-                            )
-                            evidence_list = await self._vision_for_scene(scene, scene_frames)
-                        else:
-                            logger.info(
-                                "agent.pipeline_vision_hit scene=%s thin=%d/%d",
-                                scene.scene_id,
-                                thin_count,
-                                len(evidence_list),
-                            )
-                    except Exception as exc:
-                        logger.error(
-                            "agent.pipeline_vision_failed scene=%s err=%s -> fallback",
-                            scene.scene_id,
-                            exc,
+                        logger.info("agent.d1_revision frame=%d", frame.index)
+                        ev = await self._vision.analyze_single(
+                            frame,
+                            registry_block=block,
+                            last_visual_event=self._state.last_visual_event,
+                            recent_characters=recent_chars,
+                            recent_emotions=recent_emotions,
+                            recent_narrations=self._state.recent_narrations[-20:],
+                            recent_visual_events=self._state.recent_visual_events,
                         )
-                        evidence_list = self._fallback_evidence_for_scene(scene, scene_frames)
-                    finally:
-                        vision_pipeline = None
-                else:
-                    await self._emit_stage(scene_pos, "vision", "start")
-                    try:
-                        evidence_list = await self._vision_for_scene(scene, scene_frames)
                     except Exception as exc:
-                        logger.error(
-                            "agent.vision_failed scene=%s err=%s -> fallback", scene.scene_id, exc
-                        )
-                        evidence_list = self._fallback_evidence_for_scene(scene, scene_frames)
+                        logger.warning("agent.d1_revision frame=%d failed err=%s", frame.index, exc)
+                        if ev is None:
+                            ev = self._fallback_evidence_for_scene(scene, [frame])[0]
+                evidence_list.append(ev)
+
+            _sync_tempo_with_vision(scene, evidence_list)
+            await self._emit_stage(scene_pos, "vision", "done")
 
             await self._emit_stage(scene_pos, "context", "start")
 
@@ -630,7 +602,9 @@ class NarrationAgent:
             # Chạy 1 LLM call/scene trước RAG để Writer không phải tự suy luận plot.
             if self._director is not None:
                 try:
-                    brain_director = brain_for_director(self._brain_pack) if self._brain_pack else ""
+                    brain_director = (
+                        brain_for_director(self._brain_pack) if self._brain_pack else ""
+                    )
                     director_plans = await self._director.direct(
                         scene,
                         evidence_list,
@@ -646,7 +620,9 @@ class NarrationAgent:
                         len(director_plans),
                     )
                 except Exception as exc:
-                    logger.warning("agent.director_pass.failed scene=%s err=%s", scene.scene_id, exc)
+                    logger.warning(
+                        "agent.director_pass.failed scene=%s err=%s", scene.scene_id, exc
+                    )
 
             rag_block = self._rag_for_scene(scene, evidence_list)
             self._scene_rag_block = rag_block
@@ -669,6 +645,12 @@ class NarrationAgent:
                     surrounding_evidence=surr,
                 )
                 completed += 1
+                _report_progress(
+                    f"Đang xử lý khung {result.frame_index + 1}/{total}…",
+                    completed,
+                    total,
+                    result.frame_index,
+                )
                 produced.append(result)
                 await self._emit_frame(result, scene_pos, completed, total, job_id)
                 if on_frame is not None:
@@ -691,30 +673,6 @@ class NarrationAgent:
                         await self._update_chapter_progress_summary(scene_narrations)
                 except Exception as exc:
                     logger.warning("agent.update_chapter_progress_summary failed: %s", exc)
-
-            # Bắt đầu Vision cho scene TIẾP THEO sau remember_scene để hints có scene vừa xong.
-            if scene_pos + 1 < len(scenes):
-                next_scene = scenes[scene_pos + 1]
-                next_frames = [
-                    frames_by_index[i] for i in next_scene.frame_indices if i in frames_by_index
-                ]
-                if next_frames:
-                    vision_pipeline = asyncio.create_task(
-                        self._vision_for_scene(next_scene, next_frames)
-                    )
-                    logger.info(
-                        "agent.pipeline_vision_started scene=%s -> scene=%s",
-                        scene.scene_id,
-                        next_scene.scene_id,
-                    )
-
-        # Dọn: await vision pipeline cuối nếu chưa dùng (không ảnh hưởng, tránh task rác)
-        if vision_pipeline is not None and not vision_pipeline.done():
-            vision_pipeline.cancel()
-            try:
-                await vision_pipeline
-            except (asyncio.CancelledError, Exception):
-                pass
 
         # Review pass cuối: lấy frame có needs_review=True hoặc score thấp,
         # đưa vào Writer.review_rewrite với context rộng quanh frame để
@@ -750,7 +708,9 @@ class NarrationAgent:
             return
 
         logger.info(
-            "agent.review_pass.start candidates=%d total=%d (parallel)", len(candidates), len(produced)
+            "agent.review_pass.start candidates=%d total=%d (parallel)",
+            len(candidates),
+            len(produced),
         )
 
         from app_backend.narration.models import Evidence
@@ -890,57 +850,10 @@ class NarrationAgent:
         return evidence_list
 
     def _collect_recent_characters(self) -> list[str]:
-        """Aggregate character IDs + recent visual states for Vision hint.
-
-        Vision dùng để re-identify nhân vật quen. Trích xuất trạng thái visual
-        gần nhất (quỳ, bị thương, cầm kiếm...) từ core_message/visual_event.
-        """
-        counts: dict[str, int] = {}
-        for memory in self._state.scene_history:
-            for char_id in memory.characters_introduced or []:
-                cid = str(char_id).strip()
-                if cid:
-                    counts[cid] = counts.get(cid, 0) + 1
-        if not counts:
-            return []
-        # Sort theo tần suất xuất hiện giảm dần, chỉ lấy top 8.
-        ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
-
-        out: list[str] = []
-        for cid, n in ordered:
-            # Dò tìm visual state gần nhất của nhân vật này từ history
-            entry = self._registry.get(cid) or {}
-            name = str(entry.get("display_name") or entry.get("character_reference_lock") or cid).strip().lower()
-            rel = entry.get("relationships") or {}
-            aliases = str(rel.get("aliases", "")).strip().lower() if isinstance(rel, dict) else ""
-            names_to_match = [nm for nm in [name] + [a.strip() for a in aliases.split(",")] if len(nm) > 2]
-
-            recent_state = ""
-            for memory in reversed(self._state.scene_history):
-                text_to_search = f"{memory.last_visual_event} | {memory.core_message}".strip()
-                if not text_to_search:
-                    continue
-                text_lower = text_to_search.lower()
-                if any(nm in text_lower for nm in names_to_match):
-                    state_cand = memory.last_visual_event or memory.core_message
-                    if state_cand:
-                        recent_state = state_cand[:120].strip()
-                        break
-
-            if recent_state:
-                out.append(f"{cid} ({n}x, recent state: {recent_state})")
-            else:
-                out.append(f"{cid} ({n}x)")
-        return out
+        return collect_recent_characters(self._state.scene_history, self._registry)
 
     def _collect_recent_emotions(self) -> list[str]:
-        """Last 4 scenes' emotion arc — gives Vision tone continuity hint."""
-        out: list[str] = []
-        for memory in self._state.scene_history:
-            arc = (memory.emotion_arc or "").strip()
-            if arc:
-                out.append(arc)
-        return out
+        return collect_recent_emotions(self._state.scene_history)
 
     def _rag_for_scene(self, scene: Scene, evidence_list: list[Evidence]) -> str:
         if scene.skip_rag():
@@ -949,7 +862,7 @@ class NarrationAgent:
         top_k = self._cfg.rag_deep_top_k if scene.needs_deep_rag() else self._cfg.rag_top_k
         # Set per-scene top_k BEFORE calling retrieve so it actually applies
         # to this scene's query (not the next one's).
-        self._rag._top_k = max(1, int(top_k))  # noqa: SLF001 (intentional per-scene tune)
+        self._rag.set_top_k(max(1, int(top_k)))
         visual_parts = " ".join(ev.visual_event for ev in evidence_list if ev.visual_event)
         ocr_parts = " ".join(
             str(o.get("text", ""))
@@ -1216,75 +1129,25 @@ class NarrationAgent:
         return "Một khoảnh khắc lặng trôi qua giữa biến động."
 
     async def _update_chapter_progress_summary(self, new_narrations: list[str]) -> None:
-        """Cập nhật tóm tắt tiến trình chương bằng LLM."""
-        if not self._writer or not self._writer._router:
-            return
-
-        old_summary = self._state.chapter_progress_summary or "Chưa có diễn biến trước đó."
-        new_text = "\n".join(new_narrations)
-
-        user_content = (
-            f"=== BẢN TÓM TẮT CŨ ===\n{old_summary}\n\n"
-            f"=== DIỄN BIẾN MỚI ===\n{new_text}\n\n"
-            f"Hãy cập nhật bản tóm tắt cốt truyện mới."
+        await update_chapter_progress_summary(
+            self._state,
+            self._writer,
+            new_narrations,
+            project_dir=self._project_dir,
         )
-
-        try:
-            from app_backend.narration.ai.chat_port import ChatMessage
-
-            messages = [
-                ChatMessage(role="system", text=_COMPRESS_SYSTEM_PROMPT),
-                ChatMessage(role="user", text=user_content),
-            ]
-            result = await asyncio.to_thread(
-                self._writer._router.complete,
-                messages,
-                profile=self._writer._profile,
-            )
-            summary = (result.text or "").strip()
-            if summary:
-                self._state.chapter_progress_summary = summary
-                logger.info("agent.chapter_progress_summary updated: %s", summary[:120])
-                if self._project_dir:
-                    try:
-                        from pathlib import Path
-                        prog_file = Path(self._project_dir) / "chapter_progress.txt"
-                        prog_file.write_text(summary, encoding="utf-8")
-                    except Exception as exc:
-                        logger.warning("agent.save_chapter_progress_failed: %s", exc)
-        except Exception as exc:
-            logger.warning("agent.compress_progress_summary failed, keeping old: %s", exc)
 
     # ------------------------------------------------------------------
     # SSE
     # ------------------------------------------------------------------
 
     async def _emit_stage(self, scene_index: int, stage: str, status: str) -> None:
-        await self._publish(
-            BATCH_STAGE_CHANGED,
-            batch_stage_changed_payload(batch_index=scene_index, stage=stage, status=status),
-        )
+        await emit_stage(self._event_hub, scene_index, stage, status)
 
     async def _emit_frame(
         self, result: FrameResult, scene_index: int, completed: int, total: int, job_id: str | None
     ) -> None:
-        await self._publish(
-            FRAME_COMPLETED,
-            frame_completed_payload(
-                frame_index=result.frame_index,
-                narration_text=result.narration_text,
-                batch_index=scene_index,
-                batch_progress=f"{completed}/{total}",
-                job_id=job_id,
-                critic_score=result.critic_score,
-                needs_review=result.needs_review,
-            ),
-        )
+        await emit_frame(self._event_hub, result, scene_index, completed, total, job_id)
 
     async def _publish(self, event: str, payload: dict) -> None:
-        if self._event_hub is None:
-            return
-        try:
-            await self._event_hub.publish(event, payload)
-        except Exception:  # SSE must never break a run
-            logger.exception("agent.publish_failed event=%s", event)
+        from app_backend.narration.agent_events import publish_event
+        await publish_event(self._event_hub, event, payload)

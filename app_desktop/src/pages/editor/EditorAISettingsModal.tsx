@@ -61,14 +61,12 @@ const MODE_LABELS: Record<string, string> = {
   per_frame: "Per-frame (mỗi khung 1 câu, cũ)",
 };
 
-type TabKey = "engine" | "provider" | "copilot" | "style" | "crop";
+type TabKey = "engine" | "provider" | "style";
 
 const TABS: { key: TabKey; label: string }[] = [
-  { key: "engine", label: "Engine" },
-  { key: "provider", label: "Provider" },
-  { key: "copilot", label: "Copilot" },
+  { key: "engine", label: "Engine & Models" },
+  { key: "provider", label: "Provider & Copilot" },
   { key: "style", label: "Phong cách" },
-  { key: "crop", label: "Crop" },
 ];
 
 /**
@@ -220,70 +218,83 @@ export function EditorAISettingsModal({
   const formBusy = aiSettingsLoading || aiSettingsSaving || copilotAccountsSaving;
 
   function renderEngineTab() {
+    const optionList = getModelSelectOptions(aiSettings.models.main_model);
+    const cropValue = aiSettings.models.crop_model;
+    const cropOptionList = getModelSelectOptions(cropValue);
+
     return (
       <div>
-        <h3>Engine mode</h3>
-        <p className="ai-settings-memory-hint">
-          Quyết định backend mặc định cho VisionTool. Các call site khác
-          (writer, critic, repair) luôn dùng provider OpenAI-compatible.
-        </p>
-        <div className="engine-mode-list">
-          <label
-            className="engine-mode-card"
-            data-selected={engineMode === "copilot"}
-          >
-            <input
-              type="radio"
-              name="engine-mode"
-              checked={engineMode === "copilot"}
-              onChange={() => onEngineModeChange("copilot")}
-              disabled={formBusy}
-            />
-            <div className="engine-mode-card-body">
-              <span className="engine-mode-card-title">
-                Copilot Vision (khuyến nghị)
-              </span>
-              <span className="engine-mode-card-desc">
-                Vision: Copilot · 5 ảnh/lần, đọc bảng tên tốt, miễn phí.
-                Writer/Critic/Repair: Provider.
-              </span>
-              <div className="engine-mode-card-meta">
-                <span>Tốt cho dự án dài</span>
-                <span>Cần ít nhất 1 tài khoản Copilot</span>
-              </div>
+        <div className="input-group-modern" style={{ marginTop: 0 }}>
+            <label htmlFor="provider-main-model">Model chính (writer/critic)</label>
+            <div style={{ display: "flex", gap: 8, alignItems: "stretch" }}>
+              <select
+                  id="provider-main-model"
+                  className="modern-select"
+                  value={aiSettings.models.main_model}
+                  onChange={(e) => onModelFieldChange("main_model", e.target.value)}
+                  disabled={formBusy}
+                  style={{ flex: 1 }}
+                >
+                  <option value="">Chọn model chính</option>
+                  {aiSettings.models.main_model && !optionList.includes(aiSettings.models.main_model) ? (
+                    <option value={aiSettings.models.main_model}>{aiSettings.models.main_model}</option>
+                  ) : null}
+                  {optionList.map((modelName) => (
+                    <option key={`main-${modelName}`} value={modelName}>
+                      {modelName}
+                    </option>
+                  ))}
+                </select>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => void onLoadModels()}
+                disabled={formBusy || modelsLoading || !aiSettings.base_url.trim()}
+                loading={modelsLoading}
+              >
+                Tải model
+              </Button>
             </div>
-          </label>
+            <p className="ai-settings-memory-hint">
+              Model này dùng cho ScenePlanner, WriterTool, CriticTool, RepairTool.
+              Khi Engine mode = Provider, VisionTool cũng dùng model này nên cần
+              chọn loại có vision input.
+            </p>
+          </div>
 
-          <label
-            className="engine-mode-card"
-            data-selected={engineMode === "provider"}
-          >
-            <input
-              type="radio"
-              name="engine-mode"
-              checked={engineMode === "provider"}
-              onChange={() => onEngineModeChange("provider")}
-              disabled={formBusy}
-            />
-            <div className="engine-mode-card-body">
-              <span className="engine-mode-card-title">Provider only</span>
-              <span className="engine-mode-card-desc">
-                Mọi call (vision + text + critic) đi qua provider OpenAI-compatible.
-                Copilot dùng làm fallback khi 429.
-              </span>
-              <div className="engine-mode-card-meta">
-                <span>Cần API key + model hỗ trợ vision</span>
-                <span>Tốc độ đều, có thể tốn quota</span>
-              </div>
-            </div>
-          </label>
+          <div className="input-group-modern" style={{ marginTop: 16 }}>
+            <label htmlFor="ai-model-crop_model">Model crop (Crop tool)</label>
+            <select
+                id="ai-model-crop_model"
+                className="modern-select"
+                value={cropValue}
+                onChange={(event) => onModelFieldChange("crop_model", event.target.value)}
+                disabled={formBusy}
+                style={{ width: "100%" }}
+              >
+                <option value="">— Dùng Model chính —</option>
+                {cropValue && !cropOptionList.includes(cropValue) ? (
+                  <option value={cropValue}>{cropValue}</option>
+                ) : null}
+                {cropOptionList.map((modelName) => (
+                  <option key={`crop-${modelName}`} value={modelName}>
+                    {modelName}
+                  </option>
+                ))}
+              </select>
+            <p className="ai-settings-memory-hint">
+              Chỉ ảnh hưởng tới Crop tool độc lập trong editor. KHÔNG dùng trong narration agent.
+            </p>
+          </div>
+
+          {renderPerSiteModelPickers(optionList)}
         </div>
-      </div>
-    );
-  }
+      );
+    }
 
   function renderProviderTab() {
-    const optionList = getModelSelectOptions(aiSettings.models.main_model);
+    const formDisabled = copilotAccountsLoading || copilotAccountsSaving;
     return (
       <div>
         <h3>Provider OpenAI-compatible</h3>
@@ -318,134 +329,7 @@ export function EditorAISettingsModal({
           />
         </div>
 
-        <div className="input-group-modern">
-          <label htmlFor="provider-main-model">Model chính (writer/critic)</label>
-          <div style={{ display: "flex", gap: 8, alignItems: "stretch" }}>
-            <select
-              id="provider-main-model"
-              className="modern-select"
-              value={optionList.length === 0 ? "" : aiSettings.models.main_model}
-              onChange={(e) => onModelFieldChange("main_model", e.target.value)}
-              disabled={formBusy || optionList.length === 0}
-              style={{ flex: 1 }}
-            >
-              {optionList.length === 0 ? (
-                <option value="">Bấm "Tải model" để lấy danh sách</option>
-              ) : (
-                <>
-                  {!aiSettings.models.main_model.trim() ? (
-                    <option value="">Chọn model</option>
-                  ) : null}
-                  {optionList.map((modelName) => (
-                    <option key={`main-${modelName}`} value={modelName}>
-                      {modelName}
-                    </option>
-                  ))}
-                </>
-              )}
-            </select>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => void onLoadModels()}
-              disabled={formBusy || modelsLoading || !aiSettings.base_url.trim()}
-              loading={modelsLoading}
-            >
-              Tải model
-            </Button>
-          </div>
-          <p className="ai-settings-memory-hint">
-            Model này dùng cho ScenePlanner, WriterTool, CriticTool, RepairTool.
-            Khi Engine mode = Provider, VisionTool cũng dùng model này nên cần
-            chọn loại có vision input.
-          </p>
-        </div>
-
-        {renderPerSiteModelPickers(optionList)}
-      </div>
-    );
-  }
-
-  /**
-   * Per-site model overrides for the narration agent. Each site falls back
-   * to "Model chính" when left empty, so default users can ignore this
-   * block entirely. Power users (different model per stage to balance
-   * quality/cost) get the picker without leaving the modal.
-   */
-  function renderPerSiteModelPickers(optionList: string[]) {
-    const v3 = aiSettings.narration_engine_v3;
-    const sites: { key: NarrationCallSite; label: string; hint: string }[] = [
-      {
-        key: "scene_plan",
-        label: "Scene Planner",
-        hint: "Gom frame thành scene (≤5 frame). Cần model JSON ổn định.",
-      },
-      {
-        key: "writer",
-        label: "Writer",
-        hint: "Viết 1 câu narration drama TTS-friendly. Đây là model dùng nhiều nhất.",
-      },
-      {
-        key: "critic",
-        label: "Critic",
-        hint: "Chấm 0-10 và liệt kê issue. Cần model strict, ít hallucinate.",
-      },
-      {
-        key: "repair",
-        label: "Repair",
-        hint: "Sửa câu theo issue critic. Thường dùng cùng model với Writer.",
-      },
-    ];
-
-    return (
-      <div className="input-group-modern" style={{ marginTop: 16 }}>
-        <label>Model theo từng bước (tùy chỉnh nâng cao)</label>
-        <p className="ai-settings-memory-hint" style={{ marginBottom: 8 }}>
-          Để trống = "Dùng Model chính". Vision có toggle Engine ở tab đầu nên
-          không liệt kê ở đây.
-        </p>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-          {sites.map((site) => {
-            const profile = v3.call_profiles[site.key];
-            const currentModel = profile?.model ?? "";
-            const id = `provider-callsite-${site.key}`;
-            return (
-              <div key={site.key}>
-                <label htmlFor={id} style={{ fontSize: 13, fontWeight: 500 }}>
-                  {site.label}
-                </label>
-                <select
-                  id={id}
-                  className="modern-select"
-                  value={optionList.length === 0 ? "" : currentModel}
-                  onChange={(e) => onCallProfileModelChange(site.key, e.target.value)}
-                  disabled={formBusy || optionList.length === 0}
-                  style={{ width: "100%" }}
-                >
-                  <option value="">— Dùng Model chính —</option>
-                  {optionList.map((modelName) => (
-                    <option key={`${site.key}-${modelName}`} value={modelName}>
-                      {modelName}
-                    </option>
-                  ))}
-                </select>
-                <p className="ai-settings-memory-hint" style={{ fontSize: 11, marginTop: 4 }}>
-                  {site.hint}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
-
-  function renderCopilotTab() {
-    const formDisabled = copilotAccountsLoading || copilotAccountsSaving;
-    return (
-      <div>
-        <h3>Tài khoản Copilot</h3>
+        <h3 style={{ marginTop: 24 }}>Tài khoản Copilot</h3>
         <p className="ai-settings-memory-hint">
           Pool round-robin cho VisionTool khi Engine = Copilot, hoặc fallback
           khi Engine = Provider gặp 429. Lần đầu mỗi tài khoản sẽ mở browser
@@ -538,6 +422,88 @@ export function EditorAISettingsModal({
           >
             + Thêm tài khoản
           </Button>
+        </div>
+      </div>
+    );
+  }
+
+  /**
+   * Per-site model overrides for the narration agent. Each site falls back
+   * to "Model chính" when left empty, so default users can ignore this
+   * block entirely. Power users (different model per stage to balance
+   * quality/cost) get the picker without leaving the modal.
+   */
+  function renderPerSiteModelPickers(optionList: string[]) {
+    const v3 = aiSettings.narration_engine_v3;
+    const sites: { key: NarrationCallSite; label: string; hint: string }[] = [
+      {
+        key: "scene_plan",
+        label: "Scene Planner",
+        hint: "Gom frame thành scene (≤5 frame). Cần model JSON ổn định.",
+      },
+      {
+        key: "vision",
+        label: "Vision",
+        hint: "Phân tích chi tiết hình ảnh để trích xuất evidence (bối cảnh, nhân vật, biểu cảm).",
+      },
+      {
+        key: "writer",
+        label: "Writer",
+        hint: "Viết 1 câu narration drama TTS-friendly. Đây là model dùng nhiều nhất.",
+      },
+      {
+        key: "critic",
+        label: "Critic",
+        hint: "Chấm 0-10 và liệt kê issue. Cần model strict, ít hallucinate.",
+      },
+      {
+        key: "repair",
+        label: "Repair",
+        hint: "Sửa câu theo issue critic. Thường dùng cùng model với Writer.",
+      },
+    ];
+
+    return (
+      <div className="input-group-modern" style={{ marginTop: 24 }}>
+        <label>Model theo từng bước (tùy chỉnh nâng cao)</label>
+        <p className="ai-settings-memory-hint" style={{ marginBottom: 8 }}>
+          Để trống = \"Dùng Model chính\". Bạn có thể chọn \"Tài khoản Copilot (miễn phí)\" hoặc bất kỳ model provider nào.
+        </p>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          {sites.map((site) => {
+            const profile = v3.call_profiles[site.key];
+            const currentModel = profile?.model ?? "";
+            const id = `provider-callsite-${site.key}`;
+            return (
+              <div key={site.key}>
+                <label htmlFor={id} style={{ fontSize: 13, fontWeight: 500 }}>
+                  {site.label}
+                </label>
+                <select
+                    id={id}
+                    className="modern-select"
+                    value={currentModel}
+                    onChange={(e) => onCallProfileModelChange(site.key, e.target.value)}
+                    disabled={formBusy}
+                    style={{ width: "100%" }}
+                  >
+                    <option value="">— Dùng Model chính —</option>
+                    <option value="copilot">Tài khoản Copilot (miễn phí)</option>
+                    {currentModel && currentModel !== "copilot" && !optionList.includes(currentModel) ? (
+                      <option value={currentModel}>{currentModel}</option>
+                    ) : null}
+                    {optionList.map((modelName) => (
+                      <option key={`${site.key}-${modelName}`} value={modelName}>
+                        {modelName}
+                      </option>
+                    ))}
+                  </select>
+                <p className="ai-settings-memory-hint" style={{ fontSize: 11, marginTop: 4 }}>
+                  {site.hint}
+                </p>
+              </div>
+            );
+          })}
         </div>
       </div>
     );
@@ -697,12 +663,8 @@ export function EditorAISettingsModal({
         return renderEngineTab();
       case "provider":
         return renderProviderTab();
-      case "copilot":
-        return renderCopilotTab();
       case "style":
         return renderStyleTab();
-      case "crop":
-        return renderCropTab();
       default:
         return null;
     }
@@ -740,7 +702,7 @@ export function EditorAISettingsModal({
           >
             {TABS.map((tab) => {
               const badge =
-                tab.key === "copilot" && copilotAccounts.length > 0
+                tab.key === "provider" && copilotAccounts.length > 0
                   ? String(copilotAccounts.length)
                   : null;
               return (

@@ -31,8 +31,19 @@ DEFAULT_VBEE_VOICE_CODE = "hn_female_ngochuyen_full_48k-fhg"
 DEFAULT_VBEE_TTS_URL = "https://api.vbee.vn/v1/tts/synthesize"
 
 
-def _build_request_body(text: str, voice_code: str) -> dict[str, Any]:
+def _build_request_body(text: str, voice_code: str, url: str = "") -> dict[str, Any]:
     mode = (os.getenv("VBEE_BODY_MODE") or "tts_config").strip().lower()
+    
+    # Auto-detect custom generic TTS API signature based on custom urls
+    is_custom_server = mode == "custom" or "api.vbee.vn" not in url
+    
+    if is_custom_server:
+        # Standard format for self-hosted generic TTS servers
+        return {
+            "text": text,
+            "voice_id": int(voice_code) if voice_code.isdigit() else voice_code
+        }
+    
     if mode == "flat":
         return {
             "text": text,
@@ -163,8 +174,17 @@ def synthesize_vbee_to_file(text: str, out_path: Path, voice_code: str | None = 
     voice = (
         voice_code or os.getenv("VBEE_VOICE_CODE") or DEFAULT_VBEE_VOICE_CODE
     ).strip() or DEFAULT_VBEE_VOICE_CODE
-    body = _build_request_body(text, voice)
+    body = _build_request_body(text, voice, url)
     headers = _auth_headers()
+    
+    # Auto-resolve synthesis endpoint if user entered the root / base url or voices url
+    if "api.vbee.vn" not in url:
+        if "/v1/tts/synthesize" in url:
+            url = url.replace("/v1/tts/synthesize", "/api/tts/text")
+        elif url.endswith("/voices"):
+            url = url.replace("/voices", "/tts/text")
+        elif not url.endswith("/tts/text") and not url.endswith("/synthesize"):
+            url = url.rstrip("/") + "/api/tts/text"
 
     timeout = _resolve_timeout_seconds()
     logger.info("vbee_tts_request url=%s voice=%s text_len=%s", url, voice, len(text))

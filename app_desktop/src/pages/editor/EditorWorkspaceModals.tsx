@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { X } from "@phosphor-icons/react";
 
 import { Button, ConfirmModal, Modal, iconSize, iconWeight } from "../../components/ui";
@@ -219,6 +220,8 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     queueFullRender,
   } = props;
 
+  const [renderChoice, setRenderChoice] = useState<{ profile: import("../../features/render/RenderProfileTypes").RenderProfile; startFromScratch: boolean } | null>(null);
+
   const runBatchFromChoice = (options: { continueReview?: boolean; force?: boolean; startFrameIndex?: number }) => {
     setShowBatchRunChoiceModal(false);
     if (batchRunChoiceAutoRender) {
@@ -257,10 +260,26 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
           // Nếu thiếu text → full pipeline (vision → writer → tts → render).
           const allHaveText = frames.length > 0 && frames.every((f) => (f.text ?? "").trim().length > 0);
           if (allHaveText) {
-            void handleRenderVideo(profile);
+            setRenderChoice({ profile, startFromScratch: false });
           } else {
             void queueFullRender({ forceText: true, startFrameIndex: 0, profile });
           }
+        }}
+      />
+
+      <ConfirmModal
+        open={renderChoice !== null}
+        title="Render video"
+        message="Dự án đã có sẵn âm thanh ở một số khung hình. Bạn muốn Render tiếp (từ các khung chưa xong) hay Render lại từ đầu?"
+        confirmLabel="Render tiếp"
+        cancelLabel="Render từ đầu"
+        onConfirm={() => {
+          if (renderChoice) void handleRenderVideo(renderChoice.profile); // Render tiếp (force_tts=False mặc định)
+          setRenderChoice(null);
+        }}
+        onCancel={() => {
+          if (renderChoice) void handleRenderVideo({ ...renderChoice.profile, force_tts: true });
+          setRenderChoice(null);
         }}
       />
 

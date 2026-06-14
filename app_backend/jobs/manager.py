@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 import logging
@@ -15,6 +15,8 @@ class JobManager:
     _ACTIVE_STATUSES = {"queued", "pending", "running", "stopping"}
     _PIPELINE_JOB_TYPES = {"pipeline.run-frame", "pipeline.run-batch"}
     _PROGRESS_PUBLISH_INTERVAL_SEC = 1.0
+    _MAX_COMPLETED_JOBS = 50
+    _COMPLETED_JOB_TTL_SEC = 3600
 
     @staticmethod
     def _coerce_bool(value: Any, default: bool = False) -> bool:
@@ -102,6 +104,37 @@ class JobManager:
 
     def get_job(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
+
+    def _evict_completed_jobs(self) -> None:
+        terminal = {"completed", "failed", "cancelled"}
+        now = time.time()
+        to_remove: list[str] = []
+        for job_id, job in self._jobs.items():
+            if job.status not in terminal:
+                continue
+            if job.finished_at:
+                try:
+                    from datetime import datetime, timezone
+
+                    finished_dt = datetime.fromisoformat(job.finished_at)
+                    if finished_dt.tzinfo is None:
+                        finished_dt = finished_dt.replace(tzinfo=timezone.utc)
+                    if (now - finished_dt.timestamp()) > self._COMPLETED_JOB_TTL_SEC:
+                        to_remove.append(job_id)
+                except (ValueError, TypeError):
+                    pass
+        if len(self._jobs) - len(to_remove) > self._MAX_COMPLETED_JOBS:
+            terminal_jobs = sorted(
+                (j for j in self._jobs.values() if j.status in terminal and j.id not in to_remove),
+                key=lambda j: j.finished_at or j.started_at or "",
+            )
+            excess = len(self._jobs) - len(to_remove) - self._MAX_COMPLETED_JOBS
+            for j in terminal_jobs[:excess]:
+                to_remove.append(j.id)
+        for job_id in to_remove:
+            self._jobs.pop(job_id, None)
+            self._tasks.pop(job_id, None)
+            self._last_progress_publish_at.pop(job_id, None)
 
     def _is_job_active(self, job: Job) -> bool:
         if job.status not in self._ACTIVE_STATUSES:
@@ -292,6 +325,7 @@ class JobManager:
         if result is not None:
             job.result = result
         await self._publish(job)
+        self._evict_completed_jobs()
 
     async def _mark_completed(
         self,
@@ -308,6 +342,7 @@ class JobManager:
         if progress_detail is not None:
             job.progress_detail = progress_detail
         await self._publish(job)
+        self._evict_completed_jobs()
 
     async def _mark_failed(self, job: Job, exc: Exception, log_label: str) -> None:
         job.status = "failed"
@@ -315,6 +350,7 @@ class JobManager:
         job.finished_at = utc_now()
         self._logger.exception("%s:failed id=%s error=%s", log_label, job.id, exc)
         await self._publish(job)
+        self._evict_completed_jobs()
 
     async def _mark_failed_result(
         self,
@@ -338,6 +374,7 @@ class JobManager:
             self._summarize_result_for_log(result),
         )
         await self._publish(job)
+        self._evict_completed_jobs()
 
     def _make_progress_callback(self, job: Job):
         loop = asyncio.get_running_loop()
@@ -502,6 +539,7 @@ class JobManager:
                 on_progress=self._make_progress_callback(job),
                 cancel_check=lambda: self._is_job_cancelled(job.id),
                 profile=job.payload.get("profile"),
+                force_tts=bool(job.payload.get("force_tts", False)),
             )
             if isinstance(result, dict) and result.get("status") == "cancelled":
                 await self._mark_cancelled(job, result=result, message="Đã dừng render video.")

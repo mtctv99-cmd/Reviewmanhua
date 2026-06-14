@@ -1,5 +1,5 @@
-﻿import type { Rectangle } from "electron";
-import { app, BrowserWindow, ipcMain, dialog, nativeTheme, screen } from "electron";
+import type { Rectangle } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, nativeTheme, screen, session } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -943,6 +943,16 @@ app
   .whenReady()
   .then(async () => {
     initializeDiagnosticLogging();
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      callback({
+        responseHeaders: {
+          ...details.responseHeaders,
+          "Content-Security-Policy": [
+            "default-src 'self' 'unsafe-inline' 'unsafe-eval' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; script-src 'self' 'unsafe-inline' 'unsafe-eval' http://127.0.0.1:* http://localhost:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*;",
+          ],
+        },
+      });
+    });
     seedPortableSettingsFromUserData();
     process.env.MK_STUDIO_WORKSPACE_ROOT = getMkStudioWorkspaceRoot();
     if (app.isPackaged) {

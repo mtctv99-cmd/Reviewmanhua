@@ -173,15 +173,10 @@ def resolve_call_profiles(ai_settings: dict[str, Any] | None) -> dict[str, CallP
 
     profiles: dict[str, CallProfile] = {}
     for site in CALL_SITES:
-        base = _DEFAULT_PROFILES[site]
-        # When the user picks engine_mode=provider, flip the built-in
-        # default for sites that default to copilot (today: vision).
-        if engine_mode == BACKEND_PROVIDER and base["backend"] == BACKEND_COPILOT:
-            base = {
-                **base,
-                "backend": BACKEND_PROVIDER,
-                "fallback": [BACKEND_COPILOT],
-            }
+        base = dict(_DEFAULT_PROFILES[site])
+        if engine_mode == BACKEND_PROVIDER and base.get("backend") == BACKEND_COPILOT:
+            base["backend"] = BACKEND_PROVIDER
+            base["fallback"] = [BACKEND_COPILOT]
         raw = {**migrated.get(site, {}), **(explicit.get(site) or {})}
         profiles[site] = _profile_from_raw(site, raw, base)
     return profiles

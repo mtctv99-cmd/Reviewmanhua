@@ -13,6 +13,9 @@ import type {
   DownloadCropDraft,
   DownloadCropDownloadProgress,
 } from "../features/downloadCrop/downloadCropShared";
+import { createLogger } from "../lib/logger";
+
+const logger = createLogger("SessionManager");
 
 const STORAGE_KEY_PREFIX = "mk-studio:session:";
 const STORAGE_INDEX_KEY = "mk-studio:session-index";
@@ -52,7 +55,7 @@ export class SessionManager {
 
       this.updateIndex(session.session_id, session.status, session.launch_origin);
     } catch (error) {
-      console.error("Failed to save session:", error);
+      logger.error("Failed to save session:", error instanceof Error ? error : new Error(String(error)));
     }
   }
 
@@ -69,7 +72,7 @@ export class SessionManager {
       const stored: StoredSession = JSON.parse(raw);
       return stored.session;
     } catch (error) {
-      console.error("Failed to load session:", error);
+      logger.error("Failed to load session:", error instanceof Error ? error : new Error(String(error)));
       return null;
     }
   }
@@ -95,7 +98,7 @@ export class SessionManager {
 
       return sessions.sort((a, b) => b.timestamp - a.timestamp);
     } catch (error) {
-      console.error("Failed to get all sessions:", error);
+      logger.error("Failed to get all sessions:", error instanceof Error ? error : new Error(String(error)));
       return [];
     }
   }
@@ -123,7 +126,7 @@ export class SessionManager {
       localStorage.removeItem(`${STORAGE_KEY_PREFIX}${sessionId}`);
       this.removeFromIndex(sessionId);
     } catch (error) {
-      console.error("Failed to delete session:", error);
+      logger.error("Failed to delete session:", error instanceof Error ? error : new Error(String(error)));
     }
   }
 
@@ -155,7 +158,7 @@ export class SessionManager {
 
       return cleanedCount;
     } catch (error) {
-      console.error("Failed to cleanup old sessions:", error);
+      logger.error("Failed to cleanup old sessions:", error instanceof Error ? error : new Error(String(error)));
       return 0;
     }
   }
@@ -227,7 +230,7 @@ export class SessionManager {
       }
       localStorage.removeItem(STORAGE_INDEX_KEY);
     } catch (error) {
-      console.error("Failed to clear all sessions:", error);
+      logger.error("Failed to clear all sessions:", error instanceof Error ? error : new Error(String(error)));
     }
   }
 
@@ -249,7 +252,7 @@ export class SessionManager {
     try {
       localStorage.setItem(STORAGE_INDEX_KEY, JSON.stringify(index));
     } catch (error) {
-      console.error("Failed to save session index:", error);
+      logger.error("Failed to save session index:", error instanceof Error ? error : new Error(String(error)));
     }
   }
 

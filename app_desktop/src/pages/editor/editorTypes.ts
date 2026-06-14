@@ -1,10 +1,7 @@
 import type { JobEvent } from "../../hooks/useEventStream";
+import type { ApiResponse } from "../../api/types";
 
-export type ApiResponse<T> = {
-  ok: boolean;
-  data: T;
-  error: string | null;
-};
+export type { ApiResponse };
 
 
 export type FrameSyncState = {

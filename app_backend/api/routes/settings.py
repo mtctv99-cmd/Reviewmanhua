@@ -106,9 +106,9 @@ def _validate_ai_settings_payload(payload: SaveAISettingsRequest) -> dict:
             payload.narration_pipeline.model_dump()
         ),
         "models": {
-            "main_model": main_model,
+            **({"main_model": main_model} if main_model else {}),
             "embedding": "local",
-            "crop_model": crop_model,
+            **({"crop_model": crop_model} if crop_model else {}),
         },
     }
     # Per-site model overrides land here. Skip when the renderer hasn't sent
@@ -303,22 +303,59 @@ def get_vbee_tts_settings() -> ApiResponse:
     cur = Settings.load_vbee_tts()
     return ApiResponse(
         data={
-            "url": get_effective_vbee_tts_url(),
+            "url": get_effective_vbee_tts_url() or cur.get("url") or "",
             "api_key_set": bool((cur.get("api_key") or "").strip()),
+            "voices": cur.get("voices") or [],
         }
     )
 
 
 @router.post("/vbee-tts", response_model=ApiResponse)
 def save_vbee_tts_settings(payload: SaveVbeeTtsRequest) -> ApiResponse:
-    from app_backend.services.vbee_tts_client import get_effective_vbee_tts_url
+    from app_backend.services.vbee_tts_client import (
+        fetch_vbee_voices_from_server,
+        get_effective_vbee_tts_url,
+    )
 
-    Settings.save_vbee_tts(payload.url, payload.api_key, keep_key_if_empty=True)
+    cur = Settings.load_vbee_tts()
+    new_url = payload.url or cur.get("url") or ""
+    new_api_key = payload.api_key if payload.api_key is not None else (cur.get("api_key") or "")
+
+    voices = []
+    if new_url:
+        try:
+            voices = fetch_vbee_voices_from_server(new_url, new_api_key)
+        except Exception as exc:
+            raise ValueError(f"Lỗi kết nối đến máy chủ Cloud TTS hoặc API key sai: {exc}")
+
+    Settings.save_vbee_tts(payload.url, payload.api_key, voices=voices, keep_key_if_empty=True)
     cur = Settings.load_vbee_tts()
     return ApiResponse(
         data={
-            "url": get_effective_vbee_tts_url(),
+            "url": get_effective_vbee_tts_url() or cur.get("url") or "",
             "api_key_set": bool((cur.get("api_key") or "").strip()),
+            "voices": cur.get("voices") or [],
+        }
+    )
+
+    cur = Settings.load_vbee_tts()
+    new_url = payload.url or cur.get("url") or ""
+    new_api_key = payload.api_key or cur.get("api_key") or ""
+
+    voices = []
+    if new_url and new_api_key:
+        try:
+            voices = fetch_vbee_voices_from_server(new_url, new_api_key)
+        except Exception as exc:
+            raise ValueError(f"Lỗi kết nối đến máy chủ Cloud TTS hoặc API key sai: {exc}")
+
+    Settings.save_vbee_tts(payload.url, payload.api_key, voices=voices, keep_key_if_empty=True)
+    cur = Settings.load_vbee_tts()
+    return ApiResponse(
+        data={
+            "url": get_effective_vbee_tts_url() or cur.get("url") or "",
+            "api_key_set": bool((cur.get("api_key") or "").strip()),
+            "voices": cur.get("voices") or [],
         }
     )
 
@@ -341,9 +378,7 @@ def save_tts_tool_defaults(payload: SaveTtsToolDefaultsRequest) -> ApiResponse:
             else str(current.get("ref_audio_path") or "")
         ),
         ref_text=(
-            payload.ref_text
-            if payload.ref_text is not None
-            else str(current.get("ref_text") or "")
+            payload.ref_text if payload.ref_text is not None else str(current.get("ref_text") or "")
         ),
         omnivoice_num_step=payload.omnivoice_num_step,
         omnivoice_guidance_scale=payload.omnivoice_guidance_scale,
@@ -415,8 +450,25 @@ def save_copilot_accounts(payload: SaveCopilotAccountsRequest) -> ApiResponse:
 @router.post("/ai", response_model=ApiResponse)
 def save_ai_settings(payload: SaveAISettingsRequest) -> ApiResponse:
     normalized = _validate_ai_settings_payload(payload)
-    Settings.save_ai_settings(normalized)
-    return ApiResponse(data=Settings.load_ai_settings())
+    copilot_list = None
+    if payload.copilot_accounts is not None:
+        incoming = [item.model_dump() for item in payload.copilot_accounts]
+        existing_by_id = {acc["id"]: acc for acc in Settings.load_copilot_accounts()}
+        merged: list[dict] = []
+        for entry in incoming:
+            prior = existing_by_id.get(str(entry.get("id") or ""))
+            if not (entry.get("password") or "") and prior:
+                entry = {**entry, "password": prior.get("password") or ""}
+            merged.append(entry)
+        copilot_list = merged
+
+    Settings.save_ai_settings_and_copilot_accounts(normalized, copilot_list)
+
+    res_data = Settings.load_ai_settings()
+    if payload.copilot_accounts is not None:
+        res_data["copilot_accounts"] = Settings.list_copilot_accounts_public()
+
+    return ApiResponse(data=res_data)
 
 
 @router.post("/ai/load-models", response_model=ApiResponse)

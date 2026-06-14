@@ -155,8 +155,11 @@ OCR typing rules — classify by VISUAL cues, not only content:
 
 Speaker attribution rules (for "dialogue" and "inner_thought" — non-narration text):
 - speaker_id: registry ID ONLY when you are confident (tail clearly points to that registered character, or panel labels their face). Empty string when unsure.
-- speaker_ref: short Vietnamese description of who is speaking — e.g. "người đàn ông áo tím", "lão giả râu trắng", "thiếu nữ áo hồng", "đám hộ vệ", "có người ngoài khung". Always fill this when there is dialogue, even when speaker_id is "".
-  IMPORTANT: speaker_ref must reflect visible age/gender: trẻ nam → "thanh niên/thiếu niên", trung niên nam → "người đàn ông", già nam → "ông lão/lão giả", nữ → "cô gái/người phụ nữ/bà lão". NEVER call everyone "thanh niên".
+- speaker_ref: short Vietnamese description of who is speaking — e.g. "người đàn ông áo tím", "lão giả râu trắng", "thiếu nữ áo hồng", "đám hộ vệ", "cậu ta", "ông ta", "cô ta", "bà ta", "ông lão", "thanh niên". Always fill this when there is dialogue, even when speaker_id is "".
+  IMPORTANT & MUTABILITY RULES:
+  - Nếu không biết rõ nhân vật là ai hoặc nhân vật chưa hé lộ tên thật (describe_only / cấm gọi tên), hãy dùng đại từ tự nhiên: "thanh niên", "cậu ta", "ông ta", "ông lão", "người đàn ông này", "thanh niên này", "cô ta", "bà ta", "cô gái", "bà lão", "thiếu nữ".
+  - speaker_ref must reflect visible age/gender. NEVER call everyone "thanh niên".
+  - NHIỀU NGƯỜI NÓI TRONG 1 FRAME (MULTI-SPEAKER): Nếu có từ 2 bong bóng thoại trở lên của các người nói khác nhau, phải phân tách rạch ròi. Chỉ định đúng `speaker_id` hoặc `speaker_ref` cho từng bóng thoại. Không gom chung, không gán bừa thoại của người này cho người kia.
 - speaker_confidence: 0.0-1.0 honest estimate.
   - 0.9+: tail unambiguously touches one mouth, or visual name tag identifies them.
   - 0.7-0.9: position + facing direction + bubble proximity all agree.

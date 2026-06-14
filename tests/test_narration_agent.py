@@ -47,8 +47,21 @@ class _FakeVision:
         return list(self._map.get(scene.scene_id, []))
 
     async def analyze_frames(self, frames, **kwargs):
-        # Always return thin frames - pre-batch never matches test's scene
-        return [Evidence(frame_index=f.index, visual_event="", confidence=0.1) for f in frames]
+        out = []
+        for f in frames:
+            found = None
+            for ev_list in self._map.values():
+                for ev in ev_list:
+                    if ev.frame_index == f.index:
+                        found = ev
+                        break
+                if found:
+                    break
+            if found:
+                out.append(found)
+            else:
+                out.append(Evidence(frame_index=f.index, visual_event="", confidence=0.1))
+        return out
 
     async def analyze_single(
         self,
@@ -81,6 +94,9 @@ class _FakeRag:
         self._block = block
         self._top_k = 6
         self.calls = 0
+
+    def set_top_k(self, value: int) -> None:
+        self._top_k = max(1, int(value))
 
     def retrieve(self, **kwargs):
         self.calls += 1

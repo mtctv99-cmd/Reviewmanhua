@@ -17,12 +17,7 @@ import type {
   DownloadSeriesChapter,
 } from "./downloadCropShared";
 import { formatPath } from "./downloadCropShared";
-
-type ApiResponse<T> = {
-  ok: boolean;
-  data: T;
-  error: string | null;
-};
+import type { ApiResponse } from "../../api/types";
 
 type DownloadModalProps = {
   sessionId?: string | null;

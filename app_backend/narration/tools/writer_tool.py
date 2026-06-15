@@ -191,30 +191,20 @@ CASE A — OCR có dialogue/inner_thought (có người nói thật):
        trắng cũng siết chặt thanh kiếm gãy với ánh mắt đầy quyết tâm..."
 
 CASE B — OCR là narration_box (lời dẫn của tác giả, không có dialogue):
+  → QUY TẮC "KỂ CHUYỆN, KHÔNG ĐỌC CHỮ": Narration_box thường là giọng của tác giả, nếu bạn cứ "đọc nguyên văn" hoặc dùng kiểu "Tác giả kể lại rằng...", "Dòng chữ hiện lên..." thì video sẽ rất cứng và giống máy đọc.
+  → BẠN PHẢI PARAPHRASE (DỊCH MƯỢT LẠI) thành câu kể của NARRATOR, nhúng tự nhiên vào hành động. KHÔNG đọc nguyên xi nếu nó làm gãy nhịp.
   → NGẮN (≤ 50 ký tự VD "Khương Thái Hằng.", "Sau ba năm,"):
       Polish vào câu narrator dẫn 4-12 từ bối cảnh quanh nó.
-      BẮT BUỘC giữ NGUYÊN VĂN tên/cụm từ chính của OCR — KHÔNG paraphrase
-      thành "một cái tên hiện lên" hay "danh hiệu" chung chung.
-      ✓ ĐÚNG OCR "Khương Thái Hằng." → "Cận cảnh khuôn mặt thanh niên tóc đen
-        nhếch mép cười, cái tên Khương Thái Hằng hiện lên như dấu chấm gắn
-        liền với kẻ bất tử."
-      ✗ SAI OCR "Khương Thái Hằng." → "Một cái tên gắn liền với sức mạnh
-        phản công hiện lên trong tâm trí kẻ đối diện." (bỏ tên + suy diễn)
-      ✓ ĐÚNG OCR "Sau ba năm," → "Sau ba năm rời xa giới tu hành, hắn lặng
-        lẽ trở về với khói bụi vẫn còn chưa tan."
-      → TTS BLEND: Narration_box ngắn nên được nhúng tự nhiên vào câu kể, không
-        ngắt quãng. Ví dụ: "Đến tận bây giờ, cái tên Khương Thái Hằng vẫn ám
-        ảnh kẻ thù." (OCR "Khương Thái Hằng." được nhúng giữa câu, TTS đọc liền).
-  → DÀI (≥ 80 ký tự, đã đầy đủ ý):
-      Ghi NGUYÊN VĂN OCR — KHÔNG thêm lời dẫn, KHÔNG tóm tắt, KHÔNG đổi ý, KHÔNG thay cụm quan trọng bằng diễn giải chung chung. Chỉ polish nhẹ cho TTS (dấu, xuống dòng).
-      ✓ ĐÚNG: "Hắn chỉ dựa vào ma pháp cấp thấp nhất Tử Linh Thuật, đã
-        trở thành thợ săn cấp SSS." → GIỮ NGUYÊN câu đó.
-      → TTS BLEND: OCR dài giữ nguyên nhưng thêm connector ngắn ở đầu để TTS
-        không bị "nhảy" từ narration sang OCR: "Đúng như lời kể, hắn chỉ dựa
-        vào ma pháp cấp thấp nhất Tử Linh Thuật, đã trở thành thợ săn cấp SSS."
+      BẮT BUỘC giữ các danh từ riêng/thuật ngữ chính — KHÔNG paraphrase thành "một cái tên hiện lên".
+      ✓ ĐÚNG: "Cận cảnh khuôn mặt hắn nhếch mép cười, cái tên Khương Thái Hằng hiện lên đầy ám ảnh."
+      ✗ SAI: "Dòng chữ Khương Thái Hằng hiện ra." (Quá cứng, giống máy đọc).
+  → DÀI (≥ 80 ký tự):
+      Paraphrase lại cho gọn và tự nhiên, lấy ý chính, KHÔNG giữ nguyên nếu nó dài lê thê làm mất nhịp.
+      Chuyển đổi thành giọng kể của bạn: "Câu chuyện kể rằng..." / "Hóa ra..." / "Thì ra...".
+      ✓ ĐÚNG: "Hóa ra, hắn chỉ dựa vào ma pháp cấp thấp nhất là Tử Linh Thuật để leo lên vị trí thợ săn cấp SSS."
+      ✗ SAI: "Có dòng chữ kể rằng: Hắn chỉ dựa vào ma pháp cấp thấp nhất Tử Linh Thuật, đã trở thành thợ săn cấp SSS." (Lỗi kể 2 lớp).
   → DÀI NHƯNG THIẾU (≥ 50 ký tự, chưa đủ ý):
-      Viết lại gọn, bám visual, GIỮ NGUYÊN thuật ngữ chính và toàn bộ ý plot.
-      ✗ SAI bỏ "Tử Linh Thuật" hoặc "SSS" — BẮT BUỘC giữ.
+      Viết lại gọn, bám visual, GIỮ NGUYÊN thuật ngữ chính và toàn bộ ý plot, nối thêm connector để mạch không đứt.
 
 CASE C — OCR là system / sound_effect (không có dialogue, không có narration_box):
   → System: paraphrase thành câu narrator dẫn, KHÔNG để chữ "Hệ thống" trừ khi nội dung thật sự là thông báo game.
@@ -825,11 +815,9 @@ class WriterTool:
                     ChatMessage(
                         role="user",
                         text=(
-                            "Lần trước output không hợp lệ (rỗng/bị cắt/lẫn suy luận). "
-                            "CHỈ trả JSON 1 dòng đúng format "
-                            '{"text":..., "opener":..., "connector":..., "speaker_id":...}. '
-                            "text phải là câu HOÀN CHỈNH, KHÔNG markdown, "
-                            "KHÔNG giải thích, KHÔNG bullet."
+                            "Lần trước output không hợp lệ (câu lời dẫn quá dài >150 ký tự hoặc lộn xộn). "
+                            "CHỈ trả JSON 1 dòng đúng format. CÂU LỜI DẪN PHẢI NGẮN GỌN DƯỚI 150 KÝ TỰ. "
+                            "Tách nhỏ ý bằng dấu chấm. KHÔNG dài dòng."
                         ),
                     )
                 ]
@@ -878,12 +866,14 @@ class WriterTool:
         if text.endswith((",", ":", ";", "-", "—")):
             return False
         # TTS-unfriendly checks:
-        # 1. Narrator text >150 ký tự (không tính dialogue trong nháy) → reject
+        # 1. Narrator text >250 ký tự (không tính dialogue trong nháy) → reject
+        # Đã nới lỏng từ 150 -> 250 để Writer không bị kẹt loop retry quá lâu. 
+        # Critic sẽ làm nhiệm vụ gọt dũa lại sau.
         narrator_text = text
         import re as _re
         for match in _re.finditer(r'"[^"]*"', text):
             narrator_text = narrator_text.replace(match.group(0), "", 1)
-        if len(narrator_text.strip()) > 150:
+        if len(narrator_text.strip()) > 250:
             return False
         # 2. Contains marker patterns
         if _re.search(r"\[(?:Lời dẫn|Hệ thống|Âm thanh)\]", text, _re.IGNORECASE):

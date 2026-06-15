@@ -80,6 +80,7 @@ BẠN PHẢI ĐÁNH GIÁ ĐOẠN TEXT QUA 6 TIÊU CHÍ CHECKLIST SAU (Trả về
 5. natural_vietnamese_style:
    - Lời dẫn có tự nhiên, gọn gàng, chuẩn phong cách manhwa review tiếng Việt, không bị cụt hay lỗi ngữ pháp không?
    - Đánh relaxed: aside/cà khịa_max 2/1 (không phải >=3). Slang đúng lúc OK. Không quá nghiêm.
+   - BẮT BUỘC bắt lỗi "kể 2 lớp" của Narration Box: Nếu text chứa các câu kiểu "Dòng chữ kể rằng", "Tác giả viết rằng", "Có dòng chữ hiện lên" hoặc copy nguyên xi narration_box dài mà không paraphrase lại thành câu kể của chính narrator -> false.
 6. tts_smoothness:
    - Text có mượt khi TTS đọc không? Kiểm tra: (a) câu nào >150 ký tự lời dẫn (không tính dialogue) -> false; (b) 3+ câu hành động liên tiếp không có dialogue/break -> false; (c) lặp cấu trúc câu >2 lần liên tiếp -> false; (d) dialogue có dấu nháy đôi đúng format không? (e) multi-speaker có tên/đại từ rõ ràng ở mỗi câu không? (f) dialogue-heavy frame (≥2 thoại) có narration setup >8 từ không? -> false nếu có; (g) emotion rage/shock có dùng câu >60 ký tự lời dẫn không? -> false nếu có (câu ngắn cho emotion mạnh).
 

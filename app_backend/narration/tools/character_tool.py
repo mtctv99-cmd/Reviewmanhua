@@ -133,12 +133,11 @@ class CharacterTool:
                             allowed_descriptors[name] = desc
                     primary_rule = self._stronger_rule(primary_rule, "can_name")
 
-        # 3. Forbid describe_only names not matched this frame, so the Writer
-        #    never guesses a name for someone it shouldn't.
+        # 3. Forbid describe_only names - TRONG MỌI TRƯỜNG HỢP để tránh spoil.
+        # Ngay cả khi Vision matched_ids, tên đó vẫn phải bị cấm cho đến khi
+        # được registry cho phép chính thức (can_name).
         forbidden: list[str] = []
         for char_id, labels in describe_only_labels.items():
-            if char_id in matched_ids:
-                continue
             forbidden.extend(labels)
 
         # 4. Speaker ref for pronoun tracking: a single resolvable speaker.

@@ -68,7 +68,7 @@ class AgentConfig:
     max_critic_rounds: int = 3
     rag_top_k: int = 6
     rag_deep_top_k: int = 10
-    vision_images_per_call: int = 5
+    vision_images_per_call: int = 3
     vision_revision_d1: bool = True  # D1: re-vision thin frames single-image
     story_id: str = ""
 
@@ -470,7 +470,7 @@ class NarrationAgent:
 
         # PRE-RUN VISION FOR ALL FRAMES: Chạy Vision trước cho toàn bộ danh sách frames
         # Giúp gom preview visual trước khi chạy Planner và Writer, tăng độ chính xác của ngữ cảnh.
-        max_vision_batch = max(1, min(5, int(self._cfg.vision_images_per_call or 5)))
+        max_vision_batch = max(1, min(3, int(self._cfg.vision_images_per_call or 3)))
         pre_evidence_map: dict[int, Evidence] = {}
 
         last_vis = self._state.last_visual_event

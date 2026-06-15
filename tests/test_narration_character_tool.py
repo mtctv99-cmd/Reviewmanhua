@@ -65,9 +65,10 @@ def test_describe_only_not_visible_is_forbidden():
 
 def test_describe_only_visible_not_forbidden_but_not_named():
     locks = _resolve([_ev(0, visible=["c2"])])
-    # Visible this frame, so not in forbidden...
-    assert "Hắc Sát" not in locks[0].forbidden_names
-    # ...but describe_only is never name-able.
+    # Dù visible nhưng describe_only vẫn luôn luôn bị cấm gọi tên trong mọi trường hợp 
+    # để tránh rò rỉ tên từ RAG/context.
+    assert "Hắc Sát" in locks[0].forbidden_names
+    # ...và describe_only thì không bao giờ name-able.
     assert "Hắc Sát" not in locks[0].allowed_names
     assert locks[0].usage_rule == "describe_only"
 

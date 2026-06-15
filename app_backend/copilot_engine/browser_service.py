@@ -1,4 +1,4 @@
-﻿import logging
+import logging
 import os
 import re
 import shutil
@@ -520,6 +520,31 @@ class CopilotBrowserService:
             baseline_count,
             attachment_paths,
         )
+        
+        # Batch upload multi-files at once via input[type="file"]
+        # Playwright supports array of paths for multiple selection.
+        file_input = None
+        try:
+            file_input = self._page.query_selector('input[type="file"]')
+        except Exception:
+            pass
+
+        if file_input:
+            try:
+                # set_input_files supports list of strings for multiple files
+                file_input.set_input_files(attachment_paths)
+                logger.info("copilot_upload:set_input_files_multi_ok files_count=%s", len(attachment_paths))
+                time.sleep(2.0) # Wait a bit longer for multi-upload buffering
+            except Exception as exc:
+                logger.warning("copilot_upload:set_input_files_multi_failed error=%s", exc)
+                # Fallback to single loop if batch fails
+                self._attach_files_loop(attachment_paths)
+        else:
+            self._attach_files_loop(attachment_paths)
+
+        self._wait_for_attachments_ready(baseline_count, expected_files=len(attachment_paths))
+
+    def _attach_files_loop(self, attachment_paths: list[str]) -> None:
         for index, path in enumerate(attachment_paths, start=1):
             logger.info(
                 "copilot_upload:file_start index=%s/%s path=%s",
@@ -534,7 +559,7 @@ class CopilotBrowserService:
                 len(attachment_paths),
                 self._attachment_count(),
             )
-        self._wait_for_attachments_ready(baseline_count, expected_files=len(attachment_paths))
+            time.sleep(1.0) # slightly longer sleep per item
 
     def _attach_file(self, attachment_path: str) -> None:
         file_input = None
@@ -587,16 +612,22 @@ class CopilotBrowserService:
 
     def _wait_for_attachments_ready(self, baseline_count: int = 0, expected_files: int = 1) -> None:
         deadline = time.time() + (30 if expected_files > 1 else 12)
+        target_count = baseline_count + expected_files
         while time.time() < deadline:
             try:
+                # Kiểm tra trạng thái đang tải
                 busy = bool(self._page.evaluate("""
                     () => {
                         const text = document.body?.innerText?.toLowerCase?.() || '';
                         return text.includes('uploading') || text.includes('attaching') || text.includes('đang tải');
                     }
                     """))
+                
+                # Kiểm tra số lượng ảnh hiện có trong DOM
                 current_count = self._attachment_count()
-                if self._send_button_ready() and not busy:
+                
+                # Sẵn sàng khi đã đếm đủ ảnh và không còn trạng thái busy
+                if current_count >= target_count and self._send_button_ready() and not busy:
                     logger.info(
                         "copilot_upload_ready:send_button_ready expected_files=%s baseline=%s count_now=%s",
                         expected_files,
@@ -604,12 +635,12 @@ class CopilotBrowserService:
                         current_count,
                     )
                     return
+                
+                logger.info(f"copilot_upload_wait: count={current_count}/{target_count}, busy={busy}")
             except Exception as exc:
-                raise CopilotBrowserError(
-                    "Copilot không kiểm tra được trạng thái upload file."
-                ) from exc
-            time.sleep(0.25)
-        raise CopilotBrowserError("Copilot upload file chưa sẵn sàng để gửi trong thời gian chờ.")
+                logger.warning("copilot_upload_wait:check_failed error=%s", exc)
+            time.sleep(0.5)
+        raise CopilotBrowserError(f"Copilot upload file chưa sẵn sàng sau {deadline - time.time() + 30} giây.")
 
     def _send_button_ready(self) -> bool:
         try:

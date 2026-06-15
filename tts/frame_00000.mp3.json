@@ -1,0 +1,9 @@
+{
+  "audio_path": "tts/frame_00000.mp3",
+  "engine": "vbee",
+  "voice": "hn_female_ngochuyen_full_48k-fhg",
+  "source_hash": "f66e234cc524fa3d",
+  "settings_hash": "766fa8aafb72635e",
+  "frame_index": 0,
+  "updated_at": "2026-06-14T12:01:54Z"
+}

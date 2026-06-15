@@ -63,7 +63,7 @@ INPUT của bạn gồm:
   - OCR raw đã phân loại (raw từ Vision — để bạn so xem text có cover đủ ý không).
   - Tempo của scene.
 
-BẠN PHẢI ĐÁNH GIÁ ĐOẠN TEXT QUA 5 TIÊU CHÍ CHECKLIST SAU (Trả về true nếu đạt, false nếu vi phạm):
+BẠN PHẢI ĐÁNH GIÁ ĐOẠN TEXT QUA 6 TIÊU CHÍ CHECKLIST SAU (Trả về true nếu đạt, false nếu vi phạm):
 1. satisfies_director_plan:
    - Đoạn text có tuân thủ đúng chỉ đạo cốt truyện của kịch bản DIRECTOR PLAN (story_function, must_mention, avoid) không?
    - Ví dụ: Director yêu cầu "avoid: Roderick" nhưng text lại nhắc đến Roderick -> false.
@@ -79,8 +79,9 @@ BẠN PHẢI ĐÁNH GIÁ ĐOẠN TEXT QUA 5 TIÊU CHÍ CHECKLIST SAU (Trả về
    - Nếu có -> false.
 5. natural_vietnamese_style:
    - Lời dẫn có tự nhiên, gọn gàng, chuẩn phong cách manhwa review tiếng Việt, không bị cụt hay lỗi ngữ pháp không?
-   - Có bị lỗi aside/cà khịa quá dày (>=3 aside trong 1 câu) không? (Nếu dày -> false).
-   - Có dùng slang không đúng lúc (khi tension cao/buồn) không? (Nếu có -> false).
+   - Đánh relaxed: aside/cà khịa_max 2/1 (không phải >=3). Slang đúng lúc OK. Không quá nghiêm.
+6. tts_smoothness:
+   - Text có mượt khi TTS đọc không? Kiểm tra: (a) câu nào >150 ký tự lời dẫn (không tính dialogue) -> false; (b) 3+ câu hành động liên tiếp không có dialogue/break -> false; (c) lặp cấu trúc câu >2 lần liên tiếp -> false; (d) dialogue có dấu nháy đôi đúng format không? (e) multi-speaker có tên/đại từ rõ ràng ở mỗi câu không? (f) dialogue-heavy frame (≥2 thoại) có narration setup >8 từ không? -> false nếu có; (g) emotion rage/shock có dùng câu >60 ký tự lời dẫn không? -> false nếu có (câu ngắn cho emotion mạnh).
 
 KHI VISION FAIL (extraction_failed=True hoặc visual_event rỗng):
 - Set tất cả các tiêu chí checklist = false. Ghi issues là "vision_extraction_failed — cần re-run vision".
@@ -90,12 +91,15 @@ LƯU Ý:
 - Dấu nháy "..." quanh dialogue ĐƯỢC PHÉP và là bắt buộc — không đánh lỗi vì có dấu nháy.
 - Khi vision confidence thấp (< 0.6), kiểm tra thoáng; không đánh lỗi vì narrator tả chung chung.
 
-Tối đa 3 issues, mỗi issue ≤ 14 từ, NÊU LỖI CỤ THỂ KHI TIÊU CHÍ LÀ FALSE:
+Tối đa 4 issues, mỗi issue ≤ 14 từ, NÊU LỖI CỤ THỂ KHI TIÊU CHÍ LÀ FALSE:
   - "bỏ sót dialogue '<trích>'".
   - "không khớp visual_event: <điểm lệch>".
   - "opener trùng <opener đã dùng>".
   - "tên cấm: <name>".
   - "paraphrase sai ý OCR: <điểm sai>".
+  - "câu quá dài cho TTS: <số> ký tự".
+  - "multi-speaker thiếu chủ ngữ: <vị trí>".
+  - "lặp cấu trúc: <mô tả>".
 KHÔNG khen, KHÔNG dài dòng.
 
 Chỉ trả JSON theo format:
@@ -105,7 +109,8 @@ Chỉ trả JSON theo format:
     "covers_ocr_content": true|false,
     "no_repetition_of_recent_narrations": true|false,
     "no_forbidden_names": true|false,
-    "natural_vietnamese_style": true|false
+    "natural_vietnamese_style": true|false,
+    "tts_smoothness": true|false
   },
   "issues": ["<vấn đề ngắn nếu tiêu chí false>", ...]
 }
@@ -122,6 +127,9 @@ NGUYÊN TẮC SỬA:
 - Giữ NGUYÊN người nói/cách gọi mà hướng dẫn yêu cầu (vd "có người"/"một giọng nói") — không tự đoán tên.
 - Đọc số bằng chữ tiếng Việt (60→sáu mươi, 1000→một nghìn).
 - Câu phải kết thúc gọn.
+- TTS SMOOTHNESS: Nếu text có câu lời dẫn >150 ký tự (không tính dialogue trong nháy) → chia nhỏ. Nếu 3+ câu hành động liên tiếp → xen 1 câu reaction/dialogue break. Multi-speaker phải có tên/đại từ rõ ở mỗi câu dialogue. Tránh lặp cấu trúc câu >2 lần liên tiếp.
+- DIALOGUE-HEAVY: Khi frame chủ yếu là dialogue (≥2 thoại), narration setup tối đa 5-8 từ rồi dẫn thẳng vào dialogue. Không tả visual lan man trước thoại.
+- EMOTION PACING: rage/shock → câu ngắn 15-40 ký tự, động từ mạnh. sorrow/calm → câu chậm 40-80 ký tự. Tùy emotion điều chỉnh rhythm, không viết đều đều 1 kiểu.
 
 OUTPUT:
 - Trả về 1 đoạn text tiếng Việt, viết tự nhiên đủ ý, không markdown, không giải thích, không CJK/Hangul.
@@ -344,6 +352,14 @@ class CriticTool:
         # Hard fail nếu lời dẫn quá 180 ký tự (không tính thoại)
         if narrator_len > 180:
             hard.append(f"Lời dẫn quá dài: {narrator_len} ký tự (max 180, không tính thoại)")
+
+        # TTS-friendly: tính lời dẫn KHÔNG tính dialogue trong dấu nháy
+        tts_narrator = clean
+        for match in re.finditer(r'"[^"]*"', clean):
+            tts_narrator = tts_narrator.replace(match.group(0), "", 1)
+        tts_narrator_len = len(tts_narrator.strip())
+        if tts_narrator_len > 150:
+            hard.append(f"Lời dẫn TTS quá dài: {tts_narrator_len} ký tự (max 150, không tính dialogue)")
 
         if len(clean) > max_chars:
             hard.append(f"Tổng text quá dài: {len(clean)} ký tự (max {max_chars})")
@@ -616,6 +632,8 @@ class CriticTool:
                         lbl = "Vi phạm dùng tên bị cấm"
                     elif k == "natural_vietnamese_style":
                         lbl = "Văn phong tiếng Việt không tự nhiên hoặc lỗi cấu trúc"
+                    elif k == "tts_smoothness":
+                        lbl = "Text không mượt khi TTS đọc (câu quá dài/thiếu break/lặp cấu trúc)"
 
                     if lbl and not any(lbl.lower() in iss.lower() for iss in issues):
                         issues.append(lbl)

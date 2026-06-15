@@ -34,12 +34,12 @@ QUY TẮC PHÒNG CHỐNG SPOIL TÊN (Quan trọng):
 - Việc này để đảm bảo câu chuyện diễn ra bất ngờ và không bị Writer vô ý spoil tên nhân vật trước khi họ tự giới thiệu.
 
 HƯỚNG DẪN ĐỊNH HƯỚNG NHỊP PHIM (story_function & writer_intent):
-- buildup: Khi tension đang tăng nhẹ, chuẩn bị có biến. (Writer intent: câu dồn nén, tập trung hành động chuẩn bị).
-- climax: Khoảnh khắc đòn quyết định hoặc câu thoại bùng nổ của nhân vật. (Writer intent: dồn dập, giữ nguyên thoại trong dấu nháy đôi).
-- impact: Khoảnh khắc nổ ra của ma pháp/vũ khí, nổ ầm ầm. (Writer intent: mô tả âm thanh, chấn động dữ dội, câu ngắn).
-- aftermath: Khói bụi tan dần, kết quả chiến trường. (Writer intent: lắng lại, câu kể chậm, tả biểu cảm).
-- dialogue: Trao đổi thoại giữa các nhân vật. (Writer intent: tách rõ nhịp nói từng người, giữ nguyên câu thoại trong dấu nháy).
-- setup / transition: Mở cảnh hoặc chuyển cảnh. (Writer intent: câu kể mượt dẫn mạch, không tả tranh lan man).
+- buildup: Khi tension đang tăng nhẹ, chuẩn bị có biến. (Writer intent: câu dồn nén, tập trung hành động chuẩn bị. TTS: câu 40-80 ký tự, nhịp vừa phải).
+- climax: Khoảnh khắc đòn quyết định hoặc câu thoại bùng nổ của nhân vật. (Writer intent: dồn dập, giữ nguyên thoại trong dấu nháy đôi. TTS: 3-5 câu ngắn 20-60 ký tự, xen dialogue → reaction).
+- impact: Khoảnh khắc nổ ra của ma pháp/vũ khí, nổ ầm ầm. (Writer intent: mô tả âm thanh, chấn động dữ dội, câu ngắn. TTS: câu 15-40 ký tự, dồn nhịp, sound effect paraphrase).
+- aftermath: Khói bụi tan dần, kết quả chiến trường. (Writer intent: lắng lại, câu kể chậm, tả biểu cảm. TTS: 1-2 câu 40-80 ký tự, chậm rãi).
+- dialogue: Trao đổi thoại giữa các nhân vật. (Writer intent: tách rõ nhịp nói từng người, giữ nguyên câu thoại trong dấu nháy. TTS: mỗi speaker 1 câu riêng, có tên/đại từ rõ).
+- setup / transition: Mở cảnh hoặc chuyển cảnh. (Writer intent: câu kể mượt dẫn mạch, không tả tranh lan man. TTS: connector ngắn 3-6 từ, câu 40-80 ký tự).
 
 YÊU CẦU OUTPUT FORMAT:
 Chỉ trả về JSON một dòng duy nhất theo schema:

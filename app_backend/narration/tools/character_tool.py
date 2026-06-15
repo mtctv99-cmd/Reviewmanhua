@@ -18,6 +18,7 @@ Registry entries are read duck-typed: either plain dicts or objects with
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from app_backend.narration.models import CharLocks, Evidence, Scene
@@ -86,6 +87,34 @@ class CharacterTool:
                     allowed_descriptors[name] = desc
             primary_rule = self._stronger_rule(primary_rule, rule)
 
+        # 1b. OCR speaker_ref → registry match (stronger signal than visual alone).
+        #     Nếu Vision speaker_ref khớp tên/alias trong registry → thêm vào allowed.
+        for item in ev.ocr_typed or []:
+            if not isinstance(item, dict):
+                continue
+            sp_ref = str(item.get("speaker_ref") or "").strip()
+            if not sp_ref:
+                continue
+            sp_id = str(item.get("speaker_id") or "").strip()
+            if sp_id and sp_id in matched_ids:
+                continue
+            # Try to match sp_ref against registry display_name / reference_lock / aliases
+            for char_id, entry in registry.items():
+                if char_id in matched_ids:
+                    continue
+                if str(_field(entry, "usage_rule", "")) != "can_name":
+                    continue
+                if self._name_in_text(entry, sp_ref.lower()):
+                    matched_ids.add(char_id)
+                    name = self._nameable(entry, "can_name")
+                    if name:
+                        allowed.append(name)
+                        desc = self._descriptor(entry)
+                        if desc:
+                            allowed_descriptors[name] = desc
+                    primary_rule = self._stronger_rule(primary_rule, "can_name")
+                    break
+
         # 2. OCR name match — a can_name character spoken/written by name.
         ocr_text = self._ocr_text(ev).lower()
         if ocr_text:
@@ -125,7 +154,6 @@ class CharacterTool:
 
     # ------------------------------------------------------------------
 
-
     @staticmethod
     def _descriptor(entry: Any) -> str:
         parts: list[str] = []
@@ -140,6 +168,19 @@ class CharacterTool:
             role = str(relationships.get("role") or "").strip()
             if role:
                 parts.append(f"vai_tro: {role}")
+        # Age/gender hint for writer fallback naming
+        age = str(_field(entry, "age_range", "") or "").strip().lower()
+        gender = str(_field(entry, "gender", "") or "").strip().lower()
+        if age or gender:
+            hint = ""
+            if "young" in age or "teen" in age or "15" in age or "20" in age:
+                hint = "trẻ (~15-30)" if gender != "female" else "trẻ (~15-30, nữ)"
+            elif "middle" in age or "30" in age or "40" in age or "50" in age:
+                hint = "trung niên (~30-55)" if gender != "female" else "trung niên (~30-55, nữ)"
+            elif "old" in age or "elder" in age or "55" in age or "60" in age:
+                hint = "lớn tuổi (~55+)" if gender != "female" else "lớn tuổi (~55+, nữ)"
+            if hint:
+                parts.append(f"gợi ý gọi: {hint}")
         return "; ".join(dict.fromkeys(parts))[:300]
 
     @staticmethod
@@ -177,6 +218,18 @@ class CharacterTool:
             return True
         if lock and lock in text_lower:
             return True
+        # Partial name match: if OCR has "Lâm Động" and registry has "Lâm Động"
+        # (with spaces/dashes normalized), match on normalized forms.
+        if name:
+            norm_name = re.sub(r"[\s\-]+", "", name)
+            norm_text = re.sub(r"[\s\-]+", "", text_lower)
+            if norm_name and norm_name in norm_text:
+                return True
+        if lock:
+            norm_lock = re.sub(r"[\s\-]+", "", lock)
+            norm_text = re.sub(r"[\s\-]+", "", text_lower)
+            if norm_lock and norm_lock in norm_text:
+                return True
         relationships = _field(entry, "relationships", {}) or {}
         aliases = str(relationships.get("aliases", "")) if isinstance(relationships, dict) else ""
         for alias in aliases.split(","):

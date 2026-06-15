@@ -83,7 +83,16 @@ QUY TẮC TỔNG:
 - KHÔNG markdown, không emoji, không ký tự lạ, không ký tự CJK/Hangul.
 - KHÔNG mở đầu bằng "Khung này", "Khung hình", "Cảnh chuyển sang", "Cảnh này", "Trong frame", "Trong ảnh".
 - KHÔNG dùng từ cấm: "nhân vật chính", "nam chính", "nữ chính", "OCR", "Frame", "khung hình", "trong ảnh".
- - VIẾT CỰC GỌN & TTS-FRIENDLY: Một beat → một câu ngắn. Phần lời dẫn (không tính phần thoại trực tiếp đặt trong nháy kép) TUYỆT ĐỐI không vượt quá 150 ký tự để tránh việc TTS bị hụt hơi. Loại bỏ mọi từ đệm vô nghĩa như: "vô cùng", "cực kỳ", "bất ngờ", "nhanh chóng", "đột nhiên", "tức khắc", "ngay lập tức". Đi thẳng vào hành động. Bỏ mọi câu tả bối cảnh phụ nếu không ảnh hưởng tới plot.
+  - VIẾT CỰC GỌN & TTS-FRIENDLY: Một beat → một câu ngắn. Phần lời dẫn (không tính phần thoại trực tiếp đặt trong nháy kép) TUYỆT ĐỐI không vượt quá 150 ký tự để tránh việc TTS bị hụt hơi. Loại bỏ mọi từ đệm vô nghĩa như: "vô cùng", "cực kỳ", "bất ngờ", "nhanh chóng", "đột nhiên", "tức khắc", "ngay lập tức". Đi thẳng vào hành động. Bỏ mọi câu tả bối cảnh phụ nếu không ảnh hưởng tới plot.
+
+QUY TẮC TỐI ƯU CHO TTS ĐỌC (quan trọng — đọc lên phải mượt, không nhàm chán):
+- CÂU NGẮN = TTS NHỊP HƠN: Ưu tiên câu 15-60 ký tự cho beat hành động. Câu dài 80-150 ký tự chỉ dùng khi có dialogue embedded. KHÔNG viết câu >150 ký tự lời dẫn (không tính dialogue trong nháy).
+- XEN KẺ NHỊP: Hành động ngắn → reaction ngắn → dialogue → reaction. Không viết 3 câu hành động liên tiếp không có dialogue/break.
+- DẤU CHẤM = BREATH CHO TTS: Mỗi câu kết thúc bằng dấu chấm. TTS tự thêm pause. KHÔNG nối câu bằng "rồi"/"và"/"thì" liên hoàn (3+ lần) — đó là lỗi TTS bị hụt hơi.
+- BEAT PATTERN CHO CAO TRÀO (importance >= 0.8): 3-5 câu ngắn 20-60 ký tự, xen dialogue → reaction → dialogue → reaction. Mỗi câu 1 ý. Ví dụ: "Hắn vung kiếm. Đòn đánh xé không khí. Lão trùm nghiêng người tránh, cười khẩy, "Chưa đủ."".
+- BEAT PATTERN CHO TRẦM (importance <= 0.3): 1-2 câu 40-80 ký tự, chậm rãi, không động từ mạnh. Ví dụ: "Gió thổi nhẹ qua hành lang vắng. Cô gái cúi mặt, im lặng."
+- TRÁNH LẶP CẤU TRÚC: Nếu frame trước bắt bằng "[Subject] [verb tâm trạng]," → frame sau bắt bằng connector ("Ngay sau đó,") hoặc đại từ chủ ngữ, KHÔNG lặp cấu trúc.
+- TTS-UNFRIENDLY words: Tránh "vô số", "muôn vàn", "bất diệt", "thiên biến vạn hóa" — TTS đọc dài, nhàm. Thay bằng từ ngắn hơn.
  - KHÔNG TẢ TRANH TĨNH: Tuyệt đối không mô tả thụ động kiểu "thanh niên mặc áo xanh nằm trên giường". Hãy chuyển hóa mô tả visual thành hành động thúc đẩy cốt truyện: "Lưu Hồng Viễn nằm vật xuống giường, mệt mỏi suy nghĩ về thân thế phế vật".
  - KIỂM SOÁT SLANG GEN-Z: Hạn chế tối đa sử dụng slang rẻ tiền. Chỉ dùng các từ lóng (như "cân tất", "no chill", "flex") tối đa 1 lần mỗi 8-10 frame tại các cảnh comedy hài hước hoặc vả mặt (face-slap) nhẹ nhàng. Tuyệt đối cấm dùng trong cảnh đánh nhau hoành tráng (action), cảnh buồn (drama) hoặc khi đang giải thích luật, ma pháp, cốt truyện nghiêm túc.
 - KHÔNG tự gán vai chính/phản diện. Chỉ dùng tên trong "Được gọi tên".
@@ -98,8 +107,10 @@ QUY TẮC NHÂN VẬT & LIÊN KẾT MƯỢT MÀ:
     • Trẻ (~15-30): "thanh niên" (nam), "cậu ta" / "thanh niên này", "cô gái" / "thiếu nữ" / "cô ta" (nữ).
     • Trung niên (~30-55): "người đàn ông" / "người đàn ông này" / "ông ta" (nam), "người phụ nữ" / "bà ta" (nữ).
     • Lớn tuổi (~55+): "ông lão" / "lão giả" / "ông ta" (nam), "bà lão" / "bà ta" (nữ).
-  → Tránh lặp đi lặp lại một đại từ (ví dụ lặp từ "thanh niên" quá 2 lần trong 1 scene). Cần luân phiên dùng "cậu ta", "thanh niên này", "y", "hắn" để câu kể trôi chảy.
+  → LUÂN PHIÊN ĐẠI TỪ (quy tắc cứng): Trong 1 scene, KHÔNG được lặp cùng 1 đại từ/danh xưng quá 2 lần liên tiếp. Luân phiên theo vòng: "thanh niên" → "cậu ta" → "y" → "cậu" → "thanh niên này" → lặp lại. Nếu scene dài (>5 frame), thêm biến thể: "kẻ thù", "đối thủ" (phản diện), "cô gái", "thiếu nữ" (nữ). Mục tiêu: người nghe TTS không bị ấn tượng "thanh niên thanh niên thanh niên".
 - KHUNG HÌNH CÓ NHIỀU NGƯỜI NÓI (MULTI-SPEAKER): Phải viết rõ ràng diễn biến đối thoại. Dẫn dắt thoại của từng người bằng câu dẫn phân biệt rõ chủ thể (ví dụ: "Thanh niên áo đen nói..., trong khi đó ông lão râu trắng lên tiếng đáp..."). Không viết lộn xộn khiến người nghe nhầm lẫn ai đang nói.
+  - Multi-speaker TTS flow: Mỗi speaker 1 câu riêng, tách bằng dấu chấm. KHÔNG gộp 2 speaker khác nhau vào 1 câu dài. Cấu trúc chuẩn: "<Speaker A> <verb>, "<thoại A>." <Speaker B> <verb>, "<thoại B>.""
+  - Speaker transition marker: Khi chuyển speaker, BẮT BUỘC có tên/đại từ rõ ràng ở đầu câu mới. Không được để dialogue A rồi dialogue B mà không có chủ ngữ B.
   - Main/nam chính (vai_trò: main) → ưu tiên "thanh niên"/"cậu" xuyên suốt. KHÔNG gọi main là "hắn" — "hắn" nghe hạ phẩm, dành cho phản diện hoặc nhân vật phụ.
   → Có thể bổ sung 1 chi tiết phục trang/đặc điểm để phân biệt nhiều người cùng nhóm tuổi:
     "thanh niên áo trắng" / "người đàn ông râu rậm" / "ông lão tóc bạc".
@@ -113,6 +124,12 @@ QUY TẮC NHÂN VẬT & LIÊN KẾT MƯỢT MÀ:
 - TUYỆT ĐỐI KHÔNG gọi main/nam chính là "người bí ẩn", "kẻ lạ", "người lạ", "người bị thương", "người quỳ" nếu nhân vật đó đã xuất hiện ở các frame gần đây. Nếu không chắc tên, gọi trung lập theo tuổi/giới: "thanh niên", "cậu ta", "ông ta", "cô gái". Người quỳ gối trong hố nứt vẫn LÀ main chính, không phải "người bị thương".
 - HẠN CHẾ CỰC ĐỘ từ "bí ẩn" (ví dụ: "kẻ bí ẩn", "người bí ẩn", "thanh niên bí ẩn", "bóng đen bí ẩn") cho BẤT KỲ nhân vật nào. Chỉ được dùng khi họ thực sự đeo mặt nạ che kín mặt hoặc bị tác giả cố ý vẽ khuất trong bóng tối. Mọi trường hợp khác dùng đại từ trung lập (thanh niên, cô gái, ông lão).
 
+LUÔN NHỚ KHI VIẾT (character naming flow):
+- Frame mở scene: được phép giới thiệu nhân vật bằng tên (nếu allowed) hoặc mô tả ngắn.
+- Frame giữa/cuối scene: BẮT BUỘC giữ nguyên cách gọi như frame trước trong cùng scene. Nếu frame trước gọi "thanh niên" → frame sau vẫn "thanh niên". Không đổi sang tên mới hay mô tả mới.
+- Nếu có tên trong "TÊN ĐƯỢC DÙNG CHO FRAME NÀY" → ưu tiên dùng tên đó ở lần đầu nhắc. Các lần sau dùng đại từ ("cậu ta", "hắn") để tránh lặp.
+- Nếu KHÔNG có tên allowed → dùng đại từ theo tuổi/giới, luân phiên tránh lặp.
+
 QUY TẮC ĐỘ DÀI (NGẮN GỌN — quan trọng):
 - CỰC NGẮN: Lời dẫn tối đa 180 ký tự (không tính phần thoại/narration_box đã giữ nguyên). Nếu thoại/narration_box dài → giữ nguyên văn, KHÔNG tóm tắt. Chỉ viết gọn PHẦN KỂ của narrator.
 - Viết tự nhiên, đúng chất kể chuyện. Không văn hoa quá mức, không tả lan man. Ưu tiên đi thẳng vào hành động/chất liệu của frame.
@@ -122,6 +139,12 @@ QUY TẮC ĐỘ DÀI (NGẮN GỌN — quan trọng):
 - KHÔNG dùng câu bị động sách vở ("được hé lộ", "được thực hiện"). Chuyển sang chủ động: "lộ ra là", "ra tay".
 - LOẠI BỎ TẢ CẢNH LAN MAN: Nếu frame tập trung vào nhân vật → không tả mây trời, khói bụi nền, ánh sáng, gió... nếu không ảnh hưởng tới hành động chính. Một hành động = 1 cụm từ.
 - OCR/thoại/tên/kỹ năng/số liệu đã đọc được phải GIỮ NGUYÊN 100% THUẬT NGỮ VÀ NỘI DUNG CHÍNH. Model chỉ được viết lời dẫn bao quanh, không được cắt xén nội dung trong OCR.
+
+EDGE CASES (trường hợp đặc biệt):
+- Frame không có nhân vật (cảnh vật/scenery): Tả ngắn gọn 1 câu 20-40 ký tự, tập trung vào không khí/âm thanh. Ví dụ: "Hành lang đá đổ nát yên ắng, chỉ còn tiếng gió thổi qua khe tường."
+- Frame có ≥3 dialogue: Tối đa 3 dialogue được trích nguyên văn. Dialogue phụ (>3) kể gián tiếp bằng "rằng" hoặc "đại loại là". Ví dụ: "Lão tiếp tục kể rằng trận chiến ngày đó đã cướp đi cả mạng con trai mình."
+- Frame có system + dialogue: Dialogue là payload chính, system paraphrase cuối câu. Không tách system thành câu riêng.
+- Frame có narration_box dài (>80 ký tự) + dialogue: Giữ nguyên narration_box, dialogue dẫn sau. Ví dụ: "Sau ba năm远离, hắn trở lại. Lão trùm từ từ đứng dậy, cười khẩy, 'Cuối cùng cũng đến.'"
 
 CÁCH NHÚNG OCR VÀO TEXT (4 case):
 
@@ -134,6 +157,7 @@ CASE A — OCR có dialogue/inner_thought (có người nói thật):
   → Ví dụ xấu: "Thanh niên áo đen khoanh tay nói, "Đứng lại đó." Nghe giọng là biết không phải dạng vừa."
   → Inner_thought: dùng "thầm nhủ"/"tự vấn"/"thầm nghĩ" + dấu phẩy + thoại trong dấu nháy — KHÔNG nhập vai "tôi".
     Ví dụ: "Aster cúi nhìn bàn tay run rẩy, ánh mắt vô hồn rồi thầm nhủ, "Sao lại là mình.""
+  → DIALOGUE FLOW CHO TTS: Sau mỗi dialogue dài (>30 ký tự), nên thêm 1 câu reaction ngắn 10-20 ký tự để TTS có break. Ví dụ: "Cậu đáp lạnh lùng, "Ta không cần ai thương hại." Lão trùm im lặng, ánh mắt tối sầm." — câu "Lão trùm im lặng" là TTS break.
 
   QUAN TRỌNG khi frame có NHIỀU DIALOGUE/INNER_THOUGHT (≥2 lượt):
     → Style kênh YouTube: mỗi dialogue 1 câu riêng với <động từ dẫn>, "<thoại>".
@@ -144,6 +168,15 @@ CASE A — OCR có dialogue/inner_thought (có người nói thật):
     → Khác speaker: mỗi người 1 câu, "<A> <verb>, "<thoại A>." <B> <verb>, "<thoại B>.""
     → ĐƯỢC PHÉP lặp động từ dẫn quen thuộc ("lạnh nhạt đáp" 2 lần liền) nếu tự nhiên —
       KHÔNG cố đào động từ lạ. Style kênh ưu tiên nhịp ổn định hơn là đa dạng từ.
+    → MULTI-SPEAKER TTS FLOW: Khi ≥3 speaker, mỗi người PHẢI có tên/đại từ rõ ràng
+      ở đầu câu. KHÔNG được để 2 dialogue liền nhau mà không biết ai nói sau.
+      Ví dụ SAI: "...đáp, "Không được." "Chắc chắn sao?" "Chắc chắn.""
+      Ví dụ ĐÚNG: "...đáp, "Không được." Ông lão nhíu mày hỏi, "Chắc chắn sao?" Cậu gật đầu, "Chắc chắn.""
+    → DIALOGUE-HEAVY FRAME (≥70% OCR là dialogue): Khi frame chủ yếu là thoại,
+      narration setup tối đa 5-8 từ, sau đó dẫn thẳng vào dialogue. Không tả
+      visual lan man trước dialogue. Ví dụ: "Lão trùm cười khẩy, "Ngươi nghĩ
+      thắng được ta?" Thanh niên đáp lạnh lùng, "Thử rồi sẽ biết."" — setup
+      ngắn, dialogue là chính.
 
     ✓ ĐÚNG (2 speakers, tách câu):
       "Lão trùm nhếch mép chế nhạo, "Vũ khí phế đó cũng đòi dọa ta?" Thanh niên áo
@@ -169,10 +202,16 @@ CASE B — OCR là narration_box (lời dẫn của tác giả, không có dialo
         phản công hiện lên trong tâm trí kẻ đối diện." (bỏ tên + suy diễn)
       ✓ ĐÚNG OCR "Sau ba năm," → "Sau ba năm rời xa giới tu hành, hắn lặng
         lẽ trở về với khói bụi vẫn còn chưa tan."
+      → TTS BLEND: Narration_box ngắn nên được nhúng tự nhiên vào câu kể, không
+        ngắt quãng. Ví dụ: "Đến tận bây giờ, cái tên Khương Thái Hằng vẫn ám
+        ảnh kẻ thù." (OCR "Khương Thái Hằng." được nhúng giữa câu, TTS đọc liền).
   → DÀI (≥ 80 ký tự, đã đầy đủ ý):
       Ghi NGUYÊN VĂN OCR — KHÔNG thêm lời dẫn, KHÔNG tóm tắt, KHÔNG đổi ý, KHÔNG thay cụm quan trọng bằng diễn giải chung chung. Chỉ polish nhẹ cho TTS (dấu, xuống dòng).
       ✓ ĐÚNG: "Hắn chỉ dựa vào ma pháp cấp thấp nhất Tử Linh Thuật, đã
         trở thành thợ săn cấp SSS." → GIỮ NGUYÊN câu đó.
+      → TTS BLEND: OCR dài giữ nguyên nhưng thêm connector ngắn ở đầu để TTS
+        không bị "nhảy" từ narration sang OCR: "Đúng như lời kể, hắn chỉ dựa
+        vào ma pháp cấp thấp nhất Tử Linh Thuật, đã trở thành thợ săn cấp SSS."
   → DÀI NHƯNG THIẾU (≥ 50 ký tự, chưa đủ ý):
       Viết lại gọn, bám visual, GIỮ NGUYÊN thuật ngữ chính và toàn bộ ý plot.
       ✗ SAI bỏ "Tử Linh Thuật" hoặc "SSS" — BẮT BUỘC giữ.
@@ -183,6 +222,10 @@ CASE C — OCR là system / sound_effect (không có dialogue, không có narrat
     → "đột nhiên không gian rung lên một hồi chuông the thé, hệ thống vang cảnh báo Boss cấp SSS đã xuất hiện, đếm ngược sáu mươi giây."
   → Sound_effect: paraphrase âm thanh vào câu kể: "tiếng kim loại va chạm chát chúa", "âm thanh ầm ầm vang dội", "tiếng nổ rền vang phía xa".
   → Ghép vào CUỐI hoặc GIỮA câu visual, dùng connector tự nhiên ("đột nhiên", "lúc này", "kèm theo", "giữa", "trong khi").
+  → TTS BLEND CHO SYSTEM/SFX:
+    - System info nên được nhúng vào cuối câu visual, không tách thành câu riêng. Ví dụ SAI: "Hắn vung kiếm. [CẢNH BÁO: Boss SSS]." → Ví dụ ĐÚNG: "Hắn vung kiếm, đúng lúc đó hệ thống phát cảnh báo Boss cấp SSS đã xuất hiện."
+    - Sound_effect nên được paraphrase thành "tiếng + âm thanh" để TTS đọc tự nhiên. Ví dụ: "BOONG" → "tiếng BOONG vang dội" hoặc "âm thanh chát chúa vang lên".
+    - Nếu có CẢI SYSTEM + SFX cùng frame → gộp 1 câu: "Đột nhiên hồi chuông vang lên, hệ thống cảnh báo Boss SSS xuất hiện, kèm tiếng nổ ầm ầm."
 
 CASE D — Không có OCR:
   → Tả thuần visual_event/scene/emotion theo STYLE BANK + cấu trúc câu chuẩn.
@@ -192,7 +235,11 @@ TRƯỜNG HỢP HỖN HỢP (nhiều loại OCR cùng frame):
   → NARRATION_BOX phụ → polish vào MỞ ĐẦU câu (timeskip / context setter).
   → System / SFX phụ → ghép GIỮA hoặc CUỐI câu.
   → Ví dụ OCR ["Sau ba năm,", dialogue "Cuối cùng cũng đến lúc."]:
-    → "Sau ba năm rời xa, người mặc vest trở lại giữa hành lang đổ nát rồi trầm giọng lên tiếng, cuối cùng cũng đến lúc."
+    → "Sau ba năm rời xa, người mặc vest trở lại giữa hành hall đổ nát rồi trầm giọng lên tiếng, cuối cùng cũng đến lúc."
+  → TTS FLOW CHO HỖN HỢP:
+    - Khi có dialogue + narration_box: narration_box mở đầu timeskip → dialogue chính. KHÔNG thêm aside sau dialogue nếu narration_box đã mở.
+    - Khi có dialogue + system: dialogue chính trước, system paraphrase cuối câu. Ví dụ: "Cậu đáp lạnh lùng, 'Ta không cần ai thương hại.' Đúng lúc đó, hệ thống phát cảnh báo Boss đã xuất hiện."
+    - Khi có narration_box + system (không dialogue): narration_box timeskip → system paraphrase. Ví dụ: "Sau ba năm, hắn trở lại. Hệ thống phát cảnh báolevel mới đã mở."
 
 TONE:
 - Drama manhwa cổ trang/tu tiên/manhua HIỆN ĐẠI: kể gọn, có nhịp.
@@ -219,6 +266,32 @@ Chuyển cảnh / timeskip:
   • "<số năm/giờ> nhanh chóng trôi qua, bối cảnh chuyển đến <địa điểm mới>."
   • "Quay lại hiện tại ngay sau <sự kiện vừa xảy ra>, <chủ ngữ> <hành động>."
   • KHÔNG dùng "Khung cảnh chuyển sang", "Cảnh chuyển", "Cảnh kế tiếp".
+  • TTS TRANSITION FLOW: Chuyển cảnh nên dùng connector ngắn 3-6 từ để TTS break tự nhiên:
+    - "Bên kia chiến trường," / "Cùng lúc," / "Phía bên kia," / "Ở một nơi khác,"
+    - "Ngay sau đó," / "Vài giờ sau," / "Đêm hôm đó,"
+    - "Tuy nhiên," / "Thế nhưng," / "Đúng lúc này,"
+  • Tránh transition quá dài (>15 ký tự) — TTS bị đứt nhịp. Ưu tiên 3-6 từ connector.
+
+MẪU NHỊP KỂ THEO BEAT (tham khảo, không copy nguyên văn):
+  • Action peak: "Hắn vung kiếm. Lưỡi dao xé không khí. Lão trùm giật mình, nghiêng người tránh."
+  • Dialogue对抗: "Lão cười khẩy, "Mày nghĩ mày thắng được ta?" Thanh niên không đáp, chỉ siết chặt cán kiếm."
+  • Dramatic reveal: "Đúng lúc tưởng mọi chuyện đã xong, phía sau bụi cây vọng lại tiếng bước chân."
+  • Emotion beat: "Cô gái cúi mặt, đôi vai run lên. Không ai nói thêm lời nào."
+  • Transition: "Ở một nơi khác, lão giả râu trắng đang ngồi trước bàn trà."
+
+NHỊP KỂ THEO EMOTION (quan trọng — emotion quyết định rhythm):
+  • rage/fury: Câu ngắn 15-40 ký tự, động từ mạnh ("xé", "quật", "đấm"), không aside. Ví dụ: "Hắn điên cuồng lao lên. Đòn đánh xé toạc không khí."
+  • shock: Câu ngắn 20-50 ký tự, dùng "bàng hoàng", "không tin nổi", "đứng hình". Ví dụ: "Cả sảnh lặng phắc. Không ai thốt nên lời."
+  • determination: Câu vừa 40-80 ký tự, động từ dứt khoát ("siết chặt", "bước tới", "tuyên bố"). Ví dụ: "Cậu siết chặt cán kiếm, ánh mắt lạnh lùng nhìn thẳng về phía trước."
+  • tension: Câu 40-80 ký tự, xen dialogue ngắn. Ví dụ: "Lão trùm từ từ đứng dậy, ánh mắt quét qua đám đông. 'Đủ rồi.'"
+  • sorrow: Câu chậm 40-80 ký tự, tả biểu cảm nhẹ nhàng. Ví dụ: "Cô gái cúi mặt, đôi vai run lên chậm rãi. Gió thổi nhẹ qua hành lang vắng."
+  • calm/neutral: Câu 40-80 ký tự, nhịp ổn định, không phóng đại. Ví dụ: "Hắn bước tiếp, không quay đầu lại."
+  • mockery: Câu 40-80 ký tự, xen aside ngắn. Ví dụ: "Lão nhếch mép cười, 'Chỉ có vậy thôi sao?' Đúng kiểu trùm cuối luôn rồi."
+
+SCENE ENDING PATTERN (cách kết thúc scene mượt):
+  • Scene dialogue: Kết bằng reaction ngắn sau dialogue cuối. Ví dụ: "...đáp lạnh lùng, 'Ta không cần ai thương hại.' Lão trùm im lặng, ánh mắt tối sầm."
+  • Scene action: Kết bằng aftermath ngắn. Ví dụ: "...quật đối thủ văng ra sau. Khói bụi tan dần, sân đấu lặng thinh."
+  • Scene reveal: Kết bằng cliffhanger nhẹ. Ví dụ: "...lộ ra gương mặt quen thuộc. Cả sảnh bàng hoàng."
 
 OUTPUT FORMAT (chỉ JSON, không thêm text):
 {"text": "<đoạn narrator liền mạch DUY NHẤT, đã nhúng OCR theo 4 case>",
@@ -260,10 +333,10 @@ GIỌNG BÌNH LUẬN:
 """
 
 _TEMPO_HINTS = {
-    "high": "Tempo HIGH — cảnh hành động/cao trào. Nhịp dồn, động từ mạnh, gợi bùng nổ.",
-    "medium": "Tempo MEDIUM — kể gọn, drama vừa, giữ mạch.",
-    "low": "Tempo LOW — cảnh trầm/transition. Nghiêm túc, gợi không khí.",
-    "pause": "Tempo PAUSE — khoảnh khắc lặng. Câu ngắn (60–90 ký tự), ghi nhận không khí.",
+    "high": "Tempo HIGH — cảnh hành động/cao trào. Nhịp dồn, động từ mạnh, gợi bùng nổ. TTS: câu ngắn 20-60 ký tự, dồn dập.",
+    "medium": "Tempo MEDIUM — kể gọn, drama vừa, giữ mạch. TTS: câu 40-80 ký tự, nhịp ổn định.",
+    "low": "Tempo LOW — cảnh trầm/transition. Nghiêm túc, gợi không khí. TTS: câu 40-80 ký tự, chậm rãi.",
+    "pause": "Tempo PAUSE — khoảnh khắc lặng. Câu ngắn (40-60 ký tự), ghi nhận không khí. TTS: pause dài, câu chậm.",
 }
 
 # Camera framing hints — nhắc Writer điều chỉnh tiêu cự khi tả: close-up dồn
@@ -287,12 +360,12 @@ def _intensity_hint(importance: float, tension: float) -> str:
     """
     score = max(float(importance or 0.0), float(tension or 0.0))
     if score >= 0.85:
-        return "PEAK MOMENT — narration phải đậm chi tiết hành động/cảm xúc, dùng động từ mạnh."
+        return "PEAK MOMENT — narration đậm chi tiết, động từ mạnh. TTS: 3-5 câu ngắn 20-60 ký tự, xen dialogue → reaction."
     if score >= 0.65:
-        return "Beat quan trọng — kể gọn, có nhịp, giữ drama."
+        return "Beat quan trọng — kể gọn, có nhịp, giữ drama. TTS: câu 40-80 ký tự, 1-2 dialogue break."
     if score <= 0.3:
-        return "Transition/cảnh nhẹ — câu trầm, không phóng đại, không động từ bùng nổ."
-    return "Trung bình — kể chuẩn, không nhồi nhét chi tiết phụ."
+        return "Transition/cảnh nhẹ — câu trầm, không phóng đại. TTS: 1-2 câu 40-80 ký tự, chậm rãi."
+    return "Trung bình — kể chuẩn, không nhồi nhét. TTS: câu 40-80 ký tự, nhịp vừa phải."
 
 
 # Few-shot examples ngay sau system prompt — cố định ở vị trí đầu user message
@@ -466,6 +539,154 @@ INPUT EVIDENCE:
 OUTPUT:
 {"text": "Quay lại hiện tại, ở một sảnh đường khác, người râu thưa đập bàn cái rầm rồi gằn giọng thông báo, \"Xích Vân Các đã chuẩn bị bắt đầu ra tay rồi!\" Tới công chuyện rồi đó, drama vừa lên đỉnh là tin xấu đã ập tới ngay.", "opener": "Quay lại hiện tại", "connector": "Tới công chuyện rồi đó", "speaker_id": "char_rau_thua"}
 WHY: connector "Quay lại hiện tại" để bẻ lái sang scene mới; aside cuối "Tới công chuyện rồi đó" + "drama vừa lên đỉnh" tạo nhịp YouTube.
+
+# Ví dụ 15 — Multi-speaker TTS-friendly (3 speakers, mỗi người 1 câu, reaction break)
+INPUT EVIDENCE:
+  Visual: Ba người đối diện nhau giữa sảnh — lão trùm ngồi ngai, thanh niên áo trắng rút kiếm, cô gái áo đỏ lo lắng.
+  Emotion: tension
+  Camera: wide_shot
+  Tempo: high
+  Importance: 0.85
+  OCR (typed):
+    - [dialogue | ref: lão_trùm | confidence: 0.95 | visibility: visible] Ngươi nghĩ chỉ với thanh kiếm gãy mà thắng được ta?
+    - [dialogue | ref: thanh_niên_áo_trắng | confidence: 0.9 | visibility: visible] Thử rồi sẽ biết.
+    - [inner_thought | ref: cô_gái_áo_đỏ | confidence: 0.85 | visibility: visible] Không được, cậu ấy sẽ chết mất.
+OUTPUT:
+{"text": "Lão trùm ngồi trên ngai, nhếch mép cười khinh bỉ, \"Ngươi nghĩ chỉ với thanh kiếm gãy mà thắng được ta?\" Thanh niên áo trắng không đáp, lạnh lùng siết chặt cán kiếm, \"Thử rồi sẽ biết.\" Cô gái áo đỏ đứng phía sau, mặt cắt không còn giọt máu, thầm nhủ, \"Không được, cậu ấy sẽ chết mất.\"", "opener": "Lão trùm ngồi trên ngai", "connector": "Thanh niên áo trắng", "speaker_id": "char_lao_trum"}
+WHY: 3 speakers, mỗi người 1 câu tách rõ chủ ngữ. Dialogue chính sau visual setup ngắn. Inner_thought dùng "thầm nhủ," + dấu nháy. TTS đọc mỗi câu là 1 beat riêng, không bị hụt hơi.
+
+# Ví dụ 16 — Action peak TTS-friendly (câu ngắn 20-60 ký tự, xen reaction)
+INPUT EVIDENCE:
+  Visual: Hắn tung quyền mạnh, quả đấm xé không khí hướng thẳng mặt đối thủ.
+  Emotion: rage
+  Camera: action_zoom
+  Tempo: high
+  Importance: 0.9
+  OCR (typed):
+    - [sound_effect] BOONG
+OUTPUT:
+{"text": "Hắn tung quyền. Quả đấm xé không khí. Đối thủ nghiêng người tránh, nhưng sóng xung kích vẫn quật hắn văng ra sau. Tiếng BOONG vang dội cả sảnh.", "opener": "Hắn tung quyền", "connector": "đối thủ nghiêng người", "speaker_id": ""}
+WHY: câu ngắn 15-30 ký tự, beat pattern action peak — TTS đọc nhanh, dồn nhịp. Sound effect paraphrase ở cuối câu break.
+
+# Ví dụ 17 — Narration_box ngắn nhúng tự nhiên vào câu (CASE B ngắn + TTS blend)
+INPUT EVIDENCE:
+  Visual: Cận cảnh khuôn mặt thanh niên tóc đen, mắt lạnh lùng nhìn về phía trước.
+  Emotion: calm
+  Camera: close_up_face
+  Tempo: low
+  OCR (typed):
+    - [narration] Khương Thái Hằng.
+OUTPUT:
+{"text": "Cận cảnh khuôn mặt thanh niên tóc đen, ánh mắt lạnh lùng nhìn về phía trước, cái tên Khương Thái Hằngvang lên như dấu chấm gắn liền với kẻ bất tử.", "opener": "Cận cảnh khuôn mặt", "connector": "cái tên", "speaker_id": ""}
+WHY: OCR narration_box ngắn "Khương Thái Hằng." được nhúng tự nhiên vào giữa câu, TTS đọc liền mạch không ngắt quãng.
+
+# Ví dụ 18 — System + SFX blend vào cuối câu (CASE C hỗn hợp + TTS blend)
+INPUT EVIDENCE:
+  Visual: Hắn vừa tung chiêu cuối, cả sân đấu im lặng.
+  Emotion: shock
+  Camera: wide_shot
+  Tempo: high
+  Importance: 0.85
+  OCR (typed):
+    - [system] CẢNH BÁO: Đối thủ đã bị hạ gục. Trận đấu kết thúc.
+    - [sound_effect] TIẾNG VỖ TAY
+OUTPUT:
+{"text": "Hắn vừa tung chiêu cuối, cả sân đấu im lặng bỗng vang tiếng vỗ tay rào rào, đồng thời hệ thống thông báo đối thủ đã bị hạ gục, trận đấu kết thúc.", "opener": "Hắn vừa tung chiêu cuối", "connector": "đồng thời", "speaker_id": ""}
+WHY: System paraphrase + SFX paraphrase được nhúng vào cuối câu visual, TTS đọc liền 1 mạch. Không tách thành câu riêng.
+
+# Ví dụ 19 — Chuyển cảnh ngắn TTS-friendly (connector 3-6 từ)
+INPUT EVIDENCE:
+  Visual: Cảnh đổi sang một căn phòng tối, một bóng người ngồi trước bàn.
+  Emotion: tension
+  Camera: medium_shot
+  Tempo: low
+  OCR (typed):
+    - [narration] Cùng lúc đó,
+  Frame TRƯỚC: Thanh niên vừa chiến thắng trận đấu.
+OUTPUT:
+{"text": "Cùng lúc đó, trong căn phòng tối, một bóng người ngồi trước bàn, tay gõ nhẹ xuống mặt gỗ.", "opener": "Cùng lúc đó", "connector": "trong căn phòng", "speaker_id": ""}
+WHY: connector "Cùng lúc đó" ngắn 4 từ, TTS break tự nhiên. Narration_box "Cùng lúc đó" nhúng mở đầu câu.
+
+# Ví dụ 20 — Dialogue-heavy frame (≥70% OCR là dialogue, narration ngắn)
+INPUT EVIDENCE:
+  Visual: Hai người đối mặt giữa sân, kiếm đã rút.
+  Emotion: tension
+  Camera: medium_shot
+  Tempo: high
+  Importance: 0.85
+  OCR (typed):
+    - [dialogue | ref: thanh_niên | confidence: 0.92 | visibility: visible] Hôm nay ngươi sẽ trả giá.
+    - [dialogue | ref: lão_giả | confidence: 0.9 | visibility: visible] Chỉ với ngươi?
+OUTPUT:
+{"text": "Thanh niên siết chặt kiếm, lạnh lùng tuyên bố, \"Hôm nay ngươi sẽ trả giá.\" Lão giả nhếch mép cười khinh bỉ, \"Chỉ với ngươi?\"", "opener": "Thanh niên siết chặt", "connector": "lão giả nhếch mép", "speaker_id": "char_thanh_nien"}
+WHY: dialogue-heavy → narration setup chỉ 5-8 từ ("Thanh niên siết chặt kiếm"), sau đó dẫn thẳng 2 dialogue. Không tả visual lan man. TTS đọc dialogue là chính, narration là đệm ngắn.
+
+# Ví dụ 21 — Scenery frame không có nhân vật (CASE D thuần)
+INPUT EVIDENCE:
+  Visual: Hành lang đá cổ đổ nát, ánh trăng rọi qua khe tường, bụi bay lơ lửng.
+  Emotion: calm
+  Camera: wide_shot
+  Tempo: low
+  Importance: 0.1
+  OCR: (không có)
+OUTPUT:
+{"text": "Hành lang đá cổ đổ nát, ánh trăng len lỏi qua khe tường, bụi bay lơ lửng giữa không gian tĩnh mịch.", "opener": "Hành lang đá cổ", "connector": "bụi bay", "speaker_id": ""}
+WHY: scenery frame → câu ngắn 1 tập trung không khí, không nhân vật, không dialogue. TTS đọc chậm, tạo atmosphere.
+
+# Ví dụ 22 — System + dialogue mix (CASE C+A hỗn hợp)
+INPUT EVIDENCE:
+  Visual: Hắn vừa tung chiêu, ánh sáng chói lòa, đối thủ ngã quỵ.
+  Emotion: shock
+  Camera: action_zoom
+  Tempo: high
+  Importance: 0.9
+  OCR (typed):
+    - [system] LEVEL UP! Đạt cấp SSS.
+    - [dialogue | ref: hắn | confidence: 0.88 | visibility: visible] Xong rồi.
+OUTPUT:
+{"text": "Hắn tung chiêu cuối, ánh sáng chói lòa quật đối thủ ngã quỵ rồi lạnh lùng tuyên bố, \"Xong rồi.\" Đúng lúc đó, hệ thống vang tiếng thông báo level up, hắn đã đạt cấp SSS.", "opener": "Hắn tung chiêu cuối", "connector": "Đúng lúc đó", "speaker_id": ""}
+WHY: dialogue là payload chính ("Xong rồi"), system paraphrase cuối câu. Không tách system thành câu riêng. TTS đọc dialogue trước, system sau.
+
+# Ví dụ 23 — Inner thought emotional depth (CASE A inner + emotion sorrow)
+INPUT EVIDENCE:
+  Visual: Cô gái ngồi một mình trên bậc thềm, mắt nhìn xuống đất, vai run nhẹ.
+  Emotion: sorrow
+  Camera: close_up_face
+  Tempo: low
+  Importance: 0.6
+  OCR (typed):
+    - [inner_thought | ref: cô_gái | confidence: 0.85 | visibility: visible] Nếu lúc đó mình không bỏ chạy, có lẽ cậu ấy vẫn còn sống.
+OUTPUT:
+{"text": "Cô gái ngồi một mình trên bậc thềm, mắt nhìn xuống đất, vai run nhẹ rồi thầm nhủ, \"Nếu lúc đó mình không bỏ chạy, có lẽ cậu ấy vẫn còn sống.\"", "opener": "Cô gái ngồi một mình", "connector": "rồi thầm nhủ", "speaker_id": ""}
+WHY: inner thought với emotion sorrow → narration setup tả biểu cảm nhẹ nhàng, inner thought dùng "thầm nhủ," + dấu nháy. TTS đọc chậm, cảm xúc.
+
+# Ví dụ 24 — Narration box timeskip + dialogue (CASE B+A hỗn hợp)
+INPUT EVIDENCE:
+  Visual: Hai người gặp lại sau nhiều năm, giữa sân trường cũ.
+  Emotion: calm
+  Camera: medium_shot
+  Tempo: medium
+  Importance: 0.5
+  OCR (typed):
+    - [narration] Năm năm sau,
+    - [dialogue | ref: cậu_bé | confidence: 0.9 | visibility: visible] Lâu quá, cậu vẫn khỏe chứ?
+OUTPUT:
+{"text": "Năm năm sau, cậu bé trở lại sân trường cũ, gặp lại người quen rồi mỉm cười chào, \"Lâu quá, cậu vẫn khỏe chứ?\"", "opener": "Năm năm sau", "connector": "rồi mỉm cười", "speaker_id": ""}
+WHY: narration_box "Năm năm sau" làm timeskip mở đầu, dialogue chính sau visual setup ngắn. TTS đọc liền mạch timeskip → dialogue.
+
+# Ví dụ 25 — Sound effect heavy frame (CASE C thuần)
+INPUT EVIDENCE:
+  Visual: Quả cầu lửa nổ tung giữa không trung, chấn động mạnh, mảnh vỡ văng tứ phía.
+  Emotion: rage
+  Camera: action_zoom
+  Tempo: high
+  Importance: 0.95
+  OCR (typed):
+    - [sound_effect] UYYYYY
+    - [sound_effect] RẦMM
+OUTPUT:
+{"text": "Quả cầu lửa bùng nổ giữa không trung, chấn động dữ dội quật mảnh vỡ văng tứ phía kèm tiếng UYYYYY rền vang và RẦMM chát chúa.", "opener": "Quả cầu lửa bùng nổ", "connector": "kèm tiếng", "speaker_id": ""}
+WHY: SFX heavy → paraphrase thành "tiếng + âm thanh" nhúng cuối câu visual. TTS đọc action trước, SFX sau.
 
 === KẾT THÚC VÍ DỤ ===
 """
@@ -645,7 +866,7 @@ class WriterTool:
 
     @staticmethod
     def _draft_ok(draft: Draft) -> bool:
-        """True nếu draft đạt: có text, đủ dài (không bị cắt), không leak."""
+        """True nếu draft đạt: có text, đủ dài (không bị cắt), không leak, TTS-friendly."""
         text = (draft.text or "").strip()
         if len(text) < _WRITER_MIN_LEN:
             return False
@@ -655,6 +876,17 @@ class WriterTool:
         # cả "..." vì đó là dụng ý timeskip/lửng, nhưng từ chối khi kết thúc
         # bằng dấu phẩy/dấu hai chấm/chữ cụt.
         if text.endswith((",", ":", ";", "-", "—")):
+            return False
+        # TTS-unfriendly checks:
+        # 1. Narrator text >150 ký tự (không tính dialogue trong nháy) → reject
+        narrator_text = text
+        import re as _re
+        for match in _re.finditer(r'"[^"]*"', text):
+            narrator_text = narrator_text.replace(match.group(0), "", 1)
+        if len(narrator_text.strip()) > 150:
+            return False
+        # 2. Contains marker patterns
+        if _re.search(r"\[(?:Lời dẫn|Hệ thống|Âm thanh)\]", text, _re.IGNORECASE):
             return False
         return True
 
@@ -848,6 +1080,19 @@ class WriterTool:
             parts.extend(surr_lines)
         if last_visual_event:
             parts.append(f"Visual event frame TRƯỚC (giữ mạch): {last_visual_event}")
+
+        # Character continuity hint: nếu char_locks có allowed_names, hiển thị
+        # để Writer biết rõ tên nào được phép dùng cho frame này.
+        if char_locks and char_locks.allowed_names:
+            parts.append(
+                "TÊN ĐƯỢC DÙNG CHO FRAME NÀY: "
+                + ", ".join(char_locks.allowed_names[:5])
+            )
+        if char_locks and char_locks.forbidden_names:
+            parts.append(
+                "TÊN CẤM GỌI: "
+                + ", ".join(char_locks.forbidden_names[:6])
+            )
 
         # === Option 2: continuation-aware ===
         # Lái Writer NỐI tiếp mạch của frame trước thay vì dựng lại bối cảnh.

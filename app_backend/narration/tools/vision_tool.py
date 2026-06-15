@@ -159,6 +159,7 @@ Speaker attribution rules (for "dialogue" and "inner_thought" — non-narration 
   IMPORTANT & MUTABILITY RULES:
   - Nếu không biết rõ nhân vật là ai hoặc nhân vật chưa hé lộ tên thật (describe_only / cấm gọi tên), hãy dùng đại từ tự nhiên: "thanh niên", "cậu ta", "ông ta", "ông lão", "người đàn ông này", "thanh niên này", "cô ta", "bà ta", "cô gái", "bà lão", "thiếu nữ".
   - speaker_ref must reflect visible age/gender. NEVER call everyone "thanh niên".
+  - NAME TAG MATCH: Nếu có bảng tên/sheet tên đọc được sát bên nhân vật → đây là bằng chứng mạnh nhất để gán speaker_id (registry ID). Ví dụ: OCR đọc được "Lâm Động" bên cạnh nhân vật nam trẻ → speaker_id = "lam_dong" (nếu có trong registry), speaker_confidence = 0.95.
   - NHIỀU NGƯỜI NÓI TRONG 1 FRAME (MULTI-SPEAKER): Nếu có từ 2 bong bóng thoại trở lên của các người nói khác nhau, phải phân tách rạch ròi. Chỉ định đúng `speaker_id` hoặc `speaker_ref` cho từng bóng thoại. Không gom chung, không gán bừa thoại của người này cho người kia.
 - speaker_confidence: 0.0-1.0 honest estimate.
   - 0.9+: tail unambiguously touches one mouth, or visual name tag identifies them.

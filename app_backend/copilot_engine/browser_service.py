@@ -525,7 +525,11 @@ class CopilotBrowserService:
         # Playwright supports array of paths for multiple selection.
         file_input = None
         try:
-            file_input = self._page.query_selector('input[type="file"]')
+            # Sửa: Query cho tất cả input file (tránh bị query nhầm 1 cái hidden)
+            inputs = self._page.query_selector_all('input[type="file"]')
+            # Chọn input cuối cùng thường là input upload thực tế của Copilot
+            if inputs:
+                file_input = inputs[-1]
         except Exception:
             pass
 
@@ -534,7 +538,8 @@ class CopilotBrowserService:
                 # set_input_files supports list of strings for multiple files
                 file_input.set_input_files(attachment_paths)
                 logger.info("copilot_upload:set_input_files_multi_ok files_count=%s", len(attachment_paths))
-                time.sleep(2.0) # Wait a bit longer for multi-upload buffering
+                # Tăng sleep lên 3s vì batch upload ảnh cần thời gian để Copilot UI nhận diện và tạo preview
+                time.sleep(3.0) 
             except Exception as exc:
                 logger.warning("copilot_upload:set_input_files_multi_failed error=%s", exc)
                 # Fallback to single loop if batch fails
@@ -595,17 +600,33 @@ class CopilotBrowserService:
 
     def _attachment_count(self) -> int:
         selectors = [
-            'div[role="presentation"] img',
-            'div[data-testid="chat-attachment"]',
-            ".attachment-preview",
-            'button[aria-label="Remove attachment"]',
-            '[class*="attachment"]',
-            '[data-testid*="attachment"]',
+            'button[aria-label*="Remove attachment"]',
+            'button[aria-label*="Xóa tệp đính kèm"]',
+            'button[aria-label*="Delete"]',
+            '.attachment-preview',
+            '[data-testid*="chat-attachment"]',
+            'img[alt*="image"]'
         ]
-        total = 0
-        for selector in selectors:
+        
+        # Đếm số lượng nút Xóa đính kèm là cách đáng tin cậy nhất
+        for selector in selectors[:3]:
             try:
-                total += len(self._page.query_selector_all(selector))
+                elements = self._page.query_selector_all(selector)
+                if elements:
+                    # Lọc các element bị ẩn (display: none)
+                    visible_count = sum(1 for e in elements if e.is_visible())
+                    if visible_count > 0:
+                        return visible_count
+            except Exception:
+                continue
+                
+        # Fallback đếm preview
+        total = 0
+        for selector in selectors[3:]:
+            try:
+                elements = self._page.query_selector_all(selector)
+                if elements:
+                    total += sum(1 for e in elements if e.is_visible())
             except Exception:
                 continue
         return total

@@ -513,41 +513,69 @@ class CopilotBrowserService:
     def _attach_files(self, attachment_paths: list[str]) -> None:
         if not attachment_paths:
             return
-        baseline_count = self._attachment_count()
-        logger.info(
-            "copilot_upload:batch_start expected_files=%s baseline=%s files=%s",
-            len(attachment_paths),
-            baseline_count,
-            attachment_paths,
-        )
         
-        # Batch upload multi-files at once via input[type="file"]
-        # Playwright supports array of paths for multiple selection.
-        file_input = None
-        try:
-            # Sửa: Query cho tất cả input file (tránh bị query nhầm 1 cái hidden)
-            inputs = self._page.query_selector_all('input[type="file"]')
-            # Chọn input cuối cùng thường là input upload thực tế của Copilot
-            if inputs:
-                file_input = inputs[-1]
-        except Exception:
-            pass
-
-        if file_input:
+        # Tăng cường: Retry logic cho batch upload
+        max_retries = 2
+        for attempt in range(max_retries):
+            baseline_count = self._attachment_count()
+            logger.info(
+                "copilot_upload:batch_start attempt=%s expected_files=%s baseline=%s",
+                attempt + 1,
+                len(attachment_paths),
+                baseline_count,
+            )
+            
+            # Batch upload multi-files at once via input[type="file"]
+            file_input = None
             try:
-                # set_input_files supports list of strings for multiple files
-                file_input.set_input_files(attachment_paths)
-                logger.info("copilot_upload:set_input_files_multi_ok files_count=%s", len(attachment_paths))
-                # Tăng sleep lên 3s vì batch upload ảnh cần thời gian để Copilot UI nhận diện và tạo preview
-                time.sleep(3.0) 
-            except Exception as exc:
-                logger.warning("copilot_upload:set_input_files_multi_failed error=%s", exc)
-                # Fallback to single loop if batch fails
-                self._attach_files_loop(attachment_paths)
-        else:
-            self._attach_files_loop(attachment_paths)
+                inputs = self._page.query_selector_all('input[type="file"]')
+                if inputs:
+                    file_input = inputs[-1]
+            except Exception:
+                pass
 
-        self._wait_for_attachments_ready(baseline_count, expected_files=len(attachment_paths))
+            if file_input:
+                try:
+                    file_input.set_input_files(attachment_paths)
+                    logger.info("copilot_upload:set_input_files_multi_ok files_count=%s", len(attachment_paths))
+                    time.sleep(3.0) 
+                except Exception as exc:
+                    logger.warning("copilot_upload:set_input_files_multi_failed error=%s", exc)
+                    self._attach_files_loop(attachment_paths)
+            else:
+                self._attach_files_loop(attachment_paths)
+
+            # Kiểm tra sau khi upload
+            if self._wait_for_attachments_ready_fast(baseline_count, expected_files=len(attachment_paths)):
+                return
+            
+            logger.warning("copilot_upload:batch_failed_or_incomplete attempt=%s", attempt + 1)
+            # Thử lại: Reload trang trước khi thử lần 2
+            self._recover_page()
+            
+        raise CopilotBrowserError(f"Copilot upload file thất bại sau {max_retries} lần thử.")
+
+    def _wait_for_attachments_ready_fast(self, baseline_count: int = 0, expected_files: int = 1) -> bool:
+        """Trả về True nếu sẵn sàng, False nếu timeout/thiếu ảnh."""
+        deadline = time.time() + 15
+        target_count = baseline_count + expected_files
+        while time.time() < deadline:
+            try:
+                busy = bool(self._page.evaluate("""
+                    () => {
+                        const text = document.body?.innerText?.toLowerCase?.() || '';
+                        return text.includes('uploading') || text.includes('attaching') || text.includes('đang tải');
+                    }
+                    """))
+                current_count = self._attachment_count()
+                
+                # Check đủ ảnh VÀ nút send sẵn sàng VÀ không busy
+                if current_count >= target_count and self._send_button_ready() and not busy:
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.5)
+        return False
 
     def _attach_files_loop(self, attachment_paths: list[str]) -> None:
         for index, path in enumerate(attachment_paths, start=1):
@@ -632,6 +660,11 @@ class CopilotBrowserService:
         return total
 
     def _wait_for_attachments_ready(self, baseline_count: int = 0, expected_files: int = 1) -> None:
+        if self._wait_for_attachments_ready_fast(baseline_count, expected_files):
+            return
+        raise CopilotBrowserError(f"Copilot upload file chưa sẵn sàng.")
+
+    def _wait_for_attachments_ready_fast(self, baseline_count: int = 0, expected_files: int = 1) -> bool:
         deadline = time.time() + (30 if expected_files > 1 else 12)
         target_count = baseline_count + expected_files
         while time.time() < deadline:
@@ -655,13 +688,13 @@ class CopilotBrowserService:
                         baseline_count,
                         current_count,
                     )
-                    return
+                    return True
                 
                 logger.info(f"copilot_upload_wait: count={current_count}/{target_count}, busy={busy}")
             except Exception as exc:
                 logger.warning("copilot_upload_wait:check_failed error=%s", exc)
             time.sleep(0.5)
-        raise CopilotBrowserError(f"Copilot upload file chưa sẵn sàng sau {deadline - time.time() + 30} giây.")
+        return False
 
     def _send_button_ready(self) -> bool:
         try:

@@ -191,20 +191,17 @@ CASE A — OCR có dialogue/inner_thought (có người nói thật):
        trắng cũng siết chặt thanh kiếm gãy với ánh mắt đầy quyết tâm..."
 
 CASE B — OCR là narration_box (lời dẫn của tác giả, không có dialogue):
-  → QUY TẮC "KỂ CHUYỆN, KHÔNG ĐỌC CHỮ": Narration_box thường là giọng của tác giả, nếu bạn cứ "đọc nguyên văn" hoặc dùng kiểu "Tác giả kể lại rằng...", "Dòng chữ hiện lên..." thì video sẽ rất cứng và giống máy đọc.
-  → BẠN PHẢI PARAPHRASE (DỊCH MƯỢT LẠI) thành câu kể của NARRATOR, nhúng tự nhiên vào hành động. KHÔNG đọc nguyên xi nếu nó làm gãy nhịp.
+  → QUY TẮC CỐT LÕI: PHẢI GIỮ NGUYÊN VĂN 100% NỘI DUNG CHỮ TRONG OCR. Tuyệt đối không được tóm tắt, không paraphrase, không thay đổi thuật ngữ hay cắt xén ý của tác giả.
+  → CHỐNG KỂ LÊ THÊ 2 LỚP: Tuyệt đối cấm dùng các từ dẫn như "Dòng chữ hiện lên", "Tác giả kể lại rằng", "Câu chuyện kể rằng", "Có dòng chữ". Cách này làm video bị cứng và giống máy đọc.
+  → CÁCH LÀM ĐÚNG: Tả visual CỰC NGẮN (4-10 từ) ở đầu câu, sau đó NỐI TRỰC TIẾP với nguyên văn OCR.
   → NGẮN (≤ 50 ký tự VD "Khương Thái Hằng.", "Sau ba năm,"):
-      Polish vào câu narrator dẫn 4-12 từ bối cảnh quanh nó.
-      BẮT BUỘC giữ các danh từ riêng/thuật ngữ chính — KHÔNG paraphrase thành "một cái tên hiện lên".
-      ✓ ĐÚNG: "Cận cảnh khuôn mặt hắn nhếch mép cười, cái tên Khương Thái Hằng hiện lên đầy ám ảnh."
-      ✗ SAI: "Dòng chữ Khương Thái Hằng hiện ra." (Quá cứng, giống máy đọc).
-  → DÀI (≥ 80 ký tự):
-      Paraphrase lại cho gọn và tự nhiên, lấy ý chính, KHÔNG giữ nguyên nếu nó dài lê thê làm mất nhịp.
-      Chuyển đổi thành giọng kể của bạn: "Câu chuyện kể rằng..." / "Hóa ra..." / "Thì ra...".
-      ✓ ĐÚNG: "Hóa ra, hắn chỉ dựa vào ma pháp cấp thấp nhất là Tử Linh Thuật để leo lên vị trí thợ săn cấp SSS."
-      ✗ SAI: "Có dòng chữ kể rằng: Hắn chỉ dựa vào ma pháp cấp thấp nhất Tử Linh Thuật, đã trở thành thợ săn cấp SSS." (Lỗi kể 2 lớp).
-  → DÀI NHƯNG THIẾU (≥ 50 ký tự, chưa đủ ý):
-      Viết lại gọn, bám visual, GIỮ NGUYÊN thuật ngữ chính và toàn bộ ý plot, nối thêm connector để mạch không đứt.
+      ✓ ĐÚNG: "Cận cảnh khuôn mặt hắn nhếch mép cười, Khương Thái Hằng." (Đọc thẳng chữ Khương Thái Hằng).
+      ✗ SAI: "Dòng chữ Khương Thái Hằng hiện ra." / "Một cái tên hiện lên trong tâm trí."
+  → DÀI (≥ 50 ký tự):
+      BẮT BUỘC GIỮ NGUYÊN VĂN CẢ ĐOẠN OCR. Chỉ thêm 1 cụm visual setup 4-10 từ ở đầu để có bối cảnh hình ảnh.
+      ✓ ĐÚNG: "Trong lúc khói bụi mù mịt, hắn chỉ dựa vào ma pháp cấp thấp nhất là Tử Linh Thuật đã trở thành thợ săn cấp SSS." (Giữ nguyên xi câu của OCR, chỉ thêm "Trong lúc khói bụi mù mịt,")
+      ✗ SAI: "Có dòng chữ kể rằng: Hắn chỉ dựa vào ma pháp..." (Lỗi kể 2 lớp).
+      ✗ SAI: "Hắn dùng phép Tử Linh để leo rank SSS." (Lỗi tóm tắt, tự ý rút gọn OCR của tác giả).
 
 CASE C — OCR là system / sound_effect (không có dialogue, không có narration_box):
   → System: paraphrase thành câu narrator dẫn, KHÔNG để chữ "Hệ thống" trừ khi nội dung thật sự là thông báo game.

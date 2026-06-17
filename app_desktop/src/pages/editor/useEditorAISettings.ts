@@ -244,7 +244,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }));
   }
 
-  // Per-site model picker (scene_plan/writer/critic/repair). Empty string =
+  // Per-site model picker (vision/summary/writer). Empty string =
   // "Dùng Model chính" — backend adapter falls back to runtime main_model.
   function handleCallProfileModelChange(site: NarrationCallSite, model: string) {
     setAiSettings((current) => {

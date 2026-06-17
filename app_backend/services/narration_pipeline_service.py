@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from app_backend.events.hub import EventHub
-from app_backend.narration.engine_builder import build_agent, build_chat_router
+from app_backend.narration.engine_builder import build_chat_router, build_pipeline
 from app_backend.story_brain.builder import WikiBuilder
 from app_backend.story_brain.store import StoryBrainStore
 from app_backend.narration.models import FrameRef
@@ -76,7 +76,7 @@ class NarrationPipelineService:
         ):
             self._project_service.clear_generated_frame_texts(0)
 
-        agent = build_agent(
+        pipeline = build_pipeline(
             project_service=self._project_service,
             event_hub=self._event_hub,
             project_dir=self._get_project_dir(),
@@ -88,23 +88,10 @@ class NarrationPipelineService:
         def _persist(result: Any) -> None:
             frame_index = int(result.frame_index)
             if callable(save_fn):
-                # data[i][2] = đoạn text liền mạch (vừa UI vừa TTS).
                 save_fn(frame_index, result.narration_text)
-            # data[i][3] (ocr cũ) — deprecated. Sau refactor 1-trường,
-            # raw OCR chỉ còn ý nghĩa audit/debug và được lưu trong
-            # pipeline_state.ocr_raw_typed. UI editor sẽ ẩn cột này
-            # mặc định và expose qua toggle "Audit". KHÔNG ghi đè
-            # field cũ ở đây để run cũ migrate dần — chỉ ghi bản raw
-            # khi save_ocr_fn còn nhận signature.
             if callable(save_ocr_fn):
-                # Để frontend biết cột "OCR" đã không còn là output
-                # chính, set rỗng. UI sẽ đọc audit data từ
-                # pipeline_state.ocr_raw_typed.
                 save_ocr_fn(frame_index, "")
             if callable(save_meta_fn):
-                # Snapshot evidence + critic info for audit/debug. Frontend
-                # editor có thể hiển thị "score 6.5 vì <issue>" mà không cần
-                # replay run.
                 meta = {
                     "scene_id": getattr(result, "scene_id", "") or "",
                     "scene_purpose": getattr(result, "scene_purpose", "") or "",
@@ -116,8 +103,6 @@ class NarrationPipelineService:
                     "importance_score": float(getattr(result, "importance_score", 0.0) or 0.0),
                     "scene_tension": float(getattr(result, "scene_tension", 0.0) or 0.0),
                     "vision_confidence": float(getattr(result, "vision_confidence", 0.0) or 0.0),
-                    # Raw OCR đã phân loại từ Vision, lưu cho audit. UI ẩn
-                    # mặc định, hiện qua toggle "Audit" — không ghép vào TTS.
                     "ocr_raw_typed": list(getattr(result, "ocr_raw_typed", []) or []),
                     "characters_visible": list(getattr(result, "characters_visible", []) or []),
                     "unmatched_candidates": list(getattr(result, "unmatched_candidates", []) or []),
@@ -130,18 +115,20 @@ class NarrationPipelineService:
                 }
                 save_meta_fn(frame_index, meta)
 
-        results = await agent.run(
+        results = await pipeline.run(
             self._to_frame_refs(frames),
-            on_frame=_persist,
+            force=force,
+            start_frame_index=start_frame_index,
             cancel_check=cancel_check,
-            job_id=job_id,
+            job_id=job_id or "",
             on_progress=on_progress,
+            persist_callback=_persist,
         )
         narrations = [r.narration_text for r in results]
         cancelled = bool(cancel_check and cancel_check())
         status = "cancelled" if cancelled and len(results) < len(frames) else "completed"
 
-        # Story Brain: WikiBuilder consolidate sau run (auto-extract chars + summary)
+        # Story Brain: WikiBuilder consolidate sau run
         if status == "completed" and results:
             try:
                 story_ctx = getattr(self._project_service.manager, "get_story_context", lambda: {})()

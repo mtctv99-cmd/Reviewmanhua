@@ -83,11 +83,9 @@ Các khối quan trọng ở backend:
 
 - `api/routes/`: REST API cho bootstrap, projects, pipeline, jobs, settings, download/crop, story, memory, assets, events, tts, tools, system, health.
 - `services/`: business logic cấp ứng dụng. Điểm trung tâm là `ServiceContainer` (`app_backend/services/service_container.py`) tạo singleton cho `ProjectService`, `NarrationPipelineService`, `DownloadCropService`, `DownloadSeriesService`, `JobManager`, `EventHub`, `TtsService`, `RenderVideoService`, `SystemCapabilitiesService`. `StoryContextService` được expose qua `@property` (lazy/per-call construction).
-- `core/`: domain models, settings, project manager (`project_manager.py`, `project_state_manager.py`), story context (`story_context_service.py`, `story_bible_service.py`), logger, ports.
-- `adapters/`: AI adapters OpenAI-compatible và persistence adapters (bao gồm `StoryContextSQLiteAdapter`).
-- `copilot_engine/`: browser-driven Microsoft Copilot client (`CopilotEngine` + `BuiltinCopilotClient`). Mỗi role có user_data_dir riêng dưới `copilot-roles/<role>/`. Trong narration v3, Copilot là vision tool fallback (provider OpenAI-compatible là chính).
-- `jobs/` + `events/`: background job execution và SSE event streaming.
-- `narration/`: narration engine v3 (NarrationAgent + tools). `agent.py` là orchestrator hybrid loop, `tools/{scene_planner,vision_tool,rag_tool,character_tool,writer_tool,critic_tool}.py` là các tool, `ai/{chat_port,router,call_profile,settings_resolver,chat_adapters}.py` là tầng LLM. `engine_builder.py` ráp ChatRouter + tools + agent từ settings; `events.py` giữ tên event SSE legacy để frontend không đổi.
+- `core/`: domain models, settings, project manager (`project_manager.py`, `project_state_manager.py`), story context (`story_context_service.py`), logger, ports.
+- `adapters/ai/`: OpenAI-compatible adapter và embedding factory. `StoryContextSQLiteAdapter` nằm trong `core/adapters/story_db.py`.
+- `narration/`: pipeline 3 trạm streaming. `pipeline.py` là orchestrator, `vision_stream.py` (Trạm 1 — VisionAnalyzer), `context_builder.py` (Trăm 2 — scene grouping + summary), `scriptwriter.py` (Trạm 3 — viết narration). Bên cạnh đó: `character_bible.py` (bộ nhớ nhân vật), `chapter_context.py` (3-tier memory xuyên chapter), `scene_detector.py` (histogram boundary), `consistency_check.py` (verify tên nhất quán). Tầng LLM: `ai/{chat_port,router,call_profile,settings_resolver,chat_adapters}.py`. `engine_builder.py` ráp pipeline từ settings.
 
 ### Frontend/backend interaction
 
@@ -115,12 +113,13 @@ Các điểm cần nhớ:
 
 ### AI pipeline
 
-- `NarrationPipelineService` (`app_backend/services/narration_pipeline_service.py`) là cổng duy nhất cho run frame/batch. Nó gọi `NarrationAgent` v3; luồng V→S→W legacy đã bị xóa.
-- Kiến trúc hiện tại là agent hybrid: `ScenePlanner` gom scene (≤5 frame), `VisionTool` phân tích multi-image, `RagTool` truy hồi context per-scene, `CharacterTool` khóa tên gọi, `WriterTool` sinh 1 câu TTS-friendly, `CriticTool` chấm/sửa theo vòng lặp đến ngưỡng điểm.
-- Provider OpenAI-compatible là backend chính cho scene/writer/critic/repair. Vision mặc định dùng Copilot (đọc ảnh/name tag tốt, miễn phí, multi-image), fallback sang provider nếu Copilot lỗi. Cấu hình ở `ai/settings_json.narration_engine_v3.call_profiles`.
-- Benchmark đã verify trên 20 frame thật của `Luân Hồi Của Bất Tử Vương`: provider `http://localhost:20128/v1`, model `cx/gpt-5.4`, score model `cx/gpt-5.4-mini`, avg 7.90/10, needs_review=0, ~29.7s/frame.
-- SSE vẫn dùng tên event cũ (`streaming_pipeline.frame.completed`, `streaming_pipeline.batch.stage_changed`, `streaming_pipeline.pool.paused`) để frontend không cần đổi.
-- Khi debug pipeline, kiểm tra runtime settings `narration_engine_v3`, provider/Copilot availability, project state, job progress, và SSE update thay vì tìm code `streaming_pipeline` cũ.
+- `NarrationPipelineService` (`app_backend/services/narration_pipeline_service.py`) là cổng duy nhất cho run frame/batch. Nó gọi `NarrationPipeline` (3 trạm streaming).
+- Kiến trúc 3 trạm:
+  - **Trạm 1 — VisionAnalyzer** (`vision_stream.py`): phân tích 2 frame (N-1, N) với Character Bible context. Output JSON có reasoning.
+  - **Trạm 2 — ContextBuilder** (`context_builder.py`): gom frame thành scene (~10 frame hoặc histogram boundary), update Character Bible, summary scene (optional LLM).
+  - **Trạm 3 — Scriptwriter** (`scriptwriter.py`): viết 1 câu narration drama TTS-friendly với scene context + energy hint + self-review tích hợp.
+- Provider OpenAI-compatible là backend chính. Vision mặc định dùng Copilot, fallback sang provider. Cấu hình ở `ai/settings_json.narration_engine_v3.call_profiles` (3 sites: vision, summary, writer).
+- SSE events: `pipeline.frame.progress`, `pipeline.frame.completed`, `pipeline.batch.completed`. Job progress qua `job.updated`.
 
 ### Jobs + realtime events
 
@@ -292,9 +291,11 @@ Khi cần hiểu hành vi thực tế, ưu tiên đọc các file này trước:
 - `app_backend/server_entry.py`
 - `app_backend/services/service_container.py`
 - `app_backend/services/narration_pipeline_service.py`
-- `app_backend/narration/agent.py`
+- `app_backend/narration/pipeline.py`
 - `app_backend/narration/engine_builder.py`
-- `app_backend/narration/tools/`
+- `app_backend/narration/vision_stream.py`
+- `app_backend/narration/context_builder.py`
+- `app_backend/narration/scriptwriter.py`
 - `app_backend/jobs/manager.py`
 - `app_backend/api/routes/bootstrap.py`
 - `app_backend/api/routes/events.py`

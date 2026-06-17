@@ -1,0 +1,248 @@
+"""Character Bible (Tầng 3) — persistent long-term memory across the chapter.
+
+Manages character identity, naming unlock state, relationships, and
+visual descriptors. Bridges Story Brain (DB) with the streaming pipeline.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from app_backend.narration.models import CharacterBibleEntry
+
+logger = logging.getLogger("MKStudio.Narration.CharacterBible")
+
+
+class CharacterBible:
+    """Multi-tier character memory.
+
+    Tầng 3a — Global: ID + canonical_name + unlocked + role (from Story Brain)
+    Tầng 3b — Scene-local: descriptors, relationship, last_seen_frame
+    Tầng 3c — Lock/unlock: auto-unlock when OCR speaks the canonical name
+    """
+
+    def __init__(self, story_context_service: Any = None, story_id: str = ""):
+        self._entries: dict[str, CharacterBibleEntry] = {}
+        self._story_context_service = story_context_service
+        self._story_id = story_id
+        self._frame_counter = 0
+
+    # ── load / seed ──────────────────────────────────────────────
+
+    def load_from_story_brain(self, story_id: str | None = None) -> None:
+        """Seed the bible from Story Brain DB characters."""
+        sid = story_id or self._story_id
+        if not sid or not self._story_context_service:
+            logger.info("No story_id or context_service — empty bible")
+            return
+        try:
+            from app_backend.story_brain.store import StoryBrainStore
+
+            store = StoryBrainStore(self._story_context_service)
+            chars = store.list_characters(sid)
+            for c in chars:
+                entry = CharacterBibleEntry(
+                    character_id=c.character_id,
+                    display_name=c.canonical_name,
+                    canonical_name=c.canonical_name,
+                    visual_descriptors=list(c.visual_descriptors) if c.visual_descriptors else [],
+                    role=c.role,
+                    unlocked=False,
+                    aliases=list(c.aliases) if c.aliases else [],
+                )
+                self._entries[c.character_id] = entry
+            logger.info("Loaded %d characters from Story Brain", len(self._entries))
+            if self._entries:
+                return
+        except Exception as exc:
+            logger.warning("Failed to load from Story Brain: %s", exc)
+
+    def load_from_project_settings(self, project_service: Any) -> None:
+        """Fallback: load legacy story_bible from project settings."""
+        if self._entries:
+            return
+        try:
+            from app_backend.core.settings import Settings
+            pipeline = project_service.get_pipeline_settings() if hasattr(project_service, "get_pipeline_settings") else {}
+            gen = pipeline.get("generator") if isinstance(pipeline, dict) else {}
+            bible = gen.get("story_bible") if isinstance(gen, dict) else {}
+            policy = bible.get("xung_ho_policy") or {}
+
+            mapping = {
+                "protagonist_male": ("Nam chính", "main"),
+                "protagonist_female": ("Nữ chính", "main"),
+                "antagonist": ("Phản diện", "antagonist"),
+            }
+            for k, (disp, role) in mapping.items():
+                names = policy.get(k) or []
+                if names and isinstance(names, list) and str(names[0]).strip():
+                    primary = str(names[0]).strip()
+                    entry = CharacterBibleEntry(
+                        character_id=f"legacy_{k}",
+                        display_name=disp,
+                        canonical_name=primary,
+                        visual_descriptors=[f"vai_tro: {role}"],
+                        role=role,
+                        unlocked=True,
+                    )
+                    self._entries[entry.character_id] = entry
+            if self._entries:
+                logger.info("Loaded %d characters from project settings (legacy)", len(self._entries))
+        except Exception as exc:
+            logger.warning("Failed to load from project settings: %s", exc)
+
+    def seed_from_registry(self, registry: dict[str, Any]) -> None:
+        """Seed from legacy character registry dict."""
+        for char_id, info in registry.items():
+            entry = CharacterBibleEntry(
+                character_id=char_id,
+                display_name=info.get("display_name", ""),
+                canonical_name=info.get("name", ""),
+                visual_descriptors=info.get("visual_descriptors", []),
+                role=info.get("role", ""),
+                unlocked=info.get("usage_rule", "neutral_ref") == "can_name",
+            )
+            self._entries[char_id] = entry
+
+    # ── lookup ───────────────────────────────────────────────────
+
+    def get(self, character_id: str) -> CharacterBibleEntry | None:
+        return self._entries.get(character_id)
+
+    def get_by_name(self, name: str) -> CharacterBibleEntry | None:
+        name_lower = name.lower().strip()
+        for entry in self._entries.values():
+            if entry.canonical_name.lower() == name_lower:
+                return entry
+            if name_lower in [a.lower() for a in entry.aliases]:
+                return entry
+        return None
+
+    def all_entries(self) -> list[CharacterBibleEntry]:
+        return list(self._entries.values())
+
+    # ── mutations ────────────────────────────────────────────────
+
+    def upsert(self, entry: CharacterBibleEntry) -> None:
+        self._entries[entry.character_id] = entry
+
+    def update_seen(self, character_id: str, frame_index: int) -> None:
+        entry = self._entries.get(character_id)
+        if entry:
+            entry.last_seen_frame = max(entry.last_seen_frame, frame_index)
+
+    def unlock_name(self, character_id: str, frame_index: int) -> None:
+        entry = self._entries.get(character_id)
+        if entry and not entry.unlocked:
+            entry.unlocked = True
+            entry.unlock_frame = frame_index
+            logger.info(
+                "Unlocked '%s' (frame %d)", entry.canonical_name, frame_index
+            )
+
+    def try_unlock_from_ocr(self, ocr_texts: list[str], frame_index: int) -> list[str]:
+        """Scan OCR text for canonical names — auto-unlock if found."""
+        unlocked: list[str] = []
+        for entry in self._entries.values():
+            if entry.unlocked:
+                continue
+            names_to_check = [entry.canonical_name] + entry.aliases
+            for ocr in ocr_texts:
+                ocr_lower = ocr.lower()
+                for name in names_to_check:
+                    if name and name.lower() in ocr_lower:
+                        self.unlock_name(entry.character_id, frame_index)
+                        unlocked.append(entry.canonical_name)
+                        break
+        return unlocked
+
+    def add_character(
+        self,
+        character_id: str,
+        canonical_name: str,
+        visual_descriptors: list[str] | None = None,
+        role: str = "",
+    ) -> CharacterBibleEntry:
+        entry = CharacterBibleEntry(
+            character_id=character_id,
+            display_name=canonical_name,
+            canonical_name=canonical_name,
+            visual_descriptors=visual_descriptors or [],
+            role=role,
+            unlocked=False,
+        )
+        self._entries[character_id] = entry
+        return entry
+
+    # ── context rendering ────────────────────────────────────────
+
+    def render_for_vision(self) -> str:
+        """Build character context block for Vision prompt."""
+        lines = ["=== NHÂN VẬT TRONG TRUYỆN ==="]
+        for entry in self._entries.values():
+            desc = ", ".join(entry.visual_descriptors[:3]) if entry.visual_descriptors else "?"
+            status = "đã biết tên" if entry.unlocked else "chưa rõ tên"
+            line = f"- {entry.character_id}: {desc} ({status})"
+            if entry.relationship:
+                line += f" — {entry.relationship}"
+            lines.append(line)
+        return "\n".join(lines)
+
+    def render_for_writer(self) -> str:
+        """Build character context block for Writer prompt (Hán Việt names)."""
+        lines = ["=== NHÂN VẬT HOẠT ĐỘNG (gọi được tên nếu có ✓) ==="]
+        active = [e for e in self._entries.values() if e.last_seen_frame >= 0]
+        if not active:
+            lines.append("  (chưa có nhân vật nào được xác nhận)")
+        for entry in active:
+            status = "✓" if entry.unlocked else "✗"
+            name = entry.canonical_name if entry.unlocked else entry.display_name
+            line = f"  {status} {name}"
+            if entry.visual_descriptors:
+                line += f" ({', '.join(entry.visual_descriptors[:2])})"
+            if entry.role:
+                line += f" — {entry.role}"
+            lines.append(line)
+        return "\n".join(lines)
+
+    def get_active_characters(self, window: int = 20) -> list[CharacterBibleEntry]:
+        """Characters seen in the last N frames."""
+        threshold = self._frame_counter - window
+        return [e for e in self._entries.values() if e.last_seen_frame >= threshold]
+
+    # ── persistence (simple JSON) ────────────────────────────────
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            char_id: {
+                "character_id": e.character_id,
+                "display_name": e.display_name,
+                "canonical_name": e.canonical_name,
+                "visual_descriptors": e.visual_descriptors,
+                "role": e.role,
+                "unlocked": e.unlocked,
+                "unlock_frame": e.unlock_frame,
+                "last_seen_frame": e.last_seen_frame,
+                "relationship": e.relationship,
+                "aliases": e.aliases,
+                "confidence": e.confidence,
+            }
+            for char_id, e in self._entries.items()
+        }
+
+    def load_from_dict(self, data: dict[str, Any]) -> None:
+        for char_id, d in data.items():
+            self._entries[char_id] = CharacterBibleEntry(
+                character_id=d.get("character_id", char_id),
+                display_name=d.get("display_name", ""),
+                canonical_name=d.get("canonical_name", ""),
+                visual_descriptors=d.get("visual_descriptors", []),
+                role=d.get("role", ""),
+                unlocked=d.get("unlocked", False),
+                unlock_frame=d.get("unlock_frame", -1),
+                last_seen_frame=d.get("last_seen_frame", -1),
+                relationship=d.get("relationship", ""),
+                aliases=d.get("aliases", []),
+                confidence=d.get("confidence", 0.0),
+            )

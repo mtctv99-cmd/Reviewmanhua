@@ -7,6 +7,7 @@ import {
   RenderProfileBackground,
   RenderProfileLogo,
   RenderProfileOutput,
+  RenderProfilePlayback,
   RenderProfileSubtitle,
   RenderProfileAspect,
   RenderProfileTransition,
@@ -25,7 +26,8 @@ type Action =
   | { type: "patchLogo"; key: keyof RenderProfileLogo; value: any }
   | { type: "patchOutput"; key: keyof RenderProfileOutput; value: any }
   | { type: "patchSubtitle"; key: keyof RenderProfileSubtitle; value: any }
-  | { type: "patchAspect"; key: keyof RenderProfileAspect; value: any };
+  | { type: "patchAspect"; key: keyof RenderProfileAspect; value: any }
+  | { type: "patchPlayback"; key: keyof RenderProfilePlayback; value: number };
 
 function reducer(state: RenderProfile, action: Action): RenderProfile {
   switch (action.type) {
@@ -60,6 +62,8 @@ function reducer(state: RenderProfile, action: Action): RenderProfile {
       return { ...state, subtitle: { ...state.subtitle, [action.key]: action.value } };
     case "patchAspect":
       return { ...state, aspect: { ...state.aspect, [action.key]: action.value } };
+    case "patchPlayback":
+      return { ...state, playback: { ...state.playback, [action.key]: action.value } };
     default:
       return state;
   }
@@ -99,6 +103,10 @@ export type RenderProfileStore = {
     key: K,
     value: RenderProfileAspect[K],
   ) => void;
+  setPlaybackField: <K extends keyof RenderProfilePlayback>(
+    key: K,
+    value: RenderProfilePlayback[K],
+  ) => void;
 };
 
 export function useRenderProfileStore(): RenderProfileStore {
@@ -126,6 +134,8 @@ export function useRenderProfileStore(): RenderProfileStore {
         dispatch({ type: "patchSubtitle", key, value }),
       setAspectField: (key: keyof RenderProfileAspect, value: unknown) =>
         dispatch({ type: "patchAspect", key, value }),
+      setPlaybackField: (key: keyof RenderProfilePlayback, value: number) =>
+        dispatch({ type: "patchPlayback", key, value }),
     }),
     [],
   );

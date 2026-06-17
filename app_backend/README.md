@@ -42,19 +42,21 @@ FastAPI backend for MK Studio.
 
 ### Core Services
 - **ProjectService** - Project lifecycle management
-- **PipelineService** - Frame processing pipeline orchestration
+- **NarrationPipelineService** - 3-station streaming narration pipeline orchestration
 - **DownloadCropService** - Download and crop workflow management
 - **TtsService** - Per-frame TTS generation with existing-audio resume
 - **RenderVideoService** - Video rendering with bundled ffmpeg support
 
 ### AI Services
-- **StoryAgentRuntime** - Runtime for current frame writing workflow, project memory/RAG, identity sheet, continuity context, and per-frame output generation
+- **NarrationPipeline** - 3-station streaming: VisionAnalyzer → ContextBuilder → Scriptwriter
+- **CharacterBible** - Cross-chapter character memory with lock/unlock from OCR
+- **ChapterContext** - 3-tier living memory (long-term summary, short-term FrameStore, preview)
 - **OpenAICompatibleAdapter** - Unified interface for OpenAI-compatible providers
 
 ### Infrastructure
 - **EventHub** - Real-time event streaming (SSE)
 - **JobManager** - Background job queuing and execution
-- **StoryContextSQLiteAdapter** - Persistent story context storage
+- **StoryContextSQLiteAdapter** - Persistent story context storage (in `core/adapters/story_db.py`)
 
 ## Testing
 
@@ -68,7 +70,7 @@ Common focused groups:
 
 ```powershell
 python -m pytest tests\test_render_video_service.py tests\test_tts_soft_truncate.py -q
-python -m pytest tests\test_story_agent_narration.py tests\test_story_agent_runtime_retry.py -q
+python -m pytest tests\test_narration_chat_router.py tests\test_narration_settings_resolver.py -q
 ```
 
 ## Performance

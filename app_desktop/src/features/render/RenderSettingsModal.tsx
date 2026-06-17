@@ -20,6 +20,7 @@ import { IntroOutroTab } from "./tabs/IntroOutroTab";
 import { LogoTab } from "./tabs/LogoTab";
 import { MidrollTab } from "./tabs/MidrollTab";
 import { OutputTab } from "./tabs/OutputTab";
+import { PlaybackTab } from "./tabs/PlaybackTab";
 import { SubtitleTab } from "./tabs/SubtitleTab";
 import { TabBadge } from "./tabs/TabBadge";
 import { TransitionTab } from "./tabs/TransitionTab";
@@ -47,6 +48,7 @@ type TabId =
   | "transition"
   | "logo"
   | "output"
+  | "playback"
   | "subtitle"
   | "aspect"
   | "intro_outro"
@@ -68,6 +70,7 @@ const TABS: TabSpec[] = [
   { id: "transition", label: "Chuyển cảnh", description: "Hiệu ứng chuyển giữa các frame", phase: 1 },
   { id: "logo", label: "Logo", description: "Overlay logo: vị trí, kích thước", phase: 1 },
   { id: "output", label: "Xuất", description: "Độ phân giải, FPS, chất lượng", phase: 1 },
+  { id: "playback", label: "Tốc độ", description: "Tốc độ phát video final", phase: 1 },
   { id: "subtitle", label: "Phụ đề", description: "Phụ đề tự động (đang phát triển)", phase: 2 },
   { id: "aspect", label: "Tỉ lệ", description: "Tỉ lệ khung hình khác (đang phát triển)", phase: 2 },
   { id: "intro_outro", label: "Intro/Outro", description: "Intro / Outro (đang phát triển)", phase: 3 },
@@ -134,6 +137,8 @@ function TabContent({
       return <LogoTab store={store} />;
     case "output":
       return <OutputTab store={store} />;
+    case "playback":
+      return <PlaybackTab store={store} />;
     case "subtitle":
       return <SubtitleTab store={store} />;
     case "aspect":

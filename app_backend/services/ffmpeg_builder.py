@@ -439,6 +439,46 @@ def _apply_logo_overlay(
     _run_ffmpeg_with_cpu_fallback(args, ffmpeg_bin)
 
 
+def _apply_speed(
+    ffmpeg_bin: str,
+    video_in: Path,
+    out_mp4: Path,
+    speed: float,
+) -> None:
+    """Thay doi toc do video: setpts cho video, atempo cho audio."""
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    speed = max(0.5, min(2.0, float(speed)))
+    if abs(speed - 1.0) < 0.01:
+        import shutil
+        shutil.copy2(str(video_in), str(out_mp4))
+        return
+    # atempo chi ho tro 0.5-100.0; neu < 0.5 can chain nhieu lan
+    # o day speed range la 0.5-2.0 nen 1 lan la du
+    filt = (
+        "[0:v]setpts=PTS/%f[vout];"
+        "[0:a]atempo=%f[aout]"
+    ) % (speed, speed)
+    args = [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        str(video_in),
+        "-filter_complex",
+        filt,
+        "-map",
+        "[vout]",
+        "-map",
+        "[aout]",
+        *video_encode_cli_args(ffmpeg_bin),
+        *_video_compat_args(),
+        *_audio_compat_args(),
+        "-movflags",
+        "+faststart",
+        str(out_mp4),
+    ]
+    _run_ffmpeg_with_cpu_fallback(args, ffmpeg_bin)
+
+
 def _extract_video_frame(ffmpeg_bin: str, video_path: Path, out_png: Path) -> None:
     out_png.parent.mkdir(parents=True, exist_ok=True)
     args = [

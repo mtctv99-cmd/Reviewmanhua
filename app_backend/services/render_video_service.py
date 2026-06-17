@@ -16,6 +16,7 @@ from app_backend.services.ffmpeg_builder import (
     OUT_W,
     XFADE_SEC,
     _apply_logo_overlay,
+    _apply_speed,
     _build_segment_blur_contain,
     _concat_simple,
     _concat_xfade_acrossfade,
@@ -165,6 +166,8 @@ class RenderVideoService:
             audio_block = resolved_profile.get("audio") or {}
             animation_block = resolved_profile.get("animation") or {}
             logo_block = resolved_profile.get("logo") or {}
+            playback_block = resolved_profile.get("playback") or {}
+            playback_speed = float(playback_block.get("speed") or 1.0)
             frame_silence_seconds = float(
                 audio_block.get("frame_silence_seconds") or DEFAULT_FRAME_SILENCE_SECONDS
             )
@@ -379,6 +382,13 @@ class RenderVideoService:
                     await asyncio.to_thread(_apply_logo_overlay, ffmpeg, out_file, Path(lp), tmp_logo, str(logo_block.get("position") or "br"), int(logo_block.get("margin_px") or 16), float(logo_block.get("max_width_pct") or 12.0))
                     out_file.unlink()
                     tmp_logo.rename(out_file)
+
+            if abs(playback_speed - 1.0) >= 0.01:
+                prog("Đang điều chỉnh tốc độ video…", 95, {"phase": "render_speed", "stage": "ffmpeg_speed"})
+                tmp_speed = out_file.with_suffix(".tmp_speed.mp4")
+                await asyncio.to_thread(_apply_speed, ffmpeg, out_file, tmp_speed, playback_speed)
+                out_file.unlink()
+                tmp_speed.rename(out_file)
 
             rel = out_file.resolve().relative_to(project_root).as_posix()
             state_manager.complete_render(render_id, rel, out_file.stat().st_size, 0.0)

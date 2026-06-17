@@ -6,6 +6,7 @@ set "DESKTOP_DIR=%ROOT%app_desktop"
 set "PYTHON_CMD="
 set "NPM_CMD=npm.cmd"
 set "PYTHONHASHSEED=0"
+set "PYTHONIOENCODING=utf-8"
 
 if /I "%~1"=="help" goto :help
 if /I "%~1"=="--help" goto :help

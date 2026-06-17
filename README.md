@@ -86,10 +86,10 @@ app_backend/            # FastAPI backend
 |-- api/              # Routes: bootstrap, projects, pipeline, jobs, settings, assets, download/crop, events
 |-- core/             # Domain models, settings, project manager, story context
 |-- services/         # Business logic services and service container
-|-- adapters/         # AI adapters and persistence adapters
+|-- adapters/ai/      # OpenAI-compatible adapter, embedding factory
+|-- narration/        # 3-station streaming pipeline (Vision → Summary → Writer)
 |-- jobs/             # Background job manager
 |-- events/           # Event hub / SSE support
-|-- pipeline/         # Frame/batch writing pipeline and prompt stages
 |-- main.py           # FastAPI app factory
 |-- server_entry.py   # Backend entry point
 

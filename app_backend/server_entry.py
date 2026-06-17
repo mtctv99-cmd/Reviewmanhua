@@ -1,6 +1,11 @@
 import os
 import sys
 
+# Force UTF-8 on stdout/stderr BEFORE any logging is configured.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 import uvicorn
 
 from app_backend.core.logger import setup_logger
@@ -11,9 +16,6 @@ logger = setup_logger(__name__)
 
 def main() -> None:
     """Start the MK Studio backend server."""
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
     # Setup logging for all modules
     setup_logger("app_backend", level="INFO")
     setup_logger("MKStudio", level="INFO")

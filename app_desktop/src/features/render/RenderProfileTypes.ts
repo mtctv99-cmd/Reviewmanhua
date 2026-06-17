@@ -83,6 +83,10 @@ export type RenderProfileMidrollEntry = {
   duration: number;
 };
 
+export type RenderProfilePlayback = {
+  speed: number;
+};
+
 export type RenderProfile = {
   tts: RenderProfileTts;
   audio: RenderProfileAudio;
@@ -96,6 +100,7 @@ export type RenderProfile = {
   intro_outro: RenderProfileIntroOutro;
   bgm: RenderProfileBgm;
   midroll: RenderProfileMidrollEntry[];
+  playback: RenderProfilePlayback;
 };
 
 export function createDefaultRenderProfile(): RenderProfile {
@@ -142,5 +147,6 @@ export function createDefaultRenderProfile(): RenderProfile {
     intro_outro: { intro_path: "", outro_path: "" },
     bgm: { file_path: "", volume: 0.3, ducking: true },
     midroll: [],
+    playback: { speed: 1.0 },
   };
 }

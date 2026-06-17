@@ -13,6 +13,57 @@ from typing import Any
 
 
 @dataclass(slots=True)
+class CharacterBibleEntry:
+    """Persistent state for one character across the chapter."""
+
+    character_id: str = ""
+    display_name: str = ""
+    canonical_name: str = ""
+    visual_descriptors: list[str] = field(default_factory=list)
+    role: str = ""
+    unlocked: bool = False
+    unlock_frame: int = -1
+    last_seen_frame: int = -1
+    relationship: str = ""
+    aliases: list[str] = field(default_factory=list)
+    confidence: float = 0.0
+
+
+@dataclass(slots=True)
+class SceneContext:
+    """Scene-level context produced by Context Builder (Trạm 2)."""
+
+    scene_id: str = ""
+    frame_indices: list[int] = field(default_factory=list)
+    vision_outputs: list[VisionOutput] = field(default_factory=list)
+    summary: str = ""
+    energy_curve: list[float] = field(default_factory=list)
+    boundary_type: str = "continuous"  # continuous|transition|hard_cut
+    is_scene_end: bool = False
+    hook: str = ""
+    unlocked_names: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class VisionOutput:
+    """Raw structured output from Vision Analyzer before coercion to Evidence."""
+
+    frame_index: int
+    visual_event: str = ""
+    characters: list[dict[str, Any]] = field(default_factory=list)
+    text_elements: list[dict[str, Any]] = field(default_factory=list)
+    emotion: str = ""
+    camera_focus: str = ""
+    importance_score: float = 0.5
+    scene_tension: float = 0.0
+    confidence: float = 0.0
+    reasoning: str = ""
+    continuity_type: str = "none"
+    continuity_line: str = ""
+    extraction_failed: bool = False
+
+
+@dataclass(slots=True)
 class FrameRef:
     """A frame to narrate: its index + on-disk image path."""
 
@@ -115,6 +166,29 @@ class Draft:
     opener: str = ""
     connector: str = ""
     speaker_id: str = ""
+
+
+@dataclass(slots=True)
+class FrameSummary:
+    """Per-frame tóm tắt cho short-term context."""
+
+    frame_index: int
+    visual_event: str = ""
+    characters: list[str] = field(default_factory=list)
+    actions: list[str] = field(default_factory=list)
+    dialogue: list[str] = field(default_factory=list)
+    emotion: str = ""
+    speaker: str = ""
+
+
+@dataclass(slots=True)
+class FramePreview:
+    """Preview frame tiếp theo — chỉ dùng cho Writer."""
+
+    next_frame_index: int
+    visual_event: str = ""
+    suspect_characters: list[str] = field(default_factory=list)
+    scene_position: str = ""
 
 
 @dataclass(slots=True)

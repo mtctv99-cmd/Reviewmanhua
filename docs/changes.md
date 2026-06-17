@@ -1,5 +1,48 @@
 # Logic and Feature Changes
 
+## 2026-06-17 — Fix UTF-8 encoding cho log backend
+
+- Chuyển `sys.stdout.reconfigure(encoding="utf-8")` lên đầu `server_entry.py` (trước import logger) để tránh mojibake trong log.
+- Thêm `PYTHONIOENCODING=utf-8` vào `run.bat` cho trường hợp chạy trực tiếp command line.
+- Electron đã set sẵn `PYTHONIOENCODING=utf-8` + `PYTHONUTF8=1` trong `backend-process.ts`.
+
+## 2026-06-17 — UI: cập nhật AI Settings cho pipeline 3 trạm mới
+
+- **`NarrationCallSite` type**: đổi từ 5 sites (`scene_plan`, `vision`, `writer`, `critic`, `repair`) xuống 3 sites (`vision`, `summary`, `writer`) khớp pipeline mới.
+- **Per-site model pickers**: xóa scene_plan (tự động), critic (tích hợp self_review), repair (đã xóa). Thêm summary picker cho ContextBuilder.
+- **Style tab**: xóa `narration_mode` dropdown (luôn per_frame) và `critic_enabled` checkbox (luôn bật). Payload gửi fixed values backward-compat.
+- **Hint text**: cập nhật mô tả cho phù hợp pipeline 3 trạm (Vision → Summary → Writer).
+- **Backend giữ nguyên**: `settings_resolver.py` vẫn giữ 6 call sites để backward-compat, UI chỉ hiện 3 sites thực dùng.
+
+## 2026-06-17 — Narration context model & prompt quality refinements
+
+- **Three-tier `ChapterContext`** (`chapter_context.py`): thêm bộ nhớ sống xuyên chapter gồm long-term summary, short-term `FrameStore`, và `FramePreview` chỉ dành cho Writer.
+- **Context flow rõ ràng**: Vision nhận long-term + 2 frame gần nhất (không preview); ContextBuilder cập nhật `ChapterContext` sau mỗi scene; Writer nhận đủ 3 tầng context.
+- **Cắt giảm context**: Writer prompt từ 15+ section xuống còn 6 section thiết yếu; Vision prompt tinh gọn còn 4 section.
+- **Tích hợp Character Bible** vào `ChapterContext.render_for_writer()` với trạng thái unlock `✓`/`✗`.
+- **Rewrite Writer prompt** (`scriptwriter.py`): tập trung storytelling craft — rhythm/tension, scene-type style guide, 8 positive + 5 anti examples.
+- **Viết theo loại OCR**: direction rõ ràng cho dialogue, narration_box, sound_effect, inner_thought.
+- **Tối ưu TTS**: quy tắc số/ký hiệu, câu ngắn, nhịp thở, tên riêng rõ ràng.
+- **Tối ưu ngắn gọn**: 1 frame = 1 ý chính, cắt mô tả thừa.
+- **Giọng điệu**: thêm trending/Gen Z dạng nói (không dùng viết tắt kiểu chat để TTS đọc sai).
+- **Hán Việt enforcement**: tên Trung/Hàn đọc theo Hán Việt (vd: 姜泰恒 → Giang Thái Hằng) trong Vision prompt.
+- **Dọn dẹp tests**: xóa 13 test file obsolete liên quan module đã xóa; pytest hiện tại: 268 passed, 8 skipped.
+
+## 2026-06-17 — Complete narration pipeline rewrite: 3-station streaming architecture
+
+- **Xóa hoàn toàn** pipeline cũ (agent.py, ScenePlanner, SceneDirector, CriticTool, RAGTierTool, LearnerTool, events.py)
+- **Kiến trúc mới: 3 trạm streaming song song**
+  - **Trạm 1 — Vision Analyzer** (`vision_stream.py`): 2-frame vision (N-1, N) với Character Bible context injection. Output JSON có reasoning field để debug.
+  - **Trạm 2 — Context Builder** (`context_builder.py`): Gom frame thành scene (~10 frame hoặc scene boundary bằng histogram), update Character Bible, unlock tên từ OCR, build energy curve + scene summary (optional LLM).
+  - **Trạm 3 — Scriptwriter** (`scriptwriter.py`): Viết 1 câu TTS tiếng Việt với scene context + energy hint + self-review (built-in, không cần Critic riêng).
+- **Character Bible** (`character_bible.py`): Bộ nhớ nhân vật xuyên chapter (3 tầng: global ID → scene-local state → lock/unlock từ OCR).
+- **Scene Detector** (`scene_detector.py`): OpenCV histogram so sánh frame liên tiếp để phát hiện chuyển cảnh.
+- **Consistency Check** (`consistency_check.py`): 1 LLM call cuối chapter verify tên nhân vật nhất quán.
+- **Pipeline orchestrator** (`pipeline.py`): 3 asyncio.Task chạy song song nối qua Queue.
+- **Engine builder** (`engine_builder.py`): Đơn giản hóa — chỉ build pipeline + router + character bible.
+- **Giảm stages**: 8+ stages → 3 trạm. LLM calls giảm ~50% (bỏ Critic loop, RAG, SceneDirector).
+- **Giữ nguyên**: AI settings (CallProfile, ChatRouter), Story Brain (loader, packer, builder, store), EventHub, JobManager, visual_history CSV.
+
 > Note: đây là changelog lịch sử. Các entry cũ có thể chứa naming legacy đã bị supersede; khi cần current truth, ưu tiên code hiện tại, README, và `CLAUDE.md`.
 
 Keep entries short. Append one dated section whenever logic or features change.

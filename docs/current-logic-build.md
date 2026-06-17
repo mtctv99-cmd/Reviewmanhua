@@ -25,64 +25,41 @@ App khong phai web app doc lap. Runtime chinh la Electron + React renderer + Fas
 
 ## Batch/story-agent logic
 
-Khi nguoi dung bam chay hang loat, backend di theo mot pipeline frame-grounded:
+Khi nguoi dung bam chay hang loat, backend di theo pipeline 3 trạm streaming:
 
-1. `PipelineService` tao job va goi `StoryAgentRuntime.run_batch`.
-2. Runtime nap project context:
-   - story profile;
-   - character records;
-   - lore docs;
-   - manual notes;
-   - runtime state;
-   - memory/RAG settings.
-3. Runtime tao identity sheet tu registry + project context. Sheet nay giu cach goi on dinh, tranh goi chung la `nhan vat`; uu tien `main`, `main nha ta`, `thanh nien`, `han ta`, `co ta`, `ong ta`, `ong lao`, `doi phuong` theo ngu canh.
-   - Ten rieng tieng Anh/Latin giu nguyen dang goc.
-   - Ten Trung/Han/Nhat/CJK chuyen sang Han Viet sat nhat, uu tien ten da khai bao trong project context/registry.
-   - Khong phien am ten rieng kieu Viet hoa am doc.
-4. Runtime tao batch story brief:
-   - tom tat truyen/project;
-   - tone/style/world rules;
-   - main reference;
-   - previous frame lines;
-   - upcoming known text neu da co;
-   - continuity rule cho ca batch.
-5. Moi frame chay rieng nhung co context lien ke:
-   - gatekeeper bo qua frame khong anh hoac da co text neu khong force;
-   - vision analyzer doc anh/OCR/classify text;
-   - build frame card voi evidence hien tai;
-   - build frame continuity context tu cac frame truoc/sau gan ke;
-   - route loai text de quyet dinh cach viet;
-   - narration writer viet draft text bam anh frame hien tai;
-   - validate/cleanup text, luu pipeline state, publish SSE.
-6. Neu batch hoan tat khong loi, runtime chay pass 2 `chapter_polish_editor` theo cum mac dinh toi da 30 frame:
-   - gui JSON gom project context, identity sheet, scene/chunk context, previous tail, next preview, frame hard facts, draft text va text route;
-   - AI chi duoc tra JSON `frames[{ frame_index, final_text }]`;
-   - app validate lai tung frame, neu output lech/vi pham thi giu draft;
-   - neu hop le thi cap nhat row text thanh final text de TTS/render dung.
+1. `NarrationPipelineService` tao job va goi `NarrationPipeline.run`.
+2. Pipeline khoi tao `ChapterContext` (3-tier memory): long-term summary, short-term FrameStore, preview cho Writer.
+3. Pipeline khoi tao `CharacterBible` tu story context service.
+4. Moi tram chay song song voi queue noi tiep:
+   - **Tram 1 — VisionAnalyzer** (`vision_stream.py`): phan tich 2 frame (N-1, N) voi Character Bible context. Output JSON co reasoning. Hán Viet rule: ten Trung/Han/Nhat phai doc theo Hán Việt.
+   - **Tram 2 — ContextBuilder** (`context_builder.py`): gom frame thanh scene (~10 frame hoac histogram boundary), update Character Bible, unlock ten tu OCR, summary scene 2-3 cau (optional LLM).
+   - **Tram 3 — Scriptwriter** (`scriptwriter.py`): viet 1 cau narration drama TTS-friendly voi scene context + energy hint + self-review tich hop.
+5. Pipeline publish SSE events: `pipeline.frame.progress`, `pipeline.frame.completed`, `pipeline.batch.completed`.
 
 Nguyen tac quan trong: text final phai dung frame hien tai truoc, roi moi noi mach voi frame gan ke. Khong duoc lay su kien frame sau gan vao frame hien tai.
 
 ## Context va RAG truyen vao AI
 
-Context duoc ghep tu nhieu lop:
+Context duoc ghep tu 3 lop (ChapterContext):
 
-- Project context: story profile, character records, lore docs, manual notes.
-- Identity sheet: cach goi main/doi thu/nguoi lon tuoi/nu gioi... on dinh.
-- Proper-name policy: English/Latin names stay original; non-English CJK/Korean/Japanese names use Han Viet where possible.
-- Batch story brief: tom tat batch va cac cau da co gan do.
-- Frame card: anh, OCR/classified text, visual evidence, text route.
-- Memory RAG: retrieved docs theo story id, stage, frame index, active characters.
-- Recent narrations/evidence: cua so frame gan nhat.
-- Final polish chunk context: previous tail, next preview, scene signals, naming policy va muc tieu TTS.
+- **Long-term**: chapter_summary, character_states, key_events, emotional_arc — duoc cap nhat sau moi scene.
+- **Short-term**: FrameStore voi FrameSummary (who, what, dialogue, emotion) cua tung frame.
+- **Preview**: FramePreview cho Writer (hint frame tiep theo, khong spoiler).
 
-Pass 1 tao `draft_narration_text` dung anh. Pass 2 tao `final_narration_text` de TTS doc muot hon. Neu pass 2 that bai, app giu draft da co thay vi chay lai vision.
+Bo nho CharacterBible:
+- Global ID → scene-local state → lock/unlock tu OCR.
+- Hán Viet enforcement: ten Trung/Han/Nhat phai doc theo Hán Việt (vd: 姜泰恒 → Giang Thai Hang).
 
-Neu output mat ngu canh, can kiem tra theo thu tu:
+Context flow:
+- Vision nhan long-term + 2 frame gan nhat, KHONG nhan preview.
+- Writer nhan day du 3 lop context bao gom preview frame tiep theo.
 
-1. project context co du story profile/manual notes khong;
-2. character registry co nhan dung main/doi thu on dinh khong;
-3. RAG co retrieve dung story id/stage khong;
-4. frame card co OCR/text route dung khong;
+Nei output mat ngu canh, kiem tra theo thu tu:
+
+1. ChapterContext co du chapter_summary/character_states khong;
+2. CharacterBible co unlock ten dung khong;
+3. FrameStore co luu FrameSummary moi nhat khong;
+4. Vision co trich xuat dung characters/ocr/visual_event khong;
 5. SSE/UI co apply dung `pipeline_state.narration_text` khong.
 
 ## Realtime UI va SSE

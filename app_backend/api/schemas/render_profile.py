@@ -220,6 +220,22 @@ class RenderProfileMidrollItem(BaseModel):
     duration: float = 3.0
 
 
+class RenderProfilePlaybackBlock(BaseModel):
+    """Toc do phat video final."""
+
+    model_config = ConfigDict(extra="allow")
+
+    speed: float = 1.0
+
+    @field_validator("speed", mode="before")
+    @classmethod
+    def _clamp_speed(cls, v):
+        try:
+            return _clamp_float(v, 0.5, 2.0)
+        except (TypeError, ValueError):
+            return 1.0
+
+
 class RenderProfile(BaseModel):
     """Toan bo cau hinh render. Phase 1 doc tts/audio/animation/background.blur/
     transition.fade/logo/output.720p; phan con lai de forward-compat."""
@@ -238,3 +254,4 @@ class RenderProfile(BaseModel):
     intro_outro: RenderProfileIntroOutroBlock = Field(default_factory=RenderProfileIntroOutroBlock)
     bgm: RenderProfileBgmBlock = Field(default_factory=RenderProfileBgmBlock)
     midroll: List[RenderProfileMidrollItem] = Field(default_factory=list)
+    playback: RenderProfilePlaybackBlock = Field(default_factory=RenderProfilePlaybackBlock)

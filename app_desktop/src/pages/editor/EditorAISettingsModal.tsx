@@ -19,7 +19,6 @@ type NarrationStyleResponse = {
   critic_enabled: boolean;
   allowed_narrator_styles: string[];
   allowed_genres: string[];
-  allowed_narration_modes: string[];
 };
 
 const STYLE_LABELS: Record<string, { label: string; sample: string }> = {
@@ -56,11 +55,6 @@ const GENRE_LABELS: Record<string, string> = {
   psychological: "Psychological · tâm lý, suy tư",
 };
 
-const MODE_LABELS: Record<string, string> = {
-  scene_beat: "Scene-beat (gộp 3-5 khung thành 1 beat)",
-  per_frame: "Per-frame (mỗi khung 1 câu, cũ)",
-};
-
 type TabKey = "engine" | "provider" | "style";
 
 const TABS: { key: TabKey; label: string }[] = [
@@ -78,7 +72,7 @@ const TABS: { key: TabKey; label: string }[] = [
  * - Engine: copilot vs provider as primary backend (top-level engine_mode).
  * - Provider: base_url / api_key / load models / role-to-model mapping.
  * - Copilot: account list (round-robin pool, vision tool default backend).
- * - Phong cách: narrator_style / genre / narration_mode / critic toggle.
+ * - Phong cách: narrator_style / genre.
  * - Crop: standalone Crop tool's model — kept separate because it does NOT
  *   feed into the narration agent.
  *
@@ -191,8 +185,8 @@ export function EditorAISettingsModal({
           body: JSON.stringify({
             narrator_style: styleState.narrator_style,
             genre: styleState.genre,
-            narration_mode: styleState.narration_mode,
-            critic_enabled: styleState.critic_enabled,
+            narration_mode: "per_frame",
+            critic_enabled: true,
           }),
         },
       );
@@ -225,7 +219,7 @@ export function EditorAISettingsModal({
     return (
       <div>
         <div className="input-group-modern" style={{ marginTop: 0 }}>
-            <label htmlFor="provider-main-model">Model chính (writer/critic)</label>
+            <label htmlFor="provider-main-model">Model chính (Summary + Writer)</label>
             <div style={{ display: "flex", gap: 8, alignItems: "stretch" }}>
               <select
                   id="provider-main-model"
@@ -257,9 +251,8 @@ export function EditorAISettingsModal({
               </Button>
             </div>
             <p className="ai-settings-memory-hint">
-              Model này dùng cho ScenePlanner, WriterTool, CriticTool, RepairTool.
-              Khi Engine mode = Provider, VisionTool cũng dùng model này nên cần
-              chọn loại có vision input.
+              Model mặc định cho Summary (Trạm 2) và Writer (Trạm 3). Khi để
+              trống per-site picker sẽ dùng model này.
             </p>
           </div>
 
@@ -299,8 +292,8 @@ export function EditorAISettingsModal({
       <div>
         <h3>Provider OpenAI-compatible</h3>
         <p className="ai-settings-memory-hint">
-          Endpoint backend cho writer / critic / repair (và vision nếu Engine
-          mode = Provider). Phải hỗ trợ chat/completions + vision input.
+          Endpoint backend cho summary / writer (và vision nếu Engine mode =
+          Provider). Phải hỗ trợ chat/completions + vision input.
         </p>
 
         <div className="input-group-modern">
@@ -428,46 +421,39 @@ export function EditorAISettingsModal({
   }
 
   /**
-   * Per-site model overrides for the narration agent. Each site falls back
-   * to "Model chính" when left empty, so default users can ignore this
-   * block entirely. Power users (different model per stage to balance
-   * quality/cost) get the picker without leaving the modal.
+   * Per-site model overrides for the 3-station narration pipeline.
+   * Each site falls back to "Model chính" when left empty, so default
+   * users can ignore this block entirely. Power users (different model
+   * per stage to balance quality/cost) get the picker without leaving
+   * the modal.
+   *
+   * Pipeline: Vision (Trạm 1) → ContextBuilder/Summary (Trạm 2) → Scriptwriter (Trạm 3)
    */
   function renderPerSiteModelPickers(optionList: string[]) {
     const v3 = aiSettings.narration_engine_v3;
     const sites: { key: NarrationCallSite; label: string; hint: string }[] = [
       {
-        key: "scene_plan",
-        label: "Scene Planner",
-        hint: "Gom frame thành scene (≤5 frame). Cần model JSON ổn định.",
+        key: "vision",
+        label: "Vision (Trạm 1)",
+        hint: "Phân tích hình ảnh, trích xuất evidence. Mặc định dùng Copilot (có vision).",
       },
       {
-        key: "vision",
-        label: "Vision",
-        hint: "Phân tích chi tiết hình ảnh để trích xuất evidence (bối cảnh, nhân vật, biểu cảm).",
+        key: "summary",
+        label: "Summary (Trạm 2)",
+        hint: "Tóm tắt scene 2-3 câu. ContextBuilder dùng để cập nhật bộ nhớ chapter.",
       },
       {
         key: "writer",
-        label: "Writer",
-        hint: "Viết 1 câu narration drama TTS-friendly. Đây là model dùng nhiều nhất.",
-      },
-      {
-        key: "critic",
-        label: "Critic",
-        hint: "Chấm 0-10 và liệt kê issue. Cần model strict, ít hallucinate.",
-      },
-      {
-        key: "repair",
-        label: "Repair",
-        hint: "Sửa câu theo issue critic. Thường dùng cùng model với Writer.",
+        label: "Writer (Trạm 3)",
+        hint: "Viết 1 câu narration drama TTS-friendly. Model dùng nhiều nhất.",
       },
     ];
 
     return (
       <div className="input-group-modern" style={{ marginTop: 24 }}>
-        <label>Model theo từng bước (tùy chỉnh nâng cao)</label>
+        <label>Model theo từng trạm (tùy chỉnh nâng cao)</label>
         <p className="ai-settings-memory-hint" style={{ marginBottom: 8 }}>
-          Để trống = \"Dùng Model chính\". Bạn có thể chọn \"Tài khoản Copilot (miễn phí)\" hoặc bất kỳ model provider nào.
+          Để trống = "Dùng Model chính". Pipeline 3 trạm: Vision → Summary → Writer.
         </p>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
           {sites.map((site) => {
@@ -522,9 +508,9 @@ export function EditorAISettingsModal({
       <div>
         <h3>Phong cách kể chuyện</h3>
         <p className="ai-settings-memory-hint">
-          WriterTool dùng preset bên dưới chọn giọng kể; genre nudge mật độ lời
-          (action thưa hơn drama). Lưu phong cách bằng nút riêng vì nó đi qua
-          endpoint khác (/settings/narration-style).
+          Scriptwriter dùng preset bên dưới chọn giọng kể; genre nudge mật độ
+          lời (action thưa hơn drama). Lưu phong cách bằng nút riêng vì nó đi
+          qua endpoint khác (/settings/narration-style).
         </p>
         <div className="narration-style-panel">
           <div className="input-group-modern">
@@ -563,36 +549,6 @@ export function EditorAISettingsModal({
               ))}
             </select>
           </div>
-
-          <div className="input-group-modern">
-            <label htmlFor="narration-mode">Chế độ narration</label>
-            <select
-              id="narration-mode"
-              className="modern-select"
-              value={styleState.narration_mode}
-              onChange={(e) => patchStyle({ narration_mode: e.target.value })}
-              disabled={styleSaving}
-            >
-              {styleState.allowed_narration_modes.map((id) => (
-                <option key={`mode-${id}`} value={id}>
-                  {MODE_LABELS[id] ?? id}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <label className="ai-settings-checkbox">
-            <input
-              type="checkbox"
-              checked={styleState.critic_enabled}
-              onChange={(e) => patchStyle({ critic_enabled: e.target.checked })}
-              disabled={styleSaving}
-            />
-            <span>
-              Bật CriticTool (review &amp; rewrite frame yếu cho tới khi đạt
-              ngưỡng điểm)
-            </span>
-          </label>
 
           {styleError ? (
             <p

@@ -3,6 +3,12 @@
 Tài liệu thiết kế cho hệ thống bộ nhớ dùng cho NarrationAgent.
 Trạng thái: **DRAFT** (2026-05-31). Replace mọi dấu vết "story bible" cũ.
 
+> **Lưu ý (2026-06-17):** Đây là tài liệu lịch sử. Kiến trúc pipeline đã
+> chuyển sang 3 trạm streaming (VisionAnalyzer → ContextBuilder → Scriptwriter)
+> với `ChapterContext` 3-tier memory. Mẫu tiêu thụ ContextPack bằng
+> ScenePlanner/WriterTool/CriticTool trong tài liệu này không còn phản ánh
+> code hiện tại. Xem `docs/current-logic-build.md` để biết kiến trúc mới.
+
 ---
 
 ## 1. Tại Sao

@@ -124,11 +124,9 @@ export type NarrationCallProfile = {
 };
 
 export type NarrationCallSite =
-  | "scene_plan"
   | "vision"
-  | "writer"
-  | "critic"
-  | "repair";
+  | "summary"
+  | "writer";
 
 export type NarrationEngineV3Settings = {
   executor: string;

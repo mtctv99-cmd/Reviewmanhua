@@ -32,16 +32,15 @@ export function resolveToolTitle(toolId: string, toolsList: ToolItem[]): string 
  * Default ``narration_engine_v3.call_profiles`` mirroring the backend's
  * ``_DEFAULT_PROFILES`` in ``app_backend/narration/ai/settings_resolver.py``.
  *
+ * 3-station pipeline: Vision → ContextBuilder (summary) → Scriptwriter (writer).
  * ``model: ""`` = "Dùng Model chính" — the runtime main_model fills in via
  * the adapter's default_model fallback. Vision sticks on Copilot by
  * default; the others go through the OpenAI-compatible provider.
  */
 export const DEFAULT_CALL_PROFILES: Record<NarrationCallSite, NarrationCallProfile> = {
-  scene_plan: { backend: "provider", model: "", temperature: 0.2, max_tokens: 120000, fallback: ["copilot"] },
   vision: { backend: "copilot", model: "copilot", temperature: 0.3, max_tokens: 120000, fallback: ["provider"] },
+  summary: { backend: "provider", model: "", temperature: 0.2, max_tokens: 120000, fallback: ["copilot"] },
   writer: { backend: "provider", model: "", temperature: 0.55, max_tokens: 120000, fallback: ["copilot"] },
-  critic: { backend: "provider", model: "", temperature: 0.0, max_tokens: 120000, fallback: ["copilot"] },
-  repair: { backend: "provider", model: "", temperature: 0.5, max_tokens: 120000, fallback: ["copilot"] },
 };
 
 export const EMPTY_NARRATION_ENGINE_V3: NarrationEngineV3Settings = {
@@ -219,7 +218,7 @@ export function normalizeNarrationEngineV3(
     string,
     Partial<NarrationCallProfile> | undefined
   >;
-  const sites: NarrationCallSite[] = ["scene_plan", "vision", "writer", "critic", "repair"];
+  const sites: NarrationCallSite[] = ["vision", "summary", "writer"];
   const callProfiles: Record<string, NarrationCallProfile> = {};
   for (const site of sites) {
     callProfiles[site] = normalizeCallProfile(site, rawProfiles[site]);

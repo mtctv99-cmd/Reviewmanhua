@@ -100,7 +100,7 @@ def _probe_hardware_encoder(ffmpeg_bin: str, encoder: str, extra_args: list[str]
                 "-f",
                 "lavfi",
                 "-i",
-                "color=c=black:s=16x16:d=0.1",
+                "color=c=black:s=256x256:d=0.1",
                 "-an",
                 "-frames:v",
                 "1",

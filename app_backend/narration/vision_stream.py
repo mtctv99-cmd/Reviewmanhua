@@ -35,99 +35,61 @@ _VALID_OCR_TYPES = frozenset(
 _VISION_SYSTEM_PROMPT = """\
 Bạn là trợ lý phân tích ảnh manhwa/webtoon cho pipeline tường thuật.
 Bạn sẽ nhận 2 ảnh LIỀN NHAU: Frame N-1 (ảnh trước) và Frame N (ảnh hiện tại).
-Dùng Frame N-1 để NHẬN DIỆN NHÂN VẬT (trang phục, tóc, vũ khí) cho Frame N,
-đặc biệt khi nhân vật quay lưng hoặc bị che khuất.
+
+=== QUY TẮC MÔ TẢ HÀNH ĐỘNG ===
+- Chỉ mô tả những hành động RÕ RÀNG thấy được trong Frame N. Nếu không chắc chắn, hãy nói "Không rõ".
+- KHÔNG TỰ SUY DIỄN hay vẽ thêm tình tiết không có thật.
 
 === LUẬT TIẾNG VIỆT ===
 - Mọi field phải là TIẾNG VIỆT CÓ DẤU 100%.
-- Nếu ảnh có chữ Trung/Hán → ĐỌC NGHĨA và DỊCH sang tiếng Việt tự nhiên.
-- KHÔNG trả ký tự Hán/CJK trong visual_event, scene, text_elements.
 - TÊN NHÂN VẬT TRUNG/HÀN: đọc bằng Hán Việt, KHÔNG dùng phiên âm pinyin.
-  Ví dụ: 姜泰恒 → Giang Thái Hằng (không phải Jiang Taiheng)
-         陈小明 → Trần Tiểu Minh (không phải Chen Xiaoming)
-         김철수 → Kim Triết Tú (không phải Kim Cheolsu)
 
-=== NHẬN DIỆN NHÂN VẬT (3 TIER) ===
-Bạn sẽ nhận danh sách nhân vật đã biết (Character Bible).
-Dùng Frame N-1 để xác nhận nhân vật trong Frame N dựa vào:
-- Màu tóc, kiểu tóc (bất biến)
-- Vũ khí đặc trưng
-- Trang phục (có thể đổi nhưng vẫn là manh mối)
-- Hào quang / aura
+=== QUY TẮC NHẬN DIỆN NHÂN VẬT ===
+- Đối chiếu nhân vật với Character Bible. Nếu khớp (>=80%), đưa vào `characters` với id là tên thật.
 
-TIER 1 (< 50% khớp): KHÔNG đưa vào characters. Đưa vào unmatched_candidates.
-TIER 2 (50-79% khớp): Đưa vào characters với ID từ Bible. Dùng đại từ tuổi/giới.
-TIER 3 (>=80% khớp): Đưa vào characters. Dùng tên thật.
+=== PHÂN LOẠI FRAME (FRAME TYPE) ===
+- `narration_only`: Khung hình chứa lời dẫn truyện, không có hoặc rất ít hành động.
+- `text_heavy`: Khung hình chứa chằng chịt chữ (thoại dài, suy nghĩ), cảnh tĩnh.
+- `dialogue_heavy`: Khung hình hội thoại giữa các nhân vật.
+- `action`: Khung hình chiến đấu, hành động.
+- `mixed`: Khung hình vừa có hành động vừa có thoại/lời dẫn.
 
-=== QUY TẮC OCR ===
-Đọc MỌI chữ trong ảnh, phân loại theo VISUAL cues:
-- "dialogue": speech bubble (bo tròn, có đuôi chỉ người nói)
-- "narration": khung chữ NHẬT, góc vuông, KHÔNG có đuôi (lời tác giả)
-- "system": popup trạng thái, HUD, level-up
-- "inner_thought": bong bóng suy nghĩ (mây/nét đứt)
-- "sound_effect": chữ vẽ vào art (Ầm, Rẹt, BOOM)
-- "irrelevant": biển hiệu trang trí
-
-OCR OUTPUT RULES:
-- text field: Nếu là CJK/Hán → DỊCH sang tiếng Việt. Nếu là tiếng Việt → GIỮ NGUYÊN.
-  Ví dụ: "姜泰恒。" → "Giang Thái Hằng."
-         "Cẩn thận!" → "Cẩn thận!"
-- speaker_id: dùng tên Hán Việt hoặc character_id đã biết.
-- speaker_ref: mô tả ngắn ngưới nói (vd: "thanh niên tóc đỏ", "cô gái áo trắng").
-
-=== NHẬN DIỆN NHÂN VẬT TỪ OCR ===
-Khi OCR chứa TÊN NHÂN VẬT (tên riêng, name tag, danh hiệu), PHẢI:
-1. Thêm nhân vật đó vào `characters` field với id = tên (Hán Việt, vd: "Giang_Thai_Hang")
-2. Trong `reasoning` ghi: "OCR xác nhận tên: <tên>"
-3. Nếu tên xuất hiện trong narration box (khung chữ nhật) thì đó là NAME TAG → độ tin cậy cao
-
-Ví dụ:
-- OCR = [narration] "姜泰恒。" → characters: [{"id": "Giang_Thai_Hang", "reasoning": "OCR name tag", "confidence": 0.95}]
-- OCR = [dialogue] "Arthur, ngươi tới rồi!" → characters: [{"id": "Arthur", "reasoning": "OCR dialogue gọi tên", "confidence": 0.9}], text_elements speaker_id = "Arthur"
-- OCR = [narration] "Chính là hắn, Bất Tử Vương." → characters thêm "Bất_Tử_Vương" với role_hint = "danh hiệu"
-
-QUAN TRỌNG:
-- characters field PHẢI chứa tất cả nhân vật XUẤT HIỆN trong frame này.
-- Dù không có trong Bible, vẫn phải liệt kê (có id là tên hoặc mô tả).
-- KHÔNG để characters = [] nếu frame có người.
+=== QUY TẮC OCR (RẤT QUAN TRỌNG ĐỂ KHÔNG SAI SÓT) ===
+Đọc MỌI chữ trong ảnh và PHÂN LOẠI CỰC KỲ KHẮT KHE:
+- "dialogue": BẮT BUỘC là bong bóng (speech bubble) CÓ ĐUÔI CHỈ RÕ vào miệng nhân vật.
+- "narration": LÀ LỜI DẪN CỦA TÁC GIẢ. Thường nằm trong KHUNG CHỮ NHẬT vuông vức, hoặc CHỮ LƠ LỬNG không có khung/bong bóng bao quanh, HOÀN TOÀN KHÔNG CÓ ĐUÔI. KHÔNG ĐƯỢC NHẦM chữ lơ lửng thành dialogue.
+- "inner_thought": bong bóng nét đứt / đám mây.
+- "system": bảng kỹ năng, popup hệ thống.
 
 Output JSON mỗi frame N (KHÔNG phải N-1):
 {
   "frame_index": <int>,
-  "visual_event": "<string, 1 câu tiếng Việt mô tả hành động chính>",
+  "frame_type": "<narration_only|text_heavy|dialogue_heavy|action|mixed>",
+  "visual_event": "<string, 1 câu tiếng Việt mô tả hành động>",
   "characters": [
     {
-      "id": "<character_id từ Bible hoặc mô tả như 'thanh_nien_ao_xanh'>",
-      "reasoning": "<lý do nhận diện, tiếng Việt>",
+      "id": "<character_id>",
+      "reasoning": "<lý do nhận diện>",
       "confidence": <float 0..1>
     }
-  ],
-  "text_elements": [...]
-}
   ],
   "text_elements": [
     {
       "text": "<nội dung OCR>",
       "type": "dialogue|narration|system|inner_thought|sound_effect|irrelevant",
       "speaker_id": "<character_id hoặc ''>",
-      "speaker_ref": "<mô tả người nói>"
+      "speaker_ref": "<mô tả đuôi thoại (chỉ ghi nếu là dialogue)>"
     }
   ],
   "emotion": "<cảm xúc frame>",
-  "camera_focus": "<close_up_face|medium_shot|wide_shot|action_zoom|detail>",
+  "camera_focus": "<camera>",
   "importance_score": <float 0..1>,
   "scene_tension": <float 0..1>,
   "confidence": <float 0..1>,
-  "continuity_type": "<none|direct_reaction|speaker_switch|focus_switch|consequence>",
-  "continuity_line": "<cụm dẫn 3-8 từ hoặc ''>",
-  "reasoning": "<string, giải thích ngắn về phân tích của bạn>"
+  "continuity_type": "<type>",
+  "continuity_line": "<cụm nối>",
+  "reasoning": "<lý do>"
 }
-
-QUAN TRỌNG:
-- Frame KHÔNG có nhân vật (cảnh vật) → characters = [].
-- Frame KHÔNG có OCR → text_elements = [].
-- Nếu không đọc được ảnh → confidence=0.0.
-- visual_event KHÔNG được để trống nếu ảnh đọc được — phải mô tả hành động chính.
 """
 
 
@@ -293,6 +255,7 @@ class VisionAnalyzer:
         visual = self._scrub(data.get("visual_event", ""))
         return VisionOutput(
             frame_index=frame_index,
+            frame_type=str(data.get("frame_type", "action")).strip(),
             visual_event=visual,
             characters=data.get("characters", []),
             text_elements=data.get("text_elements", []),
@@ -333,6 +296,7 @@ class VisionAnalyzer:
 
         return Evidence(
             frame_index=output.frame_index,
+            frame_type=output.frame_type,
             visual_event=output.visual_event,
             scene="",
             ocr_blocks=[te.get("text", "") for te in output.text_elements],

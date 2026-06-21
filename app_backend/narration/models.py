@@ -49,6 +49,7 @@ class VisionOutput:
     """Raw structured output from Vision Analyzer before coercion to Evidence."""
 
     frame_index: int
+    frame_type: str = "action"
     visual_event: str = ""
     characters: list[dict[str, Any]] = field(default_factory=list)
     text_elements: list[dict[str, Any]] = field(default_factory=list)
@@ -115,6 +116,7 @@ class Evidence:
     """Structured visual evidence extracted from one frame."""
 
     frame_index: int
+    frame_type: str = "action"
     visual_event: str = ""
     scene: str = ""
     ocr_blocks: list[str] = field(default_factory=list)
@@ -166,6 +168,7 @@ class Draft:
     opener: str = ""
     connector: str = ""
     speaker_id: str = ""
+    is_narration_heavy: bool = False
 
 
 @dataclass(slots=True)
@@ -215,6 +218,7 @@ class FrameResult:
 
     frame_index: int
     narration_text: str = ""
+    is_narration_heavy: bool = False
     critic_score: float = 0.0
     critic_issues: list[str] = field(default_factory=list)
     needs_review: bool = False

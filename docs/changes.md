@@ -1,5 +1,12 @@
 # Logic and Feature Changes
 
+## 2026-06-21 — Narration Engine: Rollback 3-station architecture & prompt quality updates
+
+- **Rollback 3-station architecture**: Đã khôi phục backend về hệ thống 3 trạm nguyên bản gọn nhẹ và ổn định ngày 18/6 (Vision Analyzer → Context Builder → Scriptwriter), loại bỏ các trạm trung gian phức tạp gây sụt giảm chất lượng trầm trọng.
+- **Model optimization**: Cập nhật settings mặc định dùng `ocg/glm-5` trên gateway nội bộ của người dùng để cải thiện tốc độ và độ ổn định.
+- **Scriptwriter prompt updates** (`scriptwriter.py`): Cập nhật prompt Scriptwriter cải tiến để bảo toàn lời dẫn của tác giả, xử lý các frame chỉ có chữ (text-only) và định vị xưng hô nhân vật chuẩn xác (dựa theo phân tích từ video review manhwa của người dùng).
+- **Bugfixes**: Dọn dẹp cache `__pycache__` của dự án để tránh xung đột mã nguồn và sửa lỗi in tiếng Việt ra console (UnicodeEncodeError) bằng biến môi trường `PYTHONIOENCODING=utf-8`.
+
 ## 2026-06-17 — Fix UTF-8 encoding cho log backend
 
 - Chuyển `sys.stdout.reconfigure(encoding="utf-8")` lên đầu `server_entry.py` (trước import logger) để tránh mojibake trong log.

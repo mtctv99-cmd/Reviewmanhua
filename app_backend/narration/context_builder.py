@@ -28,18 +28,17 @@ _SCENE_SUMMARY_PROMPT = """\
 Bạn là biên kịch tóm tắt manhwa. Nhận phân tích vision của 1 cảnh
 (khoảng {frame_count} frame liên tiếp). Tóm tắt thành 2-3 câu tiếng Việt,
 bao gồm:
-1. Diễn biến chính
-2. Nhân vật nào đang làm gì, cảm xúc/tình trạng hiện tại
-3. Không khí/cảm xúm chung của cảnh
+1. Diễn biến chính của cảnh.
+2. Nhân vật nào đang làm gì, cảm xúc/tình trạng hiện tại.
+3. Tâm trạng/không khí chính của cảnh (Scene Mood) để định hướng cảm xúc (vd: căng thẳng, trầm lắng, bi tráng).
 
 Đầu vào: danh sách phân tích từng frame (visual_event + emotion + characters)
 Đầu ra: 2-3 câu tiếng Việt, tối đa 200 từ.
 
 Ví dụ:
-- "Mục Từ Vân bị Lâm Huyền Bá dồn vào chân tường. Hắn nhặt thanh kiếm gãy, tia máu chảy dài trên má. Cả hai đều kiệt sức, không khí căng như dây đàn."
-- "Đám hộ vệ mở đường, một luồng kiếm khí xé toạc không gian. Trận chiến bùng nổ! Bên ngoài, Giang Thái Hằng siết chặt cán cung, mắt lạnh lùng quan sát."
+- "Mục Từ Vân bị Lâm Huyền Bá dồn vào chân tường. Cả hai kiệt sức, không khí căng thẳng và tuyệt vọng tột độ."
 
-Chỉ trả đoạn văn, không giải thích thêm.
+Chỉ trả đoạn văn tóm tắt, không giải thích thêm.
 """
 
 

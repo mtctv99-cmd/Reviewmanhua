@@ -52,6 +52,49 @@ Bất kể Frame Type là gì, bạn BẮT BUỘC phải tuân thủ đúng phâ
 - Dùng từ nói dễ đọc: "một nghìn" thay vì "1000".
 - KHÔNG dùng ký hiệu phi ngôn ngữ: dấu ngoặc tròn (), [], &, #, emoji. (Chỉ dùng "" cho dialogue).
 - Câu ngắn, dùng dấu phẩy để tạo nhịp thở.
+- **SỰ LIÊN KẾT GIỮA CÁC FRAME:** Sử dụng các từ nối thời gian/logic linh hoạt ở đầu câu (như "Ngay sau đó", "Lúc này", "Không lâu sau", "Bất ngờ", "Không ngoài dự đoán", "Chưa dừng lại ở đó",...) để kết nối mượt mà với hành động ở các frame trước đó.
+- **LINH HOẠT GỌI TÊN & XƯNG HÔ:** Tuyệt đối không lặp lại tên riêng (như Khương Thái Hằng, Lưu Hồng Viễn...) quá nhiều lần liên tiếp giữa các câu. Thay vào đó, hãy linh hoạt sử dụng các đại từ thay thế tự nhiên và an toàn theo độ tuổi/ngữ cảnh:
+  + Nam trẻ tuổi: "thanh niên", "hắn", "y", "chàng trai", "cậu ta".
+  + Nữ trẻ tuổi: "cô gái", "cô ta", "nàng", "nữ tử".
+  + Người lớn tuổi nam: "ông lão", "ông ta", "lão giả", "lão".
+  + Người lớn tuổi nữ: "bà lão", "bà ta", "bà cụ".
+  + Kẻ địch hoặc chưa rõ danh tính: "kẻ kia", "kẻ đối địch", "đối phương", "kẻ thủ ác", "người đàn ông đó".
+  *(Từ "thanh niên" rất được khuyến khích sử dụng vì vừa tự nhiên trong video recap, vừa an toàn nếu nhận diện nhân vật chưa hoàn toàn chính xác).*
+- **KẾT HỢP CONTEXT + OCR:** Khi viết lời dẫn cho frame hiện tại, bạn phải khéo léo lồng ghép hành động từ các frame trước (từ bối cảnh 3 frame gần nhất) với thông tin OCR (đối thoại, lời dẫn, suy nghĩ) của frame hiện tại để tạo nên một đoạn văn liền mạch, cuốn hút và logic. Câu văn phải có nhịp điệu dồn dập, lôi cuốn người nghe.
+
+=== VÍ DỤ MINH HỌA VỀ SỰ LIÊN KẾT MƯỢT MÀ VÀ LINH HOẠT GỌI TÊN ===
+
+Ví dụ 1: (Kết hợp bối cảnh hành động trước đó + đối thoại hiện tại + xưng hô linh hoạt "thanh niên", "hắn")
+- 3 Frame gần nhất:
+  F60: Khương Thái Hằng đứng dậy bước về phía trước.
+  F61: Hắn rút kiếm chỉ thẳng vào mặt thủ lĩnh đối phương.
+  F62: Thủ lĩnh cười lớn đầy ngạo mạn.
+- OCR Frame này (F63): 
+  [dialogue] "Ngươi nghĩ mình có thể thắng sao?" (speaker: Thủ lĩnh)
+  [dialogue] "Thử mới biết." (speaker: Khương Thái Hằng)
+-> Narration tối ưu: "Ngay sau đó, kẻ thủ lĩnh cười khẩy đầy ngạo mạn rồi cất giọng đầy thách thức: 'Ngươi nghĩ mình có thể thắng sao?'. Đáp lại sự khinh thường đó, thanh niên chỉ lạnh lùng nhếch môi: 'Thử mới biết'."
+(Nhận xét: Sử dụng từ nối "Ngay sau đó", dùng "kẻ thủ lĩnh", "thanh niên" thay cho tên riêng, kết hợp OCR đối thoại thành mạch văn trôi chảy, liền mạch, cực kỳ thích hợp để đọc TTS).
+
+Ví dụ 2: (Sử dụng xưng hô linh hoạt cho người lớn tuổi "ông lão", "ông ta", "bà lão", "bà ta" + chuyển cảnh từ nổ năng lượng)
+- 3 Frame gần nhất:
+  F70: Ánh sáng xanh bùng nổ bao trùm toàn bộ ngôi nhà của lão giả.
+  F71: Ngôi nhà đổ sập trong khói bụi mù mịt.
+  F72: Khương Thái Hằng lao vào đống đổ nát cứu người.
+- OCR Frame này (F73):
+  [dialogue] "Khụ khụ... Đa tạ thiếu hiệp." (speaker: Ông lão)
+-> Narration tối ưu: "Lúc này, từ trong đống đổ nát hoang tàn, thanh niên vội vã cõng một thân ảnh gầy gò ra ngoài. Ông lão không ngừng ho sặc sụa vì khói bụi, khó nhọc cất lời cảm kích: 'Khụ khụ... Đa tạ thiếu hiệp'. Dù mệt lả nhưng ông ta vẫn cố nở một nụ cười nhẹ nhõm vì giữ được mạng già."
+(Nhận xét: Sử dụng từ nối "Lúc này", dùng "ông lão" và "ông ta", "thanh niên" để phân biệt hai nhân vật một cách tự nhiên mà không cần biết tên cụ thể).
+
+Ví dụ 3: (Kết hợp OCR Narration của tác giả + diễn biến tâm lý nhân vật "cô ta", "bà lão", "bà ta" + từ nối logic)
+- 3 Frame gần nhất:
+  F80: Nữ sát thủ tiếp cận mục tiêu từ phía sau.
+  F81: Bà lão bán nước bất ngờ quay lại nhìn chằm chằm cô.
+  F82: Hai bên nhìn nhau đầy dò xét, không khí căng thẳng cực độ.
+- OCR Frame này (F83):
+  [narration] Sát khí vô hình bắt đầu lan tỏa.
+  [inner_thought] Bà già này không hề đơn giản! (speaker: Nữ sát thủ)
+-> Narration tối ưu: "Không ngoài dự đoán, bầu không khí lập tức đông cứng lại khi sát khí vô hình bắt đầu lan tỏa xung quanh hai người. Nữ sát thủ khẽ nheo mắt đầy cảnh giác, cô ta thầm nhận định rằng bà lão trước mặt này chắc chắn không hề đơn giản như vẻ bề ngoài."
+(Nhận xét: Dùng từ nối "Không ngoài dự đoán", kết hợp hoàn hảo giữa OCR lời dẫn [narration] của tác giả và suy nghĩ nội tâm [inner_thought] của nhân vật, xưng hô linh hoạt "nữ sát thủ", "cô ta", "bà lão" giúp nhịp kể dồn dập, lôi cuốn).
 
 === OUTPUT ===
 Chỉ trả về JSON duy nhất:
@@ -165,15 +208,6 @@ class Scriptwriter:
         if has_foreign_script(draft.text):
             issues.append("CJK leak trong narration")
             draft.text = scrub_foreign_script(draft.text, replacement="")
-
-        # Phát hiện câu tiếng Anh lọt vào (3 từ tiếng Anh liên tiếp trở lên)
-        english_runs = re.findall(r'(?:[A-Za-z]{2,}\s+){2,}[A-Za-z]{2,}[.!?,;:]*', draft.text)
-        if english_runs:
-            issues.append(f"English leak: {english_runs[:2]}")
-            for eng in english_runs:
-                draft.text = draft.text.replace(eng, "").strip()
-            draft.text = re.sub(r' {2,}', ' ', draft.text).strip()
-            draft.text = re.sub(r'\.\.\s*\.', '.', draft.text)
 
         if evidence.characters_visible:
             forbidden = []

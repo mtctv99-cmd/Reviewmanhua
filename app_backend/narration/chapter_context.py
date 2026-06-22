@@ -275,8 +275,8 @@ Không khí: {self.emotional_arc[-1] if self.emotional_arc else "bình thường
 === NHÂN VẬT HOẠT ĐỘNG ===
 {self._render_active_characters()}
 
-=== 2 FRAME GẦN NHẤT ===
-{self.frame_store.render_recent(2)}
+=== 3 FRAME GẦN NHẤT ===
+{self.frame_store.render_recent(3)}
 """
 
     def render_for_writer(self, frame_index: int) -> str:
@@ -294,7 +294,7 @@ Không khí: {self.emotional_arc[-1] if self.emotional_arc else "bình thường
         lines.append("")
 
         lines.append("=== MẠCH FRAME GẦN NHẤT ===")
-        lines.append(self.frame_store.render_recent(2))
+        lines.append(self.frame_store.render_recent(3))
         lines.append("")
 
         if current:

@@ -53,6 +53,10 @@ Bất kể Frame Type là gì, bạn BẮT BUỘC phải tuân thủ đúng phâ
 - KHÔNG dùng ký hiệu phi ngôn ngữ: dấu ngoặc tròn (), [], &, #, emoji. (Chỉ dùng "" cho dialogue).
 - Câu ngắn, dùng dấu phẩy để tạo nhịp thở.
 - **SỰ LIÊN KẾT GIỮA CÁC FRAME:** Sử dụng các từ nối thời gian/logic linh hoạt ở đầu câu (như "Ngay sau đó", "Lúc này", "Không lâu sau", "Bất ngờ", "Không ngoài dự đoán", "Chưa dừng lại ở đó",...) để kết nối mượt mà với hành động ở các frame trước đó.
+- **ĐỘ DÀI GIỚI HẠN (BẮT BUỘC):** Tuyệt đối không viết vượt quá số ký tự được yêu cầu trong phần "Max chars" ở Writing Guide. Bạn phải tự đếm ký tự trong chuỗi "text" của mình để đảm bảo câu văn ngắn gọn, khớp chính xác thời lượng hiển thị của frame.
+- **NHỊP ĐIỆU THEO CƯỜNG ĐỘ (INTENSITY):** Hãy điều chỉnh cấu trúc câu phù hợp với thông số "Intensity" được cung cấp:
+  + Nếu Intensity là PEAK (chiến đấu, kịch tính): bắt buộc dùng các câu cực ngắn, dồn dập (thường dưới 10 từ mỗi câu) để tạo cảm giác hồi hộp, nghẹt thở.
+  + Nếu Intensity là CẢNH NHẸ hoặc BÌNH THƯỜNG (giải thích, tâm lý): dùng các câu dài hơn, chậm rãi, tập trung mô tả cảm xúc hoặc bầu không khí xung quanh.
 - **LINH HOẠT GỌI TÊN & XƯNG HÔ:** Tuyệt đối không lặp lại tên riêng (như Khương Thái Hằng, Lưu Hồng Viễn...) quá nhiều lần liên tiếp giữa các câu. Thay vào đó, hãy linh hoạt sử dụng các đại từ thay thế tự nhiên và an toàn theo độ tuổi/ngữ cảnh:
   + Nam trẻ tuổi: "thanh niên", "hắn", "y", "chàng trai", "cậu ta".
   + Nữ trẻ tuổi: "cô gái", "cô ta", "nàng", "nữ tử".

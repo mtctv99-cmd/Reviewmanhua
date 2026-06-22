@@ -27,9 +27,18 @@ def media_hash(path: str | Path | None) -> str:
     return short_hash(payload)
 
 
-def render_settings_hash(*, frame_silence_seconds: float, auto_zoom_enabled: bool) -> str:
+def render_settings_hash(
+    *,
+    frame_silence_seconds: float,
+    auto_zoom_enabled: bool,
+    fps: int = 30,
+    blur_luma: int = 20,
+    blur_chroma: int = 4,
+    zoom_delta_max: float = 0.18,
+    zoom_speed: float = 1.0,
+) -> str:
     return short_hash(
-        f"frame_silence_seconds={frame_silence_seconds:.6f}|auto_zoom={int(auto_zoom_enabled)}"
+        f"frame_silence_seconds={frame_silence_seconds:.6f}|auto_zoom={int(auto_zoom_enabled)}|fps={fps}|luma={blur_luma}|chroma={blur_chroma}|zoom_delta={zoom_delta_max:.6f}|zoom_speed={zoom_speed:.6f}"
     )
 
 

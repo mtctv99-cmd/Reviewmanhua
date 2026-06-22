@@ -114,7 +114,10 @@ async def render_video(
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
     profile_dict = payload.profile.model_dump() if payload.profile is not None else None
-    job = await container.job_manager.enqueue_render_video(profile=profile_dict)
+    job = await container.job_manager.enqueue_render_video(
+        profile=profile_dict,
+        force_tts=bool(payload.force_tts),
+    )
     return ApiResponse(data=job.to_dict())
 
 

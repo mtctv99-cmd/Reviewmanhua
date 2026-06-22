@@ -55,12 +55,13 @@ const GENRE_LABELS: Record<string, string> = {
   psychological: "Psychological · tâm lý, suy tư",
 };
 
-type TabKey = "engine" | "provider" | "style";
+type TabKey = "engine" | "provider" | "style" | "crop";
 
 const TABS: { key: TabKey; label: string }[] = [
   { key: "engine", label: "Engine & Models" },
   { key: "provider", label: "Provider & Copilot" },
   { key: "style", label: "Phong cách" },
+  { key: "crop", label: "Crop Tool" },
 ];
 
 /**
@@ -616,6 +617,8 @@ export function EditorAISettingsModal({
         return renderProviderTab();
       case "style":
         return renderStyleTab();
+      case "crop":
+        return renderCropTab();
       default:
         return null;
     }

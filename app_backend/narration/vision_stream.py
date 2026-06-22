@@ -60,6 +60,10 @@ Nhiệm vụ của bạn là phân tích chuỗi ảnh để xác định cực 
 - Tuyệt đối không gán nhầm lời thoại của người này cho người khác.
 
 === QUY TẮC BIÊN KỊCH VIẾT NARRATION (BẮT BUỘC TIẾNG VIỆT 100%) ===
+- TÔN TRỌNG VÀ BẢO TOÀN TEXT OCR (CỰC KỲ QUAN TRỌNG):
+  * Đối với thoại [dialogue] và độc thoại [inner_thought]: Bắt buộc giữ nguyên văn 100% câu chữ gốc của nhân vật và bọc trong ngoặc kép "". Tuyệt đối không được tóm tắt, tự ý diễn đạt lại thành lời kể gián tiếp hoặc lược bỏ nội dung câu thoại gốc.
+  * Đối với văn bản hệ thống [system]: Phải ghi lại đầy đủ và chính xác tất cả thông tin, chỉ số, thông báo hiển thị trên bảng hệ thống, không được tóm tắt chung chung (ví dụ: thay vì viết "bảng hệ thống hiện thông báo lỗi", phải ghi rõ đầy đủ: "Hệ thống thông báo lỗi: dữ liệu nhân vật đã thay đổi...").
+  * Đối với lời dẫn của tác giả [narration]: Phải giữ nguyên văn bản gốc của hộp dẫn truyện, không được tóm tắt hay tự ý thay đổi nội dung thông tin cốt lõi của tác giả.
 - Bọc toàn bộ thoại nhân vật [dialogue] / [inner_thought] trong ngoặc kép "". Lời dẫn [narration] của tác giả thì TUYỆT ĐỐI KHÔNG bọc trong ngoặc kép, không thêm "hắn nói", "cô cười" trước lời dẫn.
 - SỰ LIÊN KẾT GIỮA CÁC FRAME: Sử dụng các từ nối thời gian/logic linh hoạt ở đầu câu (như "Ngay sau đó", "Lúc này", "Không lâu sau", "Bất ngờ", "Không ngoài dự đoán",...) để kết nối với các câu nén của các frame trước đó.
 - LINH HOẠT GỌI TÊN & XƯNG HÔ: Tuyệt đối không lặp lại tên riêng quá nhiều lần liên tiếp. Hãy linh hoạt sử dụng các đại từ thay thế tự nhiên: "thanh niên", "hắn", "y", "cô gái", "cô ta", "nàng", "ông lão", "ông ta", "bà lão", "bà ta", "kẻ đối địch"...

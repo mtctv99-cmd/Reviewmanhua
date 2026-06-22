@@ -46,7 +46,7 @@ type EditorWorkspaceModalsProps = {
   frames: Frame[];
   refreshWorkspaceState: (forceFresh?: boolean, clearDrafts?: boolean) => Promise<void>;
   canRenderVideo: boolean;
-  handleRenderVideo: (profile?: import("../../features/render/RenderProfileTypes").RenderProfile) => Promise<void>;
+  handleRenderVideo: (profile?: import("../../features/render/RenderProfileTypes").RenderProfile & { force_tts?: boolean }) => Promise<void>;
   renderVideoJob: RenderVideoJobState | null;
   setRenderVideoJob: React.Dispatch<React.SetStateAction<RenderVideoJobState | null>>;
   renderVideoJobIdRef: React.MutableRefObject<string | null>;

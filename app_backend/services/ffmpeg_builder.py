@@ -266,6 +266,11 @@ def _build_segment_blur_contain(
     out_mp4: Path,
     zoom_center: tuple[float, float] | None,
     frame_silence_seconds: float = DEFAULT_FRAME_SILENCE_SECONDS,
+    fps: int = 30,
+    blur_luma: int = 20,
+    blur_chroma: int = 4,
+    zoom_delta_max: float = 0.18,
+    zoom_speed: float = 1.0,
 ) -> None:
     """
     Hai lớp từ cùng một ảnh:
@@ -290,7 +295,7 @@ def _build_segment_blur_contain(
     ) % (
         fit_w,
         fit_h,
-        FPS,
+        fps,
         total_dur_f,
     )
 
@@ -301,12 +306,12 @@ def _build_segment_blur_contain(
         cx, cy = zoom_center
         cx = max(0.0, min(1.0, float(cx)))
         cy = max(0.0, min(1.0, float(cy)))
-        zoom_cap = 1.0 + ZOOM_DELTA_MAX
+        zoom_cap = 1.0 + zoom_delta_max
         scene_cx = ((OUT_W - fit_w) / 2.0 + cx * fit_w) / float(OUT_W)
         scene_cy = ((OUT_H - fit_h) / 2.0 + cy * fit_h) / float(OUT_H)
         scene_cx = max(0.0, min(1.0, scene_cx))
         scene_cy = max(0.0, min(1.0, scene_cy))
-        zoom_per_frame = ZOOM_DELTA_PER_SECOND / float(FPS)
+        zoom_per_frame = (ZOOM_DELTA_PER_SECOND * zoom_speed) / float(fps)
         scene_chain = (
             "[scene]fps=%d,format=rgb24[scene0];"
             "[scene0]scale=%d:-2[scene_hi];"
@@ -315,7 +320,7 @@ def _build_segment_blur_contain(
             "d=1:s=%dx%d:fps=%d[fgz];"
             "[fgz]trim=duration=%f,setpts=PTS-STARTPTS,format=yuv420p,setsar=1[vout];"
         ) % (
-            FPS,
+            fps,
             ZOOM_UPSCALE_W,
             zoom_per_frame,
             zoom_cap,
@@ -323,7 +328,7 @@ def _build_segment_blur_contain(
             scene_cy,
             OUT_W,
             OUT_H,
-            FPS,
+            fps,
             total_dur_f,
         )
 
@@ -350,8 +355,8 @@ def _build_segment_blur_contain(
         OUT_H,
         OUT_W,
         OUT_H,
-        BG_BOXBLUR_LUMA,
-        BG_BOXBLUR_CHROMA,
+        blur_luma,
+        blur_chroma,
         total_dur_f,
         fg_chain,
         scene_chain,
@@ -364,7 +369,7 @@ def _build_segment_blur_contain(
         "-loop",
         "1",
         "-framerate",
-        str(FPS),
+        str(fps),
         "-i",
         str(image_path),
         "-i",

@@ -1,5 +1,14 @@
 # Logic and Feature Changes
 
+## 2026-06-23 — Sửa lỗi giao diện và logic kết nối Render/Crop/TTS
+
+- **Sửa lỗi crash import soundfile**: Chuyển `soundfile` thành lazy-import trong `omnivoice_tts.py` để tránh crash ứng dụng khi khởi động nếu thiếu thư viện; đồng thời thêm `soundfile` vào `requirements.txt`.
+- **Sửa lỗi undefined transition_type**: Định nghĩa lại `transition_type` và `transition_dur` từ profile render trong `render_video_service.py` để sửa lỗi `NameError` làm âm thầm hủy hiệu ứng chuyển cảnh.
+- **Kích hoạt Tab Cấu hình Crop Tool**: Cập nhật `EditorAISettingsModal.tsx` để hiển thị lại tab cấu hình Crop Model vốn bị định nghĩa nhưng bỏ sót trong danh sách tab giao diện.
+- **Sửa lỗi kiểu dữ liệu TypeScript**: Cập nhật khai báo kiểu tham số của `handleRenderVideo` trong `EditorWorkspaceModals.tsx` để sửa lỗi biên dịch TypeScript khi gọi render với thuộc tính `force_tts`.
+- **Khớp nối các tham số cấu hình render từ frontend**: Truyền và đồng bộ hóa các cấu hình `fps`, `blur_luma`, `blur_chroma`, `zoom_delta_max`, `zoom_speed` từ UI xuống các tác vụ render của ffmpeg và thuật toán sinh mã băm kiểm tra cache (`render_settings_hash`).
+- **Sửa lỗi truyền tham số force_tts**: Cập nhật route `/render-video` và `JobManager.enqueue_render_video` ở backend để chuyển tiếp chính xác cờ `force_tts` đến tiến trình render.
+
 ## 2026-06-22 (Bổ sung) — Narration Engine: RAM Caching Lịch Sử Trực Quan & Bật JSON Mode cho API
 
 - **RAM-caching Lịch sử Trực quan (Visual History):** Cập nhật `pipeline.py` để lưu trữ lịch sử visual events ngay trên RAM trong quá trình chạy. Chỉ ghi xuống file CSV một lần duy nhất theo cụm (batch) 15 frame hoặc khi kết thúc chương. Giảm thiểu thao tác ghi đĩa liên tục trên Windows.

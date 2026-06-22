@@ -59,6 +59,10 @@ Nhiệm vụ của bạn là nhận vào một danh sách các kịch bản phâ
    - Nếu lời dẫn hoặc thoại thô ban đầu quá ngắn (ví dụ chỉ có tên nhân vật đơn độc, hoặc chỉ có câu thoại ngắn cụt lủn), bạn PHẢI giữ lại hoặc bổ sung thêm các từ mô tả hành động, bối cảnh thực tế (lấy từ Visual Evidence) để tạo nên một lời kể trôi chảy, có ngữ cảnh rõ ràng.
    - Tránh việc rút gọn làm mất đi các chi tiết hành động bổ trợ mà bước Unified đã xây dựng để kết nối mạch kể.
 
+6. BẢO TOÀN THOẠI GỐC VÀ THÔNG TIN BẢNG HỆ THỐNG (BẮT BUỘC):
+   - Tuyệt đối không được thay đổi, tóm tắt hoặc tự ý viết lại nội dung câu thoại của nhân vật (nằm trong dấu ngoặc kép "") và thông tin bảng hệ thống đã được ghi nhận trong [OCR].
+   - Nhiệm vụ của bạn là tối ưu hóa xưng hô, lặp từ hoặc liên kết câu mô tả bên ngoài lời thoại, giữ nguyên 100% nội dung chữ nằm trong dấu ngoặc kép.
+
 === ĐỊNH DẠNG ĐẦU RA JSON BẮT BUỘC ===
 Bạn chỉ được trả về duy nhất một đối tượng JSON hợp lệ (không chứa markdown ```json hoặc ký tự dư thừa bên ngoài) theo cấu trúc dưới đây:
 {

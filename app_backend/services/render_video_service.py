@@ -172,6 +172,9 @@ class RenderVideoService:
                 audio_block.get("frame_silence_seconds") or DEFAULT_FRAME_SILENCE_SECONDS
             )
             auto_zoom_enabled = bool(animation_block.get("auto_zoom_enabled", True))
+            transition_block = resolved_profile.get("transition") or {}
+            transition_type = str(transition_block.get("type") or "none").strip()
+            transition_dur = float(transition_block.get("duration") or 0.0)
             
             work_root = project_root / "render_work"
             work_root.mkdir(parents=True, exist_ok=True)
@@ -179,9 +182,24 @@ class RenderVideoService:
             batch_dir = work_root / f"batch_{stamp}"
             batch_dir.mkdir(parents=True, exist_ok=True)
 
+            background_block = resolved_profile.get("background") or {}
+            blur_luma = int(background_block.get("blur_luma") or 20)
+            blur_chroma = int(background_block.get("blur_chroma") or 4)
+
+            output_block = resolved_profile.get("output") or {}
+            fps = int(output_block.get("fps") or 30)
+
+            zoom_delta_max = float(animation_block.get("zoom_delta_max") or 0.18)
+            zoom_speed = float(animation_block.get("zoom_speed") or 1.0)
+
             render_hash = render_settings_hash(
                 frame_silence_seconds=frame_silence_seconds,
                 auto_zoom_enabled=auto_zoom_enabled,
+                fps=fps,
+                blur_luma=blur_luma,
+                blur_chroma=blur_chroma,
+                zoom_delta_max=zoom_delta_max,
+                zoom_speed=zoom_speed,
             )
             
             segment_map: dict[int, Path] = {}
@@ -212,6 +230,11 @@ class RenderVideoService:
                         seg_path,
                         task_info["zoom_center"],
                         task_info["frame_silence_seconds"],
+                        task_info.get("fps", 30),
+                        task_info.get("blur_luma", 20),
+                        task_info.get("blur_chroma", 4),
+                        task_info.get("zoom_delta_max", 0.18),
+                        task_info.get("zoom_speed", 1.0),
                     )
                     
                     segment_map[idx] = seg_path
@@ -331,7 +354,12 @@ class RenderVideoService:
                     "idx": idx,
                     "text": text,
                     "fr": fr,
-                    "pst": pst
+                    "pst": pst,
+                    "fps": fps,
+                    "blur_luma": blur_luma,
+                    "blur_chroma": blur_chroma,
+                    "zoom_delta_max": zoom_delta_max,
+                    "zoom_speed": zoom_speed,
                 }
                 
                 render_tasks.append(asyncio.create_task(render_worker(task_data)))

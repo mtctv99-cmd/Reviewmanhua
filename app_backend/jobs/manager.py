@@ -199,9 +199,16 @@ class JobManager:
             self._simulate_tool,
         )
 
-    async def enqueue_render_video(self, profile: dict | None = None) -> Job:
+    async def enqueue_render_video(
+        self, profile: dict | None = None, force_tts: bool = False
+    ) -> Job:
+        payload = {}
+        if profile:
+            payload["profile"] = profile
+        if force_tts:
+            payload["force_tts"] = True
         return await self._enqueue(
-            Job(type="render.video", payload={"profile": profile} if profile else {}),
+            Job(type="render.video", payload=payload),
             self._run_render_video,
         )
 

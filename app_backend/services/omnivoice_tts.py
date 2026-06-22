@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import soundfile as sf
+# import soundfile as sf (lazy)
 
 from app_backend.utils.audio_codec import wav_to_mp3
 
@@ -297,6 +297,7 @@ def _audio_to_wav(audio: Any, out_path: Path, *, sample_rate: int) -> None:
         raise OmniVoiceUnavailable(
             f"OmniVoice produced unexpected audio shape: {array.shape!r}"
         )
+    import soundfile as sf
     sf.write(str(out_path), array, sample_rate, subtype="PCM_16")
 
 

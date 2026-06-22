@@ -7,6 +7,9 @@
 - **Hỗ trợ ghi CSV hàng loạt:** Thêm hàm `append_visual_events_batch` vào `visual_history.py` để ghi hàng loạt dòng dữ liệu visual history vào CSV một cách tối ưu.
 - **Bật JSON Mode cho API của Provider:** Bổ sung việc tự động truyền cấu hình `response_format={"type": "json_object"}` trong `ProviderChatAdapter.complete` nếu API của Provider hỗ trợ. Đảm bảo cấu trúc phản hồi từ LLM luôn là JSON chuẩn, loại bỏ hoàn toàn các lỗi Parse JSON do Markdown bọc ngoài.
 - **Tương thích ngược trong Test Suite:** Sử dụng cơ chế kiểm tra signature bằng `inspect` để tự động bỏ qua `response_format` đối với các Mock Client giả lập trong bộ kiểm thử (test suite), giúp toàn bộ 269 test cases của hệ thống tiếp tục PASS 100%.
+- **Sửa lỗi Naming & Lock/Unlock Nhân vật:** 
+  * Cấu hình tên hiển thị mặc định (`display_name`) thành các danh từ chung chung ("Thanh niên", "Ông lão", "Cô gái", "Đối phương") khi tải nhân vật từ Story Brain để tránh việc AI gọi tên riêng của nhân vật khi chưa được giới thiệu.
+  * Kích hoạt cơ chế tự động mở khóa tên nhân vật (`try_unlock_from_ocr`) trong `pipeline.py` bằng cách quét qua OCR thoại của từng frame. Khi nhân vật được gọi tên lần đầu trong truyện, hệ thống sẽ mở khóa và cho phép AI thuyết minh bằng tên riêng từ frame đó trở đi.
 
 ## 2026-06-21 — Narration Engine: Rollback 3-station architecture & prompt quality updates
 

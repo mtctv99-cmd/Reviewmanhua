@@ -56,6 +56,20 @@ class CharacterBible:
                     disp_name = "Ông lão"
                 elif "vương" in name_lower:
                     disp_name = "Vị vương giả"
+                elif "hộ vệ" in name_lower:
+                    disp_name = "Hộ vệ"
+                elif "lính" in name_lower or "canh" in name_lower:
+                    disp_name = "Lính canh"
+                elif "nha hoàn" in name_lower:
+                    disp_name = "Tiểu nha hoàn"
+                elif "gia nhân" in name_lower:
+                    disp_name = "Gia nhân"
+                elif "phu xe" in name_lower:
+                    disp_name = "Phu xe"
+                elif "tiểu thư" in name_lower or "nữ" in name_lower:
+                    disp_name = "Cô gái"
+                elif "thiếu gia" in name_lower:
+                    disp_name = "Thanh niên"
                 
                 if not disp_name and getattr(c, "appearance", None):
                     app_lower = c.appearance.lower()

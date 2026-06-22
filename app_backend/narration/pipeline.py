@@ -202,6 +202,12 @@ class NarrationPipeline:
                 if cancel_check and cancel_check():
                     break
 
+                # Tự động mở khóa tên nhân vật từ OCR thoại/dẫn truyện
+                if not output.extraction_failed and output.text_elements:
+                    ocr_texts = [te.get("text", "") for te in output.text_elements if te.get("text")]
+                    if ocr_texts:
+                        self._bible.try_unlock_from_ocr(ocr_texts, frame.index)
+
                 # Cập nhật ChapterContext tức thì với tóm tắt frame thô để duy trì Story Arc mạch truyện cho các frame sau
                 if not output.extraction_failed:
                     chapter_context.update_frame_summary(output)

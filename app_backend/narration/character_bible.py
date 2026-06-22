@@ -42,9 +42,36 @@ class CharacterBible:
             store = StoryBrainStore(self._story_context_service)
             chars = store.list_characters(sid)
             for c in chars:
+                disp_name = ""
+                role_lower = str(c.role or "").lower()
+                name_lower = str(c.canonical_name or "").lower()
+                
+                if "nam chính" in role_lower or "protagonist" in role_lower:
+                    disp_name = "Thanh niên"
+                elif "nữ chính" in role_lower or "heroine" in role_lower:
+                    disp_name = "Cô gái"
+                elif "phản diện" in role_lower or "antagonist" in role_lower:
+                    disp_name = "Đối phương"
+                elif "lão" in role_lower or "elder" in role_lower or "lão" in name_lower:
+                    disp_name = "Ông lão"
+                elif "vương" in name_lower:
+                    disp_name = "Vị vương giả"
+                
+                if not disp_name and getattr(c, "appearance", None):
+                    app_lower = c.appearance.lower()
+                    if "tóc đen" in app_lower or "thanh niên" in app_lower:
+                        disp_name = "Thanh niên"
+                    elif "tóc trắng" in app_lower or "lão" in app_lower:
+                        disp_name = "Ông lão"
+                    elif "cô gái" in app_lower or "nữ tử" in app_lower:
+                        disp_name = "Cô gái"
+                
+                if not disp_name:
+                    disp_name = "Nhân vật bí ẩn"
+
                 entry = CharacterBibleEntry(
                     character_id=c.character_id,
-                    display_name=c.canonical_name,
+                    display_name=disp_name,
                     canonical_name=c.canonical_name,
                     visual_descriptors=[c.appearance] if getattr(c, "appearance", None) else [],
                     role=c.role,

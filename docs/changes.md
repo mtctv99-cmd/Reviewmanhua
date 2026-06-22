@@ -10,6 +10,7 @@
 - **Sửa lỗi Naming & Lock/Unlock Nhân vật:** 
   * Cấu hình tên hiển thị mặc định (`display_name`) thành các danh từ chung chung ("Thanh niên", "Ông lão", "Cô gái", "Đối phương") khi tải nhân vật từ Story Brain để tránh việc AI gọi tên riêng của nhân vật khi chưa được giới thiệu.
   * Kích hoạt cơ chế tự động mở khóa tên nhân vật (`try_unlock_from_ocr`) trong `pipeline.py` bằng cách quét qua OCR thoại của từng frame. Khi nhân vật được gọi tên lần đầu trong truyện, hệ thống sẽ mở khóa và cho phép AI thuyết minh bằng tên riêng từ frame đó trở đi.
+  * Tự động đăng ký và làm sạch 23 nhân vật phụ bị thiếu (như `Quách Vân Sơn`, `Lỗ Đại Hùng`, `Lưu Hạo Nhiên`, `Bàng Chấn`, `Tiểu Nha Hoàn`, `Gia nhân`, `Lính canh`) vào cơ sở dữ liệu `story_context.db` với tên Hán Việt chuẩn, phân loại vai trò và gán các nhãn xưng hô generic chính xác (Hộ vệ, Lính canh, Tiểu nha hoàn, Gia nhân, Phu xe).
 
 ## 2026-06-21 — Narration Engine: Rollback 3-station architecture & prompt quality updates
 

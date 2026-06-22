@@ -97,15 +97,15 @@ def build_pipeline(
         runtime.get("base_url"),
     )
 
+    if story_context_service is None:
+        from app_backend.core.story_context_service import StoryContextService
+        story_context_service = StoryContextService.get_instance()
+
     story_id = _load_story_id(project_service)
     bible = CharacterBible(
         story_context_service=story_context_service,
         story_id=story_id,
     )
-
-    if story_context_service is None:
-        from app_backend.core.story_context_service import StoryContextService
-        story_context_service = StoryContextService.get_instance()
 
     return NarrationPipeline(
         router=router,

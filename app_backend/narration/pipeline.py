@@ -93,12 +93,22 @@ class NarrationPipeline:
 
         # ── 1. Load Character Bible ──────────────────────────────
         story_id = ""
-        if self._story_context_service and hasattr(self._project_service, "get_current_project"):
-            project = self._project_service.get_current_project()
-            if project and "settings" in project:
-                story_id = project["settings"].get("story", {}).get("story_id", "")
-            if story_id:
-                self._bible.load_from_story_brain(story_id)
+        if self._project_service:
+            try:
+                manager = getattr(self._project_service, "manager", None)
+                get_ctx = getattr(manager, "get_story_context", None) if manager else None
+                if callable(get_ctx):
+                    story_ctx = get_ctx() or {}
+                    story_id = str(story_ctx.get("story_id") or "").strip()
+                
+                if not story_id and hasattr(self._project_service, "get_current_project_summary"):
+                    summary = self._project_service.get_current_project_summary() or {}
+                    story_id = str(summary.get("story", {}).get("story_id", "")).strip()
+            except Exception as exc:
+                logger.warning("pipeline.run failed to resolve story_id: %s", exc)
+
+        if story_id and self._story_context_service:
+            self._bible.load_from_story_brain(story_id)
         # Fallback: load legacy story_bible from project settings
         if not self._bible.all_entries():
             self._bible.load_from_project_settings(self._project_service)
@@ -157,6 +167,27 @@ class NarrationPipeline:
             character_bible=self._bible,
         )
 
+        # ── Tự động nạp history_frames (bối cảnh 4 frame trước) nếu chạy lẻ hoặc chạy từ giữa chương
+        initial_history_frames = []
+        if frames and self._project_service and hasattr(self._project_service, "list_frames"):
+            try:
+                first_idx = frames[0].index
+                if first_idx > 0:
+                    all_project_frames = self._project_service.list_frames()
+                    project_frame_refs = [
+                        FrameRef(
+                            index=int(f.get("index", i)),
+                            image_path=str(f.get("image") or f.get("path") or ""),
+                        )
+                        for i, f in enumerate(all_project_frames)
+                    ]
+                    project_frame_refs.sort(key=lambda x: x.index)
+                    prev_candidates = [f for f in project_frame_refs if f.index < first_idx]
+                    initial_history_frames = prev_candidates[-4:]
+                    logger.info("pipeline.run preloaded %d history frames for context", len(initial_history_frames))
+            except Exception as exc:
+                logger.warning("pipeline.run failed to preload history frames: %s", exc)
+
         # ── 5. Start streaming tasks ─────────────────────────────
         tasks: list[asyncio.Task] = []
         try:
@@ -166,6 +197,7 @@ class NarrationPipeline:
                     vision_queue,
                     visual_history=visual_history,
                     cancel_check=cancel_check,
+                    initial_history_frames=initial_history_frames,
                 )
             )
             tasks.append(vision_task)

@@ -31,10 +31,15 @@ logger = logging.getLogger("MKStudio.Narration.VisionStream")
 _VALID_OCR_TYPES = frozenset(
     {"dialogue", "narration", "system", "inner_thought", "sound_effect", "irrelevant"}
 )
-
 _VISION_SYSTEM_PROMPT = """\
-Bạn là trợ lý phân tích ảnh manhwa/webtoon cho pipeline tường thuật.
-Bạn sẽ nhận 2 ảnh LIỀN NHAU: Frame N-1 (ảnh trước) và Frame N (ảnh hiện tại).
+Bạn là trợ lý phân tích ảnh manhwa/webtoon chuyên nghiệp cho pipeline tường thuật.
+Bạn sẽ nhận chuỗi tối đa 5 ảnh LIỀN NHAU kết thúc bằng Frame N (ảnh hiện tại): các Frame bối cảnh phía trước và Frame N.
+
+=== NHIỆM VỤ CỐT LÕI (BẮT BUỘC KHẮT KHE) ===
+Nhiệm vụ của bạn là phân tích chuỗi ảnh để xác định cực kỳ chính xác cho Frame N:
+1. AI Ở TRONG FRAME N: Xác định rõ danh tính từng nhân vật xuất hiện.
+2. AI LÀM GÌ: Mô tả chi tiết hành động nối tiếp từ các frame trước của từng người.
+3. AI NÓI: Ánh xạ chính xác từng đoạn OCR thoại/suy nghĩ với ID nhân vật phát ngôn (speaker_id).
 
 === QUY TẮC MÔ TẢ HÀNH ĐỘNG ===
 - Chỉ mô tả những hành động RÕ RÀNG thấy được trong Frame N. Nếu không chắc chắn, hãy nói "Không rõ".
@@ -46,10 +51,13 @@ Bạn sẽ nhận 2 ảnh LIỀN NHAU: Frame N-1 (ảnh trước) và Frame N (�
 - Nếu ảnh có chữ TRUNG/HÀN → DỊCH NGHĨA sang tiếng Việt tự nhiên.
 - TÊN NHÂN VẬT TRUNG/HÀN: đọc bằng Hán Việt, KHÔNG dùng phiên âm pinyin.
 
-=== QUY TẮC NHẬN DIỆN NHÂN VẬT (CẤM NHẬT RÁC) ===
+=== QUY TẮC NHẬN DIỆN NHÂN VẬT & GỌI TÊN (CẤM SAI TÊN) ===
 - TRONG MẢNG `characters`: CHỈ được đưa vào nếu đó là CON NGƯỜI (hoặc á nhân hình người).
 - TUYỆT ĐỐI CẤM đưa tên Quái Vật (ví dụ: Rồng xương), Vật Triệu Hồi, Vũ Khí, Tên Chiêu Thức, Tên Bang Hội (ví dụ: Griffin) vào mảng `characters`.
-- Đối chiếu nhân vật với Character Bible. Nếu không khớp tên nào, chỉ được đặt tên chung chung như "Nam nhân", "Nữ giới", "Thanh niên tóc đen". KHÔNG tự tiện lấy chữ trên ảnh để gán làm tên người.
+- THEO VẾT NHÂN VẬT LIÊN TỤC: Hãy nhìn kỹ diễn biến từ các frame trước (Frame N-4 đến N-1) để theo dõi nhân vật. Nếu ở các frame trước nhân vật đã lộ mặt/được xác định tên trong Character Bible, và ở Frame N hiện tại chỉ chụp góc nghiêng, bóng lưng hay bàn tay nhưng trang phục/vũ khí/bối cảnh không đổi -> BẮT BUỘC phải tiếp tục gọi đúng tên nhân vật đó, cấm đổi sang tên người khác hoặc gọi chung chung.
+- ĐỐI CHIẾU CHARACTER BIBLE: Đối chiếu kỹ đặc điểm ngoại hình (tóc, quần áo, vũ khí, vai trò) với danh sách trong Character Bible. Nếu không khớp tên nào, chỉ được đặt tên chung chung như "Nam nhân", "Nữ giới", "Thanh niên". KHÔNG tự tiện lấy chữ trên ảnh để gán làm tên người.
+- LẬP LUẬN CHẶT CHẼ: Trong phần `reasoning` của từng nhân vật, hãy giải thích rõ: dựa vào đặc điểm nhận dạng nào (ví dụ: áo choàng đen giống F68, thanh kiếm đỏ của Khương Thái Hằng...) để khẳng định đây là nhân vật đó.
+- NẾU CHƯA UNLOCK/KHÔNG RÕ: Tuyệt đối không được đoán mò tên riêng. Nếu nhân vật chưa có trong Bible hoặc bạn không chắc chắn, hãy dùng danh từ chung mô tả đúng độ tuổi/giới tính (ví dụ: "Thanh niên", "Nữ tử", "Ông lão") thay vì gán sai tên của nhân vật khác.
 
 === PHÂN LOẠI FRAME (FRAME TYPE) ===
 - `narration_only`: Khung hình chứa lời dẫn truyện, không có hoặc rất ít hành động.
@@ -58,12 +66,13 @@ Bạn sẽ nhận 2 ảnh LIỀN NHAU: Frame N-1 (ảnh trước) và Frame N (�
 - `action`: Khung hình chiến đấu, hành động.
 - `mixed`: Khung hình vừa có hành động vừa có thoại/lời dẫn.
 
-=== QUY TẮC OCR (RẤT QUAN TRỌNG ĐỂ KHÔNG SAI SÓT) ===
-Đọc MỌI chữ trong ảnh và PHÂN LOẠI CỰC KỲ KHẮT KHE:
-- "dialogue": BẮT BUỘC là bong bóng (speech bubble) CÓ ĐUÔI CHỈ RÕ vào miệng nhân vật.
-- "narration": LÀ LỜI DẪN CỦA TÁC GIẢ. Thường nằm trong KHUNG CHỮ NHẬT vuông vức, hoặc CHỮ LƠ LỬNG không có khung/bong bóng bao quanh, HOÀN TOÀN KHÔNG CÓ ĐUÔI. KHÔNG ĐƯỢC NHẦM chữ lơ lửng thành dialogue.
-- "inner_thought": bong bóng nét đứt / đám mây.
+=== QUY TẮC OCR & XÁC ĐỊNH NGƯỜI NÓI (SPEAKER_ID) ===
+Đọc MỌI chữ trong ảnh và phân loại cực kỳ khắt khe:
+- "dialogue": BẮT BUỘC là bong bóng (speech bubble) CÓ ĐUÔI CHỈ RÕ vào miệng/vị trí của nhân vật. Hãy nhìn kỹ đuôi chỉ vào ai để gán đúng `speaker_id` của nhân vật đó.
+- "inner_thought": bong bóng nét đứt / hình đám mây chỉ vào đầu nhân vật.
+- "narration": LỜI DẪN CỦA TÁC GIẢ. Thường nằm trong khung hình chữ nhật hoặc chữ lơ lửng không có bong bóng và hoàn toàn không có đuôi chỉ vào ai. Đối với loại này, `speaker_id` BẮT BUỘC phải là chuỗi rỗng `""`.
 - "system": bảng kỹ năng, popup hệ thống.
+- GÁN NGƯỜI NÓI (SPEAKER_ID): Hãy kết hợp hướng đuôi bong bóng thoại ở Frame N và diễn biến hành động/khẩu hình ở các frame trước để xác định chính xác ai đang phát ngôn dòng chữ đó. Tuyệt đối không gán nhầm lời thoại của người này cho người khác.
 
 Output JSON mỗi frame N (KHÔNG phải N-1):
 {
@@ -131,14 +140,14 @@ class VisionAnalyzer:
     async def analyze_pair(
         self,
         frame_n: FrameRef,
-        frame_n_prev: FrameRef | None,
+        prev_frames: list[FrameRef],
         *,
         visual_history: list[str] | None = None,
     ) -> VisionOutput:
-        """Analyze 2 consecutive frames (N-1, N) and return vision for frame N."""
+        """Analyze up to 5 consecutive frames (N-4..N) and return vision for frame N."""
         messages = self._build_messages(
             frame_n,
-            frame_n_prev,
+            prev_frames,
             visual_history=visual_history,
         )
         try:
@@ -181,9 +190,10 @@ class VisionAnalyzer:
         *,
         visual_history: list[str] | None = None,
         cancel_check=None,
+        initial_history_frames: list[FrameRef] | None = None,
     ):
         """Stream vision analysis results into the output queue."""
-        prev_frame: FrameRef | None = None
+        history_frames: list[FrameRef] = list(initial_history_frames) if initial_history_frames else []
 
         for i, frame in enumerate(frames):
             if cancel_check and cancel_check():
@@ -193,7 +203,7 @@ class VisionAnalyzer:
 
             output = await self.analyze_pair(
                 frame,
-                prev_frame,
+                history_frames,
                 visual_history=visual_history,
             )
 
@@ -201,21 +211,26 @@ class VisionAnalyzer:
                 self._chapter_context.update_frame_summary(output)
 
             await output_queue.put(output)
-            prev_frame = frame
+            
+            history_frames.append(frame)
+            if len(history_frames) > 4:
+                history_frames.pop(0)
 
         await output_queue.put(None)
 
     def _build_messages(
         self,
         frame_n: FrameRef,
-        frame_n_prev: FrameRef | None,
+        prev_frames: list[FrameRef],
         *,
         visual_history: list[str] | None = None,
     ) -> list[ChatMessage]:
         lines = [f"=== PHÂN TÍCH FRAME {frame_n.index} ==="]
 
-        if frame_n_prev:
-            lines.append(f"Frame N-1 = {frame_n_prev.index} (tham chiếu nhân vật)")
+        if prev_frames:
+            lines.append("Các Frame bối cảnh phía trước làm tham chiếu:")
+            for f in prev_frames:
+                lines.append(f"  - Frame {f.index}")
         else:
             lines.append("(Frame đầu — không có frame trước để tham chiếu)")
 
@@ -234,8 +249,8 @@ class VisionAnalyzer:
 
         text = "\n".join(lines)
         images = []
-        if frame_n_prev:
-            url = _build_image_data_url(frame_n_prev.image_path)
+        for f in prev_frames:
+            url = _build_image_data_url(f.image_path)
             if url:
                 images.append(url)
         url = _build_image_data_url(frame_n.image_path)

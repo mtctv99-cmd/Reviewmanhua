@@ -46,7 +46,7 @@ class CharacterBible:
                     character_id=c.character_id,
                     display_name=c.canonical_name,
                     canonical_name=c.canonical_name,
-                    visual_descriptors=list(c.visual_descriptors) if c.visual_descriptors else [],
+                    visual_descriptors=[c.appearance] if getattr(c, "appearance", None) else [],
                     role=c.role,
                     unlocked=False,
                     aliases=list(c.aliases) if c.aliases else [],
@@ -179,13 +179,13 @@ class CharacterBible:
 
     def render_for_vision(self) -> str:
         """Build character context block for Vision prompt."""
-        lines = ["=== NHÂN VẬT TRONG TRUYỆN ==="]
+        lines = ["=== DANH SÁCH NHÂN VẬT TRONG TRUYỆN (BẮT BUỘC ĐỐI CHIẾU ĐỂ GÁN ĐÚNG ID) ==="]
         for entry in self._entries.values():
-            desc = ", ".join(entry.visual_descriptors[:3]) if entry.visual_descriptors else "?"
-            status = "đã biết tên" if entry.unlocked else "chưa rõ tên"
-            line = f"- {entry.character_id}: {desc} ({status})"
-            if entry.relationship:
-                line += f" — {entry.relationship}"
+            desc = ", ".join(entry.visual_descriptors) if entry.visual_descriptors else "Không có mô tả ngoại hình"
+            aliases_str = f" (tên khác: {', '.join(entry.aliases)})" if entry.aliases else ""
+            role_str = f" | Vai trò: {entry.role}" if entry.role else ""
+            relation_str = f" | Mối quan hệ: {entry.relationship}" if entry.relationship else ""
+            line = f"- ID: {entry.character_id} | Tên: {entry.canonical_name}{aliases_str} | Ngoại hình: {desc}{role_str}{relation_str}"
             lines.append(line)
         return "\n".join(lines)
 

@@ -156,6 +156,7 @@ class ChapterContext:
             dialogue=diag,
             emotion=output.emotion,
             speaker=speaker,
+            compressed_summary=output.compressed_summary,
         )
         self.frame_store.add(output.frame_index, summary)
 
@@ -263,6 +264,32 @@ class ChapterContext:
             lines.append(line)
         return "\n".join(lines)
 
+    def render_all_frames_history(self, current_frame_index: int, max_chars: int = 1500) -> str:
+        """Render tóm tắt diễn biến 1 câu của tất cả các frame trước đó, giới hạn token."""
+        items = [s for s in self.frame_store.all_sorted() if s.frame_index < current_frame_index]
+        if not items:
+            return "  (chưa có diễn biến trước)"
+
+        budget = max_chars
+        parts = []
+
+        # Render từ gần nhất ngược về trước
+        for s in reversed(items):
+            event_desc = s.compressed_summary or s.visual_event
+            line = f"  F{s.frame_index}: {event_desc}"
+            if s.dialogue:
+                diag = "; ".join(d[:40] for d in s.dialogue[:1])
+                if diag:
+                    line += f" — \"{diag}\""
+            
+            current_len = sum(len(p) + 1 for p in parts)
+            if current_len + len(line) + 1 > budget:
+                break
+            parts.append(line)
+
+        parts.reverse()
+        return "\n".join(parts)
+
     def render_for_vision(self, frame_index: int) -> str:
         """Concise context block for Vision prompt."""
         return f"""=== DIỄN BIẾN ĐẾN GIỜ ===
@@ -279,6 +306,29 @@ Không khí: {self.emotional_arc[-1] if self.emotional_arc else "bình thường
 {self.frame_store.render_recent(3)}
 """
 
+    def render_for_unified(self, frame_index: int) -> str:
+        """Context block for the Unified Multimodal prompt."""
+        lines = []
+        lines.append("=== TOÀN BỘ CHUYỆN ĐẾN GIỜ ===")
+        lines.append(self.chapter_summary[:500] or "Mở đầu chapter mới.")
+        lines.append("")
+
+        lines.append("=== NHÂN VẬT HOẠT ĐỘNG ===")
+        lines.append(self._render_active_characters())
+        lines.append("")
+
+        lines.append("=== LỊCH SỬ DIỄN BIẾN TOÀN BỘ CÁC FRAME TRƯỚC (NÉN 1 CÂU) ===")
+        lines.append(self.render_all_frames_history(frame_index, max_chars=1500))
+        lines.append("")
+
+        if self.narrations:
+            lines.append("=== NARRATION THỰC TẾ GẦN ĐÂY ===")
+            for n in self.narrations[-3:]:
+                lines.append(f"  • {n[:120]}")
+            lines.append("")
+
+        return "\n".join(lines)
+
     def render_for_writer(self, frame_index: int) -> str:
         """Trimmed context block for Writer prompt — 6 essential sections."""
         preview = self._build_preview(frame_index)
@@ -293,8 +343,8 @@ Không khí: {self.emotional_arc[-1] if self.emotional_arc else "bình thường
         lines.append(self._render_active_characters())
         lines.append("")
 
-        lines.append("=== MẠCH FRAME GẦN NHẤT ===")
-        lines.append(self.frame_store.render_recent(3))
+        lines.append("=== LỊCH SỬ DIỄN BIẾN TOÀN BỘ CÁC FRAME TRƯỚC ===")
+        lines.append(self.render_all_frames_history(frame_index, max_chars=1500))
         lines.append("")
 
         if current:

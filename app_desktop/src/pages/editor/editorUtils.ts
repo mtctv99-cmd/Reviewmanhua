@@ -32,7 +32,8 @@ export function resolveToolTitle(toolId: string, toolsList: ToolItem[]): string 
  * Default ``narration_engine_v3.call_profiles`` mirroring the backend's
  * ``_DEFAULT_PROFILES`` in ``app_backend/narration/ai/settings_resolver.py``.
  *
- * 3-station pipeline: Vision → ContextBuilder (summary) → Scriptwriter (writer).
+ * Unified & Review pipeline: vision (Unified AI) and writer (ScriptReviewer).
+ * Note: the summary profile is deprecated and only kept here for schema compatibility.
  * ``model: ""`` = "Dùng Model chính" — the runtime main_model fills in via
  * the adapter's default_model fallback. Vision sticks on Copilot by
  * default; the others go through the OpenAI-compatible provider.

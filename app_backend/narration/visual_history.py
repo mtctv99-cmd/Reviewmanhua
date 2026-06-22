@@ -145,3 +145,36 @@ def truncate_visual_history(project_dir: Path | str | None, start_frame_index: i
     except Exception as exc:
         logger.warning("visual_history.truncate_write_failed path=%s err=%s", csv_path, exc)
 
+
+
+def append_visual_events_batch(
+    project_dir: Path | str | None,
+    events: list[dict]
+) -> None:
+    if not events:
+        return
+    csv_path = get_csv_path(project_dir)
+    if not csv_path:
+        return
+    file_exists = csv_path.exists()
+    try:
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(csv_path, 'a', newline='', encoding='utf-8') as f_csv:
+            writer = csv.DictWriter(f_csv, fieldnames=['frame_index', 'visual_event', 'characters', 'emotion'])
+            if not file_exists:
+                writer.writeheader()
+            for ev in events:
+                chars = ev.get('characters', '')
+                if isinstance(chars, list):
+                    char_str = ', '.join(str(c) for c in chars)
+                else:
+                    char_str = str(chars)
+                row = {
+                    'frame_index': str(ev.get('frame_index')),
+                    'visual_event': str(ev.get('visual_event', '')).strip(),
+                    'characters': char_str.strip(),
+                    'emotion': str(ev.get('emotion', '')).strip()
+                }
+                writer.writerow(row)
+    except Exception as exc:
+        logger.warning('visual_history.append_batch_failed path=%s err=%s', csv_path, exc)

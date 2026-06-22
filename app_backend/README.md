@@ -42,13 +42,13 @@ FastAPI backend for MK Studio.
 
 ### Core Services
 - **ProjectService** - Project lifecycle management
-- **NarrationPipelineService** - 3-station streaming narration pipeline orchestration
+- **NarrationPipelineService** - Unified narration pipeline orchestration with Batch Self-Review
 - **DownloadCropService** - Download and crop workflow management
 - **TtsService** - Per-frame TTS generation with existing-audio resume
 - **RenderVideoService** - Video rendering with bundled ffmpeg support
 
 ### AI Services
-- **NarrationPipeline** - 3-station streaming: VisionAnalyzer → ContextBuilder → Scriptwriter
+- **NarrationPipeline** - Unified multimodal analyzer (Vision & Writer) with Batch Self-Review (Editor)
 - **CharacterBible** - Cross-chapter character memory with lock/unlock from OCR
 - **ChapterContext** - 3-tier living memory (long-term summary, short-term FrameStore, preview)
 - **OpenAICompatibleAdapter** - Unified interface for OpenAI-compatible providers

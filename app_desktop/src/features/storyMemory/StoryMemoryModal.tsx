@@ -770,7 +770,7 @@ export function StoryMemoryModal({
               <span className="memory-window-label">Độ rộng context ngắn hạn</span>
               <span className="memory-window-subtitle">
                 Số câu narration ở các khung trước được bơm vào mỗi lượt chạy của story agent cho project này.
-                B1 dùng nó để hiểu ảnh theo đúng mạch truyện, còn B2 dùng nó để viết câu cuối mượt hơn.
+                Unified AI dùng nó để hiểu ảnh theo đúng mạch truyện, còn cụm Self-Review dùng nó để tối ưu từ nối và kiểm tra xưng hô.
               </span>
             </div>
             <div className="memory-window-editor">

@@ -62,6 +62,8 @@ class VisionOutput:
     continuity_type: str = "none"
     continuity_line: str = ""
     extraction_failed: bool = False
+    narration_text: str = ""
+    compressed_summary: str = ""
 
 
 @dataclass(slots=True)
@@ -182,6 +184,7 @@ class FrameSummary:
     dialogue: list[str] = field(default_factory=list)
     emotion: str = ""
     speaker: str = ""
+    compressed_summary: str = ""
 
 
 @dataclass(slots=True)

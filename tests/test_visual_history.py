@@ -36,3 +36,23 @@ def test_visual_history_csv_flow():
         history_empty = load_visual_history_by_budget(tmp_path, max_tokens=1000)
         assert len(history_empty) == 0
 
+
+
+def test_visual_history_batch_flow():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        from app_backend.narration.visual_history import append_visual_events_batch
+
+        events = [
+            {'frame_index': 1, 'visual_event': 'Event 1', 'characters': ['Hero'], 'emotion': 'happy'},
+            {'frame_index': 2, 'visual_event': 'Event 2', 'characters': 'Villain', 'emotion': 'angry'},
+        ]
+        append_visual_events_batch(tmp_path, events)
+
+        csv_file = tmp_path / 'visual_history.csv'
+        assert csv_file.exists()
+
+        history = load_visual_history_by_budget(tmp_path, max_tokens=1000)
+        assert len(history) == 2
+        assert 'F1: Event 1 (Nhân vật: Hero) (Cảm xúc: happy)' in history
+        assert 'F2: Event 2 (Nhân vật: Villain) (Cảm xúc: angry)' in history

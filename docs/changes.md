@@ -1,5 +1,13 @@
 # Logic and Feature Changes
 
+## 2026-06-22 (Bổ sung) — Narration Engine: RAM Caching Lịch Sử Trực Quan & Bật JSON Mode cho API
+
+- **RAM-caching Lịch sử Trực quan (Visual History):** Cập nhật `pipeline.py` để lưu trữ lịch sử visual events ngay trên RAM trong quá trình chạy. Chỉ ghi xuống file CSV một lần duy nhất theo cụm (batch) 15 frame hoặc khi kết thúc chương. Giảm thiểu thao tác ghi đĩa liên tục trên Windows.
+- **Thừa kế trực tiếp Lịch sử Trực quan:** Cho phép các frame sau trong cùng một lượt chạy thừa kế trực tiếp `visual_history` do các frame trước vừa tạo ra trên RAM.
+- **Hỗ trợ ghi CSV hàng loạt:** Thêm hàm `append_visual_events_batch` vào `visual_history.py` để ghi hàng loạt dòng dữ liệu visual history vào CSV một cách tối ưu.
+- **Bật JSON Mode cho API của Provider:** Bổ sung việc tự động truyền cấu hình `response_format={"type": "json_object"}` trong `ProviderChatAdapter.complete` nếu API của Provider hỗ trợ. Đảm bảo cấu trúc phản hồi từ LLM luôn là JSON chuẩn, loại bỏ hoàn toàn các lỗi Parse JSON do Markdown bọc ngoài.
+- **Tương thích ngược trong Test Suite:** Sử dụng cơ chế kiểm tra signature bằng `inspect` để tự động bỏ qua `response_format` đối với các Mock Client giả lập trong bộ kiểm thử (test suite), giúp toàn bộ 269 test cases của hệ thống tiếp tục PASS 100%.
+
 ## 2026-06-21 — Narration Engine: Rollback 3-station architecture & prompt quality updates
 
 - **Rollback 3-station architecture**: Đã khôi phục backend về hệ thống 3 trạm nguyên bản gọn nhẹ và ổn định ngày 18/6 (Vision Analyzer → Context Builder → Scriptwriter), loại bỏ các trạm trung gian phức tạp gây sụt giảm chất lượng trầm trọng.
@@ -1488,3 +1496,16 @@ eeds_review=True, score below threshold
 
 - Refactored NarrationAgent.run to perform sequential pre-run Vision on all frames first, passing lookahead context to the Scene Planner and Writer.
 - Optimized system prompts in vision_tool.py and writer_tool.py for smooth pronoun tracking ("thanh niên", "cậu ta", "ông lão", etc.) and multi-speaker dialog distinction.
+
+# 2026-06-22 - Refactor Narration Pipeline: Unified Logic & Batch Self-Review
+
+- Chuyển đổi toàn bộ logic Narration từ kiến trúc 3 trạm bất đồng bộ chạy song song sang kiến trúc chạy tuần tự 1 lần gọi Unified AI (gộp cả Vision và Scriptwriter) cho mỗi frame.
+- Thiết lập cơ chế **Batch Self-Review** (Biên tập kịch bản theo cụm 15 frame bằng AI) trong [scriptwriter.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/narration/scriptwriter.py) để tối ưu hóa mạch văn kể chuyện, sửa lỗi trùng lặp từ xưng hô, nhất quán đại từ hội thoại và kiểm tra lỗi gọi tên nhân vật.
+- Dọn dẹp sạch sẽ các tệp tin legacy, deadcode hoàn toàn ở backend bao gồm:
+  - Xóa file [context_builder.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/narration/context_builder.py) và [scene_detector.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/narration/scene_detector.py).
+  - Loại bỏ các hàm và prompt legacy trong [vision_stream.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/narration/vision_stream.py) (xóa `_VISION_SYSTEM_PROMPT`, `analyze_pair`, `stream`, `_build_messages`).
+  - Loại bỏ các hàm và prompt legacy trong [scriptwriter.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/narration/scriptwriter.py) (xóa `_SCRIPTWRITER_SYSTEM_PROMPT`, `_energy_hint`, `write`, `_build_messages`, `_build_char_locks`, `_fallback_text`).
+- Đồng bộ hóa tài liệu kiến trúc mới trong [README.md](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/README.md).
+- Đồng bộ hóa giao diện UI ở Frontend (Desktop App):
+  - Cập nhật [EditorAISettingsModal.tsx](file:///d:/MK%20Studio%20v1%20-%20Copy/app_desktop/src/pages/editor/EditorAISettingsModal.tsx) để ẩn trạm Summary (Trạm 2) và đổi tên các trạm 1 & 3 thành Unified AI và Biên tập viên cho phù hợp thực tế.
+  - Cập nhật chú giải context trong [StoryMemoryModal.tsx](file:///d:/MK%20Studio%20v1%20-%20Copy/app_desktop/src/features/storyMemory/StoryMemoryModal.tsx).

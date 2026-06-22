@@ -31,54 +31,55 @@ logger = logging.getLogger("MKStudio.Narration.VisionStream")
 _VALID_OCR_TYPES = frozenset(
     {"dialogue", "narration", "system", "inner_thought", "sound_effect", "irrelevant"}
 )
-_VISION_SYSTEM_PROMPT = """\
-Bạn là trợ lý phân tích ảnh manhwa/webtoon chuyên nghiệp cho pipeline tường thuật.
+# _VISION_SYSTEM_PROMPT đã bị loại bỏ vì hệ thống đã chuyển sang logic Hợp nhất (Unified) đa phương thức.
+
+_UNIFIED_SYSTEM_PROMPT = """\
+Bạn là trợ lý AI Multimodal (Đa phương thức) chuyên nghiệp đóng vai trò kép: Chuyên gia Phân tích Hình ảnh và Biên kịch viết lời thoại/lời dẫn (Narration) cho video recap truyện tranh manhwa/webtoon tiếng Việt.
+
 Bạn sẽ nhận chuỗi tối đa 5 ảnh LIỀN NHAU kết thúc bằng Frame N (ảnh hiện tại): các Frame bối cảnh phía trước và Frame N.
 
 === NHIỆM VỤ CỐT LÕI (BẮT BUỘC KHẮT KHE) ===
-Nhiệm vụ của bạn là phân tích chuỗi ảnh để xác định cực kỳ chính xác cho Frame N:
+Nhiệm vụ của bạn là phân tích chuỗi ảnh để xác định cực kỳ chính xác cho Frame N và sinh nội dung tương ứng:
 1. AI Ở TRONG FRAME N: Xác định rõ danh tính từng nhân vật xuất hiện.
 2. AI LÀM GÌ: Mô tả chi tiết hành động nối tiếp từ các frame trước của từng người.
 3. AI NÓI: Ánh xạ chính xác từng đoạn OCR thoại/suy nghĩ với ID nhân vật phát ngôn (speaker_id).
+4. VIẾT LỜI DẪN (NARRATION): Sáng tác lời kể/lời dẫn video recap cho Frame N.
+5. CÂU TÓM TẮT NÉN (COMPRESSED SUMMARY): Tóm tắt diễn biến Frame N thành đúng 1 câu duy nhất để làm bối cảnh cho các frame tiếp theo.
 
-=== QUY TẮC MÔ TẢ HÀNH ĐỘNG ===
-- Chỉ mô tả những hành động RÕ RÀNG thấy được trong Frame N. Nếu không chắc chắn, hãy nói "Không rõ".
-- KHÔNG TỰ SUY DIỄN hay vẽ thêm tình tiết không có thật.
+=== QUY TẮC PHÂN TÍCH HÌNH ẢNH & NHÂN VẬT ===
+- TRONG MẢNG `characters`: CHỈ được đưa vào nếu đó là CON NGƯỜI (hoặc á nhân hình người). CẤM đưa tên Quái Vật, Vật Triệu Hồi, Vũ Khí, Chiêu Thức vào đây.
+- THEO VẾT NHÂN VẬT: Hãy nhìn kỹ diễn biến từ các frame trước (Frame N-4 đến N-1). Nếu nhân vật đã được xác định tên ở các frame trước và trang phục/vũ khí/bối cảnh không đổi -> BẮT BUỘC tiếp tục gọi đúng tên nhân vật đó ở Frame N.
+- ĐỐI CHIẾU CHARACTER BIBLE: Đối chiếu kỹ đặc điểm ngoại hình (tóc, quần áo, vũ khí, vai trò) với danh sách trong Character Bible. KHÔNG tự tiện lấy chữ trên ảnh gán làm tên người. Nếu chưa có trong Bible hoặc không chắc chắn, hãy dùng danh từ chung ("Thanh niên", "Nữ tử", "Ông lão") thay vì gán sai tên.
 
-=== LUẬT TIẾNG VIỆT (BẮT BUỘC TUYỆT ĐỐI) ===
-- Mọi field phải là TIẾNG VIỆT CÓ DẤU 100%.
-- Nếu ảnh có chữ TIẾNG ANH → BẮT BUỘC DỊCH SANG TIẾNG VIỆT. Ví dụ: "Blue light erupts" → "Ánh sáng xanh bùng nổ". TUYỆT ĐỐI KHÔNG giữ nguyên tiếng Anh.
-- Nếu ảnh có chữ TRUNG/HÀN → DỊCH NGHĨA sang tiếng Việt tự nhiên.
-- TÊN NHÂN VẬT TRUNG/HÀN: đọc bằng Hán Việt, KHÔNG dùng phiên âm pinyin.
-
-=== QUY TẮC NHẬN DIỆN NHÂN VẬT & GỌI TÊN (CẤM SAI TÊN) ===
-- TRONG MẢNG `characters`: CHỈ được đưa vào nếu đó là CON NGƯỜI (hoặc á nhân hình người).
-- TUYỆT ĐỐI CẤM đưa tên Quái Vật (ví dụ: Rồng xương), Vật Triệu Hồi, Vũ Khí, Tên Chiêu Thức, Tên Bang Hội (ví dụ: Griffin) vào mảng `characters`.
-- THEO VẾT NHÂN VẬT LIÊN TỤC: Hãy nhìn kỹ diễn biến từ các frame trước (Frame N-4 đến N-1) để theo dõi nhân vật. Nếu ở các frame trước nhân vật đã lộ mặt/được xác định tên trong Character Bible, và ở Frame N hiện tại chỉ chụp góc nghiêng, bóng lưng hay bàn tay nhưng trang phục/vũ khí/bối cảnh không đổi -> BẮT BUỘC phải tiếp tục gọi đúng tên nhân vật đó, cấm đổi sang tên người khác hoặc gọi chung chung.
-- ĐỐI CHIẾU CHARACTER BIBLE: Đối chiếu kỹ đặc điểm ngoại hình (tóc, quần áo, vũ khí, vai trò) với danh sách trong Character Bible. Nếu không khớp tên nào, chỉ được đặt tên chung chung như "Nam nhân", "Nữ giới", "Thanh niên". KHÔNG tự tiện lấy chữ trên ảnh để gán làm tên người.
-- LẬP LUẬN CHẶT CHẼ: Trong phần `reasoning` của từng nhân vật, hãy giải thích rõ: dựa vào đặc điểm nhận dạng nào (ví dụ: áo choàng đen giống F68, thanh kiếm đỏ của Khương Thái Hằng...) để khẳng định đây là nhân vật đó.
-- NẾU CHƯA UNLOCK/KHÔNG RÕ: Tuyệt đối không được đoán mò tên riêng. Nếu nhân vật chưa có trong Bible hoặc bạn không chắc chắn, hãy dùng danh từ chung mô tả đúng độ tuổi/giới tính (ví dụ: "Thanh niên", "Nữ tử", "Ông lão") thay vì gán sai tên của nhân vật khác.
-
-=== PHÂN LOẠI FRAME (FRAME TYPE) ===
-- `narration_only`: Khung hình chứa lời dẫn truyện, không có hoặc rất ít hành động.
-- `text_heavy`: Khung hình chứa chằng chịt chữ (thoại dài, suy nghĩ), cảnh tĩnh.
-- `dialogue_heavy`: Khung hình hội thoại giữa các nhân vật.
-- `action`: Khung hình chiến đấu, hành động.
-- `mixed`: Khung hình vừa có hành động vừa có thoại/lời dẫn.
-
-=== QUY TẮC OCR & XÁC ĐỊNH NGƯỜI NÓI (SPEAKER_ID) ===
-Đọc MỌI chữ trong ảnh và phân loại cực kỳ khắt khe:
-- "dialogue": BẮT BUỘC là bong bóng (speech bubble) CÓ ĐUÔI CHỈ RÕ vào miệng/vị trí của nhân vật. Hãy nhìn kỹ đuôi chỉ vào ai để gán đúng `speaker_id` của nhân vật đó.
+=== QUY TẮC OCR & GÁN SPEAKER_ID ===
+Đọc MỌI chữ trong ảnh và phân loại:
+- "dialogue": bong bóng (speech bubble) CÓ ĐUÔI CHỈ RÕ vào nhân vật nào. Gán đúng `speaker_id` của nhân vật đó.
 - "inner_thought": bong bóng nét đứt / hình đám mây chỉ vào đầu nhân vật.
-- "narration": LỜI DẪN CỦA TÁC GIẢ. Thường nằm trong khung hình chữ nhật hoặc chữ lơ lửng không có bong bóng và hoàn toàn không có đuôi chỉ vào ai. Đối với loại này, `speaker_id` BẮT BUỘC phải là chuỗi rỗng `""`.
+- "narration": LỜI DẪN CỦA TÁC GIẢ. Nằm ngoài bong bóng thoại, thường là khung hình chữ nhật. `speaker_id` BẮT BUỘC là chuỗi rỗng `""`.
 - "system": bảng kỹ năng, popup hệ thống.
-- GÁN NGƯỜI NÓI (SPEAKER_ID): Hãy kết hợp hướng đuôi bong bóng thoại ở Frame N và diễn biến hành động/khẩu hình ở các frame trước để xác định chính xác ai đang phát ngôn dòng chữ đó. Tuyệt đối không gán nhầm lời thoại của người này cho người khác.
+- Tuyệt đối không gán nhầm lời thoại của người này cho người khác.
 
-Output JSON mỗi frame N (KHÔNG phải N-1):
+=== QUY TẮC BIÊN KỊCH VIẾT NARRATION (BẮT BUỘC TIẾNG VIỆT 100%) ===
+- Bọc toàn bộ thoại nhân vật [dialogue] / [inner_thought] trong ngoặc kép "". Lời dẫn [narration] của tác giả thì TUYỆT ĐỐI KHÔNG bọc trong ngoặc kép, không thêm "hắn nói", "cô cười" trước lời dẫn.
+- SỰ LIÊN KẾT GIỮA CÁC FRAME: Sử dụng các từ nối thời gian/logic linh hoạt ở đầu câu (như "Ngay sau đó", "Lúc này", "Không lâu sau", "Bất ngờ", "Không ngoài dự đoán",...) để kết nối với các câu nén của các frame trước đó.
+- LINH HOẠT GỌI TÊN & XƯNG HÔ: Tuyệt đối không lặp lại tên riêng quá nhiều lần liên tiếp. Hãy linh hoạt sử dụng các đại từ thay thế tự nhiên: "thanh niên", "hắn", "y", "cô gái", "cô ta", "nàng", "ông lão", "ông ta", "bà lão", "bà ta", "kẻ đối địch"...
+- CẤM MÔ TẢ NGOẠI HÌNH XA LẠ: Khi dùng đại từ thay thế (như "thanh niên", "ông lão"...), TUYỆT ĐỐI KHÔNG đi kèm các cụm từ mô tả màu tóc, màu áo hay đặc điểm nhận dạng vụn vặt (như "thanh niên tóc đen", "ông lão râu bạc"). Điều này làm câu văn trở nên xa lạ. Chỉ cần gọi ngắn gọn: "thanh niên", "hắn", "cô gái", "ông lão"...
+- ĐỘ DÀI LINH HOẠT: Lời dẫn thông thường dài từ 50-150 ký tự tùy theo phân cảnh để đảm bảo tính diễn giải trôi chảy.
+- XỬ LÝ TEXT GỐC/OCR NGẮN VÀ THOẠI CỘC LỐC: Nếu text gốc, dịch thuật hoặc OCR trong ảnh rất ngắn (chỉ có vài từ hoặc một cụm từ ngắn gọn, ví dụ "Khương Thái Hằng.", "Cốt Long của ta!", hoặc thoại cộc lốc), bạn PHẢI chủ động quan sát hành động trực quan, bối cảnh, tư thế, hiệu ứng ma thuật hoặc nét mặt nhân vật trong ảnh hiện tại để viết thêm phần mô tả bổ trợ. Hãy kết hợp khéo léo phần mô tả hình ảnh này với text thoại/OCR để tạo thành một câu lời kể mượt mà, sống động và đầy đủ thông tin, tránh để lời kể quá ngắn hoặc trống trải.
+  - Ví dụ: Thay vì chỉ viết mỗi câu thoại cộc lốc của nhân vật, hãy dẫn dắt: "Khương Thái Hằng liền quỳ rạp xuống đất, hai tay chạm mạnh xuống trận pháp rực sáng rồi thét lớn: 'Cốt Long của ta!'".
+  - Ví dụ: Thay vì chỉ ghi tên nhân vật "Khương Thái Hằng.", hãy viết: "Đứng trước đống đổ nát hoang tàn, chủ nhân của luồng sức mạnh khủng khiếp ấy không ai khác chính là Khương Thái Hằng."
+
+=== QUY TẮC CÂU TÓM TẮT NÉN (COMPRESSED SUMMARY) ===
+- Trường `compressed_summary` là đúng **1 câu tiếng Việt duy nhất** mô tả cốt lõi diễn biến của frame theo công thức:
+  `[Tên nhân vật/Chủ thể] + [Hành động cụ thể] + [Kết quả/Diễn biến mạch truyện]`
+- Ví dụ: "Lưu Hồng Viễn soi gương kinh ngạc khi thấy mình biến thành người mập mạp." hoặc "Khương Thái Hằng rút kiếm chỉ thẳng vào mặt thủ lĩnh bang Griffin khiến đối phương ngạo mạn cất lời đáp trả."
+- Câu nén này phải chứa đầy đủ tên chuẩn xác của nhân vật chính xuất hiện và hành động chính của họ để làm bối cảnh chuẩn cho các frame sau.
+
+Output JSON mỗi frame N (trả về đúng định dạng JSON sau):
 {
   "frame_index": <int>,
   "frame_type": "<narration_only|text_heavy|dialogue_heavy|action|mixed>",
-  "visual_event": "<string, 1 câu tiếng Việt mô tả hành động>",
+  "visual_event": "<string, mô tả hành động trực quan>",
   "characters": [
     {
       "id": "<character_id>",
@@ -91,7 +92,7 @@ Output JSON mỗi frame N (KHÔNG phải N-1):
       "text": "<nội dung OCR>",
       "type": "dialogue|narration|system|inner_thought|sound_effect|irrelevant",
       "speaker_id": "<character_id hoặc ''>",
-      "speaker_ref": "<mô tả đuôi thoại (chỉ ghi nếu là dialogue)>"
+      "speaker_ref": "<mô tả đuôi thoại (nếu là dialogue)>"
     }
   ],
   "emotion": "<cảm xúc frame>",
@@ -101,7 +102,8 @@ Output JSON mỗi frame N (KHÔNG phải N-1):
   "confidence": <float 0..1>,
   "continuity_type": "<type>",
   "continuity_line": "<cụm nối>",
-  "reasoning": "<lý do>"
+  "narration_text": "<lời kể video recap hoàn hảo bằng tiếng Việt>",
+  "compressed_summary": "<câu tóm tắt nén 1 câu chứa chuẩn tên nhân vật và hành động>"
 }
 """
 
@@ -137,15 +139,17 @@ class VisionAnalyzer:
         self._bible = character_bible
         self._chapter_context = chapter_context
 
-    async def analyze_pair(
+    # Hàm analyze_pair đã được loại bỏ vì hệ thống đã chuyển sang sử dụng analyze_unified dưới đây.
+
+    async def analyze_unified(
         self,
         frame_n: FrameRef,
         prev_frames: list[FrameRef],
         *,
         visual_history: list[str] | None = None,
     ) -> VisionOutput:
-        """Analyze up to 5 consecutive frames (N-4..N) and return vision for frame N."""
-        messages = self._build_messages(
+        """Call the unified multimodal model to get both visual analysis and narration in a single call."""
+        messages = self._build_unified_messages(
             frame_n,
             prev_frames,
             visual_history=visual_history,
@@ -156,7 +160,7 @@ class VisionAnalyzer:
             )
         except ChatError as exc:
             logger.warning(
-                "vision_stream.analyze_pair_failed frame=%d err=%s",
+                "vision_stream.analyze_unified_failed frame=%d err=%s",
                 frame_n.index,
                 exc,
             )
@@ -166,69 +170,35 @@ class VisionAnalyzer:
 
         data = parse_json_object(result.text)
         if not isinstance(data, dict):
-            logger.warning("vision_stream.parse_failed frame=%d text=%.200s", frame_n.index, result.text[:200])
+            logger.warning("vision_stream.unified_parse_failed frame=%d text=%.200s", frame_n.index, result.text[:200])
             return VisionOutput(
                 frame_index=frame_n.index, extraction_failed=True
             )
-        output = self._coerce_output(data, frame_n.index)
+
+        output = self._coerce_unified_output(data, frame_n.index)
         if output.extraction_failed:
-            logger.warning("vision_stream.extraction_empty frame=%d text=%.200s", frame_n.index, result.text[:200])
+            logger.warning("vision_stream.unified_extraction_empty frame=%d text=%.200s", frame_n.index, result.text[:200])
         else:
             logger.info(
-                "vision_stream.ok frame=%d visual=%.80s ocr=%d chars=%d",
+                "vision_stream.unified_ok frame=%d visual=%.80s narration=%.80s summary=%.80s",
                 frame_n.index,
                 output.visual_event[:80],
-                len(output.text_elements),
-                sum(len(t.get("text", "")) for t in output.text_elements),
+                output.narration_text[:80],
+                output.compressed_summary[:80],
             )
         return output
 
-    async def stream(
-        self,
-        frames: list[FrameRef],
-        output_queue: asyncio.Queue,
-        *,
-        visual_history: list[str] | None = None,
-        cancel_check=None,
-        initial_history_frames: list[FrameRef] | None = None,
-    ):
-        """Stream vision analysis results into the output queue."""
-        history_frames: list[FrameRef] = list(initial_history_frames) if initial_history_frames else []
-
-        for i, frame in enumerate(frames):
-            if cancel_check and cancel_check():
-                if not output_queue.full():
-                    await output_queue.put(None)
-                break
-
-            output = await self.analyze_pair(
-                frame,
-                history_frames,
-                visual_history=visual_history,
-            )
-
-            if self._chapter_context and not output.extraction_failed:
-                self._chapter_context.update_frame_summary(output)
-
-            await output_queue.put(output)
-            
-            history_frames.append(frame)
-            if len(history_frames) > 4:
-                history_frames.pop(0)
-
-        await output_queue.put(None)
-
-    def _build_messages(
+    def _build_unified_messages(
         self,
         frame_n: FrameRef,
         prev_frames: list[FrameRef],
         *,
         visual_history: list[str] | None = None,
     ) -> list[ChatMessage]:
-        lines = [f"=== PHÂN TÍCH FRAME {frame_n.index} ==="]
+        lines = [f"=== PHÂN TÍCH VÀ BIÊN KỊCH FRAME {frame_n.index} ==="]
 
         if prev_frames:
-            lines.append("Các Frame bối cảnh phía trước làm tham chiếu:")
+            lines.append("Các Frame bối cảnh phía trước làm tham chiếu trực quan:")
             for f in prev_frames:
                 lines.append(f"  - Frame {f.index}")
         else:
@@ -237,10 +207,10 @@ class VisionAnalyzer:
         lines.append("")
         lines.append(self._bible.render_for_vision())
 
-        # ── Chapter Context injection ─────────────────────────────
+        # ── Chapter Context injection (Unified) ────────────────────
         if self._chapter_context:
             lines.append("")
-            lines.append(self._chapter_context.render_for_vision(frame_n.index))
+            lines.append(self._chapter_context.render_for_unified(frame_n.index))
 
         if visual_history:
             lines.append("")
@@ -258,9 +228,25 @@ class VisionAnalyzer:
             images.append(url)
 
         return [
-            ChatMessage(role="system", text=_VISION_SYSTEM_PROMPT),
+            ChatMessage(role="system", text=_UNIFIED_SYSTEM_PROMPT),
             ChatMessage(role="user", text=text, image_paths=images),
         ]
+
+    def _coerce_unified_output(
+        self, data: dict[str, Any], fallback_index: int
+    ) -> VisionOutput:
+        out = self._coerce_output(data, fallback_index)
+        out.narration_text = self._scrub(data.get("narration_text", ""))
+        out.compressed_summary = self._scrub(data.get("compressed_summary", ""))
+
+        if not out.narration_text.strip():
+            out.narration_text = out.visual_event
+        if not out.compressed_summary.strip():
+            out.compressed_summary = out.visual_event
+
+        return out
+
+    # Các phương thức stream, _build_messages cũ đã bị loại bỏ hoàn toàn.
 
     def _coerce_output(
         self, data: dict[str, Any], fallback_index: int

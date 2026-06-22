@@ -113,12 +113,11 @@ Các điểm cần nhớ:
 
 ### AI pipeline
 
-- `NarrationPipelineService` (`app_backend/services/narration_pipeline_service.py`) là cổng duy nhất cho run frame/batch. Nó gọi `NarrationPipeline` (3 trạm streaming).
-- Kiến trúc 3 trạm:
-  - **Trạm 1 — VisionAnalyzer** (`vision_stream.py`): phân tích 2 frame (N-1, N) với Character Bible context. Output JSON có reasoning.
-  - **Trạm 2 — ContextBuilder** (`context_builder.py`): gom frame thành scene (~10 frame hoặc histogram boundary), update Character Bible, summary scene (optional LLM).
-  - **Trạm 3 — Scriptwriter** (`scriptwriter.py`): viết 1 câu narration drama TTS-friendly với scene context + energy hint + self-review tích hợp.
-- Provider OpenAI-compatible là backend chính. Vision mặc định dùng Copilot, fallback sang provider. Cấu hình ở `ai/settings_json.narration_engine_v3.call_profiles` (3 sites: vision, summary, writer).
+- `NarrationPipelineService` (`app_backend/services/narration_pipeline_service.py`) là cổng duy nhất cho run frame/batch. Nó gọi `NarrationPipeline` (kiến trúc Hợp nhất & Review theo cụm).
+- Kiến trúc Hợp nhất & Review:
+  - **Unified AI** (`vision_stream.py`): Phân tích hình ảnh, OCR, và biên kịch kịch bản thô của từng frame trong 1 lần gọi duy nhất.
+  - **ScriptReviewer** (`reviewer.py`): Biên tập viên duyệt kịch bản theo cụm (10-20 frame) để tối ưu mạch kể chuyện, sửa lỗi lặp từ xưng hô, đối chiếu nhất quán xưng hô và sửa lỗi tên nhân vật.
+- Provider OpenAI-compatible là backend chính. Vision mặc định dùng Copilot, fallback sang provider. Cấu hình ở `ai/settings_json.narration_engine_v3.call_profiles` (2 sites hoạt động: vision (Unified), writer (Reviewer)).
 - SSE events: `pipeline.frame.progress`, `pipeline.frame.completed`, `pipeline.batch.completed`. Job progress qua `job.updated`.
 
 ### Jobs + realtime events

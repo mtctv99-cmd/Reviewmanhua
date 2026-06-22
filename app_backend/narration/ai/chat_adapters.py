@@ -221,12 +221,21 @@ class ProviderChatAdapter:
             prompt_stats["image_count"],
             prompt_stats["image_data_url_chars"],
         )
+        import inspect
+        sig = inspect.signature(self._client.chat_completion)
+        has_response_format = "response_format" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
         try:
+            kwargs = {}
+            if has_response_format:
+                kwargs["response_format"] = {"type": "json_object"}
             raw = self._client.chat_completion(
                 payload_messages,
                 model=chosen_model,
                 temperature=profile.temperature,
                 max_tokens=effective_max_tokens,
+                **kwargs
             )
         except AIProviderError as exc:
             if exc.error_code in {"http_429", "copilot_rate_limited"}:

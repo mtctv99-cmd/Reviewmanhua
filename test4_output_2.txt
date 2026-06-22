@@ -1,0 +1,12 @@
+WARNING:MKStudio.Narration.ConsistencyCheck:consistency_check parse failed
+F06: Và danh tính thực sự của vị Bất Hủ Giả đầy quyền năng này, không ai khác chính là Khương Thái Hằng.
+F07: Thế nhưng lần này, gã thực sự đã vấp phải một thử thách vô cùng gian nan.
+F08: Bởi vì đối thủ trước mắt gã chính là Griffin - hội cũ mà gã từng trực thuộc. Trải qua sáu tháng ròng rã chiến đấu ác liệt, Khương Thái Hằng vẫn kiên cường sống sót.
+F10: Đối mặt với kẻ thù, Khương Thái Hằng khẽ nhếch môi nở nụ cười khinh bỉ, đưa tay lau nhẹ khóe miệng rồi lạnh lùng cất tiếng: "Lũ rác rưởi các ngươi gan to thật đấy."
+F11: Khóe môi rớm máu nở nụ cười đầy châm biếm, gã tiếp tục mỉa mai: "Hóa ra vì tiền, đến mạng sống các ngươi cũng không cần nữa sao."
+F12: Dứt lời, luồng lôi điện màu xanh lam bùng phát trên tay gã, tiếng sấm sét nổ vang lách tách như muốn xé toạc không gian khi gã gầm lên đầy sát khí: "Đúng là tự tìm đường chết!"
+F14: Trước đòn tấn công vũ bão, đám thợ săn Griffin gào thét đầy hoảng loạn: "Mau ngăn hắn thi triển ma pháp!!" Thế nhưng, mọi nỗ lực của chúng đã quá muộn màng. Khương Thái Hằng vẫn đứng vững giữa vòng vâ
+F15: Khương Thái Hằng lập tức quỳ rạp xuống đất, áp mạnh hai tay lên ma pháp trận đang rực sáng ánh xanh lam chói mắt rồi thét lớn: "Cốt Long của ta!"
+F16: Từ tâm trận pháp, một tiếng gầm vang dội xé toạc không gian khi con rồng xương khổng lồ trồi lên. Luồng sức mạnh hủy diệt bùng nổ dữ dội, sẵn sàng nghiền nát toàn bộ đám thợ săn hội Griffin.
+
+=== BIBLE STATE ===

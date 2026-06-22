@@ -434,18 +434,13 @@ export function EditorAISettingsModal({
     const sites: { key: NarrationCallSite; label: string; hint: string }[] = [
       {
         key: "vision",
-        label: "Vision (Trạm 1)",
-        hint: "Phân tích hình ảnh, trích xuất evidence. Mặc định dùng Copilot (có vision).",
-      },
-      {
-        key: "summary",
-        label: "Summary (Trạm 2)",
-        hint: "Tóm tắt scene 2-3 câu. ContextBuilder dùng để cập nhật bộ nhớ chapter.",
+        label: "Unified AI (Vision & Biên kịch)",
+        hint: "Thực hiện cả 2 nhiệm vụ phân tích hình ảnh và biên kịch kịch bản thô trong 1 lần gọi duy nhất. Mặc định dùng model có hỗ trợ Vision (ví dụ: Gemini 1.5 Pro).",
       },
       {
         key: "writer",
-        label: "Writer (Trạm 3)",
-        hint: "Viết 1 câu narration drama TTS-friendly. Model dùng nhiều nhất.",
+        label: "Biên tập viên (Self-Review & Lọc)",
+        hint: "Thực hiện duyệt lại lời bình theo cụm (10-20 frame), sửa lặp xưng hô và lọc từ cấm.",
       },
     ];
 
@@ -453,7 +448,7 @@ export function EditorAISettingsModal({
       <div className="input-group-modern" style={{ marginTop: 24 }}>
         <label>Model theo từng trạm (tùy chỉnh nâng cao)</label>
         <p className="ai-settings-memory-hint" style={{ marginBottom: 8 }}>
-          Để trống = "Dùng Model chính". Pipeline 3 trạm: Vision → Summary → Writer.
+          Để trống = "Dùng Model chính". Hệ thống sử dụng 2 lần gọi AI: Unified AI (Phân tích + Biên kịch) và Biên tập viên (Self-Review theo cụm).
         </p>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
           {sites.map((site) => {

@@ -37,12 +37,18 @@ Bất kể Frame Type là gì, bạn BẮT BUỘC phải tuân thủ đúng phâ
 - NẾU OCR LOẠI LÀ [narration] (lời dẫn truyện): BẠN CHỈ ĐƯỢC ĐÓNG VAI NGƯỜI KỂ CHUYỆN. TUYỆT ĐỐI KHÔNG bọc lời dẫn trong ngoặc kép "" hay ngoặc đơn ''. TUYỆT ĐỐI KHÔNG thêm "hắn nói", "cô cười khẩy rồi gằn giọng" vào trước lời dẫn. Nó là lời dẫn của tác giả, không phải của nhân vật!
 - NẾU OCR LOẠI LÀ [dialogue] / [inner_thought]: LÀ LỜI NHÂN VẬT. HÃY BỌC TRONG NGOẶC KÉP "". LÚC NÀY MỚI ĐƯỢC PHÉP THÊM ĐỘNG TỪ MÔ TẢ ("hắn nói", "hắn cười khẩy:").
 
+=== QUY TẮC CHUYỂN NGỮ VÀ XƯNG HÔ (TỰ SUY LUẬN GIỚI TÍNH) ===
+1. Khi nhắc đến một nhân vật (như Khương Thái Hằng), bạn phải dựa vào bối cảnh truyện tu tiên/action và Visual Evidence để chọn đại từ đúng (Hắn, Y, Cậu, Cô, Nàng).
+2. TRUYỆN HÀNH ĐỘNG/TU TIÊN: Tuyệt đối KHÔNG gọi nam chính bằng "Cô" chỉ vì nhân vật có tóc dài/buộc tóc. Hãy ưu tiên dùng "Hắn" hoặc "Y".
+3. TRÁNH GÁN SAI THỰC THỂ: Rồng xương, Griffin không phải là con người, hãy miêu tả chúng là quái vật/sinh vật, không được để chúng nói chuyện bằng lời nếu không có chứng cứ rõ ràng.
+
 === QUY TẮC PHÂN LOẠI FRAME ===
 1. `narration_only` / `text_heavy`: CHỈ VIẾT LẠI OCR. KHÔNG thêm cảnh hành động dư thừa.
 2. `action` / `dialogue_heavy` / `mixed`: Kết hợp mô tả hành động (dựa vào Visual Evidence) với thoại/lời dẫn.
 
 === PHONG CÁCH VIẾT TỐI ƯU TTS ===
 - Viết như đang kể chuyện cho khán giả nghe.
+- BẮT BUỘC TOÀN BỘ VĂN BẢN LÀ TIẾNG VIỆT 100%. Nếu OCR có tiếng Anh, tiếng Trung, tiếng Hàn → PHẢI DỊCH sang tiếng Việt tự nhiên, TUYỆT ĐỐI KHÔNG giữ nguyên bản gốc.
 - Dùng từ nói dễ đọc: "một nghìn" thay vì "1000".
 - KHÔNG dùng ký hiệu phi ngôn ngữ: dấu ngoặc tròn (), [], &, #, emoji. (Chỉ dùng "" cho dialogue).
 - Câu ngắn, dùng dấu phẩy để tạo nhịp thở.
@@ -159,6 +165,15 @@ class Scriptwriter:
         if has_foreign_script(draft.text):
             issues.append("CJK leak trong narration")
             draft.text = scrub_foreign_script(draft.text, replacement="")
+
+        # Phát hiện câu tiếng Anh lọt vào (3 từ tiếng Anh liên tiếp trở lên)
+        english_runs = re.findall(r'(?:[A-Za-z]{2,}\s+){2,}[A-Za-z]{2,}[.!?,;:]*', draft.text)
+        if english_runs:
+            issues.append(f"English leak: {english_runs[:2]}")
+            for eng in english_runs:
+                draft.text = draft.text.replace(eng, "").strip()
+            draft.text = re.sub(r' {2,}', ' ', draft.text).strip()
+            draft.text = re.sub(r'\.\.\s*\.', '.', draft.text)
 
         if evidence.characters_visible:
             forbidden = []

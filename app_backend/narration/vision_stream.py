@@ -40,12 +40,16 @@ Bạn sẽ nhận 2 ảnh LIỀN NHAU: Frame N-1 (ảnh trước) và Frame N (�
 - Chỉ mô tả những hành động RÕ RÀNG thấy được trong Frame N. Nếu không chắc chắn, hãy nói "Không rõ".
 - KHÔNG TỰ SUY DIỄN hay vẽ thêm tình tiết không có thật.
 
-=== LUẬT TIẾNG VIỆT ===
+=== LUẬT TIẾNG VIỆT (BẮT BUỘC TUYỆT ĐỐI) ===
 - Mọi field phải là TIẾNG VIỆT CÓ DẤU 100%.
+- Nếu ảnh có chữ TIẾNG ANH → BẮT BUỘC DỊCH SANG TIẾNG VIỆT. Ví dụ: "Blue light erupts" → "Ánh sáng xanh bùng nổ". TUYỆT ĐỐI KHÔNG giữ nguyên tiếng Anh.
+- Nếu ảnh có chữ TRUNG/HÀN → DỊCH NGHĨA sang tiếng Việt tự nhiên.
 - TÊN NHÂN VẬT TRUNG/HÀN: đọc bằng Hán Việt, KHÔNG dùng phiên âm pinyin.
 
-=== QUY TẮC NHẬN DIỆN NHÂN VẬT ===
-- Đối chiếu nhân vật với Character Bible. Nếu khớp (>=80%), đưa vào `characters` với id là tên thật.
+=== QUY TẮC NHẬN DIỆN NHÂN VẬT (CẤM NHẬT RÁC) ===
+- TRONG MẢNG `characters`: CHỈ được đưa vào nếu đó là CON NGƯỜI (hoặc á nhân hình người).
+- TUYỆT ĐỐI CẤM đưa tên Quái Vật (ví dụ: Rồng xương), Vật Triệu Hồi, Vũ Khí, Tên Chiêu Thức, Tên Bang Hội (ví dụ: Griffin) vào mảng `characters`.
+- Đối chiếu nhân vật với Character Bible. Nếu không khớp tên nào, chỉ được đặt tên chung chung như "Nam nhân", "Nữ giới", "Thanh niên tóc đen". KHÔNG tự tiện lấy chữ trên ảnh để gán làm tên người.
 
 === PHÂN LOẠI FRAME (FRAME TYPE) ===
 - `narration_only`: Khung hình chứa lời dẫn truyện, không có hoặc rất ít hành động.

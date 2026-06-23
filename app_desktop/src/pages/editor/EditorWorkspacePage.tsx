@@ -52,7 +52,6 @@ export function EditorWorkspacePage({
   const [importingType, setImportingType] = useState<"images" | "text" | null>(null);
   const [showStoryMemoryModal, setShowStoryMemoryModal] = useState(false);
   const [showRenderSettingsModal, setShowRenderSettingsModal] = useState(false);
-  const [showMergeVideosModal, setShowMergeVideosModal] = useState(false);
   const [renderChoice, setRenderChoice] = useState<{
     profile?: import("../../features/render/RenderProfileTypes").RenderProfile;
     type: "stale_audio" | "missing_audio" | "all_audio_matching";
@@ -432,7 +431,7 @@ export function EditorWorkspacePage({
       return;
     }
     if (toolId === "merge-videos") {
-      setShowMergeVideosModal(true);
+      onOpenMergeVideos();
       return;
     }
     if (!selectedFrame) {
@@ -890,8 +889,6 @@ export function EditorWorkspacePage({
         setShowStoryMemoryModal={setShowStoryMemoryModal}
         showRenderSettingsModal={showRenderSettingsModal}
         setShowRenderSettingsModal={setShowRenderSettingsModal}
-        showMergeVideosModal={showMergeVideosModal}
-        setShowMergeVideosModal={setShowMergeVideosModal}
         renderChoice={renderChoice}
         setRenderChoice={setRenderChoice}
         frames={frames}

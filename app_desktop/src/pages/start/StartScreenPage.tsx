@@ -30,6 +30,7 @@ type StartScreenProps = {
   onOpenDownload: () => void;
   onOpenCrop: () => void;
   onOpenMemory?: () => void;
+  onOpenMergeVideos?: () => void;
   hasCropSession: boolean;
 };
 
@@ -119,7 +120,7 @@ function formatProjectPath(path: string) {
 }
 
 function isWorkflowTool(id: string) {
-  return id === "download-images" || id === "crop-images" || id === "story-memory";
+  return id === "download-images" || id === "crop-images" || id === "story-memory" || id === "merge-videos";
 }
 
 export function StartScreenPage({
@@ -127,6 +128,7 @@ export function StartScreenPage({
   onOpenDownload,
   onOpenCrop,
   onOpenMemory,
+  onOpenMergeVideos,
   hasCropSession,
 }: StartScreenProps) {
   const [bootstrapProgress, setBootstrapProgress] = useState({ step: "Đang kết nối backend…", pct: 0 });

@@ -658,3 +658,76 @@
   width: 100%;
   justify-content: center;
 }
+
+/* === Thanh công cụ dọc bên trái (Crop Tool Toolbar) === */
+.crop-left-toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 54px;
+  flex-shrink: 0;
+  padding: 12px 6px;
+  border-right: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  box-sizing: border-box;
+}
+
+.crop-left-toolbar-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-app);
+  color: var(--text-default);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  box-sizing: border-box;
+  padding: 0;
+}
+
+.crop-left-toolbar-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent-default);
+  color: var(--accent-default);
+}
+
+.crop-left-toolbar-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  border-color: var(--border-default) !important;
+  color: var(--text-muted) !important;
+}
+
+.crop-left-toolbar-btn.btn-export {
+  margin-top: auto; /* đẩy nút xuất xuống dưới cùng */
+  background: var(--accent-default);
+  color: var(--text-on-accent);
+  border-color: transparent;
+}
+.crop-left-toolbar-btn.btn-export:hover {
+  background: var(--accent-hover);
+  color: var(--text-on-accent);
+}
+
+.crop-left-toolbar-divider {
+  width: 60%;
+  height: 1px;
+  background: var(--border-default);
+  margin: 4px 0;
+}
+
+.crop-left-toolbar-readout {
+  font-family: monospace;
+  font-size: 10px;
+  user-select: none;
+}
+
+/* === Tối ưu hóa màu nền vùng preview để tỉa gọn hai bên === */
+.download-crop-modal--image-first .download-crop-preview-scroll.download-crop-preview--crop {
+  background: #141416 !important; /* màu tối giúp trang truyện trắng nổi bật */
+  padding: 12px 6px !important;
+}

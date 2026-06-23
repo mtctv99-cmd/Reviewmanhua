@@ -115,7 +115,10 @@ def perform_save_crops(
     bg_type = detect_background_color_type(row_means)
     is_dark_bg = (bg_type == "dark")
 
-    saved_files: list[dict] = []
+    from concurrent.futures import ThreadPoolExecutor
+    import multiprocessing
+
+    tasks = []
     visible_index = 1
     excluded = {int(index) for index in excluded_sections}
     for section_index, (start_y, end_y) in enumerate(zip(cut_points[:-1], cut_points[1:])):
@@ -173,26 +176,32 @@ def perform_save_crops(
                 if is_dark_bg and avg_brightness < 10.0:
                     continue
 
-        section = stitched.crop((0, start_y, stitched.width, end_y))
-        section = apply_blur(
-            section, blur_areas, section_start_y=start_y, section_end_y=end_y
-        )
         output_path = cropped_dir / f"cut_{visible_index:03d}.jpg"
-        section_rgb = section.convert("RGB")
-        section_rgb.save(output_path, format="JPEG", quality=92)
-        width, height = section_rgb.size
-
-        saved_files.append(
-            {
-                "index": visible_index,
-                "name": output_path.name,
-                "path": str(output_path.resolve()),
-                "asset_url": build_asset_url(output_path, root=public_assets_root),
-                "width": width,
-                "height": height,
-            }
-        )
+        tasks.append((visible_index, start_y, end_y, output_path))
         visible_index += 1
+
+    def _crop_and_save_worker(task):
+        v_idx, s_y, e_y, out_path = task
+        sec_img = stitched.crop((0, s_y, stitched.width, e_y))
+        sec_img = apply_blur(sec_img, blur_areas, section_start_y=s_y, section_end_y=e_y)
+        sec_rgb = sec_img.convert("RGB")
+        sec_rgb.save(out_path, format="JPEG", quality=92)
+        w, h = sec_rgb.size
+        return {
+            "index": v_idx,
+            "name": out_path.name,
+            "path": str(out_path.resolve()),
+            "asset_url": build_asset_url(out_path, root=public_assets_root),
+            "width": w,
+            "height": h,
+        }
+
+    # Chạy song song ThreadPool
+    saved_files = []
+    max_workers = min(8, multiprocessing.cpu_count())
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        results = executor.map(_crop_and_save_worker, tasks)
+        saved_files = sorted(list(results), key=lambda x: x["index"])
 
     if not saved_files:
         raise ValueError("Không có section nào được lưu sau khi crop.")

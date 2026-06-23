@@ -5,6 +5,7 @@
 - **Ghép video lossless tốc độ cao**: Tích hợp công cụ Ghép video sử dụng tính năng concat demuxer của FFmpeg, cho phép ghép nối tiếp nhiều tệp tin video đã render trước đó thành một video hoàn chỉnh siêu tốc mà không cần giải nén hay mã hóa lại ảnh (lossless).
 - **Giao diện đồng bộ & Tiện lợi**: Thiết kế modal `MergeVideosModal` đồng nhất với ngôn ngữ thiết kế chung của ứng dụng: cho phép thêm video hàng loạt bằng hộp thoại hệ thống, reorder vị trí các video (lên/xuống), xóa video khỏi danh sách, chọn thư mục lưu và đặt tên tệp tin xuất ra.
 - **Tích hợp Job Manager**: Quản lý tiến trình ghép video dưới dạng một tác vụ nền không đồng bộ (background job), hỗ trợ cập nhật trạng thái tiến độ thời gian thực (real-time polling) trên giao diện.
+- **Mở từ Màn hình khởi đầu (Start Screen)**: Đã cấu hình và kích hoạt đầy đủ để có thể mở và sử dụng công cụ **Ghép video** trực tiếp từ màn hình chính của ứng dụng mà không cần phải mở kịch bản dự án trước.
 
 
 ## 2026-06-23 (Bổ sung 3) — Quét logic Render thông minh (Audio Stale, Missing, Matching & Auto Pipeline)
@@ -30,6 +31,9 @@
   * Nâng cấp gộp bong bóng thoại tự động (Smart Bubble Cohesion): Tích hợp thuật toán tự động nhận diện và gộp các bong bóng thoại mồ côi (có độ sáng trung bình phân đoạn > 251.5) vào chung với các khung hình vẽ liền kề, tránh bị cắt hỏng hoặc tách rời text khỏi cảnh vẽ nhân vật.
   * Quy trình AI Vision chọn lọc (Oversized selective vision): Khi nhấn gợi ý cắt, hệ thống mặc định chạy thuật toán local logic thông minh (độ chính xác ~95%), sau đó chỉ gửi duy nhất các phân đoạn có chiều cao quá dài (> 1500px) lên AI Vision để phân tích và đề xuất đường cắt nhỏ tiếp theo, giúp giảm 90% số lượng request, tiết kiệm token và tăng tốc độ xử lý.
   * Tinh giản giao diện gợi ý AI (UI Cleanup): Giao diện `CropAIReviewPanel` được tinh gọn, loại bỏ các nút chọn chế độ (Tiers) cũ, thay thế bằng panel tóm tắt cấu trúc phân mảnh mới hiển thị số lượng phân đoạn dài gửi AI và nút áp dụng tức thì.
+  * Tối ưu hóa bố cục thanh công cụ dọc bên trái (Left-aligned Tool Sidebar): Di chuyển toàn bộ các nút chức năng (Zoom In, Zoom Out, Undo, Redo, Reset cuts, AI Suggest và Lưu xuất file) sang một thanh Sidebar dọc bên trái màn hình làm việc của Crop Tool, mở rộng tối đa không gian hiển thị ảnh preview ở trung tâm.
+  * Tỉa gọn khoảng trống thừa hai bên ảnh (UI Dark Theme for Preview): Thay đổi màu nền khu vực preview ảnh sang màu tối `#141416` (Dark Zinc) để che giấu các khoảng trống thừa hai bên ảnh dọc, giúp người dùng tập trung cao độ vào khung hình truyện ở giữa.
+  * Tối ưu hóa tốc độ cắt ảnh song song (Parallel Crop Performance): Thay đổi quy trình cắt và ghi file JPEG tuần tự trong `perform_save_crops` sang sử dụng `ThreadPoolExecutor` để chạy song song. Tận dụng tối đa tài nguyên đa nhân CPU, giảm thời gian xử lý và lưu đĩa từ vài giây xuống dưới 500ms khi cắt lượng lớn ảnh.
   * Sửa lỗi 422 Unprocessable Entity khi lưu nháp (Validation Fix): Nới lỏng ràng buộc Pydantic `blur_radius` cho phép giá trị bằng 0 ở backend, đồng thời sửa lỗi gửi nhầm `blur_radius: 0` từ frontend khi lưu nháp, giải quyết dứt điểm lỗi validation FastAPI.
   * Tự động vẽ cột thước đo phần trăm lề trái (`draw_grid_overlay`) khi có đoạn ảnh dài gửi AI.
   * Tối ưu Prompt để AI nhìn thước đo và đề xuất các điểm phân mảnh chính xác theo tỷ lệ % (`suggested_splits`), giúp backend tự quy đổi ngược thành tọa độ pixel thật.

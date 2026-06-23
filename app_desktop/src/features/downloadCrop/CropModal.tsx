@@ -17,6 +17,7 @@ import {
   X,
   Plus,
   Minus,
+  Check,
 } from "@phosphor-icons/react";
 
 import { fetchJson, maximizeDesktopWindow, requireDesktopBridge } from "../../api/client";
@@ -853,6 +854,87 @@ export function CropModal({
 
           {step === "crop" && session ? (
             <div className="download-crop-content download-crop-content--crop download-crop-content--fill">
+              {/* Toolbar dọc bên trái mới */}
+              <aside className="crop-left-toolbar">
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={() => setPreviewZoom((z) => clampPreviewZoom(z + PREVIEW_ZOOM_STEP))}
+                  title="Phóng to (Ctrl+cuộn)"
+                  aria-label="Phóng to"
+                >
+                  <Plus size={18} weight={iconWeight.regular} />
+                </button>
+                <span className="crop-left-toolbar-readout" style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 'bold' }}>
+                  {Math.round(previewZoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={() => setPreviewZoom((z) => clampPreviewZoom(z - PREVIEW_ZOOM_STEP))}
+                  title="Thu nhỏ (Ctrl+cuộn)"
+                  aria-label="Thu nhỏ"
+                >
+                  <Minus size={18} weight={iconWeight.regular} />
+                </button>
+                
+                <div className="crop-left-toolbar-divider" />
+                
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={handleUndo}
+                  disabled={!canUndo()}
+                  title="Hoàn tác (Ctrl+Z)"
+                  aria-label="Hoàn tác"
+                >
+                  <ArrowCounterClockwise weight={iconWeight.regular} size={18} />
+                </button>
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={handleRedo}
+                  disabled={!canRedo()}
+                  title="Làm lại (Ctrl+Y)"
+                  aria-label="Làm lại"
+                >
+                  <ArrowClockwise weight={iconWeight.regular} size={18} />
+                </button>
+                
+                <div className="crop-left-toolbar-divider" />
+                
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={() => { saveToHistory(); setCuts([]); }}
+                  title="Xóa hết đường cắt"
+                  aria-label="Bỏ cắt"
+                >
+                  <Scissors weight={iconWeight.regular} size={18} />
+                </button>
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={() => void handleSuggestCrop()}
+                  disabled={busyState !== 'idle'}
+                  title="Gợi ý cắt tự động"
+                  aria-label="Gợi ý cắt"
+                >
+                  {busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Sparkle weight={iconWeight.regular} size={18} />}
+                </button>
+                
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn btn-export"
+                  onClick={() => void handleSaveCrop()}
+                  disabled={busyState !== 'idle'}
+                  title="Lưu & xuất [Ctrl+S]"
+                  aria-busy={busyState === 'crop' || undefined}
+                >
+                  {busyState === 'crop' ? <Spinner size={16} /> : <Check weight={iconWeight.regular} size={18} />}
+                </button>
+              </aside>
+
               <div className="download-crop-canvas-panel download-crop-crop-focus download-crop-canvas-panel--flush">
                 {/* Inline AI progress bar */}
                 {/* AI Review Panel — drawer trượt từ phải khi có suggestion hoặc đang loading */}

@@ -13,7 +13,6 @@ import type {
   NarrationCallSite,
 } from "./editorTypes";
 import { EditorAISettingsModal } from "./EditorAISettingsModal";
-import { MergeVideosModal } from "./MergeVideosModal";
 
 type RenderVideoProgressDetail = {
   current?: number;
@@ -53,8 +52,6 @@ type EditorWorkspaceModalsProps = {
   renderVideoJobIdRef: React.MutableRefObject<string | null>;
   showAISettingsModal: boolean;
   closeAISettingsModal: () => void;
-  showMergeVideosModal: boolean;
-  setShowMergeVideosModal: React.Dispatch<React.SetStateAction<boolean>>;
   aiSettings: AISettings;
   availableModels: string[];
   aiSettingsLoading: boolean;
@@ -195,8 +192,6 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     renderVideoJobIdRef,
     showAISettingsModal,
     closeAISettingsModal,
-    showMergeVideosModal,
-    setShowMergeVideosModal,
     aiSettings,
     availableModels,
     aiSettingsLoading,
@@ -256,11 +251,6 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         open={showStoryMemoryModal}
         onClose={() => setShowStoryMemoryModal(false)}
         useCurrentProject
-      />
-
-      <MergeVideosModal
-        open={showMergeVideosModal}
-        onClose={() => setShowMergeVideosModal(false)}
       />
 
       <RenderSettingsModal

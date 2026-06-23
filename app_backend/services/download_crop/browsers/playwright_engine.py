@@ -53,7 +53,9 @@ def build_playwright_cdp_browser(
         raise ValueError(f"Không tìm thấy {browser_name} trên máy.")
 
     profile = browser_profile_for_url(source_url)
-    profile_path = browser_profile_path_for_url(source_url, base_dir=profiles_root) / f"{browser_name}-cdp"
+    profile_path = (
+        browser_profile_path_for_url(source_url, base_dir=profiles_root) / f"{browser_name}-cdp"
+    )
     profile_path.mkdir(parents=True, exist_ok=True)
 
     viewport = profile["viewport"]
@@ -189,9 +191,7 @@ def build_playwright_browser(
                 "device_scale_factor": float(profile.get("device_scale_factor") or 1),
                 "is_mobile": bool(profile.get("is_mobile")),
                 "has_touch": bool(profile.get("has_touch")),
-                "extra_http_headers": {
-                    "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7"
-                },
+                "extra_http_headers": {"Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7"},
                 "ignore_default_args": ["--enable-automation"],
                 "args": [
                     "--disable-dev-shm-usage",

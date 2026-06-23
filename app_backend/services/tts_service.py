@@ -28,7 +28,7 @@ logger = logging.getLogger("MKStudio.TtsService")
 
 MAX_COMBINED_TTS_CHARS = 20000
 DEFAULT_TTS_SYNTH_TIMEOUT_SEC = 1800
-DEFAULT_OMNIVOICE_SYNTH_ATTEMPTS = 2
+DEFAULT_OMNIVOICE_SYNTH_ATTEMPTS = 3
 ProgressCb = Callable[[str, int, dict[str, Any] | None], None]
 
 GOOGLE_VOICES: list[dict[str, str]] = [{"id": "vi", "name": "Tiếng Việt", "locale": "vi"}]
@@ -548,7 +548,7 @@ class TtsService:
         progress_callback: ProgressCb | None = None,
         base_detail: dict[str, Any] | None = None,
     ) -> None:
-        attempts = DEFAULT_OMNIVOICE_SYNTH_ATTEMPTS if engine == "omnivoice" else 1
+        attempts = DEFAULT_OMNIVOICE_SYNTH_ATTEMPTS if engine in ("omnivoice", "vbee") else 1
         last_error: Exception | None = None
         for attempt in range(1, attempts + 1):
             try:

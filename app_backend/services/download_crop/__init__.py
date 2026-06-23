@@ -17,11 +17,11 @@ from app_backend.services.download_crop.constants import (
     STALE_NEXT_URL_ERROR,
     VERIFICATION_TEXT_MARKERS,
 )
-from app_backend.services.download_crop.errors import HumanVerificationRequiredError
 from app_backend.services.download_crop.error_messages import (
     download_percent_for_image,
     sanitize_user_error_message,
 )
+from app_backend.services.download_crop.errors import HumanVerificationRequiredError
 from app_backend.services.download_crop.url_utils import (
     cookie_domain_for_netloc,
     guess_slug_and_chapter,

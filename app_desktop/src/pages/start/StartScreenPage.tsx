@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Plus, FolderOpen, CalendarBlank, Gear, ChatCircle, Toolbox, X } from "@phosphor-icons/react";
+import { Plus, FolderOpen, CalendarBlank, Gear, Toolbox, X, DownloadSimple, Crop, BookOpen, VideoCamera, Sparkle, SpeakerHigh } from "@phosphor-icons/react";
 
 import { fetchJson, getDesktopBridge, maximizeDesktopWindow } from "../../api/client";
 import type { ApiResponse } from "../../api/types";
@@ -52,6 +52,8 @@ function toolSubtitle(tool: ToolItem): string {
       return "Cắt ảnh ghép theo thứ tự.";
     case "story-memory":
       return "Quản lý trí nhớ AI cho câu chuyện.";
+    case "merge-videos":
+      return "Ghép các video đã render thành một video dài.";
     default:
       return "Công cụ hỗ trợ.";
   }
@@ -559,11 +561,13 @@ export function StartScreenPage({
                       }}
                     >
                       <div className={`tool-row-icon ui-icon-chip ${tool.kind}`}>
-                        {tool.kind === "global" ? (
-                          <Gear weight="regular" />
-                        ) : (
-                          <ChatCircle weight="regular" />
-                        )}
+                        {tool.id === "download-images" ? <DownloadSimple weight="bold" /> :
+                         tool.id === "crop-images" ? <Crop weight="bold" /> :
+                         tool.id === "story-memory" ? <BookOpen weight="bold" /> :
+                         tool.id === "merge-videos" ? <VideoCamera weight="bold" /> :
+                         tool.id === "ai-settings" ? <Sparkle weight="bold" /> :
+                         tool.id === "tts" ? <SpeakerHigh weight="bold" /> :
+                         tool.kind === "global" ? <Gear weight="regular" /> : <Toolbox weight="regular" />}
                       </div>
                       <div className="tool-row-copy">
                         <span className="tool-row-title ui-title-row">{tool.title}</span>

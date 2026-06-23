@@ -93,9 +93,7 @@ class SessionStore:
             try:
                 session = json.loads(session_file.read_text(encoding="utf-8"))
                 crop_draft = (
-                    session.get("crop_draft")
-                    if isinstance(session.get("crop_draft"), dict)
-                    else {}
+                    session.get("crop_draft") if isinstance(session.get("crop_draft"), dict) else {}
                 )
                 sessions.append(
                     {

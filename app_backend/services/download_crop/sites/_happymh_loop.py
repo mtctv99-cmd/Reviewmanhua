@@ -62,9 +62,7 @@ def adaptive_scroll(
                 },
             )
         progressed = (
-            added > 0
-            or len(packet_order) > last_packet_count
-            or loaded_count > last_loaded_count
+            added > 0 or len(packet_order) > last_packet_count or loaded_count > last_loaded_count
         )
         near_bottom = scroll_height > 0 and y + viewport >= scroll_height - 24
         if progressed:

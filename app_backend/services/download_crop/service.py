@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from app_backend.events.hub import EventHub
 from app_backend.services.download_crop import crop_service as _crop
 from app_backend.services.download_crop import downloader as _downloader
 from app_backend.services.download_crop import suggest_service as _suggest
@@ -34,7 +35,6 @@ from app_backend.services.download_crop.sites import (
     smart_scroll,
 )
 from app_backend.services.download_series_service import DownloadSeriesService
-from app_backend.events.hub import EventHub
 from app_backend.services.project_service import ProjectService
 
 logger = logging.getLogger("MKStudio.DownloadCrop")
@@ -229,10 +229,12 @@ class DownloadCropService:
 
     def _fetch_image_bytes(self, page, image_url: str, referer_url: str, *, user_agent: str):
         from app_backend.services.download_crop.image_fetch import fetch_image_bytes
+
         return fetch_image_bytes(page, image_url, referer_url, user_agent=user_agent)
 
     def _fetch_image_bytes_via_js(self, page, image_url: str):
         from app_backend.services.download_crop.image_fetch import fetch_image_via_js
+
         return fetch_image_via_js(page, image_url)
 
     @staticmethod
@@ -240,11 +242,13 @@ class DownloadCropService:
         from app_backend.services.download_crop.sites._happymh_loop import (
             _ordered_packet_urls,
         )
+
         return _ordered_packet_urls(list(packet_order), list(scan_urls))
 
     @staticmethod
     def _prefer_drission_for_url(url: str) -> bool:
         from app_backend.services.download_crop.url_utils import is_happymh_mangaread_url
+
         return is_happymh_mangaread_url(url)
 
     def _build_drission_page(
@@ -264,6 +268,7 @@ class DownloadCropService:
         from app_backend.services.download_crop.browsers.drission_engine import (
             build_drission_page,
         )
+
         return build_drission_page(
             source_url=source_url,
             headless=headless,
@@ -275,6 +280,7 @@ class DownloadCropService:
         self, session_id: str, *, source_dir: str, append: bool = False
     ) -> dict:
         import shutil as _shutil
+
         from app_backend.services.download_crop.constants import IMG_EXTS
         from app_backend.services.download_crop.image_pipeline import (
             batch_convert_images_parallel,
@@ -290,8 +296,7 @@ class DownloadCropService:
         if append:
             download_dir.mkdir(parents=True, exist_ok=True)
             existing = [
-                p for p in download_dir.iterdir()
-                if p.is_file() and p.suffix.lower() in IMG_EXTS
+                p for p in download_dir.iterdir() if p.is_file() and p.suffix.lower() in IMG_EXTS
             ]
             start_index = len(existing) + 1
         else:
@@ -301,8 +306,7 @@ class DownloadCropService:
             start_index = 1
 
         candidates = [
-            c for c in source_path.iterdir()
-            if c.is_file() and c.suffix.lower() in IMG_EXTS
+            c for c in source_path.iterdir() if c.is_file() and c.suffix.lower() in IMG_EXTS
         ]
         if not candidates:
             try:
@@ -313,8 +317,7 @@ class DownloadCropService:
                         "Thư mục không chứa bất kỳ tệp nào. Vui lòng chọn thư mục chứa ảnh."
                     )
                 non_image_files = [
-                    f.name for f in all_files
-                    if f.is_file() and f.suffix.lower() not in IMG_EXTS
+                    f.name for f in all_files if f.is_file() and f.suffix.lower() not in IMG_EXTS
                 ]
                 if non_image_files:
                     raise ValueError(
@@ -345,9 +348,7 @@ class DownloadCropService:
             conversion_pairs.append((source, dest))
         batch_convert_images_parallel(conversion_pairs)
 
-        downloaded_files, stitched_width, stitched_height = collect_image_manifest(
-            download_dir
-        )
+        downloaded_files, stitched_width, stitched_height = collect_image_manifest(download_dir)
         if not downloaded_files:
             raise ValueError(
                 "Không thể đọc kích thước ảnh từ thư mục đã chọn. "
@@ -433,11 +434,39 @@ class DownloadCropService:
     def suggest_crop(self, session_id: str, *, tier: str = "balanced") -> dict:
         session = self._read_session(session_id)
         downloaded_files = session.get("downloaded_files") or []
+        import asyncio
+
+        progress_callback = None
+        if self._event_hub is not None:
+
+            async def _on_suggest_progress(current: int, total: int, message: str):
+                try:
+                    await self._event_hub.publish(
+                        "crop:suggest_progress",
+                        {
+                            "session_id": session_id,
+                            "current": current,
+                            "total": total,
+                            "message": message,
+                        },
+                    )
+                except Exception:
+                    pass
+
+            def _fire_progress(c, t, m):
+                try:
+                    asyncio.run(_on_suggest_progress(c, t, m))
+                except Exception:
+                    pass
+
+            progress_callback = _fire_progress
+
         return _suggest.suggest_crop(
             session_id=session_id,
             downloaded_files=downloaded_files,
             tier=tier,
             stitched_cache=self._stitched_cache,
+            progress_callback=progress_callback,
         )
 
     def suggest_section(self, session_id: str, *, index: int, y0: int, y1: int) -> dict:
@@ -456,21 +485,20 @@ class DownloadCropService:
         """Kích hoạt tác vụ ngầm chạy AI Vision gợi ý điểm cắt cho danh sách các khúc dài."""
         session = self._read_session(session_id)
         downloaded_files = session.get("downloaded_files") or []
-        
+
         import asyncio
-        
+
         async def _background_suggest():
             if not self._event_hub:
                 return
             try:
-                stitched = get_or_build_stitched(session_id, downloaded_files, cache=self._stitched_cache)
                 sem = asyncio.Semaphore(3)
-                
+
                 async def _process_single_section(sec):
                     async with sem:
                         loop = asyncio.get_running_loop()
                         from app_backend.services.download_crop import suggest_service as _suggest
-                        
+
                         result = await loop.run_in_executor(
                             None,
                             lambda: _suggest.suggest_section(
@@ -480,22 +508,25 @@ class DownloadCropService:
                                 y0=sec["y0"],
                                 y1=sec["y1"],
                                 stitched_cache=self._stitched_cache,
-                            )
+                            ),
                         )
-                        await self._event_hub.publish("crop:section_suggested", {
-                            "session_id": session_id,
-                            "index": sec["index"],
-                            "y0": sec["y0"],
-                            "y1": sec["y1"],
-                            "suggested_splits": result.get("suggested_splits") or [],
-                            "is_excluded": result.get("is_excluded", False),
-                            "reason": result.get("reason", ""),
-                        })
-                
+                        await self._event_hub.publish(
+                            "crop:section_suggested",
+                            {
+                                "session_id": session_id,
+                                "index": sec["index"],
+                                "y0": sec["y0"],
+                                "y1": sec["y1"],
+                                "suggested_splits": result.get("suggested_splits") or [],
+                                "is_excluded": result.get("is_excluded", False),
+                                "reason": result.get("reason", ""),
+                            },
+                        )
+
                 await asyncio.gather(*[_process_single_section(sec) for sec in sections])
             except Exception as e:
                 self._logger.warning("Background suggest splits failed: %s", e)
-                
+
         asyncio.create_task(_background_suggest())
         return {"status": "processing", "sections_count": len(sections)}
 
@@ -517,24 +548,25 @@ class DownloadCropService:
         chapter_total: int | None = None,
     ) -> tuple[dict, Any]:
         """Generic single-chapter download (Playwright) — bind tới context của service."""
+        import time as _time
+        from urllib.parse import urlparse as _urlparse
+
+        from app_backend.services.download_crop.browsers.stealth import run_browser_js
+        from app_backend.services.download_crop.constants import IMG_EXTS
+        from app_backend.services.download_crop.error_messages import (
+            download_percent_for_image,
+        )
+        from app_backend.services.download_crop.errors import HumanVerificationRequiredError
         from app_backend.services.download_crop.image_fetch import (
             begin_image_capture,
             fetch_image_bytes,
             finish_image_capture,
         )
         from app_backend.services.download_crop.url_utils import guess_slug_and_chapter
-        from app_backend.services.download_crop.constants import IMG_EXTS
-        from app_backend.services.download_crop.error_messages import (
-            download_percent_for_image,
-        )
-        from app_backend.services.download_crop.errors import HumanVerificationRequiredError
         from app_backend.services.download_crop.verification import (
             detect_human_verification,
             wait_for_human_verification_if_needed,
         )
-        from app_backend.services.download_crop.browsers.stealth import run_browser_js
-        import time as _time
-        from urllib.parse import urlparse as _urlparse
 
         try:
             page = open_browser_page_with_recovery(browser, page, url)
@@ -653,9 +685,7 @@ class DownloadCropService:
                 "empty_reason": empty_reason,
             }, page
         except Exception as exc:
-            self._logger.error(
-                "download_crop:chapter_download_failed url=%s error=%s", url, exc
-            )
+            self._logger.error("download_crop:chapter_download_failed url=%s error=%s", url, exc)
             raise
 
     def start_download(
@@ -743,9 +773,7 @@ class DownloadCropService:
             )
             normalize_directory_images(download_dir)
             convert_directory_to_png(download_dir)
-            downloaded_files, stitched_width, stitched_height = collect_image_manifest(
-                download_dir
-            )
+            downloaded_files, stitched_width, stitched_height = collect_image_manifest(download_dir)
             if not downloaded_files:
                 if download_meta.get("status_reason"):
                     raise ValueError(str(download_meta["status_reason"]))
@@ -796,10 +824,9 @@ class DownloadCropService:
 
     # ---- finalize ----
 
-    def _copy_outputs_to_directory(
-        self, file_paths: list[str], target_dir: Path
-    ) -> list[dict]:
+    def _copy_outputs_to_directory(self, file_paths: list[str], target_dir: Path) -> list[dict]:
         import shutil as _shutil
+
         target_dir.mkdir(parents=True, exist_ok=True)
         out: list[dict] = []
         for raw in file_paths:
@@ -851,9 +878,7 @@ class DownloadCropService:
             files_for_import = list(cropped_files)
             exported_files: list[dict] = []
             if save_dir:
-                exported_files = self._copy_outputs_to_directory(
-                    cropped_files, Path(save_dir)
-                )
+                exported_files = self._copy_outputs_to_directory(cropped_files, Path(save_dir))
                 files_for_import = [item["path"] for item in exported_files]
 
             return self._dispatch_finalize_target(
@@ -936,18 +961,23 @@ class DownloadCropService:
                 session_id, save_dir, files_for_import, exported_files
             )
         if target_mode == "save_only":
-            return self._finalize_save_only(
-                session_id, save_dir, exported_files
-            )
+            return self._finalize_save_only(session_id, save_dir, exported_files)
         if target_mode == "create_project":
             return self._finalize_create_project(
-                session_id, save_dir, project_name, story_id,
-                files_for_import, exported_files,
+                session_id,
+                save_dir,
+                project_name,
+                story_id,
+                files_for_import,
+                exported_files,
             )
         if target_mode == "open_existing_project":
             return self._finalize_open_existing(
-                session_id, save_dir, project_path,
-                files_for_import, exported_files,
+                session_id,
+                save_dir,
+                project_path,
+                files_for_import,
+                exported_files,
             )
         raise ValueError("target_mode không hợp lệ.")
 
@@ -1076,8 +1106,9 @@ class DownloadCropService:
     ) -> dict:
         from app_backend.services.crop_ai_suggest import (
             _compute_image_signature,
-            record_user_feedback as _record,
         )
+        from app_backend.services.crop_ai_suggest import record_user_feedback as _record
+
         session = self._read_session(session_id)
         downloaded_files = session.get("downloaded_files") or []
         if not downloaded_files:
@@ -1085,11 +1116,17 @@ class DownloadCropService:
 
         # Compute signature: dùng manifest hash cho file set lớn, tránh load toàn bộ vào RAM
         import hashlib as _hashlib
+
         if len(downloaded_files) > 100:
-            manifest_str = str([(f.get("path"), f.get("width"), f.get("height")) for f in downloaded_files])
-            image_signature = _hashlib.md5(manifest_str.encode(), usedforsecurity=False).hexdigest()[:12]
+            manifest_str = str(
+                [(f.get("path"), f.get("width"), f.get("height")) for f in downloaded_files]
+            )
+            image_signature = _hashlib.md5(
+                manifest_str.encode(), usedforsecurity=False
+            ).hexdigest()[:12]
         else:
             from app_backend.services.download_crop.image_pipeline import build_stitched_image
+
             stitched = build_stitched_image(downloaded_files)
             image_signature = _compute_image_signature(stitched)
         _record(

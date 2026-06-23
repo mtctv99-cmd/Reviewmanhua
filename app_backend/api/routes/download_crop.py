@@ -14,9 +14,9 @@ from app_backend.api.schemas.download_crop import (
     DownloadCropSaveDirRequest,
     DownloadCropSaveRequest,
     LinkProjectDownloadCropSessionRequest,
-    UpdateDownloadSeriesLinkRequest,
     SuggestSectionRequest,
     SuggestSectionsAsyncRequest,
+    UpdateDownloadSeriesLinkRequest,
 )
 from app_backend.services.service_container import ServiceContainer
 
@@ -185,6 +185,21 @@ def suggest_section(
         index=payload.index,
         y0=payload.y0,
         y1=payload.y1,
+    )
+    return ApiResponse(data=data)
+
+
+@router.post("/{session_id}/suggest-sections-async", response_model=ApiResponse)
+def suggest_sections_async(
+    session_id: str,
+    payload: SuggestSectionsAsyncRequest,
+    container: ServiceContainer = Depends(get_container),
+) -> ApiResponse:
+    """Kich hoat background task AI Vision cho danh sach khuc dai, ket qua gui qua SSE."""
+    sections_data = payload.sections if hasattr(payload, "sections") else []
+    data = container.download_crop_service.suggest_sections_async(
+        session_id,
+        sections=sections_data,
     )
     return ApiResponse(data=data)
 

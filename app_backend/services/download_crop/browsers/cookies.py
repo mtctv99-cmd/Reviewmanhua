@@ -106,9 +106,7 @@ def apply_drission_cookie_header(page, source_url: str, cookie_header: str | Non
     try:
         page.get(f"{parsed.scheme or 'https'}://{domain}/")
         for cookie in cookies:
-            js_cookie = (
-                f"{cookie['name']}={cookie['value']}; path=/; domain={domain}; SameSite=Lax"
-            )
+            js_cookie = f"{cookie['name']}={cookie['value']}; path=/; domain={domain}; SameSite=Lax"
             page.run_js(f"document.cookie = {json.dumps(js_cookie)}")
         logger.info("download_crop:drission_cookie_header_applied count=%s", len(cookies))
     except Exception as exc:

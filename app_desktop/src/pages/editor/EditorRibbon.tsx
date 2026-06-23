@@ -84,6 +84,8 @@ function getToolIcon(toolId: string): Icon {
       return SpeakerHigh;
     case "ai-settings":
       return Sparkle;
+    case "merge-videos":
+      return VideoCamera;
     default:
       return Wrench;
   }
@@ -425,31 +427,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
               </button>
             </div>
 
-            <div className="ribbon-group ribbon-group--render">
-              <button
-                type="button"
-                className="ribbon-button ribbon-button--render-cta"
-                disabled={stoppingJob || jobLaunchPending || frames.length === 0}
-                data-tooltip={
-                  frames.length === 0
-                    ? "Chưa có frame để render."
-                    : canRenderVideo
-                      ? "Render video ngay"
-                      : "Sinh text, TTS, ghép segment và xuất video ngay"
-                }
-                aria-label={
-                  frames.length === 0
-                    ? "Chưa có frame để render"
-                    : canRenderVideo
-                      ? "Render video ngay"
-                      : "Sinh text, TTS, ghép segment và xuất video ngay"
-                }
-                onClick={onRenderFull}
-              >
-                <VideoCamera className="ribbon-btn-icon" weight="fill" />
-                <span>Render</span>
-              </button>
-            </div>
+
 
             <div className="ribbon-group ribbon-group--close">
               <button

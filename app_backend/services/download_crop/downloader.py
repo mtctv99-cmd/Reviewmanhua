@@ -17,8 +17,8 @@ from app_backend.services.download_crop.browsers.playwright_engine import (
     close_browser_engine,
 )
 from app_backend.services.download_crop.browsers.profiles import browser_profile_for_url
-from app_backend.services.download_crop.errors import HumanVerificationRequiredError
 from app_backend.services.download_crop.error_messages import sanitize_user_error_message
+from app_backend.services.download_crop.errors import HumanVerificationRequiredError
 from app_backend.services.download_crop.sites import (
     download_happymh_chapter,
     matches_happymh,
@@ -162,9 +162,7 @@ def _run_happymh_drission(
                 next_url = increment_chapter_url(current_url, 1)
             if next_url == current_url:
                 next_url = None
-                status_reason = (
-                    "Link chương tiếp theo bị lặp với link hiện tại. Hãy cập nhật link."
-                )
+                status_reason = "Link chương tiếp theo bị lặp với link hiện tại. Hãy cập nhật link."
             elif not next_url and chapter_index < total_chapters - 1:
                 status_reason = "Không suy ra được link chương tiếp theo. Hãy cập nhật link."
             chapter_result["next_url"] = next_url
@@ -305,9 +303,7 @@ def _run_playwright_loop(
                         "Link chương tiếp theo bị lặp với link hiện tại. Hãy cập nhật link."
                     )
                 elif not next_url and chapter_index < total_chapters - 1:
-                    status_reason = (
-                        "Không suy ra được link chương tiếp theo. Hãy cập nhật link."
-                    )
+                    status_reason = "Không suy ra được link chương tiếp theo. Hãy cập nhật link."
 
                 if not chapter_result["saved_paths"]:
                     if chapter_result.get("empty_reason"):

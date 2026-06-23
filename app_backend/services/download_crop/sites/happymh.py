@@ -9,8 +9,8 @@ from typing import Any, Callable
 
 from app_backend.services.download_crop.errors import HumanVerificationRequiredError
 from app_backend.services.download_crop.sites._happymh_loop import (
-    adaptive_scroll,
     _ordered_packet_urls,
+    adaptive_scroll,
     save_packet_images,
 )
 from app_backend.services.download_crop.sites._happymh_scan import detect_happymh_block

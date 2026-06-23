@@ -355,6 +355,21 @@ export function CropModal({
           return normalizeCuts(Array.from(newCuts), session.stitched_height);
         });
       }
+
+      // Xử lý tự động loại bỏ quảng cáo / rác do AI phát hiện cho phân đoạn này
+      if (detail.is_excluded) {
+        setExcludedSections((prev) => {
+          if (prev.includes(detail.index)) return prev;
+          return [...prev, detail.index].sort((a, b) => a - b);
+        });
+        setAiExcludedIndices((prev) => {
+          if (prev.includes(detail.index)) return prev;
+          return [...prev, detail.index];
+        });
+        setAiReasons((prev) => {
+          return [...prev, detail.reason || "quảng cáo / rác"];
+        });
+      }
       
       completedSectionsRef.current.add(detail.index);
       if (completedSectionsRef.current.size >= oversizedCountRef.current) {
@@ -641,7 +656,7 @@ export function CropModal({
     try {
       const response = await fetchJson<ApiResponse<any>>(
         `/workflows/download-crop/${session.session_id}/suggest`,
-        { method: "POST" }
+        { method: "POST", timeout: 0 }
       );
       
       const localResult = response.data;
@@ -678,6 +693,7 @@ export function CropModal({
         `/workflows/download-crop/${session.session_id}/suggest-sections-async`,
         {
           method: "POST",
+          timeout: 0,
           body: JSON.stringify({ sections: oversized }),
         }
       );
@@ -972,11 +988,10 @@ export function CropModal({
               </aside>
 
               <div className="download-crop-canvas-panel download-crop-crop-focus download-crop-canvas-panel--flush" style={{ position: 'relative' }}>
-                {/* AI progress spinner nổi, không chặn chuột */}
+                {/* AI progress spinner nổi ở trung tâm, không chặn chuột, không có chữ */}
                 {busyState === "suggest" && (
-                  <div className="crop-ai-floating-spinner-wrap" title="AI đang phân tích ngầm các khúc ảnh dài...">
-                    <div className="crop-ai-spinner" style={{ width: '20px', height: '20px', borderWidth: '2px' }} />
-                    <span>AI đang phân tích ngầm...</span>
+                  <div className="crop-ai-floating-spinner-wrap">
+                    <div className="crop-ai-spinner" style={{ width: '38px', height: '38px', borderWidth: '3px', opacity: 0.85 }} />
                   </div>
                 )}
 

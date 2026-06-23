@@ -99,9 +99,7 @@ def smart_scroll(page) -> None:
         y_start = (
             0
             if round_idx == 0
-            else int(
-                run_browser_js(page, "() => window.scrollY || window.pageYOffset || 0") or 0
-            )
+            else int(run_browser_js(page, "() => window.scrollY || window.pageYOffset || 0") or 0)
         )
         y = float(y_start)
         while y < height:

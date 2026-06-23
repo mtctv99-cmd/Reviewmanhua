@@ -174,9 +174,7 @@ def fetch_image_bytes(
             if nav and getattr(nav, "ok", False):
                 body = nav.body()
                 if body and reader_image_passes_filter(body):
-                    logger.info(
-                        "download_crop:navigation_fetch_success url=%s", image_url
-                    )
+                    logger.info("download_crop:navigation_fetch_success url=%s", image_url)
                     return body
         except Exception:
             pass

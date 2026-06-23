@@ -1568,3 +1568,14 @@ eeds_review=True, score below threshold
 
 - Sửa lỗi gọi `scrollIntoView` trong môi trường jsdom bằng cách kiểm tra kiểu hàm của `el.scrollIntoView` tại `EditorFrameList.tsx`.
 - Khôi phục thuộc tính `fetchPriority` bị mất tại `FrameZoomableMedia.tsx` để sửa các lỗi kiểm thử liên quan.
+
+# 2026-06-23 - Toi uu download-crop suggest: heuristic batch 30 + overlap + timeout fix
+
+- **suggest_service.py**: Chuyen suggest_crop() tu xu ly toan bo 1 lan sang batch 30 anh, overlap 1 anh giua cac batch de boundary heuristic khong miss gap.
+  - Moi batch: tao LazyStitchedImage rieng, compute row_means, find_whitespace_cut_ys.
+  - Overlap 1 anh cuoi batch truoc + dau batch sau dedupe cuts trung.
+  - Gom het cuts global enforce_section_constraints 1 lan cuoi.
+  - Them progress_callback de emit SSE crop:suggest_progress sau moi batch.
+- **service.py (DownloadCropService)**: Pass event_hub lam progress_callback vao suggest_crop().
+- **routes/download_crop.py**: Them route POST /{session_id}/suggest-sections-async (truoc day frontend goi ma backend khong co).
+- **CropModal.tsx (frontend)**: Them timeout: 0 (NO_TIMEOUT) cho ca 2 fetchJson call suggest va suggest-sections-async (tranh timeout 30s mac dinh).

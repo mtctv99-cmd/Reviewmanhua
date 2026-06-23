@@ -143,6 +143,7 @@ export function CropModal({
   // AI review panel state
   const [suggestTier, setSuggestTier] = useState<CropSuggestionTier>("balanced");
   const [suggestionResult, setSuggestionResult] = useState<CropSuggestionResult | null>(null);
+  const [suggestProgress, setSuggestProgress] = useState<{ current: number; total: number; message: string } | null>(null);
 
   const [finalizeMode, setFinalizeMode] = useState<Exclude<FinalizeMode, "save_downloads_only">>(
     "save_only",
@@ -379,8 +380,17 @@ export function CropModal({
     };
     
     window.addEventListener("mkstudio.crop.section_suggested", handleSectionSuggested);
+    
+    const handleSuggestProgress = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (!detail || detail.session_id !== session?.session_id) return;
+      setSuggestProgress({ current: detail.current, total: detail.total, message: detail.message });
+    };
+    window.addEventListener("mkstudio.crop.suggest_progress", handleSuggestProgress);
+    
     return () => {
       window.removeEventListener("mkstudio.crop.section_suggested", handleSectionSuggested);
+      window.removeEventListener("mkstudio.crop.suggest_progress", handleSuggestProgress);
     };
   }, [session?.session_id, session?.stitched_height]);
 
@@ -650,6 +660,7 @@ export function CropModal({
     }
     
     setBusyState("suggest");
+    setSuggestProgress({ current: 0, total: 0, message: "Dang phan tich..." });
     setError("");
     setSuccessMessage("");
     
@@ -665,6 +676,10 @@ export function CropModal({
       // 1. Áp dụng ngay đường cắt Heuristic ban đầu cực nhanh
       const initialCuts = normalizeCuts(localResult.cuts, session.stitched_height);
       setCuts(initialCuts);
+      // Auto-scroll về đầu ảnh sau khi có cuts
+      if (previewScrollRef.current) {
+        previewScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+      }
       
       // 2. Tìm các phân đoạn có chiều cao > 1500px cần chia nhỏ bằng AI
       const points = [0, ...initialCuts, session.stitched_height];
@@ -672,13 +687,15 @@ export function CropModal({
       for (let i = 0; i < points.length - 1; i++) {
         const y0 = points[i];
         const y1 = points[i + 1];
-        if (y1 - y0 > 1500) {
+        const aiThreshold = localResult?.meta?.ai_threshold_px ?? 1500;
+        if (y1 - y0 > aiThreshold) {
           oversized.push({ index: i, y0, y1 });
         }
       }
       
       if (oversized.length === 0) {
         setBusyState("idle");
+        setSuggestProgress(null);
         showToast.success("Đã hoàn tất gợi ý bằng Heuristic.");
         return;
       }
@@ -701,6 +718,7 @@ export function CropModal({
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Gợi ý cắt thất bại.");
       setBusyState("idle");
+      setSuggestProgress(null);
     }
   }
 
@@ -992,6 +1010,12 @@ export function CropModal({
                 {busyState === "suggest" && (
                   <div className="crop-ai-floating-spinner-wrap">
                     <div className="crop-ai-spinner" style={{ width: '38px', height: '38px', borderWidth: '3px', opacity: 0.85 }} />
+                  </div>
+                )}
+                {suggestProgress && busyState === "suggest" && (
+                  <div className="crop-suggest-progress-bar">
+                    <div className="crop-suggest-progress-fill" style={{ width: suggestProgress.total > 0 ? `${(suggestProgress.current / suggestProgress.total) * 100}%` : '0%' }} />
+                    <span className="crop-suggest-progress-label">{suggestProgress.message}</span>
                   </div>
                 )}
 

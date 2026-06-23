@@ -434,6 +434,12 @@ class DownloadCropService:
     def suggest_crop(self, session_id: str, *, tier: str = "balanced") -> dict:
         session = self._read_session(session_id)
         downloaded_files = session.get("downloaded_files") or []
+        self._logger.info(
+            "suggest_crop:start session=%s files=%d tier=%s",
+            session_id,
+            len(downloaded_files),
+            tier,
+        )
         import asyncio
 
         progress_callback = None
@@ -449,6 +455,9 @@ class DownloadCropService:
                             "total": total,
                             "message": message,
                         },
+                    )
+                    self._logger.debug(
+                        "suggest_crop:progress session=%s current=%d/%d", session_id, current, total
                     )
                 except Exception:
                     pass
@@ -489,6 +498,11 @@ class DownloadCropService:
         import asyncio
 
         async def _background_suggest():
+            logger.info(
+                "suggest_sections_async:background_start session_id=%s sections=%d",
+                session_id,
+                len(sections),
+            )
             if not self._event_hub:
                 return
             try:

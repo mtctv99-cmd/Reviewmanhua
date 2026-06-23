@@ -139,6 +139,17 @@ export function useEventStream() {
       }
     });
 
+        source.addEventListener("crop:suggest_progress", (event) => {
+      try {
+        const payload = JSON.parse((event as MessageEvent).data);
+        window.dispatchEvent(
+          new CustomEvent("mkstudio.crop.suggest_progress", { detail: payload }),
+        );
+      } catch (error) {
+        logger.error("Crop suggest progress event parse failed", error);
+      }
+    });
+
     source.addEventListener("crop:section_suggested", (event) => {
       try {
         const payload = JSON.parse((event as MessageEvent).data);

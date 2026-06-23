@@ -1579,3 +1579,17 @@ eeds_review=True, score below threshold
 - **service.py (DownloadCropService)**: Pass event_hub lam progress_callback vao suggest_crop().
 - **routes/download_crop.py**: Them route POST /{session_id}/suggest-sections-async (truoc day frontend goi ma backend khong co).
 - **CropModal.tsx (frontend)**: Them timeout: 0 (NO_TIMEOUT) cho ca 2 fetchJson call suggest va suggest-sections-async (tranh timeout 30s mac dinh).
+
+# 2026-06-23 - Fix suggest batch overlap bug + add debug logging
+
+- Fix overlap dedupe bounds in suggest_service.py: overlap zone is [world_offset, world_offset + overlap_height) not [world_offset - overlap_height, world_offset)
+- Add debug logging throughout suggest_crop batch flow (start, per-batch, done)
+- Add logging in service.py suggest_crop method and progress callback
+
+# 2026-06-24 - Fix cut edge + progress UI + AI threshold + auto-scroll
+
+- cut: Move cut position to CONTENT EDGE (start of whitespace gap) instead of gap center
+- AI threshold: Move 1500px hardcode to backend as AI_THRESHOLD_PX, return in meta
+- Frontend progress bar: Add crop:suggest_progress SSE handler + floating progress bar UI
+- Frontend auto-scroll: After suggest done, scroll preview to top
+- Update test assertion for edge-cut mode

@@ -243,7 +243,7 @@ def _default_max_section_px(height: int) -> int:
 def detect_background_color_type(row_means: list[float]) -> str:
     """Tự động phát hiện màu nền chủ đạo là sáng (light) hay tối (dark)."""
     if not row_means:
-        return 'light'
+        return "light"
     has_light_gap = False
     consecutive = 0
     for rm in row_means:
@@ -255,14 +255,15 @@ def detect_background_color_type(row_means: list[float]) -> str:
         else:
             consecutive = 0
     if has_light_gap:
-        return 'light'
+        return "light"
     avg = sum(row_means) / len(row_means)
-    return 'dark' if avg < 80.0 else 'light'
+    return "dark" if avg < 80.0 else "light"
 
 
 def draw_grid_overlay(image: Image.Image) -> Image.Image:
     """Vẽ thước đo tỉ lệ % (10-90) ở lề trái của ảnh để AI Vision dễ đề xuất đường cắt."""
     from PIL import ImageDraw
+
     w, h = image.size
     canvas = image.copy()
     draw = ImageDraw.Draw(canvas)
@@ -305,7 +306,7 @@ def find_whitespace_cut_ys(
             y += 1
         run_len = y - start
         if run_len >= min_gap_rows:
-            cy = (start + y - 1) // 2
+            cy = start
             if 0 < cy < height:
                 cuts_light.append(cy)
 
@@ -326,7 +327,7 @@ def find_whitespace_cut_ys(
                     y += 1
                 run_len = y - start
                 if run_len >= min_gap_rows:
-                    cy = (start + y - 1) // 2
+                    cy = start
                     if 0 < cy < height:
                         cuts_dark.append(cy)
             cuts = cuts_dark
@@ -354,7 +355,7 @@ def _best_split_y_in_range(
     y1: int,
     *,
     min_edge: int,
-    bg_type: str = 'light',
+    bg_type: str = "light",
 ) -> int:
     """Chọn Y trong (y0,y1) ưu tiên khoảng trống (sáng với nền sáng, tối với nền tối)."""
     h = len(row_means)
@@ -363,7 +364,7 @@ def _best_split_y_in_range(
     if lo >= hi:
         return (y0 + y1) // 2
     best_y = lo
-    if bg_type == 'dark':
+    if bg_type == "dark":
         best_v = 999.0
         for y in range(lo, hi + 1):
             rm = row_means[y]
@@ -449,11 +450,11 @@ def enforce_section_constraints(
     max_h = max_section_px if max_section_px is not None else _default_max_section_px(height)
     if max_h <= min_h:
         max_h = min_h + 100
-        
+
     merged = merge_short_segments(list(cuts), height, min_h)
     split = split_long_segments(merged, height, row_means, max_h)
     split = merge_short_segments(split, height, min_h)
-    
+
     # Tự động gộp các dải bong bóng thoại mồ côi (độ sáng trung bình rất cao trên nền sáng)
     bg_type = detect_background_color_type(row_means)
     if bg_type == "light":
@@ -463,13 +464,13 @@ def enforce_section_constraints(
             y0, y1 = pts[idx], pts[idx + 1]
             seg_means = row_means[y0:y1]
             avg_brightness = sum(seg_means) / len(seg_means) if seg_means else 255.0
-            
+
             # Gộp bong bóng thoại mồ côi vào phân đoạn tiếp theo
             if avg_brightness > 251.5 and idx < len(pts) - 2:
                 continue
             final_pts.append(y1)
         split = [final_pts[i] for i in range(1, len(final_pts) - 1)]
-        
+
     meta = {"min_section_px": min_h, "max_section_px": max_h}
     return split, meta
 
@@ -774,17 +775,18 @@ def suggest_splits_via_vision(
     """
     if not oversized_sections:
         return {"suggested_splits": [], "is_excluded": False, "reason": ""}
-    import io
     import base64
+    import io
     import json
     import logging
+
     logger = logging.getLogger("MKStudio.DownloadCrop.Suggest.Splits")
-    
+
     suggested_splits = []
     is_excluded = False
     reason = ""
     content = []
-    
+
     user_intro = (
         "Dưới đây là một phân đoạn ảnh truyện tranh được cắt dọc.\\n"
         "Nhiệm vụ của bạn:\\n"
@@ -794,36 +796,36 @@ def suggest_splits_via_vision(
         "(như: quảng cáo Discord, logo nhóm dịch, trang giới thiệu credit mồ côi, trang trống).\\n\\n"
         "Danh sách các khúc ảnh cần phân tích:\\n"
     )
-    
+
     for idx, (sec_idx, y0, y1) in enumerate(oversized_sections):
         user_intro += f"- Khúc Index {sec_idx}: chiều cao {y1 - y0}px.\\n"
-        
+
     user_intro += (
         "\\nTrả về JSON duy nhất với format:\\n"
         "{\\n"
         '  "suggested_splits": [\\n'
         '     {"section_index": 3, "split_percent": 45}\\n'
-        '  ],\\n'
+        "  ],\\n"
         '  "is_excluded": true, // Điền true nếu khúc này chứa quảng cáo/logo dịch cần loại bỏ, ngược lại điền false\\n'
         '  "reason": "quảng cáo Discord / trang nhóm dịch" // Lý do loại bỏ nếu is_excluded là true\\n'
         "}\\n"
         "trong đó section_index phải tương ứng với Index gốc đã cho, split_percent là tỷ lệ % theo thước đo lề trái (0-100)."
     )
-    
+
     content.append({"type": "text", "text": user_intro})
     w = stitched.width
     for sec_idx, y0, y1 in oversized_sections:
         crop = stitched.crop((0, y0, w, y1)).convert("RGB")
         crop = draw_grid_overlay(crop)
         crop = _resize_long_side(crop, 640)
-        
+
         buf = io.BytesIO()
         crop.save(buf, format="WEBP", quality=70)
         b64 = base64.standard_b64encode(buf.getvalue()).decode("ascii")
         content.append(
             {"type": "image_url", "image_url": {"url": f"data:image/webp;base64,{b64}"}},
         )
-        
+
     body = {
         "model": model,
         "messages": [
@@ -836,38 +838,37 @@ def suggest_splits_via_vision(
         "temperature": 0.1,
         "max_tokens": 1024,
     }
-    
+
     try:
         data = client.post_json("/chat/completions", body)
         choice0 = (data.get("choices") or [{}])[0]
         msg = (choice0.get("message") or {}).get("content") or ""
-        
+
         if isinstance(msg, list):
-            text_parts = [str(part.get("text") or "") for part in msg if isinstance(part, dict) and part.get("type") == "text"]
+            text_parts = [
+                str(part.get("text") or "")
+                for part in msg
+                if isinstance(part, dict) and part.get("type") == "text"
+            ]
             msg = "".join(text_parts)
-            
+
         parsed = _extract_json_object(str(msg))
         raw_splits = parsed.get("suggested_splits") or []
         is_excluded = bool(parsed.get("is_excluded", False))
         reason = str(parsed.get("reason", "")).strip()
-        
+
         if isinstance(raw_splits, list):
             for item in raw_splits:
                 if isinstance(item, dict):
                     s_idx = item.get("section_index")
                     s_pct = item.get("split_percent")
                     try:
-                        suggested_splits.append({
-                            "section_index": int(s_idx),
-                            "split_percent": int(s_pct)
-                        })
+                        suggested_splits.append(
+                            {"section_index": int(s_idx), "split_percent": int(s_pct)}
+                        )
                     except (TypeError, ValueError):
                         continue
     except Exception as e:
         logger.warning(f"Error in suggest_splits_via_vision: {e}")
-        
-    return {
-        "suggested_splits": suggested_splits,
-        "is_excluded": is_excluded,
-        "reason": reason
-    }
+
+    return {"suggested_splits": suggested_splits, "is_excluded": is_excluded, "reason": reason}

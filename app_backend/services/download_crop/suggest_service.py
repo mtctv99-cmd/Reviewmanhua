@@ -20,6 +20,7 @@ from app_backend.services.download_crop.image_pipeline import (
 logger = logging.getLogger("MKStudio.DownloadCrop.Suggest")
 
 # Batch config: xử lý 30 ảnh mỗi lần, overlap 1 ảnh để boundary heuristic thấy đủ gap.
+AI_THRESHOLD_PX = 1500  # Sections > this height trigger AI Vision analysis
 BATCH_SIZE = 30
 OVERLAP_FILES = 1
 
@@ -65,6 +66,11 @@ def _process_single_batch(
     min_gap_rows: int,
 ) -> tuple[list[int], list[float], int]:
     """Heuristic 1 batch file, cuts in world Y, return row_means + chunk_height."""
+    logger.debug(
+        "suggest_crop:batch_process chunk_files=%d world_offset=%d",
+        len(chunk_files),
+        world_offset_y,
+    )
     stitched = LazyStitchedImage(chunk_files)
     chunk_row_means = stitched.compute_row_means_gray()
     chunk_height = stitched.height
@@ -97,6 +103,13 @@ def suggest_crop(
     progress_callback: _ProgressCallback | None = None,
 ) -> dict:
     """Heuristic batch 30 + overlap 1, emit progress via callback, no full stitch."""
+    logger.info(
+        "suggest_crop:start session=%s files=%d batch_size=%d overlap=%d",
+        session_id,
+        len(downloaded_files),
+        BATCH_SIZE,
+        OVERLAP_FILES,
+    )
     if not downloaded_files:
         raise ValueError("Chua co anh trong phien.")
 
@@ -130,8 +143,8 @@ def suggest_crop(
             overlap_height = prev_overlap_height
             chunk_cuts = _dedupe_overlap(
                 chunk_cuts,
-                world_offset - overlap_height,
                 world_offset,
+                world_offset + overlap_height,
             )
 
         all_cuts.extend(chunk_cuts)
@@ -140,6 +153,14 @@ def suggest_crop(
 
         prev_overlap_height = sum(int(f.get("height") or 0) for f in chunk[-OVERLAP_FILES:])
 
+        logger.info(
+            "suggest_crop:batch_done batch=%d start_idx=%d batch_files=%d cuts_found=%d total_cuts=%d",
+            batch_count,
+            start_idx,
+            len(chunk),
+            len(chunk_cuts),
+            len(all_cuts),
+        )
         if progress_callback:
             done_files = min(start_idx + BATCH_SIZE, n_files)
             progress_callback(
@@ -148,6 +169,13 @@ def suggest_crop(
                 f"Dang phan tich anh {done_files}/{n_files}...",
             )
 
+    logger.info(
+        "suggest_crop:done session=%s total_cuts=%d section_count=%d total_height=%d",
+        session_id,
+        len(all_cuts),
+        int(len([x for x in all_cuts if 0 < x < total_height]) + 1) if all_cuts else 1,
+        total_height,
+    )
     # Global final enforce
     all_cuts = sorted(set(all_cuts))
     all_cuts, constraint_meta = enforce_section_constraints(
@@ -171,6 +199,7 @@ def suggest_crop(
             **constraint_meta,
             "section_count": section_count,
             "tier": tier,
+            "ai_threshold_px": AI_THRESHOLD_PX,
         },
     }
 

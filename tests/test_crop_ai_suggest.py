@@ -29,7 +29,8 @@ def test_find_whitespace_finds_gap_between_black_bands() -> None:
     means = compute_row_means_gray(combined)
     cuts = find_whitespace_cut_ys(means, height=880, min_gap_rows=8)
     assert len(cuts) >= 1
-    assert any(400 < c < 480 for c in cuts)
+    # Edge-cut mode: cut placed at START of whitespace gap (content edge)
+    assert any(c == 400 for c in cuts)
 
 
 def test_merge_short_segments_merges_tiny_segments() -> None:

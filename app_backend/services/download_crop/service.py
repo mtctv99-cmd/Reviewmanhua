@@ -34,6 +34,7 @@ from app_backend.services.download_crop.sites import (
     smart_scroll,
 )
 from app_backend.services.download_series_service import DownloadSeriesService
+from app_backend.events.hub import EventHub
 from app_backend.services.project_service import ProjectService
 
 logger = logging.getLogger("MKStudio.DownloadCrop")
@@ -48,10 +49,12 @@ class DownloadCropService:
         project_service: ProjectService,
         download_series_service: DownloadSeriesService,
         sessions_root: Path | None = None,
+        event_hub: EventHub | None = None,
     ) -> None:
         self._logger = logger
         self._project_service = project_service
         self._download_series_service = download_series_service
+        self._event_hub = event_hub
         self._store = SessionStore()
         if sessions_root is not None:
             self._store.base_dir = sessions_root
@@ -436,6 +439,63 @@ class DownloadCropService:
             tier=tier,
             stitched_cache=self._stitched_cache,
         )
+
+    def suggest_section(self, session_id: str, *, index: int, y0: int, y1: int) -> dict:
+        session = self._read_session(session_id)
+        downloaded_files = session.get("downloaded_files") or []
+        return _suggest.suggest_section(
+            session_id=session_id,
+            downloaded_files=downloaded_files,
+            index=index,
+            y0=y0,
+            y1=y1,
+            stitched_cache=self._stitched_cache,
+        )
+
+    def suggest_sections_async(self, session_id: str, *, sections: list[dict]) -> dict:
+        """Kích hoạt tác vụ ngầm chạy AI Vision gợi ý điểm cắt cho danh sách các khúc dài."""
+        session = self._read_session(session_id)
+        downloaded_files = session.get("downloaded_files") or []
+        
+        import asyncio
+        
+        async def _background_suggest():
+            if not self._event_hub:
+                return
+            try:
+                stitched = get_or_build_stitched(session_id, downloaded_files, cache=self._stitched_cache)
+                sem = asyncio.Semaphore(3)
+                
+                async def _process_single_section(sec):
+                    async with sem:
+                        loop = asyncio.get_running_loop()
+                        from app_backend.services.download_crop import suggest_service as _suggest
+                        
+                        result = await loop.run_in_executor(
+                            None,
+                            lambda: _suggest.suggest_section(
+                                session_id=session_id,
+                                downloaded_files=downloaded_files,
+                                index=sec["index"],
+                                y0=sec["y0"],
+                                y1=sec["y1"],
+                                stitched_cache=self._stitched_cache,
+                            )
+                        )
+                        await self._event_hub.publish("crop:section_suggested", {
+                            "session_id": session_id,
+                            "index": sec["index"],
+                            "y0": sec["y0"],
+                            "y1": sec["y1"],
+                            "suggested_splits": result.get("suggested_splits") or [],
+                        })
+                
+                await asyncio.gather(*[_process_single_section(sec) for sec in sections])
+            except Exception as e:
+                self._logger.warning("Background suggest splits failed: %s", e)
+                
+        asyncio.create_task(_background_suggest())
+        return {"status": "processing", "sections_count": len(sections)}
 
     # ---- download flow ----
 

@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { X, Plus, Trash, ArrowUp, ArrowDown, VideoCamera, FolderOpen, Spinner } from "@phosphor-icons/react";
-import { Button, Modal, iconSize, iconWeight, showToast } from "../../components/ui";
+import { X, Plus, Trash, ArrowUp, ArrowDown, VideoCamera, FolderOpen } from "@phosphor-icons/react";
+import { Button, Modal, Spinner, iconSize, iconWeight, showToast } from "../../components/ui";
 import { fetchJson, requireDesktopBridge } from "../../api/client";
 import type { ApiResponse } from "../../api/types";
 

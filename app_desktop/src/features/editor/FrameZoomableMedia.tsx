@@ -70,6 +70,7 @@ export function FrameZoomableMedia({
             className="preview-image-real"
             loading={loading}
             decoding="async"
+            fetchPriority={loading === "eager" ? "high" : "auto"}
             src={originalSrc}
             alt={`Xem trước khung ${frame.index + 1}`}
             onLoad={(e) => {

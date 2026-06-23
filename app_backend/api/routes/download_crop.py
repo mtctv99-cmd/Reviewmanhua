@@ -15,6 +15,8 @@ from app_backend.api.schemas.download_crop import (
     DownloadCropSaveRequest,
     LinkProjectDownloadCropSessionRequest,
     UpdateDownloadSeriesLinkRequest,
+    SuggestSectionRequest,
+    SuggestSectionsAsyncRequest,
 )
 from app_backend.services.service_container import ServiceContainer
 
@@ -104,6 +106,8 @@ def list_series_chapters(
 def update_series_link(
     series_id: str,
     payload: UpdateDownloadSeriesLinkRequest,
+    SuggestSectionRequest,
+    SuggestSectionsAsyncRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
     return ApiResponse(
@@ -166,6 +170,22 @@ def suggest_crop(
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
     data = container.download_crop_service.suggest_crop(session_id, tier=tier)
+    return ApiResponse(data=data)
+
+
+@router.post("/{session_id}/suggest-section", response_model=ApiResponse)
+def suggest_section(
+    session_id: str,
+    payload: SuggestSectionRequest,
+    SuggestSectionsAsyncRequest,
+    container: ServiceContainer = Depends(get_container),
+) -> ApiResponse:
+    data = container.download_crop_service.suggest_section(
+        session_id,
+        index=payload.index,
+        y0=payload.y0,
+        y1=payload.y1,
+    )
     return ApiResponse(data=data)
 
 

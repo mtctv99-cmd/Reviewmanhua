@@ -139,6 +139,17 @@ export function useEventStream() {
       }
     });
 
+    source.addEventListener("crop:section_suggested", (event) => {
+      try {
+        const payload = JSON.parse((event as MessageEvent).data);
+        window.dispatchEvent(
+          new CustomEvent("mkstudio.crop.section_suggested", { detail: payload }),
+        );
+      } catch (error) {
+        logger.error("Crop section suggested event parse failed", error);
+      }
+    });
+
     source.addEventListener("error", (event) => {
       logger.warn("Event stream error", { eventType: event.type });
     });

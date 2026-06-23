@@ -61,7 +61,7 @@ def suggest_crop(
     tier: str = "balanced",
     stitched_cache: dict[str, Any],
 ) -> dict:
-    """Quy trình gợi ý tối ưu: chạy local logic trước, chỉ gọi AI cho các khúc quá dài (> 1500px)."""
+    """Trả về ngay lập tức các đường cắt từ local Heuristic trong < 0.1 giây."""
     if not downloaded_files:
         raise ValueError("Chưa có ảnh trong phiên.")
 
@@ -76,43 +76,6 @@ def suggest_crop(
     # Tìm khoảng trắng với gap_threshold = 253.0 và min_gap_rows = 24px để tách sát frame
     cuts = find_whitespace_cut_ys(row_means, height=stitched_height, gap_threshold=253.0, min_gap_rows=24)
     cuts, constraint_meta = enforce_section_constraints(cuts, stitched_height, row_means)
-    
-    # Tìm các phân đoạn có chiều cao quá dài (> 1500px)
-    points = [0] + sorted(cuts) + [stitched_height]
-    oversized_sections = []
-    for i in range(len(points) - 1):
-        y0, y1 = points[i], points[i + 1]
-        height = y1 - y0
-        if height > 1500:
-            oversized_sections.append((i, y0, y1))
-            
-    # Gọi AI Vision chọn lọc
-    runtime = Settings.resolve_ai_runtime()
-    api_key = str(runtime.get("api_key") or "").strip()
-    models = runtime.get("models") or {}
-    model = str(models.get("crop_agent") or models.get("main_model") or "").strip()
-    
-    suggested_splits = []
-    source = "cv"
-    notes = "Chạy Heuristic thông minh."
-    
-    if api_key and model and oversized_sections:
-        try:
-            client = _build_client(runtime)
-            suggested_splits = suggest_splits_via_vision(
-                client=client,
-                model=model,
-                stitched=stitched,
-                oversized_sections=oversized_sections,
-                use_cache=True,
-            )
-            if suggested_splits:
-                cuts = _apply_suggested_splits(cuts, suggested_splits, stitched_height)
-                source = "cv+vision_selective"
-                notes = f"AI Vision đã chia nhỏ {len(suggested_splits)} điểm cắt từ {len(oversized_sections)} khúc quá dài."
-        except Exception as e:
-            logger.exception("AI split failed: %s", e)
-            notes += f" | AI lỗi: {e}"
             
     section_count = len([c for c in cuts if 0 < c < stitched_height]) + 1
     
@@ -122,13 +85,52 @@ def suggest_crop(
         "confidence_scores": [],
         "reasons": [],
         "unsure_indices": [],
-        "source": source,
-        "notes": notes,
+        "source": "cv",
+        "notes": "Chạy Heuristic thông minh.",
         "stitched_height": stitched_height,
         "meta": {
             **constraint_meta,
             "section_count": section_count,
             "tier": tier,
-            "oversized_count": len(oversized_sections),
         },
+    }
+
+
+def suggest_section(
+    *,
+    session_id: str,
+    downloaded_files: list[dict],
+    index: int,
+    y0: int,
+    y1: int,
+    stitched_cache: dict[str, Any],
+) -> dict:
+    """Gọi AI Vision chỉ để phân tích và đề xuất điểm cắt cho 1 khúc dài duy nhất."""
+    stitched = get_or_build_stitched(session_id, downloaded_files, cache=stitched_cache)
+    
+    runtime = Settings.resolve_ai_runtime()
+    api_key = str(runtime.get("api_key") or "").strip()
+    models = runtime.get("models") or {}
+    model = str(models.get("crop_agent") or models.get("main_model") or "").strip()
+    
+    suggested_splits = []
+    
+    if api_key and model:
+        try:
+            client = _build_client(runtime)
+            suggested_splits = suggest_splits_via_vision(
+                client=client,
+                model=model,
+                stitched=stitched,
+                oversized_sections=[(index, y0, y1)],
+                use_cache=True,
+            )
+        except Exception as e:
+            logger.exception("AI suggest section failed: %s", e)
+            
+    return {
+        "suggested_splits": suggested_splits,
+        "index": index,
+        "y0": y0,
+        "y1": y1,
     }

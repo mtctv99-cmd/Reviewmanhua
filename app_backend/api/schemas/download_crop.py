@@ -97,6 +97,16 @@ class DownloadCropFinalizeRequest(BaseModel):
     story_id: str | None = None
 
 
+class SuggestSectionRequest(BaseModel):
+    index: int
+    y0: int
+    y1: int
+
+
+class SuggestSectionsAsyncRequest(BaseModel):
+    sections: list[dict]
+
+
 class DownloadCropFeedbackRequest(BaseModel):
     """User feedback về AI suggestions để cải thiện model."""
 

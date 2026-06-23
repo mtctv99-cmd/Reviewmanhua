@@ -348,7 +348,7 @@ const EditorFrameListComponent = (props: EditorFrameListProps) => {
         : runningFallbackFrameIndex;
     if (targetIndex === null || targetIndex === undefined) return;
     const el = document.querySelector(`[data-frame-index="${targetIndex}"]`);
-    if (el) {
+    if (el && typeof el.scrollIntoView === "function") {
       el.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
   }, [processingFrameIndex, runningFallbackFrameIndex]);

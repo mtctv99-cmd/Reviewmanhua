@@ -6,6 +6,7 @@
 - **Giao diện đồng bộ & Tiện lợi**: Thiết kế modal `MergeVideosModal` đồng nhất với ngôn ngữ thiết kế chung của ứng dụng: cho phép thêm video hàng loạt bằng hộp thoại hệ thống, reorder vị trí các video (lên/xuống), xóa video khỏi danh sách, chọn thư mục lưu và đặt tên tệp tin xuất ra.
 - **Tích hợp Job Manager**: Quản lý tiến trình ghép video dưới dạng một tác vụ nền không đồng bộ (background job), hỗ trợ cập nhật trạng thái tiến độ thời gian thực (real-time polling) trên giao diện.
 - **Mở từ Màn hình khởi đầu (Start Screen)**: Đã cấu hình và kích hoạt đầy đủ để có thể mở và sử dụng công cụ **Ghép video** trực tiếp từ màn hình chính của ứng dụng mà không cần phải mở kịch bản dự án trước.
+- **Sửa lỗi crash nhập Spinner**: Sửa lỗi tham chiếu sai `Spinner` component (nhập từ `@phosphor-icons/react` thay vì `components/ui`), giải quyết dứt điểm lỗi crash React Render Tree khiến giao diện không hiển thị khi mở hộp thoại.
 
 
 ## 2026-06-23 (Bổ sung 3) — Quét logic Render thông minh (Audio Stale, Missing, Matching & Auto Pipeline)
@@ -1561,3 +1562,8 @@ eeds_review=True, score below threshold
 - Đồng bộ hóa giao diện UI ở Frontend (Desktop App):
   - Cập nhật [EditorAISettingsModal.tsx](file:///d:/MK%20Studio%20v1%20-%20Copy/app_desktop/src/pages/editor/EditorAISettingsModal.tsx) để ẩn trạm Summary (Trạm 2) và đổi tên các trạm 1 & 3 thành Unified AI và Biên tập viên cho phù hợp thực tế.
   - Cập nhật chú giải context trong [StoryMemoryModal.tsx](file:///d:/MK%20Studio%20v1%20-%20Copy/app_desktop/src/features/storyMemory/StoryMemoryModal.tsx).
+
+# 2026-06-23 - Fix Frontend Test Environment Issues
+
+- Sửa lỗi gọi `scrollIntoView` trong môi trường jsdom bằng cách kiểm tra kiểu hàm của `el.scrollIntoView` tại `EditorFrameList.tsx`.
+- Khôi phục thuộc tính `fetchPriority` bị mất tại `FrameZoomableMedia.tsx` để sửa các lỗi kiểm thử liên quan.

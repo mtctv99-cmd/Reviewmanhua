@@ -597,57 +597,88 @@ export function CropModal({
     if (!session) {
       return;
     }
-    const requestId = suggestRequestIdRef.current + 1;
-    suggestRequestIdRef.current = requestId;
-    const currentSessionId = session.session_id;
-
+    
+    setBusyState("suggest");
+    setError("");
+    setSuccessMessage("");
+    
     try {
-      setBusyState("suggest");
-      setError("");
-      setSuccessMessage("");
-      const response = await fetchJson<ApiResponse<CropSuggestionResult>>(
-        `/workflows/download-crop/${currentSessionId}/suggest?tier=${suggestTier}`,
-        { method: "POST" },
+      const response = await fetchJson<ApiResponse<any>>(
+        `/workflows/download-crop/${session.session_id}/suggest`,
+        { method: "POST" }
       );
-
-      if (suggestRequestIdRef.current !== requestId) {
-        return;
-      }
-
-      const data = response.data;
-      if (session.session_id !== currentSessionId) {
-        return;
-      }
-      // Store full suggestion for AI review panel
-      setSuggestionResult(data);
+      
+      const localResult = response.data;
       saveToHistory();
-      setCuts(normalizeCuts(data.cuts, session.stitched_height));
-      setExcludedSections(
-        [...new Set(data.excluded_sections.map((n: number) => Number(n)))].sort((a: number, b: number) => a - b),
-      );
-      // Store AI metadata for section sidebar
-      setAiExcludedIndices(data.excluded_sections.map((n: number) => Number(n)));
-      setAiReasons(Array.isArray((data as any).reasons) ? (data as any).reasons : []);
-      const prefix =
-        data.source === "cv+vision"
-          ? "Đã áp gợi ý (khe trắng + AI phân tích ảnh)."
-          : "Đã áp gợi ý (chỉ khe trắng).";
-      const metaHint =
-        data.meta != null
-          ? ` (${data.meta.section_count} khúc; chuẩn độ dài ~${data.meta.min_section_px}–${data.meta.max_section_px}px)`
-          : "";
-      setSuccessMessage(
-        data.notes ? `${prefix}${metaHint} ${data.notes}` : `${prefix}${metaHint}`,
-      );
-    } catch (reason) {
-      if (suggestRequestIdRef.current !== requestId) {
+      
+      // 1. Áp dụng ngay đường cắt Heuristic ban đầu cực nhanh
+      const initialCuts = normalizeCuts(localResult.cuts, session.stitched_height);
+      setCuts(initialCuts);
+      
+      // 2. Tìm các phân đoạn có chiều cao > 1500px cần chia nhỏ bằng AI
+      const points = [0, ...initialCuts, session.stitched_height];
+      const oversized: { index: number; y0: number; y1: number }[] = [];
+      for (let i = 0; i < points.length - 1; i++) {
+        const y0 = points[i];
+        const y1 = points[i + 1];
+        if (y1 - y0 > 1500) {
+          oversized.push({ index: i, y0, y1 });
+        }
+      }
+      
+      if (oversized.length === 0) {
+        setBusyState("idle");
+        showToast.success("Đã hoàn tất gợi ý bằng Heuristic.");
         return;
       }
+      
+      showToast.info(`AI đang phân tích song song ${oversized.length} khúc ảnh dài...`);
+      
+      // 3. Kích hoạt luồng phân tích song song ngầm
+      let completedCount = 0;
+      await Promise.all(
+        oversized.map(async (sec) => {
+          try {
+            const secRes = await fetchJson<ApiResponse<any>>(
+              `/workflows/download-crop/${session.session_id}/suggest-section`,
+              {
+                method: "POST",
+                body: JSON.stringify({
+                  index: sec.index,
+                  y0: sec.y0,
+                  y1: sec.y1,
+                }),
+              }
+            );
+            
+            const splits = secRes.data.suggested_splits || [];
+            if (splits.length > 0) {
+              setCuts((prevCuts) => {
+                const newCuts = new Set(prevCuts);
+                splits.forEach((split: any) => {
+                  const splitY = sec.y0 + Math.round(((sec.y1 - sec.y0) * split.split_percent) / 100);
+                  if (splitY > 0 && splitY < session.stitched_height) {
+                    newCuts.add(splitY);
+                  }
+                });
+                return normalizeCuts(Array.from(newCuts), session.stitched_height);
+              });
+            }
+          } catch (e) {
+            console.error("Failed to split section", sec.index, e);
+          } finally {
+            completedCount++;
+            if (completedCount === oversized.length) {
+              setBusyState("idle");
+              showToast.success("Đã hoàn tất phân tích toàn bộ khúc ảnh bằng AI.");
+            }
+          }
+        })
+      );
+      
+    } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Gợi ý cắt thất bại.");
-    } finally {
-      if (suggestRequestIdRef.current === requestId) {
-        setBusyState("idle");
-      }
+      setBusyState("idle");
     }
   }
 
@@ -935,12 +966,11 @@ export function CropModal({
               </aside>
 
               <div className="download-crop-canvas-panel download-crop-crop-focus download-crop-canvas-panel--flush" style={{ position: 'relative' }}>
+                {/* AI progress spinner nổi, không chặn chuột */}
                 {busyState === "suggest" && (
-                  <div className="crop-ai-center-loading-overlay">
-                    <div className="crop-ai-spinner" style={{ width: '40px', height: '40px', borderWidth: '4px' }} />
-                    <p style={{ margin: '8px 0 0 0', fontSize: '14px', fontWeight: '500', color: '#fff' }}>
-                      AI đang phân tích các frame dính nhau...
-                    </p>
+                  <div className="crop-ai-floating-spinner-wrap" title="AI đang phân tích ngầm các khúc ảnh dài...">
+                    <div className="crop-ai-spinner" style={{ width: '20px', height: '20px', borderWidth: '2px' }} />
+                    <span>AI đang phân tích ngầm...</span>
                   </div>
                 )}
 

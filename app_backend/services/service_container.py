@@ -31,6 +31,7 @@ class ServiceContainer:
         self.download_crop_service = DownloadCropService(
             project_service=self.project_service,
             download_series_service=self.download_series_service,
+            event_hub=self.event_hub,
         )
         self.job_manager = JobManager(
             event_hub=self.event_hub,

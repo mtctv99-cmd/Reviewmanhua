@@ -538,35 +538,25 @@ export function StartScreenPage({
                             ? "Công cụ này chưa được triển khai"
                             : undefined
                       }
-                      onClick={
-                        tool.id === "download-images"
-                          ? onOpenDownload
-                          : tool.id === "crop-images"
-                            ? onOpenCrop
-                            : tool.id === "story-memory"
-                              ? () => setShowMemoryModal(true)
-                              : undefined
-                      }
+                      onClick={() => {
+                        console.log("StartScreenPage: Tool clicked:", tool.id);
+                        if (tool.id === "download-images") onOpenDownload();
+                        else if (tool.id === "crop-images") onOpenCrop();
+                        else if (tool.id === "story-memory") setShowMemoryModal(true);
+                        else if (tool.id === "merge-videos") onOpenMergeVideos?.();
+                      }}
                       role={isWorkflowTool(tool.id) ? "button" : undefined}
                       tabIndex={isWorkflowTool(tool.id) ? 0 : undefined}
-                      onKeyDown={
-                        isWorkflowTool(tool.id)
-                          ? (event) => {
-                              if (event.key === "Enter" || event.key === " ") {
-                                event.preventDefault();
-                                if (tool.id === "download-images") {
-                                  onOpenDownload();
-                                }
-                                if (tool.id === "crop-images") {
-                                  onOpenCrop();
-                                }
-                                if (tool.id === "story-memory") {
-                                  setShowMemoryModal(true);
-                                }
-                              }
-                            }
-                          : undefined
-                      }
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          console.log("StartScreenPage: Tool keydown:", tool.id);
+                          if (tool.id === "download-images") onOpenDownload();
+                          else if (tool.id === "crop-images") onOpenCrop();
+                          else if (tool.id === "story-memory") setShowMemoryModal(true);
+                          else if (tool.id === "merge-videos") onOpenMergeVideos?.();
+                        }
+                      }}
                     >
                       <div className={`tool-row-icon ui-icon-chip ${tool.kind}`}>
                         {tool.kind === "global" ? (

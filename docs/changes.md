@@ -7,6 +7,7 @@
 - **Tích hợp Job Manager**: Quản lý tiến trình ghép video dưới dạng một tác vụ nền không đồng bộ (background job), hỗ trợ cập nhật trạng thái tiến độ thời gian thực (real-time polling) trên giao diện.
 - **Mở từ Màn hình khởi đầu (Start Screen)**: Đã cấu hình và kích hoạt đầy đủ để có thể mở và sử dụng công cụ **Ghép video** trực tiếp từ màn hình chính của ứng dụng mà không cần phải mở kịch bản dự án trước.
 - **Sửa lỗi crash nhập Spinner**: Sửa lỗi tham chiếu sai `Spinner` component (nhập từ `@phosphor-icons/react` thay vì `components/ui`), giải quyết dứt điểm lỗi crash React Render Tree khiến giao diện không hiển thị khi mở hộp thoại.
+- **Bổ sung log debug và sửa đổi bộ điều hướng**: Thêm các câu lệnh console.log debug khi click hoặc nhấn phím trên các nút công cụ tại Màn hình khởi đầu và Editor Workspace để dễ dàng theo dõi dòng xử lý, đồng thời sửa đổi hoàn chỉnh bộ điều hướng click/keydown cho `merge-videos`.
 
 
 ## 2026-06-23 (Bổ sung 3) — Quét logic Render thông minh (Audio Stale, Missing, Matching & Auto Pipeline)

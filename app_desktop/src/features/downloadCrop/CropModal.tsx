@@ -157,6 +157,8 @@ export function CropModal({
   const draftSaveRequestIdRef = useRef(0);
   const suggestRequestIdRef = useRef(0);
   const saveCropRequestIdRef = useRef(0);
+  const oversizedCountRef = useRef(0);
+  const completedSectionsRef = useRef<Set<number>>(new Set());
 
   // --- Undo/Redo ---
   const { pushSnapshot, initSnapshot, undo, redo, canUndo, canRedo } = useUndoHistory();
@@ -332,6 +334,40 @@ export function CropModal({
   useEffect(() => {
     previewZoomRef.current = previewZoom;
   }, [previewZoom]);
+
+  useEffect(() => {
+    const handleSectionSuggested = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (!detail || detail.session_id !== session?.session_id) {
+        return;
+      }
+      
+      const splits = detail.suggested_splits || [];
+      if (splits.length > 0) {
+        setCuts((prevCuts) => {
+          const newCuts = new Set(prevCuts);
+          splits.forEach((split: any) => {
+            const splitY = detail.y0 + Math.round(((detail.y1 - detail.y0) * split.split_percent) / 100);
+            if (splitY > 0 && splitY < session.stitched_height) {
+              newCuts.add(splitY);
+            }
+          });
+          return normalizeCuts(Array.from(newCuts), session.stitched_height);
+        });
+      }
+      
+      completedSectionsRef.current.add(detail.index);
+      if (completedSectionsRef.current.size >= oversizedCountRef.current) {
+        setBusyState("idle");
+        showToast.success("Đã hoàn tất phân tích toàn bộ khúc ảnh bằng AI.");
+      }
+    };
+    
+    window.addEventListener("mkstudio.crop.section_suggested", handleSectionSuggested);
+    return () => {
+      window.removeEventListener("mkstudio.crop.section_suggested", handleSectionSuggested);
+    };
+  }, [session?.session_id, session?.stitched_height]);
 
   useEffect(() => {
     const sid = session?.session_id;
@@ -632,48 +668,18 @@ export function CropModal({
         return;
       }
       
+      oversizedCountRef.current = oversized.length;
+      completedSectionsRef.current = new Set();
+      
       showToast.info(`AI đang phân tích song song ${oversized.length} khúc ảnh dài...`);
       
-      // 3. Kích hoạt luồng phân tích song song ngầm
-      let completedCount = 0;
-      await Promise.all(
-        oversized.map(async (sec) => {
-          try {
-            const secRes = await fetchJson<ApiResponse<any>>(
-              `/workflows/download-crop/${session.session_id}/suggest-section`,
-              {
-                method: "POST",
-                body: JSON.stringify({
-                  index: sec.index,
-                  y0: sec.y0,
-                  y1: sec.y1,
-                }),
-              }
-            );
-            
-            const splits = secRes.data.suggested_splits || [];
-            if (splits.length > 0) {
-              setCuts((prevCuts) => {
-                const newCuts = new Set(prevCuts);
-                splits.forEach((split: any) => {
-                  const splitY = sec.y0 + Math.round(((sec.y1 - sec.y0) * split.split_percent) / 100);
-                  if (splitY > 0 && splitY < session.stitched_height) {
-                    newCuts.add(splitY);
-                  }
-                });
-                return normalizeCuts(Array.from(newCuts), session.stitched_height);
-              });
-            }
-          } catch (e) {
-            console.error("Failed to split section", sec.index, e);
-          } finally {
-            completedCount++;
-            if (completedCount === oversized.length) {
-              setBusyState("idle");
-              showToast.success("Đã hoàn tất phân tích toàn bộ khúc ảnh bằng AI.");
-            }
-          }
-        })
+      // 3. Gọi duy nhất 1 API kích hoạt ngầm ở Backend
+      await fetchJson<ApiResponse<any>>(
+        `/workflows/download-crop/${session.session_id}/suggest-sections-async`,
+        {
+          method: "POST",
+          body: JSON.stringify({ sections: oversized }),
+        }
       );
       
     } catch (reason) {

@@ -422,6 +422,7 @@ export function EditorWorkspacePage({
   }
 
   async function handleToolAction(toolId: string) {
+    console.log("EditorWorkspacePage: Tool clicked:", toolId);
     if (toolId === "download-images") {
       onOpenDownload();
       return;

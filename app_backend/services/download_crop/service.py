@@ -440,33 +440,33 @@ class DownloadCropService:
             len(downloaded_files),
             tier,
         )
-        import asyncio
-
         progress_callback = None
         if self._event_hub is not None:
 
-            async def _on_suggest_progress(current: int, total: int, message: str):
-                try:
-                    await self._event_hub.publish(
-                        "crop:suggest_progress",
-                        {
-                            "session_id": session_id,
-                            "current": current,
-                            "total": total,
-                            "message": message,
-                        },
-                    )
-                    self._logger.debug(
-                        "suggest_crop:progress session=%s current=%d/%d", session_id, current, total
-                    )
-                except Exception:
-                    pass
-
             def _fire_progress(c, t, m):
                 try:
-                    asyncio.run(_on_suggest_progress(c, t, m))
-                except Exception:
-                    pass
+                    import json as _json
+
+                    _payload = (
+                        f"event: crop:suggest_progress\ndata: "
+                        + _json.dumps(
+                            {"session_id": session_id, "current": c, "total": t, "message": m},
+                            ensure_ascii=False,
+                        )
+                        + "\n\n"
+                    )
+                    for _q in list(self._event_hub._subscribers):
+                        try:
+                            _q.put_nowait(_payload)
+                        except Exception:
+                            self._event_hub._subscribers.discard(_q)
+                    self._logger.debug(
+                        "suggest_crop:progress session=%s current=%d/%d", session_id, c, t
+                    )
+                except Exception as exc:
+                    self._logger.warning(
+                        "suggest_crop:progress_error session=%s error=%s", session_id, exc
+                    )
 
             progress_callback = _fire_progress
 

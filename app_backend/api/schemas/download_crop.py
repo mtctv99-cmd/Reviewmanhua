@@ -66,7 +66,7 @@ class DownloadCropDraftRequest(BaseModel):
     cuts: list[int] = Field(default_factory=list)
     excluded_sections: list[int] = Field(default_factory=list)
     blur_areas: list[DownloadCropBlurArea] = Field(default_factory=list)
-    blur_radius: int = Field(default=80, ge=12, le=180)
+    blur_radius: int = Field(default=80, ge=0, le=180)
     preview_zoom: float = Field(default=0.28, ge=0.1, le=2.5)
     step: Literal["crop", "finish"] = "crop"
     finalize_mode: (

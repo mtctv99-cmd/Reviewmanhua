@@ -1,5 +1,12 @@
 # Logic and Feature Changes
 
+## 2026-06-23 (Bổ sung 4) — Tích hợp Tool Ghép video (Video Merger)
+
+- **Ghép video lossless tốc độ cao**: Tích hợp công cụ Ghép video sử dụng tính năng concat demuxer của FFmpeg, cho phép ghép nối tiếp nhiều tệp tin video đã render trước đó thành một video hoàn chỉnh siêu tốc mà không cần giải nén hay mã hóa lại ảnh (lossless).
+- **Giao diện đồng bộ & Tiện lợi**: Thiết kế modal `MergeVideosModal` đồng nhất với ngôn ngữ thiết kế chung của ứng dụng: cho phép thêm video hàng loạt bằng hộp thoại hệ thống, reorder vị trí các video (lên/xuống), xóa video khỏi danh sách, chọn thư mục lưu và đặt tên tệp tin xuất ra.
+- **Tích hợp Job Manager**: Quản lý tiến trình ghép video dưới dạng một tác vụ nền không đồng bộ (background job), hỗ trợ cập nhật trạng thái tiến độ thời gian thực (real-time polling) trên giao diện.
+
+
 ## 2026-06-23 (Bổ sung 3) — Quét logic Render thông minh (Audio Stale, Missing, Matching & Auto Pipeline)
 
 - **Tự động chạy Narration -> TTS -> Render**: Khi nhấn Render và phát hiện dự án hoàn toàn trống (không có bất kỳ text nào), hệ thống tự động chạy full pipeline mà không hiển thị popup chọn phiền hà.
@@ -23,6 +30,7 @@
   * Nâng cấp gộp bong bóng thoại tự động (Smart Bubble Cohesion): Tích hợp thuật toán tự động nhận diện và gộp các bong bóng thoại mồ côi (có độ sáng trung bình phân đoạn > 251.5) vào chung với các khung hình vẽ liền kề, tránh bị cắt hỏng hoặc tách rời text khỏi cảnh vẽ nhân vật.
   * Quy trình AI Vision chọn lọc (Oversized selective vision): Khi nhấn gợi ý cắt, hệ thống mặc định chạy thuật toán local logic thông minh (độ chính xác ~95%), sau đó chỉ gửi duy nhất các phân đoạn có chiều cao quá dài (> 1500px) lên AI Vision để phân tích và đề xuất đường cắt nhỏ tiếp theo, giúp giảm 90% số lượng request, tiết kiệm token và tăng tốc độ xử lý.
   * Tinh giản giao diện gợi ý AI (UI Cleanup): Giao diện `CropAIReviewPanel` được tinh gọn, loại bỏ các nút chọn chế độ (Tiers) cũ, thay thế bằng panel tóm tắt cấu trúc phân mảnh mới hiển thị số lượng phân đoạn dài gửi AI và nút áp dụng tức thì.
+  * Sửa lỗi 422 Unprocessable Entity khi lưu nháp (Validation Fix): Nới lỏng ràng buộc Pydantic `blur_radius` cho phép giá trị bằng 0 ở backend, đồng thời sửa lỗi gửi nhầm `blur_radius: 0` từ frontend khi lưu nháp, giải quyết dứt điểm lỗi validation FastAPI.
   * Tự động vẽ cột thước đo phần trăm lề trái (`draw_grid_overlay`) khi có đoạn ảnh dài gửi AI.
   * Tối ưu Prompt để AI nhìn thước đo và đề xuất các điểm phân mảnh chính xác theo tỷ lệ % (`suggested_splits`), giúp backend tự quy đổi ngược thành tọa độ pixel thật.
 

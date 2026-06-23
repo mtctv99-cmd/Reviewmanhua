@@ -194,9 +194,12 @@ class JobManager:
         )
 
     async def enqueue_tool(self, tool_id: str, payload: dict) -> Job:
+        runner = self._simulate_tool
+        if tool_id == "merge-videos":
+            runner = self._run_merge_videos
         return await self._enqueue(
             Job(type=f"tool.{tool_id}", payload=payload),
-            self._simulate_tool,
+            runner,
         )
 
     async def enqueue_render_video(
@@ -673,3 +676,34 @@ class JobManager:
             raise
         except Exception as exc:  # noqa: BLE001
             await self._mark_failed(job, exc, "tool_job")
+
+    async def _run_merge_videos(self, job: Job) -> None:
+        try:
+            await self._mark_running(job, "Đang ghép video...")
+            input_files = job.payload.get("input_files", [])
+            output_file = job.payload.get("output_file")
+            if not input_files or not output_file:
+                raise ValueError("Thiếu dữ liệu đầu vào hoặc đầu ra.")
+            
+            from app_backend.utils.ffmpeg_locate import resolve_ffmpeg_bin
+            from app_backend.services.ffmpeg_builder import _concat_simple
+            from pathlib import Path
+            import asyncio
+            
+            ffmpeg_bin = resolve_ffmpeg_bin()
+            segment_paths = [Path(p) for p in input_files]
+            out_path = Path(output_file)
+            
+            # Run the concat copy in a thread pool since it's blocking subprocess
+            await asyncio.to_thread(_concat_simple, ffmpeg_bin, segment_paths, out_path)
+            
+            await self._mark_completed(
+                job,
+                result={"output_file": str(out_path.resolve())},
+                message="Ghép video hoàn tất",
+            )
+        except asyncio.CancelledError:
+            await self._mark_cancelled(job)
+            raise
+        except Exception as exc:
+            await self._mark_failed(job, exc, "merge_videos")

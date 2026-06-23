@@ -355,7 +355,7 @@ export function CropModal({
         cuts: normalizeCuts(cuts, session.stitched_height),
         excluded_sections: excludedSections,
         blur_areas: [],
-        blur_radius: 0,
+        blur_radius: 80,
         preview_zoom: previewZoomRef.current,
         step,
         finalize_mode: finalizeMode,

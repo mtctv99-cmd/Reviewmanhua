@@ -52,6 +52,7 @@ class ProjectService:
             {"id": "download-images", "title": "Tải ảnh chương", "kind": "contextual"},
             {"id": "crop-images", "title": "Cắt ảnh ghép", "kind": "contextual"},
             {"id": "tts", "title": "TTS (giọng đọc)", "kind": "contextual"},
+            {"id": "merge-videos", "title": "Ghép video", "kind": "global"},
         ]
 
     def get_current_project_summary(self) -> dict[str, Any]:

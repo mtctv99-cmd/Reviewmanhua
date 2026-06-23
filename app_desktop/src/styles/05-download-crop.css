@@ -752,25 +752,13 @@
 /* === Hiệu ứng Loading nổi chạy ngầm (Non-blocking Floating Spinner) === */
 .crop-ai-floating-spinner-wrap {
   position: absolute;
-  top: 16px;
-  right: 220px; /* Tránh đè lên Sidebar khúc */
-  background: rgba(20, 20, 22, 0.88);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  padding: 8px 12px;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1000;
+  pointer-events: none; /* KHÔNG chặn chuột của người dùng, cuộn xem ảnh bình thường */
+  user-select: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
-  z-index: 1000;
-  pointer-events: none; /* KHÔNG chặn chuột của người dùng */
-  user-select: none;
-  animation: crop-ai-fade-in 0.25s ease-out;
-}
-
-.crop-ai-floating-spinner-wrap span {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-primary);
-  font-family: monospace;
+  justify-content: center;
 }

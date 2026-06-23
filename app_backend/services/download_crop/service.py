@@ -488,6 +488,8 @@ class DownloadCropService:
                             "y0": sec["y0"],
                             "y1": sec["y1"],
                             "suggested_splits": result.get("suggested_splits") or [],
+                            "is_excluded": result.get("is_excluded", False),
+                            "reason": result.get("reason", ""),
                         })
                 
                 await asyncio.gather(*[_process_single_section(sec) for sec in sections])

@@ -105,7 +105,7 @@ def suggest_section(
     y1: int,
     stitched_cache: dict[str, Any],
 ) -> dict:
-    """Gọi AI Vision chỉ để phân tích và đề xuất điểm cắt cho 1 khúc dài duy nhất."""
+    """Gọi AI Vision để phân tích cả điểm cắt nhỏ lẫn loại trừ (ADS/credit) cho 1 khúc."""
     stitched = get_or_build_stitched(session_id, downloaded_files, cache=stitched_cache)
     
     runtime = Settings.resolve_ai_runtime()
@@ -113,12 +113,12 @@ def suggest_section(
     models = runtime.get("models") or {}
     model = str(models.get("crop_agent") or models.get("main_model") or "").strip()
     
-    suggested_splits = []
+    result = {"suggested_splits": [], "is_excluded": False, "reason": ""}
     
     if api_key and model:
         try:
             client = _build_client(runtime)
-            suggested_splits = suggest_splits_via_vision(
+            result = suggest_splits_via_vision(
                 client=client,
                 model=model,
                 stitched=stitched,
@@ -128,9 +128,4 @@ def suggest_section(
         except Exception as e:
             logger.exception("AI suggest section failed: %s", e)
             
-    return {
-        "suggested_splits": suggested_splits,
-        "index": index,
-        "y0": y0,
-        "y1": y1,
-    }
+    return result

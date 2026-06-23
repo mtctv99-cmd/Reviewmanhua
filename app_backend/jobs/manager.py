@@ -694,8 +694,14 @@ class JobManager:
             segment_paths = [Path(p) for p in input_files]
             out_path = Path(output_file)
             
+            job.progress = 30
+            await self._publish(job)
+            
             # Run the concat copy in a thread pool since it's blocking subprocess
             await asyncio.to_thread(_concat_simple, ffmpeg_bin, segment_paths, out_path)
+            
+            job.progress = 100
+            await self._publish(job)
             
             await self._mark_completed(
                 job,

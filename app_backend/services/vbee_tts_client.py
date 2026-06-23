@@ -41,7 +41,8 @@ def _build_request_body(text: str, voice_code: str, url: str = "") -> dict[str, 
         # Standard format for self-hosted generic TTS servers
         return {
             "text": text,
-            "voice_id": int(voice_code) if voice_code.isdigit() else voice_code
+            "voice_id": int(voice_code) if voice_code.isdigit() else voice_code,
+            "language": "vi"
         }
     
     if mode == "flat":

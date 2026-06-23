@@ -757,6 +757,9 @@ def suggest_excluded_via_vision(
 
 
 # File de append
+
+
+# File de append
 def suggest_splits_via_vision(
     client,
     model: str,
@@ -764,13 +767,13 @@ def suggest_splits_via_vision(
     oversized_sections: list[tuple[int, int, int]],
     *,
     use_cache: bool = True,
-) -> list[dict]:
+) -> dict:
     """
     Gửi chỉ các phân đoạn quá dài lên AI Vision kèm thước đo lề trái.
-    AI Vision trả về các tọa độ cắt tỉ lệ % gợi ý để chia nhỏ phân đoạn đó.
+    AI Vision trả về các tọa độ cắt tỉ lệ % gợi ý để chia nhỏ phân đoạn đó và đánh giá loại bỏ.
     """
     if not oversized_sections:
-        return []
+        return {"suggested_splits": [], "is_excluded": False, "reason": ""}
     import io
     import base64
     import json
@@ -778,26 +781,32 @@ def suggest_splits_via_vision(
     logger = logging.getLogger("MKStudio.DownloadCrop.Suggest.Splits")
     
     suggested_splits = []
+    is_excluded = False
+    reason = ""
     content = []
     
     user_intro = (
-        "Dưới đây là các khúc ảnh truyện tranh có chiều cao quá dài (có thể chứa 2 hoặc nhiều khung tranh dính sát nhau).\n"
-        "Nhiệm vụ: Hãy quan sát thước đo tỷ lệ % màu đỏ ở lề trái của từng ảnh và đề xuất các vị trí cắt nhỏ "
-        "để chia ảnh thành các khung hình cân đối (chiều cao đọc lý tưởng khoảng 800px-1500px), tránh cắt vào nét vẽ nhân vật hay bong bóng thoại.\n\n"
-        "Danh sách các khúc ảnh:\n"
+        "Dưới đây là một phân đoạn ảnh truyện tranh được cắt dọc.\\n"
+        "Nhiệm vụ của bạn:\\n"
+        "1. Hãy quan sát thước đo tỷ lệ % màu đỏ ở lề trái của ảnh và đề xuất các vị trí cắt nhỏ "
+        "để chia ảnh thành các khung hình cân đối (chiều cao đọc lý tưởng khoảng 800px-1500px), tránh cắt vào nét vẽ nhân vật hay bong bóng thoại.\\n"
+        "2. Xác định xem phân đoạn này (hoặc phần lớn phân đoạn) có chứa nội dung rác cần loại bỏ hay không "
+        "(như: quảng cáo Discord, logo nhóm dịch, trang giới thiệu credit mồ côi, trang trống).\\n\\n"
+        "Danh sách các khúc ảnh cần phân tích:\\n"
     )
     
     for idx, (sec_idx, y0, y1) in enumerate(oversized_sections):
-        user_intro += f"- Khúc thứ {idx} (Index gốc {sec_idx}): chiều cao {y1 - y0}px.\n"
+        user_intro += f"- Khúc Index {sec_idx}: chiều cao {y1 - y0}px.\\n"
         
     user_intro += (
-        "\nTrả về JSON duy nhất với format:\n"
-        "{\n"
-        '  "suggested_splits": [\n'
-        '     {"section_index": 3, "split_percent": 45},\n'
-        '     {"section_index": 3, "split_percent": 80}\n'
-        '  ]\n'
-        "}\n"
+        "\\nTrả về JSON duy nhất với format:\\n"
+        "{\\n"
+        '  "suggested_splits": [\\n'
+        '     {"section_index": 3, "split_percent": 45}\\n'
+        '  ],\\n'
+        '  "is_excluded": true, // Điền true nếu khúc này chứa quảng cáo/logo dịch cần loại bỏ, ngược lại điền false\\n'
+        '  "reason": "quảng cáo Discord / trang nhóm dịch" // Lý do loại bỏ nếu is_excluded là true\\n'
+        "}\\n"
         "trong đó section_index phải tương ứng với Index gốc đã cho, split_percent là tỷ lệ % theo thước đo lề trái (0-100)."
     )
     
@@ -839,6 +848,8 @@ def suggest_splits_via_vision(
             
         parsed = _extract_json_object(str(msg))
         raw_splits = parsed.get("suggested_splits") or []
+        is_excluded = bool(parsed.get("is_excluded", False))
+        reason = str(parsed.get("reason", "")).strip()
         
         if isinstance(raw_splits, list):
             for item in raw_splits:
@@ -855,4 +866,8 @@ def suggest_splits_via_vision(
     except Exception as e:
         logger.warning(f"Error in suggest_splits_via_vision: {e}")
         
-    return suggested_splits
+    return {
+        "suggested_splits": suggested_splits,
+        "is_excluded": is_excluded,
+        "reason": reason
+    }

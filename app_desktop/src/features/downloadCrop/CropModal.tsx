@@ -860,31 +860,6 @@ export function CropModal({
                   <CropAIReviewPanel
                     suggestion={suggestionResult}
                     loading={busyState === "suggest"}
-                    currentTier={suggestTier}
-                    onTierChange={(tier) => {
-                      setSuggestTier(tier);
-                      // Auto re-run suggest with new tier
-                      void (async () => {
-                        if (!session) return;
-                        const requestId = suggestRequestIdRef.current + 1;
-                        suggestRequestIdRef.current = requestId;
-                        setBusyState("suggest");
-                        setError("");
-                        try {
-                          const response = await fetchJson<ApiResponse<CropSuggestionResult>>(
-                            `/workflows/download-crop/${session.session_id}/suggest?tier=${tier}`,
-                            { method: "POST" },
-                          );
-                          if (suggestRequestIdRef.current !== requestId) return;
-                          setSuggestionResult(response.data);
-                        } catch (reason) {
-                          if (suggestRequestIdRef.current !== requestId) return;
-                          setError(reason instanceof Error ? reason.message : "Gợi ý cắt thất bại.");
-                        } finally {
-                          if (suggestRequestIdRef.current === requestId) setBusyState("idle");
-                        }
-                      })();
-                    }}
                     onApply={(suggestion) => {
                       saveToHistory();
                       setCuts(normalizeCuts(suggestion.cuts, session?.stitched_height ?? 0));

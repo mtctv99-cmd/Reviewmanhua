@@ -51,6 +51,11 @@ def _init_vision_cache_db(conn: sqlite3.Connection) -> None:
             model TEXT
         )
     """)
+    try:
+        conn.execute("ALTER TABLE vision_cache ADD COLUMN suggested_splits TEXT")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
     conn.execute("""
         CREATE TABLE IF NOT EXISTS user_feedback (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -95,17 +100,19 @@ def get_vision_cache(
         conn = _get_vision_cache_db()
         cache_key = _get_cache_key(image_signature, cuts, model)
         cursor = conn.execute(
-            "SELECT excluded_indices, confidence_scores, reasons, unsure_indices, notes FROM vision_cache WHERE cache_key = ?",
+            "SELECT excluded_indices, confidence_scores, reasons, unsure_indices, notes, suggested_splits FROM vision_cache WHERE cache_key = ?",
             (cache_key,),
         )
         row = cursor.fetchone()
         if row:
+            splits = json.loads(row[5]) if len(row) > 5 and row[5] else []
             return {
                 "excluded_indices": json.loads(row[0]),
                 "confidence_scores": json.loads(row[1]) if row[1] else [],
                 "reasons": json.loads(row[2]) if row[2] else [],
                 "unsure_indices": json.loads(row[3]) if row[3] else [],
                 "notes": row[4],
+                "suggested_splits": splits,
             }
     except Exception:  # noqa: BLE001
         pass
@@ -121,6 +128,7 @@ def save_vision_cache(
     reasons: list[str],
     unsure_indices: list[int],
     notes: str,
+    suggested_splits: list[dict] = None,
 ) -> None:
     """Save vision result to cache."""
     if not _VISION_CACHE_ENABLED:
@@ -131,8 +139,8 @@ def save_vision_cache(
         conn.execute(
             """
             INSERT OR REPLACE INTO vision_cache
-            (cache_key, excluded_indices, confidence_scores, reasons, unsure_indices, notes, created_at, model)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            (cache_key, excluded_indices, confidence_scores, reasons, unsure_indices, notes, created_at, model, suggested_splits)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 cache_key,
@@ -143,6 +151,7 @@ def save_vision_cache(
                 notes,
                 datetime.now(timezone.utc).isoformat(),
                 model,
+                json.dumps(suggested_splits or []),
             ),
         )
         conn.commit()
@@ -222,8 +231,8 @@ def compute_row_means_gray(image: Image.Image) -> list[float]:
 
 
 def _default_min_section_px(height: int) -> int:
-    """Khúc quá ngắn sẽ được gộp — tránh cắt vụn."""
-    return max(96, min(320, height // 120))
+    """Khúc quá ngắn sẽ được gộp — tránh cắt vụn (nâng lên 450px để bảo vệ bong bóng thoại)."""
+    return max(450, min(800, height // 60))
 
 
 def _default_max_section_px(height: int) -> int:
@@ -231,11 +240,49 @@ def _default_max_section_px(height: int) -> int:
     return min(6500, max(2800, height // 3))
 
 
+def detect_background_color_type(row_means: list[float]) -> str:
+    """Tự động phát hiện màu nền chủ đạo là sáng (light) hay tối (dark)."""
+    if not row_means:
+        return 'light'
+    has_light_gap = False
+    consecutive = 0
+    for rm in row_means:
+        if rm >= 240.0:
+            consecutive += 1
+            if consecutive >= 10:
+                has_light_gap = True
+                break
+        else:
+            consecutive = 0
+    if has_light_gap:
+        return 'light'
+    avg = sum(row_means) / len(row_means)
+    return 'dark' if avg < 80.0 else 'light'
+
+
+def draw_grid_overlay(image: Image.Image) -> Image.Image:
+    """Vẽ thước đo tỉ lệ % (10-90) ở lề trái của ảnh để AI Vision dễ đề xuất đường cắt."""
+    from PIL import ImageDraw
+    w, h = image.size
+    canvas = image.copy()
+    draw = ImageDraw.Draw(canvas)
+    draw.rectangle([0, 0, 35, h], fill=(240, 240, 240))
+    draw.line([35, 0, 35, h], fill=(180, 180, 180), width=1)
+    for percent in range(10, 100, 10):
+        y = int(h * percent / 100)
+        draw.line([0, y, 35, y], fill=(255, 0, 0), width=1)
+        try:
+            draw.text((2, y - 6), f"{percent}%", fill=(255, 0, 0))
+        except Exception:
+            pass
+    return canvas
+
+
 def find_whitespace_cut_ys(
     row_means: list[float],
     *,
     height: int,
-    gap_threshold: float = 247.5,
+    gap_threshold: float = 253.0,
     min_gap_rows: int | None = None,
     min_cut_distance: int = 36,
     max_cuts: int = 400,
@@ -244,23 +291,47 @@ def find_whitespace_cut_ys(
     if height <= 2 or not row_means:
         return []
     if min_gap_rows is None:
-        min_gap_rows = max(12, min(96, height // 100))
+        min_gap_rows = max(24, min(96, height // 100))
 
-    is_gap = [rm >= gap_threshold for rm in row_means]
-    cuts: list[int] = []
+    is_gap_light = [rm >= gap_threshold for rm in row_means]
+    cuts_light = []
     y = 0
     while y < height:
-        if not is_gap[y]:
+        if not is_gap_light[y]:
             y += 1
             continue
         start = y
-        while y < height and is_gap[y]:
+        while y < height and is_gap_light[y]:
             y += 1
         run_len = y - start
         if run_len >= min_gap_rows:
             cy = (start + y - 1) // 2
             if 0 < cy < height:
-                cuts.append(cy)
+                cuts_light.append(cy)
+
+    if cuts_light:
+        cuts = cuts_light
+    else:
+        bg_type = detect_background_color_type(row_means)
+        if bg_type == "dark":
+            is_gap_dark = [rm <= 15.0 for rm in row_means]
+            cuts_dark = []
+            y = 0
+            while y < height:
+                if not is_gap_dark[y]:
+                    y += 1
+                    continue
+                start = y
+                while y < height and is_gap_dark[y]:
+                    y += 1
+                run_len = y - start
+                if run_len >= min_gap_rows:
+                    cy = (start + y - 1) // 2
+                    if 0 < cy < height:
+                        cuts_dark.append(cy)
+            cuts = cuts_dark
+        else:
+            cuts = []
 
     cuts.sort()
     merged: list[int] = []
@@ -283,22 +354,33 @@ def _best_split_y_in_range(
     y1: int,
     *,
     min_edge: int,
+    bg_type: str = 'light',
 ) -> int:
-    """Chọn Y trong (y0,y1) ưu tiên dòng sáng (khe nội dung)."""
+    """Chọn Y trong (y0,y1) ưu tiên khoảng trống (sáng với nền sáng, tối với nền tối)."""
     h = len(row_means)
     lo = max(y0 + min_edge, 0)
     hi = min(y1 - min_edge, h - 1)
     if lo >= hi:
         return (y0 + y1) // 2
     best_y = lo
-    best_v = -1.0
-    for y in range(lo, hi + 1):
-        rm = row_means[y]
-        if rm > best_v:
-            best_v = rm
-            best_y = y
-    if best_v >= 246.0:
-        return best_y
+    if bg_type == 'dark':
+        best_v = 999.0
+        for y in range(lo, hi + 1):
+            rm = row_means[y]
+            if rm < best_v:
+                best_v = rm
+                best_y = y
+        if best_v <= 15.0:
+            return best_y
+    else:
+        best_v = -1.0
+        for y in range(lo, hi + 1):
+            rm = row_means[y]
+            if rm > best_v:
+                best_v = rm
+                best_y = y
+        if best_v >= 246.0:
+            return best_y
     return (y0 + y1) // 2
 
 
@@ -341,7 +423,8 @@ def split_long_segments(
             if y1 - y0 <= max_section_px:
                 continue
             min_edge = max(48, (y1 - y0) // 25)
-            split_y = _best_split_y_in_range(row_means, y0, y1, min_edge=min_edge)
+            bg_type = detect_background_color_type(row_means)
+            split_y = _best_split_y_in_range(row_means, y0, y1, min_edge=min_edge, bg_type=bg_type)
             if split_y <= y0 or split_y >= y1:
                 split_y = (y0 + y1) // 2
             pts.append(split_y)
@@ -361,15 +444,32 @@ def enforce_section_constraints(
     min_section_px: int | None = None,
     max_section_px: int | None = None,
 ) -> tuple[list[int], dict[str, int]]:
-    """Chuẩn hóa độ dài khúc: gộp quá ngắn, tách quá dài."""
+    """Chuẩn hóa độ dài khúc: gộp quá ngắn, tách quá dài, và tự động gộp bong bóng thoại mồ côi."""
     min_h = min_section_px if min_section_px is not None else _default_min_section_px(height)
     max_h = max_section_px if max_section_px is not None else _default_max_section_px(height)
     if max_h <= min_h:
         max_h = min_h + 100
+        
     merged = merge_short_segments(list(cuts), height, min_h)
     split = split_long_segments(merged, height, row_means, max_h)
-    # Tách dài có thể tạo khúc quá ngắn — gộp lại một lượt.
     split = merge_short_segments(split, height, min_h)
+    
+    # Tự động gộp các dải bong bóng thoại mồ côi (độ sáng trung bình rất cao trên nền sáng)
+    bg_type = detect_background_color_type(row_means)
+    if bg_type == "light":
+        pts = [0] + sorted(split) + [height]
+        final_pts = [0]
+        for idx in range(len(pts) - 1):
+            y0, y1 = pts[idx], pts[idx + 1]
+            seg_means = row_means[y0:y1]
+            avg_brightness = sum(seg_means) / len(seg_means) if seg_means else 255.0
+            
+            # Gộp bong bóng thoại mồ côi vào phân đoạn tiếp theo
+            if avg_brightness > 251.5 and idx < len(pts) - 2:
+                continue
+            final_pts.append(y1)
+        split = [final_pts[i] for i in range(1, len(final_pts) - 1)]
+        
     meta = {"min_section_px": min_h, "max_section_px": max_h}
     return split, meta
 
@@ -651,3 +751,108 @@ def suggest_excluded_via_vision(
     )
 
     return result
+
+
+# File de append
+
+
+# File de append
+def suggest_splits_via_vision(
+    client,
+    model: str,
+    stitched,
+    oversized_sections: list[tuple[int, int, int]],
+    *,
+    use_cache: bool = True,
+) -> list[dict]:
+    """
+    Gửi chỉ các phân đoạn quá dài lên AI Vision kèm thước đo lề trái.
+    AI Vision trả về các tọa độ cắt tỉ lệ % gợi ý để chia nhỏ phân đoạn đó.
+    """
+    if not oversized_sections:
+        return []
+    import io
+    import base64
+    import json
+    import logging
+    logger = logging.getLogger("MKStudio.DownloadCrop.Suggest.Splits")
+    
+    suggested_splits = []
+    content = []
+    
+    user_intro = (
+        "Dưới đây là các khúc ảnh truyện tranh có chiều cao quá dài (có thể chứa 2 hoặc nhiều khung tranh dính sát nhau).\n"
+        "Nhiệm vụ: Hãy quan sát thước đo tỷ lệ % màu đỏ ở lề trái của từng ảnh và đề xuất các vị trí cắt nhỏ "
+        "để chia ảnh thành các khung hình cân đối (chiều cao đọc lý tưởng khoảng 800px-1500px), tránh cắt vào nét vẽ nhân vật hay bong bóng thoại.\n\n"
+        "Danh sách các khúc ảnh:\n"
+    )
+    
+    for idx, (sec_idx, y0, y1) in enumerate(oversized_sections):
+        user_intro += f"- Khúc thứ {idx} (Index gốc {sec_idx}): chiều cao {y1 - y0}px.\n"
+        
+    user_intro += (
+        "\nTrả về JSON duy nhất với format:\n"
+        "{\n"
+        '  "suggested_splits": [\n'
+        '     {"section_index": 3, "split_percent": 45},\n'
+        '     {"section_index": 3, "split_percent": 80}\n'
+        '  ]\n'
+        "}\n"
+        "trong đó section_index phải tương ứng với Index gốc đã cho, split_percent là tỷ lệ % theo thước đo lề trái (0-100)."
+    )
+    
+    content.append({"type": "text", "text": user_intro})
+    w = stitched.width
+    for sec_idx, y0, y1 in oversized_sections:
+        crop = stitched.crop((0, y0, w, y1)).convert("RGB")
+        crop = draw_grid_overlay(crop)
+        crop = _resize_long_side(crop, 640)
+        
+        buf = io.BytesIO()
+        crop.save(buf, format="WEBP", quality=70)
+        b64 = base64.standard_b64encode(buf.getvalue()).decode("ascii")
+        content.append(
+            {"type": "image_url", "image_url": {"url": f"data:image/webp;base64,{b64}"}},
+        )
+        
+    body = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": "Bạn hỗ trợ biên tập truyện/manhwa dọc. Chỉ trả về một JSON hợp lệ, không bọc markdown.",
+            },
+            {"role": "user", "content": content},
+        ],
+        "temperature": 0.1,
+        "max_tokens": 1024,
+    }
+    
+    try:
+        data = client.post_json("/chat/completions", body)
+        choice0 = (data.get("choices") or [{}])[0]
+        msg = (choice0.get("message") or {}).get("content") or ""
+        
+        if isinstance(msg, list):
+            text_parts = [str(part.get("text") or "") for part in msg if isinstance(part, dict) and part.get("type") == "text"]
+            msg = "".join(text_parts)
+            
+        parsed = _extract_json_object(str(msg))
+        raw_splits = parsed.get("suggested_splits") or []
+        
+        if isinstance(raw_splits, list):
+            for item in raw_splits:
+                if isinstance(item, dict):
+                    s_idx = item.get("section_index")
+                    s_pct = item.get("split_percent")
+                    try:
+                        suggested_splits.append({
+                            "section_index": int(s_idx),
+                            "split_percent": int(s_pct)
+                        })
+                    except (TypeError, ValueError):
+                        continue
+    except Exception as e:
+        logger.warning(f"Error in suggest_splits_via_vision: {e}")
+        
+    return suggested_splits

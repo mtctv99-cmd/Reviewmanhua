@@ -177,3 +177,37 @@ def test_detect_suspicious_sections_normal_sections() -> None:
     suspicious = detect_suspicious_sections(points, row_means)
     # Should not flag normal sections
     assert len(suspicious) == 0
+
+
+def test_vision_cache_suggested_splits() -> None:
+    from app_backend.services.crop_ai_suggest import save_vision_cache, get_vision_cache
+    
+    sig = "test-splits-sig-999"
+    cuts = (100, 200, 300)
+    model = "test-model"
+    
+    suggested = [
+        {"section_index": 0, "split_percent": 50},
+        {"section_index": 1, "split_percent": 80}
+    ]
+    
+    save_vision_cache(
+        image_signature=sig,
+        cuts=cuts,
+        model=model,
+        excluded_indices=[2],
+        confidence_scores=[0.9],
+        reasons=["ads"],
+        unsure_indices=[1],
+        notes="note test",
+        suggested_splits=suggested
+    )
+    
+    cached = get_vision_cache(sig, cuts, model)
+    assert cached is not None
+    assert cached["excluded_indices"] == [2]
+    assert cached["confidence_scores"] == [0.9]
+    assert cached["reasons"] == ["ads"]
+    assert cached["unsure_indices"] == [1]
+    assert cached["notes"] == "note test"
+    assert cached["suggested_splits"] == suggested

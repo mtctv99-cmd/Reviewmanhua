@@ -52,6 +52,10 @@ export function EditorWorkspacePage({
   const [importingType, setImportingType] = useState<"images" | "text" | null>(null);
   const [showStoryMemoryModal, setShowStoryMemoryModal] = useState(false);
   const [showRenderSettingsModal, setShowRenderSettingsModal] = useState(false);
+  const [renderChoice, setRenderChoice] = useState<{
+    profile?: import("../../features/render/RenderProfileTypes").RenderProfile;
+    type: "stale_audio" | "missing_audio" | "all_audio_matching";
+  } | null>(null);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
   const [ttsPlaying, setTtsPlaying] = useState<"combined" | number | null>(null);
   const [frameContextMenu, setFrameContextMenu] = useState<FrameContextMenuState | null>(null);
@@ -267,13 +271,42 @@ export function EditorWorkspacePage({
     if (generatorBusy || jobLaunchPending || frames.length === 0) {
       return;
     }
-    // Hỏi choice luôn, không cần check `hasAnyFrameText`
-    setBatchRunChoiceAutoRender(true);
-    setShowBatchRunChoiceModal(true);
+    if (canRenderVideo) {
+      const hasAnyEmptyText = frames.length === 0 || frames.some((f) => !(f.text ?? "").trim());
+      if (hasAnyEmptyText) {
+        void queueFullRender({ forceText: true, startFrameIndex: 0 });
+        return;
+      }
+      const anyStale = frames.some((f) => f.sync_status?.audio_stale);
+      const anyMissing = frames.some((f) => f.sync_status?.audio_missing || (f.text && !f.sync_status?.has_audio));
+      const allMatching = frames.every((f) => f.sync_status?.has_audio && !f.sync_status?.audio_stale);
+
+      if (anyStale) {
+        setRenderChoice({ type: "stale_audio" });
+      } else if (anyMissing) {
+        setRenderChoice({ type: "missing_audio" });
+      } else if (allMatching) {
+        setRenderChoice({ type: "all_audio_matching" });
+      } else {
+        void handleRenderVideo();
+      }
+    } else {
+      if (!hasAnyFrameText) {
+        void queueFullRender({ forceText: true, startFrameIndex: 0 });
+      } else {
+        setBatchRunChoiceAutoRender(true);
+        setShowBatchRunChoiceModal(true);
+      }
+    }
   }, [
     generatorBusy,
     jobLaunchPending,
-    frames.length,
+    frames,
+    canRenderVideo,
+    hasAnyFrameText,
+    queueFullRender,
+    handleRenderVideo,
+    setRenderChoice,
     setBatchRunChoiceAutoRender,
     setShowBatchRunChoiceModal
   ]);
@@ -852,6 +885,8 @@ export function EditorWorkspacePage({
         setShowStoryMemoryModal={setShowStoryMemoryModal}
         showRenderSettingsModal={showRenderSettingsModal}
         setShowRenderSettingsModal={setShowRenderSettingsModal}
+        renderChoice={renderChoice}
+        setRenderChoice={setRenderChoice}
         frames={frames}
         refreshWorkspaceState={refreshWorkspaceStateWithDraftHandling}
         canRenderVideo={canRenderVideo}

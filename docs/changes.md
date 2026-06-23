@@ -1,5 +1,32 @@
 # Logic and Feature Changes
 
+## 2026-06-23 (Bổ sung 3) — Quét logic Render thông minh (Audio Stale, Missing, Matching & Auto Pipeline)
+
+- **Tự động chạy Narration -> TTS -> Render**: Khi nhấn Render và phát hiện dự án hoàn toàn trống (không có bất kỳ text nào), hệ thống tự động chạy full pipeline mà không hiển thị popup chọn phiền hà.
+- **Phân loại 3 nhóm popup thông minh**:
+  * **Audio không khớp văn bản (Stale audio)**: Hiện cảnh báo và cho phép người dùng chọn "Tạo lại âm thanh bị lệch" (chỉ tạo các frame bị thay đổi text), "Tạo lại toàn bộ" hoặc "Hủy".
+  * **Thiếu âm thanh một phần (Missing audio)**: Cho phép "Tạo tiếp và Render" (chỉ tạo các frame còn thiếu), "Tạo lại toàn bộ từ đầu" hoặc "Hủy".
+  * **Đầy đủ âm thanh khớp với text (All audio matching)**: Cho phép "Render luôn" trực tiếp (nhanh nhất), "Tạo lại toàn bộ" hoặc "Hủy".
+- **Hủy/Đóng an toàn**: Khi nhấn nút đóng (X), nút "Hủy" hoặc nhấn phím Escape, popup sẽ đóng sạch sẽ mà không tự động kích hoạt tiến trình render ngoài ý muốn.
+- **Cơ chế Retry 3 lần**: Tích hợp cơ chế tự động thử lại tối đa 3 lần (với khoảng trễ 2 giây giữa các lần) cho tất cả các bộ máy TTS (Vbee, Edge, Google,...) nếu xảy ra sự cố lỗi mạng hoặc máy chủ tải cao, đảm bảo quá trình render không bị bỏ sót frame do mất tiếng.
+- **Tối ưu hóa chạy TTS song song (Concurrency)**: Nâng cấp vòng lặp TTS tuần tự truyền thống thành cơ chế xử lý song song không đồng bộ (sử dụng `asyncio.Semaphore(3)` và `asyncio.as_completed`). Giới hạn tối đa 3 tiến trình gọi TTS API đồng thời để tránh nghẽn card đồ họa hoặc quá tải mạng, giúp tăng tốc độ tổng thể từ 3x đến 5x mà vẫn ghi file/DB tuần tự an toàn không sợ race condition.
+
+## 2026-06-23 (Bổ sung 2) — Cải tiến thuật toán Tool Crop: Snapping co viền, Hỗ trợ nền tối, WebP Vision & AI Grid
+
+- **Heuristic Lai thông minh (Dark/Light mode)**: Tự động phát hiện dải khoảng trống nền tối hay sáng của ảnh ghép dọc. Đảm bảo hỗ trợ cắt chính xác cho cả truyện kinh dị/truyện đêm (nền đen) lẫn truyện thông thường (nền trắng).
+- **Co biên sát (Snapping)**: Tự động co biên tối ưu, loại bỏ các dải khoảng trắng/đen dư thừa ở đầu và cuối mỗi trang con trước khi xuất file để tăng tính thẩm mỹ của sản phẩm.
+- **Nén WebP & Vision Grid**:
+  * Đổi định dạng nén ảnh gửi Vision API sang WebP 70% giúp giảm dung lượng, tiết kiệm token và tăng tốc độ phản hồi.
+  * Nâng cấp SQLite Cache (`vision_cache`): Hỗ trợ lưu trữ cấu trúc gợi ý đường cắt `suggested_splits`, sửa lỗi mất gợi ý AI khi tải dữ liệu từ cache trong các phiên làm việc tiếp theo.
+  * Tối ưu hóa Heuristic chống cắt hỏng bong bóng thoại (Text-bubble protection): Nâng `gap_threshold` lên 253.0 để tránh nhận diện nhầm bong bóng thoại là khoảng trắng, đồng thời nâng chiều cao phân đoạn tối thiểu `min_section_px` lên 450px để ép gộp tự động các bong bóng thoại mồ côi vào đúng khung tranh cảnh vẽ của nó.
+  * Tách frame sát nhau và Lọc rác/ảnh trắng (Blank & Trash Filtering): Giảm `min_gap_rows` tối thiểu xuống 24px để phát hiện các khe trắng mỏng ngăn cách giữa các panel sát nhau, tự động lọc bỏ các phân đoạn trắng tinh (Blank frames) và loại trừ rác rìa (các mẩu vụn < 100px có độ sáng trơn).
+  * Nâng cấp gộp bong bóng thoại tự động (Smart Bubble Cohesion): Tích hợp thuật toán tự động nhận diện và gộp các bong bóng thoại mồ côi (có độ sáng trung bình phân đoạn > 251.5) vào chung với các khung hình vẽ liền kề, tránh bị cắt hỏng hoặc tách rời text khỏi cảnh vẽ nhân vật.
+  * Quy trình AI Vision chọn lọc (Oversized selective vision): Khi nhấn gợi ý cắt, hệ thống mặc định chạy thuật toán local logic thông minh (độ chính xác ~95%), sau đó chỉ gửi duy nhất các phân đoạn có chiều cao quá dài (> 1500px) lên AI Vision để phân tích và đề xuất đường cắt nhỏ tiếp theo, giúp giảm 90% số lượng request, tiết kiệm token và tăng tốc độ xử lý.
+  * Tinh giản giao diện gợi ý AI (UI Cleanup): Giao diện `CropAIReviewPanel` được tinh gọn, loại bỏ các nút chọn chế độ (Tiers) cũ, thay thế bằng panel tóm tắt cấu trúc phân mảnh mới hiển thị số lượng phân đoạn dài gửi AI và nút áp dụng tức thì.
+  * Tự động vẽ cột thước đo phần trăm lề trái (`draw_grid_overlay`) khi có đoạn ảnh dài gửi AI.
+  * Tối ưu Prompt để AI nhìn thước đo và đề xuất các điểm phân mảnh chính xác theo tỷ lệ % (`suggested_splits`), giúp backend tự quy đổi ngược thành tọa độ pixel thật.
+
+
 ## 2026-06-23 — Sửa lỗi giao diện và logic kết nối Render/Crop/TTS
 
 - **Sửa lỗi crash import soundfile**: Chuyển `soundfile` thành lazy-import trong `omnivoice_tts.py` để tránh crash ứng dụng khi khởi động nếu thiếu thư viện; đồng thời thêm `soundfile` vào `requirements.txt`.

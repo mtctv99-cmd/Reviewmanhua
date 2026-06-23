@@ -103,12 +103,76 @@ def perform_save_crops(
     )
     cut_points.append(stitched_height)
 
+    # Tính row_means và background type để phục vụ co viền sát (Snapping)
+    from app_backend.services.crop_ai_suggest import compute_row_means_gray, detect_background_color_type
+    from app_backend.services.download_crop.image_pipeline import LazyStitchedImage
+    
+    if isinstance(stitched, LazyStitchedImage):
+        row_means = stitched.compute_row_means_gray()
+    else:
+        row_means = compute_row_means_gray(stitched)
+    
+    bg_type = detect_background_color_type(row_means)
+    is_dark_bg = (bg_type == "dark")
+
     saved_files: list[dict] = []
     visible_index = 1
     excluded = {int(index) for index in excluded_sections}
     for section_index, (start_y, end_y) in enumerate(zip(cut_points[:-1], cut_points[1:])):
         if section_index in excluded or end_y <= start_y:
             continue
+            
+        # Co viền sát (Snapping)
+        y0 = max(0, start_y)
+        y1 = min(stitched_height, end_y)
+        
+        snapped_start_y = y0
+        if is_dark_bg:
+            for y in range(y0, y1):
+                if row_means[y] > 15.0:
+                    snapped_start_y = y
+                    break
+        else:
+            for y in range(y0, y1):
+                if row_means[y] < 242.0:
+                    snapped_start_y = y
+                    break
+                    
+        snapped_end_y = y1
+        if is_dark_bg:
+            for y in range(y1 - 1, y0 - 1, -1):
+                if row_means[y] > 15.0:
+                    snapped_end_y = y + 1
+                    break
+        else:
+            for y in range(y1 - 1, y0 - 1, -1):
+                if row_means[y] < 242.0:
+                    snapped_end_y = y + 1
+                    break
+                    
+        if snapped_start_y < snapped_end_y:
+            start_y = max(y0, snapped_start_y - 12)
+            end_y = min(y1, snapped_end_y + 12)
+
+        # Kiểm tra độ sáng để lọc ảnh trắng tinh (blank frames) và rác rìa
+        section_height = end_y - start_y
+        section_means = row_means[start_y:end_y]
+        if section_means:
+            avg_brightness = sum(section_means) / len(section_means)
+            
+            # Loại bỏ ảnh trắng tinh / đen tinh
+            if not is_dark_bg and avg_brightness >= 254.5:
+                continue
+            if is_dark_bg and avg_brightness <= 1.0:
+                continue
+                
+            # Loại bỏ rác rìa mỏng dính (< 100px)
+            if section_height < 100:
+                if not is_dark_bg and avg_brightness > 250.0:
+                    continue
+                if is_dark_bg and avg_brightness < 10.0:
+                    continue
+
         section = stitched.crop((0, start_y, stitched.width, end_y))
         section = apply_blur(
             section, blur_areas, section_start_y=start_y, section_end_y=end_y

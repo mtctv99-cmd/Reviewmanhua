@@ -94,6 +94,14 @@ type EditorWorkspaceModalsProps = {
     renderAfterComplete?: boolean;
   }) => Promise<void>;
   queueFullRender: (options?: { forceText?: boolean; startFrameIndex?: number; profile?: import("../../features/render/RenderProfileTypes").RenderProfile }) => Promise<void>;
+  renderChoice: {
+    profile?: import("../../features/render/RenderProfileTypes").RenderProfile;
+    type: "stale_audio" | "missing_audio" | "all_audio_matching";
+  } | null;
+  setRenderChoice: React.Dispatch<React.SetStateAction<{
+    profile?: import("../../features/render/RenderProfileTypes").RenderProfile;
+    type: "stale_audio" | "missing_audio" | "all_audio_matching";
+  } | null>>;
 };
 
 function getRenderFrameNumber(detail: RenderVideoProgressDetail): number | null {
@@ -218,9 +226,11 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     continueReviewStartIndex,
     queueBatchRun,
     queueFullRender,
+    renderChoice,
+    setRenderChoice,
   } = props;
 
-  const [renderChoice, setRenderChoice] = useState<{ profile: import("../../features/render/RenderProfileTypes").RenderProfile; startFromScratch: boolean } | null>(null);
+  
 
   const runBatchFromChoice = (options: { continueReview?: boolean; force?: boolean; startFrameIndex?: number }) => {
     setShowBatchRunChoiceModal(false);
@@ -256,32 +266,142 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         })}
         canRender={canRenderVideo}
         onRenderStarted={(profile) => {
-          // Đếm frame có text. Nếu MỌI frame đã có text → chỉ render-video (TTS + FFmpeg, KHÔNG chạy lại vision/writer).
-          // Nếu thiếu text → full pipeline (vision → writer → tts → render).
-          const allHaveText = frames.length > 0 && frames.every((f) => (f.text ?? "").trim().length > 0);
-          if (allHaveText) {
-            setRenderChoice({ profile, startFromScratch: false });
-          } else {
+          // Check if there are any frames without text
+          const hasAnyEmptyText = frames.length === 0 || frames.some((f) => !(f.text ?? "").trim());
+
+          if (hasAnyEmptyText) {
+            // Trường hợp 1: Trống không / Thiếu text ở một số frame -> Tự chạy narra -> tts -> render
             void queueFullRender({ forceText: true, startFrameIndex: 0, profile });
+            setShowRenderSettingsModal(false);
+            return;
+          }
+
+          // Tất cả frame đều có text. Bây giờ quét trạng thái audio/TTS.
+          const anyStale = frames.some((f) => f.sync_status?.audio_stale);
+          const anyMissing = frames.some((f) => f.sync_status?.audio_missing || (f.text && !f.sync_status?.has_audio));
+          const allMatching = frames.every((f) => f.sync_status?.has_audio && !f.sync_status?.audio_stale);
+
+          setShowRenderSettingsModal(false);
+
+          if (anyStale) {
+            setRenderChoice({ profile, type: "stale_audio" });
+          } else if (anyMissing) {
+            setRenderChoice({ profile, type: "missing_audio" });
+          } else if (allMatching) {
+            setRenderChoice({ profile, type: "all_audio_matching" });
+          } else {
+            // Fallback: cứ render tiếp bình thường
+            void handleRenderVideo(profile);
           }
         }}
       />
 
-      <ConfirmModal
+            <Modal
         open={renderChoice !== null}
-        title="Render video"
-        message="Dự án đã có sẵn âm thanh ở một số khung hình. Bạn muốn Render tiếp (từ các khung chưa xong) hay Render lại từ đầu?"
-        confirmLabel="Render tiếp"
-        cancelLabel="Render từ đầu"
-        onConfirm={() => {
-          if (renderChoice) void handleRenderVideo(renderChoice.profile); // Render tiếp (force_tts=False mặc định)
-          setRenderChoice(null);
-        }}
-        onCancel={() => {
-          if (renderChoice) void handleRenderVideo({ ...renderChoice.profile, force_tts: true });
-          setRenderChoice(null);
-        }}
-      />
+        onClose={() => setRenderChoice(null)}
+        panelClassName="confirm-modal-panel"
+        ariaLabelledBy="render-choice-title"
+      >
+        <div className="modal-header">
+          <h2 id="render-choice-title">
+            {renderChoice?.type === "stale_audio" && "Audio không khớp văn bản"}
+            {renderChoice?.type === "missing_audio" && "Dự án thiếu âm thanh"}
+            {renderChoice?.type === "all_audio_matching" && "Xác nhận Render"}
+          </h2>
+          <button
+            type="button"
+            className="close-btn modal-close"
+            onClick={() => setRenderChoice(null)}
+            aria-label="Đóng"
+          >
+            <X size={iconSize.md} weight={iconWeight.regular} />
+          </button>
+        </div>
+        <div className="modal-body">
+          <p className="confirm-modal-message">
+            {renderChoice?.type === "stale_audio" &&
+              "Một số khung hình có văn bản đã thay đổi nhưng âm thanh chưa được cập nhật. Bạn có muốn tạo lại âm thanh (TTS) cho các khung hình này không?"}
+            {renderChoice?.type === "missing_audio" &&
+              "Dự án này đã có âm thanh ở một số khung hình, nhưng một số khung hình khác vẫn chưa có âm thanh. Bạn có muốn tạo tiếp các phần âm thanh còn thiếu để render không?"}
+            {renderChoice?.type === "all_audio_matching" &&
+              "Tất cả các khung hình đã có đầy đủ âm thanh trùng khớp với văn bản. Bạn muốn render video ngay hay muốn tạo lại toàn bộ âm thanh (TTS) từ đầu?"}
+          </p>
+        </div>
+        <div className="modal-footer">
+          <Button variant="ghost" onClick={() => setRenderChoice(null)}>
+            Hủy
+          </Button>
+          
+          {renderChoice?.type === "stale_audio" && (
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  if (renderChoice) void handleRenderVideo({ ...renderChoice.profile, force_tts: true } as any);
+                  setRenderChoice(null);
+                }}
+              >
+                Tạo lại toàn bộ
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  if (renderChoice) void handleRenderVideo(renderChoice.profile as any); // Chỉ tạo các khung bị stale/thiếu
+                  setRenderChoice(null);
+                }}
+              >
+                Tạo lại âm thanh bị lệch
+              </Button>
+            </>
+          )}
+
+          {renderChoice?.type === "missing_audio" && (
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  if (renderChoice) void handleRenderVideo({ ...renderChoice.profile, force_tts: true } as any); // Tạo lại toàn bộ
+                  setRenderChoice(null);
+                }}
+              >
+                Tạo lại toàn bộ từ đầu
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  if (renderChoice) void handleRenderVideo(renderChoice.profile as any); // Chỉ tạo phần thiếu
+                  setRenderChoice(null);
+                }}
+              >
+                Tạo tiếp và Render
+              </Button>
+            </>
+          )}
+
+          {renderChoice?.type === "all_audio_matching" && (
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  if (renderChoice) void handleRenderVideo({ ...renderChoice.profile, force_tts: true } as any); // Tạo lại toàn bộ
+                  setRenderChoice(null);
+                }}
+              >
+                Tạo lại toàn bộ
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  if (renderChoice) void handleRenderVideo(renderChoice.profile as any); // Render luôn
+                  setRenderChoice(null);
+                }}
+              >
+                Render luôn
+              </Button>
+            </>
+          )}
+        </div>
+      </Modal>
 
       <Modal
         open={renderVideoJob !== null}

@@ -51,8 +51,8 @@ def test_default_min_section_px():
     min_px = _default_min_section_px(1000)
 
     assert isinstance(min_px, int)
-    assert min_px >= 96
-    assert min_px <= 320
+    assert min_px >= 450
+    assert min_px <= 800
 
 
 def test_default_max_section_px():

@@ -84,3 +84,32 @@ def test_empty_cuts_still_valid() -> None:
     cuts = find_whitespace_cut_ys(means, height=200)
     final, _ = enforce_section_constraints(cuts, 200, means)
     assert isinstance(final, list)
+
+
+def test_detect_background_color_type() -> None:
+    from app_backend.services.crop_ai_suggest import detect_background_color_type
+    
+    # Nền sáng thông thường
+    light_means = [255.0] * 100 + [50.0] * 200 + [255.0] * 100
+    assert detect_background_color_type(light_means) == "light"
+    
+    # Nền tối thực sự (Dark mode)
+    dark_means = [10.0] * 500 + [80.0] * 100 + [10.0] * 400
+    assert detect_background_color_type(dark_means) == "dark"
+
+
+def test_apply_suggested_splits() -> None:
+    from app_backend.services.download_crop.suggest_service import _apply_suggested_splits
+    
+    cuts = [1000, 3000]
+    suggested = [
+        {"section_index": 0, "split_percent": 50},  # Khoảng [0, 1000] -> cắt ở 500
+        {"section_index": 1, "split_percent": 25},  # Khoảng [1000, 3000] -> 1000 + (2000 * 0.25) = 1500
+    ]
+    
+    final_cuts = _apply_suggested_splits(cuts, suggested, 5000)
+    assert 500 in final_cuts
+    assert 1500 in final_cuts
+    assert 1000 in final_cuts
+    assert 3000 in final_cuts
+    assert len(final_cuts) == 4

@@ -8,8 +8,6 @@ type CropAIReviewPanelProps = {
   loading: boolean;
   onApply: (suggestion: CropSuggestionResult) => void;
   onDismiss: () => void;
-  onTierChange: (tier: "fast" | "balanced" | "best") => void;
-  currentTier: "fast" | "balanced" | "best";
 };
 
 export function CropAIReviewPanel({
@@ -17,8 +15,6 @@ export function CropAIReviewPanel({
   loading,
   onApply,
   onDismiss,
-  onTierChange,
-  currentTier,
 }: CropAIReviewPanelProps): JSX.Element | null {
   if (!suggestion && !loading) {
     return null;
@@ -58,37 +54,11 @@ export function CropAIReviewPanel({
           <X size={16} weight="regular" />
         </button>
         <div className="crop-ai-review-panel">
-      <div className="crop-ai-review-header">
-        <h3 className="crop-ai-review-title">Gợi ý AI</h3>
-        <div className="crop-ai-review-tiers">
-          <button
-            type="button"
-            className={`crop-ai-tier-btn ${currentTier === "fast" ? "active" : ""}`}
-            onClick={() => onTierChange("fast")}
-            disabled={loading}
-          >
-            <span className="crop-ai-tier-label">Nhanh</span>
-            <span className="crop-ai-tier-desc">Chỉ heuristic</span>
-          </button>
-          <button
-            type="button"
-            className={`crop-ai-tier-btn ${currentTier === "balanced" ? "active" : ""}`}
-            onClick={() => onTierChange("balanced")}
-            disabled={loading}
-          >
-            <span className="crop-ai-tier-label">Cân bằng</span>
-            <span className="crop-ai-tier-desc">Heuristic + vision có chọn lọc</span>
-          </button>
-          <button
-            type="button"
-            className={`crop-ai-tier-btn ${currentTier === "best" ? "active" : ""}`}
-            onClick={() => onTierChange("best")}
-            disabled={loading}
-          >
-            <span className="crop-ai-tier-label">Tốt nhất</span>
-            <span className="crop-ai-tier-desc">Vision đầy đủ</span>
-          </button>
-        </div>
+      <div className="crop-ai-review-header" style={{ display: 'block', paddingBottom: '12px', borderBottom: '1px solid var(--border-color)' }}>
+        <h3 className="crop-ai-review-title">Gợi ý phân mảnh AI</h3>
+        <p style={{ margin: '4px 0 0 0', fontSize: '11px', color: 'var(--text-muted)' }}>
+          Hệ thống chạy local logic, AI Vision chỉ phân tích các frame dài dính nhau để chia nhỏ.
+        </p>
       </div>
 
       {loading && (
@@ -102,22 +72,14 @@ export function CropAIReviewPanel({
         <div className="crop-ai-review-content">
           <div className="crop-ai-review-summary">
             <div className="crop-ai-review-stat">
-              <span className="crop-ai-review-stat-label">Nguồn:</span>
-              <span className="crop-ai-review-stat-value">{suggestion.source}</span>
-            </div>
-            <div className="crop-ai-review-stat">
-              <span className="crop-ai-review-stat-label">Khúc:</span>
+              <span className="crop-ai-review-stat-label">Tổng số khúc:</span>
               <span className="crop-ai-review-stat-value">{suggestion.meta?.section_count ?? "·"}</span>
             </div>
-            <div className="crop-ai-review-stat">
-              <span className="crop-ai-review-stat-label">Đã loại:</span>
-              <span className="crop-ai-review-stat-value">{suggestion.excluded_sections.length}</span>
-            </div>
-            {suggestion.meta.suspicious_count !== undefined && (
+            {suggestion.meta?.oversized_count !== undefined && (
               <div className="crop-ai-review-stat">
-                <span className="crop-ai-review-stat-label">Đáng ngờ:</span>
+                <span className="crop-ai-review-stat-label">Số khúc dài đã gửi AI:</span>
                 <span className="crop-ai-review-stat-value">
-                  {suggestion.meta.suspicious_count}
+                  {suggestion.meta.oversized_count}
                 </span>
               </div>
             )}

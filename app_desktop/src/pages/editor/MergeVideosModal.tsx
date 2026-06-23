@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { X, Plus, Trash, ArrowUp, ArrowDown, VideoCamera, FolderOpen, Spinner } from "@phosphor-icons/react";
 import { Button, Modal, iconSize, iconWeight, showToast } from "../../components/ui";
 import { fetchJson, requireDesktopBridge } from "../../api/client";
@@ -171,7 +172,13 @@ export function MergeVideosModal({ open, onClose }: MergeVideosModalProps) {
     return lastSlash !== -1 ? path.substring(lastSlash + 1) : path;
   };
 
-  return (
+  const modalPortalHost = typeof document !== "undefined" ? document.getElementById("modal-portal") : null;
+
+  if (!open || !modalPortalHost) {
+    return null;
+  }
+
+  return createPortal(
     <Modal open={open} onClose={onClose} panelClassName="ai-settings-popup">
       <div className="modal-header">
         <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -269,6 +276,7 @@ export function MergeVideosModal({ open, onClose }: MergeVideosModalProps) {
           Ghép video
         </Button>
       </div>
-    </Modal>
+    </Modal>,
+    modalPortalHost
   );
 }

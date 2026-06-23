@@ -27,8 +27,7 @@ import { SessionManager } from "../../services/SessionManager";
 import { useUndoHistory } from "./useUndoHistory";
 import { CropSectionSidebar } from "./CropSectionSidebar";
 import "./CropSectionSidebar.css";
-import { CropAIReviewPanel } from "./CropAIReviewPanel";
-import "./CropAIReviewPanel.css";
+
 
 import {
   CROP_PREVIEW_FIT_WIDTH,
@@ -53,7 +52,7 @@ type CropStep = "crop" | "finish";
 const PREVIEW_ZOOM_MIN = 0.1;
 const PREVIEW_ZOOM_MAX = 2.5;
 const PREVIEW_ZOOM_STEP = 0.06;
-const PREVIEW_ZOOM_DEFAULT = 0.28;
+const PREVIEW_ZOOM_DEFAULT = 0.55;
 const PREVIEW_SCALE_MIN = 0.04;
 const PREVIEW_SCALE_MAX = 2.8;
 
@@ -935,26 +934,14 @@ export function CropModal({
                 </button>
               </aside>
 
-              <div className="download-crop-canvas-panel download-crop-crop-focus download-crop-canvas-panel--flush">
-                {/* Inline AI progress bar */}
-                {/* AI Review Panel — drawer trượt từ phải khi có suggestion hoặc đang loading */}
-                {(suggestionResult || busyState === "suggest") && (
-                  <CropAIReviewPanel
-                    suggestion={suggestionResult}
-                    loading={busyState === "suggest"}
-                    onApply={(suggestion) => {
-                      saveToHistory();
-                      setCuts(normalizeCuts(suggestion.cuts, session?.stitched_height ?? 0));
-                      setExcludedSections(
-                        [...new Set(suggestion.excluded_sections.map((n) => Number(n)))].sort((a, b) => a - b),
-                      );
-                      setAiExcludedIndices(suggestion.excluded_sections.map((n) => Number(n)));
-                      setAiReasons(suggestion.reasons || []);
-                      setSuggestionResult(null);
-                      showToast.success("Đã áp dụng gợi ý AI.");
-                    }}
-                    onDismiss={() => setSuggestionResult(null)}
-                  />
+              <div className="download-crop-canvas-panel download-crop-crop-focus download-crop-canvas-panel--flush" style={{ position: 'relative' }}>
+                {busyState === "suggest" && (
+                  <div className="crop-ai-center-loading-overlay">
+                    <div className="crop-ai-spinner" style={{ width: '40px', height: '40px', borderWidth: '4px' }} />
+                    <p style={{ margin: '8px 0 0 0', fontSize: '14px', fontWeight: '500', color: '#fff' }}>
+                      AI đang phân tích các frame dính nhau...
+                    </p>
+                  </div>
                 )}
 
                 <div
@@ -1062,85 +1049,7 @@ export function CropModal({
                   previewScale={previewScale}
                 />
 
-                <div className="crop-right-controls">
-                  <div className="crop-right-controls__row">
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={() => setPreviewZoom((z) => clampPreviewZoom(z - PREVIEW_ZOOM_STEP))}
-                      title="Thu nhỏ (Ctrl+cuộn)"
-                      aria-label="Thu nhỏ"
-                    ><Minus size={iconSize.sm} weight={iconWeight.regular} /></button>
-                    <span
-                      className="crop-toolbar-readout"
-                      title={`Zoom: ${Math.round(previewZoom * 100)}%`}
-                      aria-live="polite"
-                    >
-                      <MagnifyingGlass weight={iconWeight.regular} size={iconSize.xs} />
-                      {Math.round(previewZoom * 100)}%
-                    </span>
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={() => setPreviewZoom((z) => clampPreviewZoom(z + PREVIEW_ZOOM_STEP))}
-                      title="Phóng to (Ctrl+cuộn)"
-                      aria-label="Phóng to"
-                    ><Plus size={iconSize.sm} weight={iconWeight.regular} /></button>
-                    <span className="crop-toolbar-divider" aria-hidden="true" />
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={handleUndo}
-                      disabled={!canUndo()}
-                      title="Hoàn tác (Ctrl+Z)"
-                      aria-label="Hoàn tác"
-                      aria-keyshortcuts="Control+Z"
-                    ><ArrowCounterClockwise weight={iconWeight.regular} size={iconSize.sm} /></button>
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={handleRedo}
-                      disabled={!canRedo()}
-                      title="Làm lại (Ctrl+Y)"
-                      aria-label="Làm lại"
-                      aria-keyshortcuts="Control+Y"
-                    ><ArrowClockwise weight={iconWeight.regular} size={iconSize.sm} /></button>
-                    <span className="crop-toolbar-divider" aria-hidden="true" />
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={() => { saveToHistory(); setCuts([]); }}
-                      title="Xóa hết đường cắt"
-                      aria-label="Bỏ cắt"
-                    ><Scissors weight={iconWeight.regular} size={iconSize.sm} /></button>
-                    <button
-                      type="button"
-                      className="download-crop-zoom-btn"
-                      onClick={() => void handleSuggestCrop()}
-                      disabled={busyState !== 'idle'}
-                      title="Gợi ý cắt tự động"
-                      aria-label="Gợi ý cắt"
-                    >{busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Sparkle weight={iconWeight.regular} size={iconSize.sm} />}</button>
-                  </div>
-                  <button
-                    type="button"
-                    className="download-crop-primary crop-toolbar-action crop-toolbar-action--export crop-right-controls__export"
-                    onClick={() => void handleSaveCrop()}
-                    disabled={busyState !== 'idle'}
-                    title="Lưu & xuất [Ctrl+S]"
-                    aria-keyshortcuts="Control+S"
-                    aria-busy={busyState === 'crop' || undefined}
-                  >
-                    {busyState === 'crop' ? (
-                      <>
-                        <Spinner size={12} />
-                        <span>Đang xuất…</span>
-                      </>
-                    ) : (
-                      'Export'
-                    )}
-                  </button>
-                </div>
+
               </aside>
             </div>
           ) : null}

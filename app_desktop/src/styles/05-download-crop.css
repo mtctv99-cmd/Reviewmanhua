@@ -731,3 +731,20 @@
   background: #141416 !important; /* màu tối giúp trang truyện trắng nổi bật */
   padding: 12px 6px !important;
 }
+
+/* === Hiệu ứng Loading AI chính giữa màn hình preview === */
+.crop-ai-center-loading-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(20, 20, 22, 0.78); /* Nền tối mờ chuyên nghiệp */
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(4px); /* Làm mờ nhẹ nền đằng sau */
+  animation: crop-ai-fade-in 0.2s ease-out;
+}

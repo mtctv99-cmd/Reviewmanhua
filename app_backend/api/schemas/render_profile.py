@@ -75,7 +75,7 @@ class RenderProfileAnimationBlock(BaseModel):
     @classmethod
     def _clamp_delta(cls, v):
         try:
-            return _clamp_float(v, 0.0, 0.2)
+            return _clamp_float(v, 0.0, 0.5)
         except (TypeError, ValueError):
             return 0.08
 

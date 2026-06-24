@@ -7,6 +7,7 @@ import {
   Wrench,
   SpeakerHigh,
   VideoCamera,
+  GitMerge,
   Sparkle,
   ArrowCounterClockwise,
   ArrowClockwise,
@@ -85,7 +86,7 @@ function getToolIcon(toolId: string): Icon {
     case "ai-settings":
       return Sparkle;
     case "merge-videos":
-      return VideoCamera;
+      return GitMerge;
     default:
       return Wrench;
   }
@@ -275,7 +276,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 {hasActiveProcessingJob ? (
                   <Stop className="ribbon-btn-icon" weight="fill" />
                 ) : (
-                  <Play className="ribbon-btn-icon" weight="fill" />
+                  <Sparkle className="ribbon-btn-icon" weight="fill" />
                 )}
                 <span>{hasActiveProcessingJob ? "Dừng" : "Run"}</span>
               </button>
@@ -398,7 +399,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 data-tooltip="AI Settings"
                 aria-label="AI Settings"
               >
-                <Sparkle className="ribbon-btn-icon" weight="regular" />
+                <SlidersHorizontal className="ribbon-btn-icon" weight="regular" />
                 <span>AI</span>
               </button>
               <button
@@ -408,7 +409,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 data-tooltip="Studio — mở cửa sổ thiết lập render"
                 aria-label="Studio render settings"
               >
-                <SlidersHorizontal className="ribbon-btn-icon" weight="regular" />
+                <VideoCamera className="ribbon-btn-icon" weight="regular" />
                 <span>Studio</span>
               </button>
             </div>

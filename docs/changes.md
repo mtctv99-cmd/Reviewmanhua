@@ -1593,3 +1593,10 @@ eeds_review=True, score below threshold
 - Frontend progress bar: Add crop:suggest_progress SSE handler + floating progress bar UI
 - Frontend auto-scroll: After suggest done, scroll preview to top
 - Update test assertion for edge-cut mode
+
+# 2026-06-24 - Fix Icon Assignment Mismatch in Editor Ribbon
+
+- Thêm `GitMerge` cho icon merge-videos (thay `VideoCamera`).
+- Studio Render: `SlidersHorizontal` → `VideoCamera`.
+- AI Settings: `Sparkle` → `SlidersHorizontal`.
+- Run button idle: `Play` → `Sparkle`.

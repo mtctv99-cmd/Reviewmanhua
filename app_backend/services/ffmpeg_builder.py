@@ -269,7 +269,7 @@ def _build_segment_blur_contain(
     fps: int = 30,
     blur_luma: int = 20,
     blur_chroma: int = 4,
-    zoom_delta_max: float = 0.18,
+    zoom_delta_max: float = 0.5,
     zoom_speed: float = 1.0,
 ) -> None:
     """
@@ -637,7 +637,7 @@ def _concat_xfade_acrossfade_batch(
     for i in range(1, n):
         nxt = f"[{i}:a]"
         out_label = f"axf{i}" if i < n - 1 else "outa"
-        a_parts.append(f"{cur_a}{nxt}acrossfade=d={fdur}:c1=tri:c2=tri[{out_label}]")
+        a_parts.append(f"{cur_a}{nxt}acrossfade=d={fdur}:c1=nofade:c2=tri[{out_label}]")
         cur_a = f"[{out_label}]"
 
     graph = ";".join(v_parts + a_parts)

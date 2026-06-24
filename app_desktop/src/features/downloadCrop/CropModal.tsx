@@ -714,6 +714,8 @@ export function CropModal({
           body: JSON.stringify({ sections: oversized }),
         }
       );
+      setBusyState("idle");
+      setSuggestProgress(null);
       
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Gợi ý cắt thất bại.");

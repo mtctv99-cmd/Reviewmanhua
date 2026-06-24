@@ -189,7 +189,7 @@ class RenderVideoService:
             output_block = resolved_profile.get("output") or {}
             fps = int(output_block.get("fps") or 30)
 
-            zoom_delta_max = float(animation_block.get("zoom_delta_max") or 0.18)
+            zoom_delta_max = float(animation_block.get("zoom_delta_max") or 0.5)
             zoom_speed = float(animation_block.get("zoom_speed") or 1.0)
 
             render_hash = render_settings_hash(

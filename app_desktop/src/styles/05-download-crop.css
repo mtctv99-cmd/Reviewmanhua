@@ -756,7 +756,7 @@
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: 1000;
-  pointer-events: none; /* KHÔNG chặn chuột của người dùng, cuộn xem ảnh bình thường */
+  pointer-events: auto; /* CHẶN chuột khi đang xử lý */
   user-select: none;
   display: flex;
   align-items: center;

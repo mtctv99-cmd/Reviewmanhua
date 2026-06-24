@@ -1600,3 +1600,9 @@ eeds_review=True, score below threshold
 - Studio Render: `SlidersHorizontal` → `VideoCamera`.
 - AI Settings: `Sparkle` → `SlidersHorizontal`.
 - Run button idle: `Play` → `Sparkle`.
+
+# 2026-06-24 - Fix lock/unlock & block interaction during suggest
+
+- Add setBusyState("idle") + setSuggestProgress(null) after suggest-sections-async call (UI stayed locked if oversized sections existed)
+- Change floating spinner pointer-events from "none" to "auto" to block interaction during processing
+- Progress bar z-index 1001 to ensure it appears above overlay

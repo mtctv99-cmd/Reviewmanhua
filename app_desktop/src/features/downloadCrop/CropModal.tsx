@@ -135,6 +135,7 @@ export function CropModal({
 
   const [cuts, setCuts] = useState<number[]>([]);
   const [excludedSections, setExcludedSections] = useState<number[]>([]);
+  const [excludedRanges, setExcludedRanges] = useState<{ start: number; end: number }[]>([]);
   const [previewZoom, setPreviewZoom] = useState(PREVIEW_ZOOM_DEFAULT);
 
   // AI suggest metadata (for section sidebar)
@@ -173,17 +174,31 @@ export function CropModal({
     const snapshot = undo();
     if (snapshot) {
       setCuts(snapshot.cuts);
+      const h = session?.stitched_height || 0;
+      const points = [0, ...normalizeCuts(snapshot.cuts, h), h];
+      const ranges = snapshot.excludedSections.map((idx) => ({
+        start: points[idx],
+        end: points[idx + 1],
+      })).filter(r => r.start !== undefined && r.end !== undefined);
+      setExcludedRanges(ranges);
       setExcludedSections(snapshot.excludedSections);
     }
-  }, [undo]);
+  }, [undo, session?.stitched_height]);
 
   const handleRedo = useCallback(() => {
     const snapshot = redo();
     if (snapshot) {
       setCuts(snapshot.cuts);
+      const h = session?.stitched_height || 0;
+      const points = [0, ...normalizeCuts(snapshot.cuts, h), h];
+      const ranges = snapshot.excludedSections.map((idx) => ({
+        start: points[idx],
+        end: points[idx + 1],
+      })).filter(r => r.start !== undefined && r.end !== undefined);
+      setExcludedRanges(ranges);
       setExcludedSections(snapshot.excludedSections);
     }
-  }, [redo]);
+  }, [redo, session?.stitched_height]);
 
   // Keyboard shortcuts: Ctrl+Z / Ctrl+Y
   useEffect(() => {
@@ -281,11 +296,14 @@ export function CropModal({
       } else {
         setCuts([]);
       }
-      if (Array.isArray(draft.excluded_sections)) {
-        setExcludedSections(draft.excluded_sections.map((x) => Number(x)));
-      } else {
-        setExcludedSections([]);
-      }
+      const draftEx = Array.isArray(draft.excluded_sections) ? draft.excluded_sections.map((x) => Number(x)) : [];
+      setExcludedSections(draftEx);
+      const points = [0, ...normalizeCuts(draft.cuts || [], h), h];
+      const ranges = draftEx.map((idx) => ({
+        start: points[idx],
+        end: points[idx + 1],
+      })).filter(r => r.start !== undefined && r.end !== undefined);
+      setExcludedRanges(ranges);
       const pz =
         typeof draft.preview_zoom === "number" && Number.isFinite(draft.preview_zoom)
           ? clampPreviewZoom(draft.preview_zoom)
@@ -319,6 +337,7 @@ export function CropModal({
     } else {
       setCuts([]);
       setExcludedSections([]);
+      setExcludedRanges([]);
       setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
       setStep("crop");
       setFinalizeMode("save_only");
@@ -330,6 +349,24 @@ export function CropModal({
       initSnapshot({ cuts: [], excludedSections: [], blurAreas: [] });
     }
   }, [sessionId, session]);
+
+  // Synchronize excluded Y-ranges with the actual section indices whenever cuts or ranges change
+  useEffect(() => {
+    if (!session?.stitched_height) return;
+    const points = [0, ...normalizeCuts(cuts, session.stitched_height), session.stitched_height];
+    const newExcluded: number[] = [];
+    for (let i = 0; i < points.length - 1; i++) {
+      const y0 = points[i];
+      const y1 = points[i + 1];
+      const isExcluded = excludedRanges.some(
+        (r) => y0 >= r.start - 5 && y1 <= r.end + 5
+      );
+      if (isExcluded) {
+        newExcluded.push(i);
+      }
+    }
+    setExcludedSections(newExcluded);
+  }, [cuts, excludedRanges, session?.stitched_height]);
 
   const previewZoomRef = useRef(previewZoom);
   useEffect(() => {
@@ -359,9 +396,10 @@ export function CropModal({
 
       // Xử lý tự động loại bỏ quảng cáo / rác do AI phát hiện cho phân đoạn này
       if (detail.is_excluded) {
-        setExcludedSections((prev) => {
-          if (prev.includes(detail.index)) return prev;
-          return [...prev, detail.index].sort((a, b) => a - b);
+        setExcludedRanges((prev) => {
+          const exists = prev.some((r) => Math.abs(r.start - detail.y0) < 5 && Math.abs(r.end - detail.y1) < 5);
+          if (exists) return prev;
+          return [...prev, { start: detail.y0, end: detail.y1 }];
         });
         setAiExcludedIndices((prev) => {
           if (prev.includes(detail.index)) return prev;
@@ -371,10 +409,20 @@ export function CropModal({
           return [...prev, detail.reason || "quảng cáo / rác"];
         });
       }
+
+      // Tự động cuộn đến vùng vừa được gợi ý xong
+      if (previewScrollRef.current) {
+        const targetScrollTop = detail.y0 * previewScale - 100;
+        previewScrollRef.current.scrollTo({
+          top: Math.max(0, targetScrollTop),
+          behavior: "smooth"
+        });
+      }
       
       completedSectionsRef.current.add(detail.index);
       if (completedSectionsRef.current.size >= oversizedCountRef.current) {
         setBusyState("idle");
+        setSuggestProgress(null);
         showToast.success("Đã hoàn tất phân tích toàn bộ khúc ảnh bằng AI.");
       }
     };
@@ -555,6 +603,7 @@ export function CropModal({
       setSession(loaded.data);
       setCuts([]);
       setExcludedSections([]);
+      setExcludedRanges([]);
       setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
       setStep("crop");
       setFinalizeMode("save_only");
@@ -680,6 +729,13 @@ export function CropModal({
       if (previewScrollRef.current) {
         previewScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
       }
+      // Translate localResult.excluded_sections to ranges:
+      const points = [0, ...initialCuts, session.stitched_height];
+      const initialRanges = (localResult.excluded_sections || []).map((idx: number) => ({
+        start: points[idx],
+        end: points[idx + 1],
+      })).filter((r: any) => r.start !== undefined && r.end !== undefined);
+      setExcludedRanges(initialRanges);
       
       // 2. Tìm các phân đoạn có chiều cao > 1500px cần chia nhỏ bằng AI
       const points = [0, ...initialCuts, session.stitched_height];
@@ -714,8 +770,6 @@ export function CropModal({
           body: JSON.stringify({ sections: oversized }),
         }
       );
-      setBusyState("idle");
-      setSuggestProgress(null);
       
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Gợi ý cắt thất bại.");
@@ -797,12 +851,18 @@ export function CropModal({
 
   const toggleExcludedSection = useCallback((index: number) => {
     saveToHistory();
-    setExcludedSections((current) =>
-      current.includes(index)
-        ? current.filter((value) => value !== index)
-        : [...current, index].sort((left, right) => left - right),
-    );
-  }, [saveToHistory]);
+    const sec = sections[index];
+    if (!sec) return;
+    
+    setExcludedRanges((prev) => {
+      const isExcluded = prev.some((r) => sec.start >= r.start - 5 && sec.end <= r.end + 5);
+      if (isExcluded) {
+        return prev.filter((r) => !(sec.start >= r.start - 5 && sec.end <= r.end + 5));
+      } else {
+        return [...prev, { start: sec.start, end: sec.end }];
+      }
+    });
+  }, [sections, saveToHistory]);
 
   /** Chuột phải một lần trên ảnh (chế độ Cắt): bật/tắt loại khúc chứa điểm bấm — giống app cũ, không cần kéo. */
   const handlePreviewContextMenu = useCallback(
@@ -1031,6 +1091,7 @@ export function CropModal({
                     style={{
                       width: `${layoutCanvasW * previewScale}px`,
                       height: `${session.stitched_height * previewScale}px`,
+                      pointerEvents: busyState === "suggest" ? "none" : "auto",
                     }}
                     onClick={handlePreviewClick}
 

@@ -507,8 +507,11 @@ class DownloadCropService:
                 return
             try:
                 sem = asyncio.Semaphore(3)
+                completed_count = 0
+                total_count = len(sections)
 
                 async def _process_single_section(sec):
+                    nonlocal completed_count
                     async with sem:
                         loop = asyncio.get_running_loop()
                         from app_backend.services.download_crop import suggest_service as _suggest
@@ -534,6 +537,16 @@ class DownloadCropService:
                                 "suggested_splits": result.get("suggested_splits") or [],
                                 "is_excluded": result.get("is_excluded", False),
                                 "reason": result.get("reason", ""),
+                            },
+                        )
+                        completed_count += 1
+                        await self._event_hub.publish(
+                            "crop:suggest_progress",
+                            {
+                                "session_id": session_id,
+                                "current": completed_count,
+                                "total": total_count,
+                                "message": f"Đang gợi ý bằng AI {completed_count}/{total_count}...",
                             },
                         )
 

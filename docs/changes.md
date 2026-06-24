@@ -1606,3 +1606,11 @@ eeds_review=True, score below threshold
 - Add setBusyState("idle") + setSuggestProgress(null) after suggest-sections-async call (UI stayed locked if oversized sections existed)
 - Change floating spinner pointer-events from "none" to "auto" to block interaction during processing
 - Progress bar z-index 1001 to ensure it appears above overlay
+
+
+# 2026-06-24 - Improve crop suggestion flow and auto-exclude whitespace gaps
+
+- AI Suggest: Modify Vision prompt to classify trash/ads only and return oversized sections as single frames (empty suggested_splits).
+- Heuristic Suggest: Snap cuts to edges of whitespace gaps (double-cuts) and automatically classify/mark whitespace/blank sections as excluded.
+- SSE Progress: Publish crop:suggest_progress after each AI section is analyzed.
+- Frontend CropModal: Auto-scroll canvas to the newly suggested section in real-time, keep pointer-events locked on canvas during suggest processing, and synchronize xcludedSections dynamically with absolute Y ranges to prevent index drift.

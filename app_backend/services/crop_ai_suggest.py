@@ -790,10 +790,9 @@ def suggest_splits_via_vision(
     user_intro = (
         "Dưới đây là một phân đoạn ảnh truyện tranh được cắt dọc.\\n"
         "Nhiệm vụ của bạn:\\n"
-        "1. Hãy quan sát thước đo tỷ lệ % màu đỏ ở lề trái của ảnh và đề xuất các vị trí cắt nhỏ "
-        "để chia ảnh thành các khung hình cân đối (chiều cao đọc lý tưởng khoảng 800px-1500px), tránh cắt vào nét vẽ nhân vật hay bong bóng thoại.\\n"
-        "2. Xác định xem phân đoạn này (hoặc phần lớn phân đoạn) có chứa nội dung rác cần loại bỏ hay không "
-        "(như: quảng cáo Discord, logo nhóm dịch, trang giới thiệu credit mồ côi, trang trống).\\n\\n"
+        "Xác định xem phân đoạn này (hoặc phần lớn phân đoạn) có chứa nội dung rác cần loại bỏ hay không "
+        "(như: quảng cáo Discord, logo nhóm dịch, trang giới thiệu credit, trang trống, banner quảng cáo khác). "
+        "Chúng ta muốn giữ nguyên khúc này làm 1 frame duy nhất (không chia nhỏ thêm, không cắt nhỏ hay tìm tọa độ ranh giới bên trong).\\n\\n"
         "Danh sách các khúc ảnh cần phân tích:\\n"
     )
 
@@ -801,15 +800,13 @@ def suggest_splits_via_vision(
         user_intro += f"- Khúc Index {sec_idx}: chiều cao {y1 - y0}px.\\n"
 
     user_intro += (
-        "\\nTrả về JSON duy nhất với format:\\n"
+        "\\nTrở về JSON duy nhất với format:\\n"
         "{\\n"
-        '  "suggested_splits": [\\n'
-        '     {"section_index": 3, "split_percent": 45}\\n'
-        "  ],\\n"
-        '  "is_excluded": true, // Điền true nếu khúc này chứa quảng cáo/logo dịch cần loại bỏ, ngược lại điền false\\n'
+        '  "suggested_splits": [], // Luôn để rỗng vì chúng ta muốn giữ nguyên khúc này làm 1 frame duy nhất\\n'
+        '  "is_excluded": true, // Điền true nếu khúc này chứa quảng cáo/logo dịch/rác cần loại bỏ, ngược lại điền false nếu là nội dung truyện\\n'
         '  "reason": "quảng cáo Discord / trang nhóm dịch" // Lý do loại bỏ nếu is_excluded là true\\n'
         "}\\n"
-        "trong đó section_index phải tương ứng với Index gốc đã cho, split_percent là tỷ lệ % theo thước đo lề trái (0-100)."
+        "trong đó section_index phải tương ứng với Index gốc đã cho."
     )
 
     content.append({"type": "text", "text": user_intro})
@@ -853,21 +850,10 @@ def suggest_splits_via_vision(
             msg = "".join(text_parts)
 
         parsed = _extract_json_object(str(msg))
-        raw_splits = parsed.get("suggested_splits") or []
         is_excluded = bool(parsed.get("is_excluded", False))
         reason = str(parsed.get("reason", "")).strip()
-
-        if isinstance(raw_splits, list):
-            for item in raw_splits:
-                if isinstance(item, dict):
-                    s_idx = item.get("section_index")
-                    s_pct = item.get("split_percent")
-                    try:
-                        suggested_splits.append(
-                            {"section_index": int(s_idx), "split_percent": int(s_pct)}
-                        )
-                    except (TypeError, ValueError):
-                        continue
+        # Always keep as single frame, no suggested splits inside
+        suggested_splits = []
     except Exception as e:
         logger.warning(f"Error in suggest_splits_via_vision: {e}")
 

@@ -94,6 +94,74 @@ def _dedupe_overlap(
     return [c for c in cuts if not (overlap_y_start <= c < overlap_y_end)]
 
 
+
+def _refine_gaps_and_find_exclusions(
+    cuts: list[int],
+    row_means: list[float],
+    height: int,
+) -> tuple[list[int], list[int]]:
+    """
+    1. Co viền sát khoảng trắng (edge-cut): thay thế các đường cắt đơn lẻ ở giữa khoảng trắng
+       bằng 2 đường cắt ôm sát hai bên (bắt đầu khoảng trắng và kết thúc khoảng trắng).
+    2. Tự động nhận diện các phân đoạn khoảng trắng hoặc phân đoạn trống để đưa vào danh sách loại bỏ (excluded).
+    """
+    from app_backend.services.crop_ai_suggest import detect_background_color_type
+    if not row_means or height <= 2:
+        return cuts, []
+
+    bg_type = detect_background_color_type(row_means)
+    is_light = (bg_type == "light")
+    threshold = 253.0 if is_light else 15.0
+
+    def is_gap_row(y: int) -> bool:
+        if y < 0 or y >= height:
+            return False
+        val = row_means[y]
+        return val >= threshold if is_light else val <= threshold
+
+    refined_cuts = set()
+    for c in cuts:
+        if is_gap_row(c):
+            # Tìm biên của khoảng trắng liên tục chứa điểm c
+            start_y = c
+            while start_y > 0 and is_gap_row(start_y - 1):
+                start_y -= 1
+            end_y = c
+            while end_y < height and is_gap_row(end_y):
+                end_y += 1
+            
+            # Nếu khoảng trắng đủ lớn (ví dụ >= 16px), tạo 2 đường cắt ôm sát
+            if end_y - start_y >= 16:
+                if 0 < start_y < height:
+                    refined_cuts.add(start_y)
+                if 0 < end_y < height:
+                    refined_cuts.add(end_y)
+            else:
+                refined_cuts.add(c)
+        else:
+            refined_cuts.add(c)
+
+    final_cuts = sorted(refined_cuts)
+
+    # Xác định các phân đoạn trống/khoảng trắng để loại bỏ
+    excluded_sections = []
+    points = [0] + final_cuts + [height]
+    for i in range(len(points) - 1):
+        y0, y1 = points[i], points[i + 1]
+        seg_rows = row_means[y0:y1]
+        if seg_rows:
+            avg_val = sum(seg_rows) / len(seg_rows)
+            # Điều kiện loại bỏ phân đoạn trống hoặc khoảng trắng:
+            if is_light:
+                if avg_val >= 253.0:
+                    excluded_sections.append(i)
+            else:
+                if avg_val <= 15.0:
+                    excluded_sections.append(i)
+
+    return final_cuts, excluded_sections
+
+
 def suggest_crop(
     *,
     session_id: str,
@@ -184,11 +252,17 @@ def suggest_crop(
         all_row_means,
     )
 
+    all_cuts, excluded_sections = _refine_gaps_and_find_exclusions(
+        all_cuts,
+        all_row_means,
+        total_height,
+    )
+
     section_count = len([c for c in all_cuts if 0 < c < total_height]) + 1
 
     return {
         "cuts": all_cuts,
-        "excluded_sections": [],
+        "excluded_sections": excluded_sections,
         "confidence_scores": [],
         "reasons": [],
         "unsure_indices": [],

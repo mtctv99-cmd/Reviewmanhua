@@ -1665,3 +1665,15 @@ eeds_review=True, score below threshold
 - Heuristic Suggest: Snap cuts to edges of whitespace gaps (double-cuts) and automatically classify/mark whitespace/blank sections as excluded.
 - SSE Progress: Publish crop:suggest_progress after each AI section is analyzed.
 - Frontend CropModal: Auto-scroll canvas to the newly suggested section in real-time, keep pointer-events locked on canvas during suggest processing, and synchronize xcludedSections dynamically with absolute Y ranges to prevent index drift.
+
+## 2026-06-26 — Tối ưu crop tool: xóa AI Vision, stream real-time, fix lag
+
+- **Xóa AI Vision hoàn toàn**: xóa suggest_section/suggest_sections_async backend route, handleSuggestVision frontend, crop_agent settings
+- **Stream real-time heuristic**: nhận crop:heuristic_suggested SSE, cuts hiện dần trên UI mà không chờ hết batch
+- **Xóa cuts cũ trước khi suggest**: thêm setCuts([]) + setExcludedRanges([]) khi bấm Gợi ý
+- **Tối ưu tốc độ**: xóa time.sleep(0.1), trả kết quả ngay sau global computation
+- **Tối ưu hiệu năng**:
+  - excludedSections thành derived useMemo thay vì state + sync useEffect (giảm 2→1 render)
+  - Memoize cutBands, excludedOverlays (contentBandAtStitchedY không chạy mỗi render)
+  - saveToHistory dùng refs (ko cascade khi cuts thay đổi)
+  - CropSectionSidebar bọc React.memo + useCallback handle ổn định

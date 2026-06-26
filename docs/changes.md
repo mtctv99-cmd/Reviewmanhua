@@ -1,5 +1,10 @@
 # Logic and Feature Changes
 
+## 2026-06-26 — Tối ưu hóa visual history I/O & Xử lý cảnh báo Story Brain
+
+- **Tối ưu hóa visual history I/O**: Chuyển các thao tác I/O file CSV đồng bộ của visual history (`truncate_visual_history`, `load_visual_history_by_budget`, `append_visual_events_batch`) trong `pipeline.py` sang dùng `asyncio.to_thread` để tránh block event loop chính của FastAPI.
+- **Cảnh báo lỗi Story Brain Consolidate**: Cập nhật `_run_agent` trong `narration_pipeline_service.py` và `build_success_message` trong `JobManager` để bắt lỗi và hiển thị cảnh báo lỗi đồng bộ dữ liệu Story Brain trực tiếp trên giao diện tiến độ (progress bar) của người dùng, mà không làm crash hay dừng luồng xử lý biên kịch chính.
+
 ## 2026-06-25 — Tối ưu hóa thuật toán Heuristic cắt ảnh & đồng bộ UI/UX (R1, R2, R3)
 
 - **Tối ưu hóa Gap Heuristic (R1)**: Nâng cấp `bridge_small_holes` hỗ trợ gộp logo/watermark quảng cáo lên tới 250px và hỗ trợ các khoảng trống chứa logo nằm ở rìa đầu/cuối ảnh ghép bằng điều kiện gộp linh hoạt (`start > 0 or end < n`). Nâng min_gap_rows cho nền sáng lên tối thiểu 80px để tránh chia cắt bong bóng thoại.

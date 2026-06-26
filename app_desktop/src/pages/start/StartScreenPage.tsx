@@ -40,6 +40,7 @@ const FALLBACK_TOOLS: ToolItem[] = [
   { id: "download-images", title: "Tải ảnh chương", kind: "contextual" },
   { id: "crop-images", title: "Cắt ảnh ghép", kind: "contextual" },
   { id: "story-memory", title: "Sổ tay cốt truyện", kind: "global" },
+  { id: "merge-videos", title: "Ghép video", kind: "global" },
 ];
 
 function toolSubtitle(tool: ToolItem): string {

@@ -764,39 +764,48 @@
   justify-content: center;
 }
 
-/* === Hiệu ứng Loading AI cao cấp với Glassmorphism và Progress Bar === */
-.crop-ai-loading-overlay {
+/* === Hiệu ứng mờ cục bộ từng Chunk (Stream Effect) === */
+.crop-ai-chunk-overlay {
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(10, 10, 14, 0.65); /* Nền tối mờ sang trọng */
-  backdrop-filter: blur(8px) saturate(180%);
-  -webkit-backdrop-filter: blur(8px) saturate(180%);
-  z-index: 1001; /* Đảm bảo nổi hẳn lên trên preview panel */
+  background: rgba(10, 10, 14, 0.5); /* Nền mờ nhẹ che chunk */
+  backdrop-filter: blur(4px) saturate(140%);
+  -webkit-backdrop-filter: blur(4px) saturate(140%);
+  z-index: 100;
   display: flex;
   align-items: center;
   justify-content: center;
-  user-select: none;
-  animation: crop-ai-fade-in 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none; /* KHÔNG KHÓA CHUỘT VÙNG KHÁC */
+  animation: crop-ai-fade-in 0.3s ease-out;
+  border: 1px solid rgba(99, 102, 241, 0.2);
+  border-radius: 4px;
 }
 
-.crop-ai-loading-card {
-  width: 380px;
-  background: rgba(22, 22, 29, 0.85); /* Glassmorphism card */
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+.crop-ai-chunk-spinner {
+  color: var(--accent-color, #6366f1);
+  animation: spin 1s linear infinite;
+  opacity: 0.8;
+}
+
+/* === Floating Progress Card (Góc trái dưới) === */
+.crop-ai-floating-progress-card {
+  position: absolute;
+  bottom: 20px;
+  left: 20px;
+  width: 280px;
+  background: rgba(22, 22, 29, 0.9);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 18px;
-  padding: 24px;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45), 
-              0 0 30px rgba(99, 102, 241, 0.15);
+  border-radius: 12px;
+  padding: 16px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3), 
+              0 0 15px rgba(99, 102, 241, 0.1);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 18px;
-  transform: scale(0.96);
+  gap: 12px;
+  z-index: 1002;
+  pointer-events: auto;
   animation: crop-card-appear 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
 }
 

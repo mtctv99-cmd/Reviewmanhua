@@ -1,5 +1,5 @@
-import { type JSX, useCallback, useState } from "react";
-import { Circle, X, Funnel } from "@phosphor-icons/react";
+import { memo, type JSX, useCallback, useState } from "react";
+import { Circle, X, Funnel, CircleNotch } from "@phosphor-icons/react";
 
 import { iconSize, iconWeight } from "../../components/ui";
 
@@ -20,9 +20,10 @@ type CropSectionSidebarProps = {
   onToggleExclude: (index: number) => void;
   onScrollToSection: (sectionStart: number) => void;
   previewScale: number;
+  isLoadingHeuristic?: boolean;
 };
 
-export function CropSectionSidebar({
+export const CropSectionSidebar = memo(function CropSectionSidebar({
   sections,
   excludedSections,
   aiReasons,
@@ -30,6 +31,7 @@ export function CropSectionSidebar({
   onToggleExclude,
   onScrollToSection,
   previewScale,
+  isLoadingHeuristic,
 }: CropSectionSidebarProps): JSX.Element {
   const [oversizedOnly, setOversizedOnly] = useState(true);
   const [minHeightThreshold, setMinHeightThreshold] = useState(1500);
@@ -119,7 +121,12 @@ export function CropSectionSidebar({
             </div>
           );
         })}
+        {isLoadingHeuristic && (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "16px 0", gap: "8px", color: "var(--color-primary)" }}>
+            <CircleNotch size={18} weight="bold" className="spin" />
+            <span style={{ fontSize: "12px", fontWeight: "bold" }}>Đang quét vùng sáng...</span>
+          </div>
+        )}
       </div>
     </div>
-  );
-}
+  );});

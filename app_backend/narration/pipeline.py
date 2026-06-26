@@ -128,7 +128,9 @@ class NarrationPipeline:
         visual_history = []
         if project_dir:
             try:
-                visual_history = await asyncio.to_thread(load_visual_history_by_budget, project_dir, 30000)
+                visual_history = await asyncio.to_thread(
+                    load_visual_history_by_budget, project_dir, 30000
+                )
             except Exception as exc:
                 logger.warning("pipeline.load_visual_history_error: %s", exc)
 

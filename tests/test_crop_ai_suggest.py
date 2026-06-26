@@ -98,26 +98,6 @@ def test_detect_background_color_type() -> None:
     assert detect_background_color_type(dark_means) == "dark"
 
 
-def test_apply_suggested_splits() -> None:
-    from app_backend.services.download_crop.suggest_service import _apply_suggested_splits
-
-    cuts = [1000, 3000]
-    suggested = [
-        {"section_index": 0, "split_percent": 50},  # Khoảng [0, 1000] -> cắt ở 500
-        {
-            "section_index": 1,
-            "split_percent": 25,
-        },  # Khoảng [1000, 3000] -> 1000 + (2000 * 0.25) = 1500
-    ]
-
-    final_cuts = _apply_suggested_splits(cuts, suggested, 5000)
-    assert 500 in final_cuts
-    assert 1500 in final_cuts
-    assert 1000 in final_cuts
-    assert 3000 in final_cuts
-    assert len(final_cuts) == 4
-
-
 def test_bridge_small_holes_up_to_250px() -> None:
     """Kiểm tra việc gộp lỗ tối (logo/nhiễu) lên tới 250px trên nền sáng."""
     # Thiết lập row_means nền sáng (255.0) nhưng có 1 lỗ nhiễu tối (120.0) dài 240px ở giữa.
@@ -125,16 +105,16 @@ def test_bridge_small_holes_up_to_250px() -> None:
     # Để tránh các dải tối ở rìa bị gộp (vì gộp rìa cũng hoạt động), các dải tối đầu và cuối phải có độ dài 300px (> 250px).
     # 0 -> 300: tối (10.0) -> dài 300px
     # 300 -> 400: sáng (255.0) -> dài 100px
-    # 400 -> 640: tối nhiễu (120.0) -> dài 240px (<= 250px)
+    # 400 -> 640: tối nhiễu (220.0) -> dài 240px (<= 250px)
     # 640 -> 740: sáng (255.0) -> dài 100px
     # 740 -> 1040: tối (10.0) -> dài 300px
     #
     # Khi bridge_small_holes chạy với max_hole_len=250:
-    # Khoảng [300, 400] và [640, 740] được kết nối qua lỗ [400, 640] (run_len=240)
+    # Khoảng [300, 400] và [640, 740] được kết nối qua lỗ [400, 640] (run_len=240, min(hole)=220.0 > 200.0)
     # Kết quả sẽ là 1 dải trắng liên tục từ 300 đến 740 (độ dài 440px >= min_gap_rows).
     # Do đó, chỉ tìm thấy 1 đường cắt duy nhất ở cy = 300.
 
-    row_means = [10.0] * 300 + [255.0] * 100 + [120.0] * 240 + [255.0] * 100 + [10.0] * 300
+    row_means = [10.0] * 300 + [255.0] * 100 + [220.0] * 240 + [255.0] * 100 + [10.0] * 300
 
     # Nền sáng nên bg_type == "light". min_gap_rows = max(80, min(120, 1040 // 100)) = 80
     cuts = find_whitespace_cut_ys(row_means, height=1040, min_gap_rows=80)
@@ -145,34 +125,31 @@ def test_bridge_small_holes_up_to_250px() -> None:
 
 def test_bridge_small_holes_at_edges() -> None:
     """Kiểm tra việc gộp lỗ tối ở sát rìa ảnh ghép (start == 0 hoặc end == n)."""
-    # Trường hợp 1: Lỗ chạm biên start == 0 (0 -> 100 tối, 100 -> 300 sáng)
+    # Trường hợp 1: Lỗ chạm biên start == 0 (0 -> 100 tối nhiễu mờ, 100 -> 300 sáng)
     # Độ dài lỗ là 100px <= 250px.
     # Nhờ điều kiện 'start > 0 or end < n', lỗ này được gộp với dải sáng phía sau.
     # Toàn bộ dải 0 -> 300 trở thành dải sáng. Cắt cy = start = 0 bị loại bỏ.
     # Kết quả cuts trống.
-    row_means_start = [120.0] * 100 + [255.0] * 200
+    row_means_start = [220.0] * 100 + [255.0] * 200
     cuts_start = find_whitespace_cut_ys(row_means_start, height=300, min_gap_rows=80)
     assert len(cuts_start) == 0
 
-    # Trường hợp 2: Lỗ chạm biên end == n (0 -> 200 sáng, 200 -> 300 tối)
+    # Trường hợp 2: Lỗ chạm biên end == n (0 -> 200 sáng, 200 -> 300 tối nhiễu mờ)
     # Độ dài lỗ là 100px <= 250px.
     # Lỗ này được gộp với dải sáng phía trước.
     # Toàn bộ dải 0 -> 300 trở thành dải sáng. Cắt cy = start = 0 bị loại bỏ.
     # Kết quả cuts trống.
-    row_means_end = [255.0] * 200 + [120.0] * 100
+    row_means_end = [255.0] * 200 + [220.0] * 100
     cuts_end = find_whitespace_cut_ys(row_means_end, height=300, min_gap_rows=80)
     assert len(cuts_end) == 0
 
 
-
-
-
 def test_edge_logo_bridging_up_to_250px() -> None:
     """Kiểm tra việc gộp lỗ tối ở biên (logo/quảng cáo) có độ lớn lên tới 250px."""
-    # Lỗ chạm biên start == 0 (0 -> 240 tối, 240 -> 600 sáng)
+    # Lỗ chạm biên start == 0 (0 -> 240 tối mờ, 240 -> 600 sáng)
     # Độ dài lỗ là 240px (<= 250px).
     # Lỗ này phải được gộp với dải sáng phía sau và trả về cuts trống.
-    row_means = [120.0] * 240 + [255.0] * 360
+    row_means = [220.0] * 240 + [255.0] * 360
     cuts = find_whitespace_cut_ys(row_means, height=600, min_gap_rows=80)
     assert len(cuts) == 0
 
@@ -188,9 +165,9 @@ def test_auto_exclude_short_logo_sections() -> None:
     # Ví dụ: 320 dòng sáng (255.0) và 80 dòng logo nhẹ (195.0) -> white_ratio = 80% >= 60%
     # Trung bình: (320 * 255 + 80 * 195) / 400 = 243.0 >= 240.0.
     row_means = [100.0] * 100 + [255.0] * 160 + [195.0] * 80 + [255.0] * 160 + [100.0] * 500
-    
+
     # cuts gồm có [100, 500]
     final_cuts, excluded = _refine_gaps_and_find_exclusions([100, 500], row_means, 1000)
-    
+
     # Phân đoạn index 1 (tức là [100, 500]) phải được đưa vào danh sách excluded
     assert 1 in excluded

@@ -6,12 +6,9 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient
-from app_backend.core.settings import Settings
 from app_backend.services.crop_ai_suggest import (
     enforce_section_constraints,
     find_whitespace_cut_ys,
-    suggest_splits_via_vision,
 )
 from app_backend.services.download_crop.image_pipeline import (
     LazyStitchedImage,
@@ -20,43 +17,11 @@ from app_backend.services.download_crop.image_pipeline import (
 logger = logging.getLogger("MKStudio.DownloadCrop.Suggest")
 
 # Batch config: xử lý 30 ảnh mỗi lần, overlap 1 ảnh để boundary heuristic thấy đủ gap.
-AI_THRESHOLD_PX = 1500  # Sections > this height trigger AI Vision analysis
-BATCH_SIZE = 30
+# Batch Size cho True Streaming: Mỗi 4 ảnh (khoảng 1-2 vạn pixel) sẽ phụt dao 1 lần. Đủ nhanh để không lag UI, đủ nhuyễn để tạo mưa dao.
+BATCH_SIZE = 4
 OVERLAP_FILES = 1
 
 _ProgressCallback = Callable[[int, int, str], None]  # current, total, message
-
-
-def _build_client(runtime: dict) -> OpenAICompatibleClient:
-    return OpenAICompatibleClient(
-        base_url=str(runtime.get("base_url") or "https://api.openai.com/v1"),
-        api_key=str(runtime.get("api_key") or "").strip(),
-        transport_profile=(str(runtime.get("transport_override") or "").strip() or "auto"),
-        timeout_sec=120,
-        max_retries=2,
-    )
-
-
-def _apply_suggested_splits(
-    cuts: list[int], suggested_splits: list[dict], stitched_height: int
-) -> list[int]:
-    """Tính toán tọa độ pixel từ tỷ lệ % AI gợi ý và thêm vào cuts."""
-    if not suggested_splits:
-        return cuts
-    points = [0] + sorted({int(c) for c in cuts if 0 < c < stitched_height}) + [stitched_height]
-    new_cuts = set(cuts)
-    for split in suggested_splits:
-        s_idx = split.get("section_index")
-        s_pct = split.get("split_percent")
-        if s_idx is None or s_pct is None:
-            continue
-        if 0 <= s_idx < len(points) - 1:
-            y0 = points[s_idx]
-            y1 = points[s_idx + 1]
-            split_y = y0 + int((y1 - y0) * s_pct / 100)
-            if 0 < split_y < stitched_height:
-                new_cuts.add(split_y)
-    return sorted(new_cuts)
 
 
 def _process_single_batch(
@@ -174,20 +139,20 @@ def _refine_gaps_and_find_exclusions(
             elif is_light:
                 white_rows = sum(1 for r in seg_rows if r >= 253.0)
                 white_ratio = white_rows / len(seg_rows)
-                if (avg_val >= 254.5 and min(seg_rows) >= 252.0):
+                if avg_val >= 254.5 and min(seg_rows) >= 252.0:
                     is_excluded = True
-                elif (white_ratio >= 0.80 and avg_val >= 250.0):
+                elif white_ratio >= 0.80 and avg_val >= 250.0:
                     is_excluded = True
-                elif (len(seg_rows) < 600 and white_ratio >= 0.60 and avg_val >= 240.0):
+                elif len(seg_rows) < 600 and white_ratio >= 0.60 and avg_val >= 240.0:
                     is_excluded = True
             else:
                 dark_rows = sum(1 for r in seg_rows if r <= 15.0)
                 dark_ratio = dark_rows / len(seg_rows)
-                if (avg_val <= 12.0 and max(seg_rows) <= 18.0):
+                if avg_val <= 12.0 and max(seg_rows) <= 18.0:
                     is_excluded = True
-                elif (dark_ratio >= 0.80 and avg_val <= 18.0):
+                elif dark_ratio >= 0.80 and avg_val <= 18.0:
                     is_excluded = True
-                elif (len(seg_rows) < 600 and dark_ratio >= 0.60 and avg_val <= 25.0):
+                elif len(seg_rows) < 600 and dark_ratio >= 0.60 and avg_val <= 25.0:
                     is_excluded = True
 
             if is_excluded:
@@ -217,47 +182,72 @@ def suggest_crop(
 
     n_files = len(downloaded_files)
     total_height = sum(int(f.get("height") or 0) for f in downloaded_files)
+
+    # 1. Tính toán TOÀN CỤC một lần duy nhất để thuật toán nhìn thấy TRỌN VẸN các dải trắng nối giữa các ảnh
+    # Việc này khắc phục hoàn toàn lỗi chia lô (batch) làm đứt gãy dải trắng khiến thuật toán bị mù.
     all_row_means = LazyStitchedImage(downloaded_files).compute_row_means_gray()
 
-    # Quét khoảng trắng trực tiếp trên toàn bộ all_row_means của session
-    if progress_callback:
-        progress_callback(n_files // 2, n_files, "Đang phân tích dải sáng...")
-
-    all_cuts = find_whitespace_cut_ys(
+    global_cuts, global_excl = find_whitespace_cut_ys(
         all_row_means,
         height=total_height,
         gap_threshold=253.0,
     )
 
-    if progress_callback:
-        progress_callback(n_files, n_files, "Đang chuẩn hóa phân đoạn...")
+    # Ép một nhát cắt ở mỗi 30 ảnh để tránh file xuất quá dài
+    HARD_LIMIT_FILES = 30
+    hard_limit_tops = []
+    tmp_top = 0
+    for i, f in enumerate(downloaded_files):
+        tmp_top += int(f.get("height") or 0)
+        if (i + 1) % HARD_LIMIT_FILES == 0 and (i + 1) < n_files:
+            hard_limit_tops.append(tmp_top)
 
-    logger.info(
-        "suggest_crop:global_whitespace_done session=%s total_cuts=%d total_height=%d",
-        session_id,
-        len(all_cuts),
-        total_height,
-    )
+    global_cuts.extend(hard_limit_tops)
+    global_cuts = sorted(set(global_cuts))
 
-    # Global final enforce
+    # 2. STREAMING: Phun dao ảo (Mưa dao) về frontend để tạo hiệu ứng mượt mà
+    all_cuts = []
+    excluded_ranges = []
+
+    current_top = 0
+    for i in range(0, n_files, BATCH_SIZE):
+
+        chunk_files = downloaded_files[i : i + BATCH_SIZE]
+        chunk_height = sum(int(f.get("height") or 0) for f in chunk_files)
+        chunk_bottom = current_top + chunk_height
+
+        # Lọc dao trong khu vực này
+        chunk_cuts = [c for c in global_cuts if current_top <= c < chunk_bottom]
+
+        # Lọc vùng rỗng trong khu vực này
+        chunk_excl_list = []
+        for s_y, e_y in global_excl:
+            if current_top <= s_y < chunk_bottom or current_top <= e_y < chunk_bottom:
+                excl_dict = {"start": s_y, "end": e_y}
+                if excl_dict not in excluded_ranges:
+                    chunk_excl_list.append(excl_dict)
+                    excluded_ranges.append(excl_dict)
+
+        all_cuts.extend(chunk_cuts)
+        current_top = chunk_bottom
+
+        # Bắn event stream qua callback
+        if progress_callback:
+            progress_callback(
+                min(i + BATCH_SIZE, n_files),
+                n_files,
+                "Đang phân tích dải sáng...",
+                chunk_cuts,
+                chunk_excl_list,
+            )
+
     all_cuts = sorted(set(all_cuts))
-    all_cuts, constraint_meta = enforce_section_constraints(
-        all_cuts,
-        total_height,
-        all_row_means,
-    )
-
-    all_cuts, excluded_sections = _refine_gaps_and_find_exclusions(
-        all_cuts,
-        all_row_means,
-        total_height,
-    )
-
     section_count = len([c for c in all_cuts if 0 < c < total_height]) + 1
 
     return {
         "cuts": all_cuts,
-        "excluded_sections": excluded_sections,
+        "excluded_ranges": excluded_ranges,
+        "excluded_sections": [],  # Trả về rỗng do FE sẽ dùng excluded_ranges
         "confidence_scores": [],
         "reasons": [],
         "unsure_indices": [],
@@ -265,46 +255,7 @@ def suggest_crop(
         "notes": f"Heuristic batch (batch_size={BATCH_SIZE})",
         "stitched_height": total_height,
         "meta": {
-            **constraint_meta,
             "section_count": section_count,
             "tier": tier,
-            "ai_threshold_px": AI_THRESHOLD_PX,
         },
     }
-
-
-def suggest_section(
-    *,
-    session_id: str,
-    downloaded_files: list[dict],
-    index: int,
-    y0: int,
-    y1: int,
-    stitched_cache: dict[str, Any],
-) -> dict:
-    """Call AI Vision for fine splits + exclusion (ADS/credit) on one oversized section."""
-    from app_backend.services.download_crop.image_pipeline import get_or_build_stitched
-
-    stitched = get_or_build_stitched(session_id, downloaded_files, cache=stitched_cache)
-
-    runtime = Settings.resolve_ai_runtime()
-    api_key = str(runtime.get("api_key") or "").strip()
-    models = runtime.get("models") or {}
-    model = str(models.get("crop_agent") or models.get("main_model") or "").strip()
-
-    result = {"suggested_splits": [], "is_excluded": False, "reason": ""}
-
-    if api_key and model:
-        try:
-            client = _build_client(runtime)
-            result = suggest_splits_via_vision(
-                client=client,
-                model=model,
-                stitched=stitched,
-                oversized_sections=[(index, y0, y1)],
-                use_cache=True,
-            )
-        except Exception as e:
-            logger.exception("AI suggest section failed: %s", e)
-
-    return result

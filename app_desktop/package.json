@@ -1,7 +1,7 @@
 {
   "name": "mk-studio-desktop",
   "private": true,
-  "version": "0.1.30",
+  "version": "0.1.32",
   "main": "dist-electron/main.js",
   "build": {
     "appId": "com.mkstudio.desktop",
@@ -31,6 +31,13 @@
       {
         "from": "ffmpeg-bundle",
         "to": "ffmpeg",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "voice-refs-bundle",
+        "to": "voice-refs",
         "filter": [
           "**/*"
         ]

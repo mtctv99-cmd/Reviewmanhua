@@ -281,16 +281,16 @@ def draw_grid_overlay(image: Image.Image) -> Image.Image:
 
 def find_whitespace_cut_ys(
     row_means: list[float],
-    *,
     height: int,
+    bg_type: str = "light",
     gap_threshold: float = 253.0,
-    min_gap_rows: int | None = None,
-    min_cut_distance: int = 15,
-    max_cuts: int = 400,
-) -> list[int]:
-    """Tìm vị trí Y (trung tâm dải trắng dày) để đặt đường cắt ngang."""
+    min_gap_rows: int = 35,
+    max_cuts: int = 200,
+    min_cut_distance: int = 100,
+) -> tuple[list[int], list[tuple[int, int]]]:
+    """Tìm vị trí Y (mép trên và mép dưới dải trắng) để đặt đường cắt ngang và khoét rỗng."""
     if height <= 2 or not row_means:
-        return []
+        return [], []
     bg_type = detect_background_color_type(row_means)
     if min_gap_rows is None:
         if bg_type == "light":
@@ -298,8 +298,8 @@ def find_whitespace_cut_ys(
         else:
             min_gap_rows = max(24, min(96, height // 100))
 
-    def bridge_small_holes(is_gap: list[bool], max_hole_len: int = 250) -> list[bool]:
-        """Điền đầy các lỗ False ngắn (nền nhiễu/logo) nằm giữa các khoảng True."""
+    def bridge_small_holes(is_gap: list[bool], max_hole_len: int = 350) -> list[bool]:
+        """Điền đầy các lỗ False ngắn (nền nhiễu/logo/watermark) nằm giữa các khoảng True."""
         n = len(is_gap)
         res = list(is_gap)
         y = 0
@@ -316,8 +316,10 @@ def find_whitespace_cut_ys(
                 if run_len <= max_hole_len:
                     hole_means = row_means[start:end]
                     avg_b = sum(hole_means) / run_len if run_len > 0 else 255.0
-                    # Bong bóng thoại mồ côi có màu rất sáng (> 235.0), KHÔNG lấp!
-                    if avg_b < 235.0:
+                    # Chỉ lấp (biến thành khoảng trắng) nếu lỗ này KHÔNG chứa nét vẽ đậm.
+                    # Bong bóng thoại có chữ đen, nét vẽ nhân vật sẽ có min(hole_means) rất thấp (<50-80)
+                    # Rác mờ, Watermark, Gradient nhẹ sẽ có min(hole_means) cao (>160) -> Lấp thành khoảng trắng.
+                    if min(hole_means) > 170.0:
                         for i in range(start, end):
                             res[i] = True
         return res
@@ -327,7 +329,8 @@ def find_whitespace_cut_ys(
         h = len(row_means)
         curr = start_y
         threshold = 20.0 if is_dark else 240.0
-        while 0 < curr < h - 1:
+        steps = 0
+        while 0 < curr < h - 1 and steps < 50:
             nxt = curr + direction
             if nxt <= 0 or nxt >= h - 1:
                 break
@@ -335,17 +338,22 @@ def find_whitespace_cut_ys(
             nxt_val = row_means[nxt]
             # Nếu chạm vùng frame (màu tối hơn 240 hoặc sáng hơn 20)
             if (not is_dark and nxt_val < threshold) or (is_dark and nxt_val > threshold):
-                return curr # Trả về vị trí trắng/đen cuối cùng trước khi vào frame
+                return curr  # Trả về vị trí trắng/đen cuối cùng trước khi vào frame
             # Nếu độ biến thiên đạo hàm lớn (nét vẽ sắc)
             if abs(nxt_val - val) > 15.0:
                 return curr
             curr = nxt
-        return curr
+            steps += 1
+
+        # Nếu dò quá 50px mà không tìm thấy rìa nét cắt (do ảnh đổ bóng gradient nhạt nhòa),
+        # thì trả về vị trí start_y ban đầu (biên của gap 253.0) để tránh chém phạm sâu vào hình.
+        return start_y
 
     is_gap_light = [rm >= gap_threshold for rm in row_means]
-    is_gap_light = bridge_small_holes(is_gap_light, max_hole_len=250)
+    is_gap_light = bridge_small_holes(is_gap_light, max_hole_len=350)
 
     cuts_light = []
+    excluded_light = []
     y = 0
     while y < height:
         if not is_gap_light[y]:
@@ -359,18 +367,28 @@ def find_whitespace_cut_ys(
         if run_len >= min_gap_rows:
             e_start = get_exact_edge(start, -1, False)
             e_end = get_exact_edge(end, 1, False)
-            if 0 < e_start < height - 1:
+            # Áp dụng 2 dao cắt nếu khoảng rỗng bên trong còn đủ lớn (> 30px)
+            if 0 < e_start < height - 1 and 0 < e_end < height - 1 and e_end - e_start >= 30:
                 cuts_light.append(e_start)
-            if 0 < e_end < height - 1 and abs(e_end - e_start) >= 20:
                 cuts_light.append(e_end)
+                excluded_light.append((e_start, e_end))
 
     if cuts_light:
-        cuts = cuts_light
+        final_cuts = sorted(set(cuts_light))
+        points = [0] + final_cuts + [height]
+        for i in range(len(points) - 1):
+            s_y = points[i]
+            e_y = points[i + 1]
+            if 0 < s_y and e_y < height and e_y - s_y < 140:
+                if (s_y, e_y) not in excluded_light:
+                    excluded_light.append((s_y, e_y))
+        return final_cuts, excluded_light
     else:
         if bg_type == "dark":
             is_gap_dark = [rm <= 15.0 for rm in row_means]
-            is_gap_dark = bridge_small_holes(is_gap_dark, max_hole_len=250)
+            is_gap_dark = bridge_small_holes(is_gap_dark, max_hole_len=350)
             cuts_dark = []
+            excluded_dark = []
             y = 0
             while y < height:
                 if not is_gap_dark[y]:
@@ -384,27 +402,25 @@ def find_whitespace_cut_ys(
                 if run_len >= min_gap_rows:
                     e_start = get_exact_edge(start, -1, True)
                     e_end = get_exact_edge(end, 1, True)
-                    if 0 < e_start < height - 1:
+                    if (
+                        0 < e_start < height - 1
+                        and 0 < e_end < height - 1
+                        and e_end - e_start >= 30
+                    ):
                         cuts_dark.append(e_start)
-                    if 0 < e_end < height - 1 and abs(e_end - e_start) >= 20:
                         cuts_dark.append(e_end)
-            cuts = cuts_dark
+                        excluded_dark.append((e_start, e_end))
+            final_cuts_dark = sorted(set(cuts_dark))
+            points_dark = [0] + final_cuts_dark + [height]
+            for i in range(len(points_dark) - 1):
+                s_y = points_dark[i]
+                e_y = points_dark[i + 1]
+                if 0 < s_y and e_y < height and e_y - s_y < 140:
+                    if (s_y, e_y) not in excluded_dark:
+                        excluded_dark.append((s_y, e_y))
+            return final_cuts_dark, excluded_dark
         else:
-            cuts = []
-
-    cuts.sort()
-    merged: list[int] = []
-    for c in cuts:
-        if not merged or abs(c - merged[-1]) >= min_cut_distance:
-            merged.append(c)
-        else:
-            merged[-1] = (merged[-1] + c) // 2
-
-    if len(merged) > max_cuts:
-        step = max(1, len(merged) // max_cuts)
-        merged = merged[::step][:max_cuts]
-
-    return [c for c in merged if 0 < c < height]
+            return [], []
 
 
 def _best_split_y_in_range(
@@ -494,7 +510,9 @@ def _best_split_y_in_range(
     return best_y
 
 
-def merge_short_segments(cuts: list[int], height: int, min_section_px: int, row_means: list[float] = None) -> list[int]:
+def merge_short_segments(
+    cuts: list[int], height: int, min_section_px: int, row_means: list[float] = None
+) -> list[int]:
     """Bỏ đường cắt giữa các khúc quá ngắn (gộp lại), nhưng bảo vệ phân đoạn màu sáng (rác/bong bóng)."""
     if min_section_px <= 0 or height <= 2:
         return cuts
@@ -507,7 +525,7 @@ def merge_short_segments(cuts: list[int], height: int, min_section_px: int, row_
             if pts[i + 1] - pts[i] < min_section_px and len(pts) > 2:
                 can_merge = True
                 if row_means is not None:
-                    seg = row_means[pts[i]:pts[i+1]]
+                    seg = row_means[pts[i] : pts[i + 1]]
                     if seg:
                         avg_b = sum(seg) / len(seg)
                         if avg_b >= 235.0:

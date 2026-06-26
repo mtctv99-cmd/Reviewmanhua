@@ -192,16 +192,10 @@ def _migrate_ai_settings_from_previous_schema(S: type[Settings], ai_settings: di
         or str(models.get("vision") or "").strip()
     )
     embedding = str(models.get("embedding") or "").strip()
-    crop_model = (
-        str(models.get("crop_model") or "").strip()
-        or str(models.get("crop_agent") or "").strip()
-        or main_model
-    )
-
     incoming["models"] = {
         "main_model": main_model or "gpt-5.4",
         "embedding": embedding or "local",
-        "crop_model": crop_model or main_model or "gpt-5-mini",
+        "crop_model": main_model or main_model or "gpt-5-mini",
     }
     incoming["preset"] = str(incoming.get("preset") or "agent").strip() or "agent"
     incoming["auto_fallback"] = _coerce_bool(incoming.get("auto_fallback"), True)

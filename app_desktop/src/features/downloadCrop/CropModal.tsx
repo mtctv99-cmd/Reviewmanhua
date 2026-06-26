@@ -18,7 +18,7 @@ import {
   Plus,
   Minus,
   Check,
-  Robot,
+
 } from "@phosphor-icons/react";
 
 import { fetchJson, maximizeDesktopWindow, requireDesktopBridge } from "../../api/client";
@@ -135,19 +135,16 @@ export function CropModal({
   const [successMessage, setSuccessMessage] = useState("");
 
   const [cuts, setCuts] = useState<number[]>([]);
-  const [excludedSections, setExcludedSections] = useState<number[]>([]);
   const [excludedRanges, setExcludedRanges] = useState<{ start: number; end: number }[]>([]);
   const [previewZoom, setPreviewZoom] = useState(PREVIEW_ZOOM_DEFAULT);
 
   // AI suggest metadata (for section sidebar)
-  const [aiExclusions, setAiExclusions] = useState<Array<{ start: number; end: number; reason: string }>>([]);
 
 
   // AI review panel state
   const [suggestTier, setSuggestTier] = useState<CropSuggestionTier>("balanced");
   const [suggestionResult, setSuggestionResult] = useState<CropSuggestionResult | null>(null);
   const [suggestProgress, setSuggestProgress] = useState<{ current: number; total: number; message: string } | null>(null);
-  const [pendingAiSections, setPendingAiSections] = useState<{ index: number; y0: number; y1: number }[]>([]);
 
   const [finalizeMode, setFinalizeMode] = useState<Exclude<FinalizeMode, "save_downloads_only">>(
     "save_only",
@@ -162,16 +159,29 @@ export function CropModal({
   const draftSaveRequestIdRef = useRef(0);
   const suggestRequestIdRef = useRef(0);
   const saveCropRequestIdRef = useRef(0);
-  const oversizedCountRef = useRef(0);
-  const completedSectionsRef = useRef<Set<number>>(new Set());
 
   // --- Undo/Redo ---
   const { pushSnapshot, initSnapshot, undo, redo, canUndo, canRedo } = useUndoHistory();
 
+  // Refs to avoid recreating saveToHistory on every cuts/excludedSections change
+  const cutsRef = useRef(cuts);
+  cutsRef.current = cuts;
+
   /** Push current state to history before mutating. */
   const saveToHistory = useCallback(() => {
-    pushSnapshot({ cuts, excludedSections, blurAreas: [] });
-  }, [pushSnapshot, cuts, excludedSections]);
+    // Compute excludedSections from cuts + excludedRanges to avoid tracking derived state
+    const h = session?.stitched_height || 0;
+    const pts = [0, ...normalizeCuts(cutsRef.current, h), h];
+    const idxs: number[] = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      if (excludedRanges.some((r) => pts[i] >= r.start - 5 && pts[i + 1] <= r.end + 5)) {
+        idxs.push(i);
+      }
+    }
+    pushSnapshot({ cuts: cutsRef.current, excludedSections: idxs, blurAreas: [] });
+  }, [pushSnapshot, excludedRanges, session?.stitched_height]);
+
+  // Refs to avoid recreating saveToHistory on every cuts/excludedSections change
 
   const handleUndo = useCallback(() => {
     const snapshot = undo();
@@ -184,7 +194,6 @@ export function CropModal({
         end: points[idx + 1],
       })).filter(r => r.start !== undefined && r.end !== undefined);
       setExcludedRanges(ranges);
-      setExcludedSections(snapshot.excludedSections);
     }
   }, [undo, session?.stitched_height]);
 
@@ -199,7 +208,6 @@ export function CropModal({
         end: points[idx + 1],
       })).filter(r => r.start !== undefined && r.end !== undefined);
       setExcludedRanges(ranges);
-      setExcludedSections(snapshot.excludedSections);
     }
   }, [redo, session?.stitched_height]);
 
@@ -299,9 +307,8 @@ export function CropModal({
       } else {
         setCuts([]);
       }
-      setAiExclusions([]);
-      const draftEx = Array.isArray(draft.excluded_sections) ? draft.excluded_sections.map((x) => Number(x)) : [];
-      setExcludedSections(draftEx);
+        const draftEx = Array.isArray(draft.excluded_sections) ? draft.excluded_sections.map((x) => Number(x)) : [];
+      // excludedSections is derived from excludedRanges
       const points = [0, ...normalizeCuts(draft.cuts || [], h), h];
       const ranges = draftEx.map((idx) => ({
         start: points[idx],
@@ -340,10 +347,8 @@ export function CropModal({
       });
     } else {
       setCuts([]);
-      setExcludedSections([]);
       setExcludedRanges([]);
-      setAiExclusions([]);
-      setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
+        setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
       setStep("crop");
       setFinalizeMode("save_only");
       setSaveDir("");
@@ -355,22 +360,19 @@ export function CropModal({
     }
   }, [sessionId, session]);
 
-  // Synchronize excluded Y-ranges with the actual section indices whenever cuts or ranges change
-  useEffect(() => {
-    if (!session?.stitched_height) return;
+  // Derive excludedSections from excludedRanges (eliminates sync effect + extra render)
+  const excludedSections = useMemo(() => {
+    if (!session?.stitched_height) return [];
     const points = [0, ...normalizeCuts(cuts, session.stitched_height), session.stitched_height];
-    const newExcluded: number[] = [];
+    const result: number[] = [];
     for (let i = 0; i < points.length - 1; i++) {
       const y0 = points[i];
       const y1 = points[i + 1];
-      const isExcluded = excludedRanges.some(
-        (r) => y0 >= r.start - 5 && y1 <= r.end + 5
-      );
-      if (isExcluded) {
-        newExcluded.push(i);
+      if (excludedRanges.some((r) => y0 >= r.start - 5 && y1 <= r.end + 5)) {
+        result.push(i);
       }
     }
-    setExcludedSections(newExcluded);
+    return result;
   }, [cuts, excludedRanges, session?.stitched_height]);
 
   const previewZoomRef = useRef(previewZoom);
@@ -379,59 +381,7 @@ export function CropModal({
   }, [previewZoom]);
 
   useEffect(() => {
-    const handleSectionSuggested = (e: Event) => {
-      const detail = (e as CustomEvent<any>).detail;
-      if (!detail || detail.session_id !== session?.session_id) {
-        return;
-      }
-      
-      const splits = detail.suggested_splits || [];
-      if (splits.length > 0) {
-        setCuts((prevCuts) => {
-          const newCuts = new Set(prevCuts);
-          splits.forEach((split: any) => {
-            const splitY = detail.y0 + Math.round(((detail.y1 - detail.y0) * split.split_percent) / 100);
-            if (splitY > 0 && splitY < session.stitched_height) {
-              newCuts.add(splitY);
-            }
-          });
-          return normalizeCuts(Array.from(newCuts), session.stitched_height);
-        });
-      }
 
-      // Xử lý tự động loại bỏ quảng cáo / rác do AI phát hiện cho phân đoạn này
-      if (detail.is_excluded) {
-        setExcludedRanges((prev) => {
-          const exists = prev.some((r) => Math.abs(r.start - detail.y0) < 5 && Math.abs(r.end - detail.y1) < 5);
-          if (exists) return prev;
-          return [...prev, { start: detail.y0, end: detail.y1 }];
-        });
-        setAiExclusions((prev) => {
-          const exists = prev.some((r) => Math.abs(r.start - detail.y0) < 5 && Math.abs(r.end - detail.y1) < 5);
-          if (exists) return prev;
-          return [...prev, { start: detail.y0, end: detail.y1, reason: detail.reason || "quảng cáo / rác" }];
-        });
-      }
-
-      // Tự động cuộn đến vùng vừa được gợi ý xong
-      if (previewScrollRef.current) {
-        const targetScrollTop = detail.y0 * previewScale - 100;
-        previewScrollRef.current.scrollTo({
-          top: Math.max(0, targetScrollTop),
-          behavior: "smooth"
-        });
-      }
-      
-      completedSectionsRef.current.add(detail.index);
-      if (completedSectionsRef.current.size >= oversizedCountRef.current) {
-        setBusyState("idle");
-        setSuggestProgress(null);
-        setPendingAiSections([]);
-        showToast.success("Đã hoàn tất phân tích toàn bộ khúc ảnh bằng AI.");
-      }
-    };
-    
-    window.addEventListener("mkstudio.crop.section_suggested", handleSectionSuggested);
     
     const handleSuggestProgress = (e: Event) => {
       const detail = (e as CustomEvent<any>).detail;
@@ -440,9 +390,27 @@ export function CropModal({
     };
     window.addEventListener("mkstudio.crop.suggest_progress", handleSuggestProgress);
     
+    const handleHeuristicSuggested = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (!detail || detail.session_id !== session?.session_id) return;
+      
+      setSuggestProgress({ current: detail.current, total: detail.total, message: detail.message });
+      
+      if (detail.cuts?.length) {
+        setCuts((prev) => [...new Set([...prev, ...detail.cuts])].sort((a, b) => a - b));
+      }
+      if (detail.excluded_ranges?.length) {
+        setExcludedRanges((prev) => {
+          const set = new Set(prev.map((r) => `${r.start}-${r.end}`));
+          return [...prev, ...detail.excluded_ranges.filter((r: any) => !set.has(`${r.start}-${r.end}`))];
+        });
+      }
+    };
+    window.addEventListener("mkstudio.crop.heuristic_suggested", handleHeuristicSuggested);
+    
     return () => {
-      window.removeEventListener("mkstudio.crop.section_suggested", handleSectionSuggested);
       window.removeEventListener("mkstudio.crop.suggest_progress", handleSuggestProgress);
+      window.removeEventListener("mkstudio.crop.heuristic_suggested", handleHeuristicSuggested);
     };
   }, [session?.session_id, session?.stitched_height]);
 
@@ -551,6 +519,15 @@ export function CropModal({
     return Math.max(PREVIEW_SCALE_MIN, Math.min(raw, PREVIEW_SCALE_MAX));
   }, [previewZoom, session, layoutCanvasW, previewFitWidth]);
 
+  // Memoized cut bands (avoid recomputing contentBandAtStitchedY on every render)
+  const cutBands = useMemo(() => {
+    if (!session?.stitched_height) return [];
+    return normalizeCuts(cuts, session.stitched_height).map((cut) => {
+      const band = contentBandAtStitchedY(cut, fileLayouts, layoutCanvasW);
+      return { cut, left: band.left, width: band.width };
+    });
+  }, [cuts, fileLayouts, layoutCanvasW, session?.stitched_height]);
+
   useEffect(() => {
     const el = previewScrollRef.current;
     if (!el) {
@@ -583,31 +560,23 @@ export function CropModal({
     }));
   }, [cuts, session?.stitched_height]);
 
-  const aiExcludedIndices = useMemo(() => {
-    const indices: number[] = [];
-    sections.forEach((section) => {
-      const match = aiExclusions.some(
-        (e) => section.start >= e.start - 5 && section.end <= e.end + 5
+  // Memoized excluded overlays (avoid splitHorizontalBandsForYRange on every render)
+  const excludedOverlays = useMemo(() => {
+    return sections
+      .filter((section) => excludedSections.includes(section.index))
+      .flatMap((section) =>
+        splitHorizontalBandsForYRange(section.start, section.end, fileLayouts, layoutCanvasW)
+          .map((band, bandIndex) => ({ sectionIndex: section.index, bandIndex, ...band }))
       );
-      if (match) {
-        indices.push(section.index);
-      }
-    });
-    return indices;
-  }, [sections, aiExclusions]);
+  }, [sections, excludedSections, fileLayouts, layoutCanvasW]);
+
+  const aiExcludedIndices = useMemo(() => {
+    return [] as number[];
+  }, [sections]);
 
   const aiReasons = useMemo(() => {
-    const reasons: string[] = [];
-    sections.forEach((section) => {
-      const match = aiExclusions.find(
-        (e) => section.start >= e.start - 5 && section.end <= e.end + 5
-      );
-      if (match) {
-        reasons.push(match.reason);
-      }
-    });
-    return reasons;
-  }, [sections, aiExclusions]);
+    return [] as string[];
+  }, [sections]);
 
   async function handleImportFromFolder() {
     try {
@@ -632,7 +601,6 @@ export function CropModal({
       onSessionRegistered?.(loaded.data.session_id);
       setSession(loaded.data);
       setCuts([]);
-      setExcludedSections([]);
       setExcludedRanges([]);
       setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
       setStep("crop");
@@ -738,8 +706,9 @@ export function CropModal({
       return;
     }
     
-    setAiExclusions([]);
-    setPendingAiSections([]);
+    saveToHistory();
+    setCuts([]);
+    setExcludedRanges([]);
     setBusyState("suggest");
     setSuggestProgress({ current: 0, total: 0, message: "Đang phân tích Heuristic..." });
     setError("");
@@ -754,43 +723,19 @@ export function CropModal({
       const localResult = response.data;
       saveToHistory();
       
-      // 1. Áp dụng ngay đường cắt Heuristic ban đầu cực nhanh
-      const initialCuts = normalizeCuts(localResult.cuts, session.stitched_height);
-      setCuts(initialCuts);
-      // Auto-scroll về đầu ảnh sau khi có cuts
+      // 1. Cuts + Ranges da duoc streaming real-time qua SSE heuristic_suggested
+      // Auto-scroll ve dau anh sau khi co cuts
       if (previewScrollRef.current) {
         previewScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
       }
-      // Translate localResult.excluded_sections to ranges:
-      const points = [0, ...initialCuts, session.stitched_height];
-      const initialRanges = (localResult.excluded_sections || []).map((idx: number) => ({
-        start: points[idx],
-        end: points[idx + 1],
-      })).filter((r: any) => r.start !== undefined && r.end !== undefined);
-      setExcludedRanges(initialRanges);
-      
-      // 2. Tìm các phân đoạn có chiều cao > 1500px cần chia nhỏ bằng AI
-      const oversized: { index: number; y0: number; y1: number }[] = [];
-      for (let i = 0; i < points.length - 1; i++) {
-        const y0 = points[i];
-        const y1 = points[i + 1];
-        const aiThreshold = localResult?.meta?.ai_threshold_px ?? 1500;
-        if (y1 - y0 > aiThreshold) {
-          oversized.push({ index: i, y0, y1 });
-        }
+      // Cap nhat excluded_ranges tu ket qua cuoi (authoritative)
+      if (localResult.excluded_ranges?.length) {
+        setExcludedRanges(localResult.excluded_ranges);
       }
       
-      if (oversized.length === 0) {
-        setBusyState("idle");
-        setSuggestProgress(null);
-        showToast.success("Đã hoàn tất gợi ý bằng Heuristic. Không có ảnh dài cần AI.");
-        return;
-      }
-      
-      setPendingAiSections(oversized);
       setBusyState("idle");
       setSuggestProgress(null);
-      showToast.info(`Hoàn tất Heuristic. Có ${oversized.length} khúc dài chờ AI Vision.`);
+      showToast.success("Đã hoàn tất phân tích Heuristic!");
       
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Gợi ý cắt thất bại.");
@@ -799,36 +744,7 @@ export function CropModal({
     }
   }
 
-  async function handleSuggestVision() {
-    if (!session || pendingAiSections.length === 0) {
-      return;
-    }
-    
-    setBusyState("suggest");
-    setSuggestProgress({ current: 0, total: 0, message: "AI Vision đang xử lý song song..." });
-    setError("");
-    
-    try {
-      oversizedCountRef.current = pendingAiSections.length;
-      completedSectionsRef.current = new Set();
-      
-      showToast.info(`Đang gửi ${pendingAiSections.length} khúc ảnh dài lên AI Vision...`);
-      
-      await fetchJson<ApiResponse<any>>(
-        `/workflows/download-crop/${session.session_id}/suggest-sections-async`,
-        {
-          method: "POST",
-          timeout: 0,
-          body: JSON.stringify({ sections: pendingAiSections }),
-        }
-      );
-      
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "AI Vision thất bại.");
-      setBusyState("idle");
-      setSuggestProgress(null);
-    }
-  }
+  /* AI Vision removed */
 
   async function handleSaveCrop() {
     if (!session) {
@@ -915,6 +831,18 @@ export function CropModal({
       }
     });
   }, [sections, saveToHistory]);
+
+  const handleToggleExclude = useCallback((index: number) => {
+    saveToHistory();
+    toggleExcludedSection(index);
+  }, [saveToHistory, toggleExcludedSection]);
+
+  const handleScrollToSection = useCallback((sectionStart: number) => {
+    const el = previewScrollRef.current;
+    if (el) {
+      el.scrollTop = sectionStart * previewScale;
+    }
+  }, [previewScale]);
 
   /** Chuột phải một lần trên ảnh (chế độ Cắt): bật/tắt loại khúc chứa điểm bấm — giống app cũ, không cần kéo. */
   const handlePreviewContextMenu = useCallback(
@@ -1104,19 +1032,9 @@ export function CropModal({
                   title="Gợi ý cắt nhanh (Heuristic)"
                   aria-label="Gợi ý Heuristic"
                 >
-                  {busyState === 'suggest' && pendingAiSections.length === 0 ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Sparkle weight={iconWeight.regular} size={18} />}
+                  {busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Sparkle weight={iconWeight.regular} size={18} />}
                 </button>
-                <button
-                  type="button"
-                  className="crop-left-toolbar-btn"
-                  style={{ color: pendingAiSections.length > 0 ? 'var(--accent-color, #10b981)' : undefined }}
-                  onClick={() => void handleSuggestVision()}
-                  disabled={busyState !== 'idle' || pendingAiSections.length === 0}
-                  title={pendingAiSections.length > 0 ? `Phân tích AI Vision (${pendingAiSections.length} đoạn)` : "Phân tích AI Vision"}
-                  aria-label="Phân tích AI"
-                >
-                  {busyState === 'suggest' && pendingAiSections.length > 0 ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Robot weight={iconWeight.regular} size={18} />}
-                </button>
+
                 
                 <button
                   type="button"
@@ -1131,54 +1049,6 @@ export function CropModal({
               </aside>
 
               <div className="download-crop-canvas-panel download-crop-crop-focus download-crop-canvas-panel--flush" style={{ position: 'relative' }}>
-                {/* AI progress overlay cao cấp, che phủ mờ nhẹ và có card thông tin tiến trình sang trọng */}
-                {busyState === "suggest" && (
-                  <div className="crop-ai-loading-overlay">
-                    <div className="crop-ai-loading-card">
-                      <div className="crop-ai-loading-icon-container">
-                        <div className="crop-ai-loading-glow" />
-                        <div className="crop-ai-double-ring-spinner">
-                          <div className="ring-outer" />
-                          <div className="ring-inner" />
-                        </div>
-                        {pendingAiSections.length > 0 ? (
-                          <Robot className="crop-ai-loading-sparkle" size={24} weight="fill" />
-                        ) : (
-                          <Sparkle className="crop-ai-loading-sparkle" size={24} weight="fill" />
-                        )}
-                      </div>
-                      
-                      <div className="crop-ai-loading-info">
-                        <span className="crop-ai-loading-title">
-                          {pendingAiSections.length > 0 ? "AI Vision đang xử lý" : "Đang tính toán Heuristic"}
-                        </span>
-                        {suggestProgress ? (
-                          <>
-                            <span className="crop-ai-loading-message">{suggestProgress.message}</span>
-                            <div className="crop-suggest-progress-container">
-                              <div className="crop-suggest-progress-bar-track">
-                                <div 
-                                  className="crop-suggest-progress-bar-fill" 
-                                  style={{ width: suggestProgress.total > 0 ? `${(suggestProgress.current / suggestProgress.total) * 100}%` : '0%' }} 
-                                />
-                              </div>
-                              <span className="crop-suggest-progress-percentage">
-                                {suggestProgress.total > 0 
-                                  ? `${Math.round((suggestProgress.current / suggestProgress.total) * 100)}%` 
-                                  : '0%'}
-                              </span>
-                            </div>
-                            <span className="crop-suggest-progress-counter">
-                              Đã xử lý {suggestProgress.current}/{suggestProgress.total} phân đoạn
-                            </span>
-                          </>
-                        ) : (
-                          <span className="crop-ai-loading-message">Đang khởi tạo tiến trình...</span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
 
                 <div
                   ref={previewScrollRef}
@@ -1212,11 +1082,10 @@ export function CropModal({
                       />
                     ))}
 
-                    {normalizeCuts(cuts, session.stitched_height).map((cut) => {
-                      const band = contentBandAtStitchedY(cut, fileLayouts, layoutCanvasW);
-                      const leftPx = band.left * previewScale;
-                      const widthPx = band.width * previewScale;
+                    {cutBands.map(({ cut, left, width }) => {
                       const hitTop = cut * previewScale - 14;
+                      const leftPx = left * previewScale;
+                      const widthPx = width * previewScale;
                       return (
                         <div
                           key={`cut-${cut}`}
@@ -1242,29 +1111,20 @@ export function CropModal({
                       );
                     })}
 
-                    {sections
-                      .filter((section) => excludedSections.includes(section.index))
-                      .flatMap((section) => {
-                        return splitHorizontalBandsForYRange(
-                          section.start,
-                          section.end,
-                          fileLayouts,
-                          layoutCanvasW,
-                        ).map((band, bandIndex) => (
-                          <div
-                            key={`excluded-${section.index}-${bandIndex}`}
-                            className="download-crop-excluded-overlay"
-                            style={{
-                              top: `${band.top * previewScale}px`,
-                              left: `${band.left * previewScale}px`,
-                              width: `${band.width * previewScale}px`,
-                              height: `${band.height * previewScale}px`,
-                              right: "auto",
-                            }}
-                            aria-hidden="true"
-                          />
-                        ));
-                      })}
+                    {excludedOverlays.map((band) => (
+                      <div
+                        key={`excluded-${band.sectionIndex}-${band.bandIndex}`}
+                        className="download-crop-excluded-overlay"
+                        style={{
+                          top: `${band.top * previewScale}px`,
+                          left: `${band.left * previewScale}px`,
+                          width: `${band.width * previewScale}px`,
+                          height: `${band.height * previewScale}px`,
+                          right: "auto",
+                        }}
+                        aria-hidden="true"
+                      />
+                    ))}
 
 
                   </div>
@@ -1276,13 +1136,9 @@ export function CropModal({
                   excludedSections={excludedSections}
                   aiReasons={aiReasons}
                   aiExcludedIndices={aiExcludedIndices}
-                  onToggleExclude={(index) => { saveToHistory(); toggleExcludedSection(index); }}
-                  onScrollToSection={(sectionStart) => {
-                    const el = previewScrollRef.current;
-                    if (el) {
-                      el.scrollTop = sectionStart * previewScale;
-                    }
-                  }}
+                  isLoadingHeuristic={busyState === "suggest"}
+                  onToggleExclude={handleToggleExclude}
+                  onScrollToSection={handleScrollToSection}
                   previewScale={previewScale}
                 />
 
@@ -1433,4 +1289,6 @@ export function CropModal({
     </>
   );
 }
+
+
 

@@ -161,6 +161,17 @@ export function useEventStream() {
       }
     });
 
+    source.addEventListener("crop:heuristic_suggested", (event) => {
+      try {
+        const payload = JSON.parse((event as MessageEvent).data);
+        window.dispatchEvent(
+          new CustomEvent("mkstudio.crop.heuristic_suggested", { detail: payload }),
+        );
+      } catch (error) {
+        logger.error("Crop heuristic suggested event parse failed", error);
+      }
+    });
+
     source.addEventListener("error", (event) => {
       logger.warn("Event stream error", { eventType: event.type });
     });

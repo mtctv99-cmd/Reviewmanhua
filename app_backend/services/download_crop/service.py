@@ -443,18 +443,35 @@ class DownloadCropService:
         progress_callback = None
         if self._event_hub is not None:
 
-            def _fire_progress(c, t, m):
+            def _fire_progress(c, t, m, chunk_cuts=None, chunk_excluded_ranges=None):
                 try:
                     import json as _json
 
-                    _payload = (
-                        f"event: crop:suggest_progress\ndata: "
-                        + _json.dumps(
-                            {"session_id": session_id, "current": c, "total": t, "message": m},
-                            ensure_ascii=False,
+                    if chunk_cuts is not None:
+                        _payload = (
+                            f"event: crop:heuristic_suggested\ndata: "
+                            + _json.dumps(
+                                {
+                                    "session_id": session_id,
+                                    "current": c,
+                                    "total": t,
+                                    "message": m,
+                                    "cuts": chunk_cuts,
+                                    "excluded_ranges": chunk_excluded_ranges or [],
+                                },
+                                ensure_ascii=False,
+                            )
+                            + "\n\n"
                         )
-                        + "\n\n"
-                    )
+                    else:
+                        _payload = (
+                            f"event: crop:suggest_progress\ndata: "
+                            + _json.dumps(
+                                {"session_id": session_id, "current": c, "total": t, "message": m},
+                                ensure_ascii=False,
+                            )
+                            + "\n\n"
+                        )
                     for _q in list(self._event_hub._subscribers):
                         try:
                             _q.put_nowait(_payload)
@@ -477,87 +494,6 @@ class DownloadCropService:
             stitched_cache=self._stitched_cache,
             progress_callback=progress_callback,
         )
-
-    def suggest_section(self, session_id: str, *, index: int, y0: int, y1: int) -> dict:
-        session = self._read_session(session_id)
-        downloaded_files = session.get("downloaded_files") or []
-        return _suggest.suggest_section(
-            session_id=session_id,
-            downloaded_files=downloaded_files,
-            index=index,
-            y0=y0,
-            y1=y1,
-            stitched_cache=self._stitched_cache,
-        )
-
-    async def suggest_sections_async(self, session_id: str, *, sections: list[dict]) -> dict:
-        """Kích hoạt tác vụ ngầm chạy AI Vision gợi ý điểm cắt cho danh sách các khúc dài."""
-        session = self._read_session(session_id)
-        downloaded_files = session.get("downloaded_files") or []
-
-        import asyncio
-
-        async def _background_suggest():
-            logger.info(
-                "suggest_sections_async:background_start session_id=%s sections=%d",
-                session_id,
-                len(sections),
-            )
-            if not self._event_hub:
-                return
-            try:
-                sem = asyncio.Semaphore(3)
-                completed_count = 0
-                total_count = len(sections)
-
-                async def _process_single_section(sec):
-                    nonlocal completed_count
-                    async with sem:
-                        loop = asyncio.get_running_loop()
-                        from app_backend.services.download_crop import suggest_service as _suggest
-
-                        result = await loop.run_in_executor(
-                            None,
-                            lambda: _suggest.suggest_section(
-                                session_id=session_id,
-                                downloaded_files=downloaded_files,
-                                index=sec["index"],
-                                y0=sec["y0"],
-                                y1=sec["y1"],
-                                stitched_cache=self._stitched_cache,
-                            ),
-                        )
-                        await self._event_hub.publish(
-                            "crop:section_suggested",
-                            {
-                                "session_id": session_id,
-                                "index": sec["index"],
-                                "y0": sec["y0"],
-                                "y1": sec["y1"],
-                                "suggested_splits": result.get("suggested_splits") or [],
-                                "is_excluded": result.get("is_excluded", False),
-                                "reason": result.get("reason", ""),
-                            },
-                        )
-                        completed_count += 1
-                        await self._event_hub.publish(
-                            "crop:suggest_progress",
-                            {
-                                "session_id": session_id,
-                                "current": completed_count,
-                                "total": total_count,
-                                "message": f"Đang gợi ý bằng AI {completed_count}/{total_count}...",
-                            },
-                        )
-
-                await asyncio.gather(*[_process_single_section(sec) for sec in sections])
-            except Exception as e:
-                self._logger.warning("Background suggest splits failed: %s", e)
-
-        asyncio.create_task(_background_suggest())
-        return {"status": "processing", "sections_count": len(sections)}
-
-    # ---- download flow ----
 
     def _profiles_root(self) -> Path:
         return self._store.browser_profiles_dir

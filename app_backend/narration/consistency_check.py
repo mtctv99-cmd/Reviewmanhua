@@ -43,9 +43,7 @@ class ConsistencyChecker:
         self._router = router
         self._profile = profile
 
-    async def check(
-        self, frame_narrations: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    async def check(self, frame_narrations: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Check all narrations for consistency issues.
 
         Args:
@@ -71,9 +69,7 @@ class ConsistencyChecker:
         ]
 
         try:
-            result = await asyncio.to_thread(
-                self._router.complete, messages, profile=self._profile
-            )
+            result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
         except ChatError as exc:
             logger.warning("consistency_check failed: %s", exc)
             return []

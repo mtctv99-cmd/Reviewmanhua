@@ -18,6 +18,7 @@ import {
   Plus,
   Minus,
   Check,
+  Robot,
 } from "@phosphor-icons/react";
 
 import { fetchJson, maximizeDesktopWindow, requireDesktopBridge } from "../../api/client";
@@ -139,12 +140,14 @@ export function CropModal({
   const [previewZoom, setPreviewZoom] = useState(PREVIEW_ZOOM_DEFAULT);
 
   // AI suggest metadata (for section sidebar)
-  const [aiExcludedIndices, setAiExcludedIndices] = useState<number[]>([]);
-  const [aiReasons, setAiReasons] = useState<string[]>([]);
+  const [aiExclusions, setAiExclusions] = useState<Array<{ start: number; end: number; reason: string }>>([]);
+
+
   // AI review panel state
   const [suggestTier, setSuggestTier] = useState<CropSuggestionTier>("balanced");
   const [suggestionResult, setSuggestionResult] = useState<CropSuggestionResult | null>(null);
   const [suggestProgress, setSuggestProgress] = useState<{ current: number; total: number; message: string } | null>(null);
+  const [pendingAiSections, setPendingAiSections] = useState<{ index: number; y0: number; y1: number }[]>([]);
 
   const [finalizeMode, setFinalizeMode] = useState<Exclude<FinalizeMode, "save_downloads_only">>(
     "save_only",
@@ -296,6 +299,7 @@ export function CropModal({
       } else {
         setCuts([]);
       }
+      setAiExclusions([]);
       const draftEx = Array.isArray(draft.excluded_sections) ? draft.excluded_sections.map((x) => Number(x)) : [];
       setExcludedSections(draftEx);
       const points = [0, ...normalizeCuts(draft.cuts || [], h), h];
@@ -338,6 +342,7 @@ export function CropModal({
       setCuts([]);
       setExcludedSections([]);
       setExcludedRanges([]);
+      setAiExclusions([]);
       setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
       setStep("crop");
       setFinalizeMode("save_only");
@@ -401,12 +406,10 @@ export function CropModal({
           if (exists) return prev;
           return [...prev, { start: detail.y0, end: detail.y1 }];
         });
-        setAiExcludedIndices((prev) => {
-          if (prev.includes(detail.index)) return prev;
-          return [...prev, detail.index];
-        });
-        setAiReasons((prev) => {
-          return [...prev, detail.reason || "quảng cáo / rác"];
+        setAiExclusions((prev) => {
+          const exists = prev.some((r) => Math.abs(r.start - detail.y0) < 5 && Math.abs(r.end - detail.y1) < 5);
+          if (exists) return prev;
+          return [...prev, { start: detail.y0, end: detail.y1, reason: detail.reason || "quảng cáo / rác" }];
         });
       }
 
@@ -423,6 +426,7 @@ export function CropModal({
       if (completedSectionsRef.current.size >= oversizedCountRef.current) {
         setBusyState("idle");
         setSuggestProgress(null);
+        setPendingAiSections([]);
         showToast.success("Đã hoàn tất phân tích toàn bộ khúc ảnh bằng AI.");
       }
     };
@@ -579,6 +583,32 @@ export function CropModal({
     }));
   }, [cuts, session?.stitched_height]);
 
+  const aiExcludedIndices = useMemo(() => {
+    const indices: number[] = [];
+    sections.forEach((section) => {
+      const match = aiExclusions.some(
+        (e) => section.start >= e.start - 5 && section.end <= e.end + 5
+      );
+      if (match) {
+        indices.push(section.index);
+      }
+    });
+    return indices;
+  }, [sections, aiExclusions]);
+
+  const aiReasons = useMemo(() => {
+    const reasons: string[] = [];
+    sections.forEach((section) => {
+      const match = aiExclusions.find(
+        (e) => section.start >= e.start - 5 && section.end <= e.end + 5
+      );
+      if (match) {
+        reasons.push(match.reason);
+      }
+    });
+    return reasons;
+  }, [sections, aiExclusions]);
+
   async function handleImportFromFolder() {
     try {
       const pick = await requireDesktopBridge("Nhập ảnh từ thư mục").browseDirectory();
@@ -703,13 +733,15 @@ export function CropModal({
     }
   }
 
-  async function handleSuggestCrop() {
+  async function handleSuggestHeuristic() {
     if (!session) {
       return;
     }
     
+    setAiExclusions([]);
+    setPendingAiSections([]);
     setBusyState("suggest");
-    setSuggestProgress({ current: 0, total: 0, message: "Dang phan tich..." });
+    setSuggestProgress({ current: 0, total: 0, message: "Đang phân tích Heuristic..." });
     setError("");
     setSuccessMessage("");
     
@@ -738,7 +770,6 @@ export function CropModal({
       setExcludedRanges(initialRanges);
       
       // 2. Tìm các phân đoạn có chiều cao > 1500px cần chia nhỏ bằng AI
-      const points = [0, ...initialCuts, session.stitched_height];
       const oversized: { index: number; y0: number; y1: number }[] = [];
       for (let i = 0; i < points.length - 1; i++) {
         const y0 = points[i];
@@ -752,27 +783,48 @@ export function CropModal({
       if (oversized.length === 0) {
         setBusyState("idle");
         setSuggestProgress(null);
-        showToast.success("Đã hoàn tất gợi ý bằng Heuristic.");
+        showToast.success("Đã hoàn tất gợi ý bằng Heuristic. Không có ảnh dài cần AI.");
         return;
       }
       
-      oversizedCountRef.current = oversized.length;
+      setPendingAiSections(oversized);
+      setBusyState("idle");
+      setSuggestProgress(null);
+      showToast.info(`Hoàn tất Heuristic. Có ${oversized.length} khúc dài chờ AI Vision.`);
+      
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Gợi ý cắt thất bại.");
+      setBusyState("idle");
+      setSuggestProgress(null);
+    }
+  }
+
+  async function handleSuggestVision() {
+    if (!session || pendingAiSections.length === 0) {
+      return;
+    }
+    
+    setBusyState("suggest");
+    setSuggestProgress({ current: 0, total: 0, message: "AI Vision đang xử lý song song..." });
+    setError("");
+    
+    try {
+      oversizedCountRef.current = pendingAiSections.length;
       completedSectionsRef.current = new Set();
       
-      showToast.info(`AI đang phân tích song song ${oversized.length} khúc ảnh dài...`);
+      showToast.info(`Đang gửi ${pendingAiSections.length} khúc ảnh dài lên AI Vision...`);
       
-      // 3. Gọi duy nhất 1 API kích hoạt ngầm ở Backend
       await fetchJson<ApiResponse<any>>(
         `/workflows/download-crop/${session.session_id}/suggest-sections-async`,
         {
           method: "POST",
           timeout: 0,
-          body: JSON.stringify({ sections: oversized }),
+          body: JSON.stringify({ sections: pendingAiSections }),
         }
       );
       
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Gợi ý cắt thất bại.");
+      setError(reason instanceof Error ? reason.message : "AI Vision thất bại.");
       setBusyState("idle");
       setSuggestProgress(null);
     }
@@ -1047,12 +1099,23 @@ export function CropModal({
                 <button
                   type="button"
                   className="crop-left-toolbar-btn"
-                  onClick={() => void handleSuggestCrop()}
+                  onClick={() => void handleSuggestHeuristic()}
                   disabled={busyState !== 'idle'}
-                  title="Gợi ý cắt tự động"
-                  aria-label="Gợi ý cắt"
+                  title="Gợi ý cắt nhanh (Heuristic)"
+                  aria-label="Gợi ý Heuristic"
                 >
-                  {busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Sparkle weight={iconWeight.regular} size={18} />}
+                  {busyState === 'suggest' && pendingAiSections.length === 0 ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Sparkle weight={iconWeight.regular} size={18} />}
+                </button>
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  style={{ color: pendingAiSections.length > 0 ? 'var(--accent-color, #10b981)' : undefined }}
+                  onClick={() => void handleSuggestVision()}
+                  disabled={busyState !== 'idle' || pendingAiSections.length === 0}
+                  title={pendingAiSections.length > 0 ? `Phân tích AI Vision (${pendingAiSections.length} đoạn)` : "Phân tích AI Vision"}
+                  aria-label="Phân tích AI"
+                >
+                  {busyState === 'suggest' && pendingAiSections.length > 0 ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Robot weight={iconWeight.regular} size={18} />}
                 </button>
                 
                 <button
@@ -1068,16 +1131,52 @@ export function CropModal({
               </aside>
 
               <div className="download-crop-canvas-panel download-crop-crop-focus download-crop-canvas-panel--flush" style={{ position: 'relative' }}>
-                {/* AI progress spinner nổi ở trung tâm, không chặn chuột, không có chữ */}
+                {/* AI progress overlay cao cấp, che phủ mờ nhẹ và có card thông tin tiến trình sang trọng */}
                 {busyState === "suggest" && (
-                  <div className="crop-ai-floating-spinner-wrap">
-                    <div className="crop-ai-spinner" style={{ width: '38px', height: '38px', borderWidth: '3px', opacity: 0.85 }} />
-                  </div>
-                )}
-                {suggestProgress && busyState === "suggest" && (
-                  <div className="crop-suggest-progress-bar">
-                    <div className="crop-suggest-progress-fill" style={{ width: suggestProgress.total > 0 ? `${(suggestProgress.current / suggestProgress.total) * 100}%` : '0%' }} />
-                    <span className="crop-suggest-progress-label">{suggestProgress.message}</span>
+                  <div className="crop-ai-loading-overlay">
+                    <div className="crop-ai-loading-card">
+                      <div className="crop-ai-loading-icon-container">
+                        <div className="crop-ai-loading-glow" />
+                        <div className="crop-ai-double-ring-spinner">
+                          <div className="ring-outer" />
+                          <div className="ring-inner" />
+                        </div>
+                        {pendingAiSections.length > 0 ? (
+                          <Robot className="crop-ai-loading-sparkle" size={24} weight="fill" />
+                        ) : (
+                          <Sparkle className="crop-ai-loading-sparkle" size={24} weight="fill" />
+                        )}
+                      </div>
+                      
+                      <div className="crop-ai-loading-info">
+                        <span className="crop-ai-loading-title">
+                          {pendingAiSections.length > 0 ? "AI Vision đang xử lý" : "Đang tính toán Heuristic"}
+                        </span>
+                        {suggestProgress ? (
+                          <>
+                            <span className="crop-ai-loading-message">{suggestProgress.message}</span>
+                            <div className="crop-suggest-progress-container">
+                              <div className="crop-suggest-progress-bar-track">
+                                <div 
+                                  className="crop-suggest-progress-bar-fill" 
+                                  style={{ width: suggestProgress.total > 0 ? `${(suggestProgress.current / suggestProgress.total) * 100}%` : '0%' }} 
+                                />
+                              </div>
+                              <span className="crop-suggest-progress-percentage">
+                                {suggestProgress.total > 0 
+                                  ? `${Math.round((suggestProgress.current / suggestProgress.total) * 100)}%` 
+                                  : '0%'}
+                              </span>
+                            </div>
+                            <span className="crop-suggest-progress-counter">
+                              Đã xử lý {suggestProgress.current}/{suggestProgress.total} phân đoạn
+                            </span>
+                          </>
+                        ) : (
+                          <span className="crop-ai-loading-message">Đang khởi tạo tiến trình...</span>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -1334,3 +1433,4 @@ export function CropModal({
     </>
   );
 }
+

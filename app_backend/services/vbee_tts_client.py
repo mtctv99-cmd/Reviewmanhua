@@ -33,18 +33,18 @@ DEFAULT_VBEE_TTS_URL = "https://api.vbee.vn/v1/tts/synthesize"
 
 def _build_request_body(text: str, voice_code: str, url: str = "") -> dict[str, Any]:
     mode = (os.getenv("VBEE_BODY_MODE") or "tts_config").strip().lower()
-    
+
     # Auto-detect custom generic TTS API signature based on custom urls
     is_custom_server = mode == "custom" or "api.vbee.vn" not in url
-    
+
     if is_custom_server:
         # Standard format for self-hosted generic TTS servers
         return {
             "text": text,
             "voice_id": int(voice_code) if voice_code.isdigit() else voice_code,
-            "language": "vi"
+            "language": "vi",
         }
-    
+
     if mode == "flat":
         return {
             "text": text,
@@ -177,7 +177,7 @@ def synthesize_vbee_to_file(text: str, out_path: Path, voice_code: str | None = 
     ).strip() or DEFAULT_VBEE_VOICE_CODE
     body = _build_request_body(text, voice, url)
     headers = _auth_headers()
-    
+
     # Auto-resolve synthesis endpoint if user entered the root / base url or voices url
     if "api.vbee.vn" not in url:
         if "/v1/tts/synthesize" in url:
@@ -223,6 +223,7 @@ def fetch_vbee_voices_from_server(url: str, api_key: str) -> list[dict]:
                 headers["Authorization"] = f"Bearer {api_key}"
 
     import urllib.parse
+
     parsed = urllib.parse.urlparse(url)
     base_url = f"{parsed.scheme}://{parsed.netloc}"
 
@@ -254,7 +255,7 @@ def fetch_vbee_voices_from_server(url: str, api_key: str) -> list[dict]:
 
     data = None
     last_exc = None
-    
+
     for try_url in unique_candidates:
         logger.info("Fetching Vbee/Cloud voices from URL: %s", try_url)
         try:
@@ -267,7 +268,9 @@ def fetch_vbee_voices_from_server(url: str, api_key: str) -> list[dict]:
             last_exc = exc
 
     if data is None:
-        raise ValueError(f"Không thể kết nối đến máy chủ Cloud TTS. Vui lòng kiểm tra lại URL. Lỗi cuối: {last_exc}")
+        raise ValueError(
+            f"Không thể kết nối đến máy chủ Cloud TTS. Vui lòng kiểm tra lại URL. Lỗi cuối: {last_exc}"
+        )
 
     raw_list = []
     if isinstance(data, list):

@@ -542,9 +542,7 @@ class OpenAICompatibleClient:
             else:
                 headers["Authorization"] = f"Bearer {key}"
         if extra_headers:
-            headers.update(
-                {k: v for k, v in extra_headers.items() if str(v or "").strip()}
-            )
+            headers.update({k: v for k, v in extra_headers.items() if str(v or "").strip()})
         return headers
 
     @staticmethod

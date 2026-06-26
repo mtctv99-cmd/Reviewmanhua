@@ -45,7 +45,7 @@ class CharacterBible:
                 disp_name = ""
                 role_lower = str(c.role or "").lower()
                 name_lower = str(c.canonical_name or "").lower()
-                
+
                 if "nam chính" in role_lower or "protagonist" in role_lower:
                     disp_name = "Thanh niên"
                 elif "nữ chính" in role_lower or "heroine" in role_lower:
@@ -70,7 +70,7 @@ class CharacterBible:
                     disp_name = "Cô gái"
                 elif "thiếu gia" in name_lower:
                     disp_name = "Thanh niên"
-                
+
                 if not disp_name and getattr(c, "appearance", None):
                     app_lower = c.appearance.lower()
                     if "tóc đen" in app_lower or "thanh niên" in app_lower:
@@ -79,7 +79,7 @@ class CharacterBible:
                         disp_name = "Ông lão"
                     elif "cô gái" in app_lower or "nữ tử" in app_lower:
                         disp_name = "Cô gái"
-                
+
                 if not disp_name:
                     disp_name = "Nhân vật bí ẩn"
 
@@ -105,7 +105,12 @@ class CharacterBible:
             return
         try:
             from app_backend.core.settings import Settings
-            pipeline = project_service.get_pipeline_settings() if hasattr(project_service, "get_pipeline_settings") else {}
+
+            pipeline = (
+                project_service.get_pipeline_settings()
+                if hasattr(project_service, "get_pipeline_settings")
+                else {}
+            )
             gen = pipeline.get("generator") if isinstance(pipeline, dict) else {}
             bible = gen.get("story_bible") if isinstance(gen, dict) else {}
             policy = bible.get("xung_ho_policy") or {}
@@ -129,7 +134,9 @@ class CharacterBible:
                     )
                     self._entries[entry.character_id] = entry
             if self._entries:
-                logger.info("Loaded %d characters from project settings (legacy)", len(self._entries))
+                logger.info(
+                    "Loaded %d characters from project settings (legacy)", len(self._entries)
+                )
         except Exception as exc:
             logger.warning("Failed to load from project settings: %s", exc)
 
@@ -178,9 +185,7 @@ class CharacterBible:
         if entry and not entry.unlocked:
             entry.unlocked = True
             entry.unlock_frame = frame_index
-            logger.info(
-                "Unlocked '%s' (frame %d)", entry.canonical_name, frame_index
-            )
+            logger.info("Unlocked '%s' (frame %d)", entry.canonical_name, frame_index)
 
     def try_unlock_from_ocr(self, ocr_texts: list[str], frame_index: int) -> list[str]:
         """Scan OCR text for canonical names — auto-unlock if found."""
@@ -222,7 +227,11 @@ class CharacterBible:
         """Build character context block for Vision prompt."""
         lines = ["=== DANH SÁCH NHÂN VẬT TRONG TRUYỆN (BẮT BUỘC ĐỐI CHIẾU ĐỂ GÁN ĐÚNG ID) ==="]
         for entry in self._entries.values():
-            desc = ", ".join(entry.visual_descriptors) if entry.visual_descriptors else "Không có mô tả ngoại hình"
+            desc = (
+                ", ".join(entry.visual_descriptors)
+                if entry.visual_descriptors
+                else "Không có mô tả ngoại hình"
+            )
             aliases_str = f" (tên khác: {', '.join(entry.aliases)})" if entry.aliases else ""
             role_str = f" | Vai trò: {entry.role}" if entry.role else ""
             relation_str = f" | Mối quan hệ: {entry.relationship}" if entry.relationship else ""

@@ -12,6 +12,7 @@ from app_backend.core.story_context_service import StoryContextService
 
 router = APIRouter(prefix="/story", tags=["story"])
 
+
 @router.get("/stories", response_model=ApiResponse)
 def list_stories() -> ApiResponse:
     """Danh sách story arc đã tồn tại trong DB.
@@ -33,6 +34,7 @@ def list_stories() -> ApiResponse:
     ]
     return ApiResponse(data=data)
 
+
 @router.post("/stories", response_model=ApiResponse)
 def create_story(payload: CreateStoryRequest) -> ApiResponse:
     name = (payload.name or "").strip()
@@ -48,6 +50,7 @@ def create_story(payload: CreateStoryRequest) -> ApiResponse:
         }
     )
 
+
 @router.delete("/stories/{story_id}", response_model=ApiResponse)
 def delete_story(story_id: str) -> ApiResponse:
     clean_story_id = (story_id or "").strip()
@@ -59,7 +62,9 @@ def delete_story(story_id: str) -> ApiResponse:
         raise ValueError("Không thể xóa story arc.")
     return ApiResponse(data={"deleted": True, "story_id": clean_story_id})
 
+
 # --- Story Profile ---
+
 
 @router.get("/stories/{story_id}/profile", response_model=ApiResponse)
 def get_story_profile(story_id: str) -> ApiResponse:
@@ -85,6 +90,7 @@ def get_story_profile(story_id: str) -> ApiResponse:
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @router.patch("/stories/{story_id}/profile", response_model=ApiResponse)
 def patch_story_profile(story_id: str, payload: StoryProfilePatch) -> ApiResponse:
     """PATCH story profile fields. Requirements: 17.2"""
@@ -96,7 +102,9 @@ def patch_story_profile(story_id: str, payload: StoryProfilePatch) -> ApiRespons
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 # --- Character Registry ---
+
 
 @router.get("/stories/{story_id}/characters", response_model=ApiResponse)
 def list_characters(story_id: str) -> ApiResponse:
@@ -127,6 +135,7 @@ def list_characters(story_id: str) -> ApiResponse:
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @router.post("/stories/{story_id}/characters", response_model=ApiResponse)
 def create_character(story_id: str, payload: CharacterCreate) -> ApiResponse:
     """POST add character. Requirements: 17.4"""
@@ -140,16 +149,17 @@ def create_character(story_id: str, payload: CharacterCreate) -> ApiResponse:
             role=payload.role,
             appearance_summary=payload.appearance_summary,
             speech_style=payload.speech_style,
-        relationship_notes=payload.relationship_notes,
-        status_notes=payload.status_notes,
-        confidence=payload.confidence,
-        revealed_at_chapter=payload.revealed_at_chapter,
-    )
+            relationship_notes=payload.relationship_notes,
+            status_notes=payload.status_notes,
+            confidence=payload.confidence,
+            revealed_at_chapter=payload.revealed_at_chapter,
+        )
         return ApiResponse(
             data={"character_id": char.character_id, "canonical_name": char.canonical_name}
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.patch("/stories/{story_id}/characters/{character_id}", response_model=ApiResponse)
 def update_character(story_id: str, character_id: str, payload: CharacterPatch) -> ApiResponse:
@@ -173,13 +183,16 @@ def update_character(story_id: str, character_id: str, payload: CharacterPatch) 
             relationship_notes=patch.get("relationship_notes", existing.relationship_notes),
             status_notes=patch.get("status_notes", existing.status_notes),
             confidence=patch.get("confidence", existing.confidence),
-            revealed_at_chapter=patch.get("revealed_at_chapter", getattr(existing, "revealed_at_chapter", 1)),
+            revealed_at_chapter=patch.get(
+                "revealed_at_chapter", getattr(existing, "revealed_at_chapter", 1)
+            ),
         )
         return ApiResponse(data={"updated": True, "character_id": character_id})
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.delete("/stories/{story_id}/characters/{character_id}", response_model=ApiResponse)
 def delete_character(story_id: str, character_id: str) -> ApiResponse:
@@ -195,7 +208,9 @@ def delete_character(story_id: str, character_id: str) -> ApiResponse:
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 # --- Lore Docs ---
+
 
 @router.get("/stories/{story_id}/lore-docs", response_model=ApiResponse)
 def list_lore_docs(story_id: str) -> ApiResponse:
@@ -222,6 +237,7 @@ def list_lore_docs(story_id: str) -> ApiResponse:
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @router.post("/stories/{story_id}/lore-docs", response_model=ApiResponse)
 def create_lore_doc(story_id: str, payload: LoreDocCreate) -> ApiResponse:
     """POST add lore doc. Requirements: 17.8"""
@@ -239,6 +255,7 @@ def create_lore_doc(story_id: str, payload: LoreDocCreate) -> ApiResponse:
         return ApiResponse(data={"doc_id": doc.doc_id})
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.delete("/stories/{story_id}/lore-docs/{doc_id}", response_model=ApiResponse)
 def delete_lore_doc(story_id: str, doc_id: int) -> ApiResponse:

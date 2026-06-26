@@ -285,16 +285,66 @@ def find_whitespace_cut_ys(
     height: int,
     gap_threshold: float = 253.0,
     min_gap_rows: int | None = None,
-    min_cut_distance: int = 36,
+    min_cut_distance: int = 15,
     max_cuts: int = 400,
 ) -> list[int]:
     """Tìm vị trí Y (trung tâm dải trắng dày) để đặt đường cắt ngang."""
     if height <= 2 or not row_means:
         return []
+    bg_type = detect_background_color_type(row_means)
     if min_gap_rows is None:
-        min_gap_rows = max(24, min(96, height // 100))
+        if bg_type == "light":
+            min_gap_rows = max(35, min(80, height // 150))
+        else:
+            min_gap_rows = max(24, min(96, height // 100))
+
+    def bridge_small_holes(is_gap: list[bool], max_hole_len: int = 250) -> list[bool]:
+        """Điền đầy các lỗ False ngắn (nền nhiễu/logo) nằm giữa các khoảng True."""
+        n = len(is_gap)
+        res = list(is_gap)
+        y = 0
+        while y < n:
+            if is_gap[y]:
+                y += 1
+                continue
+            start = y
+            while y < n and not is_gap[y]:
+                y += 1
+            end = y
+            if start > 0 or end < n:
+                run_len = end - start
+                if run_len <= max_hole_len:
+                    hole_means = row_means[start:end]
+                    avg_b = sum(hole_means) / run_len if run_len > 0 else 255.0
+                    # Bong bóng thoại mồ côi có màu rất sáng (> 235.0), KHÔNG lấp!
+                    if avg_b < 235.0:
+                        for i in range(start, end):
+                            res[i] = True
+        return res
+
+    def get_exact_edge(start_y: int, direction: int, is_dark: bool) -> int:
+        """Dò tìm ranh giới chính xác (Edge Boundary) giữa vùng trắng và vùng có nét vẽ."""
+        h = len(row_means)
+        curr = start_y
+        threshold = 20.0 if is_dark else 240.0
+        while 0 < curr < h - 1:
+            nxt = curr + direction
+            if nxt <= 0 or nxt >= h - 1:
+                break
+            val = row_means[curr]
+            nxt_val = row_means[nxt]
+            # Nếu chạm vùng frame (màu tối hơn 240 hoặc sáng hơn 20)
+            if (not is_dark and nxt_val < threshold) or (is_dark and nxt_val > threshold):
+                return curr # Trả về vị trí trắng/đen cuối cùng trước khi vào frame
+            # Nếu độ biến thiên đạo hàm lớn (nét vẽ sắc)
+            if abs(nxt_val - val) > 15.0:
+                return curr
+            curr = nxt
+        return curr
 
     is_gap_light = [rm >= gap_threshold for rm in row_means]
+    is_gap_light = bridge_small_holes(is_gap_light, max_hole_len=250)
+
     cuts_light = []
     y = 0
     while y < height:
@@ -304,18 +354,22 @@ def find_whitespace_cut_ys(
         start = y
         while y < height and is_gap_light[y]:
             y += 1
-        run_len = y - start
+        end = y - 1
+        run_len = end - start + 1
         if run_len >= min_gap_rows:
-            cy = start
-            if 0 < cy < height:
-                cuts_light.append(cy)
+            e_start = get_exact_edge(start, -1, False)
+            e_end = get_exact_edge(end, 1, False)
+            if 0 < e_start < height - 1:
+                cuts_light.append(e_start)
+            if 0 < e_end < height - 1 and abs(e_end - e_start) >= 20:
+                cuts_light.append(e_end)
 
     if cuts_light:
         cuts = cuts_light
     else:
-        bg_type = detect_background_color_type(row_means)
         if bg_type == "dark":
             is_gap_dark = [rm <= 15.0 for rm in row_means]
+            is_gap_dark = bridge_small_holes(is_gap_dark, max_hole_len=250)
             cuts_dark = []
             y = 0
             while y < height:
@@ -325,11 +379,15 @@ def find_whitespace_cut_ys(
                 start = y
                 while y < height and is_gap_dark[y]:
                     y += 1
-                run_len = y - start
+                end = y - 1
+                run_len = end - start + 1
                 if run_len >= min_gap_rows:
-                    cy = start
-                    if 0 < cy < height:
-                        cuts_dark.append(cy)
+                    e_start = get_exact_edge(start, -1, True)
+                    e_end = get_exact_edge(end, 1, True)
+                    if 0 < e_start < height - 1:
+                        cuts_dark.append(e_start)
+                    if 0 < e_end < height - 1 and abs(e_end - e_start) >= 20:
+                        cuts_dark.append(e_end)
             cuts = cuts_dark
         else:
             cuts = []
@@ -357,12 +415,67 @@ def _best_split_y_in_range(
     min_edge: int,
     bg_type: str = "light",
 ) -> int:
-    """Chọn Y trong (y0,y1) ưu tiên khoảng trống (sáng với nền sáng, tối với nền tối)."""
+    """Chọn Y trong (y0,y1) ưu tiên khoảng trống lớn và phạt nặng khoảng trống quá hẹp."""
     h = len(row_means)
     lo = max(y0 + min_edge, 0)
     hi = min(y1 - min_edge, h - 1)
     if lo >= hi:
         return (y0 + y1) // 2
+
+    # Ngưỡng xác định gap
+    threshold = 246.0 if bg_type == "light" else 20.0
+
+    def is_gap(val: float) -> bool:
+        return val >= threshold if bg_type == "light" else val <= threshold
+
+    # Quét tìm các gap liên tục trong [lo, hi]
+    gaps = []
+    in_gap = False
+    gap_start = -1
+    for y in range(lo, hi + 1):
+        val = row_means[y]
+        if is_gap(val):
+            if not in_gap:
+                in_gap = True
+                gap_start = y
+        else:
+            if in_gap:
+                gaps.append((gap_start, y - 1))
+                in_gap = False
+    if in_gap:
+        gaps.append((gap_start, hi))
+
+    if gaps:
+        best_score = -999999.0
+        best_y = (y0 + y1) // 2
+        for start, end in gaps:
+            L = end - start + 1
+            # Tính điểm cho gap dựa trên chiều dài
+            if L >= 80:
+                score = L + 10000.0
+            elif L >= 60:
+                score = L + 5000.0
+            elif L >= 30:
+                score = L + 1000.0
+            else:
+                score = float(L)
+
+            # Ưu tiên gap ở gần giữa phân đoạn hơn một chút để tránh cắt lệch quá
+            mid = (start + end) // 2
+            center = (y0 + y1) // 2
+            dist_penalty = abs(mid - center) * 0.1
+            score -= dist_penalty
+
+            if score > best_score:
+                best_score = score
+                best_y = mid
+        return best_y
+
+    # Fallback: tìm điểm sáng nhất (hoặc tối nhất) nếu không có gap đạt ngưỡng
+    vals = row_means[lo : hi + 1]
+    if vals and (max(vals) - min(vals) < 5.0):
+        return (y0 + y1) // 2
+
     best_y = lo
     if bg_type == "dark":
         best_v = 999.0
@@ -371,8 +484,6 @@ def _best_split_y_in_range(
             if rm < best_v:
                 best_v = rm
                 best_y = y
-        if best_v <= 15.0:
-            return best_y
     else:
         best_v = -1.0
         for y in range(lo, hi + 1):
@@ -380,13 +491,11 @@ def _best_split_y_in_range(
             if rm > best_v:
                 best_v = rm
                 best_y = y
-        if best_v >= 246.0:
-            return best_y
-    return (y0 + y1) // 2
+    return best_y
 
 
-def merge_short_segments(cuts: list[int], height: int, min_section_px: int) -> list[int]:
-    """Bỏ đường cắt giữa các khúc quá ngắn (gộp lại)."""
+def merge_short_segments(cuts: list[int], height: int, min_section_px: int, row_means: list[float] = None) -> list[int]:
+    """Bỏ đường cắt giữa các khúc quá ngắn (gộp lại), nhưng bảo vệ phân đoạn màu sáng (rác/bong bóng)."""
     if min_section_px <= 0 or height <= 2:
         return cuts
     pts = [0] + sorted({int(c) for c in cuts if 0 < c < height}) + [height]
@@ -396,9 +505,17 @@ def merge_short_segments(cuts: list[int], height: int, min_section_px: int) -> l
         changed = False
         for i in range(len(pts) - 1):
             if pts[i + 1] - pts[i] < min_section_px and len(pts) > 2:
-                pts.pop(i + 1)
-                changed = True
-                break
+                can_merge = True
+                if row_means is not None:
+                    seg = row_means[pts[i]:pts[i+1]]
+                    if seg:
+                        avg_b = sum(seg) / len(seg)
+                        if avg_b >= 235.0:
+                            can_merge = False
+                if can_merge:
+                    pts.pop(i + 1)
+                    changed = True
+                    break
         if not changed:
             break
     return [pts[i] for i in range(1, len(pts) - 1)]
@@ -451,25 +568,12 @@ def enforce_section_constraints(
     if max_h <= min_h:
         max_h = min_h + 100
 
-    merged = merge_short_segments(list(cuts), height, min_h)
+    merged = merge_short_segments(list(cuts), height, min_h, row_means)
     split = split_long_segments(merged, height, row_means, max_h)
-    split = merge_short_segments(split, height, min_h)
+    split = merge_short_segments(split, height, min_h, row_means)
 
-    # Tự động gộp các dải bong bóng thoại mồ côi (độ sáng trung bình rất cao trên nền sáng)
-    bg_type = detect_background_color_type(row_means)
-    if bg_type == "light":
-        pts = [0] + sorted(split) + [height]
-        final_pts = [0]
-        for idx in range(len(pts) - 1):
-            y0, y1 = pts[idx], pts[idx + 1]
-            seg_means = row_means[y0:y1]
-            avg_brightness = sum(seg_means) / len(seg_means) if seg_means else 255.0
-
-            # Gộp bong bóng thoại mồ côi vào phân đoạn tiếp theo
-            if avg_brightness > 251.5 and idx < len(pts) - 2:
-                continue
-            final_pts.append(y1)
-        split = [final_pts[i] for i in range(1, len(final_pts) - 1)]
+    meta = {"min_section_px": min_h, "max_section_px": max_h}
+    return split, meta
 
     meta = {"min_section_px": min_h, "max_section_px": max_h}
     return split, meta
@@ -777,7 +881,6 @@ def suggest_splits_via_vision(
         return {"suggested_splits": [], "is_excluded": False, "reason": ""}
     import base64
     import io
-    import json
     import logging
 
     logger = logging.getLogger("MKStudio.DownloadCrop.Suggest.Splits")

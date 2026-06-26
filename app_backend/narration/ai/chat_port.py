@@ -52,16 +52,13 @@ class ChatPort(Protocol):
 
     name: str
 
-    def complete(self, messages: list[ChatMessage], *, profile: "CallProfile") -> ChatResult:
-        ...
+    def complete(self, messages: list[ChatMessage], *, profile: "CallProfile") -> ChatResult: ...
 
     @property
-    def supports_images(self) -> bool:
-        ...
+    def supports_images(self) -> bool: ...
 
     @property
-    def max_images_per_call(self) -> int:
-        ...
+    def max_images_per_call(self) -> int: ...
 
 
 # Re-export to avoid a circular import at type-check time; CallProfile lives

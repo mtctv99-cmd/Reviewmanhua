@@ -21,6 +21,7 @@ from app_backend.story_brain.models import CharacterCard
 
 logger = logging.getLogger("MKStudio.StoryBrain.Store")
 
+
 class StoryBrainStore:
     """High-level facade cho story context. Mọi UI/agent đụng vào DB
     qua đây thay vì gọi StoryContextService trực tiếp."""
@@ -43,20 +44,24 @@ class StoryBrainStore:
             bindings = self._svc.count_project_bindings_for_story(s.story_id)
             chars = len(self._svc.adapter.get_characters(s.story_id))
             try:
-                docs = self._svc.adapter.count_memory_docs(s.story_id) if hasattr(
-                    self._svc.adapter, "count_memory_docs"
-                ) else 0
+                docs = (
+                    self._svc.adapter.count_memory_docs(s.story_id)
+                    if hasattr(self._svc.adapter, "count_memory_docs")
+                    else 0
+                )
             except Exception:
                 docs = 0
             if bindings == 0 and chars == 0 and docs == 0:
                 continue
-            out.append({
-                "id": s.story_id,
-                "name": s.story_name,
-                "bindings": bindings,
-                "characters": chars,
-                "memory_docs": docs,
-            })
+            out.append(
+                {
+                    "id": s.story_id,
+                    "name": s.story_name,
+                    "bindings": bindings,
+                    "characters": chars,
+                    "memory_docs": docs,
+                }
+            )
         return out
 
     def list_characters(self, story_id: str) -> list[CharacterCard]:
@@ -68,17 +73,19 @@ class StoryBrainStore:
                     aliases_raw = json.loads(aliases_raw)
                 except (json.JSONDecodeError, ValueError):
                     aliases_raw = [aliases_raw] if aliases_raw.strip() else []
-            out.append(CharacterCard(
-                character_id=c.character_id,
-                canonical_name=c.canonical_name,
-                aliases=tuple(str(a) for a in aliases_raw if a),
-                role=c.role or "",
-                appearance=c.appearance_summary or "",
-                speech_style=c.speech_style or "",
-                relationship_notes=c.relationship_notes or "",
-                status_notes=c.status_notes or "",
-                confidence=float(c.confidence or 1.0),
-            ))
+            out.append(
+                CharacterCard(
+                    character_id=c.character_id,
+                    canonical_name=c.canonical_name,
+                    aliases=tuple(str(a) for a in aliases_raw if a),
+                    role=c.role or "",
+                    appearance=c.appearance_summary or "",
+                    speech_style=c.speech_style or "",
+                    relationship_notes=c.relationship_notes or "",
+                    status_notes=c.status_notes or "",
+                    confidence=float(c.confidence or 1.0),
+                )
+            )
         return out
 
     def upsert_character(
@@ -132,7 +139,11 @@ class StoryBrainStore:
     # ------------------------------------------------------------------
 
     def set_chapter_summary(
-        self, *, project_uid: str, story_id: str, chapter_index: int,
+        self,
+        *,
+        project_uid: str,
+        story_id: str,
+        chapter_index: int,
         rolling_summary: str,
     ) -> str:
         """Ghi rolling_summary cho 1 chapter. Tự ensure_chapter nếu chưa có."""

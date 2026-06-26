@@ -1,6 +1,7 @@
 # CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+For an interactive visual walkthrough of codebase architecture and workflows, read [ARCHITECTURE.md](file:///d:/MK%20Studio%20v1%20-%20Copy/ARCHITECTURE.md) first.
 
 ## Codex Integration
 

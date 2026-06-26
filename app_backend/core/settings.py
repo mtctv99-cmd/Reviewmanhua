@@ -98,46 +98,55 @@ class Settings:
     @staticmethod
     def _default_ai_settings() -> dict:
         from app_backend.core.settings_ai import _default_ai_settings
+
         return _default_ai_settings()
 
     @staticmethod
     def _coerce_bool(value, default=True):
         from app_backend.core.settings_ai import _coerce_bool
+
         return _coerce_bool(value, default)
 
     @staticmethod
     def _clamp_reviewer_max_chars(val):
         from app_backend.core.settings_ai import _clamp_reviewer_max_chars
+
         return _clamp_reviewer_max_chars(val)
 
     @staticmethod
     def _normalize_memory_rag(value: dict | None) -> dict:
         from app_backend.core.settings_ai import _normalize_memory_rag
+
         return _normalize_memory_rag(Settings, value)
 
     @staticmethod
     def _normalize_narration_pipeline(value: dict | None) -> dict:
         from app_backend.core.settings_ai import _normalize_narration_pipeline
+
         return _normalize_narration_pipeline(Settings, value)
 
     @staticmethod
     def _migrate_ai_settings_from_previous_schema(ai_settings: dict) -> dict:
         from app_backend.core.settings_ai import _migrate_ai_settings_from_previous_schema
+
         return _migrate_ai_settings_from_previous_schema(Settings, ai_settings)
 
     @staticmethod
     def _normalize_ai_settings(ai_settings: dict | None) -> dict:
         from app_backend.core.settings_ai import _normalize_ai_settings
+
         return _normalize_ai_settings(Settings, ai_settings)
 
     @staticmethod
     def load_ai_settings() -> dict:
         from app_backend.core.settings_ai import load_ai_settings
+
         return load_ai_settings(Settings)
 
     @staticmethod
     def save_ai_settings(ai_settings: dict):
         from app_backend.core.settings_ai import save_ai_settings
+
         save_ai_settings(Settings, ai_settings)
 
     @staticmethod
@@ -145,16 +154,19 @@ class Settings:
         ai_settings: dict, copilot_accounts: list[dict] | None
     ):
         from app_backend.core.settings_ai import save_ai_settings_and_copilot_accounts
+
         save_ai_settings_and_copilot_accounts(Settings, ai_settings, copilot_accounts)
 
     @staticmethod
     def _build_preset_models(settings: dict) -> dict:
         from app_backend.core.settings_ai import _build_preset_models
+
         return _build_preset_models(Settings, settings)
 
     @staticmethod
     def resolve_ai_runtime() -> dict:
         from app_backend.core.settings_ai import resolve_ai_runtime
+
         return resolve_ai_runtime(Settings)
 
     # --- Copilot Accounts Delegation ---
@@ -162,21 +174,25 @@ class Settings:
     @staticmethod
     def _coerce_copilot_account(raw: dict) -> dict | None:
         from app_backend.core.settings_copilot import coerce_copilot_account
+
         return coerce_copilot_account(raw)
 
     @staticmethod
     def load_copilot_accounts() -> list[dict]:
         from app_backend.core.settings_copilot import load_copilot_accounts
+
         return load_copilot_accounts(Settings)
 
     @staticmethod
     def save_copilot_accounts(accounts: list[dict]) -> list[dict]:
         from app_backend.core.settings_copilot import save_copilot_accounts
+
         return save_copilot_accounts(Settings, accounts)
 
     @staticmethod
     def list_copilot_accounts_public() -> list[dict]:
         from app_backend.core.settings_copilot import list_copilot_accounts_public
+
         return list_copilot_accounts_public(Settings)
 
     # --- Window, App Mode, and Recent Files ---
@@ -234,6 +250,7 @@ class Settings:
     @staticmethod
     def load_vbee_tts() -> dict:
         from app_backend.core.settings_tts import load_vbee_tts
+
         return load_vbee_tts(Settings)
 
     @staticmethod
@@ -245,6 +262,7 @@ class Settings:
         keep_key_if_empty: bool = True,
     ) -> dict:
         from app_backend.core.settings_tts import save_vbee_tts
+
         return save_vbee_tts(
             Settings,
             url=url,
@@ -256,21 +274,25 @@ class Settings:
     @staticmethod
     def _clamp_omnivoice_num_step(value, default: int = 32) -> int:
         from app_backend.core.settings_tts import _clamp_omnivoice_num_step
+
         return _clamp_omnivoice_num_step(value, default)
 
     @staticmethod
     def _clamp_omnivoice_guidance(value, default: float = 2.0) -> float:
         from app_backend.core.settings_tts import _clamp_omnivoice_guidance
+
         return _clamp_omnivoice_guidance(value, default)
 
     @staticmethod
     def _default_tts_tool_defaults() -> dict:
         from app_backend.core.settings_tts import _default_tts_tool_defaults
+
         return _default_tts_tool_defaults()
 
     @staticmethod
     def load_tts_tool_defaults() -> dict:
         from app_backend.core.settings_tts import load_tts_tool_defaults
+
         return load_tts_tool_defaults(Settings)
 
     @staticmethod
@@ -285,6 +307,7 @@ class Settings:
         omnivoice_guidance_scale=None,
     ) -> dict:
         from app_backend.core.settings_tts import save_tts_tool_defaults
+
         return save_tts_tool_defaults(
             Settings,
             engine,
@@ -301,11 +324,13 @@ class Settings:
     @staticmethod
     def _default_render_tool_defaults() -> dict:
         from app_backend.core.settings_render import _default_render_tool_defaults
+
         return _default_render_tool_defaults()
 
     @staticmethod
     def load_render_tool_defaults() -> dict:
         from app_backend.core.settings_render import load_render_tool_defaults
+
         return load_render_tool_defaults(Settings)
 
     @staticmethod
@@ -320,6 +345,7 @@ class Settings:
         auto_zoom_enabled: bool = True,
     ) -> dict:
         from app_backend.core.settings_render import save_render_tool_defaults
+
         return save_render_tool_defaults(
             Settings,
             logo_enabled=logo_enabled,
@@ -334,19 +360,23 @@ class Settings:
     @staticmethod
     def _default_render_profile() -> dict:
         from app_backend.core.settings_render import _default_render_profile
+
         return _default_render_profile(Settings)
 
     @staticmethod
     def _migrate_render_profile_from_legacy() -> dict:
         from app_backend.core.settings_render import _migrate_render_profile_from_legacy
+
         return _migrate_render_profile_from_legacy(Settings)
 
     @staticmethod
     def load_render_profile() -> dict:
         from app_backend.core.settings_render import load_render_profile
+
         return load_render_profile(Settings)
 
     @staticmethod
     def save_render_profile(payload: dict) -> dict:
         from app_backend.core.settings_render import save_render_profile
+
         return save_render_profile(Settings, payload)

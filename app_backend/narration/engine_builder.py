@@ -99,6 +99,7 @@ def build_pipeline(
 
     if story_context_service is None:
         from app_backend.core.story_context_service import StoryContextService
+
         story_context_service = StoryContextService.get_instance()
 
     story_id = _load_story_id(project_service)

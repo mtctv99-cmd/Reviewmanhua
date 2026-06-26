@@ -14,9 +14,9 @@ from typing import Any
 
 from app_backend.events.hub import EventHub
 from app_backend.narration.engine_builder import build_chat_router, build_pipeline
+from app_backend.narration.models import FrameRef
 from app_backend.story_brain.builder import WikiBuilder
 from app_backend.story_brain.store import StoryBrainStore
-from app_backend.narration.models import FrameRef
 
 logger = logging.getLogger("MKStudio.NarrationPipelineService")
 
@@ -71,9 +71,7 @@ class NarrationPipelineService:
         on_progress: Any | None = None,
     ) -> dict:
         full_rerun_from_start = force and start_frame_index == 0
-        if full_rerun_from_start and hasattr(
-            self._project_service, "clear_generated_frame_texts"
-        ):
+        if full_rerun_from_start and hasattr(self._project_service, "clear_generated_frame_texts"):
             self._project_service.clear_generated_frame_texts(0)
 
         pipeline = build_pipeline(
@@ -129,17 +127,22 @@ class NarrationPipelineService:
         status = "cancelled" if cancelled and len(results) < len(frames) else "completed"
 
         # Story Brain: WikiBuilder consolidate sau run
+        wiki_error = None
         if status == "completed" and results:
             try:
-                story_ctx = getattr(self._project_service.manager, "get_story_context", lambda: {})()
+                story_ctx = getattr(
+                    self._project_service.manager, "get_story_context", lambda: {}
+                )()
                 story_id = str((story_ctx or {}).get("story_id") or "").strip()
                 if story_id:
                     from app_backend.core.story_context_service import StoryContextService
+
                     svc = StoryContextService.get_instance()
                     store = StoryBrainStore(svc)
                     router = build_chat_router(project_dir=self._get_project_dir())
-                    from app_backend.narration.ai.settings_resolver import resolve_call_profiles
                     from app_backend.core.settings import Settings
+                    from app_backend.narration.ai.settings_resolver import resolve_call_profiles
+
                     profiles = resolve_call_profiles(Settings.load_ai_settings())
                     builder = WikiBuilder(store, router=router, profile=profiles.get("writer"))
                     project_uid = self._project_service.manager.get_project_uid()
@@ -152,8 +155,14 @@ class NarrationPipelineService:
                     logger.info("narration_pipeline.wiki_consolidate result=%s", consolidation)
             except Exception as exc:
                 logger.warning("narration_pipeline.wiki_consolidate_failed: %s", exc)
+                wiki_error = str(exc)
 
-        return {"status": status, "total_frames": len(frames), "narrations": narrations}
+        return {
+            "status": status,
+            "total_frames": len(frames),
+            "narrations": narrations,
+            "wiki_error": wiki_error,
+        }
 
     async def run_batch(
         self,

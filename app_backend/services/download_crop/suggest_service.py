@@ -94,7 +94,6 @@ def _dedupe_overlap(
     return [c for c in cuts if not (overlap_y_start <= c < overlap_y_end)]
 
 
-
 def _refine_gaps_and_find_exclusions(
     cuts: list[int],
     row_means: list[float],
@@ -103,14 +102,16 @@ def _refine_gaps_and_find_exclusions(
     """
     1. Co viền sát khoảng trắng (edge-cut): thay thế các đường cắt đơn lẻ ở giữa khoảng trắng
        bằng 2 đường cắt ôm sát hai bên (bắt đầu khoảng trắng và kết thúc khoảng trắng).
+       Bổ sung thêm khoảng đệm an toàn (safety padding) để tránh cắt lẹm vào nội dung vẽ hoặc viền bóng thoại.
     2. Tự động nhận diện các phân đoạn khoảng trắng hoặc phân đoạn trống để đưa vào danh sách loại bỏ (excluded).
     """
     from app_backend.services.crop_ai_suggest import detect_background_color_type
+
     if not row_means or height <= 2:
         return cuts, []
 
     bg_type = detect_background_color_type(row_means)
-    is_light = (bg_type == "light")
+    is_light = bg_type == "light"
     threshold = 253.0 if is_light else 15.0
 
     def is_gap_row(y: int) -> bool:
@@ -120,6 +121,7 @@ def _refine_gaps_and_find_exclusions(
         return val >= threshold if is_light else val <= threshold
 
     refined_cuts = set()
+    padding = 10  # Khoảng đệm an toàn bằng pixel để tránh chém sát nét vẽ/chữ
     for c in cuts:
         if is_gap_row(c):
             # Tìm biên của khoảng trắng liên tục chứa điểm c
@@ -129,15 +131,25 @@ def _refine_gaps_and_find_exclusions(
             end_y = c
             while end_y < height and is_gap_row(end_y):
                 end_y += 1
-            
-            # Nếu khoảng trắng đủ lớn (ví dụ >= 16px), tạo 2 đường cắt ôm sát
-            if end_y - start_y >= 16:
-                if 0 < start_y < height:
-                    refined_cuts.add(start_y)
-                if 0 < end_y < height:
-                    refined_cuts.add(end_y)
+
+            # Nếu khoảng trắng đủ lớn, tạo 2 đường cắt ôm sát với khoảng đệm an toàn
+            if end_y - start_y >= 2 * padding + 8:
+                if 0 < start_y + padding < height:
+                    refined_cuts.add(start_y + padding)
+                if 0 < end_y - padding < height:
+                    refined_cuts.add(end_y - padding)
+            elif end_y - start_y >= 16:
+                # Khoảng trắng từ 16px đến 28px, co padding lại để tránh đè nhau
+                small_pad = max(4, (end_y - start_y - 8) // 2)
+                if 0 < start_y + small_pad < height:
+                    refined_cuts.add(start_y + small_pad)
+                if 0 < end_y - small_pad < height:
+                    refined_cuts.add(end_y - small_pad)
             else:
-                refined_cuts.add(c)
+                # Nếu khoảng trắng quá hẹp, đặt đường cắt ở chính giữa
+                mid_y = (start_y + end_y) // 2
+                if 0 < mid_y < height:
+                    refined_cuts.add(mid_y)
         else:
             refined_cuts.add(c)
 
@@ -151,13 +163,35 @@ def _refine_gaps_and_find_exclusions(
         seg_rows = row_means[y0:y1]
         if seg_rows:
             avg_val = sum(seg_rows) / len(seg_rows)
+            is_excluded = False
             # Điều kiện loại bỏ phân đoạn trống hoặc khoảng trắng:
-            if is_light:
-                if avg_val >= 253.0:
-                    excluded_sections.append(i)
+            # 1. Phân đoạn quá ngắn (< 200px) thì loại bỏ luôn (rác, logo vụn, mảng sót).
+            # 2. Khoảng trắng/tối hoàn toàn thuần khiết (kiểm tra cực trị min/max để bảo vệ bong bóng thoại)
+            # 3. Hoặc khoảng trắng/tối chứa watermark/logo quảng cáo (tỷ lệ điểm trắng/tối rất cao và trung bình cực cao)
+            # 4. Hoặc phân đoạn ngắn (< 600px) chứa logo/watermark rác có mật độ màu nền cao
+            if len(seg_rows) < 200:
+                is_excluded = True
+            elif is_light:
+                white_rows = sum(1 for r in seg_rows if r >= 253.0)
+                white_ratio = white_rows / len(seg_rows)
+                if (avg_val >= 254.5 and min(seg_rows) >= 252.0):
+                    is_excluded = True
+                elif (white_ratio >= 0.80 and avg_val >= 250.0):
+                    is_excluded = True
+                elif (len(seg_rows) < 600 and white_ratio >= 0.60 and avg_val >= 240.0):
+                    is_excluded = True
             else:
-                if avg_val <= 15.0:
-                    excluded_sections.append(i)
+                dark_rows = sum(1 for r in seg_rows if r <= 15.0)
+                dark_ratio = dark_rows / len(seg_rows)
+                if (avg_val <= 12.0 and max(seg_rows) <= 18.0):
+                    is_excluded = True
+                elif (dark_ratio >= 0.80 and avg_val <= 18.0):
+                    is_excluded = True
+                elif (len(seg_rows) < 600 and dark_ratio >= 0.60 and avg_val <= 25.0):
+                    is_excluded = True
+
+            if is_excluded:
+                excluded_sections.append(i)
 
     return final_cuts, excluded_sections
 
@@ -183,67 +217,28 @@ def suggest_crop(
 
     n_files = len(downloaded_files)
     total_height = sum(int(f.get("height") or 0) for f in downloaded_files)
-    all_row_means: list[float] = []
-    all_cuts: list[int] = []
+    all_row_means = LazyStitchedImage(downloaded_files).compute_row_means_gray()
 
-    step = BATCH_SIZE - OVERLAP_FILES
-    if step < 1:
-        step = BATCH_SIZE
+    # Quét khoảng trắng trực tiếp trên toàn bộ all_row_means của session
+    if progress_callback:
+        progress_callback(n_files // 2, n_files, "Đang phân tích dải sáng...")
 
-    prev_overlap_height = 0
-    batch_count = 0
+    all_cuts = find_whitespace_cut_ys(
+        all_row_means,
+        height=total_height,
+        gap_threshold=253.0,
+    )
 
-    for start_idx in range(0, n_files, step):
-        chunk = downloaded_files[start_idx : start_idx + BATCH_SIZE]
-        if not chunk:
-            break
-
-        world_offset = sum(int(f.get("height") or 0) for f in downloaded_files[:start_idx])
-
-        chunk_cuts, chunk_row_means, chunk_height = _process_single_batch(
-            chunk,
-            world_offset,
-            gap_threshold=253.0,
-            min_gap_rows=24,
-        )
-
-        if batch_count > 0:
-            overlap_height = prev_overlap_height
-            chunk_cuts = _dedupe_overlap(
-                chunk_cuts,
-                world_offset,
-                world_offset + overlap_height,
-            )
-
-        all_cuts.extend(chunk_cuts)
-        all_row_means.extend(chunk_row_means)
-        batch_count += 1
-
-        prev_overlap_height = sum(int(f.get("height") or 0) for f in chunk[-OVERLAP_FILES:])
-
-        logger.info(
-            "suggest_crop:batch_done batch=%d start_idx=%d batch_files=%d cuts_found=%d total_cuts=%d",
-            batch_count,
-            start_idx,
-            len(chunk),
-            len(chunk_cuts),
-            len(all_cuts),
-        )
-        if progress_callback:
-            done_files = min(start_idx + BATCH_SIZE, n_files)
-            progress_callback(
-                done_files,
-                n_files,
-                f"Dang phan tich anh {done_files}/{n_files}...",
-            )
+    if progress_callback:
+        progress_callback(n_files, n_files, "Đang chuẩn hóa phân đoạn...")
 
     logger.info(
-        "suggest_crop:done session=%s total_cuts=%d section_count=%d total_height=%d",
+        "suggest_crop:global_whitespace_done session=%s total_cuts=%d total_height=%d",
         session_id,
         len(all_cuts),
-        int(len([x for x in all_cuts if 0 < x < total_height]) + 1) if all_cuts else 1,
         total_height,
     )
+
     # Global final enforce
     all_cuts = sorted(set(all_cuts))
     all_cuts, constraint_meta = enforce_section_constraints(

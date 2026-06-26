@@ -23,7 +23,6 @@ def test_vision_context_hint_is_rendered_as_json_fence():
     assert "'locked': True" not in rendered
 
 
-
 def test_openai_client_init():
     """Test OpenAI client initialization."""
     from app_backend.adapters.ai.openai_compatible_adapter import OpenAICompatibleClient

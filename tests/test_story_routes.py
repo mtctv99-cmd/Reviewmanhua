@@ -5,6 +5,7 @@ import pytest
 from app_backend.core.adapters.story_db import StoryContextSQLiteAdapter
 from app_backend.core.story_context_service import StoryContextService
 
+
 def test_story_stories_empty_when_db_fresh(client, tmp_path, monkeypatch):
     """Logic mới: DB trống → trả mảng rỗng (không auto-tạo default).
 
@@ -25,6 +26,7 @@ def test_story_stories_empty_when_db_fresh(client, tmp_path, monkeypatch):
     data = body.get("data")
     assert isinstance(data, list)
     assert data == []
+
 
 def test_story_create_and_list(client, tmp_path, monkeypatch):
     db_path = tmp_path / "story_context.db"
@@ -49,6 +51,7 @@ def test_story_create_and_list(client, tmp_path, monkeypatch):
     items = r2.json().get("data") or []
     ids = [x["id"] for x in items]
     assert rid in ids
+
 
 def test_update_current_project_story_context(client, tmp_path, monkeypatch):
     db_path = tmp_path / "story_context.db"
@@ -80,6 +83,7 @@ def test_update_current_project_story_context(client, tmp_path, monkeypatch):
     assert body["data"]["story"]["story_id"] == story_id
     assert body["data"]["story"]["story_name"] == "Context Switch Arc"
 
+
 def test_story_delete_rejected_when_bound(client, tmp_path, monkeypatch):
     db_path = tmp_path / "story_context.db"
     monkeypatch.setattr(
@@ -103,6 +107,7 @@ def test_story_delete_rejected_when_bound(client, tmp_path, monkeypatch):
     delete_res = client.delete(f"/story/stories/{story_id}")
     assert delete_res.status_code == 400
     assert "đang được dùng" in delete_res.json()["error"]
+
 
 def test_story_delete_succeeds_when_unbound(client, tmp_path, monkeypatch):
     db_path = tmp_path / "story_context.db"

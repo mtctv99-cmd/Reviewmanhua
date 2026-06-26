@@ -246,15 +246,11 @@ def _normalize_ai_settings(S: type[Settings], ai_settings: dict | None) -> dict:
                     return value
         return "" if saw_key else fallback
 
-    main_model_val = _resolve_model_field(
-        "main_model", fallback=defaults["models"]["main_model"]
-    )
+    main_model_val = _resolve_model_field("main_model", fallback=defaults["models"]["main_model"])
     embedding_out = canonicalize_local_embedding_field(
         _resolve_model_field("embedding", fallback=defaults["models"]["embedding"])
     )
-    crop_model_val = _resolve_model_field(
-        "crop_model", fallback=defaults["models"]["crop_model"]
-    )
+    crop_model_val = _resolve_model_field("crop_model", fallback=defaults["models"]["crop_model"])
 
     return {
         "provider": "openai_compatible",
@@ -268,13 +264,9 @@ def _normalize_ai_settings(S: type[Settings], ai_settings: dict | None) -> dict:
         "preset": preset,
         "auto_fallback": _coerce_bool(merged.get("auto_fallback"), True),
         "fallback_model": str(merged.get("fallback_model") or "").strip(),
-        "reviewer_max_chars": _clamp_reviewer_max_chars(
-            merged.get("reviewer_max_chars", 180)
-        ),
+        "reviewer_max_chars": _clamp_reviewer_max_chars(merged.get("reviewer_max_chars", 180)),
         "memory_rag": _normalize_memory_rag(S, merged.get("memory_rag")),
-        "narration_pipeline": _normalize_narration_pipeline(
-            S, merged.get("narration_pipeline")
-        ),
+        "narration_pipeline": _normalize_narration_pipeline(S, merged.get("narration_pipeline")),
         "narration_engine_v3": S._deep_merge(
             defaults.get("narration_engine_v3", {}),
             (
@@ -366,9 +358,7 @@ def _build_preset_models(S: type[Settings], settings: dict) -> dict:
 
     resolved_main = resolve_model(main_model)
     resolved_crop = resolve_model(crop_model or main_model)
-    narration_pipeline = _normalize_narration_pipeline(
-        S, settings.get("narration_pipeline")
-    )
+    narration_pipeline = _normalize_narration_pipeline(S, settings.get("narration_pipeline"))
     stage_pools = narration_pipeline.get("stage_pools") or {}
 
     def resolve_stage_model(stage: str, fallback: str) -> str:
@@ -423,13 +413,9 @@ def resolve_ai_runtime(S: type[Settings]) -> dict:
         "preset": "agent",
         "auto_fallback": _coerce_bool(settings.get("auto_fallback"), True),
         "fallback_model": fallback_model,
-        "reviewer_max_chars": _clamp_reviewer_max_chars(
-            settings.get("reviewer_max_chars", 180)
-        ),
+        "reviewer_max_chars": _clamp_reviewer_max_chars(settings.get("reviewer_max_chars", 180)),
         "memory_rag": _normalize_memory_rag(S, settings.get("memory_rag")),
-        "narration_pipeline": _normalize_narration_pipeline(
-            S, settings.get("narration_pipeline")
-        ),
+        "narration_pipeline": _normalize_narration_pipeline(S, settings.get("narration_pipeline")),
         "narration_engine_v3": (
             settings.get("narration_engine_v3", {})
             if isinstance(settings.get("narration_engine_v3"), dict)

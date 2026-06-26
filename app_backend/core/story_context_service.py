@@ -39,7 +39,9 @@ class StoryContextService:
                 db_path = env_path
                 os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
             else:
-                repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                repo_root = os.path.dirname(
+                    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                )
                 db_root = os.path.join(repo_root, "data", "story_context")
                 os.makedirs(db_root, exist_ok=True)
                 db_path = os.path.join(db_root, "story_context.db")
@@ -118,8 +120,12 @@ class StoryContextService:
         source: str = "system",
     ) -> StoryLesson:
         return self.adapter.add_lesson(
-            story_id, scope=scope, trigger=trigger,
-            rule_text=rule_text, confidence=confidence, source=source,
+            story_id,
+            scope=scope,
+            trigger=trigger,
+            rule_text=rule_text,
+            confidence=confidence,
+            source=source,
         )
 
     def touch_lesson(self, lesson_id: int) -> None:
@@ -129,6 +135,7 @@ class StoryContextService:
         return self.adapter.delete_lesson(lesson_id)
 
         # chapter/frame APIs ------------------------------------------------------
+
     def ensure_chapter(self, project_uid: str, story_id: str, chapter_index: int) -> str:
         return self.adapter.ensure_chapter(
             project_uid=project_uid, story_id=story_id, chapter_index=chapter_index

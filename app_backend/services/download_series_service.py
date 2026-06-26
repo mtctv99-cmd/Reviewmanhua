@@ -46,9 +46,7 @@ class DownloadSeriesService:
                 )
                 """)
             try:
-                conn.execute(
-                    "ALTER TABLE download_series ADD COLUMN last_accessed_at TEXT"
-                )
+                conn.execute("ALTER TABLE download_series ADD COLUMN last_accessed_at TEXT")
             except sqlite3.OperationalError:
                 pass
             conn.execute("""
@@ -171,7 +169,9 @@ class DownloadSeriesService:
             "chapter_count": int(row["chapter_count"] or 0),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
-            "last_accessed_at": row["last_accessed_at"] if "last_accessed_at" in row.keys() else None,
+            "last_accessed_at": (
+                row["last_accessed_at"] if "last_accessed_at" in row.keys() else None
+            ),
         }
 
     @staticmethod

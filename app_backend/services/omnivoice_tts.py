@@ -21,9 +21,11 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-# import soundfile as sf (lazy)
 
 from app_backend.utils.audio_codec import wav_to_mp3
+
+# import soundfile as sf (lazy)
+
 
 logger = logging.getLogger("MKStudio.OmniVoice")
 
@@ -162,8 +164,7 @@ def get_omnivoice_model(*, model_repo: str | None = None) -> Any:
                 instance = cls.from_pretrained(repo)
             except Exception as exc:
                 raise OmniVoiceUnavailable(
-                    f"OmniVoice.from_pretrained({repo!r}) failed: "
-                    f"{type(exc).__name__}: {exc}"
+                    f"OmniVoice.from_pretrained({repo!r}) failed: " f"{type(exc).__name__}: {exc}"
                 ) from exc
         else:
             try:
@@ -294,10 +295,9 @@ def _audio_to_wav(audio: Any, out_path: Path, *, sample_rate: int) -> None:
     if array.ndim > 1:
         array = np.squeeze(array)
     if array.ndim != 1:
-        raise OmniVoiceUnavailable(
-            f"OmniVoice produced unexpected audio shape: {array.shape!r}"
-        )
+        raise OmniVoiceUnavailable(f"OmniVoice produced unexpected audio shape: {array.shape!r}")
     import soundfile as sf
+
     sf.write(str(out_path), array, sample_rate, subtype="PCM_16")
 
 

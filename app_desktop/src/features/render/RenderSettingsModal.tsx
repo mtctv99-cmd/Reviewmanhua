@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { Button, Modal, Spinner, showToast } from "../../components/ui";
 
@@ -68,13 +68,13 @@ const TABS: TabSpec[] = [
   { id: "animation", label: "Hiệu ứng", description: "Ken Burns / zoom tự động", phase: 1 },
   { id: "background", label: "Nền", description: "Nền mờ, màu hoặc ảnh nền", phase: 1 },
   { id: "transition", label: "Chuyển cảnh", description: "Hiệu ứng chuyển giữa các frame", phase: 1 },
+  { id: "bgm", label: "Nhạc nền", description: "Thêm nhạc nền BGM + tự động giảm âm khi nói", phase: 1 },
+  { id: "subtitle", label: "Phụ đề", description: "Tự động chèn phụ đề AI khớp lời thoại", phase: 1 },
+  { id: "aspect", label: "Tỉ lệ", description: "Tỉ lệ khung hình (16:9, 9:16, 1:1)", phase: 1 },
   { id: "logo", label: "Logo", description: "Overlay logo: vị trí, kích thước", phase: 1 },
   { id: "output", label: "Xuất", description: "Độ phân giải, FPS, chất lượng", phase: 1 },
   { id: "playback", label: "Tốc độ", description: "Tốc độ phát video final", phase: 1 },
-  { id: "subtitle", label: "Phụ đề", description: "Phụ đề tự động (đang phát triển)", phase: 2 },
-  { id: "aspect", label: "Tỉ lệ", description: "Tỉ lệ khung hình khác (đang phát triển)", phase: 2 },
   { id: "intro_outro", label: "Intro/Outro", description: "Intro / Outro (đang phát triển)", phase: 3 },
-  { id: "bgm", label: "Nhạc nền", description: "Nhạc nền + ducking (đang phát triển)", phase: 3 },
   { id: "midroll", label: "Mid-roll", description: "Mid-roll bumper (đang phát triển)", phase: 3 },
 ];
 
@@ -271,6 +271,14 @@ export function RenderSettingsModal({
       </div>
 
       <div className="modal-footer render-modal__footer">
+        <label className="render-modal__draft-checkbox" style={{ marginRight: "auto", display: "flex", alignItems: "center", gap: "0.5rem", cursor: "pointer", fontSize: "0.9rem" }}>
+          <input
+            type="checkbox"
+            checked={store.profile.draft_mode}
+            onChange={(e) => store.setDraftMode(e.target.checked)}
+          />
+          <span>Bản nháp (xuất nhanh 15fps, không zoom)</span>
+        </label>
         <Button variant="ghost" onClick={onClose} title="Đóng cửa sổ">
           Đóng
         </Button>

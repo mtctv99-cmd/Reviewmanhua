@@ -1,5 +1,7 @@
 # AGENTS.md
 
+- To quickly understand how code flows across Frontend, Backend, and Electron, read [ARCHITECTURE.md](file:///d:/MK%20Studio%20v1%20-%20Copy/ARCHITECTURE.md) first.
+
 ## Use These Sources First
 
 - Trust executable config over prose. `app_desktop/package.json`, `pyproject.toml`, `requirements*.txt`, `run.bat`, and key entrypoints are more current than the broad README files.

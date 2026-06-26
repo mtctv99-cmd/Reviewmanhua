@@ -5,9 +5,9 @@ from app_backend.api.schemas.common import ApiResponse
 from app_backend.api.schemas.projects import (
     CloseProjectRequest,
     CreateProjectRequest,
-    InsertFrameRequest,
     ImportMediaRequest,
     ImportTextRequest,
+    InsertFrameRequest,
     OpenProjectRequest,
     ReorderFramesRequest,
     SaveProjectRequest,
@@ -259,12 +259,14 @@ def redo_project(
 def _get_state_manager(container: ServiceContainer):
     """Helper: build a ProjectStateManager from the current project."""
     from pathlib import Path
+
     from app_backend.core.project_state_manager import ProjectStateManager
 
     pm = container.project_service.manager
     if not pm.file_path:
         raise HTTPException(status_code=400, detail="no_project_open")
     import os
+
     project_dir = os.path.dirname(os.path.abspath(pm.file_path))
     return ProjectStateManager(Path(project_dir))
 
@@ -286,7 +288,7 @@ def get_pipeline_progress(
     mgr = _get_state_manager(container)
 
     # Try to get from cache first (2s TTL)
-    project_id = mgr.project_id if hasattr(mgr, 'project_id') else 'current'
+    project_id = mgr.project_id if hasattr(mgr, "project_id") else "current"
     cached = get_cached_progress(project_id)
     if cached is not None:
         return ApiResponse(data=cached)
@@ -334,4 +336,3 @@ def get_latest_render(
     mgr = _get_state_manager(container)
     latest = mgr.get_latest_render()
     return ApiResponse(data=latest)
-

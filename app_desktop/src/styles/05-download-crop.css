@@ -435,6 +435,7 @@
   position: absolute;
   left: 0;
   right: auto;
+  z-index: 1;
   pointer-events: none;
   background: repeating-linear-gradient(
     -32deg,
@@ -761,4 +762,229 @@
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+/* === Hiệu ứng Loading AI cao cấp với Glassmorphism và Progress Bar === */
+.crop-ai-loading-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(10, 10, 14, 0.65); /* Nền tối mờ sang trọng */
+  backdrop-filter: blur(8px) saturate(180%);
+  -webkit-backdrop-filter: blur(8px) saturate(180%);
+  z-index: 1001; /* Đảm bảo nổi hẳn lên trên preview panel */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  animation: crop-ai-fade-in 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.crop-ai-loading-card {
+  width: 380px;
+  background: rgba(22, 22, 29, 0.85); /* Glassmorphism card */
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 18px;
+  padding: 24px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45), 
+              0 0 30px rgba(99, 102, 241, 0.15);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  transform: scale(0.96);
+  animation: crop-card-appear 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+/* Spinner và Sparkle nhấp nháy phát sáng */
+.crop-ai-loading-icon-container {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.crop-ai-loading-glow {
+  position: absolute;
+  width: 60px;
+  height: 60px;
+  background: radial-gradient(circle, rgba(99, 102, 241, 0.35) 0%, transparent 70%);
+  filter: blur(8px);
+  animation: glow-pulse 2s infinite ease-in-out;
+}
+
+.crop-ai-double-ring-spinner {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+}
+
+.crop-ai-double-ring-spinner .ring-outer {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  border: 3px solid transparent;
+  border-top-color: var(--accent-primary, #6366f1);
+  border-right-color: var(--accent-primary, #6366f1);
+  border-radius: 50%;
+  animation: spin-clockwise 1.2s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+}
+
+.crop-ai-double-ring-spinner .ring-inner {
+  position: absolute;
+  width: 82%;
+  height: 82%;
+  top: 9%;
+  left: 9%;
+  border: 3px solid transparent;
+  border-bottom-color: #a855f7; /* Màu tím */
+  border-left-color: #a855f7;
+  border-radius: 50%;
+  animation: spin-counter-clockwise 1s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+  opacity: 0.8;
+}
+
+.crop-ai-loading-sparkle {
+  color: var(--accent-primary, #6366f1);
+  filter: drop-shadow(0 0 6px rgba(99, 102, 241, 0.8));
+  animation: sparkle-pulse 1.5s infinite ease-in-out;
+  z-index: 2;
+}
+
+/* Phần thông tin */
+.crop-ai-loading-info {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  text-align: center;
+}
+
+.crop-ai-loading-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #ffffff;
+  letter-spacing: 0.5px;
+  margin-bottom: 6px;
+}
+
+.crop-ai-loading-message {
+  font-size: 12.5px;
+  color: var(--text-subtle, #a0aec0);
+  margin-bottom: 16px;
+  min-height: 18px;
+  display: inline-block;
+  font-weight: 500;
+}
+
+/* Container cho tiến trình */
+.crop-suggest-progress-container {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.crop-suggest-progress-bar-track {
+  flex: 1;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 999px;
+  overflow: hidden;
+  position: relative;
+  border: 1px solid rgba(255, 255, 255, 0.03);
+}
+
+.crop-suggest-progress-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent-primary, #6366f1) 0%, #a855f7 50%, #ec4899 100%);
+  border-radius: 999px;
+  transition: width 0.4s cubic-bezier(0.1, 0.8, 0.25, 1);
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 0 10px rgba(99, 102, 241, 0.5);
+}
+
+/* Hiệu ứng shimmer trượt trên thanh tiến trình */
+.crop-suggest-progress-bar-fill::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.25),
+    transparent
+  );
+  animation: progress-shimmer 2s infinite linear;
+}
+
+.crop-suggest-progress-percentage {
+  font-family: monospace;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-primary, #6366f1);
+  width: 38px;
+  text-align: right;
+}
+
+.crop-suggest-progress-counter {
+  font-size: 11px;
+  color: var(--text-muted, #718096);
+  font-weight: 500;
+}
+
+/* Animations */
+@keyframes crop-card-appear {
+  from {
+    opacity: 0;
+    transform: scale(0.92) translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes spin-clockwise {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes spin-counter-clockwise {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(-360deg); }
+}
+
+@keyframes glow-pulse {
+  0%, 100% { transform: scale(0.85); opacity: 0.8; }
+  50% { transform: scale(1.15); opacity: 1; }
+}
+
+@keyframes sparkle-pulse {
+  0%, 100% { 
+    transform: scale(0.9); 
+    opacity: 0.85; 
+    filter: drop-shadow(0 0 4px rgba(99, 102, 241, 0.6)); 
+  }
+  50% { 
+    transform: scale(1.1); 
+    opacity: 1; 
+    filter: drop-shadow(0 0 10px rgba(99, 102, 241, 1)); 
+  }
+}
+
+@keyframes progress-shimmer {
+  0% { left: -100%; }
+  100% { left: 100%; }
 }

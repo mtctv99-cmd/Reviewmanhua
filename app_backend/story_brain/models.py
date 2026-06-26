@@ -29,14 +29,14 @@ class CharacterCard:
     character_id: str
     canonical_name: str
     aliases: tuple[str, ...] = ()
-    role: str = ""                                  # "nam chính", "phản diện"
-    appearance: str = ""                            # ngoại hình ngắn
-    speech_style: str = ""                          # cách nói chuyện
-    relationship_notes: str = ""                    # quan hệ với chars khác
-    status_notes: str = ""                          # trạng thái hiện tại
-    catchphrase: str = ""                           # câu cửa miệng (nếu có)
-    confidence: float = 1.0                         # 0..1, từ vision auto-detect
-    revealed_at_chapter: int = 1                    # chapter nhân vật này lộ diện
+    role: str = ""  # "nam chính", "phản diện"
+    appearance: str = ""  # ngoại hình ngắn
+    speech_style: str = ""  # cách nói chuyện
+    relationship_notes: str = ""  # quan hệ với chars khác
+    status_notes: str = ""  # trạng thái hiện tại
+    catchphrase: str = ""  # câu cửa miệng (nếu có)
+    confidence: float = 1.0  # 0..1, từ vision auto-detect
+    revealed_at_chapter: int = 1  # chapter nhân vật này lộ diện
 
     def display_short(self) -> str:
         """Render gọn cho prompt — 1-2 dòng."""
@@ -57,12 +57,12 @@ class ChapterArc:
 
     chapter_index: int
     chapter_id: str = ""
-    title: str = ""                                  # tự đặt hoặc từ vision
-    frame_range: tuple[int, int] = (0, 0)            # inclusive
-    arc_label: str = ""                              # "tuyển đệ tử", "đối đầu boss"
-    beats: list[str] = field(default_factory=list)   # ["HOOK: ...", "CLIMAX: ..."]
+    title: str = ""  # tự đặt hoặc từ vision
+    frame_range: tuple[int, int] = (0, 0)  # inclusive
+    arc_label: str = ""  # "tuyển đệ tử", "đối đầu boss"
+    beats: list[str] = field(default_factory=list)  # ["HOOK: ...", "CLIMAX: ..."]
     key_dialogues: list[str] = field(default_factory=list)
-    emotional_arc: str = ""                          # "rage → sorrow → triumph"
+    emotional_arc: str = ""  # "rage → sorrow → triumph"
     cross_refs: list[str] = field(default_factory=list)  # links to chars/lore
 
     def display_short(self) -> str:
@@ -89,8 +89,8 @@ class ContextPack:
     story_id: str
     active_characters: tuple[CharacterCard, ...] = ()
     chapter_summaries: tuple[ChapterArc, ...] = ()  # last 3 chaps
-    lessons: tuple[str, ...] = ()                    # story lessons learned
-    rag_block: str = ""                              # đã render từ RagTool
+    lessons: tuple[str, ...] = ()  # story lessons learned
+    rag_block: str = ""  # đã render từ RagTool
 
     def is_empty(self) -> bool:
         return (

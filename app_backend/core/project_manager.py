@@ -226,7 +226,9 @@ class ProjectManager:
                     else:
                         os.rename(self.file_path, backup_path)
                 except OSError:
-                    self.logger.warning("Could not rotate project backup before save", exc_info=True)
+                    self.logger.warning(
+                        "Could not rotate project backup before save", exc_info=True
+                    )
             try:
                 os.replace(tmp_path, self.file_path)
             except Exception:

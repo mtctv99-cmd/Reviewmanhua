@@ -1,11 +1,12 @@
 from __future__ import annotations
+
 import asyncio
 import logging
 import re
 from pathlib import Path
 from typing import Any
 
-from app_backend.narration.models import Scene, Evidence, Draft, CharLocks
+from app_backend.narration.models import CharLocks, Draft, Evidence, Scene
 from app_backend.narration.visual_history import append_visual_event
 
 logger = logging.getLogger("MKStudio.Narration.Agent.Context")

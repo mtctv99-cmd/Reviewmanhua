@@ -14,25 +14,21 @@ from typing import Any
 
 # Han / Hangul / Kana / Cyrillic / CJK extension ranges.
 _FOREIGN_SCRIPT_RANGES: list[tuple[int, int]] = [
-    (0x0400, 0x04FF),   # Cyrillic
-    (0x3040, 0x30FF),   # Hiragana + Katakana
-    (0x3400, 0x4DBF),   # CJK Extension A
-    (0x4E00, 0x9FFF),   # CJK Unified Ideographs
-    (0xAC00, 0xD7AF),   # Hangul Syllables
-    (0xF900, 0xFAFF),   # CJK Compatibility Ideographs
+    (0x0400, 0x04FF),  # Cyrillic
+    (0x3040, 0x30FF),  # Hiragana + Katakana
+    (0x3400, 0x4DBF),  # CJK Extension A
+    (0x4E00, 0x9FFF),  # CJK Unified Ideographs
+    (0xAC00, 0xD7AF),  # Hangul Syllables
+    (0xF900, 0xFAFF),  # CJK Compatibility Ideographs
 ]
 
-_CHAR_CLASS = "[" + "".join(
-    f"\\u{lo:04x}-\\u{hi:04x}" for lo, hi in _FOREIGN_SCRIPT_RANGES
-) + "]"
+_CHAR_CLASS = "[" + "".join(f"\\u{lo:04x}-\\u{hi:04x}" for lo, hi in _FOREIGN_SCRIPT_RANGES) + "]"
 
 FOREIGN_SCRIPT_RE = re.compile(_CHAR_CLASS)
 _FOREIGN_RUN_RE = re.compile(_CHAR_CLASS + "+")
 
 # Strip a leading ``JSON`` / ``Output:`` style label some models prepend.
-_JSON_PREFIX_RE = re.compile(
-    r"^\s*(?:JSON|json|Output|Response|Result)\s*:?\s*\n", re.IGNORECASE
-)
+_JSON_PREFIX_RE = re.compile(r"^\s*(?:JSON|json|Output|Response|Result)\s*:?\s*\n", re.IGNORECASE)
 
 
 def has_foreign_script(value: object) -> bool:
@@ -78,7 +74,7 @@ def parse_json_object(text: str) -> dict[str, Any]:
     cleaned = t
     prefix = _JSON_PREFIX_RE.match(cleaned)
     if prefix:
-        cleaned = cleaned[prefix.end():]
+        cleaned = cleaned[prefix.end() :]
     if cleaned.startswith("```"):
         lines = cleaned.split("\n")
         lines = lines[1:-1] if lines and lines[-1].strip() == "```" else lines[1:]

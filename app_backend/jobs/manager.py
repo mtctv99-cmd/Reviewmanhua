@@ -513,6 +513,9 @@ class JobManager:
             narrations = result.get("narrations", []) if isinstance(result, dict) else []
             count = len([n for n in narrations if n]) if narrations else 0
             message = f"Hoàn tất narration pipeline: {count}/{total} frame có text."
+            wiki_err = result.get("wiki_error") if isinstance(result, dict) else None
+            if wiki_err:
+                message += f" (Cảnh báo Story Brain: {wiki_err})"
             return (
                 message,
                 {
@@ -520,6 +523,7 @@ class JobManager:
                     "total_frames": total,
                     "with_text": count,
                     "message": message,
+                    "wiki_error": wiki_err,
                 },
             )
 
@@ -598,8 +602,7 @@ class JobManager:
                     job,
                     result=pipeline_result,
                     message=str(
-                        pipeline_result.get("message")
-                        or "Tạm dừng ở bước text, có thể resume."
+                        pipeline_result.get("message") or "Tạm dừng ở bước text, có thể resume."
                     ),
                 )
                 return
@@ -684,25 +687,26 @@ class JobManager:
             output_file = job.payload.get("output_file")
             if not input_files or not output_file:
                 raise ValueError("Thiếu dữ liệu đầu vào hoặc đầu ra.")
-            
-            from app_backend.utils.ffmpeg_locate import resolve_ffmpeg_bin
-            from app_backend.services.ffmpeg_builder import _concat_simple
-            from pathlib import Path
+
             import asyncio
-            
+            from pathlib import Path
+
+            from app_backend.services.ffmpeg_builder import _concat_simple
+            from app_backend.utils.ffmpeg_locate import resolve_ffmpeg_bin
+
             ffmpeg_bin = resolve_ffmpeg_bin()
             segment_paths = [Path(p) for p in input_files]
             out_path = Path(output_file)
-            
+
             job.progress = 30
             await self._publish(job)
-            
+
             # Run the concat copy in a thread pool since it's blocking subprocess
             await asyncio.to_thread(_concat_simple, ffmpeg_bin, segment_paths, out_path)
-            
+
             job.progress = 100
             await self._publish(job)
-            
+
             await self._mark_completed(
                 job,
                 result={"output_file": str(out_path.resolve())},

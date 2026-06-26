@@ -78,9 +78,7 @@ def load_tts_tool_defaults(S: type[Settings]) -> dict:
     if mode not in ("all", "per_frame"):
         mode = base["mode"]
     voice_id = str(raw.get("voice_id") or base["voice_id"]).strip() or base["voice_id"]
-    ref_audio_path = str(
-        raw.get("ref_audio_path") or raw.get("f5_ref_audio_path") or ""
-    ).strip()
+    ref_audio_path = str(raw.get("ref_audio_path") or raw.get("f5_ref_audio_path") or "").strip()
     ref_text = str(raw.get("ref_text") or raw.get("f5_ref_text") or "").strip()
     omnivoice_num_step = _clamp_omnivoice_num_step(
         raw.get("omnivoice_num_step"), base["omnivoice_num_step"]
@@ -137,9 +135,7 @@ def save_tts_tool_defaults(
         "mode": m,
         "ref_audio_path": str(ref_audio_path or "").strip(),
         "ref_text": str(ref_text or "").strip(),
-        "omnivoice_num_step": _clamp_omnivoice_num_step(
-            step_src, base["omnivoice_num_step"]
-        ),
+        "omnivoice_num_step": _clamp_omnivoice_num_step(step_src, base["omnivoice_num_step"]),
         "omnivoice_guidance_scale": _clamp_omnivoice_guidance(
             guidance_src, base["omnivoice_guidance_scale"]
         ),

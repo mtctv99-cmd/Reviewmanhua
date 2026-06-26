@@ -140,8 +140,10 @@ class ScriptReviewer:
         for draft, ev in zip(drafts, evidences):
             lines.append(f"--- FRAME {draft.frame_index} ---")
             lines.append(f"  [Visual Event]: {ev.visual_event}")
-            lines.append(f"  [Characters Visible]: {', '.join(ev.characters_visible) if ev.characters_visible else 'Không rõ'}")
-            
+            lines.append(
+                f"  [Characters Visible]: {', '.join(ev.characters_visible) if ev.characters_visible else 'Không rõ'}"
+            )
+
             if ev.ocr_typed:
                 ocr_items = []
                 for ocr in ev.ocr_typed:
@@ -153,7 +155,7 @@ class ScriptReviewer:
                         s += f" (speaker: {sid})"
                     ocr_items.append(s)
                 lines.append(f"  [OCR]: {'; '.join(ocr_items)}")
-            
+
             lines.append(f"  [Narration thô ban đầu]: {draft.text}")
             lines.append("")
 
@@ -170,9 +172,7 @@ class ScriptReviewer:
         )
 
         try:
-            result = await asyncio.to_thread(
-                self._router.complete, messages, profile=self._profile
-            )
+            result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
         except ChatError as exc:
             logger.warning(
                 "scriptwriter.review_batch_failed indices=%s err=%s",

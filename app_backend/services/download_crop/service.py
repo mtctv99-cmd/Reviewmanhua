@@ -490,7 +490,7 @@ class DownloadCropService:
             stitched_cache=self._stitched_cache,
         )
 
-    def suggest_sections_async(self, session_id: str, *, sections: list[dict]) -> dict:
+    async def suggest_sections_async(self, session_id: str, *, sections: list[dict]) -> dict:
         """Kích hoạt tác vụ ngầm chạy AI Vision gợi ý điểm cắt cho danh sách các khúc dài."""
         session = self._read_session(session_id)
         downloaded_files = session.get("downloaded_files") or []

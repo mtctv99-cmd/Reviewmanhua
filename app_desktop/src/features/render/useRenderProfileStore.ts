@@ -12,6 +12,7 @@ import {
   RenderProfileAspect,
   RenderProfileTransition,
   RenderProfileTts,
+  RenderProfileBgm,
   createDefaultRenderProfile,
 } from "./RenderProfileTypes";
 
@@ -27,7 +28,9 @@ type Action =
   | { type: "patchOutput"; key: keyof RenderProfileOutput; value: any }
   | { type: "patchSubtitle"; key: keyof RenderProfileSubtitle; value: any }
   | { type: "patchAspect"; key: keyof RenderProfileAspect; value: any }
-  | { type: "patchPlayback"; key: keyof RenderProfilePlayback; value: number };
+  | { type: "patchPlayback"; key: keyof RenderProfilePlayback; value: number }
+  | { type: "patchBgm"; key: keyof RenderProfileBgm; value: any }
+  | { type: "patchDraftMode"; value: boolean };
 
 function reducer(state: RenderProfile, action: Action): RenderProfile {
   switch (action.type) {
@@ -64,6 +67,10 @@ function reducer(state: RenderProfile, action: Action): RenderProfile {
       return { ...state, aspect: { ...state.aspect, [action.key]: action.value } };
     case "patchPlayback":
       return { ...state, playback: { ...state.playback, [action.key]: action.value } };
+    case "patchBgm":
+      return { ...state, bgm: { ...state.bgm, [action.key]: action.value } };
+    case "patchDraftMode":
+      return { ...state, draft_mode: action.value };
     default:
       return state;
   }
@@ -107,6 +114,8 @@ export type RenderProfileStore = {
     key: K,
     value: RenderProfilePlayback[K],
   ) => void;
+  setBgmField: <K extends keyof RenderProfileBgm>(key: K, value: RenderProfileBgm[K]) => void;
+  setDraftMode: (value: boolean) => void;
 };
 
 export function useRenderProfileStore(): RenderProfileStore {
@@ -136,6 +145,9 @@ export function useRenderProfileStore(): RenderProfileStore {
         dispatch({ type: "patchAspect", key, value }),
       setPlaybackField: (key: keyof RenderProfilePlayback, value: number) =>
         dispatch({ type: "patchPlayback", key, value }),
+      setBgmField: (key: keyof RenderProfileBgm, value: unknown) =>
+        dispatch({ type: "patchBgm", key, value }),
+      setDraftMode: (value: boolean) => dispatch({ type: "patchDraftMode", value }),
     }),
     [],
   );

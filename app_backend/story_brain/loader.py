@@ -85,7 +85,9 @@ def load_seed(story_id: str, story_context_service: Any) -> BrainSeed:
         chars = ()
 
     try:
-        chaps_raw = svc.adapter.get_chapters(story_id) if hasattr(svc.adapter, "get_chapters") else []
+        chaps_raw = (
+            svc.adapter.get_chapters(story_id) if hasattr(svc.adapter, "get_chapters") else []
+        )
         arcs = tuple(_chapter_from_db(c) for c in chaps_raw[-_MAX_CHAPTERS:] if c)
     except Exception:
         logger.warning("brain_loader.chapters_failed story=%s", story_id)
@@ -144,7 +146,9 @@ def load_context_pack(
     if story_id and story_id.strip():
         try:
             lessons_raw = story_context_service.adapter.list_lessons(
-                story_id, scope="writer", limit=10,
+                story_id,
+                scope="writer",
+                limit=10,
             )
             lessons = tuple(l.rule_text for l in lessons_raw if l.rule_text.strip())
         except Exception:

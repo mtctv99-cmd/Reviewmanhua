@@ -240,7 +240,9 @@ class StoryContextSQLiteAdapter:
                 str(row["name"]) for row in conn.execute("PRAGMA table_info(characters)").fetchall()
             }
             if "revealed_at_chapter" not in character_columns:
-                conn.execute("ALTER TABLE characters ADD COLUMN revealed_at_chapter INTEGER DEFAULT 1")
+                conn.execute(
+                    "ALTER TABLE characters ADD COLUMN revealed_at_chapter INTEGER DEFAULT 1"
+                )
 
     @staticmethod
     def _utc_now() -> str:

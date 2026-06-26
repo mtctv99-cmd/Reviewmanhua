@@ -159,29 +159,31 @@ class VisionAnalyzer:
             visual_history=visual_history,
         )
         try:
-            result = await asyncio.to_thread(
-                self._router.complete, messages, profile=self._profile
-            )
+            result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
         except ChatError as exc:
             logger.warning(
                 "vision_stream.analyze_unified_failed frame=%d err=%s",
                 frame_n.index,
                 exc,
             )
-            return VisionOutput(
-                frame_index=frame_n.index, extraction_failed=True
-            )
+            return VisionOutput(frame_index=frame_n.index, extraction_failed=True)
 
         data = parse_json_object(result.text)
         if not isinstance(data, dict):
-            logger.warning("vision_stream.unified_parse_failed frame=%d text=%.200s", frame_n.index, result.text[:200])
-            return VisionOutput(
-                frame_index=frame_n.index, extraction_failed=True
+            logger.warning(
+                "vision_stream.unified_parse_failed frame=%d text=%.200s",
+                frame_n.index,
+                result.text[:200],
             )
+            return VisionOutput(frame_index=frame_n.index, extraction_failed=True)
 
         output = self._coerce_unified_output(data, frame_n.index)
         if output.extraction_failed:
-            logger.warning("vision_stream.unified_extraction_empty frame=%d text=%.200s", frame_n.index, result.text[:200])
+            logger.warning(
+                "vision_stream.unified_extraction_empty frame=%d text=%.200s",
+                frame_n.index,
+                result.text[:200],
+            )
         else:
             logger.info(
                 "vision_stream.unified_ok frame=%d visual=%.80s narration=%.80s summary=%.80s",
@@ -236,9 +238,7 @@ class VisionAnalyzer:
             ChatMessage(role="user", text=text, image_paths=images),
         ]
 
-    def _coerce_unified_output(
-        self, data: dict[str, Any], fallback_index: int
-    ) -> VisionOutput:
+    def _coerce_unified_output(self, data: dict[str, Any], fallback_index: int) -> VisionOutput:
         out = self._coerce_output(data, fallback_index)
         out.narration_text = self._scrub(data.get("narration_text", ""))
         out.compressed_summary = self._scrub(data.get("compressed_summary", ""))
@@ -252,9 +252,7 @@ class VisionAnalyzer:
 
     # Các phương thức stream, _build_messages cũ đã bị loại bỏ hoàn toàn.
 
-    def _coerce_output(
-        self, data: dict[str, Any], fallback_index: int
-    ) -> VisionOutput:
+    def _coerce_output(self, data: dict[str, Any], fallback_index: int) -> VisionOutput:
         raw_idx = data.get("frame_index", fallback_index)
         try:
             frame_index = int(raw_idx)
@@ -286,20 +284,23 @@ class VisionAnalyzer:
             kind = te.get("type", "irrelevant")
             if kind not in _VALID_OCR_TYPES:
                 kind = "irrelevant"
-            typed_ocr.append({
-                "text": te.get("text", ""),
-                "type": kind,
-                "speaker_id": te.get("speaker_id", ""),
-                "speaker_ref": te.get("speaker_ref", ""),
-                "speaker_confidence": 0.0,
-                "speaker_evidence": "",
-                "speaker_visibility": "unknown",
-            })
+            typed_ocr.append(
+                {
+                    "text": te.get("text", ""),
+                    "type": kind,
+                    "speaker_id": te.get("speaker_id", ""),
+                    "speaker_ref": te.get("speaker_ref", ""),
+                    "speaker_confidence": 0.0,
+                    "speaker_evidence": "",
+                    "speaker_visibility": "unknown",
+                }
+            )
 
         # All character IDs from vision — both known (CHAR_xxx) and unknown
         char_ids = [c.get("id", "") for c in output.characters if c.get("id", "")]
         unmatched = [
-            c for c in output.characters
+            c
+            for c in output.characters
             if c.get("id", "").startswith("unknown") or not c.get("id", "")
         ]
 

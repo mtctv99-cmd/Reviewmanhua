@@ -101,6 +101,7 @@ export type RenderProfile = {
   bgm: RenderProfileBgm;
   midroll: RenderProfileMidrollEntry[];
   playback: RenderProfilePlayback;
+  draft_mode: boolean;
 };
 
 export function createDefaultRenderProfile(): RenderProfile {
@@ -148,5 +149,6 @@ export function createDefaultRenderProfile(): RenderProfile {
     bgm: { file_path: "", volume: 0.3, ducking: true },
     midroll: [],
     playback: { speed: 1.0 },
+    draft_mode: false,
   };
 }

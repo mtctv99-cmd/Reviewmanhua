@@ -52,6 +52,3 @@ class LoreDocCreate(BaseModel):
     entities: list[str] = Field(default_factory=list)
     priority: int = 0
     source: str = ""
-
-
-

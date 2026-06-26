@@ -25,12 +25,12 @@ from app_backend.narration.models import (
     VisionOutput,
 )
 from app_backend.narration.reviewer import ScriptReviewer
+from app_backend.narration.vision_stream import VisionAnalyzer
 from app_backend.narration.visual_history import (
     append_visual_event,
     load_visual_history_by_budget,
     truncate_visual_history,
 )
-from app_backend.narration.vision_stream import VisionAnalyzer
 
 logger = logging.getLogger("MKStudio.Narration.Pipeline")
 
@@ -98,7 +98,7 @@ class NarrationPipeline:
                 if callable(get_ctx):
                     story_ctx = get_ctx() or {}
                     story_id = str(story_ctx.get("story_id") or "").strip()
-                
+
                 if not story_id and hasattr(self._project_service, "get_current_project_summary"):
                     summary = self._project_service.get_current_project_summary() or {}
                     story_id = str(summary.get("story", {}).get("story_id", "")).strip()
@@ -118,16 +118,17 @@ class NarrationPipeline:
                 fp = getattr(self._project_service.manager, "file_path", None)
                 if fp:
                     from pathlib import Path
+
                     project_dir = str(Path(str(fp)).resolve().parent)
                     if start_frame_index == 0:
-                        truncate_visual_history(project_dir, 0)
+                        await asyncio.to_thread(truncate_visual_history, project_dir, 0)
             except Exception as exc:
                 logger.warning("pipeline.project_dir_error: %s", exc)
 
         visual_history = []
         if project_dir:
             try:
-                visual_history = load_visual_history_by_budget(project_dir, 30000)
+                visual_history = await asyncio.to_thread(load_visual_history_by_budget, project_dir, 30000)
             except Exception as exc:
                 logger.warning("pipeline.load_visual_history_error: %s", exc)
 
@@ -174,7 +175,10 @@ class NarrationPipeline:
                     project_frame_refs.sort(key=lambda x: x.index)
                     prev_candidates = [f for f in project_frame_refs if f.index < first_idx]
                     initial_history_frames = prev_candidates[-4:]
-                    logger.info("pipeline.run preloaded %d history frames for context", len(initial_history_frames))
+                    logger.info(
+                        "pipeline.run preloaded %d history frames for context",
+                        len(initial_history_frames),
+                    )
             except Exception as exc:
                 logger.warning("pipeline.run failed to preload history frames: %s", exc)
 
@@ -182,8 +186,10 @@ class NarrationPipeline:
         tasks: list[asyncio.Task] = []
         try:
             results: list[FrameResult] = []
-            history_frames: list[FrameRef] = list(initial_history_frames) if initial_history_frames else []
-            
+            history_frames: list[FrameRef] = (
+                list(initial_history_frames) if initial_history_frames else []
+            )
+
             # Cấu hình batch size cho bước Self-Review
             batch_size = 15
             pending_batch: list[tuple[FrameRef, VisionOutput, Evidence]] = []
@@ -204,7 +210,9 @@ class NarrationPipeline:
 
                 # Tự động mở khóa tên nhân vật từ OCR thoại/dẫn truyện
                 if not output.extraction_failed and output.text_elements:
-                    ocr_texts = [te.get("text", "") for te in output.text_elements if te.get("text")]
+                    ocr_texts = [
+                        te.get("text", "") for te in output.text_elements if te.get("text")
+                    ]
                     if ocr_texts:
                         self._bible.try_unlock_from_ocr(ocr_texts, frame.index)
 
@@ -219,12 +227,15 @@ class NarrationPipeline:
                 # Gửi event tiến trình tạm thời cho trạm 1 (Vision) qua event_hub
                 if self._event_hub:
                     try:
-                        await self._event_hub.publish("pipeline.frame.progress", {
-                            "job_id": job_id,
-                            "frame_index": frame.index,
-                            "total": total,
-                            "visual_event": f"[Nháp] {output.visual_event[:60]}",
-                        })
+                        await self._event_hub.publish(
+                            "pipeline.frame.progress",
+                            {
+                                "job_id": job_id,
+                                "frame_index": frame.index,
+                                "total": total,
+                                "visual_event": f"[Nháp] {output.visual_event[:60]}",
+                            },
+                        )
                     except Exception:
                         pass
 
@@ -252,9 +263,7 @@ class NarrationPipeline:
                         for te in output.text_elements
                     ],
                     characters_visible=[
-                        c.get("id", "")
-                        for c in output.characters
-                        if c.get("id", "")
+                        c.get("id", "") for c in output.characters if c.get("id", "")
                     ],
                     speaker_id=speaker_id,
                 )
@@ -262,7 +271,7 @@ class NarrationPipeline:
                     persist_callback(temp_result)
 
                 # Kiểm tra xem có nên chạy review theo cụm (Batch Self-Review) hay chưa
-                is_last_frame = (i == len(frames) - 1)
+                is_last_frame = i == len(frames) - 1
                 if len(pending_batch) >= batch_size or is_last_frame:
                     logger.info(
                         "pipeline.batch_review running batch_size=%d triggering_frame=%d",
@@ -284,7 +293,8 @@ class NarrationPipeline:
                                 frame_index=f.index,
                                 text=out.narration_text,
                                 speaker_id=speaker_id,
-                                is_narration_heavy=out.frame_type in ("narration_only", "text_heavy")
+                                is_narration_heavy=out.frame_type
+                                in ("narration_only", "text_heavy"),
                             )
                         )
 
@@ -308,7 +318,7 @@ class NarrationPipeline:
 
                         # Thay thế bản nháp thô bằng bản đã được review trong narrations history
                         idx_in_batch = pending_batch.index((f, out, e_val))
-                        pos = - (len(pending_batch) - idx_in_batch)
+                        pos = -(len(pending_batch) - idx_in_batch)
                         if pos < 0 and abs(pos) <= len(chapter_context.narrations):
                             chapter_context.narrations[pos] = draft.text
 
@@ -330,9 +340,7 @@ class NarrationPipeline:
                                 for te in out.text_elements
                             ],
                             characters_visible=[
-                                c.get("id", "")
-                                for c in out.characters
-                                if c.get("id", "")
+                                c.get("id", "") for c in out.characters if c.get("id", "")
                             ],
                             speaker_id=draft.speaker_id or speaker_id,
                         )
@@ -343,20 +351,22 @@ class NarrationPipeline:
 
                         # Lưu log visual event vào RAM cache và gom cụm ghi batch
                         if out.visual_event:
-                            char_names = ", ".join(
-                                c.get("id", "") for c in out.characters
-                            )
+                            char_names = ", ".join(c.get("id", "") for c in out.characters)
                             # RAM-caching để các frame sau kế thừa trực tiếp
                             char_suffix = f" (Nhân vật: {char_names})" if char_names else ""
                             emo_suffix = f" (Cảm xúc: {out.emotion})" if out.emotion else ""
-                            visual_history.append(f"F{f.index}: {out.visual_event}{char_suffix}{emo_suffix}")
-                            
-                            batch_visual_events.append({
-                                "frame_index": f.index,
-                                "visual_event": out.visual_event,
-                                "characters": char_names,
-                                "emotion": out.emotion,
-                            })
+                            visual_history.append(
+                                f"F{f.index}: {out.visual_event}{char_suffix}{emo_suffix}"
+                            )
+
+                            batch_visual_events.append(
+                                {
+                                    "frame_index": f.index,
+                                    "visual_event": out.visual_event,
+                                    "characters": char_names,
+                                    "emotion": out.emotion,
+                                }
+                            )
 
                         # Cập nhật on_progress callback cho từng frame
                         if on_progress:
@@ -383,8 +393,15 @@ class NarrationPipeline:
                     # Ghi tất cả visual event của cụm này xuống CSV cùng một lúc
                     if project_dir and batch_visual_events:
                         try:
-                            from app_backend.narration.visual_history import append_visual_events_batch
-                            append_visual_events_batch(project_dir, batch_visual_events)
+                            from app_backend.narration.visual_history import (
+                                append_visual_events_batch,
+                            )
+
+                            await asyncio.to_thread(
+                                append_visual_events_batch,
+                                project_dir,
+                                batch_visual_events,
+                            )
                         except Exception as exc:
                             logger.warning("pipeline.append_visual_events_batch_error: %s", exc)
 
@@ -421,7 +438,5 @@ class NarrationPipeline:
             except Exception as exc:
                 logger.warning("pipeline.consistency_check_error: %s", exc)
 
-        logger.info(
-            "pipeline.run done frames=%d results=%d", total, len(results)
-        )
+        logger.info("pipeline.run done frames=%d results=%d", total, len(results))
         return results

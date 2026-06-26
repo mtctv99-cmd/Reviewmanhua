@@ -8,12 +8,12 @@ import sys
 from typing import Any
 
 from app_backend.core.settings import Settings
-from app_backend.utils.voice_ref_catalog import has_voice_ref
 from app_backend.utils.ffmpeg_locate import (
     resolve_ffmpeg_bin,
     resolve_ffprobe_bin,
     video_encoder_args,
 )
+from app_backend.utils.voice_ref_catalog import has_voice_ref
 
 logger = logging.getLogger("MKStudio.SystemCapabilities")
 

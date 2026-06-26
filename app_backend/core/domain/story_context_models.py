@@ -32,6 +32,7 @@ class StoryMemoryHit:
     vector_score: float | None = None
     final_score: float | None = None
 
+
 @dataclass(slots=True)
 class StoryLesson:
     lesson_id: int
@@ -44,7 +45,6 @@ class StoryLesson:
     created_at: str
     updated_at: str
     last_used_at: str | None = None
-
 
 
 @dataclass

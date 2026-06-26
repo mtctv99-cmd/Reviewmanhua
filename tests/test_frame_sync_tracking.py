@@ -6,7 +6,9 @@ def test_compute_frame_sync_marks_audio_stale_when_text_changes():
         text="Text mới",
         image_path="frame.png",
         video_reup_path="",
-        pipeline_state={"tts": {"audio_path": "tts/frame.mp3", "source_hash": text_hash("Text cũ")}},
+        pipeline_state={
+            "tts": {"audio_path": "tts/frame.mp3", "source_hash": text_hash("Text cũ")}
+        },
     )
 
     assert sync["text_hash"] == text_hash("Text mới")

@@ -1,10 +1,10 @@
 """Stage 1 tests: resolve CallProfile from settings (defaults/migrate/override)."""
 
+from app_backend.narration.ai.call_profile import CALL_SITES
 from app_backend.narration.ai.settings_resolver import (
     resolve_call_profile,
     resolve_call_profiles,
 )
-from app_backend.narration.ai.call_profile import CALL_SITES
 
 
 def test_defaults_cover_all_call_sites():
@@ -22,8 +22,13 @@ def test_v3_explicit_overrides_default():
     settings = {
         "narration_engine_v3": {
             "call_profiles": {
-                "writer": {"backend": "provider", "model": "gpt-5.4",
-                           "temperature": 0.7, "max_tokens": 500, "fallback": ["copilot"]},
+                "writer": {
+                    "backend": "provider",
+                    "model": "gpt-5.4",
+                    "temperature": 0.7,
+                    "max_tokens": 500,
+                    "fallback": ["copilot"],
+                },
             }
         }
     }
@@ -57,8 +62,12 @@ def test_migrate_from_legacy_stage_pools():
 
 def test_v3_takes_precedence_over_legacy():
     settings = {
-        "narration_pipeline": {"stage_pools": {"writer": {"model": "old", "provider": "openai_compatible"}}},
-        "narration_engine_v3": {"call_profiles": {"writer": {"model": "new", "backend": "provider"}}},
+        "narration_pipeline": {
+            "stage_pools": {"writer": {"model": "old", "provider": "openai_compatible"}}
+        },
+        "narration_engine_v3": {
+            "call_profiles": {"writer": {"model": "new", "backend": "provider"}}
+        },
     }
     assert resolve_call_profile(settings, "writer").model == "new"
 

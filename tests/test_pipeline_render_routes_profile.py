@@ -1,12 +1,13 @@
 """Schema body cho /pipeline/render-video va /pipeline/render-full chap nhan profile."""
 
+from fastapi.testclient import TestClient
+
 import app_backend.api.deps as deps
 from app_backend.api.schemas.projects import (
     PipelineRenderFullRequest,
     PipelineRenderVideoRequest,
 )
 from app_backend.main import app
-from fastapi.testclient import TestClient
 
 
 def test_render_video_request_accepts_empty_body():

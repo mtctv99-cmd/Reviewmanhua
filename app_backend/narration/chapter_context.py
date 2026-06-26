@@ -48,7 +48,7 @@ class FrameStore:
             line = f"  F{idx}: {s.visual_event}"
             if s.dialogue:
                 diag = "; ".join(d[:60] for d in s.dialogue[:2])
-                line += f" — \"{diag}\""
+                line += f' — "{diag}"'
             if s.emotion:
                 line += f" [{s.emotion}]"
             lines.append(line)
@@ -74,7 +74,7 @@ class FrameStore:
         if s.dialogue:
             lines.append(f"  OCR text:")
             for d in s.dialogue[:3]:
-                lines.append(f"    • \"{d}\"")
+                lines.append(f'    • "{d}"')
         if s.emotion:
             lines.append(f"  Cảm xúc: {s.emotion}")
         return "\n".join(lines)
@@ -93,7 +93,7 @@ class FrameStore:
         for s in reversed(items):
             line = f"F{s.frame_index}: {s.visual_event}"
             if s.dialogue:
-                line += f" \"{s.dialogue[0][:50]}\""
+                line += f' "{s.dialogue[0][:50]}"'
             line += f" [{s.emotion}]"
 
             if len("\n".join(parts)) + len(line) + 1 > budget:
@@ -216,10 +216,7 @@ class ChapterContext:
         if not next_summary:
             return None
 
-        suspect = [
-            c for c in next_summary.characters
-            if c not in self.character_states
-        ]
+        suspect = [c for c in next_summary.characters if c not in self.character_states]
         return FramePreview(
             next_frame_index=next_idx,
             visual_event=next_summary.visual_event,
@@ -280,8 +277,8 @@ class ChapterContext:
             if s.dialogue:
                 diag = "; ".join(d[:40] for d in s.dialogue[:1])
                 if diag:
-                    line += f" — \"{diag}\""
-            
+                    line += f' — "{diag}"'
+
             current_len = sum(len(p) + 1 for p in parts)
             if current_len + len(line) + 1 > budget:
                 break

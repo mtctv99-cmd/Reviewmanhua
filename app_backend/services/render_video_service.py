@@ -4,19 +4,16 @@ import asyncio
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, AsyncGenerator
+from typing import Any, Callable
 
 from app_backend.bootstrap import CONFIG
 from app_backend.core.settings import Settings
 from app_backend.services.ffmpeg_builder import (
     DEFAULT_FRAME_SILENCE_SECONDS,
     FPS,
-    MAX_XFADE_SEGMENTS,
     OUT_H,
     OUT_W,
-    XFADE_SEC,
-    _apply_logo_overlay,
-    _apply_speed,
+    _apply_post_processing,
     _build_segment_blur_contain,
     _concat_simple,
     _concat_xfade_acrossfade,
@@ -39,6 +36,7 @@ from app_backend.utils.media_path_resolver import resolve_media_path
 logger = logging.getLogger("MKStudio.RenderVideo")
 
 ProgressCb = Callable[[str, int, dict[str, Any] | None], None]
+
 
 class RenderVideoService:
     def __init__(self, project_service: ProjectService, tts_service: TtsService) -> None:
@@ -117,6 +115,18 @@ class RenderVideoService:
             return tmp
         return None
 
+    def _resolve_frame_video_path(self, frame: dict[str, Any]) -> Path | None:
+        vid = (frame.get("video_reup") or "").strip()
+        if not vid:
+            return None
+        extra_roots = self._frame_extra_roots()
+        return resolve_media_path(
+            vid,
+            project_file=self._ps.manager.file_path,
+            workspace_root=CONFIG.workspace_root,
+            extra_roots=extra_roots,
+        )
+
     async def run(
         self,
         on_progress: ProgressCb | None = None,
@@ -132,7 +142,6 @@ class RenderVideoService:
         resolved_profile = self._resolve_profile(profile)
         frames = self._ps.list_frames()
         total_frames = len(frames)
-        state = state_manager.load_state()
 
         render_id = f"render_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         render_settings = {
@@ -175,7 +184,7 @@ class RenderVideoService:
             transition_block = resolved_profile.get("transition") or {}
             transition_type = str(transition_block.get("type") or "none").strip()
             transition_dur = float(transition_block.get("duration") or 0.0)
-            
+
             work_root = project_root / "render_work"
             work_root.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -192,16 +201,53 @@ class RenderVideoService:
             zoom_delta_max = float(animation_block.get("zoom_delta_max") or 0.5)
             zoom_speed = float(animation_block.get("zoom_speed") or 1.0)
 
+            # Các tham số Draft Mode, Tỉ lệ khung hình (Aspect Ratio), Nhạc nền BGM
+            draft_mode = bool(resolved_profile.get("draft_mode", False))
+            aspect_block = resolved_profile.get("aspect") or {}
+            ratio = str(aspect_block.get("ratio") or "16:9").strip()
+            bgm_block = resolved_profile.get("bgm") or {}
+            bgm_path_raw = str(bgm_block.get("file_path") or "").strip()
+
+            # Cấu hình độ phân giải theo Aspect Ratio
+            out_w, out_h = 1280, 720
+            if ratio == "9:16":
+                out_w, out_h = 720, 1280
+            elif ratio == "1:1":
+                out_w, out_h = 720, 720
+
+            # Draft Mode: Giảm 50% độ phân giải, giảm FPS còn 15
+            if draft_mode:
+                fps = 15
+                out_w = out_w // 2
+                out_h = out_h // 2
+
+            # Cố định nhạc nền
+            bgm_path = None
+            if bgm_path_raw:
+                bp = Path(bgm_path_raw)
+                if bp.is_file():
+                    bgm_path = bp
+                else:
+                    bp_resolved = resolve_media_path(
+                        bgm_path_raw,
+                        project_file=self._ps.manager.file_path,
+                        workspace_root=CONFIG.workspace_root,
+                    )
+                    if bp_resolved and bp_resolved.is_file():
+                        bgm_path = bp_resolved
+
             render_hash = render_settings_hash(
                 frame_silence_seconds=frame_silence_seconds,
-                auto_zoom_enabled=auto_zoom_enabled,
+                auto_zoom_enabled=auto_zoom_enabled and not draft_mode,  # draft tắt zoom
                 fps=fps,
                 blur_luma=blur_luma,
                 blur_chroma=blur_chroma,
                 zoom_delta_max=zoom_delta_max,
                 zoom_speed=zoom_speed,
+                aspect_ratio=ratio,
+                draft_mode=draft_mode,
             )
-            
+
             segment_map: dict[int, Path] = {}
             skipped: list[dict[str, Any]] = []
             sync_updates: list[tuple[int, dict[str, Any]]] = []
@@ -218,7 +264,7 @@ class RenderVideoService:
                 async with semaphore:
                     if cancel_check and cancel_check():
                         return
-                        
+
                     idx = task_info["idx"]
                     seg_path = work_root / f"seg_{idx:05d}.mp4"
 
@@ -235,11 +281,14 @@ class RenderVideoService:
                         task_info.get("blur_chroma", 4),
                         task_info.get("zoom_delta_max", 0.18),
                         task_info.get("zoom_speed", 1.0),
+                        task_info.get("video_path"),
+                        task_info.get("out_w", 1280),
+                        task_info.get("out_h", 720),
                     )
-                    
+
                     segment_map[idx] = seg_path
                     completed_builds += 1
-                    
+
                     current = reused_segment_count + completed_builds
                     pct = 35 + min(50, int((current / max(1, total_frames)) * 50))
                     prog(
@@ -284,10 +333,10 @@ class RenderVideoService:
             ):
                 if cancel_check and cancel_check():
                     break
-                    
+
                 if "mode" in tts_res and "frames" in tts_res:
                     continue
-                    
+
                 idx = tts_res["frame_index"]
                 fr = next((f for f in frames if int(f.get("index", 0)) == idx), None)
                 if not fr:
@@ -319,17 +368,25 @@ class RenderVideoService:
                     video_reup_path=fr.get("video_reup"),
                     pipeline_state=pst,
                     render_hash=render_hash,
-                    segment_exists=bool(
-                        (pst.get("sync") or {}).get("segment_path")
-                        and (project_root / str((pst.get("sync") or {}).get("segment_path"))).is_file()
-                    )
-                    if isinstance(pst, dict)
-                    else False,
+                    segment_exists=(
+                        bool(
+                            (pst.get("sync") or {}).get("segment_path")
+                            and (
+                                project_root / str((pst.get("sync") or {}).get("segment_path"))
+                            ).is_file()
+                        )
+                        if isinstance(pst, dict)
+                        else False
+                    ),
                 )
-                
+
                 old_segment_rel = str(sync_state.get("segment_path") or "")
                 old_segment_path = project_root / old_segment_rel if old_segment_rel else None
-                if bool(sync_state.get("segment_valid")) and old_segment_path and old_segment_path.is_file():
+                if (
+                    bool(sync_state.get("segment_valid"))
+                    and old_segment_path
+                    and old_segment_path.is_file()
+                ):
                     segment_map[idx] = old_segment_path
                     reused_segment_count += 1
                     continue
@@ -338,13 +395,18 @@ class RenderVideoService:
                 if img_path is None:
                     skipped.append({"frame_index": idx, "reason": "no_media"})
                     continue
-                
-                zoom_center = _manual_zoom_center(pst) if isinstance(pst, dict) else None
-                if zoom_center is not None:
-                    manual_zoom_count += 1
-                elif auto_zoom_enabled:
-                    zoom_center = _infer_auto_zoom_center(img_path)
-                    auto_zoom_count += 1
+
+                # Dynamic Video Reup
+                video_path = self._resolve_frame_video_path(fr)
+
+                zoom_center = None
+                if not draft_mode:  # draft mode tắt zoompan để kết xuất nhanh
+                    zoom_center = _manual_zoom_center(pst) if isinstance(pst, dict) else None
+                    if zoom_center is not None:
+                        manual_zoom_count += 1
+                    elif auto_zoom_enabled:
+                        zoom_center = _infer_auto_zoom_center(img_path)
+                        auto_zoom_count += 1
 
                 task_data = {
                     "img_path": img_path,
@@ -360,8 +422,11 @@ class RenderVideoService:
                     "blur_chroma": blur_chroma,
                     "zoom_delta_max": zoom_delta_max,
                     "zoom_speed": zoom_speed,
+                    "video_path": video_path,
+                    "out_w": out_w,
+                    "out_h": out_h,
                 }
-                
+
                 render_tasks.append(asyncio.create_task(render_worker(task_data)))
 
             if render_tasks:
@@ -389,35 +454,105 @@ class RenderVideoService:
                     f"Đã bỏ qua: {len(skipped)} khung."
                 )
 
+            # Lay ten project lam ten file dau ra
+            project_name = self._ps.manager.project_name
+            if not project_name and self._ps.manager.file_path:
+                project_name = Path(self._ps.manager.file_path).stem
+            if not project_name:
+                project_name = "render"
+
+            import re
+
+            safe_project_name = re.sub(r'[\\/*?:"<>|]', "_", project_name).strip()
+            if not safe_project_name:
+                safe_project_name = "render"
+
             out_dir = project_root / "render"
             out_dir.mkdir(parents=True, exist_ok=True)
-            out_file = out_dir / f"render_{stamp}.mp4"
+            out_file = out_dir / f"{safe_project_name}.mp4"
+            raw_concat_file = out_dir / f"raw_concat_{stamp}.mp4"
 
-            prog("Đang ghép video + chuyển cảnh…", 88, {"phase": "render_concat", "stage": "ffmpeg_concat"})
-            
+            prog(
+                "Dang ghep video + chuyen canh...",
+                88,
+                {"phase": "render_concat", "stage": "ffmpeg_concat"},
+            )
+
             try:
                 if transition_type == "none" or transition_dur <= 0.05:
-                    await asyncio.to_thread(_concat_simple, ffmpeg, segments, out_file)
+                    await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
                 else:
-                    await asyncio.to_thread(_concat_xfade_acrossfade, ffmpeg, ffprobe, segments, out_file, transition_dur, transition_type)
+                    await asyncio.to_thread(
+                        _concat_xfade_acrossfade,
+                        ffmpeg,
+                        ffprobe,
+                        segments,
+                        raw_concat_file,
+                        transition_dur,
+                        transition_type,
+                    )
             except Exception:
-                await asyncio.to_thread(_concat_simple, ffmpeg, segments, out_file)
+                await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
 
-            if bool(logo_block.get("enabled")):
-                lp = str(logo_block.get("file_path") or "").strip()
-                if lp and Path(lp).is_file():
-                    tmp_logo = out_file.with_suffix(".tmp_logo.mp4")
-                    await asyncio.to_thread(_apply_logo_overlay, ffmpeg, out_file, Path(lp), tmp_logo, str(logo_block.get("position") or "br"), int(logo_block.get("margin_px") or 16), float(logo_block.get("max_width_pct") or 12.0))
-                    out_file.unlink()
-                    tmp_logo.rename(out_file)
+            # 1. Sinh file phu de tam thoi neu duoc kich hoat
+            sub_block = resolved_profile.get("subtitle") or {}
+            srt_path = None
+            if bool(sub_block.get("enabled")):
+                try:
+                    prog(
+                        "Dang tao tep phu de...", 90, {"phase": "subtitle_gen", "stage": "srt_gen"}
+                    )
+                    srt_content = _generate_srt_content(
+                        segments, ffprobe, transition_dur, frames, sorted_indices
+                    )
+                    srt_path = batch_dir / "temp_subtitle.srt"
+                    srt_path.write_text(srt_content, encoding="utf-8")
+                except Exception as e:
+                    logger.error("Loi tao phu de srt: %s", e)
 
-            if abs(playback_speed - 1.0) >= 0.01:
-                prog("Đang điều chỉnh tốc độ video…", 95, {"phase": "render_speed", "stage": "ffmpeg_speed"})
-                tmp_speed = out_file.with_suffix(".tmp_speed.mp4")
-                await asyncio.to_thread(_apply_speed, ffmpeg, out_file, tmp_speed, playback_speed)
-                out_file.unlink()
-                tmp_speed.rename(out_file)
+            # 2. Ap dung Hau ky (Phu de, Logo, BGM Ducking, Speed) trong 1 lan encode duy nhat
+            prog(
+                "Dang xu ly hau ky (BGM, Phu de, Logo)...",
+                93,
+                {"phase": "post_processing", "stage": "ffmpeg_post"},
+            )
 
+            try:
+                logo_path_resolved = None
+                if bool(logo_block.get("enabled")):
+                    lp = str(logo_block.get("file_path") or "").strip()
+                    if lp and Path(lp).is_file():
+                        logo_path_resolved = Path(lp)
+
+                await asyncio.to_thread(
+                    _apply_post_processing,
+                    ffmpeg,
+                    raw_concat_file,
+                    out_file,
+                    srt_path=srt_path,
+                    subtitle_style=sub_block if bool(sub_block.get("enabled")) else None,
+                    logo_path=logo_path_resolved,
+                    logo_position=str(logo_block.get("position") or "br"),
+                    logo_margin=int(logo_block.get("margin_px") or 16),
+                    logo_max_width_pct=float(logo_block.get("max_width_pct") or 12.0),
+                    bgm_path=bgm_path,
+                    bgm_volume=float(bgm_block.get("volume") or 0.3),
+                    playback_speed=playback_speed,
+                    out_w=out_w,
+                    out_h=out_h,
+                )
+            except Exception as e:
+                logger.error("Loi hau xu ly video: %s, fallback dung file ghep tho", e)
+                import shutil
+
+                await asyncio.to_thread(shutil.copy2, str(raw_concat_file), str(out_file))
+            finally:
+                # Don dep file tam
+                try:
+                    if raw_concat_file.is_file():
+                        raw_concat_file.unlink()
+                except OSError:
+                    pass
             rel = out_file.resolve().relative_to(project_root).as_posix()
             state_manager.complete_render(render_id, rel, out_file.stat().st_size, 0.0)
             return {"output_path": rel, "render_id": render_id}
@@ -425,3 +560,74 @@ class RenderVideoService:
         except Exception as exc:
             state_manager.fail_render(render_id, str(exc))
             raise
+
+
+def _generate_srt_content(
+    segments: list[Path],
+    ffprobe_bin: str,
+    fade: float,
+    frames: list[dict[str, Any]],
+    sorted_indices: list[int],
+) -> str:
+    """Sinh noi dung tep phu de SRT tu mox thoi gian thuc te cua cac segment."""
+    from app_backend.services.ffmpeg_builder import _ffprobe_duration_seconds
+
+    durations = []
+    for s in segments:
+        try:
+            durations.append(_ffprobe_duration_seconds(ffprobe_bin, s))
+        except Exception:
+            durations.append(3.0)  # fallback
+
+    n = len(segments)
+    start_times = [0.0] * n
+    end_times = [0.0] * n
+
+    start_times[0] = 0.0
+    end_times[0] = durations[0]
+
+    for i in range(1, n):
+        start_times[i] = end_times[i - 1] - fade
+        end_times[i] = start_times[i] + durations[i]
+
+    srt_lines = []
+    for i in range(n):
+        idx = sorted_indices[i]
+        fr = next((f for f in frames if int(f.get("index", 0)) == idx), None)
+        text = (fr.get("text") or "").strip() if fr else ""
+        if not text:
+            continue
+
+        s_time = start_times[i]
+        e_time = end_times[i]
+
+        # Tranh hien thi chong lap trong khoang fade chuyen canh
+        if i > 0:
+            s_time += fade / 2.0
+        if i < n - 1:
+            e_time -= fade / 2.0
+
+        if s_time >= e_time:
+            s_time = start_times[i]
+            e_time = end_times[i]
+
+        start_str = _format_srt_time(s_time)
+        end_str = _format_srt_time(e_time)
+
+        srt_lines.append(str(i + 1))
+        srt_lines.append(f"{start_str} --> {end_str}")
+        srt_lines.append(text)
+        srt_lines.append("")
+
+    return "\n".join(srt_lines)
+
+
+def _format_srt_time(seconds: float) -> str:
+    """Dinh dang giay sang dinh dang thoi gian SRT: HH:MM:SS,mmm"""
+    millis = int(round((seconds - int(seconds)) * 1000))
+    seconds = int(seconds)
+    minutes = seconds // 60
+    seconds = seconds % 60
+    hours = minutes // 60
+    minutes = minutes % 60
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"

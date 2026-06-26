@@ -334,7 +334,7 @@ def get_or_build_stitched(
     The cache stores `(signature, image)` so a session whose file set changed
     rebuilds instead of returning a stale stitch.
     """
-    LAZY_THRESHOLD = 100  # Trên 100 ảnh → dùng lazy stitch
+    LAZY_THRESHOLD = 30  # Trên 30 ảnh → dùng lazy stitch
 
     signature = _stitch_signature(downloaded_files)
     if cache is not None:

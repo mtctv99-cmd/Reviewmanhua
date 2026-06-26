@@ -1,15 +1,15 @@
 """Unit tests cho Story Brain models + packer + loader (sau khi bỏ L1)."""
 
+from app_backend.story_brain import loader, packer
 from app_backend.story_brain.models import (
     BrainSeed,
     ChapterArc,
     CharacterCard,
     ContextPack,
 )
-from app_backend.story_brain import packer, loader
-
 
 # --------------------------- models ---------------------------
+
 
 def test_context_pack_empty():
     p = ContextPack.empty("s1")
@@ -29,12 +29,23 @@ def test_chapter_arc_display_short():
 
 # --------------------------- packer ---------------------------
 
+
 def _full_pack():
-    c = CharacterCard(character_id="c1", canonical_name="Nam", role="chính",
-                      appearance="cao", speech_style="trầm", catchphrase="auto win")
+    c = CharacterCard(
+        character_id="c1",
+        canonical_name="Nam",
+        role="chính",
+        appearance="cao",
+        speech_style="trầm",
+        catchphrase="auto win",
+    )
     arc = ChapterArc(chapter_index=1, beats=["HOOK: a", "END: b"], emotional_arc="x→y")
-    return ContextPack(story_id="s1", active_characters=(c,),
-                       chapter_summaries=(arc,), rag_block="=== RAG ===\n- fact")
+    return ContextPack(
+        story_id="s1",
+        active_characters=(c,),
+        chapter_summaries=(arc,),
+        rag_block="=== RAG ===\n- fact",
+    )
 
 
 def test_packer_empty_pack_returns_empty():
@@ -57,7 +68,7 @@ def test_packer_for_vision_only_chars():
     out = packer.for_vision(_full_pack())
     assert "Nam" in out
     assert "HOOK: a" not in out  # vision không cần chap
-    assert "fact" not in out      # vision không cần RAG
+    assert "fact" not in out  # vision không cần RAG
 
 
 def test_packer_for_critic_has_rag_no_chapter():
@@ -74,6 +85,7 @@ def test_packer_for_scene_planner_only_chapter():
 
 
 # --------------------------- loader ---------------------------
+
 
 class _FakeStory:
     def __init__(self, name):
@@ -121,6 +133,7 @@ def test_loader_builds_pack_with_chars():
             self.relationship_notes = ""
             self.status_notes = ""
             self.confidence = 1.0
+
     chars = [_Char("c1", "A"), _Char("c2", "B")]
     svc = _FakeService(_FakeAdapter(_FakeStory("Bộ B"), chars=chars))
     pack = loader.load_context_pack("s9", svc, rag_block="=== RAG ===\n- z")
@@ -141,6 +154,7 @@ def test_loader_filters_active_characters():
             self.relationship_notes = ""
             self.status_notes = ""
             self.confidence = 1.0
+
     chars = [_Char("c1", "A"), _Char("c2", "B"), _Char("c3", "C")]
     svc = _FakeService(_FakeAdapter(_FakeStory("Bộ C"), chars=chars))
     pack = loader.load_context_pack("s1", svc, active_char_ids=["c1", "c3"])

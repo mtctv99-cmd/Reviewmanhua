@@ -106,8 +106,6 @@ def list_series_chapters(
 def update_series_link(
     series_id: str,
     payload: UpdateDownloadSeriesLinkRequest,
-    SuggestSectionRequest,
-    SuggestSectionsAsyncRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
     return ApiResponse(
@@ -177,7 +175,6 @@ def suggest_crop(
 def suggest_section(
     session_id: str,
     payload: SuggestSectionRequest,
-    SuggestSectionsAsyncRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
     data = container.download_crop_service.suggest_section(
@@ -190,14 +187,14 @@ def suggest_section(
 
 
 @router.post("/{session_id}/suggest-sections-async", response_model=ApiResponse)
-def suggest_sections_async(
+async def suggest_sections_async(
     session_id: str,
     payload: SuggestSectionsAsyncRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> ApiResponse:
     """Kich hoat background task AI Vision cho danh sach khuc dai, ket qua gui qua SSE."""
     sections_data = payload.sections if hasattr(payload, "sections") else []
-    data = container.download_crop_service.suggest_sections_async(
+    data = await container.download_crop_service.suggest_sections_async(
         session_id,
         sections=sections_data,
     )

@@ -47,6 +47,7 @@ def isolated_story_db(tmp_path, monkeypatch):
     db_path = tmp_path / "story_context.db"
     monkeypatch.setenv("MK_STUDIO_STORY_DB_PATH", str(db_path))
     from app_backend.core.story_context_service import StoryContextService
+
     StoryContextService.reset_instance()
     yield
     StoryContextService.reset_instance()

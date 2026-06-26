@@ -130,8 +130,7 @@ class ProjectStateManager:
                 "frame_index": frame_index,
                 "image_path": kwargs.get("image_path", ""),
                 "phases": {
-                    phase: {"status": "pending", "completed_at": None}
-                    for phase in _ALL_PHASES
+                    phase: {"status": "pending", "completed_at": None} for phase in _ALL_PHASES
                 },
                 "metadata": {
                     "last_modified": now,
@@ -417,7 +416,6 @@ class ProjectStateManager:
                 except OSError:
                     pass
             raise
-
 
     # ========================================================================
     # Render State (`.render_state.json`)

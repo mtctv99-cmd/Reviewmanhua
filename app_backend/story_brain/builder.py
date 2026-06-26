@@ -79,7 +79,7 @@ class WikiBuilder:
             emotion = getattr(r, "emotion", "") or ""
             line = f"F{fi}: {visual}"
             if narration:
-                line += f" → \"{narration[:120]}\""
+                line += f' → "{narration[:120]}"'
             if chars:
                 line += f" [chars: {', '.join(chars[:4])}]"
             if emotion:
@@ -96,13 +96,15 @@ class WikiBuilder:
 
         try:
             from app_backend.narration.ai.chat_port import ChatMessage
+
             messages = [
                 ChatMessage(role="system", text=_CONSOLIDATE_SYSTEM),
-                ChatMessage(role="user", text=f"Chap {chapter_index}, {len(frame_results)} frames:\n{digest}"),
+                ChatMessage(
+                    role="user",
+                    text=f"Chap {chapter_index}, {len(frame_results)} frames:\n{digest}",
+                ),
             ]
-            result = await asyncio.to_thread(
-                self._router.complete, messages, profile=self._profile
-            )
+            result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
             data = self._parse_json(result.text)
         except Exception as exc:
             logger.warning("wiki_builder.llm_failed: %s", exc)

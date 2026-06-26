@@ -1,5 +1,5 @@
-import { type JSX, useCallback } from "react";
-import { Circle, X } from "@phosphor-icons/react";
+import { type JSX, useCallback, useState } from "react";
+import { Circle, X, Funnel } from "@phosphor-icons/react";
 
 import { iconSize, iconWeight } from "../../components/ui";
 
@@ -31,6 +31,9 @@ export function CropSectionSidebar({
   onScrollToSection,
   previewScale,
 }: CropSectionSidebarProps): JSX.Element {
+  const [oversizedOnly, setOversizedOnly] = useState(true);
+  const [minHeightThreshold, setMinHeightThreshold] = useState(1500);
+
   const getAiReason = useCallback(
     (sectionIndex: number): string | null => {
       if (!aiExcludedIndices || !aiReasons) return null;
@@ -41,14 +44,43 @@ export function CropSectionSidebar({
     [aiExcludedIndices, aiReasons],
   );
 
+  const displaySections = oversizedOnly
+    ? sections.filter((s) => s.height > minHeightThreshold)
+    : sections;
+
   return (
     <div className="crop-section-sidebar">
       <div className="crop-section-sidebar-header">
-        <span className="crop-section-sidebar-title">Khúc</span>
-        <span className="crop-section-sidebar-count">{sections.length}</span>
+        <div style={{ display: "flex", flexDirection: "column", gap: "6px", width: "100%" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <span className="crop-section-sidebar-title">Khúc dài</span>
+            <span className="crop-section-sidebar-count">{displaySections.length}</span>
+          </div>
+          <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", cursor: "pointer", color: "var(--color-text-dim)" }}>
+            <input 
+              type="checkbox" 
+              checked={oversizedOnly} 
+              onChange={(e) => setOversizedOnly(e.target.checked)}
+              style={{ margin: 0 }}
+            />
+            Chỉ hiện khúc dài hơn:
+          </label>
+          {oversizedOnly && (
+            <div style={{ display: "flex", alignItems: "center", gap: "4px", paddingLeft: "20px" }}>
+              <input
+                type="number"
+                value={minHeightThreshold}
+                onChange={(e) => setMinHeightThreshold(Number(e.target.value) || 0)}
+                step="100"
+                style={{ width: "70px", padding: "2px 4px", fontSize: "12px", borderRadius: "4px", border: "1px solid var(--color-border)" }}
+              />
+              <span style={{ fontSize: "12px", color: "var(--color-text-dim)" }}>px</span>
+            </div>
+          )}
+        </div>
       </div>
       <div className="crop-section-sidebar-list">
-        {sections.map((section) => {
+        {displaySections.map((section) => {
           const isExcluded = excludedSections.includes(section.index);
           const reason = getAiReason(section.index);
           return (
@@ -63,7 +95,7 @@ export function CropSectionSidebar({
             >
               <div className="crop-section-sidebar-item-main">
                 <span className="crop-section-sidebar-idx">#{section.index}</span>
-                <span className="crop-section-sidebar-height">{section.height}px</span>
+                <span className="crop-section-sidebar-height" style={{ color: section.height > 1500 ? "var(--color-danger)" : "inherit" }}>{section.height}px</span>
                 <button
                   type="button"
                   className={`crop-section-sidebar-toggle${isExcluded ? " active" : ""}`}

@@ -36,9 +36,11 @@ def render_settings_hash(
     blur_chroma: int = 4,
     zoom_delta_max: float = 0.18,
     zoom_speed: float = 1.0,
+    aspect_ratio: str = "16:9",
+    draft_mode: bool = False,
 ) -> str:
     return short_hash(
-        f"frame_silence_seconds={frame_silence_seconds:.6f}|auto_zoom={int(auto_zoom_enabled)}|fps={fps}|luma={blur_luma}|chroma={blur_chroma}|zoom_delta={zoom_delta_max:.6f}|zoom_speed={zoom_speed:.6f}"
+        f"frame_silence_seconds={frame_silence_seconds:.6f}|auto_zoom={int(auto_zoom_enabled)}|fps={fps}|luma={blur_luma}|chroma={blur_chroma}|zoom_delta={zoom_delta_max:.6f}|zoom_speed={zoom_speed:.6f}|aspect={aspect_ratio}|draft={int(draft_mode)}"
     )
 
 
@@ -53,8 +55,16 @@ def compute_frame_sync(
     render_hash: str = "",
 ) -> dict[str, Any]:
     state: dict[str, Any] = pipeline_state if isinstance(pipeline_state, dict) else {}
-    tts_meta = cast(dict[str, Any], state.get("tts")) if isinstance(state.get("tts"), dict) else cast(dict[str, Any], {})
-    old_sync = cast(dict[str, Any], state.get("sync")) if isinstance(state.get("sync"), dict) else cast(dict[str, Any], {})
+    tts_meta = (
+        cast(dict[str, Any], state.get("tts"))
+        if isinstance(state.get("tts"), dict)
+        else cast(dict[str, Any], {})
+    )
+    old_sync = (
+        cast(dict[str, Any], state.get("sync"))
+        if isinstance(state.get("sync"), dict)
+        else cast(dict[str, Any], {})
+    )
 
     current_text_hash = text_hash(text)
     current_audio_hash = str(tts_meta.get("source_hash") or old_sync.get("audio_hash") or "")
@@ -75,7 +85,9 @@ def compute_frame_sync(
     audio_stale = has_text and has_audio and current_audio_hash != current_text_hash
     audio_missing = has_text and not has_audio
     image_changed = bool(previous_image_hash and previous_image_hash != current_image_hash)
-    render_changed = bool(render_hash and previous_render_hash and previous_render_hash != render_hash)
+    render_changed = bool(
+        render_hash and previous_render_hash and previous_render_hash != render_hash
+    )
     video_stale = bool(audio_stale or image_changed or render_changed)
     segment_valid = bool(
         previous_segment_valid

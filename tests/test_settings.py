@@ -95,6 +95,7 @@ def test_save_ai_settings_retains_existing_models_when_payload_has_blank_values(
         "crop_model": "custom-crop-model",
     }
 
+
 @pytest.mark.skip(
     reason="Pre-existing: stage_pools shape thêm field pool_key/profile sau dọn legacy; cần update assertion."
 )
@@ -331,6 +332,8 @@ def test_ai_settings_vision_probe_rejects_text_only_response(monkeypatch):
 
     assert result["ok"] is False
     assert "không xác nhận được ảnh probe" in result["message"]
+
+
 def test_save_ai_settings_and_copilot_accounts_atomic(client):
     payload = {
         "provider_name": "Test Provider Atom",
@@ -351,7 +354,7 @@ def test_save_ai_settings_and_copilot_accounts_atomic(client):
                 "email": "atom@example.com",
                 "password": "atom-password",
             }
-        ]
+        ],
     }
     response = client.post("/settings/ai", json=payload)
     assert response.status_code == 200

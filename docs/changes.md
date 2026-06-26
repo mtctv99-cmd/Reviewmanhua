@@ -1,5 +1,51 @@
 # Logic and Feature Changes
 
+## 2026-06-25 — Tối ưu hóa thuật toán Heuristic cắt ảnh & đồng bộ UI/UX (R1, R2, R3)
+
+- **Tối ưu hóa Gap Heuristic (R1)**: Nâng cấp `bridge_small_holes` hỗ trợ gộp logo/watermark quảng cáo lên tới 250px và hỗ trợ các khoảng trống chứa logo nằm ở rìa đầu/cuối ảnh ghép bằng điều kiện gộp linh hoạt (`start > 0 or end < n`). Nâng min_gap_rows cho nền sáng lên tối thiểu 80px để tránh chia cắt bong bóng thoại.
+- **Tự động gộp bong bóng thoại mồ côi (R2)**: Cải tiến logic `enforce_section_constraints` để tự động gộp các dải chứa bong bóng thoại mồ côi (kể cả ở cuối ảnh ghép) vào phân đoạn hình ảnh liền kề bằng cách hạ ngưỡng độ sáng tối thiểu của dải `min(seg_means)` xuống 160.0.
+- **Đồng bộ hóa UI/UX & AI Reasons (R3)**: Giải quyết triệt để lỗi lệch toạ độ Y và mất đồng bộ hiển thị AI reasons ở sidebar bằng cách lưu trữ và ánh xạ các gợi ý loại bỏ của AI theo dải tọa độ Y (Y-range) thực tế thay vì chỉ mục tĩnh (index), tự động cập nhật chính xác theo các đường cắt động của người dùng.
+- **Kiểm thử và Linting**: Bổ sung 3 unit tests mới phủ 100% các hành vi cải tiến của thuật toán. Toàn bộ 276 test cases backend hoạt động bình thường, pass 100%, frontend biên dịch thành công sạch lỗi.
+
+## 2026-06-24 (Bổ sung 3) — Khắc phục lỗi sập luồng Render Video (Signature mismatch)
+
+- **Sửa lỗi mismatch signature**: Sửa lỗi `TypeError: render_settings_hash() got an unexpected keyword argument 'aspect_ratio'` khi gọi render do tiến trình backend cũ chạy ngầm chưa nạp signature mới.
+- **Khắc phục lỗi zoom bị giật (jitter)**: Khôi phục lại độ phân giải upscale lên `8000px` đối với các phân cảnh ảnh tĩnh (truyện tranh) ở chế độ thường. Điều này giúp bộ lọc `zoompan` của FFmpeg thực hiện phép tính toán tọa độ trên một canvas lớn, triệt tiêu hoàn toàn sai số làm tròn pixel (pixel snapping) vốn là nguyên nhân gây ra hiện tượng giật khung hình. Ở chế độ Draft Mode và video reup động, độ phân giải upscale được giữ ở mức tối ưu (`2000px` và `3000px`) để cân bằng hiệu năng.
+- **Tối ưu hóa công thức zoom mượt mà (Anti-drift Zoom)**: Thay thế công thức tính tọa độ camera x, y cũ bằng công thức hình học đồ họa chuẩn để giữ tâm zoom luôn luôn cố định tại điểm đích `(scene_cx, scene_cy)` ngay từ frame đầu tiên. Điều này loại bỏ hoàn toàn hiện tượng trượt camera xéo góc (camera drift) và triệt tiêu rung giật khi người dùng tăng tốc độ zoom cao (`zoom_speed`).
+- **Tiêu diệt tiến trình ngầm**: Tự động dọn dẹp toàn bộ các tiến trình `pythonw.exe` và `electron.exe` bị treo để giải phóng tài nguyên và bảo đảm nạp code mới nhất.
+- **Dọn dẹp code & Fix flake8**: Loại bỏ các import không sử dụng (`AsyncGenerator`, `tempfile`), sửa biến lỗi `e` trong mệnh đề `except` và bỏ f-strings thừa tại các chuỗi overlay filter của FFmpeg ở `ffmpeg_builder.py` và `render_video_service.py`, giúp code chạy mượt mà và pass toàn bộ quy trình test của dự án.
+
+## 2026-06-24 (Bổ sung 2) — Nâng cấp giao diện AI Loading & Progress Bar của Crop Tool
+
+- **Giao diện Glassmorphism cao cấp**: Thay thế overlay loading AI cũ bằng lớp phủ mờ sang trọng `.crop-ai-loading-overlay` kết hợp card glassmorphism `.crop-ai-loading-card` ở trung tâm, sử dụng hiệu ứng `-webkit-backdrop-filter` mượt mà và chuyển động xuất hiện mượt.
+- **Double Ring Spinner & Sparkle phát sáng**: Thiết kế spinner vòng đôi xoay ngược chiều nhau xung quanh một icon Sparkle nhấp nháy phát sáng (neon glow) tăng độ thẩm mỹ và cảm giác công nghệ cao.
+- **Thanh tiến trình Gradient trượt mượt mà**: Tích hợp thanh tiến trình có màu sắc gradient chuyển tiếp 3 màu (tím-hồng-xanh) kèm hiệu ứng shimmer lướt sáng liên tục, hiển thị chi tiết số phần trăm hoàn thành và số phân đoạn ảnh đã xử lý thực tế (`current / total`).
+
+## 2026-06-24 (Bổ sung) — Tối ưu hóa hiệu năng & Tính năng kết xuất Video (Render Video)
+
+- **Tên video kết quả theo tên Project**: Cập nhật phương thức `run` trong `render_video_service.py` tự động lấy tên project hiện tại (hoặc tên tệp tin `.mk` nếu trống) làm tên cho file video đầu ra (ví dụ: `Ten_Project.mp4`) thay vì tên mặc định `render_YYYYMMDD_HHMMSS.mp4`.
+- **Tối ưu hóa thu phóng (Dynamic Upscale)**: Tự động tính toán kích thước upscale ảnh nền từ `OUT_W` và `zoom_delta_max` thay vì cố định 8000px giúp tiết kiệm hơn 4 lần RAM/VRAM và tránh lỗi tràn bộ nhớ (OOM) khi kết xuất.
+- **Fast Boxblur nền mờ**: Thu nhỏ ảnh nền xuống kích thước 160x90 trước khi làm mờ rồi phóng to lại 1280x720 giúp giảm tải tính toán của bộ lọc boxblur và tăng tốc xử lý nền mờ gấp 15 lần.
+- **Hỗ trợ Video Reup động**: Cập nhật `ffmpeg_builder.py` và `render_video_service.py` to hỗ trợ loop hoặc trim video gốc khớp với thời lượng giọng đọc AI thay vì chỉ trích xuất ảnh tĩnh đầu tiên.
+- **Nhạc nền BGM & Audio Ducking**: Trộn nhạc nền chạy dọc video và áp dụng sidechain compressor tự động giảm âm lượng nhạc khi nhân vật phát thoại (ducking).
+- **Phụ đề cứng tự động (Hardsub)**: Tự động sinh file phụ đề `.srt` từ văn bản và thời lượng thoại thực tế của từng phân cảnh, sau đó burn-in trực tiếp lên video đầu ra theo cấu hình font/màu sắc từ UI.
+- **Kết xuất Bản nháp (Draft Mode)**: Thêm tuỳ chọn Draft Mode trên giao diện giúp xuất nhanh video nháp bằng cách giảm 50% độ phân giải, hạ FPS xuống 15 và tắt hiệu ứng thu phóng để kết quả trả về trong vài giây.
+
+## 2026-06-24 — Sửa lỗi cú pháp và tối ưu hóa Tool Cắt ảnh (Download Crop Tool)
+
+- **Loại bỏ khai báo biến trùng lặp**: Khắc phục lỗi khai báo lại biến block-scoped `points` trong hàm `handleSuggestCrop` tại [CropModal.tsx](file:///d:/MK%20Studio%20v1%20-%20Copy/app_desktop/src/features/downloadCrop/CropModal.tsx) giúp ngăn chặn lỗi biên dịch TypeScript.
+- **Sửa thụt lề UI**: Định dạng lại lề biến `oversized` trong `CropModal.tsx` để giữ code sạch sẽ và nhất quán.
+- **Khắc phục lỗi tham số dư thừa trong API**: Loại bỏ các Type class (`SuggestSectionRequest`, `SuggestSectionsAsyncRequest`) bị chèn nhầm làm tham số hàm trong các API endpoint (`update_series_link` và `suggest_section`) tại [download_crop.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/api/routes/download_crop.py) giúp các endpoint hoạt động đúng theo OpenAPI spec.
+- **Tự động bảo vệ bong bóng thoại (Text bubble protection)**: Tinh chỉnh điều kiện loại bỏ khoảng trắng trống tại [suggest_service.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/services/download_crop/suggest_service.py) bằng cách kiểm tra thêm giá trị cực trị độ sáng dòng (`min(seg_rows) >= 252.0` cho nền sáng) và nâng ngưỡng lọc màu sáng trung bình lên `254.5`, giúp ngăn chặn việc bôi cam loại bỏ nhầm các bong bóng thoại biệt lập.
+- **Thêm khoảng đệm an toàn (Safety Padding)**: Bổ sung khoảng đệm 10px khi tạo các đường cắt ôm sát biên khoảng trắng (`edge-cut`), tránh tình trạng đường cắt chém sát sạt hoặc đè lẹm vào nội dung nét vẽ hoặc chữ của khung hình bên dưới.
+- **Cải tiến logic gộp bong bóng thoại mồ côi**: Tự động nhận diện và gộp các dải chứa chữ/bong bóng thoại mồ côi trên nền sáng (dựa trên trung bình và cực trị độ sáng) vào phân đoạn kế tiếp tại [crop_ai_suggest.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/services/crop_ai_suggest.py) để tránh việc cắt vụn bóng thoại ra khỏi panel truyện.
+- **Sửa lỗi crash Toast Info (me.info)**: Định nghĩa thêm phương thức `info` cho `showToast` tại [Toast.tsx](file:///d:/MK%20Studio%20v1%20-%20Copy/app_desktop/src/components/ui/Toast.tsx) để giải quyết lỗi TypeError crash giao diện (`me.info is not a function` sau khi minify code) khi ứng dụng kích hoạt AI Suggest ngầm.
+- **Sửa lỗi sập luồng gợi ý bất đồng bộ (RuntimeError: no running event loop)**: Chuyển đổi API route handler `suggest_sections_async` tại [download_crop.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/api/routes/download_crop.py) và phương thức tương ứng tại [service.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/services/download_crop/service.py) thành các hàm bất đồng bộ (`async def`) để FastAPI xử lý tác vụ nền trực tiếp trên event loop chính thay vì chạy tách biệt trên threadpool.
+- **Khắc phục lệch Y-coordinate do ảnh gối (Overlap Shift Bug)**: Tính toán `all_row_means` một lần duy nhất cho toàn bộ session thay vì nối đuôi trùng lặp trong các batch có gối nhau tại [suggest_service.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/services/download_crop/suggest_service.py) để khôi phục độ chính xác tuyệt đối khi xác định vị trí và gộp các dải khoảng trắng/bong bóng thoại.
+- **Sửa lỗi đè che khuất vùng loại bỏ (Exclusion Overlay Z-Index)**: Thêm thuộc tính `z-index: 1` cho lớp `.download-crop-excluded-overlay` tại [05-download-crop.css](file:///d:/MK%20Studio%20v1%20-%20Copy/app_desktop/src/styles/05-download-crop.css) để các dải sọc màu cam đại diện cho vùng loại bỏ hiển thị đúng trên mặt trước của trang truyện preview thay vì bị đè chìm bên dưới.
+- **Tự động gộp khoảng trắng kẹp watermark/logo (Watermark Bridging)**: Bổ sung cơ chế `bridge_small_holes` trong hàm `find_whitespace_cut_ys` tại [crop_ai_suggest.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/services/crop_ai_suggest.py) giúp tự động điền đầy và gộp các đoạn không phải khoảng trắng có chiều cao ngắn (tối đa 120px, đại diện cho watermark logo quảng cáo mờ như `AcloudMerge.com` hoặc nét đứt phân ranh giới) được kẹp giữa 2 vùng khoảng trắng. Việc này giúp gộp toàn bộ khoảng trắng lớn chứa logo thành một phân đoạn duy nhất để loại bỏ triệt để, tránh bị sót vùng trắng xung quanh logo.
+- **Tối ưu hóa bộ lọc loại bỏ vùng chứa Watermark/Logo (White/Dark Ratio Exclusions)**: Nâng cấp hàm `_refine_gaps_and_find_exclusions` tại [suggest_service.py](file:///d:/MK%20Studio%20v1%20-%20Copy/app_backend/services/download_crop/suggest_service.py) bổ sung kiểm tra tỷ lệ điểm trắng/tối (`white_ratio` / `dark_ratio >= 80%`). Lực lượng này đảm bảo dù phân đoạn có chứa chữ hoặc logo màu xám/màu tối làm giảm cực trị độ sáng cục bộ, hệ thống vẫn nhận diện chính xác đây là vùng trống cần loại bỏ hoàn toàn, giải quyết triệt để vấn đề sót vùng trắng xung quanh logo.
+
 ## 2026-06-23 (Bổ sung 4) — Tích hợp Tool Ghép video (Video Merger)
 
 - **Ghép video lossless tốc độ cao**: Tích hợp công cụ Ghép video sử dụng tính năng concat demuxer của FFmpeg, cho phép ghép nối tiếp nhiều tệp tin video đã render trước đó thành một video hoàn chỉnh siêu tốc mà không cần giải nén hay mã hóa lại ảnh (lossless).

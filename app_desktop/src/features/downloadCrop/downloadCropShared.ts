@@ -134,7 +134,21 @@ export type CropStitchedRow = {
   width: number;
 };
 
-/** Căn ngang giống preview: band nội dung tại Y trong không gian ghép (pixel logic). */
+/** Binary search: tìm index của CropStitchedRow chứa Y (rows sorted by top). Returns -1 nếu không tìm thấy. */
+function findRowIndex(y: number, rows: CropStitchedRow[]): number {
+  let lo = 0, hi = rows.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const r = rows[mid];
+    if (y < r.top) { hi = mid - 1; continue; }
+    const bottom = r.top + r.height;
+    if (y >= bottom) { lo = mid + 1; continue; }
+    return mid;
+  }
+  return -1;
+}
+
+/** Căn ngang giống preview: band nội dung tại Y trong không gian ghép (pixel logic). O(log N) dùng binary search. */
 export function contentBandAtStitchedY(
   y: number,
   rows: CropStitchedRow[],
@@ -148,31 +162,20 @@ export function contentBandAtStitchedY(
     const rw = Math.max(1, row.width);
     return { left: (safe - rw) / 2, width: rw };
   };
-  for (const row of rows) {
-    const bottom = row.top + row.height;
-    if (y >= row.top && y < bottom) {
-      return bandForRow(row);
-    }
-  }
-  const last = rows[rows.length - 1];
-  if (y >= last.top && y <= last.top + last.height) {
-    return bandForRow(last);
-  }
-  /* Khe Y giữa các dải / làm tròn: không trả full stitchedWidth (tránh thanh cam tràn hai bên). */
+  const idx = findRowIndex(y, rows);
+  if (idx !== -1) return bandForRow(rows[idx]);
+  // Fallback: nearest neighbor (gap between rows)
   let best = rows[0]!;
   let bestDist = Infinity;
   for (const row of rows) {
     const mid = row.top + row.height / 2;
     const d = Math.abs(y - mid);
-    if (d < bestDist) {
-      bestDist = d;
-      best = row;
-    }
+    if (d < bestDist) { bestDist = d; best = row; }
   }
   return bandForRow(best);
 }
 
-/** Chia [startY, endY) thành các hình chữ nhật theo đúng width/left từng dải ảnh (vùng loại). */
+/** Chia [startY, endY) thành các hình chữ nhật theo đúng width/left từng dải ảnh (vùng loại). Binary search + O(span) thay vì O(N). */
 export function splitHorizontalBandsForYRange(
   startY: number,
   endY: number,
@@ -182,20 +185,31 @@ export function splitHorizontalBandsForYRange(
   if (endY <= startY || rows.length === 0) {
     return [];
   }
+  // Tìm first row bằng binary search
+  let lo = 0, hi = rows.length - 1, first = rows.length;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const bottom = rows[mid].top + rows[mid].height;
+    if (bottom > startY) { first = mid; hi = mid - 1; }
+    else { lo = mid + 1; }
+  }
+  if (first >= rows.length) return [];
+  
   const bands: Array<{ top: number; height: number; left: number; width: number }> = [];
-  for (const row of rows) {
+  for (let idx = first; idx < rows.length; idx++) {
+    const row = rows[idx];
+    if (row.top >= endY) break;
     const bottom = row.top + row.height;
     const segLo = Math.max(startY, row.top);
     const segHi = Math.min(endY, bottom);
-    if (segHi <= segLo) {
-      continue;
+    if (segHi > segLo) {
+      bands.push({
+        top: segLo,
+        height: segHi - segLo,
+        left: (stitchedWidth - row.width) / 2,
+        width: row.width,
+      });
     }
-    bands.push({
-      top: segLo,
-      height: segHi - segLo,
-      left: (stitchedWidth - row.width) / 2,
-      width: row.width,
-    });
   }
   return bands;
 }

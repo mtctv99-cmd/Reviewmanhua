@@ -1677,3 +1677,8 @@ eeds_review=True, score below threshold
   - Memoize cutBands, excludedOverlays (contentBandAtStitchedY không chạy mỗi render)
   - saveToHistory dùng refs (ko cascade khi cuts thay đổi)
   - CropSectionSidebar bọc React.memo + useCallback handle ổn định
+
+## 2026-06-27: Review & fix crop tool optimize
+
+- **Sửa test**: find_whitespace_cut_ys trả về tuple (cuts, excluded_ranges) → 6 tests sai đã fix
+- **Xoá orphan**: CropAIReviewPanel.css không còn import, đã xoá

@@ -159,6 +159,16 @@ export function CropModal({
   const draftSaveRequestIdRef = useRef(0);
   const suggestRequestIdRef = useRef(0);
   const saveCropRequestIdRef = useRef(0);
+  const stepRef = useRef(step);
+  useEffect(() => { stepRef.current = step; }, [step]);
+  const finalizeModeRef = useRef(finalizeMode);
+  useEffect(() => { finalizeModeRef.current = finalizeMode; }, [finalizeMode]);
+  const saveDirRef = useRef(saveDir);
+  useEffect(() => { saveDirRef.current = saveDir; }, [saveDir]);
+  const projectNameRef = useRef(projectName);
+  useEffect(() => { projectNameRef.current = projectName; }, [projectName]);
+  const projectPathRef = useRef(projectPath);
+  useEffect(() => { projectPathRef.current = projectPath; }, [projectPath]);
 
   // --- Undo/Redo ---
   const { pushSnapshot, initSnapshot, undo, redo, canUndo, canRedo } = useUndoHistory();
@@ -168,18 +178,22 @@ export function CropModal({
   cutsRef.current = cuts;
 
   /** Push current state to history before mutating. */
+  const excludedRangesRef = useRef(excludedRanges);
+  useEffect(() => { excludedRangesRef.current = excludedRanges; }, [excludedRanges]);
+
   const saveToHistory = useCallback(() => {
     // Compute excludedSections from cuts + excludedRanges to avoid tracking derived state
     const h = session?.stitched_height || 0;
     const pts = [0, ...normalizeCuts(cutsRef.current, h), h];
+    const ranges = excludedRangesRef.current;
     const idxs: number[] = [];
     for (let i = 0; i < pts.length - 1; i++) {
-      if (excludedRanges.some((r) => pts[i] >= r.start - 5 && pts[i + 1] <= r.end + 5)) {
+      if (ranges.some((r) => pts[i] >= r.start - 5 && pts[i + 1] <= r.end + 5)) {
         idxs.push(i);
       }
     }
     pushSnapshot({ cuts: cutsRef.current, excludedSections: idxs, blurAreas: [] });
-  }, [pushSnapshot, excludedRanges, session?.stitched_height]);
+  }, [pushSnapshot, session?.stitched_height]);
 
   // Refs to avoid recreating saveToHistory on every cuts/excludedSections change
 
@@ -363,7 +377,7 @@ export function CropModal({
   // Derive excludedSections from excludedRanges (eliminates sync effect + extra render)
   const excludedSections = useMemo(() => {
     if (!session?.stitched_height) return [];
-    const points = [0, ...normalizeCuts(cuts, session.stitched_height), session.stitched_height];
+    const points = [0, ...normalizedCuts, session.stitched_height];
     const result: number[] = [];
     for (let i = 0; i < points.length - 1; i++) {
       const y0 = points[i];
@@ -433,16 +447,16 @@ export function CropModal({
       const requestId = draftSaveRequestIdRef.current + 1;
       draftSaveRequestIdRef.current = requestId;
       const draftPayload = {
-        cuts: normalizeCuts(cuts, session.stitched_height),
+        cuts: normalizedCuts,
         excluded_sections: excludedSections,
         blur_areas: [],
         blur_radius: 80,
         preview_zoom: previewZoomRef.current,
-        step,
-        finalize_mode: finalizeMode,
-        save_dir: saveDir || null,
-        project_name: projectName.trim() || null,
-        project_path: projectPath || null,
+        step: stepRef.current,
+        finalize_mode: finalizeModeRef.current,
+        save_dir: saveDirRef.current || null,
+        project_name: (projectNameRef.current || "").trim() || null,
+        project_path: projectPathRef.current || null,
       };
       void (async () => {
         try {
@@ -474,11 +488,6 @@ export function CropModal({
     busyState,
     cuts,
     excludedSections,
-    step,
-    finalizeMode,
-    saveDir,
-    projectName,
-    projectPath,
   ]);
 
   const previewFitWidth = CROP_PREVIEW_FIT_WIDTH;
@@ -507,6 +516,12 @@ export function CropModal({
     return previewFitWidth;
   }, [session, fileLayouts, previewFitWidth]);
 
+  // Memoized normalized cuts — tránh normalizeCuts 6 lần mỗi interaction
+  const normalizedCuts = useMemo(() => {
+    if (!session?.stitched_height) return [];
+    return normalizeCuts(cuts, session.stitched_height);
+  }, [cuts, session?.stitched_height]);
+
   const previewScale = useMemo(() => {
     if (!session) {
       return 1;
@@ -522,7 +537,7 @@ export function CropModal({
   // Memoized cut bands (avoid recomputing contentBandAtStitchedY on every render)
   const cutBands = useMemo(() => {
     if (!session?.stitched_height) return [];
-    return normalizeCuts(cuts, session.stitched_height).map((cut) => {
+    return normalizedCuts.map((cut) => {
       const band = contentBandAtStitchedY(cut, fileLayouts, layoutCanvasW);
       return { cut, left: band.left, width: band.width };
     });
@@ -551,7 +566,7 @@ export function CropModal({
     if (!session?.stitched_height) {
       return [];
     }
-    const points = [0, ...normalizeCuts(cuts, session.stitched_height), session.stitched_height];
+    const points = [0, ...normalizedCuts, session.stitched_height];
     return points.slice(0, -1).map((start, index) => ({
       index,
       start,
@@ -833,9 +848,8 @@ export function CropModal({
   }, [sections, saveToHistory]);
 
   const handleToggleExclude = useCallback((index: number) => {
-    saveToHistory();
     toggleExcludedSection(index);
-  }, [saveToHistory, toggleExcludedSection]);
+  }, [toggleExcludedSection]);
 
   const handleScrollToSection = useCallback((sectionStart: number) => {
     const el = previewScrollRef.current;

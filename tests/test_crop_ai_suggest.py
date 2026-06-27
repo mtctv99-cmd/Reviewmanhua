@@ -27,7 +27,7 @@ def test_find_whitespace_finds_gap_between_black_bands() -> None:
     combined.paste(gap, (0, 400))
     combined.paste(bottom, (0, 480))
     means = compute_row_means_gray(combined)
-    cuts = find_whitespace_cut_ys(means, height=880, min_gap_rows=8)
+    cuts, _ = find_whitespace_cut_ys(means, height=880, min_gap_rows=8)
     assert len(cuts) >= 1
     # Edge-cut mode: cut placed at START of whitespace gap (content edge)
     assert any(c == 400 for c in cuts)
@@ -68,7 +68,7 @@ def test_enforce_section_constraints_end_to_end() -> None:
     y += 100
     combined.paste(bottom, (0, y))
     means = compute_row_means_gray(combined)
-    raw = find_whitespace_cut_ys(means, height=h_total)
+    raw, _ = find_whitespace_cut_ys(means, height=h_total)
     final, meta = enforce_section_constraints(raw, h_total, means)
     assert meta["min_section_px"] > 0
     assert meta["max_section_px"] > meta["min_section_px"]
@@ -81,7 +81,7 @@ def test_enforce_section_constraints_end_to_end() -> None:
 def test_empty_cuts_still_valid() -> None:
     img = Image.new("RGB", (50, 200), (40, 40, 40))
     means = compute_row_means_gray(img)
-    cuts = find_whitespace_cut_ys(means, height=200)
+    cuts, _ = find_whitespace_cut_ys(means, height=200)
     final, _ = enforce_section_constraints(cuts, 200, means)
     assert isinstance(final, list)
 
@@ -117,7 +117,7 @@ def test_bridge_small_holes_up_to_250px() -> None:
     row_means = [10.0] * 300 + [255.0] * 100 + [220.0] * 240 + [255.0] * 100 + [10.0] * 300
 
     # Nền sáng nên bg_type == "light". min_gap_rows = max(80, min(120, 1040 // 100)) = 80
-    cuts = find_whitespace_cut_ys(row_means, height=1040, min_gap_rows=80)
+    cuts, _ = find_whitespace_cut_ys(row_means, height=1040, min_gap_rows=80)
 
     # Chỉ có 1 đường cắt tại 300 thay vì 2 đường cắt (300 và 640)
     assert cuts == [300, 739]
@@ -131,7 +131,7 @@ def test_bridge_small_holes_at_edges() -> None:
     # Toàn bộ dải 0 -> 300 trở thành dải sáng. Cắt cy = start = 0 bị loại bỏ.
     # Kết quả cuts trống.
     row_means_start = [220.0] * 100 + [255.0] * 200
-    cuts_start = find_whitespace_cut_ys(row_means_start, height=300, min_gap_rows=80)
+    cuts_start, _ = find_whitespace_cut_ys(row_means_start, height=300, min_gap_rows=80)
     assert len(cuts_start) == 0
 
     # Trường hợp 2: Lỗ chạm biên end == n (0 -> 200 sáng, 200 -> 300 tối nhiễu mờ)
@@ -140,7 +140,7 @@ def test_bridge_small_holes_at_edges() -> None:
     # Toàn bộ dải 0 -> 300 trở thành dải sáng. Cắt cy = start = 0 bị loại bỏ.
     # Kết quả cuts trống.
     row_means_end = [255.0] * 200 + [220.0] * 100
-    cuts_end = find_whitespace_cut_ys(row_means_end, height=300, min_gap_rows=80)
+    cuts_end, _ = find_whitespace_cut_ys(row_means_end, height=300, min_gap_rows=80)
     assert len(cuts_end) == 0
 
 
@@ -150,7 +150,7 @@ def test_edge_logo_bridging_up_to_250px() -> None:
     # Độ dài lỗ là 240px (<= 250px).
     # Lỗ này phải được gộp với dải sáng phía sau và trả về cuts trống.
     row_means = [220.0] * 240 + [255.0] * 360
-    cuts = find_whitespace_cut_ys(row_means, height=600, min_gap_rows=80)
+    cuts, _ = find_whitespace_cut_ys(row_means, height=600, min_gap_rows=80)
     assert len(cuts) == 0
 
 

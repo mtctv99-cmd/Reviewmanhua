@@ -35,6 +35,8 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
 }: CropSectionSidebarProps): JSX.Element {
   const [oversizedOnly, setOversizedOnly] = useState(true);
   const [minHeightThreshold, setMinHeightThreshold] = useState(1500);
+  const [showAllSections, setShowAllSections] = useState(false);
+  const MAX_VISIBLE = 100;
 
   const getAiReason = useCallback(
     (sectionIndex: number): string | null => {
@@ -50,13 +52,18 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
     ? sections.filter((s) => s.height > minHeightThreshold)
     : sections;
 
+  const visibleSections = showAllSections
+    ? displaySections
+    : displaySections.slice(0, MAX_VISIBLE);
+  const hasMore = displaySections.length > MAX_VISIBLE && !showAllSections;
+
   return (
     <div className="crop-section-sidebar">
       <div className="crop-section-sidebar-header">
         <div style={{ display: "flex", flexDirection: "column", gap: "6px", width: "100%" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             <span className="crop-section-sidebar-title">Khúc dài</span>
-            <span className="crop-section-sidebar-count">{displaySections.length}</span>
+            <span className="crop-section-sidebar-count">{showAllSections ? displaySections.length : Math.min(displaySections.length, MAX_VISIBLE)}{displaySections.length > MAX_VISIBLE ? "+" : ""}</span>
           </div>
           <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", cursor: "pointer", color: "var(--color-text-dim)" }}>
             <input 
@@ -82,7 +89,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
         </div>
       </div>
       <div className="crop-section-sidebar-list">
-        {displaySections.map((section) => {
+        {visibleSections.map((section) => {
           const isExcluded = excludedSections.includes(section.index);
           const reason = getAiReason(section.index);
           return (
@@ -121,6 +128,32 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
             </div>
           );
         })}
+        {hasMore && (
+          <button
+            type="button"
+            onClick={() => setShowAllSections(true)}
+            style={{
+              width: "100%", padding: "8px", fontSize: "12px", cursor: "pointer",
+              border: "1px dashed var(--color-border)", borderRadius: "4px",
+              background: "transparent", color: "var(--color-primary)",
+            }}
+          >
+            Hiện tất cả ({displaySections.length} khúc)
+          </button>
+        )}
+        {showAllSections && displaySections.length > MAX_VISIBLE && (
+          <button
+            type="button"
+            onClick={() => setShowAllSections(false)}
+            style={{
+              width: "100%", padding: "8px", fontSize: "12px", cursor: "pointer",
+              border: "1px dashed var(--color-border)", borderRadius: "4px",
+              background: "transparent", color: "var(--color-text-dim)",
+            }}
+          >
+            Thu gọn (hiện {MAX_VISIBLE} khúc)
+          </button>
+        )}
         {isLoadingHeuristic && (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "16px 0", gap: "8px", color: "var(--color-primary)" }}>
             <CircleNotch size={18} weight="bold" className="spin" />

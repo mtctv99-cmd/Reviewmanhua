@@ -374,7 +374,6 @@ def _build_preset_models(S: type[Settings], settings: dict) -> dict:
         "narrator": writer_model,
         "chapter_writer": writer_model,
         "embedding": embedding,
-        "crop_agent": resolved_crop,
         "unified_vision_analyzer": vision_model,
         "vision_observer": vision_model,
         "logic": context_model,

@@ -21,7 +21,7 @@ import {
 
 } from "@phosphor-icons/react";
 
-import { fetchJson, maximizeDesktopWindow, requireDesktopBridge } from "../../api/client";
+import { fetchJson, maximizeDesktopWindow, requireDesktopBridge, NO_TIMEOUT } from "../../api/client";
 import { iconSize, iconWeight, showToast, Spinner } from "../../components/ui";
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { SessionManager } from "../../services/SessionManager";
@@ -683,6 +683,7 @@ export function CropModal({
             project_name: projectName.trim() || null,
             project_path: projectPath || null,
           }),
+          timeout: NO_TIMEOUT,
         },
       );
 
@@ -785,6 +786,7 @@ export function CropModal({
             excluded_sections: currentExcludedSections,
             blur_areas: [],
           }),
+          timeout: NO_TIMEOUT,
         },
       );
 

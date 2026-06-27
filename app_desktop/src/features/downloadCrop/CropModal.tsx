@@ -374,6 +374,12 @@ export function CropModal({
     }
   }, [sessionId, session]);
 
+  // Memoized normalized cuts — tránh normalizeCuts 6 lần mỗi interaction
+  const normalizedCuts = useMemo(() => {
+    if (!session?.stitched_height) return [];
+    return normalizeCuts(cuts, session.stitched_height);
+  }, [cuts, session?.stitched_height]);
+
   // Derive excludedSections from excludedRanges (eliminates sync effect + extra render)
   const excludedSections = useMemo(() => {
     if (!session?.stitched_height) return [];
@@ -515,12 +521,6 @@ export function CropModal({
     }
     return previewFitWidth;
   }, [session, fileLayouts, previewFitWidth]);
-
-  // Memoized normalized cuts — tránh normalizeCuts 6 lần mỗi interaction
-  const normalizedCuts = useMemo(() => {
-    if (!session?.stitched_height) return [];
-    return normalizeCuts(cuts, session.stitched_height);
-  }, [cuts, session?.stitched_height]);
 
   const previewScale = useMemo(() => {
     if (!session) {

@@ -186,6 +186,8 @@ def suggest_crop(
     # 1. Tính toán TOÀN CỤC một lần duy nhất để thuật toán nhìn thấy TRỌN VẸN các dải trắng nối giữa các ảnh
     # Việc này khắc phục hoàn toàn lỗi chia lô (batch) làm đứt gãy dải trắng khiến thuật toán bị mù.
     all_row_means = LazyStitchedImage(downloaded_files).compute_row_means_gray()
+    # Cache row_means cho save_crops sau nay
+    stitched_cache[f"{session_id}_row_means"] = all_row_means
 
     global_cuts, global_excl = find_whitespace_cut_ys(
         all_row_means,

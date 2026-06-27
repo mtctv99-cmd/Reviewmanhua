@@ -108,10 +108,14 @@ def perform_save_crops(
     )
     from app_backend.services.download_crop.image_pipeline import LazyStitchedImage
 
-    if isinstance(stitched, LazyStitchedImage):
+    cached_rm = stitched_cache.get(f"{session_id}_row_means")
+    if cached_rm is not None:
+        row_means = cached_rm
+    elif isinstance(stitched, LazyStitchedImage):
         row_means = stitched.compute_row_means_gray()
     else:
         row_means = compute_row_means_gray(stitched)
+    stitched_cache[f"{session_id}_row_means"] = row_means
 
     bg_type = detect_background_color_type(row_means)
     is_dark_bg = bg_type == "dark"
@@ -131,28 +135,33 @@ def perform_save_crops(
         y1 = min(stitched_height, end_y)
 
         snapped_start_y = y0
-        if is_dark_bg:
-            for y in range(y0, y1):
-                if row_means[y] > 15.0:
-                    snapped_start_y = y
-                    break
-        else:
-            for y in range(y0, y1):
-                if row_means[y] < 242.0:
-                    snapped_start_y = y
-                    break
+        _thresh = 15.0 if is_dark_bg else 242.0
+        _stride = max(1, (y1 - y0) // 50 or 1)
+        snapped_start_y = y0
+        for y in range(y0, y1, _stride):
+            if (row_means[y] > _thresh) if is_dark_bg else (row_means[y] < _thresh):
+                lo, hi = max(y0, y - _stride), min(y1 - 1, y)
+                while lo < hi:
+                    mid = (lo + hi) // 2
+                    if (row_means[mid] > _thresh) if is_dark_bg else (row_means[mid] < _thresh):
+                        hi = mid
+                    else:
+                        lo = mid + 1
+                snapped_start_y = lo
+                break
 
         snapped_end_y = y1
-        if is_dark_bg:
-            for y in range(y1 - 1, y0 - 1, -1):
-                if row_means[y] > 15.0:
-                    snapped_end_y = y + 1
-                    break
-        else:
-            for y in range(y1 - 1, y0 - 1, -1):
-                if row_means[y] < 242.0:
-                    snapped_end_y = y + 1
-                    break
+        for y in range(y1 - 1, y0 - 1, -_stride):
+            if (row_means[y] > _thresh) if is_dark_bg else (row_means[y] < _thresh):
+                lo, hi = max(y0, y - _stride + 1), min(y1 - 1, y)
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    if (row_means[mid] > _thresh) if is_dark_bg else (row_means[mid] < _thresh):
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                snapped_end_y = lo + 1
+                break
 
         if snapped_start_y < snapped_end_y:
             start_y = max(y0, snapped_start_y - 12)
@@ -186,7 +195,7 @@ def perform_save_crops(
         sec_img = stitched.crop((0, s_y, stitched.width, e_y))
         sec_img = apply_blur(sec_img, blur_areas, section_start_y=s_y, section_end_y=e_y)
         sec_rgb = sec_img.convert("RGB")
-        sec_rgb.save(out_path, format="JPEG", quality=92)
+        sec_rgb.save(out_path, format="JPEG", quality=85)
         w, h = sec_rgb.size
         return {
             "index": v_idx,

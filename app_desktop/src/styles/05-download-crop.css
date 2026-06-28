@@ -997,3 +997,32 @@
   0% { left: -100%; }
   100% { left: 100%; }
 }
+
+.download-crop-cut-line-btn-delete {
+  position: absolute;
+  right: 4px;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-dim);
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease;
+  pointer-events: auto;
+  cursor: pointer;
+  z-index: 10;
+}
+
+.download-crop-cut-line:hover .download-crop-cut-line-btn-delete {
+  opacity: 1;
+}
+
+.download-crop-cut-line-btn-delete:hover {
+  background: var(--color-danger);
+  color: white;
+  border-color: var(--color-danger);
+}

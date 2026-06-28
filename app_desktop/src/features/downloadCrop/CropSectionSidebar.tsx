@@ -94,7 +94,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
           const reason = getAiReason(section.index);
           return (
             <div
-              key={section.index}
+              key={section.start}
               className={`crop-section-sidebar-item${isExcluded ? " excluded" : ""}`}
               role="button"
               tabIndex={0}

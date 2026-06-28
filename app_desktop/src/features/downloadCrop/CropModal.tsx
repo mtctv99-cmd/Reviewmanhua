@@ -580,7 +580,7 @@ export function CropModal({
       .filter((section) => excludedSections.includes(section.index))
       .flatMap((section) =>
         splitHorizontalBandsForYRange(section.start, section.end, fileLayouts, layoutCanvasW)
-          .map((band, bandIndex) => ({ sectionIndex: section.index, bandIndex, ...band }))
+          .map((band, bandIndex) => ({ sectionIndex: section.index, sectionStart: section.start, bandIndex, ...band }))
       );
   }, [sections, excludedSections, fileLayouts, layoutCanvasW]);
 
@@ -858,7 +858,7 @@ export function CropModal({
   const handleScrollToSection = useCallback((sectionStart: number) => {
     const el = previewScrollRef.current;
     if (el) {
-      el.scrollTop = sectionStart * previewScale;
+      el.scrollTo({ top: sectionStart * previewScale, behavior: 'smooth' });
     }
   }, [previewScale]);
 
@@ -1086,70 +1086,108 @@ export function CropModal({
                     role="application"
                     aria-label="Ảnh ghép: trái thêm đường cắt; phải trên đường cam xóa đường; phải trên ảnh loại khúc"
                   >
-                    {fileLayouts.map((file) => (
-                      <CropPreviewImage
-                        key={`${file.index}-${file.name}`}
-                        assetUrl={file.asset_url}
-                        name={file.name}
-                        index={file.index}
-                        top={file.top}
-                        width={file.width}
-                        height={file.height}
-                        scale={previewScale}
-                        canvasW={layoutCanvasW}
-                      />
-                    ))}
+                    {/* Layer 1: Preview Images */}
+                    <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
+                      {fileLayouts.map((file) => (
+                        <CropPreviewImage
+                          key={`${file.index}-${file.name}`}
+                          assetUrl={file.asset_url}
+                          name={file.name}
+                          index={file.index}
+                          top={file.top}
+                          width={file.width}
+                          height={file.height}
+                          scale={previewScale}
+                          canvasW={layoutCanvasW}
+                        />
+                      ))}
+                    </div>
 
-                    {cutBands.map(({ cut, left, width }) => {
-                      const hitTop = cut * previewScale - 14;
-                      const leftPx = left * previewScale;
-                      const widthPx = width * previewScale;
-                      return (
+                    {/* Layer 2: Cut Lines */}
+                    <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
+                      {cutBands.map(({ cut, left, width }) => {
+                        const hitTop = cut * previewScale - 14;
+                        const leftPx = left * previewScale;
+                        const widthPx = width * previewScale;
+                        return (
+                          <div
+                            key={`cut-${cut}`}
+                            className="download-crop-cut-line"
+                            style={{
+                              top: `${hitTop}px`,
+                              left: `${leftPx}px`,
+                              width: `${widthPx}px`,
+                              right: "auto",
+                              pointerEvents: "auto",
+                            }}
+                            role="separator"
+                            aria-label={`Đường cắt ${cut}px. Chuột phải để xóa.`}
+                            title="Chuột phải: xóa đường cắt này"
+                            onClick={(event) => event.stopPropagation()}
+                            onContextMenu={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              removeCutByNormalizedValue(cut);
+                            }}
+                          >
+                            <span className="download-crop-cut-line-bar" aria-hidden />
+                            <button
+                              type="button"
+                              className="download-crop-cut-line-btn-delete"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                removeCutByNormalizedValue(cut);
+                              }}
+                              title="Xóa đường cắt này"
+                              aria-label="Xóa"
+                              style={{
+                                position: "absolute",
+                                right: "4px",
+                                top: "50%",
+                                transform: "translateY(-50%)",
+                              }}
+                            >
+                              <X weight={iconWeight.bold} size={14} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Layer 3: Excluded Overlays */}
+                    <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
+                      {excludedOverlays.map((band) => (
                         <div
-                          key={`cut-${cut}`}
-                          className="download-crop-cut-line"
+                          key={`excluded-${band.sectionStart}-${band.bandIndex}`}
+                          className="download-crop-excluded-overlay"
                           style={{
-                            top: `${hitTop}px`,
-                            left: `${leftPx}px`,
-                            width: `${widthPx}px`,
+                            top: `${band.top * previewScale}px`,
+                            left: `${band.left * previewScale}px`,
+                            width: `${band.width * previewScale}px`,
+                            height: `${band.height * previewScale}px`,
                             right: "auto",
                           }}
-                          role="separator"
-                          aria-label={`Đường cắt ${cut}px. Chuột phải để xóa.`}
-                          title="Chuột phải: xóa đường cắt này"
-                          onClick={(event) => event.stopPropagation()}
-                          onContextMenu={(event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            removeCutByNormalizedValue(cut);
-                          }}
-                        >
-                          <span className="download-crop-cut-line-bar" aria-hidden />
-                        </div>
-                      );
-                    })}
-
-                    <div style={{ position: "relative", width: "100%", height: "100%" }}>
-                    {excludedOverlays.map((band) => (
-                      <div
-                        key={`excluded-${band.sectionIndex}-${band.bandIndex}`}
-                        className="download-crop-excluded-overlay"
-                        style={{
-                          top: `${band.top * previewScale}px`,
-                          left: `${band.left * previewScale}px`,
-                          width: `${band.width * previewScale}px`,
-                          height: `${band.height * previewScale}px`,
-                          right: "auto",
-                        }}
-                        aria-hidden="true"
-                      />
-                    ))}</div>
+                          aria-hidden="true"
+                        />
+                      ))}
+                    </div>
 
 
                   </div>
                 </div>
               </div>
               <aside className="crop-right-panel">
+                {suggestProgress && busyState === "suggest" && (
+                  <div className="crop-suggest-progress-bar" style={{ padding: "8px 12px", borderBottom: "1px solid var(--color-border)", display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "var(--color-text-dim)" }}>
+                      <span>{suggestProgress.message}</span>
+                      <span>{suggestProgress.current}/{suggestProgress.total}</span>
+                    </div>
+                    <div style={{ width: "100%", height: "6px", background: "var(--color-border)", borderRadius: "3px", overflow: "hidden" }}>
+                      <div style={{ width: `${(suggestProgress.current / Math.max(1, suggestProgress.total)) * 100}%`, height: "100%", background: "var(--color-primary)", transition: "width 0.2s ease" }} />
+                    </div>
+                  </div>
+                )}
                 <CropSectionSidebar
                   sections={sections}
                   excludedSections={excludedSections}

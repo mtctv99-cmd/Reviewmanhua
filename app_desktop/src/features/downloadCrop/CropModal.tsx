@@ -88,7 +88,7 @@ const CropPreviewImage = memo(function CropPreviewImage({
       src={workflowAssetPreviewUrl(assetUrl, 400)}
       alt=""
       className="download-crop-preview-image"
-      loading="lazy"
+      loading="eager"
       decoding="async"
       style={{
         position: "absolute",
@@ -1130,6 +1130,7 @@ export function CropModal({
                       );
                     })}
 
+                    <div style={{ position: "relative", width: "100%", height: "100%" }}>
                     {excludedOverlays.map((band) => (
                       <div
                         key={`excluded-${band.sectionIndex}-${band.bandIndex}`}
@@ -1143,7 +1144,7 @@ export function CropModal({
                         }}
                         aria-hidden="true"
                       />
-                    ))}
+                    ))}</div>
 
 
                   </div>

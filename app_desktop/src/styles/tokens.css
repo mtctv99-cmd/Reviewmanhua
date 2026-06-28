@@ -26,7 +26,7 @@
   --crop-cutline: #ff9f67;
   --crop-cutline-hover: #ffc49a;
   --crop-blur: 108, 206, 155;
-  --crop-excluded: 202, 94, 94;
+  --crop-excluded: 200, 50, 50;
 
   /* Backgrounds — midnight tavern (deep brown-black) */
   --bg-app: #18120c;
@@ -306,7 +306,7 @@
   --crop-cutline: #e07840;
   --crop-cutline-hover: #c86030;
   --crop-blur: 60, 160, 110;
-  --crop-excluded: 180, 60, 60;
+  --crop-excluded: 190, 40, 40;
 
   /* Backgrounds — stone neutral (bớt vàng, giữ paper feel) */
   --bg-app: #ece8df;          /* nhạt, trung tính, hơi ấm một chút */

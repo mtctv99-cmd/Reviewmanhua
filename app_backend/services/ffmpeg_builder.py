@@ -352,10 +352,12 @@ def _build_segment_blur_contain(
         scene_cx = max(0.0, min(1.0, scene_cx))
         scene_cy = max(0.0, min(1.0, scene_cy))
         zoom_per_frame = (ZOOM_DELTA_PER_SECOND * zoom_speed) / float(fps)
+        base_zoom = max(1.0, float(iw) / 1800.0)
+        zoom_cap_adj = base_zoom + zoom_delta_max
         scene_chain = (
             f"[scene]fps={fps},format=rgb24[scene0];"
             f"[scene0]scale={dynamic_upscale_w}:-2[scene_hi];"
-            f"[scene_hi]zoompan=z='min(1+{zoom_per_frame:.6f}*on,{zoom_cap:.6f})':"
+            f"[scene_hi]zoompan=z='min({base_zoom:.6f}+{zoom_per_frame:.6f}*max(0,on-0.2*{fps}),{zoom_cap_adj:.6f})':"
             f"x='min(max(0,iw*{scene_cx:.6f}-iw/(2*zoom)),iw-iw/zoom)':"
             f"y='min(max(0,ih*{scene_cy:.6f}-ih/(2*zoom)),ih-ih/zoom)':"
             f"d=1:s={out_w}x{out_h}:fps={fps}[fgz];"

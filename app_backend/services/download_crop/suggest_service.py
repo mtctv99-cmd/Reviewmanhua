@@ -196,7 +196,6 @@ def suggest_crop(
     all_cuts = set()
     i = 0
     prev_batch_top = 0
-    overlap_y_end_prev = 0
 
     while i < n_files:
         chunk_end = min(i + BATCH + OVERLAP, n_files)
@@ -205,7 +204,9 @@ def suggest_crop(
             chunk_files, prev_batch_top, 253.0, None,
         )
 
-        fresh_cuts = _dedupe_overlap(world_cuts, overlap_y_end_prev, prev_batch_top + chunk_h)
+        # Overlap zone = first OVERLAP files of this batch (already processed by prev batch)
+        ol_h = sum(int(f.get("height") or 0) for f in chunk_files[:OVERLAP])
+        fresh_cuts = _dedupe_overlap(world_cuts, prev_batch_top, prev_batch_top + ol_h)
         # Convert to local coords for refine, then back to world
         local_cuts = [c - prev_batch_top for c in fresh_cuts if prev_batch_top <= c < prev_batch_top + chunk_h]
         refined_local, _ = _refine_gaps_and_find_exclusions(local_cuts, chunk_row_means, chunk_h)
@@ -225,9 +226,7 @@ def suggest_crop(
                 None,
             )
 
-        overlap_y_end_prev = prev_batch_top + chunk_h - sum(
-            int(f.get("height") or 0) for f in downloaded_files[min(i + BATCH, n_files):chunk_end]
-        ) if chunk_end > i + BATCH else 0
+        # (overlap calc removed - dedup uses ol_h above)
         prev_batch_top += sum(int(f.get("height") or 0) for f in downloaded_files[i:min(i + BATCH, n_files)])
         i += BATCH
 

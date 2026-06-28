@@ -504,6 +504,9 @@ class LazyStitchedImage:
                         h = int(file_info.get("height") or 0)
                         return [255.0] * h
                     means = arr.mean(axis=1).tolist()
+                    if arr.shape[1] < self._max_width:
+                        n_pad = self._max_width - arr.shape[1]
+                        means = [(m * arr.shape[1] + 255 * n_pad) / self._max_width for m in means]
                     return means
             except Exception:
                 h = int(file_info.get("height") or 0)

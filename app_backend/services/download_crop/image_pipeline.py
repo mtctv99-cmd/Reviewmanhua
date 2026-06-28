@@ -493,29 +493,29 @@ class LazyStitchedImage:
         """
         import numpy as np
 
-        row_means = []
-        for file_info in self._files:
+        import concurrent.futures
+
+        def _proc_one(file_info):
             try:
                 with Image.open(file_info["path"]) as img:
                     gray = img.convert("L")
                     arr = np.asarray(gray, dtype=np.float32)
-                    # Pad to max_width if narrower (center-aligned → pad both sides)
-                    if gray.width < self._max_width:
-                        pad_left = (self._max_width - gray.width) // 2
-                        pad_right = self._max_width - gray.width - pad_left
-                        arr = np.pad(
-                            arr,
-                            ((0, 0), (pad_left, pad_right)),
-                            mode="constant",
-                            constant_values=255,
-                        )
+                    if arr.size == 0:
+                        h = int(file_info.get("height") or 0)
+                        return [255.0] * h
                     means = arr.mean(axis=1).tolist()
-                    row_means.extend(means)
+                    return means
             except Exception:
-                # Fallback: fill with white (255) for this image's height
                 h = int(file_info.get("height") or 0)
-                row_means.extend([255.0] * h)
+                return [255.0] * h
 
+        n_workers = min(8, len(self._files) or 1)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as ex:
+            results = list(ex.map(_proc_one, self._files))
+
+        row_means = []
+        for r in results:
+            row_means.extend(r)
         return row_means
 
     def convert(self, mode: str) -> "Image.Image":

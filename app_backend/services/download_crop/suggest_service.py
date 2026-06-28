@@ -201,13 +201,15 @@ def suggest_crop(
     while i < n_files:
         chunk_end = min(i + BATCH + OVERLAP, n_files)
         chunk_files = downloaded_files[i:chunk_end]
-        world_cuts, _, chunk_h = _process_single_batch(
+        world_cuts, chunk_row_means, chunk_h = _process_single_batch(
             chunk_files, prev_batch_top, 253.0, None,
         )
 
         fresh_cuts = _dedupe_overlap(world_cuts, overlap_y_end_prev, prev_batch_top + chunk_h)
-        refined, _ = _refine_gaps_and_find_exclusions(fresh_cuts, None, chunk_h)
-        refined_world = set(c + prev_batch_top for c in refined)
+        # Convert to local coords for refine, then back to world
+        local_cuts = [c - prev_batch_top for c in fresh_cuts if prev_batch_top <= c < prev_batch_top + chunk_h]
+        refined_local, _ = _refine_gaps_and_find_exclusions(local_cuts, chunk_row_means, chunk_h)
+        refined_world = set(c + prev_batch_top for c in refined_local)
 
         non_overlap_files = downloaded_files[i:min(i + BATCH, n_files)]
         if non_overlap_files:

@@ -206,6 +206,12 @@ def suggest_crop(
     # Streaming: filter global results per batch de UI cap nhat dan
     STREAM_BATCH = 30
     all_excl = list(global_excl)
+    # Build excluded_ranges list for response
+    resp_excl = []
+    for s_y, e_y in global_excl:
+        d = {"start": s_y, "end": e_y}
+        if d not in resp_excl:
+            resp_excl.append(d)
     current_top = 0
     for j in range(0, n_files, STREAM_BATCH):
         chunk_end = min(j + STREAM_BATCH, n_files)
@@ -226,7 +232,7 @@ def suggest_crop(
 
     return {
         "cuts": all_cuts,
-        "excluded_ranges": [],
+        "excluded_ranges": resp_excl,
         "excluded_sections": [],
         "confidence_scores": [],
         "reasons": [],

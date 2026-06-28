@@ -738,8 +738,11 @@ export function CropModal({
       
       const localResult = response.data;
       saveToHistory();
-      
-      // 1. Cuts + Ranges da duoc streaming real-time qua SSE heuristic_suggested
+
+      // Set cuts tu response (fallback neu SSE khong gui duoc)
+      if (localResult.cuts?.length) {
+        setCuts(localResult.cuts);
+      }
       // Auto-scroll ve dau anh sau khi co cuts
       if (previewScrollRef.current) {
         previewScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });

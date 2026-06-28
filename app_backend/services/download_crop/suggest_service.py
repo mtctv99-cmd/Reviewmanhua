@@ -182,79 +182,70 @@ def suggest_crop(
 
     n_files = len(downloaded_files)
     total_height = sum(int(f.get("height") or 0) for f in downloaded_files)
+    BATCH = 100
+    OVERLAP = 5
 
-    # 1. Tính toán TOÀN CỤC một lần duy nhất để thuật toán nhìn thấy TRỌN VẸN các dải trắng nối giữa các ảnh
-    # Việc này khắc phục hoàn toàn lỗi chia lô (batch) làm đứt gãy dải trắng khiến thuật toán bị mù.
-    all_row_means = LazyStitchedImage(downloaded_files).compute_row_means_gray()
-    # Cache row_means cho save_crops sau nay
-    stitched_cache[f"{session_id}_row_means"] = all_row_means
+    def _hard_limits(prev_top, files_subset, acc_cuts):
+        tmp = prev_top
+        for j, f in enumerate(files_subset):
+            tmp += int(f.get("height") or 0)
+            if (j + 1) % 30 == 0:
+                acc_cuts.add(tmp)
+        return tmp
 
-    global_cuts, global_excl = find_whitespace_cut_ys(
-        all_row_means,
-        height=total_height,
-        gap_threshold=253.0,
-    )
+    all_cuts = set()
+    i = 0
+    prev_batch_top = 0
+    overlap_y_end_prev = 0
 
-    # Ép một nhát cắt ở mỗi 30 ảnh để tránh file xuất quá dài
-    HARD_LIMIT_FILES = 30
-    hard_limit_tops = []
-    tmp_top = 0
-    for i, f in enumerate(downloaded_files):
-        tmp_top += int(f.get("height") or 0)
-        if (i + 1) % HARD_LIMIT_FILES == 0 and (i + 1) < n_files:
-            hard_limit_tops.append(tmp_top)
+    while i < n_files:
+        chunk_end = min(i + BATCH + OVERLAP, n_files)
+        chunk_files = downloaded_files[i:chunk_end]
+        world_cuts, _, chunk_h = _process_single_batch(
+            chunk_files, prev_batch_top, 253.0, None,
+        )
 
-    global_cuts.extend(hard_limit_tops)
-    global_cuts = sorted(set(global_cuts))
+        fresh_cuts = _dedupe_overlap(world_cuts, overlap_y_end_prev, prev_batch_top + chunk_h)
+        refined, _ = _refine_gaps_and_find_exclusions(fresh_cuts, None, chunk_h)
+        refined_world = set(c + prev_batch_top for c in refined)
 
-    # 2. STREAMING: Phun dao ảo (Mưa dao) về frontend để tạo hiệu ứng mượt mà
-    all_cuts = []
-    excluded_ranges = []
+        non_overlap_files = downloaded_files[i:min(i + BATCH, n_files)]
+        if non_overlap_files:
+            _hard_limits(prev_batch_top, non_overlap_files, refined_world)
 
-    current_top = 0
-    for i in range(0, n_files, BATCH_SIZE):
+        all_cuts.update(c for c in refined_world if 0 < c < total_height)
 
-        chunk_files = downloaded_files[i : i + BATCH_SIZE]
-        chunk_height = sum(int(f.get("height") or 0) for f in chunk_files)
-        chunk_bottom = current_top + chunk_height
-
-        # Lọc dao trong khu vực này
-        chunk_cuts = [c for c in global_cuts if current_top <= c < chunk_bottom]
-
-        # Lọc vùng rỗng trong khu vực này
-        chunk_excl_list = []
-        for s_y, e_y in global_excl:
-            if current_top <= s_y < chunk_bottom or current_top <= e_y < chunk_bottom:
-                excl_dict = {"start": s_y, "end": e_y}
-                if excl_dict not in excluded_ranges:
-                    chunk_excl_list.append(excl_dict)
-                    excluded_ranges.append(excl_dict)
-
-        all_cuts.extend(chunk_cuts)
-        current_top = chunk_bottom
-
-        # Bắn event stream qua callback
         if progress_callback:
             progress_callback(
-                min(i + BATCH_SIZE, n_files),
-                n_files,
-                "Đang phân tích dải sáng...",
-                chunk_cuts,
-                chunk_excl_list,
+                min(i + BATCH, n_files), n_files,
+                "Dang phan tich...",
+                sorted(c for c in refined_world if prev_batch_top <= c < prev_batch_top + chunk_h),
+                None,
             )
 
-    all_cuts = sorted(set(all_cuts))
-    section_count = len([c for c in all_cuts if 0 < c < total_height]) + 1
+        overlap_y_end_prev = prev_batch_top + chunk_h - sum(
+            int(f.get("height") or 0) for f in downloaded_files[min(i + BATCH, n_files):chunk_end]
+        ) if chunk_end > i + BATCH else 0
+        prev_batch_top += sum(int(f.get("height") or 0) for f in downloaded_files[i:min(i + BATCH, n_files)])
+        i += BATCH
+
+    # Cache row_means cho save_crops
+    if n_files > 0:
+        full_rm = LazyStitchedImage(downloaded_files).compute_row_means_gray()
+        stitched_cache[f"{session_id}_row_means"] = full_rm
+
+    final_cuts = sorted(all_cuts)
+    section_count = len([c for c in final_cuts if 0 < c < total_height]) + 1
 
     return {
-        "cuts": all_cuts,
-        "excluded_ranges": excluded_ranges,
-        "excluded_sections": [],  # Trả về rỗng do FE sẽ dùng excluded_ranges
+        "cuts": final_cuts,
+        "excluded_ranges": [],
+        "excluded_sections": [],
         "confidence_scores": [],
         "reasons": [],
         "unsure_indices": [],
         "source": "cv",
-        "notes": f"Heuristic batch (batch_size={BATCH_SIZE})",
+        "notes": f"Heuristic batch (batch_size={BATCH})",
         "stitched_height": total_height,
         "meta": {
             "section_count": section_count,

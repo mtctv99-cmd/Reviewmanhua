@@ -182,71 +182,58 @@ def suggest_crop(
 
     n_files = len(downloaded_files)
     total_height = sum(int(f.get("height") or 0) for f in downloaded_files)
-    BATCH = 100
-    OVERLAP = 5
+    # Global computation — row_means da duoc parallel boi ThreadPoolExecutor (image_pipeline.py)
+    all_row_means = LazyStitchedImage(downloaded_files).compute_row_means_gray()
+    stitched_cache[f"{session_id}_row_means"] = all_row_means
 
-    def _hard_limits(prev_top, files_subset, acc_cuts):
-        tmp = prev_top
-        for j, f in enumerate(files_subset):
-            tmp += int(f.get("height") or 0)
-            if (j + 1) % 30 == 0:
-                acc_cuts.add(tmp)
-        return tmp
+    global_cuts, global_excl = find_whitespace_cut_ys(
+        all_row_means,
+        height=total_height,
+        gap_threshold=253.0,
+    )
 
-    all_cuts = set()
-    i = 0
-    prev_batch_top = 0
+    # Hard limit: cut moi 30 file de tranh file xuat qua dai
+    HARD_LIMIT_FILES = 30
+    hard_limit_tops = []
+    tmp_top = 0
+    for j, f in enumerate(downloaded_files):
+        tmp_top += int(f.get("height") or 0)
+        if (j + 1) % HARD_LIMIT_FILES == 0 and (j + 1) < n_files:
+            hard_limit_tops.append(tmp_top)
 
-    while i < n_files:
-        chunk_end = min(i + BATCH + OVERLAP, n_files)
-        chunk_files = downloaded_files[i:chunk_end]
-        world_cuts, chunk_row_means, chunk_h = _process_single_batch(
-            chunk_files, prev_batch_top, 253.0, None,
-        )
+    global_cuts.extend(hard_limit_tops)
+    all_cuts = sorted(set(global_cuts))
 
-        # Overlap zone = first OVERLAP files of this batch (already processed by prev batch)
-        ol_h = sum(int(f.get("height") or 0) for f in chunk_files[:OVERLAP])
-        fresh_cuts = _dedupe_overlap(world_cuts, prev_batch_top, prev_batch_top + ol_h)
-        # Convert to local coords for refine, then back to world
-        local_cuts = [c - prev_batch_top for c in fresh_cuts if prev_batch_top <= c < prev_batch_top + chunk_h]
-        refined_local, _ = _refine_gaps_and_find_exclusions(local_cuts, chunk_row_means, chunk_h)
-        refined_world = set(c + prev_batch_top for c in refined_local)
-
-        non_overlap_files = downloaded_files[i:min(i + BATCH, n_files)]
-        if non_overlap_files:
-            _hard_limits(prev_batch_top, non_overlap_files, refined_world)
-
-        all_cuts.update(c for c in refined_world if 0 < c < total_height)
-
+    # Streaming: filter global results per batch de UI cap nhat dan
+    STREAM_BATCH = 30
+    all_excl = list(global_excl)
+    current_top = 0
+    for j in range(0, n_files, STREAM_BATCH):
+        chunk_end = min(j + STREAM_BATCH, n_files)
+        chunk_h = sum(int(f.get("height") or 0) for f in downloaded_files[j:chunk_end])
+        chunk_bottom = current_top + chunk_h
+        chunk_cuts = [c for c in all_cuts if current_top <= c < chunk_bottom]
+        chunk_excl = []
+        for s_y, e_y in all_excl:
+            if current_top <= s_y < chunk_bottom or current_top <= e_y < chunk_bottom:
+                d = {"start": s_y, "end": e_y}
+                if d not in chunk_excl:
+                    chunk_excl.append(d)
         if progress_callback:
-            progress_callback(
-                min(i + BATCH, n_files), n_files,
-                "Dang phan tich...",
-                sorted(c for c in refined_world if prev_batch_top <= c < prev_batch_top + chunk_h),
-                None,
-            )
+            progress_callback(min(chunk_end, n_files), n_files, "Dang phan tich...", chunk_cuts, chunk_excl)
+        current_top = chunk_bottom
 
-        # (overlap calc removed - dedup uses ol_h above)
-        prev_batch_top += sum(int(f.get("height") or 0) for f in downloaded_files[i:min(i + BATCH, n_files)])
-        i += BATCH
-
-    # Cache row_means cho save_crops
-    if n_files > 0:
-        full_rm = LazyStitchedImage(downloaded_files).compute_row_means_gray()
-        stitched_cache[f"{session_id}_row_means"] = full_rm
-
-    final_cuts = sorted(all_cuts)
-    section_count = len([c for c in final_cuts if 0 < c < total_height]) + 1
+    section_count = len([c for c in all_cuts if 0 < c < total_height]) + 1
 
     return {
-        "cuts": final_cuts,
+        "cuts": all_cuts,
         "excluded_ranges": [],
         "excluded_sections": [],
         "confidence_scores": [],
         "reasons": [],
         "unsure_indices": [],
         "source": "cv",
-        "notes": f"Heuristic batch (batch_size={BATCH})",
+        "notes": f"Heuristic global (stream_batch=30)",
         "stitched_height": total_height,
         "meta": {
             "section_count": section_count,

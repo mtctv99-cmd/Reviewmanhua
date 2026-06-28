@@ -40,7 +40,7 @@ def _process_single_batch(
     chunk_row_means = stitched.compute_row_means_gray()
     chunk_height = stitched.height
 
-    chunk_cuts = find_whitespace_cut_ys(
+    chunk_cuts, _ = find_whitespace_cut_ys(
         chunk_row_means,
         height=chunk_height,
         gap_threshold=gap_threshold,

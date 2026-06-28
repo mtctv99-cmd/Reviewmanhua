@@ -84,7 +84,6 @@ const CropPreviewImage = memo(function CropPreviewImage({
   const leftPx = Math.max(0, ((canvasW - width) / 2) * scale);
   return (
     <img
-      key={`${index}-${name}`}
       src={workflowAssetPreviewUrl(assetUrl, 400)}
       alt=""
       className="download-crop-preview-image"

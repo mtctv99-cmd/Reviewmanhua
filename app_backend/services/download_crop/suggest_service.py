@@ -16,10 +16,9 @@ from app_backend.services.download_crop.image_pipeline import (
 
 logger = logging.getLogger("MKStudio.DownloadCrop.Suggest")
 
-# Batch config: xử lý 30 ảnh mỗi lần, overlap 1 ảnh để boundary heuristic thấy đủ gap.
-# Batch Size cho True Streaming: Mỗi 4 ảnh (khoảng 1-2 vạn pixel) sẽ phụt dao 1 lần. Đủ nhanh để không lag UI, đủ nhuyễn để tạo mưa dao.
-BATCH_SIZE = 4
-OVERLAP_FILES = 1
+# Global computation + streaming. STREAM_BATCH ở dưới.
+BATCH_SIZE = 30
+OVERLAP_FILES = 0  # unused, kept for log compat
 
 _ProgressCallback = Callable[[int, int, str], None]  # current, total, message
 

@@ -335,7 +335,7 @@ class DownloadCropService:
         candidates.sort(key=lambda item: natural_sort_key(item.name))
 
         # Giới hạn số file import — lazy stitch xử lý RAM nhưng convert vẫn tốn thời gian
-        MAX_IMPORT_FILES = 5000
+        MAX_IMPORT_FILES = 50000
         if len(candidates) > MAX_IMPORT_FILES:
             raise ValueError(
                 f"Thư mục chứa {len(candidates)} ảnh — vượt giới hạn {MAX_IMPORT_FILES} ảnh/lần import. "

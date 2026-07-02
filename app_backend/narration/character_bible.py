@@ -27,6 +27,9 @@ class CharacterBible:
         self._story_context_service = story_context_service
         self._story_id = story_id
         self._frame_counter = 0
+        self._story_profile = None
+        self._lore_docs = []
+
 
     # ── load / seed ──────────────────────────────────────────────
 
@@ -36,6 +39,18 @@ class CharacterBible:
         if not sid or not self._story_context_service:
             logger.info("No story_id or context_service — empty bible")
             return
+        try:
+            adapter = getattr(self._story_context_service, "adapter", None)
+            if adapter:
+                if hasattr(adapter, "get_story_profile"):
+                    self._story_profile = adapter.get_story_profile(sid)
+                    logger.info("Loaded story profile for story_id: %s", sid)
+                if hasattr(adapter, "list_lore_docs"):
+                    self._lore_docs = adapter.list_lore_docs(sid)
+                    logger.info("Loaded %d lore docs for story_id: %s", len(self._lore_docs), sid)
+        except Exception as exc:
+            logger.warning("CharacterBible failed to load story profile/lore: %s", exc)
+
         try:
             from app_backend.story_brain.store import StoryBrainStore
 
@@ -91,6 +106,8 @@ class CharacterBible:
                     role=c.role,
                     unlocked=False,
                     aliases=list(c.aliases) if c.aliases else [],
+                    gender_hint=getattr(c, "gender_hint", "unknown") or "unknown",
+                    relationship=getattr(c, "relationship_notes", "") or "",
                 )
                 self._entries[c.character_id] = entry
             logger.info("Loaded %d characters from Story Brain", len(self._entries))
@@ -225,7 +242,27 @@ class CharacterBible:
 
     def render_for_vision(self) -> str:
         """Build character context block for Vision prompt."""
-        lines = ["=== DANH SÁCH NHÂN VẬT TRONG TRUYỆN (BẮT BUỘC ĐỐI CHIẾU ĐỂ GÁN ĐÚNG ID) ==="]
+        lines = []
+        if hasattr(self, "_story_profile") and self._story_profile:
+            lines.append("=== BỐI CẢNH & PHONG CÁCH TÁC PHẨM (STORY PROFILE) ===")
+            if getattr(self._story_profile, "summary", ""):
+                lines.append(f"Tóm tắt truyện: {self._story_profile.summary}")
+            if getattr(self._story_profile, "world_rules", ""):
+                lines.append(f"Quy tắc thế giới: {self._story_profile.world_rules}")
+            if getattr(self._story_profile, "style_guide", ""):
+                lines.append(f"Style / Mỹ thuật: {self._story_profile.style_guide}")
+            if getattr(self._story_profile, "narration_notes", ""):
+                lines.append(f"Lưu ý lời dẫn: {self._story_profile.narration_notes}")
+            lines.append("")
+
+        if hasattr(self, "_lore_docs") and self._lore_docs:
+            lines.append("=== TÀI LIỆU BỐI CẢNH MỸ THUẬT & LORE (STORY ART & LORE) ===")
+            for doc in self._lore_docs[:8]:
+                doc_type_str = f"[{doc.doc_type}] " if getattr(doc, "doc_type", "") else ""
+                lines.append(f"• {doc_type_str}{doc.content}")
+            lines.append("")
+
+        lines.append("=== DANH SÁCH NHÂN VẬT TRONG TRUYỆN (BẮT BUỘC ĐỐI CHIẾU ĐỂ GÁN ĐÚNG ID) ===")
         for entry in self._entries.values():
             desc = (
                 ", ".join(entry.visual_descriptors)
@@ -235,10 +272,10 @@ class CharacterBible:
             aliases_str = f" (tên khác: {', '.join(entry.aliases)})" if entry.aliases else ""
             role_str = f" | Vai trò: {entry.role}" if entry.role else ""
             relation_str = f" | Mối quan hệ: {entry.relationship}" if entry.relationship else ""
-            line = f"- ID: {entry.character_id} | Tên: {entry.canonical_name}{aliases_str} | Ngoại hình: {desc}{role_str}{relation_str}"
+            gender_str = f" | Giới tính: {entry.gender_hint}" if entry.gender_hint and entry.gender_hint != "unknown" else ""
+            line = f"- ID: {entry.character_id} | Tên: {entry.canonical_name}{aliases_str}{gender_str} | Ngoại hình: {desc}{role_str}{relation_str}"
             lines.append(line)
         return "\n".join(lines)
-
     def render_for_writer(self) -> str:
         """Build character context block for Writer prompt (Hán Việt names)."""
         lines = ["=== NHÂN VẬT HOẠT ĐỘNG (gọi được tên nếu có ✓) ==="]
@@ -276,6 +313,7 @@ class CharacterBible:
                 "last_seen_frame": e.last_seen_frame,
                 "relationship": e.relationship,
                 "aliases": e.aliases,
+                "gender_hint": e.gender_hint,
                 "confidence": e.confidence,
             }
             for char_id, e in self._entries.items()
@@ -294,5 +332,6 @@ class CharacterBible:
                 last_seen_frame=d.get("last_seen_frame", -1),
                 relationship=d.get("relationship", ""),
                 aliases=d.get("aliases", []),
+                gender_hint=d.get("gender_hint", "unknown"),
                 confidence=d.get("confidence", 0.0),
             )

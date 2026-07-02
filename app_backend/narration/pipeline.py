@@ -16,7 +16,7 @@ from app_backend.narration.ai.call_profile import CallProfile
 from app_backend.narration.ai.router import ChatRouter
 from app_backend.narration.chapter_context import ChapterContext
 from app_backend.narration.character_bible import CharacterBible
-from app_backend.narration.consistency_check import ConsistencyChecker
+from app_backend.narration.consistency_check import ConsistencyChecker, verify_narration_text
 from app_backend.narration.models import (
     Draft,
     Evidence,
@@ -31,10 +31,27 @@ from app_backend.narration.visual_history import (
     load_visual_history_by_budget,
     truncate_visual_history,
 )
+from app_backend.narration.text_utils import (
+    pre_process_glossary,
+    replace_numbers_in_text,
+)
 
 logger = logging.getLogger("MKStudio.Narration.Pipeline")
 
 OnProgressCallback = Callable[[str, int, dict[str, Any] | None], None]
+
+
+def get_glossary_from_bible(bible: CharacterBible) -> dict[str, str]:
+    glossary = {}
+    if not bible:
+        return glossary
+    for entry in bible.all_entries():
+        if entry.canonical_name:
+            if entry.aliases:
+                for alias in entry.aliases:
+                    if alias and alias.strip():
+                        glossary[alias.strip()] = entry.canonical_name
+    return glossary
 
 
 class NarrationPipeline:
@@ -191,26 +208,84 @@ class NarrationPipeline:
             history_frames: list[FrameRef] = (
                 list(initial_history_frames) if initial_history_frames else []
             )
+            # Xử lý tuần tự từng frame với tiền xử lý glossary và hậu kiểm cứng
+            all_project_frames = []
+            if self._project_service and hasattr(self._project_service, 'list_frames'):
+                try:
+                    all_project_frames = self._project_service.list_frames()
+                except Exception as exc:
+                    logger.warning("pipeline.run failed to fetch all project frames: %s", exc)
 
-            # Cấu hình batch size cho bước Self-Review
-            batch_size = 15
-            pending_batch: list[tuple[FrameRef, VisionOutput, Evidence]] = []
+            glossary = get_glossary_from_bible(self._bible)
 
             for i, frame in enumerate(frames):
                 if cancel_check and cancel_check():
                     break
 
-                # 1. Gọi Unified AI để phân tích hình ảnh và tạo lời dẫn nháp
-                output = await analyzer.analyze_unified(
-                    frame,
-                    history_frames,
-                    visual_history=visual_history,
-                )
+                # Lấy OCR gốc (text_export) của frame hiện tại
+                original_ocr = ""
+                if 0 <= frame.index < len(all_project_frames):
+                    original_ocr = all_project_frames[frame.index].get("text_export", "") or ""
 
+                # Tiền xử lý Glossary & Quy đổi số cho OCR gốc
+                processed_ocr = original_ocr
+                if original_ocr:
+                    processed_ocr = pre_process_glossary(processed_ocr, glossary)
+                    processed_ocr = replace_numbers_in_text(processed_ocr)
+
+                # Gọi Unified AI để phân tích hình ảnh và tạo lời dẫn nháp (kèm cơ chế Retry)
+                max_retries = 2
+                attempt = 0
+                output = None
+                current_ocr_prompt = processed_ocr
+
+                while attempt <= max_retries:
+                    if cancel_check and cancel_check():
+                        break
+
+                    output = await analyzer.analyze_unified(
+                        frame,
+                        history_frames,
+                        visual_history=visual_history,
+                        processed_ocr=current_ocr_prompt,
+                    )
+
+                    if not output or output.extraction_failed:
+                        break
+
+                    # Hậu kiểm kịch bản đã sinh
+                    is_ok, check_errors = verify_narration_text(processed_ocr, output.narration_text)
+                    if is_ok:
+                        break
+                    
+                    attempt += 1
+                    logger.warning(
+                        "Frame %d: Hậu kiểm thất bại (lần thử %d/%d). Lỗi: %s",
+                        frame.index, attempt, max_retries + 1, check_errors
+                    )
+                    
+                    if attempt <= max_retries:
+                        error_feedback = "; ".join(check_errors)
+                        current_ocr_prompt = (
+                            f"{processed_ocr}\\n\\n[LƯU Ý: Lần thử trước đã vi phạm các lỗi sau: {error_feedback}. "
+                            "Hãy sửa đổi narration_text để giữ nguyên các câu thoại gốc trong ngoặc kép và đúng giá trị số!]"
+                        )
+
+                # Kiểm tra xem frame có bị hỏng hoàn toàn hoặc bị cancel không
                 if cancel_check and cancel_check():
                     break
 
-                # Tự động mở khóa tên nhân vật từ OCR thoại/dẫn truyện
+                if not output or output.extraction_failed:
+                    logger.error("Frame %d bị lỗi trích xuất hoặc kết nối AI. Dừng hoàn toàn pipeline.", frame.index)
+                    break
+
+                # Kiểm tra hậu kiểm lần cuối
+                is_ok, check_errors = verify_narration_text(processed_ocr, output.narration_text)
+                if not is_ok:
+                    logger.error("Frame %d không vượt qua hậu kiểm sau %d lần thử. Lỗi: %s. Dừng hoàn toàn pipeline.", frame.index, max_retries + 1, check_errors)
+                    break
+
+                # Tự động mở khóa tên nhân vật từ OCR
                 if not output.extraction_failed and output.text_elements:
                     ocr_texts = [
                         te.get("text", "") for te in output.text_elements if te.get("text")
@@ -218,39 +293,37 @@ class NarrationPipeline:
                     if ocr_texts:
                         self._bible.try_unlock_from_ocr(ocr_texts, frame.index)
 
-                # Cập nhật ChapterContext tức thì với tóm tắt frame thô để duy trì Story Arc mạch truyện cho các frame sau
-                if not output.extraction_failed:
-                    chapter_context.update_frame_summary(output)
+                # Cập nhật ChapterContext
+                chapter_context.update_frame_summary(output)
                 chapter_context.add_narration(output.narration_text)
 
                 ev = analyzer.to_evidence(output)
-                pending_batch.append((frame, output, ev))
 
-                # Gửi event tiến trình tạm thời cho trạm 1 (Vision) qua event_hub
-                if self._event_hub:
-                    try:
-                        await self._event_hub.publish(
-                            "pipeline.frame.progress",
-                            {
-                                "job_id": job_id,
-                                "frame_index": frame.index,
-                                "total": total,
-                                "visual_event": f"[Nháp] {output.visual_event[:60]}",
-                            },
-                        )
-                    except Exception:
-                        pass
-
-                # Lưu kịch bản nháp thô lên dự án ngay lập tức để UI cập nhật chữ chạy tức thì (Real-time feedback)
+                # Gọi self-review nhanh bằng regex để lọc từ cấm thô
                 speaker_id = ""
                 for te in output.text_elements:
                     sid = te.get("speaker_id", "")
                     if sid and not sid.startswith("unknown"):
                         speaker_id = sid
                         break
-                temp_result = FrameResult(
+
+                draft = Draft(
                     frame_index=frame.index,
-                    narration_text=output.narration_text,
+                    text=output.narration_text,
+                    speaker_id=speaker_id,
+                    is_narration_heavy=output.frame_type in ("narration_only", "text_heavy"),
+                )
+                draft = await reviewer.self_review(draft, ev)
+                output.narration_text = draft.text
+
+                # Cập nhật lại ChapterContext với lời kể đã được tinh chỉnh
+                if chapter_context.narrations:
+                    chapter_context.narrations[-1] = draft.text
+
+                # Tạo kết quả FrameResult cuối cùng
+                result = FrameResult(
+                    frame_index=frame.index,
+                    narration_text=draft.text,
                     scene_id=f"scene_{frame.index}",
                     scene_purpose=output.frame_type,
                     visual_event=output.visual_event,
@@ -267,159 +340,57 @@ class NarrationPipeline:
                     characters_visible=[
                         c.get("id", "") for c in output.characters if c.get("id", "")
                     ],
-                    speaker_id=speaker_id,
+                    speaker_id=draft.speaker_id or speaker_id,
                 )
+                results.append(result)
+
                 if persist_callback:
-                    persist_callback(temp_result)
+                    persist_callback(result)
 
-                # Kiểm tra xem có nên chạy review theo cụm (Batch Self-Review) hay chưa
-                is_last_frame = i == len(frames) - 1
-                if len(pending_batch) >= batch_size or is_last_frame:
-                    logger.info(
-                        "pipeline.batch_review running batch_size=%d triggering_frame=%d",
-                        len(pending_batch),
-                        frame.index,
+                # Lưu log visual event vào visual_history
+                if output.visual_event and project_dir:
+                    char_names = ", ".join(c.get("id", "") for c in output.characters)
+                    char_suffix = f" (Nhân vật: {char_names})" if char_names else ""
+                    emo_suffix = f" (Cảm xúc: {output.emotion})" if output.emotion else ""
+                    visual_history.append(
+                        f"F{frame.index}: {output.visual_event}{char_suffix}{emo_suffix}"
                     )
 
-                    # Chuẩn bị drafts thô để gửi đi review
-                    batch_drafts = []
-                    for f, out, e_val in pending_batch:
-                        speaker_id = ""
-                        for te in out.text_elements:
-                            sid = te.get("speaker_id", "")
-                            if sid and not sid.startswith("unknown"):
-                                speaker_id = sid
-                                break
-                        batch_drafts.append(
-                            Draft(
-                                frame_index=f.index,
-                                text=out.narration_text,
-                                speaker_id=speaker_id,
-                                is_narration_heavy=out.frame_type
-                                in ("narration_only", "text_heavy"),
-                            )
+                    try:
+                        from app_backend.narration.visual_history import append_visual_events_batch
+                        await asyncio.to_thread(
+                            append_visual_events_batch,
+                            project_dir,
+                            [{
+                                "frame_index": frame.index,
+                                "visual_event": output.visual_event,
+                                "characters": char_names,
+                                "emotion": output.emotion,
+                            }],
                         )
+                    except Exception as exc:
+                        logger.warning("pipeline.append_visual_event_error: %s", exc)
 
-                    # Gọi AI review toàn bộ cụm
-                    reviewed_drafts = await reviewer.review_batch(
-                        batch_drafts,
-                        [e_val for _, _, e_val in pending_batch],
+                # Cập nhật on_progress callback cho từng frame ngay lập tức để cập nhật UI mượt mà
+                if on_progress:
+                    pct = int((i + 1) / total * 100) if total > 0 else 0
+                    on_progress(
+                        f"Frame {i + 1}/{total}",
+                        pct,
+                        {
+                            "frame_index": frame.index,
+                            "total": total,
+                            "scene_id": f"scene_{frame.index}",
+                        },
                     )
 
-                    batch_visual_events = []
-
-                    # Xử lý kết quả sau review cho từng frame trong cụm
-                    for (f, out, e_val), draft in zip(pending_batch, reviewed_drafts):
-                        # Chạy self-review nhanh bằng regex để lọc từ cấm thô
-                        draft = await reviewer.self_review(draft, e_val)
-
-                        # Cập nhật ChapterContext với lời kể đã được tinh chỉnh
-                        out.narration_text = draft.text
-                        if not out.extraction_failed:
-                            chapter_context.update_frame_summary(out)
-
-                        # Thay thế bản nháp thô bằng bản đã được review trong narrations history
-                        idx_in_batch = pending_batch.index((f, out, e_val))
-                        pos = -(len(pending_batch) - idx_in_batch)
-                        if pos < 0 and abs(pos) <= len(chapter_context.narrations):
-                            chapter_context.narrations[pos] = draft.text
-
-                        # Tạo kết quả FrameResult
-                        result = FrameResult(
-                            frame_index=f.index,
-                            narration_text=draft.text,
-                            scene_id=f"scene_{f.index}",
-                            scene_purpose=out.frame_type,
-                            visual_event=out.visual_event,
-                            scene_description=out.visual_event[:200],
-                            emotion=out.emotion,
-                            camera_focus=out.camera_focus,
-                            importance_score=out.importance_score,
-                            scene_tension=out.scene_tension,
-                            vision_confidence=out.confidence,
-                            ocr_raw_typed=[
-                                {"text": te.get("text", ""), "type": te.get("type", "?")}
-                                for te in out.text_elements
-                            ],
-                            characters_visible=[
-                                c.get("id", "") for c in out.characters if c.get("id", "")
-                            ],
-                            speaker_id=draft.speaker_id or speaker_id,
-                        )
-                        results.append(result)
-
-                        if persist_callback:
-                            persist_callback(result)
-
-                        # Lưu log visual event vào RAM cache và gom cụm ghi batch
-                        if out.visual_event:
-                            char_names = ", ".join(c.get("id", "") for c in out.characters)
-                            # RAM-caching để các frame sau kế thừa trực tiếp
-                            char_suffix = f" (Nhân vật: {char_names})" if char_names else ""
-                            emo_suffix = f" (Cảm xúc: {out.emotion})" if out.emotion else ""
-                            visual_history.append(
-                                f"F{f.index}: {out.visual_event}{char_suffix}{emo_suffix}"
-                            )
-
-                            batch_visual_events.append(
-                                {
-                                    "frame_index": f.index,
-                                    "visual_event": out.visual_event,
-                                    "characters": char_names,
-                                    "emotion": out.emotion,
-                                }
-                            )
-
-                        # Cập nhật on_progress callback cho từng frame
-                        if on_progress:
-                            try:
-                                idx_in_frames = frames.index(f)
-                            except ValueError:
-                                idx_in_frames = i
-                            pct = int((idx_in_frames + 1) / total * 100) if total > 0 else 0
-                            on_progress(
-                                f"Frame {idx_in_frames + 1}/{total}",
-                                pct,
-                                {
-                                    "frame_index": f.index,
-                                    "total": total,
-                                    "scene_id": f"scene_{f.index}",
-                                },
-                            )
-
-                        # Đưa frame hiện tại vào history tham chiếu
-                        history_frames.append(f)
-                        if len(history_frames) > 4:
-                            history_frames.pop(0)
-
-                    # Ghi tất cả visual event của cụm này xuống CSV cùng một lúc
-                    if project_dir and batch_visual_events:
-                        try:
-                            from app_backend.narration.visual_history import (
-                                append_visual_events_batch,
-                            )
-
-                            await asyncio.to_thread(
-                                append_visual_events_batch,
-                                project_dir,
-                                batch_visual_events,
-                            )
-                        except Exception as exc:
-                            logger.warning("pipeline.append_visual_events_batch_error: %s", exc)
-
-                    # Dọn dẹp batch đã hoàn thành
-                    pending_batch.clear()
+                # Đưa frame hiện tại vào history tham chiếu
+                history_frames.append(frame)
+                if len(history_frames) > 4:
+                    history_frames.pop(0)
 
         finally:
-            # ── Cleanup: cancel background tasks on exit ────────
-            for t in tasks:
-                if not t.done():
-                    t.cancel()
-            for t in tasks:
-                try:
-                    await t
-                except (asyncio.CancelledError, Exception):
-                    pass
+            pass
 
         # ── 7. Consistency check (optional) — only if profile available
         if writer_profile:

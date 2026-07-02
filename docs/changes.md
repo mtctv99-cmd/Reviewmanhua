@@ -1682,3 +1682,15 @@ eeds_review=True, score below threshold
 
 - **Sửa test**: find_whitespace_cut_ys trả về tuple (cuts, excluded_ranges) → 6 tests sai đã fix
 - **Xoá orphan**: CropAIReviewPanel.css không còn import, đã xoá
+
+## 2026-07-02: Fix lỗi import crop tool và tối ưu hoá mapping glossary của narration
+
+- **Khôi phục _compute_image_signature và cache**: Khôi phục các hàm tính toán signature ảnh và hệ thống cache sqlite đã bị xóa nhầm trong file app_backend/services/crop_ai_suggest.py giúp sửa lỗi import lỗi bộ test tests/test_crop_ai_enhanced.py.
+- **Sửa lỗi gọi sai nhân vật**: Cải tiến hàm pre_process_glossary trong app_backend/narration/text_utils.py để chỉ thay thế các alias khi khớp chính xác ranh giới từ tiếng Việt hỗ trợ Unicode (`(?<!\w)...(?!\w)`).
+- **Tránh thay thế đại từ**: Bỏ qua các alias trùng với đại từ nhân xưng thông dụng (hắn, cô, ta, y...) và các từ quá ngắn (< 2 ký tự) để tránh làm biến dạng văn bản OCR gốc khiến AI nhận diện sai nhân vật.
+- **Khớp case-sensitive tên riêng**: Khớp chính xác chữ hoa chữ thường (case-sensitive) đối với các alias có chứa chữ viết hoa (tên riêng của nhân vật) để tránh việc tự động đổi nhầm các danh từ chung viết thường.
+- **Thêm bộ test cho glossary**: Viết thêm file test tests/test_narration_text_utils.py để kiểm chứng các cải tiến của glossary và quy đổi số.
+- **Tự động chuyển đổi tên chưa unlock**: Sửa đổi `self_review` trong `app_backend/narration/reviewer.py` tự động chuyển các tên nhân vật chưa được mở khóa (canonical name) thành các danh từ chung (display name như "Thanh niên", "Cô gái") để tránh lộ tên nhân vật quá sớm.
+- **Tích hợp Story Art & Lore**: Kết nối `StoryProfile` và `LoreDocs` từ Story Brain SQLite DB dùng chung vào `CharacterBible`. Render toàn bộ bối cảnh thế giới, quy tắc truyện, và mỹ thuật/lore trực tiếp vào Prompt của Vision AI để AI có đầy đủ bối cảnh khi viết kịch bản.
+- **Tối ưu hóa gán thoại & speaker cho Vision AI**: Nâng cấp prompt hệ thống trong `app_backend/narration/vision_stream.py` với các quy tắc chi tiết xử lý thoại nối tiếp, độc thoại nội tâm, giọng ẩn danh và OCR cộc lốc để tránh lỗi AI gọi sai nhân vật và gán nhầm thoại.
+- **Tích hợp giới tính và mối quan hệ**: Bổ sung `gender_hint` và `relationship` vào `CharacterBibleEntry`, nạp từ DB và render trực tiếp trong prompt của Vision AI để AI chọn đại từ nhân xưng chuẩn xác.

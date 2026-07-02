@@ -7,8 +7,132 @@ from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
+import hashlib
+import json
+import sqlite3
 from PIL import Image
+from app_backend.bootstrap import CONFIG
 
+_VISION_CACHE_DB = None
+_VISION_CACHE_ENABLED = True
+
+def _get_vision_cache_db():
+    global _VISION_CACHE_DB
+    if _VISION_CACHE_DB is None:
+        cache_dir = CONFIG.workspace_root / "data" / "cache" / "crop_vision"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        db_path = cache_dir / "vision_cache.db"
+        _VISION_CACHE_DB = sqlite3.connect(str(db_path), check_same_thread=False)
+        _init_vision_cache_db(_VISION_CACHE_DB)
+    return _VISION_CACHE_DB
+
+def _init_vision_cache_db(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS vision_cache (
+            cache_key TEXT PRIMARY KEY,
+            excluded_indices TEXT,
+            confidence_scores TEXT,
+            reasons TEXT,
+            unsure_indices TEXT,
+            notes TEXT,
+            created_at TEXT,
+            model TEXT
+        )
+    """)
+    try:
+        conn.execute("ALTER TABLE vision_cache ADD COLUMN suggested_splits TEXT")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT,
+            image_signature TEXT,
+            ai_excluded TEXT,
+            user_excluded TEXT,
+            false_positives TEXT,
+            false_negatives TEXT,
+            created_at TEXT
+        )
+    """)
+    conn.commit()
+
+def _get_cache_key(image_signature: str, cuts: tuple[int, ...], model: str) -> str:
+    cuts_hash = hashlib.sha256(str(cuts).encode()).hexdigest()[:16]
+    return f"v_{image_signature}_{cuts_hash}_{model}"
+
+def _compute_image_signature(image):
+    w, h = image.size
+    sample_size = 16
+    if w < sample_size or h < sample_size:
+        sample_size = min(w, h)
+    small = image.resize((sample_size, sample_size), Image.Resampling.LANCZOS).convert("RGB")
+    arr = np.array(small)
+    return hashlib.md5(arr.tobytes(), usedforsecurity=False).hexdigest()[:12]
+
+def get_vision_cache(image_signature: str, cuts: tuple[int, ...], model: str) -> dict[str, Any] | None:
+    if not _VISION_CACHE_ENABLED:
+        return None
+    try:
+        conn = _get_vision_cache_db()
+        cache_key = _get_cache_key(image_signature, cuts, model)
+        cursor = conn.execute(
+            "SELECT excluded_indices, confidence_scores, reasons, unsure_indices, notes, suggested_splits FROM vision_cache WHERE cache_key = ?",
+            (cache_key,),
+        )
+        row = cursor.fetchone()
+        if row:
+            splits = json.loads(row[5]) if len(row) > 5 and row[5] else []
+            return {
+                "excluded_indices": json.loads(row[0]),
+                "confidence_scores": json.loads(row[1]) if row[1] else [],
+                "reasons": json.loads(row[2]) if row[2] else [],
+                "unsure_indices": json.loads(row[3]) if row[3] else [],
+                "notes": row[4],
+                "suggested_splits": splits,
+            }
+    except Exception:
+        pass
+    return None
+
+def save_vision_cache(
+    image_signature: str,
+    cuts: tuple[int, ...],
+    model: str,
+    excluded_indices: list[int],
+    confidence_scores: list[float],
+    reasons: list[str],
+    unsure_indices: list[int],
+    notes: str,
+    suggested_splits: list[dict] = None,
+) -> None:
+    if not _VISION_CACHE_ENABLED:
+        return
+    try:
+        conn = _get_vision_cache_db()
+        cache_key = _get_cache_key(image_signature, cuts, model)
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO vision_cache
+            (cache_key, excluded_indices, confidence_scores, reasons, unsure_indices, notes, created_at, model, suggested_splits)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                cache_key,
+                json.dumps(excluded_indices),
+                json.dumps(confidence_scores),
+                json.dumps(reasons),
+                json.dumps(unsure_indices),
+                notes,
+                datetime.now(timezone.utc).isoformat(),
+                model,
+                json.dumps(suggested_splits or []),
+            ),
+        )
+        conn.commit()
+    except Exception:
+        pass
 
 def record_user_feedback(
     session_id: str,

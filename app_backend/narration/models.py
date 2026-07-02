@@ -26,10 +26,10 @@ class CharacterBibleEntry:
     last_seen_frame: int = -1
     relationship: str = ""
     aliases: list[str] = field(default_factory=list)
+    gender_hint: str = "unknown"
     confidence: float = 0.0
 
 
-@dataclass(slots=True)
 class SceneContext:
     """Scene-level context produced by Context Builder (Trạm 2)."""
 

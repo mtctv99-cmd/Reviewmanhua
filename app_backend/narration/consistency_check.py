@@ -83,3 +83,35 @@ class ConsistencyChecker:
         except (json.JSONDecodeError, TypeError):
             logger.warning("consistency_check parse failed")
             return []
+
+
+def verify_narration_text(original_ocr: str, generated_text: str) -> tuple[bool, list[str]]:
+    import re
+    from app_backend.narration.text_utils import replace_numbers_in_text
+    
+    if not original_ocr:
+        return True, []
+        
+    errors = []
+    text_lower = generated_text.lower()
+    
+    quotes = re.findall(r'["“\'‘]([^"“”\'’]+)["”\'’]', original_ocr)
+    for q in quotes:
+        q_clean = q.strip()
+        if not q_clean:
+            continue
+        if q_clean.lower() not in text_lower:
+            errors.append(f"Thiếu câu thoại gốc trong ngoặc kép: \"{q_clean}\"")
+            
+    numbers = re.findall(r'\b\d+(?:[\.,]\d+)*\b', original_ocr)
+    for num in numbers:
+        num_word = replace_numbers_in_text(num).lower()
+        if num not in text_lower and num_word not in text_lower:
+            errors.append(f"Thiếu hoặc sai lệch số lượng/giá trị: {num} ({num_word})")
+            
+    if any(tag in generated_text for tag in ["[Lời dẫn]", "[Âm thanh]", "[he thong]"]):
+        errors.append("Còn chứa tag hệ thống hoặc marker [Lời dẫn]/[Âm thanh]")
+    if re.search(r'\[.*?\]', generated_text):
+        errors.append("Còn sót ký tự ngoặc vuông [ ] của hệ thống")
+        
+    return len(errors) == 0, errors

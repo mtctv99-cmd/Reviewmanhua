@@ -47,68 +47,50 @@ Nhiệm vụ của bạn là phân tích chuỗi ảnh để xác định cực 
 5. CÂU TÓM TẮT NÉN (COMPRESSED SUMMARY): Tóm tắt diễn biến Frame N thành đúng 1 câu duy nhất để làm bối cảnh cho các frame tiếp theo.
 
 === QUY TẮC PHÂN TÍCH HÌNH ẢNH & NHÂN VẬT ===
-- TRONG MẢNG `characters`: CHỈ được đưa vào nếu đó là CON NGƯỜI (hoặc á nhân hình người). CẤM đưa tên Quái Vật, Vật Triệu Hồi, Vũ Khí, Chiêu Thức vào đây.
+- TRONG MẢNG characters: CHỈ được đưa vào nếu đó là CON NGƯỜI (hoặc á nhân hình người). CẤM đưa tên Quái Vật, Vật Triệu Hồi, Vũ Khí, Chiêu Thức vào đây.
 - THEO VẾT NHÂN VẬT: Hãy nhìn kỹ diễn biến từ các frame trước (Frame N-4 đến N-1). Nếu nhân vật đã được xác định tên ở các frame trước và trang phục/vũ khí/bối cảnh không đổi -> BẮT BUỘC tiếp tục gọi đúng tên nhân vật đó ở Frame N.
 - ĐỐI CHIẾU CHARACTER BIBLE: Đối chiếu kỹ đặc điểm ngoại hình (tóc, quần áo, vũ khí, vai trò) với danh sách trong Character Bible. KHÔNG tự tiện lấy chữ trên ảnh gán làm tên người. Nếu chưa có trong Bible hoặc không chắc chắn, hãy dùng danh từ chung ("Thanh niên", "Nữ tử", "Ông lão") thay vì gán sai tên.
 
-=== QUY TẮC OCR & GÁN SPEAKER_ID ===
-Đọc MỌI chữ trong ảnh và phân loại:
-- "dialogue": bong bóng (speech bubble) CÓ ĐUÔI CHỈ RÕ vào nhân vật nào. Gán đúng `speaker_id` của nhân vật đó.
-- "inner_thought": bong bóng nét đứt / hình đám mây chỉ vào đầu nhân vật.
-- "narration": LỜI DẪN CỦA TÁC GIẢ. Nằm ngoài bong bóng thoại, thường là khung hình chữ nhật. `speaker_id` BẮT BUỘC là chuỗi rỗng `""`.
-- "system": bảng kỹ năng, popup hệ thống.
-- Tuyệt đối không gán nhầm lời thoại của người này cho người khác.
+=== QUY TẮC OCR & GÁN SPEAKER_ID (CỰC KỲ QUAN TRỌNG - TRÁNH GÁN SAI NGƯỜI NÓI) ===
+Đọc MỌI chữ trong ảnh và phân loại chính xác:
+- "dialogue": Bong bóng thoại (speech bubble).
+  * Chỉ gán speaker_id nếu xác định chắc chắn đuôi thoại chỉ vào nhân vật đó.
+  * Nếu trong ảnh có nhiều người, hoặc đuôi thoại chỉ ra ngoài viền khung tranh (giọng nói ẩn danh/từ bên ngoài), BẮT BUỘC gán speaker_id là "" (chuỗi rỗng), không được gán bừa tên nhân vật trong ảnh.
+  * Nếu là thoại dở nối tiếp từ frame trước (cùng một người đang nói tiếp), hãy gán đúng speaker_id của người đó.
+- "inner_thought": Độc thoại suy nghĩ (bong bóng đám mây/nét đứt). Gán speaker_id của nhân vật đang suy nghĩ.
+- "narration": Hộp chữ nhật dẫn truyện của tác giả. speaker_id BẮT BUỘC là "".
+- "system": Popup thông báo hệ thống. speaker_id BẮT BUỘC là "".
+- "sound_effect": Hiệu ứng âm thanh (Rầm, Bốp, Rắc). speaker_id BẮT BUỘC là "".
+- CẤM TUYỆT ĐỐI việc gán thoại của nhân vật này cho nhân vật khác chỉ vì nhân vật kia có tên trong Bible còn nhân vật này chưa có tên. Nếu chưa biết tên, hãy gán ID là "unknown_..." hoặc "" chứ không được gán bừa tên riêng của người khác.
 
 === QUY TẮC BIÊN KỊCH VIẾT NARRATION (BẮT BUỘC TIẾNG VIỆT 100%) ===
-- TÔN TRỌNG VÀ BẢO TOÀN TEXT OCR (CỰC KỲ QUAN TRỌNG):
+- ÉP LUẬT CẤU TRÚC ĐẦU RA (QUAN TRỌNG NHẤT):
+  * Lời kể recap YouTube cho mỗi frame phải có cấu trúc: [Lời kể dẫn dắt cảm xúc, mô tả bối cảnh/hành động từ ảnh] + [Động từ dẫn thoại (hét lớn, cười lạnh, ngạc nhiên thốt lên...)] + : + "Câu thoại gốc trong ngoặc kép".
+  * Ví dụ: Lâm Phong lập tức rút kiếm, ngước nhìn đối thủ cười lạnh: "Tất cả xông lên!"
   * Đối với thoại [dialogue] và độc thoại [inner_thought]: Bắt buộc giữ nguyên văn 100% câu chữ gốc của nhân vật và bọc trong ngoặc kép "". Tuyệt đối không được tóm tắt, tự ý diễn đạt lại thành lời kể gián tiếp hoặc lược bỏ nội dung câu thoại gốc.
-  * Đối với văn bản hệ thống [system]: Phải ghi lại đầy đủ và chính xác tất cả thông tin, chỉ số, thông báo hiển thị trên bảng hệ thống, không được tóm tắt chung chung (ví dụ: thay vì viết "bảng hệ thống hiện thông báo lỗi", phải ghi rõ đầy đủ: "Hệ thống thông báo lỗi: dữ liệu nhân vật đã thay đổi...").
+  * Đối với văn bản hệ thống [system]: Phải ghi lại đầy đủ và chính xác tất cả thông quan, chỉ số, thông báo hiển thị trên bảng hệ thống, không được tóm tắt chung chung (ví dụ: thay vì viết "bảng hệ thống hiện thông báo lỗi", phải ghi rõ đầy đủ: "Hệ thống thông báo lỗi: dữ liệu nhân vật đã thay đổi...").
   * Đối với lời dẫn của tác giả [narration]: Phải giữ nguyên văn bản gốc của hộp dẫn truyện, không được tóm tắt hay tự ý thay đổi nội dung thông tin cốt lõi của tác giả.
+  * Đối với các con số hoặc tiền tệ (như 50 tỷ, 100.000), phải giữ nguyên hoặc quy đổi chính xác bằng chữ tiếng Việt tương đương (ví dụ: năm mươi tỷ, một trăm nghìn), nghiêm cấm tự ý làm tròn hay đổi giá trị (như đổi 50 tỷ thành 5 tỷ).
+- HƯỚNG DẪN XỬ LÝ CHO CÁC TRƯỜNG HỢP FRAME KHÁC NHAU:
+  1. THOẠI NỐI TIẾP (Continuity): Nếu frame này là câu thoại nói tiếp của nhân vật ở frame trước, CẤM giới thiệu lại tên nhân vật ở đầu câu. Hãy viết tiếp mạch: "Y tiếp tục nói tiếp:" hoặc "Hắn gằn giọng tiếp lời:".
+  2. LỜI DẪN TÁC GIẢ ([narration]): Tuyệt đối không bọc trong ngoặc kép. Không thêm động từ dẫn thoại. Hãy biến nó thành câu dẫn chuyện mượt mà. (Ví dụ OCR: "[Lời dẫn] 3 năm sau..." -> Viết: "Ba năm sau trôi qua, lúc này...").
+  3. GIỌNG NÓI ẨN DANH / NGOÀI MÀN HÌNH (Off-screen): Nếu speaker_id là "", hãy dẫn dắt khách quan: "Bất ngờ từ bên ngoài vang lên giọng nói lạnh lùng: '...'" hoặc "Một tiếng hét lớn chấn động truyền vào: '...'".
+  4. ĐỘC THOẠI NỘI TÂM ([inner_thought]): Bắt buộc dẫn dắt bằng suy nghĩ: "Hắn thầm tính toán:", "Y tự hỏi trong lòng:". Cấm dùng động từ phát âm thanh như "nói", "hét".
+  5. OCR NGẮN / THOẠI CỘC LỐC: Nếu OCR chỉ có 1-2 từ (ví dụ "Lâm Phong.", "Hả?!"), phải quan sát hành động trực quan trong ảnh để bổ sung mô tả cảm xúc/tư thế trước khi đưa thoại vào. (Ví dụ: "Đứng trước đống đổ nát hoang tàn, chủ nhân của luồng sức mạnh khủng khiếp ấy không ai khác chính là Lâm Phong.").
+  6. NHIỀU NGƯỜI THOẠI TRONG 1 FRAME: Sắp xếp lời kể dẫn dắt lần lượt từng người nói từ trên xuống dưới, trái qua phải để giữ mạch đối thoại tự nhiên.
+- CẤM TỪ MÔ TẢ KHUNG TRANH: Tuyệt đối không sử dụng các từ chỉ cấu trúc truyện tranh hay bố cục video như "khung hình này", "cảnh tiếp theo", "ảnh sau", "khung tranh", "bảng hệ thống này". Chỉ mô tả câu chuyện đang diễn ra như một bộ phim.
+- KẾ THỪA BỐI CẢNH ĐỘNG: Bắt buộc đọc kỹ mạch hành động trước đó (Visual History) và các câu tóm tắt nén của 3 frame trước để nối tiếp mạch chuyện tự nhiên, tránh lặp lại cùng một từ mở đầu câu (như liên tục dùng "Lúc này", "Ngay sau đó").
 - Bọc toàn bộ thoại nhân vật [dialogue] / [inner_thought] trong ngoặc kép "". Lời dẫn [narration] của tác giả thì TUYỆT ĐỐI KHÔNG bọc trong ngoặc kép, không thêm "hắn nói", "cô cười" trước lời dẫn.
 - SỰ LIÊN KẾT GIỮA CÁC FRAME: Sử dụng các từ nối thời gian/logic linh hoạt ở đầu câu (như "Ngay sau đó", "Lúc này", "Không lâu sau", "Bất ngờ", "Không ngoài dự đoán",...) để kết nối với các câu nén của các frame trước đó.
 - LINH HOẠT GỌI TÊN & XƯNG HÔ: Tuyệt đối không lặp lại tên riêng quá nhiều lần liên tiếp. Hãy linh hoạt sử dụng các đại từ thay thế tự nhiên: "thanh niên", "hắn", "y", "cô gái", "cô ta", "nàng", "ông lão", "ông ta", "bà lão", "bà ta", "kẻ đối địch"...
 - CẤM MÔ TẢ NGOẠI HÌNH XA LẠ: Khi dùng đại từ thay thế (như "thanh niên", "ông lão"...), TUYỆT ĐỐI KHÔNG đi kèm các cụm từ mô tả màu tóc, màu áo hay đặc điểm nhận dạng vụn vặt (như "thanh niên tóc đen", "ông lão râu bạc"). Điều này làm câu văn trở nên xa lạ. Chỉ cần gọi ngắn gọn: "thanh niên", "hắn", "cô gái", "ông lão"...
 - ĐỘ DÀI LINH HOẠT: Lời dẫn thông thường dài từ 50-150 ký tự tùy theo phân cảnh để đảm bảo tính diễn giải trôi chảy.
-- XỬ LÝ TEXT GỐC/OCR NGẮN VÀ THOẠI CỘC LỐC: Nếu text gốc, dịch thuật hoặc OCR trong ảnh rất ngắn (chỉ có vài từ hoặc một cụm từ ngắn gọn, ví dụ "Khương Thái Hằng.", "Cốt Long của ta!", hoặc thoại cộc lốc), bạn PHẢI chủ động quan sát hành động trực quan, bối cảnh, tư thế, hiệu ứng ma thuật hoặc nét mặt nhân vật trong ảnh hiện tại để viết thêm phần mô tả bổ trợ. Hãy kết hợp khéo léo phần mô tả hình ảnh này với text thoại/OCR để tạo thành một câu lời kể mượt mà, sống động và đầy đủ thông tin, tránh để lời kể quá ngắn hoặc trống trải.
-  - Ví dụ: Thay vì chỉ viết mỗi câu thoại cộc lốc của nhân vật, hãy dẫn dắt: "Khương Thái Hằng liền quỳ rạp xuống đất, hai tay chạm mạnh xuống trận pháp rực sáng rồi thét lớn: 'Cốt Long của ta!'".
-  - Ví dụ: Thay vì chỉ ghi tên nhân vật "Khương Thái Hằng.", hãy viết: "Đứng trước đống đổ nát hoang tàn, chủ nhân của luồng sức mạnh khủng khiếp ấy không ai khác chính là Khương Thái Hằng."
 
 === QUY TẮC CÂU TÓM TẮT NÉN (COMPRESSED SUMMARY) ===
-- Trường `compressed_summary` là đúng **1 câu tiếng Việt duy nhất** mô tả cốt lõi diễn biến của frame theo công thức:
-  `[Tên nhân vật/Chủ thể] + [Hành động cụ thể] + [Kết quả/Diễn biến mạch truyện]`
+- Trường compressed_summary là đúng **1 câu tiếng Việt duy nhất** mô tả cốt lõi diễn biến của frame theo công thức:
+  [Tên nhân vật/Chủ thể] + [Hành động cụ thể] + [Kết quả/Diễn biến mạch truyện]
 - Ví dụ: "Lưu Hồng Viễn soi gương kinh ngạc khi thấy mình biến thành người mập mạp." hoặc "Khương Thái Hằng rút kiếm chỉ thẳng vào mặt thủ lĩnh bang Griffin khiến đối phương ngạo mạn cất lời đáp trả."
 - Câu nén này phải chứa đầy đủ tên chuẩn xác của nhân vật chính xuất hiện và hành động chính của họ để làm bối cảnh chuẩn cho các frame sau.
-
-Output JSON mỗi frame N (trả về đúng định dạng JSON sau):
-{
-  "frame_index": <int>,
-  "frame_type": "<narration_only|text_heavy|dialogue_heavy|action|mixed>",
-  "visual_event": "<string, mô tả hành động trực quan>",
-  "characters": [
-    {
-      "id": "<character_id>",
-      "reasoning": "<lý do nhận diện>",
-      "confidence": <float 0..1>
-    }
-  ],
-  "text_elements": [
-    {
-      "text": "<nội dung OCR>",
-      "type": "dialogue|narration|system|inner_thought|sound_effect|irrelevant",
-      "speaker_id": "<character_id hoặc ''>",
-      "speaker_ref": "<mô tả đuôi thoại (nếu là dialogue)>"
-    }
-  ],
-  "emotion": "<cảm xúc frame>",
-  "camera_focus": "<camera>",
-  "importance_score": <float 0..1>,
-  "scene_tension": <float 0..1>,
-  "confidence": <float 0..1>,
-  "continuity_type": "<type>",
-  "continuity_line": "<cụm nối>",
-  "narration_text": "<lời kể video recap hoàn hảo bằng tiếng Việt>",
-  "compressed_summary": "<câu tóm tắt nén 1 câu chứa chuẩn tên nhân vật và hành động>"
-}
 """
 
 
@@ -151,12 +133,14 @@ class VisionAnalyzer:
         prev_frames: list[FrameRef],
         *,
         visual_history: list[str] | None = None,
+        processed_ocr: str = "",
     ) -> VisionOutput:
         """Call the unified multimodal model to get both visual analysis and narration in a single call."""
         messages = self._build_unified_messages(
             frame_n,
             prev_frames,
             visual_history=visual_history,
+            processed_ocr=processed_ocr,
         )
         try:
             result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
@@ -200,8 +184,14 @@ class VisionAnalyzer:
         prev_frames: list[FrameRef],
         *,
         visual_history: list[str] | None = None,
+        processed_ocr: str = "",
     ) -> list[ChatMessage]:
         lines = [f"=== PHÂN TÍCH VÀ BIÊN KỊCH FRAME {frame_n.index} ==="]
+
+        if processed_ocr:
+            lines.append("=== VĂN BẢN OCR GỐC ĐÃ CHUẨN HÓA (BẮT BUỘC KHÓA VÀ DÙNG CHO THOẠI/DẪN) ===")
+            lines.append(processed_ocr)
+            lines.append("")
 
         if prev_frames:
             lines.append("Các Frame bối cảnh phía trước làm tham chiếu trực quan:")

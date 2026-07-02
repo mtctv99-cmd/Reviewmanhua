@@ -119,6 +119,9 @@ class ScriptReviewer:
                 if entry and not entry.unlocked and entry.canonical_name:
                     if entry.canonical_name.lower() in check_text:
                         forbidden.append(entry.canonical_name)
+                        # Tu dong thay the ten canonical chua mo khoa bang display_name (danh tu chung) de tranh lo ten nhan vat
+                        pattern = re.compile(re.escape(entry.canonical_name), re.IGNORECASE)
+                        draft.text = pattern.sub(entry.display_name, draft.text)
             if forbidden:
                 issues.append(f"dùng tên chưa unlock: {forbidden}")
 
@@ -126,7 +129,6 @@ class ScriptReviewer:
             logger.info("self-review frame=%d issues=%s", evidence.frame_index, issues)
 
         return draft
-
     async def review_batch(
         self,
         drafts: list[Draft],

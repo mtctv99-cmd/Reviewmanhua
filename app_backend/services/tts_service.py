@@ -548,7 +548,7 @@ class TtsService:
         progress_callback: ProgressCb | None = None,
         base_detail: dict[str, Any] | None = None,
     ) -> None:
-        attempts = DEFAULT_OMNIVOICE_SYNTH_ATTEMPTS if engine in ("omnivoice", "vbee") else 1
+        attempts = 4  # Retry toi da 4 lan cho tat ca cac engine
         last_error: Exception | None = None
         for attempt in range(1, attempts + 1):
             try:
@@ -599,6 +599,10 @@ class TtsService:
                     exc,
                 )
             out_file.with_name(f"{out_file.stem}.tmp{out_file.suffix}").unlink(missing_ok=True)
+            if attempt < attempts:
+                # Exponential backoff nhe: 1.5s, 3.0s, 4.5s
+                backoff_sec = attempt * 1.5
+                await asyncio.sleep(backoff_sec)
         message = str(last_error or "").strip()
         if isinstance(last_error, asyncio.TimeoutError) and not message:
             message = f"quá thời gian {DEFAULT_TTS_SYNTH_TIMEOUT_SEC}s"

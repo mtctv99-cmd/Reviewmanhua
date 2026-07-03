@@ -94,6 +94,8 @@ type EditorWorkspaceModalsProps = {
     renderAfterComplete?: boolean;
   }) => Promise<void>;
   queueFullRender: (options?: { forceText?: boolean; startFrameIndex?: number; profile?: import("../../features/render/RenderProfileTypes").RenderProfile }) => Promise<void>;
+  handleCancelActiveJob?: () => Promise<void>;
+  stoppingJob?: boolean;
   renderChoice: {
     profile?: import("../../features/render/RenderProfileTypes").RenderProfile;
     type: "stale_audio" | "missing_audio" | "all_audio_matching";
@@ -226,6 +228,8 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     continueReviewStartIndex,
     queueBatchRun,
     queueFullRender,
+    handleCancelActiveJob,
+    stoppingJob,
     renderChoice,
     setRenderChoice,
   } = props;
@@ -439,7 +443,19 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
             aria-valuemin={0}
             aria-valuemax={100}
           />
-          <p className="render-video-progress-pct">{Math.round(renderVideoJob?.pct ?? 0)}%</p>
+          <div className="render-video-progress-footer" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "12px" }}>
+            <p className="render-video-progress-pct" style={{ margin: 0 }}>{Math.round(renderVideoJob?.pct ?? 0)}%</p>
+            {handleCancelActiveJob && (renderVideoJob?.pct ?? 0) < 100 && !renderVideoJob?.error && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={stoppingJob}
+                onClick={() => void handleCancelActiveJob()}
+              >
+                {stoppingJob ? "Đang hủy…" : "Hủy Render"}
+              </Button>
+            )}
+          </div>
         </div>
       </Modal>
 

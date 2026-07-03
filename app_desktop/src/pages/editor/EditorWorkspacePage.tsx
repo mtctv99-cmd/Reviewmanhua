@@ -935,6 +935,8 @@ export function EditorWorkspacePage({
         continueReviewStartIndex={continueReviewStartIndex}
         queueBatchRun={queueBatchRun}
         queueFullRender={queueFullRender}
+        handleCancelActiveJob={handleCancelActiveJob}
+        stoppingJob={stoppingJob}
       />
 
 

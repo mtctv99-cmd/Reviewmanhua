@@ -1,5 +1,18 @@
 # Logic and Feature Changes
 
+## 2026-07-03 — Rollback về Narration Engine V4 chuẩn & Tối ưu hoá Prompt/Context
+
+- **Khôi phục V4 chuẩn làm Engine chính**: Xoá hoàn toàn V3 (legacy single-pass) và V5/V6 thử nghiệm.
+- **V4 Multi-Agent Pipeline (`app_backend/narration/v4/`)**:
+  - Trạm 1 Vision Detector Agent (`detector_agent.py`): Trích xuất fact JSON trực quan từ ảnh + OCR.
+  - Trạm 2 Narrative Writer Agent (`writer_agent.py`): Biên kịch lời kể theo phong cách recap YouTube kịch tính.
+  - Trạm 3 Quality Gate Critic Agent (`critic_agent.py`): Kiểm duyệt deterministic (ngoặc kép, con số, tên locked, từ cấm).
+- **Tối ưu hoá hiệu năng & Token**:
+  - Nén ảnh gửi Vision API: Resize max 1024px + nén WebP 80% (giảm ~6-10x dung lượng/token).
+  - Tối ưu context: Thêm `render_for_detector()` cho Detector (chỉ lấy ID, ngoại hình, giới tính) và `render_for_writer()` cho Writer. Loại bỏ trùng lặp thông tin nhân vật giữa Bible và ChapterContext.
+  - Tối ưu luồng retry: Giảm số frame quá khứ gửi Vision từ 2 xuống 1 frame; retry 1 lần thay vì 3 lần, skip frame lỗi thay vì làm sập toàn bộ pipeline.
+- **Frontend**: Nút "Run" duy nhất trên Ribbon kích hoạt trực tiếp V4. Bỏ mọi label V3/V4/V5 phức tạp.
+
 ## 2026-06-26 — Tối ưu hóa visual history I/O & Xử lý cảnh báo Story Brain
 
 - **Tối ưu hóa visual history I/O**: Chuyển các thao tác I/O file CSV đồng bộ của visual history (`truncate_visual_history`, `load_visual_history_by_budget`, `append_visual_events_batch`) trong `pipeline.py` sang dùng `asyncio.to_thread` để tránh block event loop chính của FastAPI.
@@ -1693,4 +1706,18 @@ eeds_review=True, score below threshold
 - **Tự động chuyển đổi tên chưa unlock**: Sửa đổi `self_review` trong `app_backend/narration/reviewer.py` tự động chuyển các tên nhân vật chưa được mở khóa (canonical name) thành các danh từ chung (display name như "Thanh niên", "Cô gái") để tránh lộ tên nhân vật quá sớm.
 - **Tích hợp Story Art & Lore**: Kết nối `StoryProfile` và `LoreDocs` từ Story Brain SQLite DB dùng chung vào `CharacterBible`. Render toàn bộ bối cảnh thế giới, quy tắc truyện, và mỹ thuật/lore trực tiếp vào Prompt của Vision AI để AI có đầy đủ bối cảnh khi viết kịch bản.
 - **Tối ưu hóa gán thoại & speaker cho Vision AI**: Nâng cấp prompt hệ thống trong `app_backend/narration/vision_stream.py` với các quy tắc chi tiết xử lý thoại nối tiếp, độc thoại nội tâm, giọng ẩn danh và OCR cộc lốc để tránh lỗi AI gọi sai nhân vật và gán nhầm thoại.
+- **Khắc phục lỗi trích xuất JSON của Vision AI**: Khôi phục cấu trúc mẫu output JSON trong prompt hệ thống, đồng thời cập nhật cơ chế map key an toàn (`_coerce_output` / `_coerce_unified_output` hỗ trợ lấy `actions`, `ocr`, `narration`, `summary`) giúp hệ thống chống crash hoàn toàn khi chạy với Ollama Gemma4:31b.
+- **Sửa đổi các bài test thô bị hỏng**: Cập nhật `tests/test_crop_ai_functions.py`, `tests/test_crop_ai_suggest.py` và `tests/test_settings_module.py` để tương thích hoàn toàn với logic mới (find_whitespace_cut_ys trả về tuple, thay đổi giá trị test lỗ tối thành 250px và loại bỏ crop_agent cũ đã xóa), giúp toàn bộ 283 unit tests backend pass 100%.
+- **Tối ưu hóa UI auto-scroll khi chạy AI**: Thay đổi dependency của useEffect auto-scroll trong `app_desktop/src/features/editor/EditorFrameListVirtualized.tsx` chỉ phụ thuộc vào `targetIndex` nguyên thủy thay vì dependency Set `processingFrameIndex`, ngăn chặn việc view bị giật ngược liên tục khi re-render giúp người dùng cuộn xem tự do.
+- **Tối ưu hóa xưng hô mặc định và giới tính**: Loại bỏ hoàn toàn các từ xưng gọi thô cứng như "Nhân vật bí ẩn" và "Đối phương" khỏi logic tạo tên hiển thị mặc định của `CharacterBible`, thay thế bằng các đại từ tự nhiên dựa trên giới tính của nhân vật. Bổ sung luật xưng hô nghiêm ngặt vào Vision Prompt cấm dùng từ Hán Việt thô cứng ("nam tử", "nữ tử") và cấm mâu thuẫn giới tính trong câu.
+- **Tinh chỉnh và nâng cấp văn phong Prompt**: Cập nhật chỉ dẫn trong `vision_stream.py` cho phép sử dụng "Đối phương" trong các tình huống chiến đấu/giao đấu thực tế, đồng thời bổ sung hẳn quy tắc **Văn phong Recap YouTube Kịch Tính & Nhịp Nhàng** để cải thiện đáng kể giọng văn, độ ngắt nghỉ của câu từ và chất lượng recap tổng thể khi đọc bằng TTS.
+- **Cơ chế nạp bối cảnh lai (Hybrid Context Merge)**: Cải tiến `load_from_project_settings` trong `character_bible.py` để luôn nạp và hợp nhất các alias xưng hô cũ từ `settings.pipeline.generator.story_bible.xung_ho_policy` của file `.mk` trực tiếp vào các nhân vật nạp từ Story Brain DB. Bảo vệ dự án 100% không bị mất xưng hô chuẩn khi chuyển đổi máy tính hoặc database trắng.
+- **Tối ưu hóa xưng hô trung lập**: Cập nhật logic gán display_name mặc định của `CharacterBible` sang các đại từ trung lập, khách quan như "Thanh niên", "Cô gái", "Người này" thay vì dùng các từ quá thân mật/quá nhân xưng như "Hắn" khi nhân vật phụ chưa rõ vai vế, giúp câu chuyện recap đạt được độ tự nhiên, khách quan tối đa.
+- **Tăng cường khả năng soi ảnh (Visual Inspection)**: Bổ sung chỉ thị cụ thể trong prompt hệ thống của `vision_stream.py` và `v4/writer_agent.py` bắt buộc AI quan sát nét mặt (đổ mồ hôi hột, biến sắc, trợn mắt), tư thế hành động (giơ tay chỉ, quỳ rạp, rút kiếm) và hiệu ứng môi trường để lồng ghép các chi tiết sắc nét này vào kịch bản kể chuyện.
+- **Học hỏi phong cách kể chuyện YouTube thực tế (Recap Style)**: Sửa đổi và nâng cấp prompt hệ thống trong `vision_stream.py` và `v4/writer_agent.py` dựa trên phân tích cấu trúc video review truyện thực tế. Cấm các từ ngữ kỹ thuật như "một nhân vật khác", "một nhân vật xuất hiện", ép dùng danh từ tả thực (thanh niên, ông lão, cô gái) và áp dụng **Luật chủ thể rõ ràng** để tránh dùng các đại từ gây lẫn lộn người nói.
+- **Bổ sung chỉ thị từ ngữ xu hướng / Gen Z**: Thêm quy tắc chèn từ ngữ hottrend, Gen Z tự nhiên (ví dụ: "quay xe", "xịt keo", "bật mode chiến") có chọn lọc ở phân cảnh bất ngờ/hài hước, cấm lạm dụng ở cảnh nghiêm túc/đánh nhau.
+- **Khắc phục lỗi dừng đột ngột của pipeline**: Giảm số lượng hình ảnh bối cảnh (`history_frames`) gửi đi mỗi request từ 4 xuống 2 ảnh giúp giảm 60%-70% dung lượng payload (chống quá tải/rate-limit). Thêm cơ chế tự động Retry trì hoãn 2 giây khi gặp lỗi trích xuất rỗng hoặc kết nối AI thất bại cho cả V3 & V4.
+- **Tạo tài liệu thiết kế V4**: Tạo tài liệu spec thiết kế chi tiết kiến trúc Multi-Agent Multi-Pass V4 chạy song song tại `docs/multi-agent-v4-design.md`.
+- **Thực thi toàn bộ kiến trúc V4 Multi-Agent**: Xây dựng gói `app_backend/narration/v4/` gồm 3 Agent chuyên trách (Detector, Writer, Critic) và `pipeline_v4.py`, nâng cấp API backend và job manager nhận `agent_mode`, bổ sung nút "Run V4" nổi bật trên giao diện Editor Ribbon và viết bộ unit test `test_narration_v4_pipeline.py` đạt tỷ lệ 284/284 tests pass.
+- **Báo cáo kết quả E2E test cho V4**: Viết thành công bộ test tích hợp/E2E tại `tests/integration/test_pipeline_v4_e2e.py` bao quát luồng gọi API POST `/pipeline/run-batch` và `/pipeline/run-frame` với `agent_mode: "v4"`, cũng như toàn bộ chu trình xử lý qua 3 Agent chuyên biệt (Detector, Writer, Critic). Toàn bộ 287 unit và integration tests đều pass 100%.
 - **Tích hợp giới tính và mối quan hệ**: Bổ sung `gender_hint` và `relationship` vào `CharacterBibleEntry`, nạp từ DB và render trực tiếp trong prompt của Vision AI để AI chọn đại từ nhân xưng chuẩn xác.

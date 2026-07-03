@@ -296,6 +296,9 @@ def _build_segment_blur_contain(
 
     # Đo kích thước ảnh gốc
     iw, ih = _ffprobe_image_dimensions(ffprobe_bin, image_path)
+    if ih > 1600:
+        iw = int(round(iw * 1600.0 / ih))
+        ih = 1600
     fit_w, fit_h = _contain_fit_dimensions(iw, ih, out_w, out_h)
 
     # Tính toán kích thước zoompan động để tránh giật hình (jitter)
@@ -318,22 +321,30 @@ def _build_segment_blur_contain(
     small_blur_chroma = max(1, blur_chroma // 8)
 
     # Định nghĩa nguồn của Nền (luôn dùng ảnh tĩnh image_path để tối ưu tốc độ)
-    bg_source = "[2:v]" if video_path else "[raw_bg]"
-    fg_source = "[0:v]" if video_path else "[raw_fg]"
+    if video_path:
+        bg_scale_prefix = f"[2:v]scale='if(gt(ih,1600),-2,iw)':'if(gt(ih,1600),1600,ih)'[raw_img_scaled];"
+        bg_source = "[raw_img_scaled]"
+        fg_source = "[0:v]"
+    else:
+        bg_scale_prefix = f"[0:v]scale='if(gt(ih,1600),-2,iw)':'if(gt(ih,1600),1600,ih)'[img_scaled];[img_scaled]split=2[raw_bg][raw_fg];"
+        bg_source = "[raw_bg]"
+        fg_source = "[raw_fg]"
 
     # Tạo nền mờ nhanh
     bg_chain = (
-        f"{bg_source}scale={bg_small_w}:{bg_small_h}:force_original_aspect_ratio=increase,crop={bg_small_w}:{bg_small_h},"
+        f"scale={bg_small_w}:{bg_small_h}:force_original_aspect_ratio=increase,crop={bg_small_w}:{bg_small_h},"
         f"boxblur={small_blur_luma}:{small_blur_chroma},scale={out_w}:{out_h},setsar=1[bg];"
         f"[bg]trim=duration={total_dur_f:.6f},setpts=PTS-STARTPTS[bg2];"
     )
+    bg_filter_complex = f"{bg_source}{bg_chain}"
 
     # Foreground chain (ảnh tĩnh hoặc video reup động)
     fg_chain = (
-        f"{fg_source}scale={fit_w}:{fit_h}:force_original_aspect_ratio=decrease,setsar=1[fg0];"
+        f"scale={fit_w}:{fit_h}:force_original_aspect_ratio=decrease,setsar=1[fg0];"
         f"[fg0]fps={fps},format=yuv420p[fgzu];"
         f"[fgzu]trim=duration={total_dur_f:.6f},setpts=PTS-STARTPTS[fgs];"
     )
+    fg_filter_complex = f"{fg_source}{fg_chain}"
 
     # Đè foreground lên nền mờ
     overlay_chain = "[bg2][fgs]overlay=x=(W-w)/2:y=(H-h)/2,setsar=1[scene];"
@@ -354,12 +365,14 @@ def _build_segment_blur_contain(
         zoom_per_frame = (ZOOM_DELTA_PER_SECOND * zoom_speed) / float(fps)
         base_zoom = max(1.0, float(iw) / 1800.0)
         zoom_cap_adj = base_zoom + zoom_delta_max
+        
+        z_expr = f"min({base_zoom:.6f}+{zoom_per_frame:.6f}*on,{zoom_cap_adj:.6f})"
         scene_chain = (
             f"[scene]fps={fps},format=rgb24[scene0];"
             f"[scene0]scale={dynamic_upscale_w}:-2[scene_hi];"
-            f"[scene_hi]zoompan=z='min({base_zoom:.6f}+{zoom_per_frame:.6f}*max(0,on-0.2*{fps}),{zoom_cap_adj:.6f})':"
-            f"x='min(max(0,iw*{scene_cx:.6f}-iw/(2*zoom)),iw-iw/zoom)':"
-            f"y='min(max(0,ih*{scene_cy:.6f}-ih/(2*zoom)),ih-ih/zoom)':"
+            f"[scene_hi]zoompan=z='{z_expr}':"
+            f"x='min(max(0,iw*{scene_cx:.6f}-iw/(2*({z_expr}))),iw-iw/({z_expr}))':"
+            f"y='min(max(0,ih*{scene_cy:.6f}-ih/(2*({z_expr}))),ih-ih/({z_expr}))':"
             f"d=1:s={out_w}x{out_h}:fps={fps}[fgz];"
             f"[fgz]trim=duration={total_dur_f:.6f},setpts=PTS-STARTPTS,format=yuv420p,setsar=1[vout];"
         )
@@ -370,7 +383,7 @@ def _build_segment_blur_contain(
     )
 
     if video_path:
-        filt = bg_chain + fg_chain + overlay_chain + scene_chain + audio_chain
+        filt = bg_scale_prefix + bg_filter_complex + fg_filter_complex + overlay_chain + scene_chain + audio_chain
         args = [
             ffmpeg_bin,
             "-y",
@@ -399,9 +412,9 @@ def _build_segment_blur_contain(
         ]
     else:
         filt = (
-            "[0:v]split=2[raw_bg][raw_fg];"
-            + bg_chain
-            + fg_chain
+            bg_scale_prefix
+            + bg_filter_complex
+            + fg_filter_complex
             + overlay_chain
             + scene_chain
             + audio_chain

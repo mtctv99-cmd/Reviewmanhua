@@ -553,6 +553,13 @@ class RenderVideoService:
                         raw_concat_file.unlink()
                 except OSError:
                     pass
+                try:
+                    import shutil
+
+                    if batch_dir.is_dir():
+                        shutil.rmtree(batch_dir, ignore_errors=True)
+                except Exception:
+                    pass
             rel = out_file.resolve().relative_to(project_root).as_posix()
             state_manager.complete_render(render_id, rel, out_file.stat().st_size, 0.0)
             return {"output_path": rel, "render_id": render_id}

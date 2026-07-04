@@ -844,7 +844,8 @@ export function usePipelineJobs({
       }
       const isBatchLike =
         trackedJobEvent.type === "pipeline.run-frame" ||
-        trackedJobEvent.type === "pipeline.run-batch";
+        trackedJobEvent.type === "pipeline.run-batch" ||
+        trackedJobEvent.type === "render.full";
       if (isBatchLike) {
         applyJobResultLocally(trackedJobEvent);
         apiCache.clear("/projects/current");

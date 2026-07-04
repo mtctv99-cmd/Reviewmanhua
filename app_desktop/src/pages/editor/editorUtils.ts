@@ -32,8 +32,7 @@ export function resolveToolTitle(toolId: string, toolsList: ToolItem[]): string 
  * Default ``narration_engine_v3.call_profiles`` mirroring the backend's
  * ``_DEFAULT_PROFILES`` in ``app_backend/narration/ai/settings_resolver.py``.
  *
- * Unified & Review pipeline: vision (Unified AI) and writer (ScriptReviewer).
- * Note: the summary profile is deprecated and only kept here for schema compatibility.
+ * V3 unified pipeline: vision (scene analysis), summary (context), writer (narration).
  * ``model: ""`` = "Dùng Model chính" — the runtime main_model fills in via
  * the adapter's default_model fallback. Vision sticks on Copilot by
  * default; the others go through the OpenAI-compatible provider.
@@ -68,7 +67,6 @@ export const EMPTY_AI_SETTINGS: AISettings = {
   },
   models: {
     main_model: "gpt-5.4",
-    crop_model: "gpt-5-mini",
   },
   narration_engine_v3: {
     ...EMPTY_NARRATION_ENGINE_V3,
@@ -151,7 +149,6 @@ export function normalizeAISettings(value?: Partial<AISettings> | null): AISetti
     ],
     EMPTY_AI_SETTINGS.models.main_model,
   );
-  const cropModel = resolveModel(["crop_model", "crop_vision", "crop_agent"], EMPTY_AI_SETTINGS.models.crop_model);
 
   return {
     provider: value?.provider?.trim() || EMPTY_AI_SETTINGS.provider,
@@ -169,10 +166,9 @@ export function normalizeAISettings(value?: Partial<AISettings> | null): AISetti
       value?.reviewer_max_chars ?? EMPTY_AI_SETTINGS.reviewer_max_chars,
     ),
     memory_rag: normalizeMemoryRagSettings(value?.memory_rag),
-    models: {
-      main_model: mainModel,
-      crop_model: cropModel,
-    },
+  models: {
+    main_model: mainModel,
+  },
     narration_engine_v3: normalizeNarrationEngineV3(value?.narration_engine_v3),
     transport_profile: value?.transport_profile?.trim(),
     transport_profile_label: value?.transport_profile_label?.trim(),

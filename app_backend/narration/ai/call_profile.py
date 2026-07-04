@@ -38,6 +38,10 @@ class CallProfile:
     max_tokens: int = 80000
     # Ordered fallback backends tried when the primary fails/rate-limits.
     fallback: list[str] = field(default_factory=list)
+    # Fallback models tried when the primary model fails (after retries).
+    # If set, the pipeline switches to the first model in this list
+    # instead of retrying the same model.
+    fallback_models: list[str] = field(default_factory=list)
 
     def chain(self) -> list[str]:
         """Primary backend followed by the fallback chain, de-duplicated.

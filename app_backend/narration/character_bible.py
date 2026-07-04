@@ -66,7 +66,8 @@ class CharacterBible:
                 elif "nữ chính" in role_lower or "heroine" in role_lower:
                     disp_name = "Cô gái"
                 elif "phản diện" in role_lower or "antagonist" in role_lower:
-                    disp_name = "Đối phương"
+                    g_hint = str(getattr(c, "gender_hint", "") or "").lower()
+                    disp_name = "Cô ta" if g_hint == "female" else "Gã"
                 elif "lão" in role_lower or "elder" in role_lower or "lão" in name_lower:
                     disp_name = "Ông lão"
                 elif "vương" in name_lower:
@@ -96,7 +97,13 @@ class CharacterBible:
                         disp_name = "Cô gái"
 
                 if not disp_name:
-                    disp_name = "Nhân vật bí ẩn"
+                    g_hint = str(getattr(c, "gender_hint", "") or "").lower()
+                    if g_hint == "male":
+                        disp_name = "Thanh niên"
+                    elif g_hint == "female":
+                        disp_name = "Cô gái"
+                    else:
+                        disp_name = "Người này"
 
                 entry = CharacterBibleEntry(
                     character_id=c.character_id,
@@ -117,12 +124,10 @@ class CharacterBible:
             logger.warning("Failed to load from Story Brain: %s", exc)
 
     def load_from_project_settings(self, project_service: Any) -> None:
-        """Fallback: load legacy story_bible from project settings."""
-        if self._entries:
+        """Merge legacy story_bible from project settings into CharacterBible."""
+        if not project_service:
             return
         try:
-            from app_backend.core.settings import Settings
-
             pipeline = (
                 project_service.get_pipeline_settings()
                 if hasattr(project_service, "get_pipeline_settings")
@@ -133,21 +138,44 @@ class CharacterBible:
             policy = bible.get("xung_ho_policy") or {}
 
             mapping = {
-                "protagonist_male": ("Nam chính", "main"),
-                "protagonist_female": ("Nữ chính", "main"),
-                "antagonist": ("Phản diện", "antagonist"),
+                "protagonist_male": ("main", "male"),
+                "protagonist_female": ("main", "female"),
+                "antagonist": ("antagonist", "male"),
             }
-            for k, (disp, role) in mapping.items():
+
+            # Nếu đã có nhân vật trong Bible, hợp nhất alias xưng hô
+            if self._entries:
+                for k, (target_role, target_gender) in mapping.items():
+                    aliases_list = policy.get(k) or []
+                    if aliases_list and isinstance(aliases_list, list):
+                        clean_aliases = [str(a).strip() for a in aliases_list if str(a).strip()]
+                        if clean_aliases:
+                            # Tìm nhân vật phù hợp với vai trò
+                            for entry in self._entries.values():
+                                r_lower = (entry.role or "").lower()
+                                if target_role in r_lower or (target_role == "main" and ("nam chính" in r_lower or "nữ chính" in r_lower)):
+                                    # Hợp nhất aliases mới mà chưa có trong entry
+                                    for alias in clean_aliases:
+                                        if alias not in entry.aliases and alias.lower() != entry.canonical_name.lower():
+                                            entry.aliases.append(alias)
+                logger.info("Merged legacy xung_ho_policy into CharacterBible")
+                return
+
+            # Nếu Bible hoàn toàn rỗng (DB trống), nạp mới các nhân vật cơ bản
+            for k, (target_role, target_gender) in mapping.items():
                 names = policy.get(k) or []
                 if names and isinstance(names, list) and str(names[0]).strip():
                     primary = str(names[0]).strip()
+                    disp = "Thanh niên" if target_gender == "male" else "Cô gái"
                     entry = CharacterBibleEntry(
                         character_id=f"legacy_{k}",
                         display_name=disp,
                         canonical_name=primary,
-                        visual_descriptors=[f"vai_tro: {role}"],
-                        role=role,
+                        visual_descriptors=[f"vai_tro: {target_role}"],
+                        role=target_role,
                         unlocked=True,
+                        aliases=[str(a).strip() for a in names[1:] if str(a).strip()],
+                        gender_hint=target_gender,
                     )
                     self._entries[entry.character_id] = entry
             if self._entries:
@@ -276,20 +304,47 @@ class CharacterBible:
             line = f"- ID: {entry.character_id} | Tên: {entry.canonical_name}{aliases_str}{gender_str} | Ngoại hình: {desc}{role_str}{relation_str}"
             lines.append(line)
         return "\n".join(lines)
+
+    def render_for_detector(self) -> str:
+        """Light character context for Detector — only IDs, appearance, gender."""
+        lines = ["=== NHÂN VẬT TRONG TRUYỆN (để ánh xạ ID) ==="]
+        for entry in self._entries.values():
+            desc = (
+                ", ".join(entry.visual_descriptors)
+                if entry.visual_descriptors
+                else "Không có mô tả ngoại hình"
+            )
+            gender_str = f" | Giới tính: {entry.gender_hint}" if entry.gender_hint and entry.gender_hint != "unknown" else ""
+            line = f"- ID: {entry.character_id} | Tên: {entry.canonical_name}{gender_str} | Ngoại hình: {desc}"
+            lines.append(line)
+        return "\n".join(lines)
+
     def render_for_writer(self) -> str:
-        """Build character context block for Writer prompt (Hán Việt names)."""
-        lines = ["=== NHÂN VẬT HOẠT ĐỘNG (gọi được tên nếu có ✓) ==="]
+        """Build character context block for Writer prompt — story profile + active characters."""
+        lines = []
+        if hasattr(self, "_story_profile") and self._story_profile:
+            lines.append("=== BỐI CẢNH & PHONG CÁCH TÁC PHẨM (STORY PROFILE) ===")
+            if getattr(self._story_profile, "summary", ""):
+                lines.append(f"Tóm tắt truyện: {self._story_profile.summary}")
+            if getattr(self._story_profile, "style_guide", ""):
+                lines.append(f"Style / Mỹ thuật: {self._story_profile.style_guide}")
+            if getattr(self._story_profile, "narration_notes", ""):
+                lines.append(f"Lưu ý lời dẫn: {self._story_profile.narration_notes}")
+            lines.append("")
+
+        lines.append("=== DANH SÁCH NHÂN VẬT (chỉ gọi tên riêng nếu có ✓) ===")
         active = [e for e in self._entries.values() if e.last_seen_frame >= 0]
-        if not active:
-            lines.append("  (chưa có nhân vật nào được xác nhận)")
-        for entry in active:
+        entries_to_show = active if active else list(self._entries.values())
+        for entry in entries_to_show:
             status = "✓" if entry.unlocked else "✗"
             name = entry.canonical_name if entry.unlocked else entry.display_name
-            line = f"  {status} {name}"
+            line = f"  {status} {entry.character_id}: {name}"
             if entry.visual_descriptors:
                 line += f" ({', '.join(entry.visual_descriptors[:2])})"
             if entry.role:
                 line += f" — {entry.role}"
+            if entry.gender_hint and entry.gender_hint != "unknown":
+                line += f" [{entry.gender_hint}]"
             lines.append(line)
         return "\n".join(lines)
 

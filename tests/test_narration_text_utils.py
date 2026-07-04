@@ -1,8 +1,8 @@
 import pytest
 from app_backend.narration.text_utils import pre_process_glossary, replace_numbers_in_text
-from app_backend.narration.models import Draft, Evidence, CharacterBibleEntry
+from app_backend.narration.models import CharacterBibleEntry
 from app_backend.narration.character_bible import CharacterBible
-from app_backend.narration.reviewer import ScriptReviewer
+
 
 def test_pre_process_glossary_word_boundary():
     glossary = {"Phong": "Lâm Phong"}
@@ -31,23 +31,6 @@ def test_replace_numbers_in_text():
     assert "năm mươi tỷ" in replace_numbers_in_text("50 tỷ")
     assert "một trăm nghìn" in replace_numbers_in_text("100.000")
 
-@pytest.mark.asyncio
-async def test_reviewer_self_review_replaces_unlocked_names():
-    bible = CharacterBible()
-    entry = CharacterBibleEntry(
-        character_id="char_1",
-        display_name="Thanh niên",
-        canonical_name="Khương Thái Hằng",
-        unlocked=False,
-    )
-    bible.upsert(entry)
-    reviewer = ScriptReviewer(router=None, profile=None, character_bible=bible)
-    
-    draft = Draft(frame_index=1, text="Khương Thái Hằng ngẩng đầu nhìn trời.", speaker_id="")
-    evidence = Evidence(frame_index=1, characters_visible=["char_1"])
-    
-    reviewed = await reviewer.self_review(draft, evidence)
-    assert reviewed.text == "Thanh niên ngẩng đầu nhìn trời."
 def test_character_bible_story_art_context():
     class MockLoreDoc:
         def __init__(self, doc_type, content):

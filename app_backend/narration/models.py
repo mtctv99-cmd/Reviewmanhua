@@ -30,6 +30,7 @@ class CharacterBibleEntry:
     confidence: float = 0.0
 
 
+@dataclass
 class SceneContext:
     """Scene-level context produced by Context Builder (Trạm 2)."""
 
@@ -221,6 +222,7 @@ class FrameResult:
 
     frame_index: int
     narration_text: str = ""
+    error: str = ""
     is_narration_heavy: bool = False
     critic_score: float = 0.0
     critic_issues: list[str] = field(default_factory=list)

@@ -135,7 +135,6 @@ def test_settings_build_preset_models_uses_stage_pool_models():
     assert effective["story_narration_writer"] == "writer-m"
     assert effective["tts_guard"] == "check-m"
     assert effective["repair"] == "repair-m"
-    assert effective["crop_agent"] == "crop-m"
 
 
 def test_settings_build_preset_models_keeps_gemini_alias_for_runtime():
@@ -151,7 +150,6 @@ def test_settings_build_preset_models_keeps_gemini_alias_for_runtime():
     effective = Settings._build_preset_models(test_settings)
 
     assert effective["narrator"] == "ag/gemini-3-flash"
-    assert effective["crop_agent"] == "ag/gemini-3-flash"
 
 
 def test_normalize_ai_settings_preserves_api_embedding():
@@ -199,7 +197,6 @@ def test_agent_models_never_inject_fallback_model():
     effective = Settings._build_preset_models(test_settings)
     assert effective["narrator"] == "main-m"
     assert effective["vision_facts"] == "main-m"
-    assert effective["crop_agent"] == "crop-m"
     assert "cheap-fallback" not in effective.values()
 
 

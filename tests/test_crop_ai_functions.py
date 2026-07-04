@@ -29,7 +29,7 @@ def test_compute_row_means_gray():
 
 def test_find_whitespace_cut_ys_empty():
     """Test finding cuts with empty input."""
-    cuts = find_whitespace_cut_ys([], height=100)
+    cuts, _ = find_whitespace_cut_ys([], height=100)
 
     assert isinstance(cuts, list)
     assert len(cuts) == 0
@@ -40,7 +40,7 @@ def test_find_whitespace_cut_ys_basic():
     # Create histogram with whitespace gaps
     row_means = [0.0] * 10 + [255.0] * 20 + [0.0] * 10
 
-    cuts = find_whitespace_cut_ys(row_means, height=40)
+    cuts, _ = find_whitespace_cut_ys(row_means, height=40)
 
     # Should find some cuts
     assert isinstance(cuts, list)

@@ -107,14 +107,6 @@ export type AIModelRoles = {
   crop_model: string;
 };
 
-/**
- * Per-site call profile stored in
- * ``ai/settings_json.narration_engine_v3.call_profiles[site]``.
- *
- * ``model`` empty = "Dùng Model chính" (the runtime ``main_model`` is
- * used as the fallback inside the backend adapter). The other fields
- * are read by the resolver but the modal currently only edits ``model``.
- */
 export type NarrationCallProfile = {
   backend: string;
   model: string;
@@ -123,10 +115,7 @@ export type NarrationCallProfile = {
   fallback: string[];
 };
 
-export type NarrationCallSite =
-  | "vision"
-  | "summary"
-  | "writer";
+export type NarrationCallSite = "vision" | "summary" | "writer";
 
 export type NarrationEngineV3Settings = {
   executor: string;

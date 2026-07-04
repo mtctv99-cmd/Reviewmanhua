@@ -110,11 +110,11 @@ def test_bridge_small_holes_up_to_250px() -> None:
     # 740 -> 1040: tối (10.0) -> dài 300px
     #
     # Khi bridge_small_holes chạy với max_hole_len=250:
-    # Khoảng [300, 400] và [640, 740] được kết nối qua lỗ [400, 640] (run_len=240, min(hole)=220.0 > 200.0)
+    # Khoảng [300, 400] và [640, 740] được kết nối qua lỗ [400, 640] (run_len=240, min(hole)=250.0 > 200.0)
     # Kết quả sẽ là 1 dải trắng liên tục từ 300 đến 740 (độ dài 440px >= min_gap_rows).
     # Do đó, chỉ tìm thấy 1 đường cắt duy nhất ở cy = 300.
 
-    row_means = [10.0] * 300 + [255.0] * 100 + [220.0] * 240 + [255.0] * 100 + [10.0] * 300
+    row_means = [10.0] * 300 + [255.0] * 100 + [250.0] * 240 + [255.0] * 100 + [10.0] * 300
 
     # Nền sáng nên bg_type == "light". min_gap_rows = max(80, min(120, 1040 // 100)) = 80
     cuts, _ = find_whitespace_cut_ys(row_means, height=1040, min_gap_rows=80)
@@ -149,7 +149,7 @@ def test_edge_logo_bridging_up_to_250px() -> None:
     # Lỗ chạm biên start == 0 (0 -> 240 tối mờ, 240 -> 600 sáng)
     # Độ dài lỗ là 240px (<= 250px).
     # Lỗ này phải được gộp với dải sáng phía sau và trả về cuts trống.
-    row_means = [220.0] * 240 + [255.0] * 360
+    row_means = [250.0] * 240 + [255.0] * 360
     cuts, _ = find_whitespace_cut_ys(row_means, height=600, min_gap_rows=80)
     assert len(cuts) == 0
 

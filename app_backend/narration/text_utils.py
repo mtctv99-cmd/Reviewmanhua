@@ -1,4 +1,4 @@
-"""Foreign-script scrubbing + JSON extraction helpers for the narration engine.
+"""Foreign-script scrubbing + JSON extraction helpers + image/data-URL utilities for the narration engine.
 
 Standalone copy of the proven streaming_pipeline helpers so the agent
 engine carries no dependency on the old V->S->W package (which is deleted
@@ -8,9 +8,15 @@ Han / Hangul / Kana / Cyrillic in model output is a leak to scrub.
 
 from __future__ import annotations
 
+import base64
+import io
 import json
+import logging
 import re
+from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("MKStudio.Narration.TextUtils")
 
 # Han / Hangul / Kana / Cyrillic / CJK extension ranges.
 _FOREIGN_SCRIPT_RANGES: list[tuple[int, int]] = [
@@ -317,3 +323,41 @@ def pre_process_glossary(ocr_text: str, glossary: dict[str, str]) -> str:
         pattern = re.compile(rf"(?<!\w){re.escape(k_clean)}(?!\w)", flags)
         processed = pattern.sub(val, processed)
     return processed
+
+
+def build_image_data_url(frame_path: str, max_dim: int = 1024, quality: int = 80) -> str | None:
+    """Read image file, compress to WebP max_dim/quality, return base64 data URI.
+
+    Used by V4 detector agent to inline frame images into LLM calls.
+    Compression reduces token cost ~5-10x for vision API.
+    """
+    if not frame_path:
+        return None
+    path = Path(frame_path)
+    if not (path.exists() and path.is_file()):
+        return frame_path
+    try:
+        from PIL import Image
+        img = Image.open(path)
+        # Resize if larger than max_dim (maintain aspect ratio)
+        if max(img.size) > max_dim:
+            ratio = max_dim / max(img.size)
+            new_size = (int(img.width * ratio), int(img.height * ratio))
+            img = img.resize(new_size, Image.LANCZOS)
+        # Save as WebP to bytes
+        buf = io.BytesIO()
+        img.save(buf, format="WEBP", quality=quality, optimize=True)
+        data = buf.getvalue()
+    except ImportError:
+        # PIL not available — fallback to raw bytes
+        data = path.read_bytes()
+    except Exception as exc:
+        logger.warning("build_image_data_url.compress_failed path=%s err=%s", frame_path, exc)
+        try:
+            data = path.read_bytes()
+        except OSError as exc2:
+            logger.warning("build_image_data_url.read_failed path=%s err=%s", frame_path, exc2)
+            return None
+    mime = "image/webp"
+    b64 = base64.b64encode(data).decode("ascii")
+    return f"data:{mime};base64,{b64}"

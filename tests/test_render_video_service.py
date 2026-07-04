@@ -229,3 +229,39 @@ def test_segment_builder_zoom_applies_to_full_video_canvas(monkeypatch, tmp_path
     assert "s=1280x720:fps=30" in filt
     assert "min(1.000000+0.000500*max(0,on-0.2*30),1.180000)" in filt
     assert "s=360x720" not in filt
+
+
+def test_resolve_frame_image_path_center_crops_tall_images(tmp_path, monkeypatch):
+    from PIL import Image
+    from app_backend.services.render_video_service import RenderVideoService
+    from app_backend.bootstrap import CONFIG
+
+    monkeypatch.setattr(CONFIG, "workspace_root", tmp_path)
+
+    orig_img_path = tmp_path / "tall_image.png"
+    im = Image.new("RGB", (1000, 3000), color="blue")
+    im.save(orig_img_path)
+
+    class DummyManager:
+        file_path = None
+
+    class DummyPS:
+        manager = DummyManager()
+        def list_frames(self):
+            return []
+
+    service = RenderVideoService(DummyPS(), None)
+    frame = {"index": 0, "image": str(orig_img_path)}
+
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+
+    result_path = service._resolve_frame_image_path(frame, work_dir)
+    assert result_path is not None
+    assert result_path.exists()
+    assert result_path != orig_img_path
+
+    with Image.open(result_path) as cropped_im:
+        w, h = cropped_im.size
+        assert w == 1000
+        assert h == 1600

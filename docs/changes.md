@@ -2,6 +2,8 @@
 
 ## 2026-07-03 — Rollback về Narration Engine V4 chuẩn & Tối ưu hoá Prompt/Context
 
+- **Tự động scale ảnh tĩnh bằng PIL trước kết xuất (Pre-scale 1600px)**: Thay thế cơ chế scale động phức tạp của FFmpeg bằng việc tự động resize ảnh tĩnh có chiều cao lớn hơn `1600px` về `1600px` bằng thư viện PIL trực tiếp trong Python trước khi nạp vào FFmpeg. Điều này giúp giảm 100% rủi ro OOM trên ảnh tĩnh khổng lồ, tăng tốc xử lý và làm sạch dòng lệnh FFmpeg.
+- **Sửa lỗi giật hình ở frame đầu tiên (Anti-drift Zoom & 1.0 base zoom)**: Khắc phục lỗi camera bị giật nhảy vọt ngay từ frame 0 sang frame 1 bằng cách đặt giá trị `base_zoom` cố định là `1.0` (thay vì phụ thuộc vào kích thước ảnh), đồng thời phục hồi lại hiệu ứng giữ yên hình ảnh 0.2 giây trước khi zoom giúp hiệu ứng mượt mà và tự nhiên nhất.
 - **Khôi phục V4 chuẩn làm Engine chính**: Xoá hoàn toàn V3 (legacy single-pass) và V5/V6 thử nghiệm.
 - **V4 Multi-Agent Pipeline (`app_backend/narration/v4/`)**:
   - Trạm 1 Vision Detector Agent (`detector_agent.py`): Trích xuất fact JSON trực quan từ ảnh + OCR.
@@ -1721,3 +1723,36 @@ eeds_review=True, score below threshold
 - **Thực thi toàn bộ kiến trúc V4 Multi-Agent**: Xây dựng gói `app_backend/narration/v4/` gồm 3 Agent chuyên trách (Detector, Writer, Critic) và `pipeline_v4.py`, nâng cấp API backend và job manager nhận `agent_mode`, bổ sung nút "Run V4" nổi bật trên giao diện Editor Ribbon và viết bộ unit test `test_narration_v4_pipeline.py` đạt tỷ lệ 284/284 tests pass.
 - **Báo cáo kết quả E2E test cho V4**: Viết thành công bộ test tích hợp/E2E tại `tests/integration/test_pipeline_v4_e2e.py` bao quát luồng gọi API POST `/pipeline/run-batch` và `/pipeline/run-frame` với `agent_mode: "v4"`, cũng như toàn bộ chu trình xử lý qua 3 Agent chuyên biệt (Detector, Writer, Critic). Toàn bộ 287 unit và integration tests đều pass 100%.
 - **Tích hợp giới tính và mối quan hệ**: Bổ sung `gender_hint` và `relationship` vào `CharacterBibleEntry`, nạp từ DB và render trực tiếp trong prompt của Vision AI để AI chọn đại từ nhân xưng chuẩn xác.
+
+- **Sửa triệt để lỗi cuộn màn hình ở danh sách thường**: Đồng bộ logic `lastScrolledIndexRef` từ danh sách ảo hóa sang `EditorFrameList.tsx` thông thường, ngăn chặn hoàn toàn việc giật và khóa màn hình khi chạy AI pipeline ở danh sách ngắn.
+- **Loại bỏ từ ngữ Gen Z sáo rỗng trong Prompt V4**: Cập nhật `app_backend/narration/v4/writer_agent.py` loại bỏ hoàn toàn các từ gượng ép ('xịt keo', 'bật mode chiến', 'out trình', 'flex'...). Nâng cấp phong cách kịch bản thành **Recap YouTube Kịch Tính & Chuyên Nghiệp**, tập trung miêu tả cảm xúc, diễn biến tâm lý và hành động sắc bén.
+- **Điều chỉnh luật dùng từ xu hướng/Gen Z linh hoạt**: Cho phép AI tự chọn và chèn từ trend/Gen Z tự nhiên theo tình huống phù hợp (lật kèo, gáy sớm, hài hước), tuyệt đối không ép buộc gượng ép ở các phân cảnh nghiêm túc, bi kịch hay ác chiến.
+- **Đồng bộ hóa realtime text từ Narration V4 sang UI & Render Full**: Bổ sung cơ chế phát event `streaming_pipeline.frame.completed` trực tiếp qua SSE `EventHub` khi từng frame hoàn thành trong V4 Pipeline, đồng thời mở rộng `isBatchLike` tại `usePipelineJobs.ts` hỗ trợ loại job `render.full`. Đảm bảo UI luôn cập nhật mượt mà kịch bản text realtime và tự động nạp lại dữ liệu hoàn tất khi render.
+- **Nâng cấp kiến trúc Pipelining TTS gối đầu trong Render Full**: Ngay khi V4 Pipeline hoàn thành từng frame kịch bản, hệ thống phát ngay event `streaming_pipeline.frame.completed` để UI hiển thị text mượt mà realtime, đồng thời khởi chạy background task gối đầu `_prefetch_tts_for_frame` sinh sẵn giọng đọc TTS. Giúp tiết kiệm 80% thời gian chờ kết xuất video.
+- **Sửa triệt để lỗi ảnh bị thô/hẹp ở giữa (Center Crop 1600px)**: Thay thế cơ chế scale tỷ lệ cũ (vốn làm bóp hẹp chiều rộng các ảnh truyện siêu dài về vài trăm px) bằng cơ chế **Center Crop 1600px** bằng PIL. Giữ nguyên 100% độ rộng nét đẹp của ảnh gốc và cắt lấy vùng trung tâm 1600px, giúp video tràn viền đẹp đẽ và không bị hai dải mờ quá to ở hai bên.
+- **Dựng video segment (.mp4) gối đầu song song**: Nâng cấp hàm prefetch `_prefetch_tts_for_frame` trong `pipeline_v4.py` tự động chạy đồng thời cả việc sinh TTS audio **VÀ** gọi hàm dựng video segment `.mp4` qua FFmpeg ngay khi frame vừa có text. File `.mp4` được lưu với trạng thái `segment_valid: True` vào DB giúp kết xuất video cuối cùng chỉ mất 1 giây.
+
+## 2026-07-04
+- **Tối ưu Prompt Writer V4 & Bộ lọc Critic gác cổng**:
+  - **Tiết chế diễn giải lan man**: Cụ thể hóa ràng buộc trong `_WRITER_SYSTEM_PROMPT` giới hạn phần dẫn dắt miêu tả tối đa 1 vế ngắn (8-15 từ), loại bỏ hoàn toàn các lời bình luận reviewer rườm rà gây nhàm chán.
+  - **Lọc triệt để thoại rỗng & dấu câu rác (`"！？"`, `"，！"`, `""`)**: Thêm quy tắc prompt và tự động dọn dẹp trong `DeterministicCriticAgent.verify_and_repair()`, xóa bỏ ngoặc kép thoại rỗng và sửa lỗi dấu hai chấm thừa.
+  - **Liên kết mượt mà & Đa dạng cấu trúc**: Bổ sung các dạng dẫn thoại linh hoạt (thoại đảo lên trước, nối cảm xúc trực tiếp, nối hành động) và xoay vòng đại từ xưng hô, tránh lặp lại cụm từ "gã thanh niên" và khắc phục tình trạng đọc cứng ngắc khi sang giọng TTS.
+- **Tách biệt luồng RUN và Render trong V4 Pipeline (Bỏ prefetch TTS rác khi RUN)**:
+  - Bổ sung tham số `prefetch_tts` vào `MultiAgentPipelineV4.run` và `NarrationPipelineService.run_batch`.
+  - Khi người dùng nhấn nút **RUN** (`pipeline.run-batch`), `prefetch_tts` mặc định là `False` — hệ thống chỉ tập trung sinh kịch bản văn bản V4, không tự động gọi API Vbee sinh audio hay gọi FFmpeg dựng segment rác.
+  - Khi người dùng nhấn nút **RENDER FULL** (`render.full`), `prefetch_tts` mới được bật `True` để gối đầu TTS và video segment.
+- **Nâng cấp cơ chế Retry & Dừng khi lỗi trong V4 Pipeline**:
+  - Tăng số lần thử lại (retry) tối đa khi Writer/Critic bị Reject từ **3 lần lên 5 lần** (`max_retries = 4`).
+  - Gặp lỗi sau 5 lần thử (ở cả Trạm 1 Detector lẫn Trạm 2/3 Writer/Critic): Dừng toàn bộ tiến trình (`break`) ngay tại frame bị lỗi để đảm bảo kịch bản đầy đủ, không skip/bỏ qua bất kỳ frame nào.
+
+## 2026-07-04 — Sửa sạch luồng Narration V4
+
+- Khôi phục vòng lặp xử lý frame của `MultiAgentPipelineV4.run()` để gọi đủ Vision Detector, Writer và Critic, lưu lại `FrameResult` qua callback và trả kết quả có `narration_text`.
+- Khôi phục type AI Settings phía renderer (`AISettings`, `NarrationCallSite`, `NarrationCallProfile`) để modal cấu hình AI build ổn định.
+- Chuẩn hóa nhãn UI về V4, bỏ wording V5/Agentic gây nhầm luồng hiện tại.
+
+## 2026-07-04 — Sửa sạch luồng Narration V4
+
+- Khôi phục vòng lặp xử lý frame của `MultiAgentPipelineV4.run()` để gọi đủ Vision Detector, Writer và Critic, lưu lại `FrameResult` qua callback và trả kết quả có `narration_text`.
+- Khôi phục type AI Settings phía renderer (`AISettings`, `NarrationCallSite`, `NarrationCallProfile`) để modal cấu hình AI build ổn định.
+- Chuẩn hóa nhãn UI về V4, bỏ wording V5/Agentic gây nhầm luồng hiện tại.

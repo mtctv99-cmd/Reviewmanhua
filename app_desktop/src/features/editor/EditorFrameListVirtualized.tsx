@@ -288,6 +288,13 @@ const EditorFrameListVirtualizedComponent = (props: EditorFrameListVirtualizedPr
     }
   }, [selectedFrameIndex, frames.length]);
 
+  const explicitIndex =
+    processingFrameIndex.size > 0
+      ? Math.max(...processingFrameIndex)
+      : null;
+  const targetIndex =
+    explicitIndex !== null ? explicitIndex : runningFallbackFrameIndex;
+
   // Auto-scroll to follow the frame currently being processed by the
   // pipeline. Without this, when a batch runs the user has to scroll
   // manually to keep up with which frame just produced narration. We
@@ -299,17 +306,11 @@ const EditorFrameListVirtualizedComponent = (props: EditorFrameListVirtualizedPr
     if (!listRef.current || !hasActiveProcessingJob || frames.length === 0) {
       return;
     }
-    const explicitIndex =
-      processingFrameIndex.size > 0
-        ? Math.max(...processingFrameIndex)
-        : null;
-    const targetIndex =
-      explicitIndex !== null ? explicitIndex : runningFallbackFrameIndex;
     if (targetIndex === null || targetIndex < 0 || targetIndex >= frames.length) {
       return;
     }
     listRef.current.scrollToRow({ index: targetIndex, align: "smart" });
-  }, [hasActiveProcessingJob, processingFrameIndex, runningFallbackFrameIndex, frames.length]);
+  }, [hasActiveProcessingJob, targetIndex, frames.length]);
 
   const FRAME_ROW_HEIGHT = 300;
 

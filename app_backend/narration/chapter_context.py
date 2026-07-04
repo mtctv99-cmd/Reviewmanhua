@@ -327,17 +327,13 @@ Không khí: {self.emotional_arc[-1] if self.emotional_arc else "bình thường
         return "\n".join(lines)
 
     def render_for_writer(self, frame_index: int) -> str:
-        """Trimmed context block for Writer prompt — 6 essential sections."""
+        """Trimmed context block for Writer prompt — chapter memory & history."""
         preview = self._build_preview(frame_index)
         current = self.frame_store.get(frame_index)
 
         lines = []
         lines.append("=== TOÀN BỘ CHUYỆN ĐẾN GIỜ ===")
         lines.append(self.chapter_summary[:500] or "Mở đầu chapter mới.")
-        lines.append("")
-
-        lines.append("=== NHÂN VẬT HOẠT ĐỘNG ===")
-        lines.append(self._render_active_characters())
         lines.append("")
 
         lines.append("=== LỊCH SỬ DIỄN BIẾN TOÀN BỘ CÁC FRAME TRƯỚC ===")

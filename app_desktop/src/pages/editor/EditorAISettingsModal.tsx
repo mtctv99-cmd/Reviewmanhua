@@ -7,7 +7,6 @@ import type {
   AIModelRoles,
   AISettings,
   ApiResponse,
-  CopilotAccount,
   NarrationCallSite,
 } from "./editorTypes";
 import type { EngineMode } from "./useEditorAISettings";
@@ -65,7 +64,7 @@ const TABS: { key: TabKey; label: string }[] = [
 ];
 
 /**
- * AI Settings modal — Narration Engine v3 edition.
+ * AI Settings modal — Narration Engine edition.
  *
  * Sidebar tabs split the surface into 5 focused panels so the modal stays
  * shallow and the user always knows what each section saves:
@@ -435,21 +434,21 @@ export function EditorAISettingsModal({
     const sites: { key: NarrationCallSite; label: string; hint: string }[] = [
       {
         key: "vision",
-        label: "Unified AI (Vision & Biên kịch)",
-        hint: "Thực hiện cả 2 nhiệm vụ phân tích hình ảnh và biên kịch kịch bản thô trong 1 lần gọi duy nhất. Mặc định dùng model có hỗ trợ Vision (ví dụ: Gemini 1.5 Pro).",
+        label: "Vision Agent (Phân tích ảnh)",
+        hint: "Phân tích hình ảnh, nhận diện nhân vật, ánh xạ OCR. Mặc định dùng model có hỗ trợ Vision.",
       },
       {
         key: "writer",
-        label: "Biên tập viên (Self-Review & Lọc)",
-        hint: "Thực hiện duyệt lại lời bình theo cụm (10-20 frame), sửa lặp xưng hô và lọc từ cấm.",
+        label: "Writer Agent (Viết kịch bản)",
+        hint: "Nhận dữ kiện từ Vision + ảnh gốc + bối cảnh để viết lời dẫn YouTube.",
       },
     ];
 
     return (
       <div className="input-group-modern" style={{ marginTop: 24 }}>
-        <label>Model theo từng trạm (tùy chỉnh nâng cao)</label>
+        <label>Model theo từng Agent (V4)</label>
         <p className="ai-settings-memory-hint" style={{ marginBottom: 8 }}>
-          Để trống = "Dùng Model chính". Hệ thống sử dụng 2 lần gọi AI: Unified AI (Phân tích + Biên kịch) và Biên tập viên (Self-Review theo cụm).
+          Để trống = "Dùng Model chính". Pipeline V4: Vision (phân tích ảnh) → Writer (viết lời) → Critic (lọc lỗi).
         </p>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
           {sites.map((site) => {
@@ -704,3 +703,4 @@ export function EditorAISettingsModal({
     </Modal>
   );
 }
+

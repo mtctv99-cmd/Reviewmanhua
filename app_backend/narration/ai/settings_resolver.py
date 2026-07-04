@@ -1,9 +1,9 @@
 """Resolve CallProfile per call-site from app settings.
 
-Reads the new ``narration_engine_v3.call_profiles`` block when present, and
-otherwise migrates from the legacy ``narration_pipeline.stage_pools`` shape
-so existing settings.json keep working. Pure functions — easy to unit test
-without touching disk.
+Reads ``narration_engine_v3.call_profiles`` block, and otherwise migrates
+from the legacy ``narration_pipeline.stage_pools`` shape so existing
+settings.json keep working. Pure functions — easy to unit test without
+touching disk.
 """
 
 from __future__ import annotations
@@ -105,6 +105,17 @@ def _coerce_fallback(value: Any) -> list[str]:
     return out
 
 
+def _coerce_fallback_models(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        s = str(item or "").strip()
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
 def _profile_from_raw(call_site: str, raw: dict[str, Any], base: dict[str, Any]) -> CallProfile:
     return CallProfile(
         call_site=call_site,
@@ -113,6 +124,7 @@ def _profile_from_raw(call_site: str, raw: dict[str, Any], base: dict[str, Any])
         temperature=_coerce_float(raw.get("temperature"), base["temperature"]),
         max_tokens=_coerce_int(raw.get("max_tokens"), base["max_tokens"]),
         fallback=_coerce_fallback(raw.get("fallback")) or list(base["fallback"]),
+        fallback_models=_coerce_fallback_models(raw.get("fallback_models")) or [],
     )
 
 
@@ -166,6 +178,7 @@ def resolve_call_profiles(ai_settings: dict[str, Any] | None) -> dict[str, CallP
     if engine_mode not in {BACKEND_COPILOT, BACKEND_PROVIDER}:
         engine_mode = BACKEND_COPILOT
 
+    # Read from narration_engine_v3
     v3 = ai_settings.get("narration_engine_v3")
     explicit = v3.get("call_profiles") if isinstance(v3, dict) else None
     explicit = explicit if isinstance(explicit, dict) else {}

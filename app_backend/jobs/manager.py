@@ -591,6 +591,7 @@ class JobManager:
                 on_progress=self._make_progress_callback(job),
                 cancel_check=lambda: self._is_job_cancelled(job.id),
                 job_id=job.id,
+                prefetch_tts=True,
             )
             if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "cancelled":
                 await self._mark_cancelled(

@@ -1,9 +1,6 @@
 """NarrationPipelineService — single Run-button text generation flow.
 
-This is the runtime service registered in ServiceContainer. It replaces the
-old V->S->W streaming pipeline with the NarrationAgent v3 flow while keeping
-the external Job/API method signatures stable (`run_batch`, `run_frame`,
-`validate_ai_runtime_ready`).
+Uses MultiAgentPipelineV4 exclusively.
 """
 
 from __future__ import annotations
@@ -13,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app_backend.events.hub import EventHub
-from app_backend.narration.engine_builder import build_chat_router, build_pipeline
+from app_backend.narration.engine_builder import build_chat_router, build_v4_pipeline
 from app_backend.narration.models import FrameRef
 from app_backend.story_brain.builder import WikiBuilder
 from app_backend.story_brain.store import StoryBrainStore
@@ -69,12 +66,13 @@ class NarrationPipelineService:
         cancel_check: Any | None,
         job_id: str | None,
         on_progress: Any | None = None,
+        prefetch_tts: bool = False,
     ) -> dict:
         full_rerun_from_start = force and start_frame_index == 0
         if full_rerun_from_start and hasattr(self._project_service, "clear_generated_frame_texts"):
             self._project_service.clear_generated_frame_texts(0)
 
-        pipeline = build_pipeline(
+        pipeline = build_v4_pipeline(
             project_service=self._project_service,
             event_hub=self._event_hub,
             project_dir=self._get_project_dir(),
@@ -121,6 +119,7 @@ class NarrationPipelineService:
             job_id=job_id or "",
             on_progress=on_progress,
             persist_callback=_persist,
+            prefetch_tts=prefetch_tts,
         )
         narrations = [r.narration_text for r in results]
         cancelled = bool(cancel_check and cancel_check())
@@ -173,6 +172,7 @@ class NarrationPipelineService:
         start_frame_index: int = 0,
         continue_review: bool = False,
         job_id: str | None = None,
+        prefetch_tts: bool = False,
     ) -> dict:
         frames = self._get_frames(start_frame_index)
         if not frames:
@@ -186,6 +186,7 @@ class NarrationPipelineService:
             cancel_check=cancel_check,
             job_id=job_id,
             on_progress=on_progress,
+            prefetch_tts=prefetch_tts,
         )
 
     async def run_frame(
@@ -196,6 +197,7 @@ class NarrationPipelineService:
         on_progress: Any | None = None,
         cancel_check: Any | None = None,
         job_id: str | None = None,
+        prefetch_tts: bool = False,
     ) -> dict:
         frames = self._get_frames(0)
         frame = next((f for f in frames if int(f.get("index", -1)) == frame_index), None)
@@ -212,4 +214,5 @@ class NarrationPipelineService:
             cancel_check=cancel_check,
             job_id=job_id,
             on_progress=on_progress,
+            prefetch_tts=prefetch_tts,
         )

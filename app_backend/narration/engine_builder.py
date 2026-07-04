@@ -1,7 +1,7 @@
-"""engine_builder — construct the NarrationPipeline from app settings.
+"""engine_builder — construct the MultiAgentPipelineV4 from app settings.
 
 Pure wiring: reads AI settings, builds a ChatRouter (provider only),
-resolves profiles, assembles the new 3-station pipeline.
+resolves profiles, assembles the V4 multi-agent pipeline.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from app_backend.narration.ai.chat_adapters import ProviderChatAdapter
 from app_backend.narration.ai.router import ChatRouter
 from app_backend.narration.ai.settings_resolver import resolve_call_profiles
 from app_backend.narration.character_bible import CharacterBible
-from app_backend.narration.pipeline import NarrationPipeline
 
 logger = logging.getLogger("MKStudio.Narration.EngineBuilder")
 
@@ -69,7 +68,7 @@ def _load_story_id(project_service: Any) -> str:
     return ""
 
 
-def build_pipeline(
+def build_v4_pipeline(
     *,
     project_service: Any,
     event_hub: Any,
@@ -77,8 +76,10 @@ def build_pipeline(
     ai_settings: dict[str, Any] | None = None,
     story_context_service: Any | None = None,
     router: ChatRouter | None = None,
-) -> NarrationPipeline:
-    """Assemble a ready-to-run NarrationPipeline from app settings."""
+) -> Any:
+    """Assemble a ready-to-run MultiAgentPipelineV4 from app settings."""
+    from app_backend.narration.v4.pipeline_v4 import MultiAgentPipelineV4
+
     ai_settings = ai_settings if ai_settings is not None else Settings.load_ai_settings()
     runtime = Settings.resolve_ai_runtime()
     if router is None:
@@ -88,14 +89,13 @@ def build_pipeline(
 
     profiles = resolve_call_profiles(ai_settings)
 
-    main_model_log = str((runtime.get("models") or {}).get("main_model") or "")
-    profile_models_log = {site: p.model for site, p in profiles.items()}
-    logger.info(
-        "engine_builder.boot main_model=%r call_profiles=%s base_url=%s",
-        main_model_log,
-        profile_models_log,
-        runtime.get("base_url"),
-    )
+    # Lấy main_model từ settings để fallback khi profile model fail
+    main_model = ""
+    if isinstance(ai_settings, dict):
+        raw_models = (
+            ai_settings.get("models") if isinstance(ai_settings.get("models"), dict) else {}
+        )
+        main_model = str(raw_models.get("main_model") or "").strip()
 
     if story_context_service is None:
         from app_backend.core.story_context_service import StoryContextService
@@ -108,11 +108,13 @@ def build_pipeline(
         story_id=story_id,
     )
 
-    return NarrationPipeline(
+    return MultiAgentPipelineV4(
         router=router,
         profiles=profiles,
         character_bible=bible,
         project_service=project_service,
         event_hub=event_hub,
         story_context_service=story_context_service,
+        project_dir=str(project_dir),
+        main_model=main_model,
     )

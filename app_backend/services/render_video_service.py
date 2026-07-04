@@ -93,13 +93,31 @@ class RenderVideoService:
         img = (frame.get("image") or "").strip()
         vid = (frame.get("video_reup") or "").strip()
         extra_roots = self._frame_extra_roots()
+        idx = int(frame.get("index", 0))
         if img:
-            return resolve_media_path(
+            p = resolve_media_path(
                 img,
                 project_file=self._ps.manager.file_path,
                 workspace_root=CONFIG.workspace_root,
                 extra_roots=extra_roots,
             )
+            if p and p.is_file():
+                try:
+                    from PIL import Image
+
+                    with Image.open(p) as im:
+                        w_orig, h_orig = im.size
+                        if h_orig > 1600:
+                            top = (h_orig - 1600) // 2
+                            bottom = top + 1600
+                            tmp_scaled = work_dir / f"scaled_{idx:05d}.jpg"
+
+                            im_cropped = im.crop((0, top, w_orig, bottom))
+                            im_cropped.save(tmp_scaled, "JPEG", quality=95)
+                            return tmp_scaled
+                except Exception as e:
+                    self.logger.warning(f"Không thể pre-scale ảnh frame {idx} bằng PIL: {e}")
+            return p
         if vid:
             p = resolve_media_path(
                 vid,
@@ -109,7 +127,7 @@ class RenderVideoService:
             )
             if p is None or not p.is_file():
                 return None
-            tmp = work_dir / f"thumb_{int(frame.get('index', 0)):05d}.png"
+            tmp = work_dir / f"thumb_{idx:05d}.png"
             ffmpeg = resolve_ffmpeg_bin()
             _extract_video_frame(ffmpeg, p, tmp)
             return tmp

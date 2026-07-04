@@ -3,7 +3,7 @@
  * Extracted from EditorWorkspacePage to keep editor row rendering isolated.
  */
 
-import { memo, useEffect, type MouseEvent, type SyntheticEvent } from "react";
+import { memo, useEffect, useRef, type MouseEvent, type SyntheticEvent } from "react";
 import { Pause, Play, X } from "@phosphor-icons/react";
 
 import { FrameZoomableMedia } from "./FrameZoomableMedia";
@@ -340,16 +340,24 @@ const EditorFrameListComponent = (props: EditorFrameListProps) => {
       ? frames.find((frame) => frame.pipeline_state?.status === "running")?.index ?? null
       : null;
 
+  const lastScrolledIndexRef = useRef<number | null>(null);
+
   // Auto-scroll to the currently processing frame
   useEffect(() => {
     const targetIndex =
       processingFrameIndex.size > 0
         ? [...processingFrameIndex][0]
         : runningFallbackFrameIndex;
-    if (targetIndex === null || targetIndex === undefined) return;
-    const el = document.querySelector(`[data-frame-index="${targetIndex}"]`);
-    if (el && typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (targetIndex === null || targetIndex === undefined) {
+      lastScrolledIndexRef.current = null;
+      return;
+    }
+    if (targetIndex !== lastScrolledIndexRef.current) {
+      lastScrolledIndexRef.current = targetIndex;
+      const el = document.querySelector(`[data-frame-index="${targetIndex}"]`);
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
     }
   }, [processingFrameIndex, runningFallbackFrameIndex]);
 

@@ -41,6 +41,7 @@ Trả về kết quả đầu ra theo ĐÚNG định dạng mẫu JSON sau, khô
 }
 """
 
+
 class VisionDetectorAgent:
     def __init__(self, router: ChatRouter, profile: CallProfile):
         self._router = router
@@ -70,7 +71,7 @@ class VisionDetectorAgent:
             lines.append("=== BỐI CẢNH CHƯƠNG (MEMORY) ===")
             lines.append(chapter_context)
             lines.append("")
-        
+
         lines.append(character_bible_rendered)
 
         text = "\n".join(lines)
@@ -92,7 +93,13 @@ class VisionDetectorAgent:
             result = await asyncio.to_thread(self._router.complete, messages, profile=profile)
             data = parse_json_object(result.text)
             if not isinstance(data, dict):
-                logger.warning("detector.parse_failed frame=%d text=%.200s", frame_n.index, result.text[:200])
+                logger.warning(
+                    "detector.parse_failed frame=%d model=%s image_count=%d text=%.800s",
+                    frame_n.index,
+                    getattr(result, "model", ""),
+                    len(images),
+                    result.text[:800],
+                )
                 return {}
             return data
         except ChatError as exc:

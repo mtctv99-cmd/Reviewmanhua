@@ -206,19 +206,19 @@ def _extract_balanced_object_with_repair(src: str, start: int) -> str | None:
 def vi_num_to_words(n: int) -> str:
     if n == 0:
         return "không"
-    
+
     units = ["", "nghìn", "triệu", "tỷ"]
     digits = ["không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"]
-    
+
     def read_three_digits(num: int, show_hundred: bool) -> str:
         h = num // 100
         t = (num % 100) // 10
         u = num % 10
-        
+
         parts = []
         if h > 0 or show_hundred:
             parts.append(digits[h] + " trăm")
-        
+
         if t > 0:
             if t == 1:
                 parts.append("mười")
@@ -226,7 +226,7 @@ def vi_num_to_words(n: int) -> str:
                 parts.append(digits[t] + " mươi")
         elif (h > 0 or show_hundred) and u > 0:
             parts.append("lẻ")
-            
+
         if u > 0:
             if u == 1 and t > 1:
                 parts.append("mốt")
@@ -234,7 +234,7 @@ def vi_num_to_words(n: int) -> str:
                 parts.append("lăm")
             else:
                 parts.append(digits[u])
-                
+
         return " ".join(parts)
 
     groups = []
@@ -242,38 +242,39 @@ def vi_num_to_words(n: int) -> str:
     while temp > 0:
         groups.append(temp % 1000)
         temp //= 1000
-        
+
     result_parts = []
     for idx, val in enumerate(groups):
         if val == 0:
             if idx == 0 and len(groups) == 1:
                 return "không"
             continue
-        show_hundred = (idx < len(groups) - 1)
+        show_hundred = idx < len(groups) - 1
         group_str = read_three_digits(val, show_hundred)
-        
+
         unit_idx = idx % 4
         unit = units[unit_idx]
-        
+
         multi_ty = idx // 4
         if multi_ty > 0:
             unit = (unit + " " if unit else "") + " ".join(["tỷ"] * multi_ty)
-            
+
         if group_str:
             result_parts.append(group_str + (f" {unit}" if unit else ""))
-            
+
     result_parts.reverse()
     return " ".join(result_parts).strip()
+
 
 def replace_numbers_in_text(text: str) -> str:
     def repl(match: re.Match) -> str:
         num_str = match.group(0)
         normalized = num_str
-        if re.match(r'^\d{1,3}(?:[\.,]\d{3})+$', num_str):
+        if re.match(r"^\d{1,3}(?:[\.,]\d{3})+$", num_str):
             normalized = num_str.replace(".", "").replace(",", "")
-        
+
         if "." in normalized or "," in normalized:
-            parts = re.split(r'[\.,]', normalized, 1)
+            parts = re.split(r"[\.,]", normalized, 1)
             if len(parts) == 2:
                 try:
                     left = int(parts[0])
@@ -283,26 +284,65 @@ def replace_numbers_in_text(text: str) -> str:
                     return f"{left_words} phẩy {right_words}"
                 except ValueError:
                     pass
-        
+
         try:
             val = int(normalized)
             return vi_num_to_words(val)
         except ValueError:
             return num_str
 
-    return re.sub(r'\b\d+(?:[\.,]\d+)*\b', repl, text)
+    return re.sub(r"\b\d+(?:[\.,]\d+)*\b", repl, text)
+
 
 def pre_process_glossary(ocr_text: str, glossary: dict[str, str]) -> str:
     if not ocr_text or not glossary:
         return ocr_text
-    
+
     # Cac dai tu nhan xung thong dung va tu ngan trong tieng Viet de bi trung lap va gay gan sai nhan vat
     forbidden_words = {
-        "y", "ta", "han", "nó", "ai", "gi", "anh", "co", "ong", "ba", "me", "cha", "con", 
-        "chi", "em", "chu", "bac", "thim", "mo", "cau", "to", "minh", "chung", "toi", "tao", "may",
-        "ho", "do", "day", "nao", "sao", "the", "nay", "kia", "ay", "hắn", "cô", "gì", "chị", "bố", "mẹ"
+        "y",
+        "ta",
+        "han",
+        "nó",
+        "ai",
+        "gi",
+        "anh",
+        "co",
+        "ong",
+        "ba",
+        "me",
+        "cha",
+        "con",
+        "chi",
+        "em",
+        "chu",
+        "bac",
+        "thim",
+        "mo",
+        "cau",
+        "to",
+        "minh",
+        "chung",
+        "toi",
+        "tao",
+        "may",
+        "ho",
+        "do",
+        "day",
+        "nao",
+        "sao",
+        "the",
+        "nay",
+        "kia",
+        "ay",
+        "hắn",
+        "cô",
+        "gì",
+        "chị",
+        "bố",
+        "mẹ",
     }
-    
+
     sorted_keys = sorted(glossary.keys(), key=len, reverse=True)
     processed = ocr_text
     for key in sorted_keys:
@@ -310,26 +350,26 @@ def pre_process_glossary(ocr_text: str, glossary: dict[str, str]) -> str:
         val = glossary[key]
         if not k_clean or not val.strip():
             continue
-        
+
         # Bo qua cac alias qua ngan hoac nam trong danh sach cam dai tu tieng Viet
         if len(k_clean) < 2 or k_clean.lower() in forbidden_words:
             continue
-            
+
         # Neu key co chu viet hoa (thuong la ten rieng), ta khop case-sensitive de tranh doi nham cac danh tu chung viet thuong
         has_upper = any(c.isupper() for c in k_clean)
         flags = 0 if has_upper else re.IGNORECASE
-        
+
         # Khop nguyen tu bang cach dung ranh gioi tu ho tro Unicode tieng Viet (?<!\w) va (?!\w)
         pattern = re.compile(rf"(?<!\w){re.escape(k_clean)}(?!\w)", flags)
         processed = pattern.sub(val, processed)
     return processed
 
 
-def build_image_data_url(frame_path: str, max_dim: int = 1024, quality: int = 80) -> str | None:
+def build_image_data_url(frame_path: str, max_dim: int = 1600, quality: int = 92) -> str | None:
     """Read image file, compress to WebP max_dim/quality, return base64 data URI.
 
     Used by V4 detector agent to inline frame images into LLM calls.
-    Compression reduces token cost ~5-10x for vision API.
+    Compression keeps vision text/OCR readable while reducing payload size.
     """
     if not frame_path:
         return None
@@ -338,6 +378,7 @@ def build_image_data_url(frame_path: str, max_dim: int = 1024, quality: int = 80
         return frame_path
     try:
         from PIL import Image
+
         img = Image.open(path)
         # Resize if larger than max_dim (maintain aspect ratio)
         if max(img.size) > max_dim:

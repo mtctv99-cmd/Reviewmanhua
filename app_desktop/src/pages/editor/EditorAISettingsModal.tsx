@@ -200,9 +200,9 @@ export function EditorAISettingsModal({
     }
   }
 
-  function getModelSelectOptions(currentValue: string) {
-    const normalizedCurrent = currentValue.trim();
-    const baseOptions = availableModels.filter((modelName) => modelName.trim());
+  function getModelSelectOptions(currentValue?: string | null) {
+    const normalizedCurrent = (currentValue ?? "").trim();
+    const baseOptions = availableModels.map((modelName) => String(modelName ?? "").trim()).filter(Boolean);
     if (!normalizedCurrent || baseOptions.includes(normalizedCurrent)) {
       return baseOptions;
     }
@@ -213,7 +213,7 @@ export function EditorAISettingsModal({
 
   function renderEngineTab() {
     const optionList = getModelSelectOptions(aiSettings.models.main_model);
-    const cropValue = aiSettings.models.crop_model;
+    const cropValue = aiSettings.models.crop_model ?? "";
     const cropOptionList = getModelSelectOptions(cropValue);
 
     return (
@@ -571,7 +571,7 @@ export function EditorAISettingsModal({
   }
 
   function renderCropTab() {
-    const currentValue = aiSettings.models.crop_model;
+    const currentValue = aiSettings.models.crop_model ?? "";
     const optionList = getModelSelectOptions(currentValue);
     return (
       <div>

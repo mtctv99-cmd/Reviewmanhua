@@ -97,3 +97,26 @@ def test_explicit_call_profile_overrides_engine_mode():
         "narration_engine_v3": {"call_profiles": {"vision": {"backend": "copilot"}}},
     }
     assert resolve_call_profile(settings, "vision").backend == "copilot"
+
+
+def test_empty_call_site_model_uses_main_model_without_hidden_fallback_model():
+    settings = {
+        "models": {"main_model": "Review"},
+        "narration_engine_v3": {
+            "call_profiles": {
+                "vision": {
+                    "backend": "provider",
+                    "model": "",
+                    "fallback_models": ["kr/glm-5"],
+                },
+                "writer": {
+                    "backend": "provider",
+                    "model": "G/gemini-3.1-pro",
+                    "fallback_models": ["kr/glm-5"],
+                },
+            }
+        },
+    }
+    profiles = resolve_call_profiles(settings)
+    assert profiles["vision"].model == "Review"
+    assert profiles["writer"].model == "G/gemini-3.1-pro"

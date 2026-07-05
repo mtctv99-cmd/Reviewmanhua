@@ -25,7 +25,7 @@ logger = logging.getLogger("MKStudio.Narration.V4.Pipeline")
 OnProgressCallback = Callable[[str, int, dict[str, Any] | None], None]
 
 # ── Retry constants ──────────────────────────────────────
-_MAX_RETRIES = 2              # 2 lần retry (tổng 3 lần gọi) rồi skip
+_MAX_RETRIES = 2  # 2 lần retry (tổng 3 lần gọi) rồi skip
 
 
 def get_glossary_from_bible(bible: CharacterBible) -> dict[str, str]:
@@ -105,6 +105,7 @@ class MultiAgentPipelineV4:
                 fp = getattr(self._project_service.manager, "file_path", None)
                 if fp:
                     from pathlib import Path
+
                     project_dir = str(Path(str(fp)).resolve().parent)
                     if start_frame_index == 0:
                         await asyncio.to_thread(truncate_visual_history, project_dir, 0)
@@ -130,7 +131,9 @@ class MultiAgentPipelineV4:
         chapter_index = 1
         if self._project_service:
             try:
-                story_ctx = getattr(self._project_service.manager, "get_story_context", lambda: {})() or {}
+                story_ctx = (
+                    getattr(self._project_service.manager, "get_story_context", lambda: {})() or {}
+                )
                 chapter_index = int(story_ctx.get("chapter_index") or story_ctx.get("chapter") or 1)
             except Exception:
                 chapter_index = 1
@@ -141,14 +144,16 @@ class MultiAgentPipelineV4:
         if story_id and self._story_context_service and self._project_service:
             try:
                 project_uid = self._project_service.manager.get_project_uid()
-                chapter_id = self._story_context_service.ensure_chapter(project_uid, story_id, chapter_index)
+                chapter_id = self._story_context_service.ensure_chapter(
+                    project_uid, story_id, chapter_index
+                )
                 summary = self._story_context_service.get_rolling_summary(chapter_id)
                 chapter_context.chapter_summary = summary if isinstance(summary, str) else ""
             except Exception as exc:
                 logger.warning("pipeline_v4.chapter_summary_load_failed: %s", exc)
 
         all_project_frames = []
-        if self._project_service and hasattr(self._project_service, 'list_frames'):
+        if self._project_service and hasattr(self._project_service, "list_frames"):
             try:
                 all_project_frames = self._project_service.list_frames()
             except Exception as exc:
@@ -175,27 +180,10 @@ class MultiAgentPipelineV4:
                 logger.warning("pipeline_v4.run failed to preload history frames: %s", exc)
 
         glossary = get_glossary_from_bible(self._bible)
-        history_frames: list[FrameRef] = list(initial_history_frames) if initial_history_frames else []
+        history_frames: list[FrameRef] = (
+            list(initial_history_frames) if initial_history_frames else []
+        )
         results: list[FrameResult] = []
-
-        # ── Hàm helper: lấy profile fallback cho 1 call site ──
-        def _fallback_profile(site: str) -> CallProfile | None:
-            primary = self._profiles.get(site)
-            if not primary or not dataclasses.is_dataclass(primary):
-                return None
-            # Ưu tiên fallback_models (model khác, cùng backend)
-            if primary.fallback_models:
-                return dataclasses.replace(
-                    primary,
-                    model=primary.fallback_models[0],
-                )
-            # Nếu có main model thì dùng main model
-            if self._main_model:
-                return dataclasses.replace(
-                    primary,
-                    model=self._main_model,
-                )
-            return None
 
         def _ocr_text(frame: FrameRef) -> str:
             for raw in all_project_frames:
@@ -219,8 +207,19 @@ class MultiAgentPipelineV4:
             processed_ocr = _ocr_text(frame)
             result: FrameResult | None = None
             for attempt in range(_MAX_RETRIES + 1):
-                detector_profile = _fallback_profile("vision") if attempt else None
-                writer_profile = _fallback_profile("writer") if attempt else None
+                use_main_fallback = attempt == _MAX_RETRIES and bool(self._main_model)
+                vision_profile = self._profiles.get("vision")
+                writer_base_profile = self._profiles.get("writer")
+                detector_profile = (
+                    dataclasses.replace(vision_profile, model=self._main_model)
+                    if use_main_fallback and dataclasses.is_dataclass(vision_profile)
+                    else None
+                )
+                writer_profile = (
+                    dataclasses.replace(writer_base_profile, model=self._main_model)
+                    if use_main_fallback and dataclasses.is_dataclass(writer_base_profile)
+                    else None
+                )
                 fact_json = await detector.run(
                     frame,
                     history_frames[-1:],
@@ -249,13 +248,19 @@ class MultiAgentPipelineV4:
                 if repaired_text:
                     visible = fact_json.get("visible_characters") or []
                     ocr_mapping = fact_json.get("ocr_mapping") or []
-                    characters = [str(c.get("id") or "") for c in visible if isinstance(c, dict) and c.get("id")]
+                    characters = [
+                        str(c.get("id") or "")
+                        for c in visible
+                        if isinstance(c, dict) and c.get("id")
+                    ]
                     speaker_id = ""
                     for item in ocr_mapping:
                         if isinstance(item, dict) and item.get("speaker_id"):
                             speaker_id = str(item.get("speaker_id") or "")
                             break
-                    visual_event = str(fact_json.get("visual_action") or fact_json.get("visual_event") or "")
+                    visual_event = str(
+                        fact_json.get("visual_action") or fact_json.get("visual_event") or ""
+                    )
                     result = FrameResult(
                         frame_index=frame.index,
                         narration_text=pre_process_glossary(repaired_text, glossary),
@@ -305,12 +310,14 @@ class MultiAgentPipelineV4:
                     await asyncio.to_thread(
                         append_visual_events_batch,
                         project_dir,
-                        [{
-                            "frame_index": frame.index,
-                            "visual_event": result.visual_event,
-                            "characters": result.characters_visible,
-                            "emotion": result.emotion,
-                        }],
+                        [
+                            {
+                                "frame_index": frame.index,
+                                "visual_event": result.visual_event,
+                                "characters": result.characters_visible,
+                                "emotion": result.emotion,
+                            }
+                        ],
                     )
             history_frames = (history_frames + [frame])[-1:]
             if prefetch_tts:
@@ -355,6 +362,7 @@ class MultiAgentPipelineV4:
 
             if engine == "vbee":
                 from app_backend.services.vbee_tts_client import DEFAULT_VBEE_VOICE_CODE
+
                 voice_id = voice_id or DEFAULT_VBEE_VOICE_CODE
 
             if not voice_id and engine != "google":
@@ -475,5 +483,6 @@ class MultiAgentPipelineV4:
             )
             project_service.manager.save_project()
         except Exception as exc:
-            logger.warning("pipeline_v4.prefetch_tts_and_segment_error frame=%d: %s", frame_index, exc)
-
+            logger.warning(
+                "pipeline_v4.prefetch_tts_and_segment_error frame=%d: %s", frame_index, exc
+            )

@@ -1751,14 +1751,16 @@ eeds_review=True, score below threshold
 - Khôi phục type AI Settings phía renderer (`AISettings`, `NarrationCallSite`, `NarrationCallProfile`) để modal cấu hình AI build ổn định.
 - Chuẩn hóa nhãn UI về V4, bỏ wording V5/Agentic gây nhầm luồng hiện tại.
 
-## 2026-07-04 — Sửa sạch luồng Narration V4
-
-- Khôi phục vòng lặp xử lý frame của `MultiAgentPipelineV4.run()` để gọi đủ Vision Detector, Writer và Critic, lưu lại `FrameResult` qua callback và trả kết quả có `narration_text`.
-- Khôi phục type AI Settings phía renderer (`AISettings`, `NarrationCallSite`, `NarrationCallProfile`) để modal cấu hình AI build ổn định.
-- Chuẩn hóa nhãn UI về V4, bỏ wording V5/Agentic gây nhầm luồng hiện tại.
-
 ## 2026-07-04 — Tăng độ sạch context Narration V4
 
 - Tách đúng context theo agent: Detector dùng `render_for_detector()`, Writer dùng `render_for_writer()` để giảm nhiễu và giữ luật gọi tên/xưng hô.
 - Nạp `rolling_summary` theo `project_uid` + `chapter_index` từ Story Brain trước khi viết lời, giúp project cùng bộ truyện tái dùng ngữ cảnh chương đã có.
 - Bỏ hardcode `chapter_index=1` khi consolidate Story Brain; ưu tiên `story.chapter_index` trong project settings, fallback `1`.
+
+## 2026-07-05 — Ổn định AI Settings và Vision V4
+
+- Sửa lỗi crash AI Settings khi `crop_model` thiếu bằng cách normalize `models.crop_model` và chống `undefined.trim()` ở dropdown model.
+- Bổ sung `font-src 'self' data:` vào CSP Electron để font bundled dạng data URL không bị chặn.
+- Chuẩn hóa resolver: call-site để trống model dùng `models.main_model` (ví dụ `Review`); call-site có model riêng giữ nguyên.
+- V4 retry giữ model call-site ở các lần đầu, chỉ dùng `main_model` làm chốt cuối; bỏ đổi sang `fallback_models` ẩn.
+- Tăng chất lượng ảnh Vision lên `1600px` / `quality=92` và log lỗi parse Detector rõ model, số ảnh, nội dung trả về.

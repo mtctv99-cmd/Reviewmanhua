@@ -184,6 +184,9 @@ def resolve_call_profiles(ai_settings: dict[str, Any] | None) -> dict[str, CallP
     explicit = explicit if isinstance(explicit, dict) else {}
     migrated = _migrate_from_stage_pools(ai_settings)
 
+    raw_models = ai_settings.get("models") if isinstance(ai_settings.get("models"), dict) else {}
+    main_model = str(raw_models.get("main_model") or "").strip()
+
     profiles: dict[str, CallProfile] = {}
     for site in CALL_SITES:
         base = dict(_DEFAULT_PROFILES[site])
@@ -191,7 +194,13 @@ def resolve_call_profiles(ai_settings: dict[str, Any] | None) -> dict[str, CallP
             base["backend"] = BACKEND_PROVIDER
             base["fallback"] = [BACKEND_COPILOT]
         raw = {**migrated.get(site, {}), **(explicit.get(site) or {})}
-        profiles[site] = _profile_from_raw(site, raw, base)
+        profile = _profile_from_raw(site, raw, base)
+        raw_model = raw.get("model") if isinstance(raw, dict) else None
+        if main_model and (
+            ("model" in raw and not str(raw_model or "").strip()) or not profile.model
+        ):
+            profile.model = main_model
+        profiles[site] = profile
     return profiles
 
 

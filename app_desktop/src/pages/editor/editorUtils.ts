@@ -166,9 +166,10 @@ export function normalizeAISettings(value?: Partial<AISettings> | null): AISetti
       value?.reviewer_max_chars ?? EMPTY_AI_SETTINGS.reviewer_max_chars,
     ),
     memory_rag: normalizeMemoryRagSettings(value?.memory_rag),
-  models: {
-    main_model: mainModel,
-  },
+    models: {
+      main_model: mainModel,
+      crop_model: typeof models.crop_model === "string" ? models.crop_model.trim() : EMPTY_AI_SETTINGS.models.crop_model,
+    },
     narration_engine_v3: normalizeNarrationEngineV3(value?.narration_engine_v3),
     transport_profile: value?.transport_profile?.trim(),
     transport_profile_label: value?.transport_profile_label?.trim(),

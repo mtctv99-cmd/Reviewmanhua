@@ -30,7 +30,6 @@ class CharacterBible:
         self._story_profile = None
         self._lore_docs = []
 
-
     # ── load / seed ──────────────────────────────────────────────
 
     def load_from_story_brain(self, story_id: str | None = None) -> None:
@@ -153,10 +152,16 @@ class CharacterBible:
                             # Tìm nhân vật phù hợp với vai trò
                             for entry in self._entries.values():
                                 r_lower = (entry.role or "").lower()
-                                if target_role in r_lower or (target_role == "main" and ("nam chính" in r_lower or "nữ chính" in r_lower)):
+                                if target_role in r_lower or (
+                                    target_role == "main"
+                                    and ("nam chính" in r_lower or "nữ chính" in r_lower)
+                                ):
                                     # Hợp nhất aliases mới mà chưa có trong entry
                                     for alias in clean_aliases:
-                                        if alias not in entry.aliases and alias.lower() != entry.canonical_name.lower():
+                                        if (
+                                            alias not in entry.aliases
+                                            and alias.lower() != entry.canonical_name.lower()
+                                        ):
                                             entry.aliases.append(alias)
                 logger.info("Merged legacy xung_ho_policy into CharacterBible")
                 return
@@ -268,6 +273,26 @@ class CharacterBible:
 
     # ── context rendering ────────────────────────────────────────
 
+    def _render_story_lore(self, limit: int = 5, max_chars: int = 1200) -> str:
+        lines: list[str] = []
+        docs = getattr(self, "_lore_docs", []) or []
+        if not docs:
+            return ""
+        lines.append("=== STORY ART & LORE DÙNG CHUNG ===")
+        used = 0
+        for doc in docs[:limit]:
+            content = str(getattr(doc, "content", "") or "").strip()
+            if not content:
+                continue
+            doc_type = str(getattr(doc, "doc_type", "") or "").strip()
+            prefix = f"[{doc_type}] " if doc_type else ""
+            line = f"• {prefix}{content}"
+            if used + len(line) > max_chars:
+                break
+            lines.append(line)
+            used += len(line)
+        return "\n".join(lines) if len(lines) > 1 else ""
+
     def render_for_vision(self) -> str:
         """Build character context block for Vision prompt."""
         lines = []
@@ -283,11 +308,9 @@ class CharacterBible:
                 lines.append(f"Lưu ý lời dẫn: {self._story_profile.narration_notes}")
             lines.append("")
 
-        if hasattr(self, "_lore_docs") and self._lore_docs:
-            lines.append("=== TÀI LIỆU BỐI CẢNH MỸ THUẬT & LORE (STORY ART & LORE) ===")
-            for doc in self._lore_docs[:8]:
-                doc_type_str = f"[{doc.doc_type}] " if getattr(doc, "doc_type", "") else ""
-                lines.append(f"• {doc_type_str}{doc.content}")
+        lore = self._render_story_lore(limit=8, max_chars=2400)
+        if lore:
+            lines.append(lore)
             lines.append("")
 
         lines.append("=== DANH SÁCH NHÂN VẬT TRONG TRUYỆN (BẮT BUỘC ĐỐI CHIẾU ĐỂ GÁN ĐÚNG ID) ===")
@@ -300,21 +323,34 @@ class CharacterBible:
             aliases_str = f" (tên khác: {', '.join(entry.aliases)})" if entry.aliases else ""
             role_str = f" | Vai trò: {entry.role}" if entry.role else ""
             relation_str = f" | Mối quan hệ: {entry.relationship}" if entry.relationship else ""
-            gender_str = f" | Giới tính: {entry.gender_hint}" if entry.gender_hint and entry.gender_hint != "unknown" else ""
+            gender_str = (
+                f" | Giới tính: {entry.gender_hint}"
+                if entry.gender_hint and entry.gender_hint != "unknown"
+                else ""
+            )
             line = f"- ID: {entry.character_id} | Tên: {entry.canonical_name}{aliases_str}{gender_str} | Ngoại hình: {desc}{role_str}{relation_str}"
             lines.append(line)
         return "\n".join(lines)
 
     def render_for_detector(self) -> str:
         """Light character context for Detector — only IDs, appearance, gender."""
-        lines = ["=== NHÂN VẬT TRONG TRUYỆN (để ánh xạ ID) ==="]
+        lines = []
+        lore = self._render_story_lore(limit=3, max_chars=900)
+        if lore:
+            lines.append(lore)
+            lines.append("")
+        lines.append("=== NHÂN VẬT TRONG TRUYỆN (để ánh xạ ID) ===")
         for entry in self._entries.values():
             desc = (
                 ", ".join(entry.visual_descriptors)
                 if entry.visual_descriptors
                 else "Không có mô tả ngoại hình"
             )
-            gender_str = f" | Giới tính: {entry.gender_hint}" if entry.gender_hint and entry.gender_hint != "unknown" else ""
+            gender_str = (
+                f" | Giới tính: {entry.gender_hint}"
+                if entry.gender_hint and entry.gender_hint != "unknown"
+                else ""
+            )
             line = f"- ID: {entry.character_id} | Tên: {entry.canonical_name}{gender_str} | Ngoại hình: {desc}"
             lines.append(line)
         return "\n".join(lines)
@@ -330,6 +366,11 @@ class CharacterBible:
                 lines.append(f"Style / Mỹ thuật: {self._story_profile.style_guide}")
             if getattr(self._story_profile, "narration_notes", ""):
                 lines.append(f"Lưu ý lời dẫn: {self._story_profile.narration_notes}")
+            lines.append("")
+
+        lore = self._render_story_lore(limit=5, max_chars=1400)
+        if lore:
+            lines.append(lore)
             lines.append("")
 
         lines.append("=== DANH SÁCH NHÂN VẬT (chỉ gọi tên riêng nếu có ✓) ===")

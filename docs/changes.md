@@ -1764,3 +1764,9 @@ eeds_review=True, score below threshold
 - Chuẩn hóa resolver: call-site để trống model dùng `models.main_model` (ví dụ `Review`); call-site có model riêng giữ nguyên.
 - V4 retry giữ model call-site ở các lần đầu, chỉ dùng `main_model` làm chốt cuối; bỏ đổi sang `fallback_models` ẩn.
 - Tăng chất lượng ảnh Vision lên `1600px` / `quality=92` và log lỗi parse Detector rõ model, số ảnh, nội dung trả về.
+
+## 2026-07-05 — Bơm lại Story Art/Lore vào V4
+
+- Thêm context `STORY ART & LORE DÙNG CHUNG` gọn trong `CharacterBible` để tái dùng tài liệu bộ truyện theo `story_id`.
+- Detector nhận tối đa 3 lore docs ngắn để nhận diện bối cảnh/mỹ thuật ổn định hơn mà không làm prompt quá nặng.
+- Writer nhận tối đa 5 lore docs ngắn để giữ đúng phong cách/lore khi nhiều project cùng dùng một bộ truyện.

@@ -13,11 +13,13 @@ def test_pre_process_glossary_word_boundary():
     # Không thay thế "Phong" nếu dính liền
     assert pre_process_glossary("nhanhPhong", glossary) == "nhanhPhong"
 
+
 def test_pre_process_glossary_forbidden_words():
     glossary = {"hắn": "Lâm Phong", "cô": "Tô Dao"}
     # Các đại từ cấm không được thay thế
     assert pre_process_glossary("hắn là ai", glossary) == "hắn là ai"
     assert pre_process_glossary("cô nói gì", glossary) == "cô nói gì"
+
 
 def test_pre_process_glossary_vietnamese_accent():
     glossary = {"Đạt": "Trần Đạt"}
@@ -26,47 +28,51 @@ def test_pre_process_glossary_vietnamese_accent():
     assert pre_process_glossary("Đạt! hãy nghe tôi", glossary) == "Trần Đạt! hãy nghe tôi"
     assert pre_process_glossary("tiếnĐạt", glossary) == "tiếnĐạt"
 
+
 def test_replace_numbers_in_text():
     # Kiểm tra chuyển đổi số chính xác
     assert "năm mươi tỷ" in replace_numbers_in_text("50 tỷ")
     assert "một trăm nghìn" in replace_numbers_in_text("100.000")
+
 
 def test_character_bible_story_art_context():
     class MockLoreDoc:
         def __init__(self, doc_type, content):
             self.doc_type = doc_type
             self.content = content
-            
+
     class MockStoryProfile:
         def __init__(self):
             self.summary = "Câu chuyện về Lâm Phong"
             self.world_rules = "Sử dụng ma pháp"
             self.style_guide = "Nét vẽ anime 2D"
             self.narration_notes = "Kịch tính, nhanh"
-            
+
     class MockAdapter:
         def get_story_profile(self, story_id):
             return MockStoryProfile()
+
         def list_lore_docs(self, story_id):
             return [MockLoreDoc("art", "Bối cảnh lâu đài bay")]
-            
+
     class MockService:
         def __init__(self):
             self.adapter = MockAdapter()
-            
+
     import sys
     from unittest.mock import MagicMock
-    
+
     store_mock = MagicMock()
     store_mock.return_value.list_characters.return_value = []
-    
+
     sys.modules["app_backend.story_brain.store"] = MagicMock()
     import app_backend.story_brain.store
+
     app_backend.story_brain.store.StoryBrainStore = store_mock
 
     bible = CharacterBible(story_context_service=MockService(), story_id="story_1")
     bible.load_from_story_brain()
-    
+
     entry = CharacterBibleEntry(
         character_id="char_female",
         display_name="Thiếu nữ",
@@ -77,10 +83,14 @@ def test_character_bible_story_art_context():
     bible.upsert(entry)
 
     rendered = bible.render_for_vision()
+    detector_context = bible.render_for_detector()
+    writer_context = bible.render_for_writer()
     assert "=== BỐI CẢNH & PHONG CÁCH TÁC PHẨM (STORY PROFILE) ===" in rendered
     assert "Tóm tắt truyện: Câu chuyện về Lâm Phong" in rendered
     assert "Sử dụng ma pháp" in rendered
     assert "Nét vẽ anime 2D" in rendered
     assert "Bối cảnh lâu đài bay" in rendered
+    assert "Bối cảnh lâu đài bay" in detector_context
+    assert "Bối cảnh lâu đài bay" in writer_context
     assert "Giới tính: female" in rendered
     assert "Mối quan hệ: Sư phụ" in rendered

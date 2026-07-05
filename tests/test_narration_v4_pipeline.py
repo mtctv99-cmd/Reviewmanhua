@@ -57,6 +57,8 @@ async def test_multi_agent_pipeline_v4_success_flow():
     # Mock CharacterBible
     mock_bible = MagicMock()
     mock_bible.render_for_vision.return_value = "=== DANH SÁCH NHÂN VẬT ==="
+    mock_bible.render_for_detector.return_value = "=== NHÂN VẬT DETECTOR ==="
+    mock_bible.render_for_writer.return_value = "=== NHÂN VẬT WRITER ==="
     mock_bible.all_entries.return_value = []
 
     mock_profile = MagicMock()
@@ -151,6 +153,8 @@ async def test_multi_agent_pipeline_v4_stops_on_failed_frame():
 
     mock_bible = MagicMock()
     mock_bible.render_for_vision.return_value = "=== DANH SÁCH NHÂN VẬT ==="
+    mock_bible.render_for_detector.return_value = "=== NHÂN VẬT DETECTOR ==="
+    mock_bible.render_for_writer.return_value = "=== NHÂN VẬT WRITER ==="
     mock_bible.all_entries.return_value = []
 
     mock_profile = MagicMock()
@@ -174,3 +178,55 @@ async def test_multi_agent_pipeline_v4_stops_on_failed_frame():
     
     # Pipeline phải dừng lại (break) ngay khi Frame 0 thất bại sau các lần thử, không chạy Frame 1
     assert len(results) == 0
+
+
+@pytest.mark.asyncio
+async def test_multi_agent_pipeline_v4_uses_project_chapter_summary_and_split_contexts():
+    mock_router = MagicMock()
+    detector_resp = MagicMock()
+    detector_resp.text = '{"visible_characters": [], "visual_action": "Nhân vật mở bí cảnh", "ocr_mapping": []}'
+    writer_resp = MagicMock()
+    writer_resp.text = '{"narration_text": "Bí cảnh cũ bất ngờ mở ra trước mắt hắn.", "compressed_summary": "Bí cảnh mở ra."}'
+    mock_router.complete = MagicMock(side_effect=[detector_resp, writer_resp])
+
+    mock_project_service = MagicMock()
+    mock_project_service.get_story_binding.return_value = {"story_id": "story_shared"}
+    mock_project_service.list_frames.return_value = [{"index": 0, "text_export": ""}]
+    mock_project_service.manager.get_story_context.return_value = {
+        "story_id": "story_shared",
+        "chapter_index": 7,
+    }
+    mock_project_service.manager.get_project_uid.return_value = "project_a"
+
+    mock_story_context_service = MagicMock()
+    mock_story_context_service.ensure_chapter.return_value = "project_a_ch7"
+    mock_story_context_service.get_rolling_summary.return_value = "Chương trước: hắn đã lấy chìa khóa bí cảnh."
+
+    mock_bible = MagicMock()
+    mock_bible.render_for_vision.return_value = "VISION_CONTEXT_SHOULD_NOT_BE_USED"
+    mock_bible.render_for_detector.return_value = "DETECTOR_CONTEXT"
+    mock_bible.render_for_writer.return_value = "WRITER_CONTEXT"
+    mock_bible.all_entries.return_value = []
+
+    pipeline = MultiAgentPipelineV4(
+        router=mock_router,
+        profiles={"vision": MagicMock(), "writer": MagicMock()},
+        character_bible=mock_bible,
+        project_service=mock_project_service,
+        event_hub=MagicMock(),
+        story_context_service=mock_story_context_service,
+        project_dir="/mock/dir",
+    )
+
+    results = await pipeline.run([FrameRef(index=0, image_path="/mock/img.jpg")])
+
+    assert len(results) == 1
+    mock_story_context_service.ensure_chapter.assert_called_once_with("project_a", "story_shared", 7)
+    mock_story_context_service.get_rolling_summary.assert_called_once_with("project_a_ch7")
+    detector_user = mock_router.complete.call_args_list[0].args[0][1].text
+    writer_user = mock_router.complete.call_args_list[1].args[0][1].text
+    assert "DETECTOR_CONTEXT" in detector_user
+    assert "WRITER_CONTEXT" in writer_user
+    assert "Chương trước: hắn đã lấy chìa khóa bí cảnh." in writer_user
+    assert "VISION_CONTEXT_SHOULD_NOT_BE_USED" not in detector_user
+    assert "VISION_CONTEXT_SHOULD_NOT_BE_USED" not in writer_user

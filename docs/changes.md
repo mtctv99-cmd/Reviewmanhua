@@ -1756,3 +1756,9 @@ eeds_review=True, score below threshold
 - Khôi phục vòng lặp xử lý frame của `MultiAgentPipelineV4.run()` để gọi đủ Vision Detector, Writer và Critic, lưu lại `FrameResult` qua callback và trả kết quả có `narration_text`.
 - Khôi phục type AI Settings phía renderer (`AISettings`, `NarrationCallSite`, `NarrationCallProfile`) để modal cấu hình AI build ổn định.
 - Chuẩn hóa nhãn UI về V4, bỏ wording V5/Agentic gây nhầm luồng hiện tại.
+
+## 2026-07-04 — Tăng độ sạch context Narration V4
+
+- Tách đúng context theo agent: Detector dùng `render_for_detector()`, Writer dùng `render_for_writer()` để giảm nhiễu và giữ luật gọi tên/xưng hô.
+- Nạp `rolling_summary` theo `project_uid` + `chapter_index` từ Story Brain trước khi viết lời, giúp project cùng bộ truyện tái dùng ngữ cảnh chương đã có.
+- Bỏ hardcode `chapter_index=1` khi consolidate Story Brain; ưu tiên `story.chapter_index` trong project settings, fallback `1`.

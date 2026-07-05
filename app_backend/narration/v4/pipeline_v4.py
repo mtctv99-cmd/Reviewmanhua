@@ -127,9 +127,25 @@ class MultiAgentPipelineV4:
         writer = NarrativeWriterAgent(self._router, self._profiles.get("writer"))
         critic = DeterministicCriticAgent(self._bible)
 
+        chapter_index = 1
+        if self._project_service:
+            try:
+                story_ctx = getattr(self._project_service.manager, "get_story_context", lambda: {})() or {}
+                chapter_index = int(story_ctx.get("chapter_index") or story_ctx.get("chapter") or 1)
+            except Exception:
+                chapter_index = 1
+
         chapter_context = ChapterContext(story_id=story_id or "")
         chapter_context.set_bible(self._bible)
         chapter_context.set_total_frames(total)
+        if story_id and self._story_context_service and self._project_service:
+            try:
+                project_uid = self._project_service.manager.get_project_uid()
+                chapter_id = self._story_context_service.ensure_chapter(project_uid, story_id, chapter_index)
+                summary = self._story_context_service.get_rolling_summary(chapter_id)
+                chapter_context.chapter_summary = summary if isinstance(summary, str) else ""
+            except Exception as exc:
+                logger.warning("pipeline_v4.chapter_summary_load_failed: %s", exc)
 
         all_project_frames = []
         if self._project_service and hasattr(self._project_service, 'list_frames'):
@@ -208,7 +224,7 @@ class MultiAgentPipelineV4:
                 fact_json = await detector.run(
                     frame,
                     history_frames[-1:],
-                    self._bible.render_for_vision(),
+                    str(self._bible.render_for_detector() or ""),
                     processed_ocr,
                     chapter_context.render_for_vision(frame.index),
                     profile_override=detector_profile,
@@ -220,7 +236,7 @@ class MultiAgentPipelineV4:
                     frame,
                     fact_json,
                     visual_history,
-                    self._bible.render_for_vision(),
+                    str(self._bible.render_for_writer() or ""),
                     chapter_context.render_for_writer(frame.index),
                     profile_override=writer_profile,
                 )

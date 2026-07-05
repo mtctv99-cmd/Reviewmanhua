@@ -145,10 +145,17 @@ class NarrationPipelineService:
                     profiles = resolve_call_profiles(Settings.load_ai_settings())
                     builder = WikiBuilder(store, router=router, profile=profiles.get("writer"))
                     project_uid = self._project_service.manager.get_project_uid()
+                    story_ctx = getattr(
+                        self._project_service.manager, "get_story_context", lambda: {}
+                    )() or {}
+                    try:
+                        chapter_index = int(story_ctx.get("chapter_index") or story_ctx.get("chapter") or 1)
+                    except Exception:
+                        chapter_index = 1
                     consolidation = await builder.consolidate(
                         story_id=story_id,
                         project_uid=project_uid,
-                        chapter_index=1,
+                        chapter_index=chapter_index,
                         frame_results=results,
                     )
                     logger.info("narration_pipeline.wiki_consolidate result=%s", consolidation)

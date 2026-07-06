@@ -168,7 +168,8 @@ html.crop-tool-window #root {
   min-height: 0;
 }
 
-.crop-tool-standalone-root {
+.crop-tool-standalone-root,
+.download-tool-standalone-root {
   position: fixed;
   inset: 0;
   display: flex;

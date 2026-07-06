@@ -361,9 +361,10 @@ class RenderVideoService:
                     continue
 
                 if tts_res.get("skipped"):
-                    tts_skipped += 1
-                    skipped.append({"frame_index": idx, "reason": "tts_skipped"})
-                    continue
+                    raise ValueError(
+                        f"Frame {idx}: TTS bỏ qua (tts_res.skipped = true). "
+                        "Không thể bỏ qua. Dừng render."
+                    )
 
                 if tts_res.get("reused_existing"):
                     tts_reused += 1
@@ -372,8 +373,10 @@ class RenderVideoService:
 
                 audio_rel = tts_res.get("audio_path")
                 if not audio_rel:
-                    skipped.append({"frame_index": idx, "reason": "no_audio_path"})
-                    continue
+                    raise ValueError(
+                        f"Frame {idx}: thiếu file TTS (audio_path rỗng). "
+                        "Không thể bỏ qua. Dừng render."
+                    )
 
                 audio_path = project_root / audio_rel
                 text = (fr.get("text") or "").strip()
@@ -412,8 +415,10 @@ class RenderVideoService:
 
                 img_path = self._resolve_frame_image_path(fr, batch_dir)
                 if img_path is None:
-                    skipped.append({"frame_index": idx, "reason": "no_media"})
-                    continue
+                    raise ValueError(
+                        f"Frame {idx}: không tìm thấy ảnh/video. "
+                        "Không thể bỏ qua. Dừng render."
+                    )
 
                 # Dynamic Video Reup
                 video_path = self._resolve_frame_video_path(fr)

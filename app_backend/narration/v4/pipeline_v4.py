@@ -230,7 +230,10 @@ class MultiAgentPipelineV4:
                     profile_override=detector_profile,
                 )
                 if not fact_json:
-                    continue
+                    raise RuntimeError(
+                        f"pipeline_v4: frame {frame.index} — Vision detector returned empty result. "
+                        "Không thể bỏ qua. Dừng pipeline."
+                    )
 
                 writer_json = await writer.run(
                     frame,
@@ -283,8 +286,10 @@ class MultiAgentPipelineV4:
                     break
 
             if result is None:
-                logger.warning("pipeline_v4.skip_frame frame=%d reason=empty_result", frame.index)
-                break
+                raise RuntimeError(
+                    f"pipeline_v4: frame {frame.index} — Writer returned empty narration_text. "
+                    "Không thể bỏ qua. Dừng pipeline."
+                )
 
             if persist_callback:
                 persist_callback(result)

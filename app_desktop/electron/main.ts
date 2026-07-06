@@ -465,6 +465,8 @@ function saveWindowState(win: BrowserWindow) {
 
 let mainWindow: BrowserWindow | null = null;
 let cropToolWindow: BrowserWindow | null = null;
+let downloadToolWindow: BrowserWindow | null = null;
+let mergeToolWindow: BrowserWindow | null = null;
 let backendHandle: BackendHandle | null = null;
 
 /** Dừng Python backend: SIGTERM trên macOS/Linux (uvicorn thoát gọn), kill trực tiếp trên Windows. */
@@ -520,6 +522,12 @@ function applyNativeThemeToWindows(theme: unknown): void {
   }
   if (cropToolWindow && !cropToolWindow.isDestroyed()) {
     cropToolWindow.setBackgroundColor(color);
+  }
+  if (downloadToolWindow && !downloadToolWindow.isDestroyed()) {
+    downloadToolWindow.setBackgroundColor(color);
+  }
+  if (mergeToolWindow && !mergeToolWindow.isDestroyed()) {
+    mergeToolWindow.setBackgroundColor(color);
   }
 }
 
@@ -619,6 +627,28 @@ function loadCropToolWindowContents(win: BrowserWindow, payload: { sessionId: st
   }
 }
 
+function buildDownloadToolQuery(payload: { launchOrigin: string }): Record<string, string> {
+  return {
+    downloadTool: "1",
+    launchOrigin: payload.launchOrigin,
+  };
+}
+
+function loadDownloadToolWindowContents(win: BrowserWindow, payload: { launchOrigin: string }) {
+  const devUrl = process.env.MK_STUDIO_RENDERER_URL;
+  const distHtmlPath = path.resolve(__dirname, "..", "dist", "index.html");
+  const query = buildDownloadToolQuery(payload);
+  if (devUrl) {
+    const u = new URL(devUrl);
+    Object.entries(query).forEach(([key, value]) => {
+      u.searchParams.set(key, value);
+    });
+    void win.loadURL(u.toString());
+  } else {
+    void win.loadFile(distHtmlPath, { query });
+  }
+}
+
 ipcMain.handle(
   "system:open-crop-tool-window",
   async (_event, payload: { sessionId: string | null; launchOrigin: string }) => {
@@ -645,6 +675,50 @@ ipcMain.handle(
     loadCropToolWindowContents(cropToolWindow, payload);
   },
 );
+
+ipcMain.handle(
+  "system:open-download-tool-window",
+  async (_event, payload: { launchOrigin: string }) => {
+    if (downloadToolWindow && !downloadToolWindow.isDestroyed()) {
+      loadDownloadToolWindowContents(downloadToolWindow, payload);
+      downloadToolWindow.focus();
+      return;
+    }
+
+    downloadToolWindow = createToolBrowserWindow({
+      title: "Tải truyện — MK Studio",
+      width: 1040,
+      height: 780,
+      minWidth: 520,
+      minHeight: 400,
+    });
+
+    setupToolWindowChrome(downloadToolWindow);
+
+    downloadToolWindow.on("closed", () => {
+      downloadToolWindow = null;
+    });
+
+    loadDownloadToolWindowContents(downloadToolWindow, payload);
+  },
+);
+
+ipcMain.handle("system:open-merge-tool-window", async () => {
+  if (mergeToolWindow && !mergeToolWindow.isDestroyed()) {
+    mergeToolWindow.focus();
+    return;
+  }
+  mergeToolWindow = createToolBrowserWindow({
+    title: "Ghép video — MK Studio",
+    width: 740,
+    height: 540,
+    minWidth: 480,
+    minHeight: 360,
+  });
+  setupToolWindowChrome(mergeToolWindow);
+  mergeToolWindow.on("closed", () => { mergeToolWindow = null; });
+  loadMergeToolWindowContents(mergeToolWindow);
+});
 
 ipcMain.handle("system:notify-main-window", (event, payload: NotifyMainWindowPayload) => {
   const sender = BrowserWindow.fromWebContents(event.sender);
@@ -1004,3 +1078,21 @@ app.on("activate", () => {
     createWindow();
   }
 });
+function buildMergeToolQuery(): Record<string, string> {
+  return { mergeTool: "1" };
+}
+
+function loadMergeToolWindowContents(win: BrowserWindow) {
+  const devUrl = process.env.MK_STUDIO_RENDERER_URL;
+  const distHtmlPath = path.resolve(__dirname, "..", "dist", "index.html");
+  const query = buildMergeToolQuery();
+  if (devUrl) {
+    const u = new URL(devUrl);
+    Object.entries(query).forEach(([key, value]) => {
+      u.searchParams.set(key, value);
+    });
+    void win.loadURL(u.toString());
+  } else {
+    void win.loadFile(distHtmlPath, { query });
+  }
+}

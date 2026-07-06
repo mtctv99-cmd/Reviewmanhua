@@ -670,7 +670,7 @@ export function DownloadModal({
               )}
             </div>
           </div>
-          {!isStandalone ? (
+          {
             <button
               type="button"
               className="close-btn close-btn--compact modal-close"
@@ -679,7 +679,7 @@ export function DownloadModal({
             >
               <X size={iconSize.md} weight={iconWeight.regular} />
             </button>
-          ) : null}
+          }
         </div>
 
         {/* ===== Banners (chỉ pin khi cần action) ===== */}

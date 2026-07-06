@@ -1919,17 +1919,7 @@ export function CropModal({
 
         <div className="download-crop-shell download-crop-shell--crop download-crop-shell--dense">
 
-          {isStandalone ? (
-
-            <h2 id="crop-modal-title" className="download-crop-sr-only">
-
-              Cắt ảnh
-
-            </h2>
-
-          ) : (
-
-            <div className="download-crop-header download-crop-header--toolbar">
+          <div className="download-crop-header download-crop-header--toolbar">
 
               <h2 id="crop-modal-title">Cắt ảnh</h2>
 
@@ -1950,8 +1940,6 @@ export function CropModal({
               </button>
 
             </div>
-
-          )}
 
 
 
@@ -2087,21 +2075,39 @@ export function CropModal({
                   ⇣
                 </button>
 
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={() => setAutoScrollSpeed((s) => clampAutoScrollSpeed(s + AUTO_SCROLL_SPEED_STEP))}
+                  title="Tăng tốc cuộn"
+                  aria-label="Tăng tốc cuộn"
+                >
+                  +
+                </button>
+
                 <input
-                  className="crop-left-toolbar-range"
-                  type="range"
+                  className="crop-left-toolbar-number"
+                  type="number"
                   min={AUTO_SCROLL_SPEED_MIN}
                   max={AUTO_SCROLL_SPEED_MAX}
                   step={AUTO_SCROLL_SPEED_STEP}
                   value={autoScrollSpeed}
                   onChange={(event) => setAutoScrollSpeed(clampAutoScrollSpeed(Number(event.currentTarget.value)))}
-                  title="Tốc độ tự cuộn"
-                  aria-label="Tốc độ tự cuộn"
+                  title="Nhập tốc độ cuộn"
+                  aria-label="Nhập tốc độ cuộn"
                 />
 
-                <span className="crop-left-toolbar-readout" style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 'bold' }}>
-                  {autoScrollSpeed}px/s
-                </span>
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={() => setAutoScrollSpeed((s) => clampAutoScrollSpeed(s - AUTO_SCROLL_SPEED_STEP))}
+                  title="Giảm tốc cuộn"
+                  aria-label="Giảm tốc cuộn"
+                >
+                  –
+                </button>
+
+                <span className="crop-left-toolbar-readout" style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 'bold' }}>px/s</span>
 
                 
 

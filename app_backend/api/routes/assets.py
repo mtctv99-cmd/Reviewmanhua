@@ -74,7 +74,7 @@ def _roots_from_download_crop_sessions(container: ServiceContainer) -> list[Path
     session được tạo ở bản workspace khác (vd. bản review trên ổ G:).
     """
     roots: list[Path] = []
-    service = getattr(container, "download_crop_service", None)
+    service = getattr(container, "image_workflow_service", None)
     base_dir = getattr(service, "_base_dir", None)
     if base_dir is None:
         return roots

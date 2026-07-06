@@ -7,6 +7,12 @@ export type CropToolWindowPayload = {
   launchOrigin: "start_screen" | "editor";
 };
 
+export type DownloadToolWindowPayload = {
+  launchOrigin: "start_screen" | "editor";
+};
+
+export type MergeToolWindowPayload = Record<string, never>;
+
 export type DesktopDialogPickResult = {
   ok: boolean;
   path?: string;
@@ -27,6 +33,8 @@ export type DesktopBridge = {
   browseFiles: (options: unknown) => Promise<DesktopDialogPicksResult>;
   windowAction: (action: DesktopWindowAction) => Promise<void>;
   openCropToolWindow: (payload: CropToolWindowPayload) => Promise<void>;
+  openDownloadToolWindow: (payload: DownloadToolWindowPayload) => Promise<void>;
+  openMergeToolWindow: (payload?: MergeToolWindowPayload) => Promise<void>;
   notifyMainWindow: (payload: NotifyMainWindowPayload) => Promise<void>;
 };
 

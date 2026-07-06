@@ -27,6 +27,10 @@ function hasCropToolWindowApi(): boolean {
   return typeof getDesktopBridge()?.openCropToolWindow === "function";
 }
 
+function hasDownloadToolWindowApi(): boolean {
+  return typeof getDesktopBridge()?.openDownloadToolWindow === "function";
+}
+
 function readStoredLastCropSessionId(): string | null {
   try {
     if (typeof localStorage === "undefined") {
@@ -173,6 +177,11 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
 
   const openDownload = useCallback((origin: DownloadCropLaunchOrigin) => {
     setToolOrigin(origin);
+    const desktop = getDesktopBridge();
+    if (desktop?.openDownloadToolWindow) {
+      void desktop.openDownloadToolWindow({ launchOrigin: origin });
+      return;
+    }
     setToolModal({ kind: "download" });
   }, []);
 
@@ -333,7 +342,7 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
             onCancel={closeToolModal}
           />
         ) : null}
-        {toolModal.kind === "download" ? (
+        {toolModal.kind === "download" && !hasDownloadToolWindowApi() ? (
           <DownloadModal
             launchOrigin={toolOrigin}
             onClose={closeToolModal}

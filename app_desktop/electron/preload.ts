@@ -4,6 +4,8 @@ import type {
   CropToolWindowPayload,
   DesktopBridge,
   DesktopWindowAction,
+  DownloadToolWindowPayload,
+  MergeToolWindowPayload,
 } from "./desktop-bridge-types";
 import type { NotifyMainWindowPayload } from "./ipc-types";
 
@@ -17,6 +19,10 @@ const desktopBridge: DesktopBridge = {
   windowAction: (action: DesktopWindowAction) => ipcRenderer.invoke("system:window-action", { action }),
   openCropToolWindow: (payload: CropToolWindowPayload) =>
     ipcRenderer.invoke("system:open-crop-tool-window", payload),
+  openDownloadToolWindow: (payload: DownloadToolWindowPayload) =>
+    ipcRenderer.invoke("system:open-download-tool-window", payload),
+  openMergeToolWindow: (payload?: MergeToolWindowPayload) =>
+    ipcRenderer.invoke("system:open-merge-tool-window", payload ?? {}),
   notifyMainWindow: (payload: NotifyMainWindowPayload) =>
     ipcRenderer.invoke("system:notify-main-window", payload),
 };

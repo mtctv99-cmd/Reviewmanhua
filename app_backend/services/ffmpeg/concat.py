@@ -54,7 +54,7 @@ def _replace_video_encoder_with_cpu(args: list[str], ffmpeg_bin: str) -> list[st
     ])
 
 
-def _run_ffmpeg(args: list[str], *, timeout: int = 1800) -> None:
+def _run_ffmpeg(args: list[str], *, timeout: int = 600) -> None:
     try:
         r = subprocess.run(
             args, capture_output=True, text=True, encoding="utf-8",

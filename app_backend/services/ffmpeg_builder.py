@@ -58,7 +58,7 @@ def _subprocess_text(value: str | bytes | None) -> str:
     return value
 
 
-def _run_ffmpeg(args: list[str], *, timeout: int = 1800) -> None:
+def _run_ffmpeg(args: list[str], *, timeout: int = 60) -> None:
     try:
         r = subprocess.run(
             args,
@@ -563,7 +563,7 @@ def _extract_video_frame(ffmpeg_bin: str, video_path: Path, out_png: Path) -> No
     _run_ffmpeg(args)
 
 
-def _concat_simple(ffmpeg_bin: str, segment_paths: list[Path], out_path: Path) -> None:
+def _concat_simple(ffmpeg_bin: str, segment_paths: list[Path], out_path: Path, *, timeout: int = 600) -> None:
     """Ghép nối tiếp không hiệu ứng (dự phòng)."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     list_file = out_path.parent / "concat_list.txt"
@@ -586,7 +586,7 @@ def _concat_simple(ffmpeg_bin: str, segment_paths: list[Path], out_path: Path) -
         str(out_path),
     ]
     try:
-        _run_ffmpeg(args)
+        _run_ffmpeg(args, timeout=timeout)
     finally:
         try:
             list_file.unlink(missing_ok=True)

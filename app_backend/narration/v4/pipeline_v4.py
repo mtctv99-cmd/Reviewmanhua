@@ -20,6 +20,28 @@ from app_backend.narration.visual_history import (
     truncate_visual_history,
 )
 
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass, field
+import json
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+from app_backend.narration.ai.call_profile import CallProfile
+from app_backend.narration.ai.router import ChatRouter
+from app_backend.narration.chapter_context import ChapterContext
+from app_backend.narration.character_bible import CharacterBible
+from app_backend.narration.models import FrameRef, FrameResult
+from app_backend.narration.v4.detector_writer import DetectorWriter
+from app_backend.narration.visual_history import (
+    append_visual_event,
+    load_visual_history_by_budget,
+    truncate_visual_history,
+)
+
+_TEXT_TIMEOUT = 60  # seconds per text generation call (detector + writer)
 logger = logging.getLogger("MKStudio.Narration.V4.Pipeline")
 
 OnProgressCallback = Callable[[str, int, dict[str, Any] | None], None]
@@ -221,13 +243,16 @@ class MultiAgentPipelineV4:
                     if use_main_fallback and dataclasses.is_dataclass(writer_base_profile)
                     else None
                 )
-                fact_json = await detector.run(
-                    frame,
-                    history_frames[-1:],
-                    str(self._bible.render_for_detector() or ""),
-                    processed_ocr,
-                    chapter_context.render_for_vision(frame.index),
-                    profile_override=detector_profile,
+                fact_json = await asyncio.wait_for(
+                    detector.run(
+                        frame,
+                        history_frames[-1:],
+                        str(self._bible.render_for_detector() or ""),
+                        processed_ocr,
+                        chapter_context.render_for_vision(frame.index),
+                        profile_override=detector_profile,
+                    ),
+                    timeout=_TEXT_TIMEOUT,
                 )
                 if not fact_json:
                     raise RuntimeError(
@@ -235,13 +260,16 @@ class MultiAgentPipelineV4:
                         "Không thể bỏ qua. Dừng pipeline."
                     )
 
-                writer_json = await writer.run(
-                    frame,
-                    fact_json,
-                    visual_history,
-                    str(self._bible.render_for_writer() or ""),
-                    chapter_context.render_for_writer(frame.index),
-                    profile_override=writer_profile,
+                writer_json = await asyncio.wait_for(
+                    writer.run(
+                        frame,
+                        fact_json,
+                        visual_history,
+                        str(self._bible.render_for_writer() or ""),
+                        chapter_context.render_for_writer(frame.index),
+                        profile_override=writer_profile,
+                    ),
+                    timeout=_TEXT_TIMEOUT,
                 )
                 narration_text = str(writer_json.get("narration_text") or "").strip()
                 ok, repaired_text, issues = critic.verify_and_repair(

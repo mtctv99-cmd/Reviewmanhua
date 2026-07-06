@@ -27,7 +27,7 @@ from app_backend.utils.voice_ref_catalog import (
 logger = logging.getLogger("MKStudio.TtsService")
 
 MAX_COMBINED_TTS_CHARS = 20000
-DEFAULT_TTS_SYNTH_TIMEOUT_SEC = 1800
+DEFAULT_TTS_SYNTH_TIMEOUT_SEC = 60
 DEFAULT_OMNIVOICE_SYNTH_ATTEMPTS = 3
 ProgressCb = Callable[[str, int, dict[str, Any] | None], None]
 

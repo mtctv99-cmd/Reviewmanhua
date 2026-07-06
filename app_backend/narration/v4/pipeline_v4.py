@@ -255,10 +255,7 @@ class MultiAgentPipelineV4:
                     timeout=_TEXT_TIMEOUT,
                 )
                 if not fact_json:
-                    raise RuntimeError(
-                        f"pipeline_v4: frame {frame.index} — Vision detector returned empty result. "
-                        "Không thể bỏ qua. Dừng pipeline."
-                    )
+                    continue
 
                 writer_json = await asyncio.wait_for(
                     writer.run(

@@ -6,7 +6,7 @@ import base64
 import json
 import logging
 
-from app_backend.services.download_crop.browsers.cookies import (
+from app_backend.services.image_workflow.browsers.cookies import (
     looks_like_html,
     reader_image_passes_filter,
     run_browser_js,

@@ -7,12 +7,12 @@ import shutil
 from pathlib import Path
 from typing import Any, Callable
 
-from app_backend.services.download_crop.image_pipeline import (
+from app_backend.services.image_workflow.image_pipeline import (
     apply_blur,
     build_asset_url,
     get_or_build_stitched,
 )
-from app_backend.services.download_crop.url_utils import utc_now
+from app_backend.services.image_workflow.url_utils import utc_now
 
 logger = logging.getLogger("MKStudio.DownloadCrop.CropService")
 
@@ -102,11 +102,11 @@ def perform_save_crops(
     cut_points.append(stitched_height)
 
     # Tính row_means và background type để phục vụ co viền sát (Snapping)
-    from app_backend.services.crop_ai_suggest import (
+    from app_backend.services.crop_suggest_service import (
         compute_row_means_gray,
         detect_background_color_type,
     )
-    from app_backend.services.download_crop.image_pipeline import LazyStitchedImage
+    from app_backend.services.image_workflow.image_pipeline import LazyStitchedImage
 
     cached_rm = stitched_cache.get(f"{session_id}_row_means")
     if cached_rm is not None:

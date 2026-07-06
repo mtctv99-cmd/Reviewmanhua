@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from app_backend.bootstrap import CONFIG
-from app_backend.services.download_crop.url_utils import utc_now
+from app_backend.services.image_workflow.url_utils import utc_now
 
 logger = logging.getLogger("MKStudio.DownloadCrop.SessionStore")
 

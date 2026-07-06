@@ -1,5 +1,10 @@
 # Logic and Feature Changes
 
+## 2026-07-06 — Crop tool vùng loại nhỏ
+
+- Crop suggest tự đánh dấu mọi khúc dưới `45px` thành vùng loại; overlay vùng loại đổi sang đỏ phẳng để không nhầm với dao cắt cam.
+- Crop tool thêm tự cuộn bật/tắt bằng `Ctrl`, có thanh chỉnh tốc độ ở toolbar trái.
+
 ## 2026-07-03 — Rollback về Narration Engine V4 chuẩn & Tối ưu hoá Prompt/Context
 
 - **Tự động scale ảnh tĩnh bằng PIL trước kết xuất (Pre-scale 1600px)**: Thay thế cơ chế scale động phức tạp của FFmpeg bằng việc tự động resize ảnh tĩnh có chiều cao lớn hơn `1600px` về `1600px` bằng thư viện PIL trực tiếp trong Python trước khi nạp vào FFmpeg. Điều này giúp giảm 100% rủi ro OOM trên ảnh tĩnh khổng lồ, tăng tốc xử lý và làm sạch dòng lệnh FFmpeg.

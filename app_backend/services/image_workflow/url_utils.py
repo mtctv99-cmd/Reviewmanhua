@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-from app_backend.services.download_crop.constants import (
+from app_backend.services.image_workflow.constants import (
     PLAYWRIGHT_CDP_PRIORITY_HOST_MARKERS,
 )
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PIL import Image
 
-from app_backend.services.crop_ai_suggest import (
+from app_backend.services.crop_suggest_service import (
     compute_row_means_gray,
     enforce_section_constraints,
     find_whitespace_cut_ys,
@@ -87,7 +87,7 @@ def test_empty_cuts_still_valid() -> None:
 
 
 def test_detect_background_color_type() -> None:
-    from app_backend.services.crop_ai_suggest import detect_background_color_type
+    from app_backend.services.crop_suggest_service import detect_background_color_type
 
     # Nền sáng thông thường
     light_means = [255.0] * 100 + [50.0] * 200 + [255.0] * 100
@@ -156,7 +156,7 @@ def test_edge_logo_bridging_up_to_250px() -> None:
 
 def test_auto_exclude_short_logo_sections() -> None:
     """Đảm bảo phân đoạn ngắn chứa logo được tự động thêm vào excluded_sections."""
-    from app_backend.services.download_crop.suggest_service import _refine_gaps_and_find_exclusions
+    from app_backend.services.image_workflow.suggest_service import _refine_gaps_and_find_exclusions
 
     # Phân đoạn ngắn dài 400px (từ 100 đến 500)
     # Có white_ratio = 70% (280 dòng sáng >= 253.0) và 120 dòng tối (logo, 100.0)

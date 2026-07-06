@@ -7,8 +7,8 @@ import logging
 import os
 from urllib.parse import urlparse
 
-from app_backend.services.download_crop.browsers.stealth import run_browser_js
-from app_backend.services.download_crop.url_utils import (
+from app_backend.services.image_workflow.browsers.stealth import run_browser_js
+from app_backend.services.image_workflow.url_utils import (
     cookie_domain_for_netloc,
     is_happymh_mangaread_url,
 )

@@ -7,9 +7,9 @@ import logging
 from typing import Any
 from urllib.parse import urljoin
 
-from app_backend.services.download_crop.browsers.stealth import run_browser_js
-from app_backend.services.download_crop.constants import NEXT_LABELS
-from app_backend.services.download_crop.url_utils import (
+from app_backend.services.image_workflow.browsers.stealth import run_browser_js
+from app_backend.services.image_workflow.constants import NEXT_LABELS
+from app_backend.services.image_workflow.url_utils import (
     guess_slug_and_chapter,
     is_happymh_mangaread_url,
 )

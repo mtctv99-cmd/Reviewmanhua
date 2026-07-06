@@ -6,8 +6,8 @@ import logging
 from pathlib import Path
 from urllib.parse import urlparse
 
-from app_backend.services.download_crop.browsers.stealth import run_browser_js
-from app_backend.services.download_crop.constants import IMG_EXTS
+from app_backend.services.image_workflow.browsers.stealth import run_browser_js
+from app_backend.services.image_workflow.constants import IMG_EXTS
 
 logger = logging.getLogger("MKStudio.DownloadCrop.CollectUrls")
 

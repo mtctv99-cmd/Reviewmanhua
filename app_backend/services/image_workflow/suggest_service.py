@@ -6,11 +6,11 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from app_backend.services.crop_ai_suggest import (
+from app_backend.services.crop_suggest_service import (
     enforce_section_constraints,
     find_whitespace_cut_ys,
 )
-from app_backend.services.download_crop.image_pipeline import (
+from app_backend.services.image_workflow.image_pipeline import (
     LazyStitchedImage,
 )
 
@@ -19,8 +19,17 @@ logger = logging.getLogger("MKStudio.DownloadCrop.Suggest")
 # Global computation + streaming. STREAM_BATCH ở dưới.
 BATCH_SIZE = 30
 OVERLAP_FILES = 0  # unused, kept for log compat
+MIN_EXCLUDED_SECTION_PX = 45
 
 _ProgressCallback = Callable[[int, int, str], None]  # current, total, message
+
+def _ranges_for_short_sections(cuts: list[int], height: int) -> list[tuple[int, int]]:
+    points = [0] + [c for c in sorted(set(cuts)) if 0 < c < height] + [height]
+    return [
+        (start, end)
+        for start, end in zip(points, points[1:], strict=False)
+        if 0 < end - start < MIN_EXCLUDED_SECTION_PX
+    ]
 
 
 def _process_single_batch(
@@ -69,7 +78,7 @@ def _refine_gaps_and_find_exclusions(
        Bổ sung thêm khoảng đệm an toàn (safety padding) để tránh cắt lẹm vào nội dung vẽ hoặc viền bóng thoại.
     2. Tự động nhận diện các phân đoạn khoảng trắng hoặc phân đoạn trống để đưa vào danh sách loại bỏ (excluded).
     """
-    from app_backend.services.crop_ai_suggest import detect_background_color_type
+    from app_backend.services.crop_suggest_service import detect_background_color_type
 
     if not row_means or height <= 2:
         return cuts, []
@@ -206,9 +215,12 @@ def suggest_crop(
     # Streaming: filter global results per batch de UI cap nhat dan
     STREAM_BATCH = 30
     all_excl = list(global_excl)
+    for s_y, e_y in _ranges_for_short_sections(all_cuts, total_height):
+        if (s_y, e_y) not in all_excl:
+            all_excl.append((s_y, e_y))
     # Build excluded_ranges list for response
     resp_excl = []
-    for s_y, e_y in global_excl:
+    for s_y, e_y in all_excl:
         d = {"start": s_y, "end": e_y}
         if d not in resp_excl:
             resp_excl.append(d)

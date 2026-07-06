@@ -7,15 +7,15 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from app_backend.services.download_crop.browsers.cookies import reader_image_passes_filter
-from app_backend.services.download_crop.constants import IMG_EXTS
-from app_backend.services.download_crop.error_messages import download_percent_for_image
-from app_backend.services.download_crop.sites._happymh_scan import (
+from app_backend.services.image_workflow.browsers.cookies import reader_image_passes_filter
+from app_backend.services.image_workflow.constants import IMG_EXTS
+from app_backend.services.image_workflow.error_messages import download_percent_for_image
+from app_backend.services.image_workflow.sites._happymh_scan import (
     _run_drission_js,
     drain_packets,
     scan_state,
 )
-from app_backend.services.download_crop.url_utils import guess_slug_and_chapter
+from app_backend.services.image_workflow.url_utils import guess_slug_and_chapter
 
 logger = logging.getLogger("MKStudio.DownloadCrop.HappyMHLoop")
 

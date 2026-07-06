@@ -12,14 +12,14 @@ from urllib.parse import quote
 
 from PIL import Image, ImageDraw, ImageFilter
 
-from app_backend.services.download_crop.constants import (
+from app_backend.services.image_workflow.constants import (
     EDGE_DARK_COVERAGE_THRESHOLD,
     EDGE_DARK_PIXEL_THRESHOLD,
     EDGE_MAX_TRIM_ROWS,
     EDGE_MIN_RETAINED_HEIGHT,
     IMG_EXTS,
 )
-from app_backend.services.download_crop.url_utils import natural_sort_key
+from app_backend.services.image_workflow.url_utils import natural_sort_key
 
 logger = logging.getLogger("MKStudio.DownloadCrop.Image")
 

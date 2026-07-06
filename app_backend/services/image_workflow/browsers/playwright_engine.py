@@ -6,18 +6,18 @@ import logging
 import subprocess
 from pathlib import Path
 
-from app_backend.services.download_crop.browsers.profiles import (
+from app_backend.services.image_workflow.browsers.profiles import (
     browser_port_for_url,
     browser_profile_for_url,
     browser_profile_path_for_url,
     find_windows_browser_executable,
     wait_for_debug_port,
 )
-from app_backend.services.download_crop.browsers.stealth import install_browser_stealth
-from app_backend.services.download_crop.constants import (
+from app_backend.services.image_workflow.browsers.stealth import install_browser_stealth
+from app_backend.services.image_workflow.constants import (
     CHROMIUM_AUTOMATION_STABILITY_ARGS,
 )
-from app_backend.services.download_crop.url_utils import prefer_playwright_cdp_for_url
+from app_backend.services.image_workflow.url_utils import prefer_playwright_cdp_for_url
 
 logger = logging.getLogger("MKStudio.DownloadCrop.Playwright")
 

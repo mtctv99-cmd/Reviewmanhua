@@ -7,26 +7,26 @@ from pathlib import Path
 from typing import Any
 
 from app_backend.events.hub import EventHub
-from app_backend.services.download_crop import crop_service as _crop
-from app_backend.services.download_crop import downloader as _downloader
-from app_backend.services.download_crop import suggest_service as _suggest
-from app_backend.services.download_crop.browsers.playwright_engine import (
+from app_backend.services.image_workflow import crop_service as _crop
+from app_backend.services.image_workflow import downloader as _downloader
+from app_backend.services.image_workflow import suggest_service as _suggest
+from app_backend.services.image_workflow.browsers.playwright_engine import (
     open_browser_page_with_recovery,
 )
-from app_backend.services.download_crop.error_messages import (
+from app_backend.services.image_workflow.error_messages import (
     sanitize_user_error_message,
 )
-from app_backend.services.download_crop.image_pipeline import (
+from app_backend.services.image_workflow.image_pipeline import (
     collect_image_manifest,
     convert_directory_to_png,
     normalize_directory_images,
 )
-from app_backend.services.download_crop.session_store import (
+from app_backend.services.image_workflow.session_store import (
     SessionStore,
     reset_session_for_new_download,
     suggest_session_label,
 )
-from app_backend.services.download_crop.sites import (
+from app_backend.services.image_workflow.sites import (
     collect_image_urls,
     collect_reader_debug_info,
     find_next_chapter_url,
@@ -228,18 +228,18 @@ class DownloadCropService:
         return sanitize_user_error_message(message)
 
     def _fetch_image_bytes(self, page, image_url: str, referer_url: str, *, user_agent: str):
-        from app_backend.services.download_crop.image_fetch import fetch_image_bytes
+        from app_backend.services.image_workflow.image_fetch import fetch_image_bytes
 
         return fetch_image_bytes(page, image_url, referer_url, user_agent=user_agent)
 
     def _fetch_image_bytes_via_js(self, page, image_url: str):
-        from app_backend.services.download_crop.image_fetch import fetch_image_via_js
+        from app_backend.services.image_workflow.image_fetch import fetch_image_via_js
 
         return fetch_image_via_js(page, image_url)
 
     @staticmethod
     def _ordered_happymh_packet_urls(packet_order, scan_urls):
-        from app_backend.services.download_crop.sites._happymh_loop import (
+        from app_backend.services.image_workflow.sites._happymh_loop import (
             _ordered_packet_urls,
         )
 
@@ -247,7 +247,7 @@ class DownloadCropService:
 
     @staticmethod
     def _prefer_drission_for_url(url: str) -> bool:
-        from app_backend.services.download_crop.url_utils import is_happymh_mangaread_url
+        from app_backend.services.image_workflow.url_utils import is_happymh_mangaread_url
 
         return is_happymh_mangaread_url(url)
 
@@ -258,14 +258,14 @@ class DownloadCropService:
         headless: bool,
         browser_cookie_header: str | None = None,
     ):
-        import app_backend.services.download_crop_service as _shim
+        import app_backend.services.image_workflow_service as _shim
 
         if not getattr(_shim, "DRISSION_AVAILABLE", False):
             raise ValueError(
                 "Thiếu dependency `DrissionPage`. "
                 "Hãy cài `pip install DrissionPage` rồi tải lại HappyMH."
             )
-        from app_backend.services.download_crop.browsers.drission_engine import (
+        from app_backend.services.image_workflow.browsers.drission_engine import (
             build_drission_page,
         )
 
@@ -281,11 +281,11 @@ class DownloadCropService:
     ) -> dict:
         import shutil as _shutil
 
-        from app_backend.services.download_crop.constants import IMG_EXTS
-        from app_backend.services.download_crop.image_pipeline import (
+        from app_backend.services.image_workflow.constants import IMG_EXTS
+        from app_backend.services.image_workflow.image_pipeline import (
             batch_convert_images_parallel,
         )
-        from app_backend.services.download_crop.url_utils import natural_sort_key
+        from app_backend.services.image_workflow.url_utils import natural_sort_key
 
         session = self._read_session(session_id)
         source_path = Path(source_dir.strip())
@@ -335,7 +335,7 @@ class DownloadCropService:
         candidates.sort(key=lambda item: natural_sort_key(item.name))
 
         # Giới hạn số file import — lazy stitch xử lý RAM nhưng convert vẫn tốn thời gian
-        MAX_IMPORT_FILES = 50000
+        MAX_IMPORT_FILES = 5000
         if len(candidates) > MAX_IMPORT_FILES:
             raise ValueError(
                 f"Thư mục chứa {len(candidates)} ảnh — vượt giới hạn {MAX_IMPORT_FILES} ảnh/lần import. "
@@ -514,19 +514,19 @@ class DownloadCropService:
         import time as _time
         from urllib.parse import urlparse as _urlparse
 
-        from app_backend.services.download_crop.browsers.stealth import run_browser_js
-        from app_backend.services.download_crop.constants import IMG_EXTS
-        from app_backend.services.download_crop.error_messages import (
+        from app_backend.services.image_workflow.browsers.stealth import run_browser_js
+        from app_backend.services.image_workflow.constants import IMG_EXTS
+        from app_backend.services.image_workflow.error_messages import (
             download_percent_for_image,
         )
-        from app_backend.services.download_crop.errors import HumanVerificationRequiredError
-        from app_backend.services.download_crop.image_fetch import (
+        from app_backend.services.image_workflow.errors import HumanVerificationRequiredError
+        from app_backend.services.image_workflow.image_fetch import (
             begin_image_capture,
             fetch_image_bytes,
             finish_image_capture,
         )
-        from app_backend.services.download_crop.url_utils import guess_slug_and_chapter
-        from app_backend.services.download_crop.verification import (
+        from app_backend.services.image_workflow.url_utils import guess_slug_and_chapter
+        from app_backend.services.image_workflow.verification import (
             detect_human_verification,
             wait_for_human_verification_if_needed,
         )
@@ -1067,10 +1067,10 @@ class DownloadCropService:
         ai_excluded: list[int],
         user_excluded: list[int],
     ) -> dict:
-        from app_backend.services.crop_ai_suggest import (
+        from app_backend.services.crop_suggest_service import (
             _compute_image_signature,
         )
-        from app_backend.services.crop_ai_suggest import record_user_feedback as _record
+        from app_backend.services.crop_suggest_service import record_user_feedback as _record
 
         session = self._read_session(session_id)
         downloaded_files = session.get("downloaded_files") or []
@@ -1088,7 +1088,7 @@ class DownloadCropService:
                 manifest_str.encode(), usedforsecurity=False
             ).hexdigest()[:12]
         else:
-            from app_backend.services.download_crop.image_pipeline import build_stitched_image
+            from app_backend.services.image_workflow.image_pipeline import build_stitched_image
 
             stitched = build_stitched_image(downloaded_files)
             image_signature = _compute_image_signature(stitched)

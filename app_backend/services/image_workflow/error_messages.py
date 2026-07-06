@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app_backend.services.download_crop.constants import VERIFICATION_TEXT_MARKERS
+from app_backend.services.image_workflow.constants import VERIFICATION_TEXT_MARKERS
 
 
 def sanitize_user_error_message(message: str) -> str:

@@ -6,9 +6,9 @@ import json
 import logging
 import time
 
-from app_backend.services.download_crop.browsers.stealth import run_browser_js
-from app_backend.services.download_crop.constants import VERIFICATION_TEXT_MARKERS
-from app_backend.services.download_crop.errors import HumanVerificationRequiredError
+from app_backend.services.image_workflow.browsers.stealth import run_browser_js
+from app_backend.services.image_workflow.constants import VERIFICATION_TEXT_MARKERS
+from app_backend.services.image_workflow.errors import HumanVerificationRequiredError
 
 logger = logging.getLogger("MKStudio.DownloadCrop.Verification")
 

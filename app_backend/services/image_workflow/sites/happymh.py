@@ -7,14 +7,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from app_backend.services.download_crop.errors import HumanVerificationRequiredError
-from app_backend.services.download_crop.sites._happymh_loop import (
+from app_backend.services.image_workflow.errors import HumanVerificationRequiredError
+from app_backend.services.image_workflow.sites._happymh_loop import (
     _ordered_packet_urls,
     adaptive_scroll,
     save_packet_images,
 )
-from app_backend.services.download_crop.sites._happymh_scan import detect_happymh_block
-from app_backend.services.download_crop.url_utils import (
+from app_backend.services.image_workflow.sites._happymh_scan import detect_happymh_block
+from app_backend.services.image_workflow.url_utils import (
     guess_slug_and_chapter,
     is_happymh_mangaread_url,
 )

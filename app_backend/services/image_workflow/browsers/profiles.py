@@ -10,11 +10,11 @@ from hashlib import sha1
 from pathlib import Path
 from urllib.parse import urlparse
 
-from app_backend.services.download_crop.constants import (
+from app_backend.services.image_workflow.constants import (
     DESKTOP_USER_AGENT,
     MOBILE_USER_AGENT,
 )
-from app_backend.services.download_crop.url_utils import is_happymh_mangaread_url
+from app_backend.services.image_workflow.url_utils import is_happymh_mangaread_url
 
 
 def browser_profile_for_url(url: str) -> dict:

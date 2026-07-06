@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 import time
 
-from app_backend.services.download_crop.browsers.cookies import reader_image_passes_filter
-from app_backend.services.download_crop.constants import VERIFICATION_TEXT_MARKERS
+from app_backend.services.image_workflow.browsers.cookies import reader_image_passes_filter
+from app_backend.services.image_workflow.constants import VERIFICATION_TEXT_MARKERS
 
 logger = logging.getLogger("MKStudio.DownloadCrop.HappyMH")
 

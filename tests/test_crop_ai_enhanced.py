@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PIL import Image
 
-from app_backend.services.crop_ai_suggest import (
+from app_backend.services.crop_suggest_service import (
     _compute_image_signature,
     _get_cache_key,
     detect_suspicious_sections,
@@ -180,7 +180,7 @@ def test_detect_suspicious_sections_normal_sections() -> None:
 
 
 def test_vision_cache_suggested_splits() -> None:
-    from app_backend.services.crop_ai_suggest import get_vision_cache, save_vision_cache
+    from app_backend.services.crop_suggest_service import get_vision_cache, save_vision_cache
 
     sig = "test-splits-sig-999"
     cuts = (100, 200, 300)

@@ -5,11 +5,11 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from app_backend.services.download_crop.browsers.cookies import apply_drission_cookie_header
-from app_backend.services.download_crop.browsers.profiles import (
+from app_backend.services.image_workflow.browsers.cookies import apply_drission_cookie_header
+from app_backend.services.image_workflow.browsers.profiles import (
     browser_profile_path_for_url,
 )
-from app_backend.services.download_crop.constants import MOBILE_USER_AGENT
+from app_backend.services.image_workflow.constants import MOBILE_USER_AGENT
 
 logger = logging.getLogger("MKStudio.DownloadCrop.Drission")
 

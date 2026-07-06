@@ -7,23 +7,23 @@ import shutil
 from pathlib import Path
 from typing import Any, Callable
 
-from app_backend.services.download_crop.browsers.cookies import env_cookie_header_for_url
-from app_backend.services.download_crop.browsers.drission_engine import (
+from app_backend.services.image_workflow.browsers.cookies import env_cookie_header_for_url
+from app_backend.services.image_workflow.browsers.drission_engine import (
     build_drission_page,
     close_drission_page,
 )
-from app_backend.services.download_crop.browsers.playwright_engine import (
+from app_backend.services.image_workflow.browsers.playwright_engine import (
     build_playwright_browser,
     close_browser_engine,
 )
-from app_backend.services.download_crop.browsers.profiles import browser_profile_for_url
-from app_backend.services.download_crop.error_messages import sanitize_user_error_message
-from app_backend.services.download_crop.errors import HumanVerificationRequiredError
-from app_backend.services.download_crop.sites import (
+from app_backend.services.image_workflow.browsers.profiles import browser_profile_for_url
+from app_backend.services.image_workflow.error_messages import sanitize_user_error_message
+from app_backend.services.image_workflow.errors import HumanVerificationRequiredError
+from app_backend.services.image_workflow.sites import (
     download_happymh_chapter,
     matches_happymh,
 )
-from app_backend.services.download_crop.url_utils import (
+from app_backend.services.image_workflow.url_utils import (
     increment_chapter_url,
     is_happymh_mangaread_url,
 )

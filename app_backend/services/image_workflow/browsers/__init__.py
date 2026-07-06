@@ -1,6 +1,6 @@
 """Browser engines for download tool: Playwright + DrissionPage."""
 
-from app_backend.services.download_crop.browsers.cookies import (
+from app_backend.services.image_workflow.browsers.cookies import (
     apply_browser_cookie_header,
     apply_drission_cookie_header,
     cookie_header_to_playwright_list,
@@ -9,12 +9,12 @@ from app_backend.services.download_crop.browsers.cookies import (
     reader_image_passes_filter,
     run_browser_js,
 )
-from app_backend.services.download_crop.browsers.drission_engine import (
+from app_backend.services.image_workflow.browsers.drission_engine import (
     DRISSION_AVAILABLE,
     build_drission_page,
     close_drission_page,
 )
-from app_backend.services.download_crop.browsers.playwright_engine import (
+from app_backend.services.image_workflow.browsers.playwright_engine import (
     PLAYWRIGHT_AVAILABLE,
     build_playwright_browser,
     build_playwright_cdp_browser,
@@ -23,11 +23,11 @@ from app_backend.services.download_crop.browsers.playwright_engine import (
     open_browser_page,
     open_browser_page_with_recovery,
 )
-from app_backend.services.download_crop.browsers.profiles import (
+from app_backend.services.image_workflow.browsers.profiles import (
     browser_profile_for_url,
     browser_profile_path_for_url,
 )
-from app_backend.services.download_crop.browsers.stealth import install_browser_stealth
+from app_backend.services.image_workflow.browsers.stealth import install_browser_stealth
 
 __all__ = [
     "DRISSION_AVAILABLE",

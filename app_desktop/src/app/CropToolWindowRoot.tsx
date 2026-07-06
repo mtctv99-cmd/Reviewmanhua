@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { getDesktopBridge } from "../api/client";
-import { CropModal } from "../features/downloadCrop/CropModal";
+import { CropModal } from "../features/cropEditor/CropModal";
 import type { DownloadCropLaunchOrigin } from "../features/downloadCrop/downloadCropShared";
 
 type CropToolWindowRootProps = {

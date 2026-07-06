@@ -4,9 +4,9 @@ import { createPortal } from "react-dom";
 import { fetchJson, getDesktopBridge } from "../../api/client";
 import { showToast } from "../../components/ui";
 import { SessionManager } from "../../services/SessionManager";
-import { CropImportFolderModal } from "./CropImportFolderModal";
-import { CropModal } from "./CropModal";
-import { CropResumeChoiceModal } from "./CropResumeChoiceModal";
+import { CropImportFolderModal } from "../cropEditor/CropImportFolderModal";
+import { CropModal } from "../cropEditor/CropModal";
+import { CropResumeChoiceModal } from "../cropEditor/CropResumeChoiceModal";
 import { DownloadModal } from "./DownloadModal";
 import type {
   CropSessionSummary,

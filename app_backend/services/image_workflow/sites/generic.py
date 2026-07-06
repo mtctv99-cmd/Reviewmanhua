@@ -9,23 +9,23 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urljoin, urlparse
 
-from app_backend.services.download_crop.browsers.playwright_engine import (
+from app_backend.services.image_workflow.browsers.playwright_engine import (
     open_browser_page_with_recovery,
 )
-from app_backend.services.download_crop.browsers.stealth import run_browser_js
-from app_backend.services.download_crop.constants import IMG_EXTS, NEXT_LABELS
-from app_backend.services.download_crop.error_messages import download_percent_for_image
-from app_backend.services.download_crop.errors import HumanVerificationRequiredError
-from app_backend.services.download_crop.image_fetch import (
+from app_backend.services.image_workflow.browsers.stealth import run_browser_js
+from app_backend.services.image_workflow.constants import IMG_EXTS, NEXT_LABELS
+from app_backend.services.image_workflow.error_messages import download_percent_for_image
+from app_backend.services.image_workflow.errors import HumanVerificationRequiredError
+from app_backend.services.image_workflow.image_fetch import (
     begin_image_capture,
     fetch_image_bytes,
     finish_image_capture,
 )
-from app_backend.services.download_crop.url_utils import (
+from app_backend.services.image_workflow.url_utils import (
     guess_slug_and_chapter,
     is_happymh_mangaread_url,
 )
-from app_backend.services.download_crop.verification import (
+from app_backend.services.image_workflow.verification import (
     detect_human_verification,
     wait_for_human_verification_if_needed,
 )

@@ -6,7 +6,7 @@ Tests crop suggestion algorithms.
 
 from PIL import Image
 
-from app_backend.services.crop_ai_suggest import (
+from app_backend.services.crop_suggest_service import (
     _default_max_section_px,
     _default_min_section_px,
     compute_row_means_gray,

@@ -657,7 +657,7 @@ export function usePipelineJobs({
       if (
         activeJobId &&
         frameEvent.job_id === activeJobId &&
-        (frameEvent.job_type === "pipeline.run-batch" || frameEvent.job_type === "pipeline.run-frame")
+        (frameEvent.job_type === "pipeline.run-batch" || frameEvent.job_type === "pipeline.run-frame" || frameEvent.job_type === "render.full")
       ) {
         applyJobResultLocally({
           id: frameEvent.job_id,
@@ -767,12 +767,12 @@ export function usePipelineJobs({
 
     setStatusText(buildJobStatusMessage(trackedJobEvent));
 
-    if (trackedJobEvent.type === "pipeline.run-batch" || trackedJobEvent.type === "pipeline.run-frame") {
+    if (trackedJobEvent.type === "pipeline.run-batch" || trackedJobEvent.type === "pipeline.run-frame" || trackedJobEvent.type === "render.full") {
       const appliedLocalPatch = applyProgressFrameResultLocally(trackedJobEvent);
       scheduleRefreshWhenProgressMayHaveMissedFrameResult(trackedJobEvent, appliedLocalPatch);
     }
 
-    if (trackedJobEvent.type === "pipeline.run-batch") {
+    if (trackedJobEvent.type === "pipeline.run-batch" || trackedJobEvent.type === "render.full") {
       const focusFrame = extractJobFocusFrame(trackedJobEvent);
       if (focusFrame !== null) {
         setFocusedProcessingFrame(focusFrame);

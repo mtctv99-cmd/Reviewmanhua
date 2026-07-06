@@ -401,7 +401,8 @@ class RenderVideoService:
                 old_segment_rel = str(sync_state.get("segment_path") or "")
                 old_segment_path = project_root / old_segment_rel if old_segment_rel else None
                 if (
-                    bool(sync_state.get("segment_valid"))
+                    not force_tts
+                    and bool(sync_state.get("segment_valid"))
                     and old_segment_path
                     and old_segment_path.is_file()
                 ):

@@ -234,6 +234,57 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     setRenderChoice,
   } = props;
 
+  const [renderChoiceStep, setRenderChoiceStep] = useState<"resume_or_fresh" | "fresh_step_choice" | null>(null);
+  const [pendingProfile, setPendingProfile] = useState<any>(null);
+
+  const handleResumeChoice = () => {
+    setRenderChoiceStep(null);
+    if (!pendingProfile) return;
+
+    const firstEmptyTextIndex = frames.findIndex(
+      (f) => !(f.text ?? "").trim() && !(f.pipeline_state?.narration_text ?? "").trim()
+    );
+
+    if (firstEmptyTextIndex !== -1) {
+      void queueFullRender({
+        forceText: false,
+        startFrameIndex: firstEmptyTextIndex,
+        profile: pendingProfile,
+      });
+    } else {
+      const anyStale = frames.some((f) => f.sync_status?.audio_stale);
+      const anyMissing = frames.some((f) => f.sync_status?.audio_missing || (f.text && !f.sync_status?.has_audio));
+      if (anyStale || anyMissing) {
+        void handleRenderVideo({ ...pendingProfile, force_tts: false } as any);
+      } else {
+        void handleRenderVideo(pendingProfile);
+      }
+    }
+  };
+
+  const handleFreshChoice = () => {
+    setRenderChoiceStep("fresh_step_choice");
+  };
+
+  const handleFreshFromText = () => {
+    setRenderChoiceStep(null);
+    if (!pendingProfile) return;
+    void queueFullRender({
+      forceText: true,
+      startFrameIndex: 0,
+      profile: pendingProfile,
+    });
+  };
+
+  const handleFreshFromTts = () => {
+    setRenderChoiceStep(null);
+    if (!pendingProfile) return;
+    void handleRenderVideo({
+      ...pendingProfile,
+      force_tts: true,
+    } as any);
+  };
+
   
 
   const runBatchFromChoice = (options: { continueReview?: boolean; force?: boolean; startFrameIndex?: number }) => {
@@ -247,6 +298,64 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     }
     void queueBatchRun(options);
   };
+  const detail = renderVideoJob?.detail;
+  const totalFrames = (detail && typeof detail === 'object' && 'text_total' in detail ? (detail as any).text_total : 0) || frames.length || 1;
+
+  let textPct = 0;
+  if (detail && typeof detail === 'object' && 'text_done' in detail) {
+    textPct = ((detail as any).text_done / totalFrames) * 100;
+  } else if (renderVideoJob?.pct !== undefined) {
+    textPct = (detail as any)?.phase === "text" ? renderVideoJob.pct : 100;
+  }
+  if (detail && typeof detail === 'object' && (detail as any).phase && (detail as any).phase !== "text" && (detail as any).phase !== "text_pipelined") {
+    textPct = 100;
+  }
+  textPct = Math.min(100, Math.max(0, textPct));
+
+  let ttsPct = 0;
+  if (detail && typeof detail === 'object' && (detail as any).phase === "tts") {
+    const reused = (detail as any).reused_existing ?? 0;
+    const gen = (detail as any).generated ?? 0;
+    const sk = (detail as any).skipped ?? 0;
+    ttsPct = ((reused + gen + sk) / totalFrames) * 100;
+  } else if (detail && typeof detail === 'object' && 'tts_done' in detail) {
+    ttsPct = ((detail as any).tts_done / totalFrames) * 100;
+  }
+  if (detail && typeof detail === 'object' && (detail as any).phase && !["text", "text_pipelined", "tts"].includes((detail as any).phase)) {
+    ttsPct = 100;
+  }
+  ttsPct = Math.min(100, Math.max(0, ttsPct));
+
+  let videoPct = 0;
+  if (detail && typeof detail === 'object' && (detail as any).phase === "render_segments") {
+    const curSeg = (detail as any).current ?? 0;
+    videoPct = (curSeg / totalFrames) * 100;
+  } else if (detail && typeof detail === 'object' && 'video_done' in detail) {
+    videoPct = ((detail as any).video_done / totalFrames) * 100;
+  }
+  if (detail && typeof detail === 'object' && (detail as any).phase && !["text", "text_pipelined", "tts", "render_segments"].includes((detail as any).phase)) {
+    videoPct = 100;
+  }
+  videoPct = Math.min(100, Math.max(0, videoPct));
+
+  let concatPct = 0;
+  if (detail && typeof detail === 'object') {
+    const ph = (detail as any).phase;
+    if (ph === "render_concat") {
+      concatPct = 30;
+    } else if (ph === "subtitle_gen") {
+      concatPct = 60;
+    } else if (ph === "post_processing") {
+      concatPct = 90;
+    } else if (ph === "completed") {
+      concatPct = 100;
+    }
+  }
+  if (renderVideoJob?.pct === 100) {
+    concatPct = 100;
+  }
+  concatPct = Math.min(100, Math.max(0, concatPct));
+
   const renderVideoDetailText = buildRenderVideoProgressDetailText(renderVideoJob?.detail);
 
   return (
@@ -270,140 +379,107 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         })}
         canRender={canRenderVideo}
         onRenderStarted={(profile) => {
-          // Check if there are any frames without text
-          const hasAnyEmptyText = frames.length === 0 || frames.some((f) => !(f.text ?? "").trim());
-
-          if (hasAnyEmptyText) {
-            // Trường hợp 1: Trống không / Thiếu text ở một số frame -> Tự chạy narra -> tts -> render
-            void queueFullRender({ forceText: true, startFrameIndex: 0, profile });
-            setShowRenderSettingsModal(false);
-            return;
-          }
-
-          // Tất cả frame đều có text. Bây giờ quét trạng thái audio/TTS.
-          const anyStale = frames.some((f) => f.sync_status?.audio_stale);
-          const anyMissing = frames.some((f) => f.sync_status?.audio_missing || (f.text && !f.sync_status?.has_audio));
-          const allMatching = frames.every((f) => f.sync_status?.has_audio && !f.sync_status?.audio_stale);
-
+          setPendingProfile(profile);
+          setRenderChoiceStep("resume_or_fresh");
           setShowRenderSettingsModal(false);
-
-          if (anyStale) {
-            setRenderChoice({ profile, type: "stale_audio" });
-          } else if (anyMissing) {
-            setRenderChoice({ profile, type: "missing_audio" });
-          } else if (allMatching) {
-            setRenderChoice({ profile, type: "all_audio_matching" });
-          } else {
-            // Fallback: cứ render tiếp bình thường
-            void handleRenderVideo(profile);
-          }
         }}
       />
 
-            <Modal
-        open={renderChoice !== null}
-        onClose={() => setRenderChoice(null)}
+      {/* Modal Step 1: Resume or Fresh Run */}
+      <Modal
+        open={renderChoiceStep === "resume_or_fresh"}
+        onClose={() => setRenderChoiceStep(null)}
         panelClassName="confirm-modal-panel"
-        ariaLabelledBy="render-choice-title"
+        ariaLabelledBy="render-choice-title-step1"
       >
         <div className="modal-header">
-          <h2 id="render-choice-title">
-            {renderChoice?.type === "stale_audio" && "Audio không khớp văn bản"}
-            {renderChoice?.type === "missing_audio" && "Dự án thiếu âm thanh"}
-            {renderChoice?.type === "all_audio_matching" && "Xác nhận Render"}
+          <h2 id="render-choice-title-step1">
+            Lựa chọn chế độ dựng Video
           </h2>
           <button
             type="button"
             className="close-btn modal-close"
-            onClick={() => setRenderChoice(null)}
+            onClick={() => setRenderChoiceStep(null)}
             aria-label="Đóng"
           >
             <X size={iconSize.md} weight={iconWeight.regular} />
           </button>
         </div>
         <div className="modal-body">
-          <p className="confirm-modal-message">
-            {renderChoice?.type === "stale_audio" &&
-              "Một số khung hình có văn bản đã thay đổi nhưng âm thanh chưa được cập nhật. Bạn có muốn tạo lại âm thanh (TTS) cho các khung hình này không?"}
-            {renderChoice?.type === "missing_audio" &&
-              "Dự án này đã có âm thanh ở một số khung hình, nhưng một số khung hình khác vẫn chưa có âm thanh. Bạn có muốn tạo tiếp các phần âm thanh còn thiếu để render không?"}
-            {renderChoice?.type === "all_audio_matching" &&
-              "Tất cả các khung hình đã có đầy đủ âm thanh trùng khớp với văn bản. Bạn muốn render video ngay hay muốn tạo lại toàn bộ âm thanh (TTS) từ đầu?"}
+          <p className="confirm-modal-message" style={{ lineHeight: "1.6" }}>
+            Dự án này đã có một số dữ liệu kịch bản (Text) hoặc âm thanh (TTS). 
+            <br />
+            Bạn muốn <strong>Chạy tiếp (Resume)</strong> phần còn thiếu hay muốn <strong>Chạy mới hoàn toàn (Fresh Run)</strong> từ đầu?
           </p>
         </div>
-        <div className="modal-footer">
-          <Button variant="ghost" onClick={() => setRenderChoice(null)}>
+        <div className="modal-footer" style={{ display: "flex", flexDirection: "column", gap: "8px", width: "100%", marginTop: "16px" }}>
+          <Button
+            variant="primary"
+            style={{ width: "100%", justifyContent: "center" }}
+            onClick={handleResumeChoice}
+          >
+            Chạy tiếp (Resume)
+          </Button>
+          <Button
+            variant="secondary"
+            style={{ width: "100%", justifyContent: "center" }}
+            onClick={handleFreshChoice}
+          >
+            Chạy mới (Fresh Run)
+          </Button>
+          <Button variant="ghost" style={{ width: "100%", justifyContent: "center" }} onClick={() => setRenderChoiceStep(null)}>
             Hủy
           </Button>
-          
-          {renderChoice?.type === "stale_audio" && (
-            <>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  if (renderChoice) void handleRenderVideo({ ...renderChoice.profile, force_tts: true } as any);
-                  setRenderChoice(null);
-                }}
-              >
-                Tạo lại toàn bộ
-              </Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  if (renderChoice) void handleRenderVideo(renderChoice.profile as any); // Chỉ tạo các khung bị stale/thiếu
-                  setRenderChoice(null);
-                }}
-              >
-                Tạo lại âm thanh bị lệch
-              </Button>
-            </>
-          )}
+        </div>
+      </Modal>
 
-          {renderChoice?.type === "missing_audio" && (
-            <>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  if (renderChoice) void handleRenderVideo({ ...renderChoice.profile, force_tts: true } as any); // Tạo lại toàn bộ
-                  setRenderChoice(null);
-                }}
-              >
-                Tạo lại toàn bộ từ đầu
-              </Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  if (renderChoice) void handleRenderVideo(renderChoice.profile as any); // Chỉ tạo phần thiếu
-                  setRenderChoice(null);
-                }}
-              >
-                Tạo tiếp và Render
-              </Button>
-            </>
-          )}
-
-          {renderChoice?.type === "all_audio_matching" && (
-            <>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  if (renderChoice) void handleRenderVideo({ ...renderChoice.profile, force_tts: true } as any); // Tạo lại toàn bộ
-                  setRenderChoice(null);
-                }}
-              >
-                Tạo lại toàn bộ
-              </Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  if (renderChoice) void handleRenderVideo(renderChoice.profile as any); // Render luôn
-                  setRenderChoice(null);
-                }}
-              >
-                Render luôn
-              </Button>
-            </>
-          )}
+      {/* Modal Step 2: Fresh Run Step Choice */}
+      <Modal
+        open={renderChoiceStep === "fresh_step_choice"}
+        onClose={() => setRenderChoiceStep("resume_or_fresh")}
+        panelClassName="confirm-modal-panel"
+        ariaLabelledBy="render-choice-title-step2"
+      >
+        <div className="modal-header">
+          <h2 id="render-choice-title-step2">
+            Chạy mới dự án
+          </h2>
+          <button
+            type="button"
+            className="close-btn modal-close"
+            onClick={() => setRenderChoiceStep("resume_or_fresh")}
+            aria-label="Quay lại"
+          >
+            <X size={iconSize.md} weight={iconWeight.regular} />
+          </button>
+        </div>
+        <div className="modal-body">
+          <p className="confirm-modal-message" style={{ lineHeight: "1.6" }}>
+            Bạn muốn chạy mới dự án bắt đầu từ khâu nào?
+            <br />
+            <strong>A. Tạo kịch bản AI (Text):</strong> Sẽ viết lại toàn bộ lời thoại/lời kể từ đầu.
+            <br />
+            <strong>B. Tạo âm thanh (TTS):</strong> Giữ nguyên văn bản hiện tại, chỉ làm mới giọng đọc và dựng lại video.
+          </p>
+        </div>
+        <div className="modal-footer" style={{ display: "flex", flexDirection: "column", gap: "8px", width: "100%", marginTop: "16px" }}>
+          <Button
+            variant="primary"
+            style={{ width: "100%", justifyContent: "center" }}
+            onClick={handleFreshFromText}
+          >
+            Bắt đầu từ Text (Tạo kịch bản AI)
+          </Button>
+          <Button
+            variant="secondary"
+            style={{ width: "100%", justifyContent: "center" }}
+            onClick={handleFreshFromTts}
+          >
+            Bắt đầu từ TTS (Giữ kịch bản)
+          </Button>
+          <Button variant="ghost" style={{ width: "100%", justifyContent: "center" }} onClick={() => setRenderChoiceStep("resume_or_fresh")}>
+            Quay lại
+          </Button>
         </div>
       </Modal>
 
@@ -435,14 +511,61 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
               {renderVideoDetailText}
             </p>
           ) : null}
-          <progress
-            className="render-video-progress-bar"
-            max={100}
-            value={renderVideoJob?.pct ?? 0}
-            aria-valuenow={renderVideoJob?.pct ?? 0}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          />
+          <div className="render-mini-progress-bars" style={{ display: "flex", flexDirection: "column", gap: "12px", margin: "20px 0", padding: "0 4px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "13px" }}>
+                <span>1. Tạo lời dẫn (Text)</span>
+                <span>{Math.round(textPct)}%</span>
+              </div>
+              <progress
+                className="render-video-progress-bar-mini"
+                style={{ width: "100%", height: "8px", borderRadius: "4px", overflow: "hidden" }}
+                max={100}
+                value={textPct}
+              />
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "13px" }}>
+                <span>2. Chuyển giọng đọc (TTS)</span>
+                <span>{Math.round(ttsPct)}%</span>
+              </div>
+              <progress
+                className="render-video-progress-bar-mini"
+                style={{ width: "100%", height: "8px", borderRadius: "4px", overflow: "hidden" }}
+                max={100}
+                value={ttsPct}
+              />
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "13px" }}>
+                <span>3. Dựng phân đoạn (Video)</span>
+                <span>{Math.round(videoPct)}%</span>
+              </div>
+              <progress
+                className="render-video-progress-bar-mini"
+                style={{ width: "100%", height: "8px", borderRadius: "4px", overflow: "hidden" }}
+                max={100}
+                value={videoPct}
+              />
+            </div>
+
+            <hr style={{ border: "none", borderTop: "1px solid rgba(255, 255, 255, 0.15)", margin: "10px 0" }} />
+
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: "bold", fontSize: "14px" }}>
+                <span>4. Ghép nối & Hậu kỳ (Final Video)</span>
+                <span>{Math.round(concatPct)}%</span>
+              </div>
+              <progress
+                className="render-video-progress-bar"
+                style={{ width: "100%", height: "14px", borderRadius: "7px", overflow: "hidden" }}
+                max={100}
+                value={concatPct}
+              />
+            </div>
+          </div>
           <div className="render-video-progress-footer" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "12px" }}>
             <p className="render-video-progress-pct" style={{ margin: 0 }}>{Math.round(renderVideoJob?.pct ?? 0)}%</p>
             {handleCancelActiveJob && (renderVideoJob?.pct ?? 0) < 100 && !renderVideoJob?.error && (

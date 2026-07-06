@@ -295,10 +295,8 @@ def _build_segment_blur_contain(
     total_dur_f = dur_f + silence_f
 
     # Đo kích thước ảnh gốc
-    iw, ih = _ffprobe_image_dimensions(ffprobe_bin, image_path)
-    if ih > 1600:
-        iw = int(round(iw * 1600.0 / ih))
-        ih = 1600
+    raw_iw, raw_ih = _ffprobe_image_dimensions(ffprobe_bin, image_path)
+    iw, ih = raw_iw, raw_ih
     fit_w, fit_h = _contain_fit_dimensions(iw, ih, out_w, out_h)
 
     # Tính toán kích thước zoompan động để tránh giật hình (jitter)
@@ -356,17 +354,33 @@ def _build_segment_blur_contain(
         scene_cy = max(0.0, min(1.0, scene_cy))
         zoom_per_frame = (ZOOM_DELTA_PER_SECOND * zoom_speed) / float(fps)
 
-        # Luôn bắt đầu zoom từ 1.0 (base_zoom = 1.0) để tránh lỗi giật frame đầu tiên của FFmpeg
-        # Có độ trễ 20% thời gian đầu (giữ yên hình ảnh 0.2 giây) trước khi zoom
-        z_expr = f"min(1.000000+{zoom_per_frame:.6f}*max(0,on-0.2*{fps}),{zoom_cap:.6f})"
+        base_zoom = max(1.0, float(raw_ih) / 1600.0)
+        zoom_cap_adj = base_zoom + zoom_delta_max
+        fast_sec = 0.4
+        fast_frames = max(1, int(fast_sec * fps))
+        N = fast_frames
+        N3 = N * N * N
+
+        # Zoom mượt transition: N frame đầu zoom nhanh từ 1.0 lên base_zoom. Sau đó zoom chậm.
+        z_expr = (
+            f"min(if(lt(on,{N}),"
+            f"1.0+({base_zoom:.6f}-1.0)*(on*on*(3*{N}-2*on)/{N3:.6f}),"
+            f"{base_zoom:.6f}+{zoom_per_frame:.6f}*(on-{N})),"
+            f"{zoom_cap_adj:.6f})"
+        )
+        x_expr = f"min(max(0,iw*{scene_cx:.6f}-iw/(2*({z_expr}))),iw-iw/({z_expr}))"
+        y_expr = f"min(max(0,ih*{scene_cy:.6f}-ih/(2*({z_expr}))),ih-ih/({z_expr}))"
+
+        dynamic_upscale_h = int(round(dynamic_upscale_w * out_h / out_w)) // 2 * 2
         scene_chain = (
             f"[scene]fps={fps},format=rgb24[scene0];"
-            f"[scene0]scale={dynamic_upscale_w}:-2[scene_hi];"
+            f"[scene0]scale={dynamic_upscale_w}:{dynamic_upscale_h}[scene_hi];"
             f"[scene_hi]zoompan=z='{z_expr}':"
-            f"x='min(max(0,iw*{scene_cx:.6f}-iw/(2*zoom)),iw-iw/zoom)':"
-            f"y='min(max(0,ih*{scene_cy:.6f}-ih/(2*zoom)),ih-ih/zoom)':"
-            f"d=1:s={out_w}x{out_h}:fps={fps}[fgz];"
-            f"[fgz]trim=duration={total_dur_f:.6f},setpts=PTS-STARTPTS,format=yuv420p,setsar=1[vout];"
+            f"x='{x_expr}':"
+            f"y='{y_expr}':"
+            f"d=1:s={dynamic_upscale_w}x{dynamic_upscale_h}:fps={fps}[fgz];"
+            f"[fgz]scale={out_w}:{out_h}:flags=bicubic,format=yuv420p[fgz_scaled];"
+            f"[fgz_scaled]trim=duration={total_dur_f:.6f},setpts=PTS-STARTPTS,setsar=1[vout];"
         )
 
     audio_chain = (

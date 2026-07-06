@@ -398,6 +398,24 @@ class JobManager:
             # workers occasionally hand us a dict / number / None when their
             # progress event is malformed; coerce here so the SSE payload
             # never breaks ``message.toLowerCase()`` on the frontend.
+            if detail is None:
+                detail = {}
+            if isinstance(detail, dict):
+                try:
+                    frames = self._project_service.list_frames()
+                    total = len(frames)
+                    text_done = sum(1 for f in frames if (f.get("text") or "").strip())
+                    tts_done = sum(1 for f in frames if f.get("sync_status", {}).get("has_audio") and not f.get("sync_status", {}).get("audio_stale"))
+                    video_done = sum(1 for f in frames if f.get("sync_status", {}).get("segment_valid"))
+                    detail["text_done"] = text_done
+                    detail["text_total"] = total
+                    detail["tts_done"] = tts_done
+                    detail["tts_total"] = total
+                    detail["video_done"] = video_done
+                    detail["video_total"] = total
+                except Exception as exc:
+                    self._logger.warning("Enrich progress fail: %s", exc)
+
             job.message = msg if isinstance(msg, str) else "" if msg is None else str(msg)
             job.progress = val
             job.progress_detail = detail
@@ -549,6 +567,9 @@ class JobManager:
             await self._mark_running(job, "Render video…")
             job.progress = 0
             await self._publish(job)
+            if bool(job.payload.get("force_tts", False)):
+                if hasattr(self._project_service, "clear_generated_tts_and_video"):
+                    self._project_service.clear_generated_tts_and_video()
             result = await self._render_video_service.run(
                 on_progress=self._make_progress_callback(job),
                 cancel_check=lambda: self._is_job_cancelled(job.id),
@@ -591,7 +612,7 @@ class JobManager:
                 on_progress=self._make_progress_callback(job),
                 cancel_check=lambda: self._is_job_cancelled(job.id),
                 job_id=job.id,
-                prefetch_tts=True,
+                pipelined_render=True,
             )
             if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "cancelled":
                 await self._mark_cancelled(

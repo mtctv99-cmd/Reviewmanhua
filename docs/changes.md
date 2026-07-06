@@ -1775,3 +1775,25 @@ eeds_review=True, score below threshold
 - Thêm context `STORY ART & LORE DÙNG CHUNG` gọn trong `CharacterBible` để tái dùng tài liệu bộ truyện theo `story_id`.
 - Detector nhận tối đa 3 lore docs ngắn để nhận diện bối cảnh/mỹ thuật ổn định hơn mà không làm prompt quá nặng.
 - Writer nhận tối đa 5 lore docs ngắn để giữ đúng phong cách/lore khi nhiều project cùng dùng một bộ truyện.
+
+## 2026-07-06 — Nâng cấp tối ưu hóa luồng Render Full (Full Run) gối đầu song song
+
+- Kích hoạt cơ chế **gối đầu thực sự (Pipelined Render)** cho nút **Render Full**: AI Text viết xong frame nào lập tức kích hoạt TTS và dựng segment video frame đó ngay trong background song song, không chờ đợi kết thúc toàn bộ batch kịch bản.
+- Chia nhỏ hiển thị tiến trình (Progress bar) trên giao diện Render Studio thành 4 thanh riêng biệt: 3 thanh nhỏ thể hiện chi tiết tiến độ **Tạo lời dẫn (Text)**, **Chuyển giọng đọc (TTS)**, **Dựng phân đoạn (Video)**, và 1 thanh lớn thể hiện tiến độ **Ghép nối & Hậu kỳ cuối cùng**.
+- Tự động hóa việc đếm và cập nhật số lượng frame đã hoàn thành của mỗi bước (text, tts, video) gửi về UI qua EventStream giúp giao diện hiển thị 100% chính xác thời gian thực.
+
+## 2026-07-06 — Thiết kế lại popup/hộp thoại Lựa chọn chế độ Render Studio
+
+- Thay thế modal cảnh báo cũ của Render Studio bằng hộp thoại phân bước (2 bước) trực quan và linh hoạt:
+  - **Bước 1 (Chạy tiếp vs Chạy mới):** Hỏi người dùng muốn **Chạy tiếp (Resume)** các kịch bản/audio còn thiếu hay muốn **Chạy mới (Fresh Run)** từ đầu.
+  - **Bước 2 (Khi chọn Chạy mới):** Cho phép người dùng chọn bắt đầu làm mới kịch bản từ khâu **Tạo kịch bản AI (Text)** (xóa làm lại toàn bộ) hoặc khâu **Tạo âm thanh (TTS)** (bảo lưu text hiện tại, chỉ làm lại giọng đọc và video).
+
+## 2026-07-06 — Sửa lỗi giao diện và đồng bộ dữ liệu Render Studio
+
+- **Căn chỉnh lại layout popup:** Chuyển các nút bấm ở Bước 1 và Bước 2 sang dạng cột đứng (flexDirection: column) để hiển thị đầy đủ, không bị tràn hay xuống dòng lỗi ở các nút dài như "Bắt đầu từ TTS (Giữ kịch bản)".
+- **Tạo mới TTS 100%:** Sửa logic trong `RenderVideoService` để khi bật `force_tts` thì toàn bộ các video segment cũ cũng sẽ bị bỏ qua (không tái sử dụng) nhằm đảm bảo video segment được dựng mới 100% bằng file audio TTS mới tạo.
+- **Đồng bộ Text kịch bản thời gian thực:** Sửa điều kiện nhận EventStream trong `usePipelineJobs.ts` để cập nhật trực tiếp `narration_text` lên các ô soạn thảo của khung hình (Frame text) ngay khi luồng con AI của `render.full` đang chạy.
+
+## 2026-07-06 — Sửa lỗi deep merge khi xóa TTS/Video
+
+- **Khắc phục lỗi ghi đè dữ liệu rỗng:** Sửa hàm clear_generated_frame_texts và clear_generated_tts_and_video để gán giá trị của 	ts và sync thành None thay vì {}. Cách này giúp vô hiệu hóa cơ chế _deep_merge tự động giữ lại thông tin cũ của backend, đảm bảo thông tin file âm thanh và video segment cũ được xóa sạch 100% khi chạy mới.

@@ -75,10 +75,11 @@ class MultiAgentPipelineV4:
         job_id: str = "",
         on_progress: OnProgressCallback | None = None,
         persist_callback: Callable[[FrameResult], None] | None = None,
-        prefetch_tts: bool = False,
+        pipelined_render: bool = False,
     ) -> list[FrameResult]:
         total = len(frames)
         logger.info("pipeline_v4.run starting frames=%d force=%s", total, force)
+        pipelined_tasks = []
 
         # 1. Load Story ID & Character Bible
         story_id = None
@@ -201,7 +202,7 @@ class MultiAgentPipelineV4:
                 on_progress(
                     "running",
                     int((ordinal - 1) / max(total, 1) * 100),
-                    {"frame_index": frame.index, "stage": "v4.detector"},
+                    {"frame_index": frame.index, "stage": "v4.detector", "phase": "text"},
                 )
 
             processed_ocr = _ocr_text(frame)
@@ -320,18 +321,22 @@ class MultiAgentPipelineV4:
                         ],
                     )
             history_frames = (history_frames + [frame])[-1:]
-            if prefetch_tts:
-                asyncio.create_task(self._prefetch_tts_for_frame(frame.index))
+            if pipelined_render:
+                task = asyncio.create_task(self._process_tts_and_segment_for_frame(frame.index, on_progress))
+                pipelined_tasks.append(task)
+
             if on_progress:
                 on_progress(
                     "running",
                     int(ordinal / max(total, 1) * 100),
-                    {"frame_index": frame.index, "stage": "v4.done"},
+                    {"frame_index": frame.index, "stage": "v4.done", "phase": "text"},
                 )
 
+        if pipelined_tasks:
+            await asyncio.gather(*pipelined_tasks, return_exceptions=True)
         return results
 
-    async def _prefetch_tts_for_frame(self, frame_index: int) -> None:
+    async def _process_tts_and_segment_for_frame(self, frame_index: int, on_progress: OnProgressCallback | None = None) -> None:
         try:
             from pathlib import Path
             from app_backend.services.service_container import ServiceContainer
@@ -344,7 +349,6 @@ class MultiAgentPipelineV4:
                 _infer_auto_zoom_center,
             )
             from app_backend.services.frame_sync import compute_frame_sync
-            from app_backend.bootstrap import CONFIG
 
             container = ServiceContainer.get_instance()
             project_service = container.project_service
@@ -362,13 +366,12 @@ class MultiAgentPipelineV4:
 
             if engine == "vbee":
                 from app_backend.services.vbee_tts_client import DEFAULT_VBEE_VOICE_CODE
-
                 voice_id = voice_id or DEFAULT_VBEE_VOICE_CODE
 
             if not voice_id and engine != "google":
                 return
 
-            # 1. Sinh TTS gối đầu
+            # 1. Sinh TTS
             audio_rel = None
             async for tts_res in tts_service.run_stream(
                 mode="per_frame",
@@ -379,7 +382,6 @@ class MultiAgentPipelineV4:
                 if isinstance(tts_res, dict) and tts_res.get("frame_index") == frame_index:
                     audio_rel = tts_res.get("audio_path")
 
-            # 2. Lấy đường dẫn file âm thanh vừa tạo
             project_file = project_service.manager.file_path
             project_root = Path(project_file).resolve().parent if project_file else None
             if not project_root:
@@ -397,15 +399,15 @@ class MultiAgentPipelineV4:
             if not audio_path.is_file():
                 return
 
-            # 3. Resolve đường dẫn ảnh và video
-            batch_dir = project_root / "batch_images"
+            # 2. Render Segment
+            batch_dir = project_root / "render_work" / "batch_pipelined"
+            batch_dir.mkdir(parents=True, exist_ok=True)
             img_path = container.render_video_service._resolve_frame_image_path(fr, batch_dir)
             if not img_path:
                 return
 
             video_path = container.render_video_service._resolve_frame_video_path(fr)
 
-            # 4. Đọc các tham số render từ profile
             audio_block = profile.get("audio") or {}
             frame_silence_seconds = float(audio_block.get("frame_silence_seconds") or 0.0)
             anim_block = profile.get("animation") or {}
@@ -438,30 +440,26 @@ class MultiAgentPipelineV4:
                     zoom_center = _infer_auto_zoom_center(img_path)
 
             ffmpeg_bin = resolve_ffmpeg_bin()
-            seg_dir = project_root / "render_segments"
-            seg_dir.mkdir(parents=True, exist_ok=True)
-            seg_path = seg_dir / f"segment_{frame_index:05d}.mp4"
+            seg_path = project_root / "render_work" / f"seg_{frame_index:05d}.mp4"
 
             render_hash = render_settings_hash(fr, profile)
 
-            _build_segment_blur_contain(
+            await asyncio.to_thread(
+                _build_segment_blur_contain,
                 ffmpeg_bin,
                 img_path,
                 audio_path,
                 seg_path,
+                zoom_center,
+                frame_silence_seconds,
+                fps,
+                blur_luma,
+                blur_chroma,
+                zoom_delta_max,
+                zoom_speed,
+                video_path,
                 out_w,
                 out_h,
-                frame_silence_seconds=frame_silence_seconds,
-                zoom_center=zoom_center,
-                video_source_path=video_path,
-                auto_zoom_enabled=auto_zoom_enabled and not draft_mode,
-                fps=fps,
-                blur_luma=blur_luma,
-                blur_chroma=blur_chroma,
-                zoom_delta_max=zoom_delta_max,
-                zoom_speed=zoom_speed,
-                aspect_ratio=ratio,
-                draft_mode=draft_mode,
             )
 
             rel_seg_path = str(seg_path.relative_to(project_root)).replace("\\", "/")
@@ -482,7 +480,10 @@ class MultiAgentPipelineV4:
                 emit_change=False,
             )
             project_service.manager.save_project()
+            
+            if on_progress:
+                on_progress("Đang dựng phân đoạn gối đầu...", 0, {"phase": "text_pipelined"})
         except Exception as exc:
             logger.warning(
-                "pipeline_v4.prefetch_tts_and_segment_error frame=%d: %s", frame_index, exc
+                "pipeline_v4.process_tts_and_segment_error frame=%d: %s", frame_index, exc
             )

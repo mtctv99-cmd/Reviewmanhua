@@ -226,8 +226,8 @@ def test_segment_builder_zoom_applies_to_full_video_canvas(monkeypatch, tmp_path
     filt = captured["args"][captured["args"].index("-filter_complex") + 1]
     assert "[bg2][fgs]overlay=x=(W-w)/2:y=(H-h)/2,setsar=1[scene];" in filt
     assert "[scene]fps=30,format=rgb24[scene0];" in filt
-    assert "s=1280x720:fps=30" in filt
-    assert "min(1.000000+0.000500*max(0,on-0.2*30),1.180000)" in filt
+    assert "s=8000x4500:fps=30" in filt
+    assert "min(if(lt(on,12)" in filt
     assert "s=360x720" not in filt
 
 
@@ -265,3 +265,45 @@ def test_resolve_frame_image_path_center_crops_tall_images(tmp_path, monkeypatch
         w, h = cropped_im.size
         assert w == 1000
         assert h == 1600
+
+def test_segment_builder_crop_above_1600(monkeypatch, tmp_path):
+    captured = {}
+
+    monkeypatch.setattr(
+        "app_backend.services.ffmpeg_builder.resolve_ffprobe_bin", lambda: "ffprobe"
+    )
+    monkeypatch.setattr(
+        "app_backend.services.ffmpeg_builder._ffprobe_duration_seconds",
+        lambda _ffprobe, _path: 2.0,
+    )
+    monkeypatch.setattr(
+        "app_backend.services.ffmpeg_builder._ffprobe_image_dimensions",
+        lambda _ffprobe, _path: (1000, 2000),
+    )
+    monkeypatch.setattr(
+        "app_backend.services.ffmpeg_builder.video_encode_cli_args",
+        lambda _ffmpeg: ["-c:v", "libx264"],
+    )
+
+    def fake_run(args, _ffmpeg):
+        captured["args"] = args
+
+    monkeypatch.setattr(
+        "app_backend.services.ffmpeg_builder._run_ffmpeg_with_cpu_fallback",
+        fake_run,
+    )
+
+    _build_segment_blur_contain(
+        "ffmpeg",
+        tmp_path / "image.jpg",
+        tmp_path / "voice.mp3",
+        tmp_path / "out.mp4",
+        (0.5, 0.5),
+        0.0,
+    )
+
+    filt = captured["args"][captured["args"].index("-filter_complex") + 1]
+    assert "[scene]fps=30,format=rgb24[scene0];" in filt
+    assert "s=8000x4500:fps=30" in filt
+    assert "1.250000" in filt
+    assert "s=360x720" not in filt

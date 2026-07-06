@@ -389,6 +389,37 @@ class ProjectService:
                 "caption": "",
                 "narration_text": "",
                 "needs_review": False,
+                "tts": None,
+                "sync": None,
+            }
+            if cleared_state != state:
+                self.manager.update_frame_pipeline_state(
+                    row_index,
+                    cleared_state,
+                    record_history=False,
+                    emit_change=False,
+                )
+                changed = True
+        if changed:
+            self.manager._save_state()
+            self.manager.data_changed.emit()
+            self._autosave_current_project()
+
+    def clear_generated_tts_and_video(self) -> None:
+        rows = list(self.manager.get_project_data())
+        if not rows:
+            return
+        changed = False
+        for row_index in range(len(rows)):
+            state = self.manager.get_frame_pipeline_state_by_row(row_index)
+            cleared_state = {
+                **state,
+                "status": "",
+                "stage": "",
+                "error": "",
+                "needs_review": False,
+                "tts": None,
+                "sync": None,
             }
             if cleared_state != state:
                 self.manager.update_frame_pipeline_state(

@@ -66,7 +66,7 @@ class NarrationPipelineService:
         cancel_check: Any | None,
         job_id: str | None,
         on_progress: Any | None = None,
-        prefetch_tts: bool = False,
+        pipelined_render: bool = False,
     ) -> dict:
         full_rerun_from_start = force and start_frame_index == 0
         if full_rerun_from_start and hasattr(self._project_service, "clear_generated_frame_texts"):
@@ -119,7 +119,7 @@ class NarrationPipelineService:
             job_id=job_id or "",
             on_progress=on_progress,
             persist_callback=_persist,
-            prefetch_tts=prefetch_tts,
+            pipelined_render=pipelined_render,
         )
         narrations = [r.narration_text for r in results]
         cancelled = bool(cancel_check and cancel_check())
@@ -179,7 +179,7 @@ class NarrationPipelineService:
         start_frame_index: int = 0,
         continue_review: bool = False,
         job_id: str | None = None,
-        prefetch_tts: bool = False,
+        pipelined_render: bool = False,
     ) -> dict:
         frames = self._get_frames(start_frame_index)
         if not frames:
@@ -193,7 +193,7 @@ class NarrationPipelineService:
             cancel_check=cancel_check,
             job_id=job_id,
             on_progress=on_progress,
-            prefetch_tts=prefetch_tts,
+            pipelined_render=pipelined_render,
         )
 
     async def run_frame(
@@ -204,7 +204,7 @@ class NarrationPipelineService:
         on_progress: Any | None = None,
         cancel_check: Any | None = None,
         job_id: str | None = None,
-        prefetch_tts: bool = False,
+        pipelined_render: bool = False,
     ) -> dict:
         frames = self._get_frames(0)
         frame = next((f for f in frames if int(f.get("index", -1)) == frame_index), None)
@@ -221,5 +221,5 @@ class NarrationPipelineService:
             cancel_check=cancel_check,
             job_id=job_id,
             on_progress=on_progress,
-            prefetch_tts=prefetch_tts,
+            pipelined_render=pipelined_render,
         )

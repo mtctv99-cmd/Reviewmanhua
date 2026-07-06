@@ -20,6 +20,9 @@ from app_backend.narration.visual_history import (
     truncate_visual_history,
 )
 
+_TEXT_TIMEOUT = 60  # seconds per text generation call (detector + writer)
+logger = logging.getLogger("MKStudio.Narration.V4.Pipeline")
+
 
 OnProgressCallback = Callable[[str, int, dict[str, Any] | None], None]
 

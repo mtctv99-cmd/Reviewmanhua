@@ -544,10 +544,12 @@ type ToolBrowserWindowOptions = {
   minWidth?: number;
   minHeight?: number;
   backgroundColor?: string;
+  nativeFrame?: boolean;
 };
 
 function createToolBrowserWindow(options: ToolBrowserWindowOptions): BrowserWindow {
   const appIcon = resolveAppIconPath();
+  const nativeFrame = options.nativeFrame === true;
   return new BrowserWindow({
     title: options.title,
     width: options.width,
@@ -555,13 +557,17 @@ function createToolBrowserWindow(options: ToolBrowserWindowOptions): BrowserWind
     minWidth: options.minWidth ?? 400,
     minHeight: options.minHeight ?? 300,
     show: false,
-    frame: false,
-    titleBarStyle: "hidden",
-    titleBarOverlay: {
-      color: THEME_BG.dark,
-      symbolColor: "#ffffff",
-      height: 32,
-    },
+    frame: nativeFrame,
+    ...(nativeFrame
+      ? {}
+      : {
+          titleBarStyle: "hidden" as const,
+          titleBarOverlay: {
+            color: THEME_BG.dark,
+            symbolColor: "#ffffff",
+            height: 32,
+          },
+        }),
     transparent: false,
     backgroundColor: options.backgroundColor ?? THEME_BG.dark,
     ...(appIcon ? { icon: appIcon } : {}),
@@ -691,6 +697,7 @@ ipcMain.handle(
       height: 780,
       minWidth: 520,
       minHeight: 400,
+      nativeFrame: true,
     });
 
     setupToolWindowChrome(downloadToolWindow);
@@ -714,6 +721,7 @@ ipcMain.handle("system:open-merge-tool-window", async () => {
     height: 540,
     minWidth: 480,
     minHeight: 360,
+    nativeFrame: true,
   });
   setupToolWindowChrome(mergeToolWindow);
   mergeToolWindow.on("closed", () => { mergeToolWindow = null; });

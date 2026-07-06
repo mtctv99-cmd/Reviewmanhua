@@ -34,7 +34,9 @@ export function DownloadToolWindowRoot({ launchOrigin }: DownloadToolWindowRootP
         window.close();
       }}
       onSavedDownloadsOnly={() => {
+        void desktop?.notifyMainWindow({ type: "open-editor" });
         void desktop?.notifyMainWindow({ type: "workflow-finished" });
+        window.close();
       }}
     />
   );

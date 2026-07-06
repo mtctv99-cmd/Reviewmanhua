@@ -1,9 +1,9 @@
 import { useEffect, useState, useCallback } from "react";
-import { X, Plus, Trash, VideoCamera } from "@phosphor-icons/react";
+import { Plus, Trash, VideoCamera } from "@phosphor-icons/react";
 import { Button, Spinner, showToast } from "../components/ui";
 import { fetchJson, requireDesktopBridge } from "../api/client";
 import type { ApiResponse } from "../api/types";
-import { iconSize, iconWeight } from "../components/ui";
+import { iconWeight } from "../components/ui";
 
 interface JobResponse {
   id: string;
@@ -101,13 +101,10 @@ export function MergeToolWindowRoot() {
   return (
     <div className="modal-content modern-popup download-crop-modal download-crop-modal--tool download-crop-modal--standalone-window">
       <div className="download-crop-shell download-crop-shell--dense" style={{ padding: "14px 16px" }}>
-        <div className="download-crop-header download-crop-header--toolbar">
+        <div className="download-crop-header download-crop-header--toolbar merge-tool-header">
           <h2 id="merge-modal-title" style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "15px", margin: 0 }}>
             <VideoCamera size={16} weight="fill" /> Ghép video
           </h2>
-          <button type="button" className="close-btn close-btn--compact" onClick={() => window.close()} aria-label="Đóng">
-            <X size={iconSize.md} weight={iconWeight.regular} />
-          </button>
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "12px", paddingTop: "10px" }}>

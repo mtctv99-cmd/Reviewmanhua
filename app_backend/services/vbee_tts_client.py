@@ -15,8 +15,10 @@ import base64
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
 import requests
 
@@ -103,7 +105,32 @@ def _auth_headers() -> dict[str, str]:
     return headers
 
 
-def _extract_audio_bytes(resp: requests.Response) -> bytes:
+def _audio_url_bytes(url: str, base_url: str = "") -> bytes:
+    full_url = urljoin(base_url, url) if base_url else url
+    r2 = requests.get(full_url, headers=_auth_headers(), timeout=_resolve_timeout_seconds())
+    r2.raise_for_status()
+    return r2.content
+
+
+def _wait_for_task(task_url: str, base_url: str = "") -> None:
+    full_url = urljoin(base_url, task_url) if base_url else task_url
+    deadline = time.monotonic() + _resolve_timeout_seconds()
+    while True:
+        resp = requests.get(full_url, headers=_auth_headers(), timeout=_resolve_timeout_seconds())
+        resp.raise_for_status()
+        data = resp.json()
+        status = str(data.get("status") or "").upper() if isinstance(data, dict) else ""
+        if status in {"COMPLETED", "DONE", "SUCCESS"}:
+            return
+        if status in {"FAILED", "ERROR", "CANCELLED"}:
+            message = data.get("error_message") if isinstance(data, dict) else ""
+            raise ValueError(f"Vbee task failed: {message or status}")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Vbee task timeout while waiting for audio.")
+        time.sleep(1)
+
+
+def _extract_audio_bytes(resp: requests.Response, base_url: str = "") -> bytes:
     ct = (resp.headers.get("content-type") or "").lower()
     if "json" not in ct:
         # Trả trực tiếp file âm thanh
@@ -141,17 +168,18 @@ def _extract_audio_bytes(resp: requests.Response) -> bytes:
                 except Exception:
                     pass
         url = inner.get("audioUrl") or inner.get("audio_url") or inner.get("url")
-        if isinstance(url, str) and url.startswith("http"):
-            r2 = requests.get(url, timeout=_resolve_timeout_seconds())
-            r2.raise_for_status()
-            return r2.content
+        if isinstance(url, str) and (url.startswith("http") or url.startswith("/")):
+            return _audio_url_bytes(url, base_url)
+
+    if isinstance(data, dict):
+        task_url = data.get("task_url") or data.get("taskUrl")
+        if isinstance(task_url, str) and (task_url.startswith("http") or task_url.startswith("/")):
+            _wait_for_task(task_url, base_url)
 
     for ukey in ("audioUrl", "audio_url", "url"):
         url = data.get(ukey) if isinstance(data, dict) else None
-        if isinstance(url, str) and url.startswith("http"):
-            r2 = requests.get(url, timeout=_resolve_timeout_seconds())
-            r2.raise_for_status()
-            return r2.content
+        if isinstance(url, str) and (url.startswith("http") or url.startswith("/")):
+            return _audio_url_bytes(url, base_url)
 
     raise ValueError(
         "Vbee: không đọc được âm thanh từ phản hồi (JSON không có audio/base64/url). "
@@ -201,7 +229,7 @@ def synthesize_vbee_to_file(text: str, out_path: Path, voice_code: str | None = 
         raise ValueError(f"Vbee HTTP {resp.status_code}: {detail}") from exc
 
     try:
-        audio = _extract_audio_bytes(resp)
+        audio = _extract_audio_bytes(resp, base_url=url)
     except requests.RequestException as exc:
         raise ValueError(f"Vbee: lỗi tải file âm thanh: {exc}") from exc
     if not audio:

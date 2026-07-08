@@ -10,10 +10,10 @@ from app_backend.narration.ai.router import ChatRouter
 from app_backend.narration.chapter_context import ChapterContext
 from app_backend.narration.character_bible import CharacterBible
 from app_backend.narration.models import FrameRef, FrameResult, VisionOutput
-from app_backend.narration.text_utils import pre_process_glossary, replace_numbers_in_text
+from app_backend.narration.text_utils import pre_process_glossary
+from app_backend.narration.v4.critic_agent import DeterministicCriticAgent
 from app_backend.narration.v4.detector_agent import VisionDetectorAgent
 from app_backend.narration.v4.writer_agent import NarrativeWriterAgent
-from app_backend.narration.v4.critic_agent import DeterministicCriticAgent
 from app_backend.narration.visual_history import (
     append_visual_events_batch,
     load_visual_history_by_budget,
@@ -78,21 +78,22 @@ class MultiAgentPipelineV4:
         on_progress: OnProgressCallback | None = None,
         persist_callback: Callable[[FrameResult], None] | None = None,
         pipelined_render: bool = False,
+        continue_on_error: bool = True,
     ) -> list[FrameResult]:
         total = len(frames)
         logger.info("pipeline_v4.run starting frames=%d force=%s", total, force)
         pipelined_tasks = []
 
         # 1. Load Story ID & Character Bible
-        story_id = None
+        story_id = ""
         if self._project_service:
             try:
-                binding = self._project_service.get_story_binding()
-                if binding and binding.get("story_id"):
-                    story_id = binding["story_id"]
-                    logger.info("V4 pipeline found active story binding: %s", story_id)
+                story_ctx = getattr(self._project_service.manager, "get_story_context", lambda: {})() or {}
+                story_id = str(story_ctx.get("story_id") or "").strip()
+                if story_id:
+                    logger.info("V4 pipeline found active story_id: %s", story_id)
             except Exception as exc:
-                logger.warning("pipeline_v4.run failed to fetch story binding: %s", exc)
+                logger.warning("pipeline_v4.run failed to fetch story context: %s", exc)
 
         if story_id:
             self._bible.load_from_story_brain(story_id)
@@ -162,7 +163,7 @@ class MultiAgentPipelineV4:
             except Exception as exc:
                 logger.warning("pipeline_v4.run failed to fetch all project frames: %s", exc)
 
-        # ── Tự động nạp history_frames (bối cảnh 2 frame trước) nếu chạy lẻ hoặc chạy từ giữa chương
+        # ── Tự động nạp history_frames (bối cảnh 10 frame trước) nếu chạy lẻ hoặc chạy từ giữa chương
         initial_history_frames = []
         if frames and self._project_service and hasattr(self._project_service, "list_frames"):
             try:
@@ -178,7 +179,7 @@ class MultiAgentPipelineV4:
                     ]
                     project_frame_refs.sort(key=lambda x: x.index)
                     prev_candidates = [f for f in project_frame_refs if f.index < first_idx]
-                    initial_history_frames = prev_candidates[-1:]
+                    initial_history_frames = prev_candidates[-10:]
             except Exception as exc:
                 logger.warning("pipeline_v4.run failed to preload history frames: %s", exc)
 
@@ -223,31 +224,51 @@ class MultiAgentPipelineV4:
                     if use_main_fallback and dataclasses.is_dataclass(writer_base_profile)
                     else None
                 )
-                fact_json = await asyncio.wait_for(
-                    detector.run(
-                        frame,
-                        history_frames[-1:],
-                        str(self._bible.render_for_detector() or ""),
-                        processed_ocr,
-                        chapter_context.render_for_vision(frame.index),
-                        profile_override=detector_profile,
-                    ),
-                    timeout=_TEXT_TIMEOUT,
-                )
+                try:
+                    fact_json = await asyncio.wait_for(
+                        detector.run(
+                            frame,
+                            history_frames[-10:],
+                            str(self._bible.render_for_detector() or ""),
+                            processed_ocr,
+                            chapter_context.render_for_vision(frame.index),
+                            profile_override=detector_profile,
+                        ),
+                        timeout=_TEXT_TIMEOUT,
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "pipeline_v4.detector_timeout frame=%d attempt=%d/%d timeout=%ss",
+                        frame.index,
+                        attempt + 1,
+                        _MAX_RETRIES + 1,
+                        _TEXT_TIMEOUT,
+                    )
+                    continue
                 if not fact_json:
                     continue
 
-                writer_json = await asyncio.wait_for(
-                    writer.run(
-                        frame,
-                        fact_json,
-                        visual_history,
-                        str(self._bible.render_for_writer() or ""),
-                        chapter_context.render_for_writer(frame.index),
-                        profile_override=writer_profile,
-                    ),
-                    timeout=_TEXT_TIMEOUT,
-                )
+                try:
+                    writer_json = await asyncio.wait_for(
+                        writer.run(
+                            frame,
+                            fact_json,
+                            visual_history,
+                            str(self._bible.render_for_writer() or ""),
+                            chapter_context.render_for_writer(frame.index),
+                            profile_override=writer_profile,
+                        ),
+                        timeout=_TEXT_TIMEOUT,
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "pipeline_v4.writer_timeout frame=%d attempt=%d/%d timeout=%ss",
+                        frame.index,
+                        attempt + 1,
+                        _MAX_RETRIES + 1,
+                        _TEXT_TIMEOUT,
+                    )
+                    continue
                 narration_text = str(writer_json.get("narration_text") or "").strip()
                 ok, repaired_text, issues = critic.verify_and_repair(
                     narration_text,
@@ -291,10 +312,44 @@ class MultiAgentPipelineV4:
                     break
 
             if result is None:
-                raise RuntimeError(
-                    f"pipeline_v4: frame {frame.index} — Writer returned empty narration_text. "
-                    "Không thể bỏ qua. Dừng pipeline."
+                logger.warning("pipeline_v4.frame_failed frame=%d", frame.index)
+                result = FrameResult(
+                    frame_index=frame.index,
+                    error="detector_or_writer_failed",
+                    critic_score=0.0,
+                    critic_issues=["Detector hoặc Writer không tạo được narration sau retry"],
+                    needs_review=True,
+                    rounds=_MAX_RETRIES + 1,
                 )
+                if persist_callback:
+                    persist_callback(result)
+                results.append(result)
+                if on_progress:
+                    on_progress(
+                        "running",
+                        int(ordinal / max(total, 1) * 100),
+                        {
+                            "frame_index": frame.index,
+                            "stage": "v4.failed",
+                            "phase": "text",
+                            "frame_result": {
+                                "frame_index": frame.index,
+                                "status": "failed",
+                                "error": result.error,
+                                "needs_review": True,
+                                "pipeline_state": {
+                                    "status": "failed",
+                                    "stage": "writer",
+                                    "error": result.error,
+                                    "needs_review": True,
+                                },
+                            },
+                        },
+                    )
+                if continue_on_error:
+                    history_frames = (history_frames + [frame])[-10:]
+                    continue
+                break
 
             if persist_callback:
                 persist_callback(result)
@@ -330,16 +385,36 @@ class MultiAgentPipelineV4:
                             }
                         ],
                     )
-            history_frames = (history_frames + [frame])[-1:]
+            # Đưa frame hiện tại vào history tham chiếu
+            history_frames = (history_frames + [frame])[-10:]
             if pipelined_render:
                 task = asyncio.create_task(self._process_tts_and_segment_for_frame(frame.index, on_progress))
                 pipelined_tasks.append(task)
 
             if on_progress:
+                narration_text = result.narration_text
                 on_progress(
                     "running",
                     int(ordinal / max(total, 1) * 100),
-                    {"frame_index": frame.index, "stage": "v4.done", "phase": "text"},
+                    {
+                        "frame_index": frame.index,
+                        "stage": "v4.done",
+                        "phase": "text",
+                        "frame_result": {
+                            "frame_index": frame.index,
+                            "narration_text": narration_text,
+                            "text": narration_text,
+                            "status": "completed",
+                            "needs_review": result.needs_review,
+                            "pipeline_state": {
+                                "status": "completed",
+                                "stage": "writer",
+                                "narration_text": narration_text,
+                                "caption": narration_text,
+                                "needs_review": result.needs_review,
+                            },
+                        },
+                    },
                 )
 
         if pipelined_tasks:
@@ -349,16 +424,16 @@ class MultiAgentPipelineV4:
     async def _process_tts_and_segment_for_frame(self, frame_index: int, on_progress: OnProgressCallback | None = None) -> None:
         try:
             from pathlib import Path
-            from app_backend.services.service_container import ServiceContainer
+
             from app_backend.core.settings import Settings
-            from app_backend.utils.ffmpeg_locate import resolve_ffmpeg_bin
-            from app_backend.services.frame_sync import render_settings_hash
             from app_backend.services.ffmpeg_builder import (
                 _build_segment_blur_contain,
-                _manual_zoom_center,
                 _infer_auto_zoom_center,
+                _manual_zoom_center,
             )
-            from app_backend.services.frame_sync import compute_frame_sync
+            from app_backend.services.frame_sync import compute_frame_sync, render_settings_hash
+            from app_backend.services.service_container import ServiceContainer
+            from app_backend.utils.ffmpeg_locate import resolve_ffmpeg_bin
 
             container = ServiceContainer.get_instance()
             project_service = container.project_service
@@ -490,7 +565,7 @@ class MultiAgentPipelineV4:
                 emit_change=False,
             )
             project_service.manager.save_project()
-            
+
             if on_progress:
                 on_progress("Đang dựng phân đoạn gối đầu...", 0, {"phase": "text_pipelined"})
         except Exception as exc:

@@ -1797,3 +1797,4 @@ eeds_review=True, score below threshold
 ## 2026-07-06 — Sửa lỗi deep merge khi xóa TTS/Video
 
 - **Khắc phục lỗi ghi đè dữ liệu rỗng:** Sửa hàm clear_generated_frame_texts và clear_generated_tts_and_video để gán giá trị của 	ts và sync thành None thay vì {}. Cách này giúp vô hiệu hóa cơ chế _deep_merge tự động giữ lại thông tin cũ của backend, đảm bảo thông tin file âm thanh và video segment cũ được xóa sạch 100% khi chạy mới.
+

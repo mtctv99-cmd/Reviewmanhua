@@ -55,7 +55,7 @@ def test_get_download_crop_session(client):
 
 def test_guess_slug_and_chapter():
     """Test URL parsing for slug and chapter."""
-    from app_backend.services.download_crop_service import guess_slug_and_chapter
+    from app_backend.services.image_workflow.url_utils import guess_slug_and_chapter
 
     # Test with chapter URL
     slug, chapter = guess_slug_and_chapter("https://example.com/manga/test-manga/chap-123")
@@ -70,7 +70,7 @@ def test_guess_slug_and_chapter():
 
 def test_increment_chapter_url():
     """Test incrementing chapter number in URL."""
-    from app_backend.services.download_crop_service import increment_chapter_url
+    from app_backend.services.image_workflow.url_utils import increment_chapter_url
 
     # Test increment
     url = "https://example.com/manga/test/chap-10"
@@ -85,7 +85,7 @@ def test_increment_chapter_url():
 
 def test_natural_sort_key():
     """Test natural sorting key function."""
-    from app_backend.services.download_crop_service import natural_sort_key
+    from app_backend.services.image_workflow.url_utils import natural_sort_key
 
     # Test with numbers
     key1 = natural_sort_key("file10.jpg")
@@ -97,7 +97,7 @@ def test_natural_sort_key():
 
 def test_utc_now():
     """Test UTC timestamp generation."""
-    from app_backend.services.download_crop_service import utc_now
+    from app_backend.services.image_workflow.url_utils import utc_now
 
     timestamp = utc_now()
     assert isinstance(timestamp, str)
@@ -106,7 +106,7 @@ def test_utc_now():
 
 
 def test_fetch_image_bytes_falls_back_to_navigation():
-    from app_backend.services.download_crop_service import DownloadCropService
+    from app_backend.services.image_workflow.service import DownloadCropService
 
     class FakeResponse:
         ok = True
@@ -182,7 +182,7 @@ def test_fetch_image_bytes_falls_back_to_navigation():
 
 
 def test_fetch_image_bytes_rejects_non_image_navigation_body():
-    from app_backend.services.download_crop_service import DownloadCropService
+    from app_backend.services.image_workflow.service import DownloadCropService
 
     class FakeResponse:
         ok = True
@@ -242,7 +242,7 @@ def test_fetch_image_bytes_rejects_non_image_navigation_body():
 
 
 def test_prefer_drission_for_happymh_only():
-    from app_backend.services.download_crop_service import DownloadCropService
+    from app_backend.services.image_workflow.service import DownloadCropService
 
     assert DownloadCropService._prefer_drission_for_url(
         "https://m.happymh.com/mangaread/wanjieshoumenren/5187375"
@@ -253,7 +253,7 @@ def test_prefer_drission_for_happymh_only():
 
 
 def test_ordered_happymh_packet_urls_preserves_scan_order_then_packets():
-    from app_backend.services.download_crop_service import DownloadCropService
+    from app_backend.services.image_workflow.service import DownloadCropService
 
     ordered = DownloadCropService._ordered_happymh_packet_urls(
         ["https://ruicdn.happymh.com/3.jpg", "https://ruicdn.happymh.com/1.jpg"],
@@ -267,8 +267,8 @@ def test_ordered_happymh_packet_urls_preserves_scan_order_then_packets():
 
 
 def test_drission_missing_dependency_has_clear_message(monkeypatch):
-    import app_backend.services.download_crop_service as module
-    from app_backend.services.download_crop_service import DownloadCropService
+    import app_backend.services.image_workflow_service as module
+    from app_backend.services.image_workflow.service import DownloadCropService
 
     monkeypatch.setattr(module, "DRISSION_AVAILABLE", False)
     service = DownloadCropService.__new__(DownloadCropService)

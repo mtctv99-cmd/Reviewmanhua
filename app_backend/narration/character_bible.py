@@ -7,6 +7,7 @@ visual descriptors. Bridges Story Brain (DB) with the streaming pipeline.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from app_backend.narration.models import CharacterBibleEntry
@@ -103,6 +104,10 @@ class CharacterBible:
                         disp_name = "Cô gái"
                     else:
                         disp_name = "Người này"
+
+                # Tránh trường hợp display_name bị lưu nhầm dạng character_X hoặc legacy_X
+                if disp_name and re.match(r"\b(?:character|legacy)_\d+\b", disp_name, re.IGNORECASE):
+                    disp_name = "Thanh niên"
 
                 entry = CharacterBibleEntry(
                     character_id=c.character_id,
@@ -238,19 +243,25 @@ class CharacterBible:
             logger.info("Unlocked '%s' (frame %d)", entry.canonical_name, frame_index)
 
     def try_unlock_from_ocr(self, ocr_texts: list[str], frame_index: int) -> list[str]:
-        """Scan OCR text for canonical names — auto-unlock if found."""
+        """Scan OCR text for canonical names — auto-unlock if found using word boundaries."""
         unlocked: list[str] = []
         for entry in self._entries.values():
             if entry.unlocked:
                 continue
             names_to_check = [entry.canonical_name] + entry.aliases
+            unlocked_this_entry = False
             for ocr in ocr_texts:
+                if unlocked_this_entry:
+                    break
                 ocr_lower = ocr.lower()
                 for name in names_to_check:
-                    if name and name.lower() in ocr_lower:
-                        self.unlock_name(entry.character_id, frame_index)
-                        unlocked.append(entry.canonical_name)
-                        break
+                    if name:
+                        pattern = r"\b" + re.escape(name.lower()) + r"\b"
+                        if re.search(pattern, ocr_lower):
+                            self.unlock_name(entry.character_id, frame_index)
+                            unlocked.append(entry.canonical_name)
+                            unlocked_this_entry = True
+                            break
         return unlocked
 
     def add_character(

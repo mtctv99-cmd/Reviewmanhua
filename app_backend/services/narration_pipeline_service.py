@@ -108,6 +108,7 @@ class NarrationPipelineService:
                     "speaker_id": getattr(result, "speaker_id", "") or "",
                     "needs_review": bool(getattr(result, "needs_review", False)),
                     "prosody": dict(getattr(result, "prosody", {}) or {}),
+                    "error": getattr(result, "error", "") or "",
                 }
                 save_meta_fn(frame_index, meta)
 
@@ -120,10 +121,12 @@ class NarrationPipelineService:
             on_progress=on_progress,
             persist_callback=_persist,
             pipelined_render=pipelined_render,
+            continue_on_error=len(frames) > 1,
         )
         narrations = [r.narration_text for r in results]
         cancelled = bool(cancel_check and cancel_check())
-        status = "cancelled" if cancelled and len(results) < len(frames) else "completed"
+        has_errors = any(getattr(r, "error", "") for r in results)
+        status = "cancelled" if cancelled and len(results) < len(frames) else ("completed_with_errors" if has_errors else "completed")
 
         # Story Brain: WikiBuilder consolidate sau run
         wiki_error = None

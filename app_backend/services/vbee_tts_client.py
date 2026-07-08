@@ -188,12 +188,13 @@ def _extract_audio_bytes(resp: requests.Response, base_url: str = "") -> bytes:
 
 
 def _resolve_timeout_seconds() -> int:
-    raw = str(os.getenv("VBEE_TIMEOUT_SECONDS") or "300").strip()
+    default = "300" if "api.vbee.vn" in _resolve_tts_url() else "30"
+    raw = str(os.getenv("VBEE_TIMEOUT_SECONDS") or default).strip()
     try:
         value = int(raw)
     except ValueError:
         logger.warning("vbee_invalid_timeout_seconds: %r", raw)
-        return 300
+        return int(default)
     return max(10, min(1800, value))
 
 

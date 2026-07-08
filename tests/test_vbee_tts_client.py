@@ -6,6 +6,7 @@ from unittest.mock import patch, ANY
 
 from app_backend.services.vbee_tts_client import (
     _extract_audio_bytes,
+    _resolve_timeout_seconds,
     fetch_vbee_voices_from_server,
     get_effective_vbee_tts_url,
 )
@@ -27,6 +28,16 @@ class FakeResponse:
 def test_get_effective_vbee_tts_url_returns_string():
     url = get_effective_vbee_tts_url()
     assert isinstance(url, str)
+
+
+def test_local_vbee_timeout_defaults_to_30_seconds(monkeypatch):
+    monkeypatch.delenv("VBEE_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setattr(
+        "app_backend.services.vbee_tts_client._resolve_tts_url",
+        lambda: "http://192.168.1.117:8090",
+    )
+
+    assert _resolve_timeout_seconds() == 30
 
 
 @patch("app_backend.services.vbee_tts_client.requests.get")

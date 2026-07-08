@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -65,6 +66,65 @@ def test_resolve_available_tts_engine_keeps_selected_voice(monkeypatch):
     assert engine == "edge"
     assert voice == "vi-VN-NamMinhNeural"
     assert message is None
+
+
+def test_vbee_synth_uses_unique_temp_file_per_attempt(monkeypatch, tmp_path):
+    class FakeProjectService:
+        manager = object()
+
+    svc = TtsService(FakeProjectService())
+    calls = []
+
+    async def fake_synth_vbee(text, out_path, voice_id):
+        calls.append(out_path.name)
+        out_path.write_bytes(b"ID3 audio")
+
+    monkeypatch.setattr(svc, "_synth_vbee", fake_synth_vbee)
+
+    asyncio.run(
+        svc._synth_selected_engine(
+            "xin chào",
+            "vbee",
+            "1",
+            tmp_path / "frame_00001.mp3",
+            ref_audio="",
+            ref_text="",
+            attempt=2,
+        )
+    )
+
+    assert calls == ["frame_00001.attempt2.tmp.mp3"]
+    assert (tmp_path / "frame_00001.mp3").read_bytes() == b"ID3 audio"
+    assert not (tmp_path / "frame_00001.tmp.mp3").exists()
+
+
+def test_vbee_synth_calls_are_serialized(monkeypatch, tmp_path):
+    class FakeProjectService:
+        manager = object()
+
+    svc = TtsService(FakeProjectService())
+    active = 0
+    max_active = 0
+
+    async def fake_synth_vbee(text, out_path, voice_id):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.01)
+        out_path.write_bytes(b"ID3 audio")
+        active -= 1
+
+    monkeypatch.setattr(svc, "_synth_vbee", fake_synth_vbee)
+
+    async def run_two():
+        await asyncio.gather(
+            svc._synth_selected_engine("a", "vbee", "1", tmp_path / "a.mp3", ref_audio="", ref_text=""),
+            svc._synth_selected_engine("b", "vbee", "1", tmp_path / "b.mp3", ref_audio="", ref_text=""),
+        )
+
+    asyncio.run(run_two())
+
+    assert max_active == 1
 
 
 @pytest.mark.skip(

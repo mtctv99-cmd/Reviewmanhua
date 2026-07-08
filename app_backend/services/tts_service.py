@@ -30,6 +30,7 @@ MAX_COMBINED_TTS_CHARS = 20000
 DEFAULT_TTS_SYNTH_TIMEOUT_SEC = 60
 DEFAULT_OMNIVOICE_SYNTH_ATTEMPTS = 3
 ProgressCb = Callable[[str, int, dict[str, Any] | None], None]
+_VBEE_SYNTH_LOCK = asyncio.Lock()
 
 GOOGLE_VOICES: list[dict[str, str]] = [{"id": "vi", "name": "Tiếng Việt", "locale": "vi"}]
 FALLBACK_TTS_VOICES = {
@@ -520,15 +521,18 @@ class TtsService:
         *,
         ref_audio: str,
         ref_text: str,
+        attempt: int = 1,
     ) -> None:
-        temp_file = out_file.with_name(f"{out_file.stem}.tmp{out_file.suffix}")
+        temp_file = out_file.with_name(f"{out_file.stem}.attempt{attempt}.tmp{out_file.suffix}")
         temp_file.unlink(missing_ok=True)
         if engine == "edge":
             await self._synth_edge(text, voice_id, temp_file)
         elif engine == "google":
             await asyncio.to_thread(self._synth_google, text, voice_id, temp_file)
         elif engine == "vbee":
-            await self._synth_vbee(text, temp_file, voice_id)
+            # ponytail: local Vbee server behaves like a single queue; remove when API proves safe under parallel load.
+            async with _VBEE_SYNTH_LOCK:
+                await self._synth_vbee(text, temp_file, voice_id)
         elif engine == "omnivoice":
             await self._synth_omnivoice(text, temp_file, ref_audio, ref_text)
         else:
@@ -582,6 +586,7 @@ class TtsService:
                     out_file,
                     ref_audio=ref_audio,
                     ref_text=ref_text,
+                    attempt=attempt,
                 )
                 return
             except asyncio.TimeoutError as exc:
@@ -598,7 +603,7 @@ class TtsService:
                     attempts,
                     exc,
                 )
-            out_file.with_name(f"{out_file.stem}.tmp{out_file.suffix}").unlink(missing_ok=True)
+            out_file.with_name(f"{out_file.stem}.attempt{attempt}.tmp{out_file.suffix}").unlink(missing_ok=True)
             if attempt < attempts:
                 # Exponential backoff nhe: 1.5s, 3.0s, 4.5s
                 backoff_sec = attempt * 1.5

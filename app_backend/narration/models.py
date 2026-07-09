@@ -58,6 +58,7 @@ class VisionOutput:
     camera_focus: str = ""
     importance_score: float = 0.5
     scene_tension: float = 0.0
+    scene_tempo: str = ""
     confidence: float = 0.0
     reasoning: str = ""
     continuity_type: str = "none"

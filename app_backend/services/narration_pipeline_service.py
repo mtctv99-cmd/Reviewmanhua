@@ -1,6 +1,6 @@
 """NarrationPipelineService — single Run-button text generation flow.
 
-Uses MultiAgentPipelineV4 exclusively.
+Uses NarrationPipeline (V3 unified) to process vision + narration in one pass.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app_backend.events.hub import EventHub
-from app_backend.narration.engine_builder import build_chat_router, build_v4_pipeline
+from app_backend.narration.engine_builder import build_chat_router, build_v3_pipeline
 from app_backend.narration.models import FrameRef
 from app_backend.story_brain.builder import WikiBuilder
 from app_backend.story_brain.store import StoryBrainStore
@@ -72,7 +72,7 @@ class NarrationPipelineService:
         if full_rerun_from_start and hasattr(self._project_service, "clear_generated_frame_texts"):
             self._project_service.clear_generated_frame_texts(0)
 
-        pipeline = build_v4_pipeline(
+        pipeline = build_v3_pipeline(
             project_service=self._project_service,
             event_hub=self._event_hub,
             project_dir=self._get_project_dir(),
@@ -86,7 +86,12 @@ class NarrationPipelineService:
             if callable(save_fn):
                 save_fn(frame_index, result.narration_text)
             if callable(save_ocr_fn):
-                save_ocr_fn(frame_index, "")
+                ocr_text = "\n".join(
+                    str(item.get("text") or "").strip()
+                    for item in (getattr(result, "ocr_raw_typed", []) or [])
+                    if isinstance(item, dict) and str(item.get("text") or "").strip()
+                )
+                save_ocr_fn(frame_index, ocr_text)
             if callable(save_meta_fn):
                 meta = {
                     "scene_id": getattr(result, "scene_id", "") or "",
@@ -120,8 +125,6 @@ class NarrationPipelineService:
             job_id=job_id or "",
             on_progress=on_progress,
             persist_callback=_persist,
-            pipelined_render=pipelined_render,
-            continue_on_error=len(frames) > 1,
         )
         narrations = [r.narration_text for r in results]
         cancelled = bool(cancel_check and cancel_check())

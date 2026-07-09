@@ -1,5 +1,52 @@
 # Logic and Feature Changes
 
+## 2026-07-09 — Fix 6 issues V3 run: retry, placeholder, emotion, tempo, UUID, consistency
+
+- **Pipeline V3**: Thêm retry (tối đa 3 lần) khi `extraction_failed` — giảm frame trống từ 4/10 xuống
+- **Reviewer**: Thêm normalize "Người này" → "cậu ta"/"cô ta" + dọn UUID leak trong narration
+- **Unified prompt**: Thêm rule "CẤM dùng tiếng Anh" cho emotion + thêm `scene_tempo` vào output format
+- **VisionStream `_coerce_output`**: Thêm `scene_tempo` field
+- **ConsistencyCheck**: Dùng `parse_json_object` thay `json.loads` — xử lý model trả text thừa
+
+## 2026-07-09 — Chuyển từ V4 (multi-agent) sang V3 (unified)
+
+- **Vấn đề**: V4 tách Detector + Writer + Critic → Detector đọc ảnh ra OCR tiếng Trung, không dịch được sang Việt dù đã thử nhiều cách (prompt engineering, CJK detection, vi_fallback).
+- **Giải pháp**: Chuyển sang V3 (unified pipeline) — 1 AI call duy nhất xử lý vision + narration cùng lúc, model tự động viết tiếng Việt trực tiếp từ ảnh, không qua bước OCR trung gian.
+- **File thay đổi**:
+  - Thêm `app_backend/narration/pipeline_v3.py` (từ MaikaStudio)
+  - Thêm `app_backend/narration/vision_stream.py` (từ MaikaStudio)
+  - Thêm `app_backend/narration/agent_context.py` (từ MaikaStudio)
+  - Thêm `app_backend/narration/consistency_check.py` (từ MaikaStudio)
+  - Thêm `app_backend/narration/reviewer.py` (từ MaikaStudio)
+  - `engine_builder.py`: thêm `build_v3_pipeline()`
+  - `narration_pipeline_service.py`: dùng `build_v3_pipeline` thay vì `build_v4_pipeline`
+  - Bỏ `pipelined_render` và `continue_on_error` khỏi `pipeline.run()` (V3 không support)
+- **Giữ lại các fix tích cực từ V4**: `scene_tension/emotion/importance_score`, critic false positive fix, "Người này" normalize, pronoun unlock filter, world_rules cho writer.
+
+## 2026-07-09 — Fix Narra V4: 6 lỗi chất lượng pipeline
+
+- **Detector prompt**: Thêm `scene_tension`, `emotion`, `camera_focus`, `importance_score`, `scene_purpose` vào output format. Cập nhật `_normalize_detector_output()` để normalize các field mới.
+- **Writer prompt**: Bỏ giới hạn "5-12 từ" gây narration quá ngắn. Thay bằng hướng dẫn "8-20 từ" cho action frame, ưu tiên thoại nếu có.
+- **Critic agent**: Sửa false positive khi `canonical_name == display_name` ("thanh niên" → "thanh niên") — skip replacement và không flag lỗi nếu hai tên giống nhau.
+- **Critic agent**: Thêm normalize placeholder "Người này" thành "cậu ta"/"cô ta" dựa trên gender_hint từ character bible.
+- **Pipeline logging**: Nâng cấp log khi frame failed — ghi rõ attempt, max_retries, continue_on_error.
+- **Pipeline threshold**: Thêm kiểm tra độ dài tối thiểu (< 10 ký tự) cho narration_text; retry nếu còn lượt.
+
+## 2026-07-09 — Fix Narra V4: context, story art, false unlock
+
+- **Detector agent**: Sửa bug `importance_score 0.0` bị `or 0.7` nuốt — dùng `None` check thay vì `or` fallback.
+- **Character bible**: Thêm `world_rules` vào `render_for_writer()` — writer trước đó thiếu quy tắc thế giới (chỉ vision mới có).
+- **Character bible**: `try_unlock_from_ocr()` lọc common Vietnamese pronouns khỏi alias check — ngăn xung_ho_policy gây false unlock khi OCR chứa từ như "hắn", "gã", "cô".
+- **Character bible**: Thêm stopword set gồm ~40 Vietnamese pronouns cho unlock filter.
+
+## 2026-07-09 — Fix OCR translation: detector prompt + CJK detection
+
+- **Detector prompt**: Thêm 2 few-shot examples cho translation (Chinese → Vietnamese) và câu cảnh báo "CẤM chép y nguyên chữ Hán vào text".
+- **Detector normalization**: Thêm CJK detection trong `_normalize_detector_output()` — khi `text == raw_text` và chứa CJK → log warning.
+- **Pipeline `_ocr_text()`**: Sửa ưu tiên field — `text` (VI) trước `text_export` (raw Chinese). Trước đây đọc `text_export` trước nên model nhận input tiếng Trung.
+- **Bỏ `raw_ocr` param**: Thêm vào detector gây model trả rỗng cho 4/10 frame, đã revert.
+- **Detector normalization**: `_normalize_detector_output` nhận thêm `vi_fallback` — nếu ALL entries không được dịch (CJK), dùng `processed_ocr` (VI) làm text cho entry đầu để UI không hiện chữ Hán.
+
 ## 2026-07-06 — Crop tool vùng loại nhỏ
 
 - Crop suggest tự đánh dấu mọi khúc dưới `45px` thành vùng loại; overlay vùng loại đổi sang đỏ phẳng để không nhầm với dao cắt cam.

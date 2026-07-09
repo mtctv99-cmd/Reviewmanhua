@@ -20,11 +20,11 @@ logger = logging.getLogger("MKStudio.Narration.ChapterContext")
 
 _MAX_LONG_TERM_CHARS = 1200
 # ponytail: char caps; replace with provider tokenizer if shared token accounting lands.
-_WRITER_CHAPTER_CHARS = 2400
-_WRITER_HISTORY_CHARS = 3000
-_WRITER_CURRENT_CHARS = 1200
-_WRITER_RECENT_NARRATIONS = 5
-_WRITER_NARRATION_CHARS = 160
+_WRITER_CHAPTER_CHARS = 500
+_WRITER_HISTORY_CHARS = 1500
+_WRITER_CURRENT_CHARS = 500
+_WRITER_RECENT_NARRATIONS = 3
+_WRITER_NARRATION_CHARS = 120
 
 
 @dataclass
@@ -295,10 +295,8 @@ class ChapterContext:
 
     def render_for_vision(self, frame_index: int) -> str:
         """Concise context block for Vision prompt."""
-        # Ngân sách 1: Bộ ngữ cảnh/Lore 20-30 chap -> 1-2k token (~4000 - 8000 ký tự)
-        # Ngân sách 2: Bối cảnh 10 frame gần nhất -> 2-2.5k token (~8000 - 10000 ký tự)
         return f"""=== DIỄN BIẾN ĐẾN GIỜ ===
-{self.chapter_summary[:8000] or "Mở đầu chapter."}
+{self.chapter_summary[:300] or "Mở đầu chapter."}
 
 === TÌNH TRẠNG HIỆN TẠI ===
 Vị trí: {self.render_story_position()}
@@ -307,15 +305,15 @@ Không khí: {self.emotional_arc[-1] if self.emotional_arc else "bình thường
 === NHÂN VẬT HOẠT ĐỘNG ===
 {self._render_active_characters()}
 
-=== 10 FRAME GẦN NHẤT ===
-{self.frame_store.render_recent(10, max_chars=10000)}
+=== 3 FRAME GẦN NHẤT ===
+{self.frame_store.render_recent(3)}
 """
 
     def render_for_unified(self, frame_index: int) -> str:
         """Context block for the Unified Multimodal prompt."""
         lines = []
         lines.append("=== TOÀN BỘ CHUYỆN ĐẾN GIỜ ===")
-        lines.append(self.chapter_summary[:8000] or "Mở đầu chapter mới.")
+        lines.append(self.chapter_summary[:500] or "Mở đầu chapter mới.")
         lines.append("")
 
         lines.append("=== NHÂN VẬT HOẠT ĐỘNG ===")
@@ -323,13 +321,13 @@ Không khí: {self.emotional_arc[-1] if self.emotional_arc else "bình thường
         lines.append("")
 
         lines.append("=== LỊCH SỬ DIỄN BIẾN TOÀN BỘ CÁC FRAME TRƯỚC (NÉN 1 CÂU) ===")
-        lines.append(self.render_all_frames_history(frame_index, max_chars=10000))
+        lines.append(self.render_all_frames_history(frame_index, max_chars=1500))
         lines.append("")
 
         if self.narrations:
             lines.append("=== NARRATION THỰC TẾ GẦN ĐÂY ===")
-            for n in self.narrations[-10:]:
-                lines.append(f"  • {n[:250]}")
+            for n in self.narrations[-3:]:
+                lines.append(f"  • {n[:120]}")
             lines.append("")
 
         return "\n".join(lines)

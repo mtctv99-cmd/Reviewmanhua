@@ -1,7 +1,7 @@
-"""engine_builder — construct the MultiAgentPipelineV4 from app settings.
+"""engine_builder — construct the NarrationPipeline (V3 unified) from app settings.
 
 Pure wiring: reads AI settings, builds a ChatRouter (provider only),
-resolves profiles, assembles the V4 multi-agent pipeline.
+resolves profiles, assembles the unified multimodal pipeline.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ def _load_story_id(project_service: Any) -> str:
     return ""
 
 
-def build_v4_pipeline(
+def build_v3_pipeline(
     *,
     project_service: Any,
     event_hub: Any,
@@ -77,8 +77,8 @@ def build_v4_pipeline(
     story_context_service: Any | None = None,
     router: ChatRouter | None = None,
 ) -> Any:
-    """Assemble a ready-to-run MultiAgentPipelineV4 from app settings."""
-    from app_backend.narration.v4.pipeline_v4 import MultiAgentPipelineV4
+    """Assemble a ready-to-run NarrationPipeline (V3 unified) from app settings."""
+    from app_backend.narration.pipeline_v3 import NarrationPipeline
 
     ai_settings = ai_settings if ai_settings is not None else Settings.load_ai_settings()
     runtime = Settings.resolve_ai_runtime()
@@ -88,14 +88,6 @@ def build_v4_pipeline(
         )
 
     profiles = resolve_call_profiles(ai_settings)
-
-    # Lấy main_model từ settings để fallback khi profile model fail
-    main_model = ""
-    if isinstance(ai_settings, dict):
-        raw_models = (
-            ai_settings.get("models") if isinstance(ai_settings.get("models"), dict) else {}
-        )
-        main_model = str(raw_models.get("main_model") or "").strip()
 
     if story_context_service is None:
         from app_backend.core.story_context_service import StoryContextService
@@ -108,13 +100,31 @@ def build_v4_pipeline(
         story_id=story_id,
     )
 
-    return MultiAgentPipelineV4(
+    return NarrationPipeline(
         router=router,
         profiles=profiles,
         character_bible=bible,
         project_service=project_service,
         event_hub=event_hub,
         story_context_service=story_context_service,
-        project_dir=str(project_dir),
-        main_model=main_model,
+    )
+
+
+def build_v4_pipeline(
+    *,
+    project_service: Any,
+    event_hub: Any,
+    project_dir: Path,
+    ai_settings: dict[str, Any] | None = None,
+    story_context_service: Any | None = None,
+    router: ChatRouter | None = None,
+) -> Any:
+    """[DEPRECATED] Use build_v3_pipeline instead."""
+    return build_v3_pipeline(
+        project_service=project_service,
+        event_hub=event_hub,
+        project_dir=project_dir,
+        ai_settings=ai_settings,
+        story_context_service=story_context_service,
+        router=router,
     )

@@ -244,11 +244,25 @@ class CharacterBible:
 
     def try_unlock_from_ocr(self, ocr_texts: list[str], frame_index: int) -> list[str]:
         """Scan OCR text for canonical names — auto-unlock if found using word boundaries."""
+        # Common Vietnamese pronouns that should never trigger auto-unlock
+        _PRONOUN_STOPWORDS = {
+            "y", "ta", "han", "nó", "ai", "gi", "anh", "co", "ong", "ba",
+            "me", "cha", "con", "chi", "em", "chu", "bac", "thim", "mo",
+            "cau", "to", "minh", "chung", "toi", "tao", "may", "ho", "do",
+            "day", "nao", "sao", "the", "nay", "kia", "ay", "hắn", "cô",
+            "gì", "chị", "bố", "mẹ", "hắn ta", "cậu ta", "cô ta", "gã",
+            "hắn", "cậu", "gã", "y ta", "cô ấy", "anh ta", "chị ta",
+        }
         unlocked: list[str] = []
         for entry in self._entries.values():
             if entry.unlocked:
                 continue
             names_to_check = [entry.canonical_name] + entry.aliases
+            # Filter out common pronouns to prevent false unlocks
+            names_to_check = [
+                n for n in names_to_check
+                if n and n.strip().lower() not in _PRONOUN_STOPWORDS
+            ]
             unlocked_this_entry = False
             for ocr in ocr_texts:
                 if unlocked_this_entry:
@@ -304,8 +318,12 @@ class CharacterBible:
             used += len(line)
         return "\n".join(lines) if len(lines) > 1 else ""
 
-    def render_for_vision(self) -> str:
-        """Build character context block for Vision prompt."""
+    def render_for_vision(self, max_chars: int = 5000) -> str:
+        """Build character context block for Vision prompt.
+
+        Giới hạn tổng độ dài để tránh model bị quá tải prompt khi có
+        nhiều nhân vật từ Story Brain (có thể lên đến 30+).
+        """
         lines = []
         if hasattr(self, "_story_profile") and self._story_profile:
             lines.append("=== BỐI CẢNH & PHONG CÁCH TÁC PHẨM (STORY PROFILE) ===")
@@ -319,12 +337,15 @@ class CharacterBible:
                 lines.append(f"Lưu ý lời dẫn: {self._story_profile.narration_notes}")
             lines.append("")
 
-        lore = self._render_story_lore(limit=8, max_chars=2400)
+        lore = self._render_story_lore(limit=5, max_chars=1200)
         if lore:
             lines.append(lore)
             lines.append("")
 
         lines.append("=== DANH SÁCH NHÂN VẬT TRONG TRUYỆN (BẮT BUỘC ĐỐI CHIẾU ĐỂ GÁN ĐÚNG ID) ===")
+        # Giới hạn số nhân vật để tránh prompt quá dài gây model reject
+        budget = max_chars - sum(len(l) + 1 for l in lines)
+        char_count = 0
         for entry in self._entries.values():
             desc = (
                 ", ".join(entry.visual_descriptors)
@@ -340,7 +361,12 @@ class CharacterBible:
                 else ""
             )
             line = f"- ID: {entry.character_id} | Tên: {entry.canonical_name}{aliases_str}{gender_str} | Ngoại hình: {desc}{role_str}{relation_str}"
+            budget -= len(line) + 1
+            if budget < 0 and char_count >= 10:
+                lines.append(f"... và {len(self._entries) - char_count} nhân vật khác (xem Story Brain để biết chi tiết)")
+                break
             lines.append(line)
+            char_count += 1
         return "\n".join(lines)
 
     def render_for_detector(self) -> str:
@@ -373,6 +399,8 @@ class CharacterBible:
             lines.append("=== BỐI CẢNH & PHONG CÁCH TÁC PHẨM (STORY PROFILE) ===")
             if getattr(self._story_profile, "summary", ""):
                 lines.append(f"Tóm tắt truyện: {self._story_profile.summary}")
+            if getattr(self._story_profile, "world_rules", ""):
+                lines.append(f"Quy tắc thế giới: {self._story_profile.world_rules}")
             if getattr(self._story_profile, "style_guide", ""):
                 lines.append(f"Style / Mỹ thuật: {self._story_profile.style_guide}")
             if getattr(self._story_profile, "narration_notes", ""):

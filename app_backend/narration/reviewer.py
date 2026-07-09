@@ -1,7 +1,7 @@
-"""ScriptReviewer — biên tập và tối ưu lời kể theo cụm (Batch Review).
+"""ScriptWriter — Writer (Trạm 3) + QC/Review (Trạm 4).
 
-Duyệt lại mạch truyện, sửa lỗi lặp từ xưng hô, nhất quán đại từ hội thoại
-và lọc từ cấm để lời kể TTS tự nhiên nhất.
+- Trạm 3: Viết narration từ Evidence + DirectorPlan + ChapterContext + Bible.
+- Trạm 4: Batch review + self-review — sửa lỗi lặp từ, xưng hô, tên, CJK.
 """
 
 from __future__ import annotations
@@ -9,17 +9,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from typing import Any
 
 from app_backend.narration.ai.call_profile import CallProfile
 from app_backend.narration.ai.chat_port import ChatError, ChatMessage
 from app_backend.narration.ai.router import ChatRouter
-from app_backend.narration.chapter_context import ChapterContext
 from app_backend.narration.character_bible import CharacterBible
 from app_backend.narration.models import (
-    CharLocks,
+    DirectorPlan,
     Draft,
     Evidence,
-    SceneContext,
 )
 from app_backend.narration.text_utils import (
     has_foreign_script,
@@ -29,7 +28,7 @@ from app_backend.narration.text_utils import (
 
 logger = logging.getLogger("MKStudio.Narration.Reviewer")
 
-# _SCRIPTWRITER_SYSTEM_PROMPT đã bị loại bỏ vì kịch bản thô hiện nay được viết trực tiếp từ model Unified.
+# Prompt cũ _SCRIPTWRITER_SYSTEM_PROMPT đã được thay thế bằng _WRITER_SYSTEM_PROMPT bên dưới.
 
 _BATCH_REVIEW_SYSTEM_PROMPT = """\
 Bạn là Biên kịch trưởng kiêm Biên tập viên cao cấp chuyên duyệt và tối ưu lời thoại/lời dẫn (Narration) cho video recap truyện tranh manhwa/webtoon bằng tiếng Việt.
@@ -63,6 +62,12 @@ Nhiệm vụ của bạn là nhận vào một danh sách các kịch bản phâ
    - Tuyệt đối không được thay đổi, tóm tắt hoặc tự ý viết lại nội dung câu thoại của nhân vật (nằm trong dấu ngoặc kép "") và thông tin bảng hệ thống đã được ghi nhận trong [OCR].
    - Nhiệm vụ của bạn là tối ưu hóa xưng hô, lặp từ hoặc liên kết câu mô tả bên ngoài lời thoại, giữ nguyên 100% nội dung chữ nằm trong dấu ngoặc kép.
 
+7. KIỂM TRA TÍNH LIỀN MẠCH GIỮA CÁC FRAME (BẮT BUỘC - LỖI NẶNG):
+   - Đọc toàn bộ cụm 10-20 frame như một đoạn văn duy nhất. Nếu phát hiện 2 frame liền kề KHÔNG đọc liên tục được (cảm giác bị ngắt quãng, reset mạch kể), bạn PHẢI sửa để frame N là câu tiếp nối trực tiếp của frame N-1.
+   - Kiểm tra cách mở đầu câu: không được có 2 frame liên tiếp mở đầu bằng cùng một từ nối (vd: "Sau đó...", "Sau đó...") hoặc cùng một đại từ (vd: "Hắn...", "Hắn..."). Đa dạng hóa cách vào chuyện.
+   - Kiểm tra mạch xưng hô: nếu frame N-1 gọi nhân vật là "thanh niên", frame N không được tự dưng gọi lại là "hắn" nếu không có frame đệm — hoặc duy trì nhất quán, hoặc đảm bảo người nghe không bị lạc.
+   - Khi phát hiện một frame có narration quá ngắn/thiếu kết nối, hãy dùng Visual Event của frame đó để bổ sung tình tiết hành động kết nối với mạch kể chung.
+
 === ĐỊNH DẠNG ĐẦU RA JSON BẮT BUỘC ===
 Bạn chỉ được trả về duy nhất một đối tượng JSON hợp lệ (không chứa markdown ```json hoặc ký tự dư thừa bên ngoài) theo cấu trúc dưới đây:
 {
@@ -77,6 +82,73 @@ Bạn chỉ được trả về duy nhất một đối tượng JSON hợp lệ
 
 
 # _energy_hint cũ đã bị loại bỏ vì kịch tính và pacing nay được model Unified tự động xử lý.
+
+_WRITER_SYSTEM_PROMPT = """\
+Bạn là Biên kịch trưởng kiêm Đạo diễn âm thanh xuất sắc chuyên viết lời dẫn (Narration) kịch tính tự nhiên cho video recap YouTube manhwa/webtoon bằng tiếng Việt.
+Nhiệm vụ: Nhận Evidence (dữ kiện thô từ Vision), DirectorPlan (hướng dẫn biên kịch), ChapterContext (bối cảnh), Character Bible (nhân vật), và câu kể frame trước để tạo ra lời dẫn (narration_text) cho frame hiện tại.
+
+=== NGUYÊN TẮC TỐI ƯU CHẤT LƯỢNG (BẮT BUỘC) ===
+
+1. TIẾT CHẾ DIỄN GIẢI - TRÁNH LAN MAN:
+   - Phần dẫn dắt/miêu tả phải cực kỳ ngắn gọn và đắt giá (8-15 từ). Chỉ mô tả hành động cốt lõi hoặc cảm xúc mạnh.
+   - CẤM viết dài dòng, giải thích rườm rà hay phân tích kiểu reviewer.
+   - Tập trung vào tính dồn dập, súc tích, nhịp điệu nhanh của video recap.
+
+2. XỬ LÝ THOẠI RỖNG / DẤU CÂU:
+   - Nếu OCR chỉ chứa dấu câu (!?, ...) hoặc từ tượng thanh vô nghĩa: KHÔNG bọc ngoặc kép rỗng.
+   - Thay vào đó, mô tả hành động/phản ứng/cảm xúc tương ứng.
+
+3. CHỌN TỪ DẪN THOẠI THEO NGỮ CẢNH (BẮT BUỘC):
+   Khi frame chỉ có bong bóng thoại (không có hành động/narration), cần chọn cách dẫn dắt phù hợp:
+   - **Nếu là thoại tiếp nối** (nhân vật vừa nói ở frame trước):
+     → Dùng: "tiếp lời", "nói tiếp", "hắn tiếp tục", "giọng nói vẫn chưa dứt"
+     Ví dụ: "Kẻ đối diện lạnh lùng nói tiếp: 'Ngươi nghĩ mình thoát được sao?'"
+   - **Nếu là giọng mới cất lên** (nhân vật mới hoặc off-screen):
+     → Dùng: "một giọng nói vang lên", "ai đó cất tiếng", "bỗng một thanh âm vọng tới"
+     Ví dụ: "Đúng lúc đó, một giọng nói trầm ấm vang lên từ phía sau: 'Khoan đã.'"
+   - **Nếu là đáp lại / trả lời** (hội thoại 2 chiều):
+     → Dùng: "đáp lời", "lên tiếng đáp trả", "cất tiếng hỏi lại", "người kia bật lại"
+     Ví dụ: "Nghe vậy, gã thanh niên cất tiếng hỏi lại: 'Vậy còn chuyện kia thì sao?'"
+   - **Nếu là chen ngang / ngắt lời**:
+     → Dùng: "cắt ngang", "chen vào", "ngắt lời", "bỗng xen vào"
+   - **Nếu không rõ speaker** (chỉ có bong bóng không đuôi):
+     → Dùng: "một giọng nói", "tiếng ai đó", "ai đó thốt lên"
+
+4. LIÊN KẾT MƯỢT MÀ - ĐA DẠNG CẤU TRÚC (BẮT BUỘC):
+   - Đa dạng hóa cách dẫn dắt vào thoại, CẤM lặp khuôn mẫu "A gằn giọng: 'Thoại'":
+     * Trực tiếp cảm xúc: "Bị dồn vào đường cùng, hắn lạnh lùng: 'Ngươi nghĩ mình thoát được sao?'"
+     * Đảo thoại lên trước: "'Cha nợ con trả!' - gã áo vàng tàn nhẫn giẫm chân gằn giọng."
+     * Nối liền mạch: "Giữa màn mưa lạnh, hắn gầm lên đầy phẫn uất: '...'"
+   - CẤM dùng: "khung hình này", "trong ảnh", "cảnh chuyển", "lời dẫn vang lên".
+
+5. KHÔNG LẶP DANH XƯNG:
+   - Nếu đã biết tên → ưu tiên dùng tên riêng. Nếu chưa → xoay vòng: hắn, cậu, y, thanh niên, cô gái, nàng, gã...
+   - Tránh lặp cùng một danh xưng trong 2 frame liên tiếp.
+
+6. NỐI TIẾP FRAME TRƯỚC (BẮT BUỘC):
+   - Đọc "Câu kể frame trước" và viết câu hiện tại như thể nối tiếp trực tiếp.
+   - Đa dạng từ nối: "Ngay sau đó", "Lúc này", "Bất ngờ", "Thế nhưng", "Trong khi đó", "Vừa dứt lời"...
+   - KHÔNG dùng cùng một từ nối cho 2 frame liên tiếp.
+
+7. XỬ LÝ OCR THEO LOẠI (BẮT BUỘC):
+   - **dialogue / inner_thought**: Quote trong ngoặc kép "". Giữ nguyên bản dịch Việt.
+   - **narration DÀI (>30 ký tự)**: Đây là lời dẫn của tác giả. Dùng nó làm narration luôn.
+     Chỉ rewrite lại cho mượt mà, tự nhiên, thêm 1 vế hành động ngắn nếu phù hợp.
+     KHÔNG bọc trong ngoặc kép.
+   - **narration NGẮN (≤30 ký tự)**: Dùng làm ý chính, mở rộng thêm mô tả hành động/cảm xúc từ Visual Event.
+   - **system**: Tóm tắt ngắn gọn, không chép chỉ số.
+   - **sound_effect**: Chuyển thành mô tả cảm giác (ầm ầm → rung chuyển, vút → lướt nhanh).
+
+=== VÍ DỤ ===
+Input: Frame chỉ có thoại "Cha nợ con trả!"
+→ Output: "Cha nợ con trả!" - gã áo vàng tàn nhẫn giẫm mạnh chân gằn giọng.
+
+Input: Evidence có OCR "，！" (dấu câu rỗng)
+→ Output: Bị dồn tới đường cùng, hắn quay phắt lại, ánh mắt ngập tràn sát khí.
+
+Input: Frame trước kết thúc bằng "Mày nghĩ mày thoát được?", frame này chỉ có thoại "Được hay không hãy chờ xem."
+→ Output: Kẻ đối diện không hề nao núng, hắn tiếp lời đầy thách thức: '"Được hay không hãy chờ xem."'
+"""
 
 
 class ScriptReviewer:
@@ -93,7 +165,114 @@ class ScriptReviewer:
         self._bible = character_bible
         self._last_narrations: list[str] = []
 
-    # Hàm write() cũ đã bị loại bỏ vì kịch bản thô hiện tại được sinh trực tiếp từ model Unified.
+    # ── Writer (Trạm 3) — viết narration từ Evidence + DirectorPlan ──
+
+    async def write(
+        self,
+        evidence: Evidence,
+        plan: DirectorPlan,
+        *,
+        chapter_context: Any = None,
+        character_bible: Any = None,
+        prev_narration: str = "",
+    ) -> Draft:
+        """Viết narration cho 1 frame dựa trên Evidence + DirectorPlan."""
+        messages = self._build_writer_messages(
+            evidence, plan,
+            chapter_context=chapter_context,
+            character_bible=character_bible,
+            prev_narration=prev_narration,
+        )
+        try:
+            result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
+        except ChatError as exc:
+            logger.warning("writer.write_failed frame=%d err=%s", evidence.frame_index, exc)
+            return Draft(frame_index=evidence.frame_index, text=evidence.visual_event)
+
+        data = parse_json_object(result.text)
+        if not isinstance(data, dict):
+            logger.warning("writer.write_parse_failed frame=%d", evidence.frame_index)
+            return Draft(frame_index=evidence.frame_index, text=evidence.visual_event)
+
+        text = str(data.get("narration_text") or "").strip()
+        if not text:
+            text = evidence.visual_event
+
+        logger.info("writer.ok frame=%d text=%.80s", evidence.frame_index, text[:80])
+        return Draft(
+            frame_index=evidence.frame_index,
+            text=text,
+            speaker_id=str(data.get("speaker_id", "")).strip(),
+            is_narration_heavy=evidence.frame_type in ("narration_only", "text_heavy"),
+        )
+
+    def _build_writer_messages(
+        self,
+        evidence: Evidence,
+        plan: DirectorPlan,
+        *,
+        chapter_context: Any = None,
+        character_bible: Any = None,
+        prev_narration: str = "",
+    ) -> list[ChatMessage]:
+        lines = [f"=== VIẾT NARRATION CHO FRAME {evidence.frame_index} ==="]
+
+        lines.append("\n=== EVIDENCE ===")
+        lines.append(f"  Visual: {evidence.visual_event}")
+        lines.append(f"  Type: {evidence.frame_type}")
+        lines.append(f"  Characters: {', '.join(evidence.characters_visible) or 'none'}")
+        lines.append(f"  Emotion: {evidence.emotion}")
+        lines.append(f"  Tension: {evidence.scene_tension}, Importance: {evidence.importance_score}")
+        if evidence.camera_focus:
+            lines.append(f"  Camera: {evidence.camera_focus}")
+
+        if evidence.ocr_typed:
+            lines.append("\n  OCR:")
+            for ocr in evidence.ocr_typed:
+                sid = ocr.get("speaker_id", "")
+                extra = f" ({sid})" if sid else ""
+                lines.append(f"    [{ocr.get('type', '?')}] \"{ocr.get('text', '')}\"{extra}")
+
+        lines.append("\n=== DIRECTOR PLAN ===")
+        if plan.story_function:
+            lines.append(f"  Story function: {plan.story_function}")
+        if plan.beat:
+            lines.append(f"  Beat: {plan.beat}")
+        if plan.must_mention:
+            lines.append(f"  Must mention: {', '.join(plan.must_mention)}")
+        if plan.must_keep_ocr:
+            lines.append(f"  Must keep OCR: {' | '.join(plan.must_keep_ocr)}")
+        if plan.avoid:
+            lines.append(f"  Avoid: {', '.join(plan.avoid)}")
+        if plan.writer_intent:
+            lines.append(f"  Writer intent: {plan.writer_intent}")
+
+        # Chapter context
+        if chapter_context:
+            ctx = ""
+            if hasattr(chapter_context, "render_for_writer"):
+                ctx = chapter_context.render_for_writer(evidence.frame_index)
+            elif hasattr(chapter_context, "render_for_unified"):
+                ctx = chapter_context.render_for_unified(evidence.frame_index)
+            if ctx:
+                lines.append(f"\n{ctx}")
+
+        # Character Bible context
+        if character_bible and hasattr(character_bible, "render_for_writer"):
+            bible_text = character_bible.render_for_writer()
+            if bible_text:
+                lines.append(f"\n{bible_text}")
+
+        # Previous narration
+        if prev_narration:
+            lines.append(f"\n=== CÂU KỂ FRAME TRƯỚC (nối tiếp) ===\n  \"{prev_narration}\"")
+
+        return [
+            ChatMessage(role="system", text=_WRITER_SYSTEM_PROMPT),
+            ChatMessage(role="user", text="\n".join(lines)),
+        ]
+
+    # ── Batch Review / QC (Trạm 4) ──
 
     async def self_review(self, draft: Draft, evidence: Evidence) -> Draft:
         """Self-review — catch obvious errors."""

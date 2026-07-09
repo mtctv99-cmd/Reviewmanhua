@@ -413,7 +413,7 @@ def test_vbee_voices_load_and_save():
     assert loaded["voices"] == test_voices
 
 
-def test_vbee_voices_fetch_mocked(monkeypatch):
+def test_omnivoice_remote_voices_fetch_mocked(monkeypatch):
     import requests
 
     from app_backend.services.vbee_tts_client import fetch_vbee_voices_from_server
@@ -423,10 +423,9 @@ def test_vbee_voices_fetch_mocked(monkeypatch):
 
         def json(self):
             return {
-                "ok": True,
-                "data": [
-                    {"voice_code": "hn_female_ngochuyen", "name": "Ngọc Huyền", "region": "North"},
-                    {"voice_code": "sg_male_namminh", "name": "Nam Minh", "region": "South"},
+                "voices": [
+                    {"voice_id": "ngoc_huyen", "filename": "ngoc_huyen.wav"},
+                    {"voice_id": "nam_minh", "filename": "nam_minh.wav"},
                 ],
             }
 
@@ -434,18 +433,18 @@ def test_vbee_voices_fetch_mocked(monkeypatch):
             pass
 
     def mock_get(url, headers=None, timeout=None):
-        assert "v1/tts/voices" in url
-        assert headers["Authorization"] == "Bearer test-key"
+        assert "api/tts/voices" in url
+        assert headers["X-API-Key"] == "test-key"
         return MockResponse()
 
     monkeypatch.setattr(requests, "get", mock_get)
 
-    voices = fetch_vbee_voices_from_server("https://api.vbee.vn/v1/tts/synthesize", "test-key")
+    voices = fetch_vbee_voices_from_server("http://192.168.1.117:8090", "test-key")
     assert len(voices) == 2
-    assert voices[0]["id"] == "hn_female_ngochuyen"
-    assert voices[0]["name"] == "Ngọc Huyền"
-    assert voices[0]["locale"] == "North"
-    assert voices[1]["id"] == "sg_male_namminh"
+    assert voices[0]["id"] == "ngoc_huyen"
+    assert voices[0]["name"] == "ngoc_huyen"
+    assert voices[0]["locale"] == "vi-VN"
+    assert voices[1]["id"] == "nam_minh"
 
 
 def test_tts_service_options_includes_saved_vbee_voices(monkeypatch):

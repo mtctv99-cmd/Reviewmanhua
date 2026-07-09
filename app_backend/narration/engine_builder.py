@@ -108,23 +108,3 @@ def build_v3_pipeline(
         event_hub=event_hub,
         story_context_service=story_context_service,
     )
-
-
-def build_v4_pipeline(
-    *,
-    project_service: Any,
-    event_hub: Any,
-    project_dir: Path,
-    ai_settings: dict[str, Any] | None = None,
-    story_context_service: Any | None = None,
-    router: ChatRouter | None = None,
-) -> Any:
-    """[DEPRECATED] Use build_v3_pipeline instead."""
-    return build_v3_pipeline(
-        project_service=project_service,
-        event_hub=event_hub,
-        project_dir=project_dir,
-        ai_settings=ai_settings,
-        story_context_service=story_context_service,
-        router=router,
-    )

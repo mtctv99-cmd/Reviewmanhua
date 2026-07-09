@@ -85,13 +85,9 @@ class NarrationPipelineService:
             frame_index = int(result.frame_index)
             if callable(save_fn):
                 save_fn(frame_index, result.narration_text)
-            if callable(save_ocr_fn):
-                ocr_text = "\n".join(
-                    str(item.get("text") or "").strip()
-                    for item in (getattr(result, "ocr_raw_typed", []) or [])
-                    if isinstance(item, dict) and str(item.get("text") or "").strip()
-                )
-                save_ocr_fn(frame_index, ocr_text)
+            # Không ghi đè save_generated_frame_ocr — pipeline Trạm 2 (Context Builder)
+            # đã lưu OCR đã dịch (tiếng Việt) qua save_generated_frame_ocr ở trên.
+            # Raw OCR được lưu trong metadata.ocr_raw_typed bên dưới.
             if callable(save_meta_fn):
                 meta = {
                     "scene_id": getattr(result, "scene_id", "") or "",

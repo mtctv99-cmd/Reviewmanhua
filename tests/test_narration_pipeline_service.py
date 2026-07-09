@@ -9,20 +9,21 @@ from app_backend.services.narration_pipeline_service import NarrationPipelineSer
 
 
 @pytest.mark.asyncio
-async def test_run_agent_persists_ocr_raw_typed_text(monkeypatch, tmp_path):
-    saved_ocr = []
+async def test_run_agent_persists_frame_text_and_metadata(monkeypatch, tmp_path):
+    saved_text = []
+    saved_meta = []
 
     class FakeProjectService:
         manager = SimpleNamespace(file_path=str(tmp_path / "test.mk"))
 
-        def save_generated_frame_text(self, _frame_index, _text):
-            pass
+        def save_generated_frame_text(self, frame_index, text):
+            saved_text.append((frame_index, text))
 
         def save_generated_frame_ocr(self, frame_index, ocr_text):
-            saved_ocr.append((frame_index, ocr_text))
+            pass  # pipeline Trạm 2 gọi trực tiếp, không qua _persist
 
-        def save_generated_frame_metadata(self, _frame_index, _meta):
-            pass
+        def save_generated_frame_metadata(self, frame_index, meta):
+            saved_meta.append((frame_index, meta))
 
     class FakePipeline:
         async def run(self, _frames, **kwargs):
@@ -53,6 +54,11 @@ async def test_run_agent_persists_ocr_raw_typed_text(monkeypatch, tmp_path):
         job_id=None,
     )
 
-    assert saved_ocr == [
-        (0, "别以为你爸妈死了就可以不用还钱！\n父债子偿\n剩下的钱你必须偿还！")
-    ]
+    # narration_text được lưu qua save_generated_frame_text
+    assert saved_text == [(0, "Một câu kể.")]
+    # metadata được lưu, ocr_raw_typed nằm trong metadata
+    assert len(saved_meta) == 1
+    meta = saved_meta[0][1]
+    raw_ocr = meta.get("ocr_raw_typed", [])
+    assert len(raw_ocr) == 2
+    assert raw_ocr[0].get("text", "") == "别以为你爸妈死了就可以不用还钱！"

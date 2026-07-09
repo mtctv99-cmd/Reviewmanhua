@@ -28,8 +28,9 @@ Các lỗi cần kiểm tra:
 1. Gọi tên nhân vật khi chưa được mở khóa/giới thiệu trong cốt truyện (phải dùng danh từ chung như thanh niên, cô gái...).
 2. Tên nhân vật không nhất quán (cùng một nhân vật nhưng các frame gọi tên khác nhau).
 3. Câu kể bị lặp từ xưng hô liên tiếp ở đầu câu giữa các frame liền kề.
-4. Câu kể quá dài dòng, luyên thuyên (vượt quá 150 ký tự) hoặc bỏ sót OCR/diễn biến cốt lõi của frame.
+4. Câu kể quá dài dòng, luyên thuyên (vượt quá 200 ký tự) hoặc bỏ sót OCR/diễn biến cốt lõi của frame.
 5. Câu kể chứa các từ ngữ kỹ thuật cấm (như "khung hình này", "trong ảnh", "cảnh chuyển"...).
+6. **Mất liền mạch giữa các frame**: frame N không đọc như câu tiếp nối của frame N-1, bị reset mạch kể, hoặc 2 frame liên tiếp mở đầu bằng cùng một từ nối/đại từ.
 
 Đầu vào: Danh sách từng frame dưới dạng: F[index]: [visual_event] -> "[narration_text]"
 Đầu ra JSON: Bạn phải trả về duy nhất một đối tượng JSON hợp lệ có dạng:
@@ -39,12 +40,15 @@ Các lỗi cần kiểm tra:
       "frame_index": <int>,
       "type": "character_consistency|repetition|length|wordiness|other",
       "description": "<mô tả chi tiết lỗi phát hiện>",
-      "suggested_text": "<câu kể mới đã được sửa lỗi hoàn chỉnh, tinh gọn từ 80-150 ký tự, giữ đúng mạch truyện và OCR>"
+      "suggested_text": "<câu kể mới đã được sửa lỗi, giữ NGUYÊN nội dung trong dấu ngoặc kép, dài 80-200 ký tự>"
     }
   ]
 }
 
-Lưu ý: Chỉ trả về những lỗi thực sự nghiêm trọng cần sửa. Nếu toàn bộ kịch bản đã tốt và nhất quán, hãy trả về {"issues": []}.
+⚠️ QUAN TRỌNG: KHÔNG được xóa hoặc sửa nội dung trong dấu ngoặc kép "" (lời thoại, câu nói của nhân vật). Đó là thoại gốc cần giữ nguyên.
+⚠️ QUAN TRỌNG: Âm thanh, tiếng động, cảm thán trong dấu ngoặc kép (vd: "Hơ... ớ...", "A Di Đà Phật", "Ha ha ha") là nội dung hợp lệ, KHÔNG xóa.
+⚠️ QUAN TRỌNG: KHÔNG cắt bớt hoặc rút gọn nội dung bên trong dấu ngoặc kép "..." vì lý do "quá dài". Nếu cần rút gọn, chỉ rút gọn phần narration bên ngoài dấu ngoặc kép, GIỮ NGUYÊN nội dung trong quotes.
+⚠️ QUAN TRỌNG: Chỉ được gắn cờ lỗi thực sự nghiêm trọng (tên sai, lặp từ liên tiếp, mất mạch kể, CJK leak). Không bắt lỗi "dài dòng" hay "luyên thuyên" một cách chủ quan. Nếu toàn bộ kịch bản đã tốt và nhất quán, hãy trả về {"issues": []}.
 """
 
 

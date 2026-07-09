@@ -114,11 +114,11 @@ def _validate_ai_settings_payload(payload: SaveAISettingsRequest) -> dict:
     return out
 
 def _default_prompt_overrides() -> dict[str, str]:
-    from app_backend.narration.vision_stream import _UNIFIED_SYSTEM_PROMPT
+    from app_backend.narration.vision_stream import _VISION_BATCH_SYSTEM_PROMPT
     from app_backend.story_brain.builder import _CONSOLIDATE_SYSTEM
 
     return {
-        "vision": _UNIFIED_SYSTEM_PROMPT.strip(),
+        "vision": _VISION_BATCH_SYSTEM_PROMPT.strip(),
         "story_brain": _CONSOLIDATE_SYSTEM.strip(),
     }
 

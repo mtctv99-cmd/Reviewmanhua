@@ -74,7 +74,7 @@ class FrameStore:
         if s.characters:
             lines.append(f"  Nhân vật: {', '.join(s.characters)}")
         if s.actions:
-            lines.append(f"  Hành động chi tiết:")
+            lines.append("  Hành động chi tiết:")
             for a in s.actions[:3]:
                 lines.append(f"    • {a}")
         if s.dialogue:
@@ -293,22 +293,6 @@ class ChapterContext:
         parts.reverse()
         return "\n".join(parts)
 
-    def render_for_vision(self, frame_index: int) -> str:
-        """Concise context block for Vision prompt."""
-        return f"""=== DIỄN BIẾN ĐẾN GIỜ ===
-{self.chapter_summary[:300] or "Mở đầu chapter."}
-
-=== TÌNH TRẠNG HIỆN TẠI ===
-Vị trí: {self.render_story_position()}
-Không khí: {self.emotional_arc[-1] if self.emotional_arc else "bình thường"}
-
-=== NHÂN VẬT HOẠT ĐỘNG ===
-{self._render_active_characters()}
-
-=== 3 FRAME GẦN NHẤT ===
-{self.frame_store.render_recent(3)}
-"""
-
     def render_for_unified(self, frame_index: int) -> str:
         """Context block for the Unified Multimodal prompt."""
         lines = []
@@ -325,9 +309,13 @@ Không khí: {self.emotional_arc[-1] if self.emotional_arc else "bình thường
         lines.append("")
 
         if self.narrations:
-            lines.append("=== NARRATION THỰC TẾ GẦN ĐÂY ===")
-            for n in self.narrations[-3:]:
-                lines.append(f"  • {n[:120]}")
+            lines.append("=== NARRATION THỰC TẾ GẦN ĐÂY (ĐỌC KỸ ĐỂ VIẾT CÂU KẾ TIẾP) ===")
+            last = self.narrations[-1]
+            lines.append(f"→ Câu cuối frame trước: \"{last}\"")
+            if len(self.narrations) >= 2:
+                older = "\n".join(f"  • {n[:120]}" for n in self.narrations[-3:-1])
+                if older:
+                    lines.append(f"Các câu trước đó:\n{older}")
             lines.append("")
 
         return "\n".join(lines)

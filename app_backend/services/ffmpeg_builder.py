@@ -301,7 +301,6 @@ def _build_segment_blur_contain(
 
     # Tính toán kích thước zoompan động để tránh giật hình (jitter)
     # Bộ lọc zoompan của FFmpeg yêu cầu canvas lớn để giảm sai số làm tròn điểm ảnh (pixel snapping)
-    zoom_cap = 1.0 + zoom_delta_max
     is_draft = out_w < 1000
     if is_draft:
         dynamic_upscale_w = 2000
@@ -309,8 +308,9 @@ def _build_segment_blur_contain(
         # Nếu là video reup, dùng 3000px để tránh quá tải CPU/GPU
         dynamic_upscale_w = 3000
     else:
-        # Với ảnh tĩnh (truyện tranh), dùng 8000px để đảm bảo hiệu ứng zoompan siêu mượt mà không bị giật
-        dynamic_upscale_w = 8000
+        # Với ảnh tĩnh (truyện tranh), dùng 3840px — giảm sub-pixel rounding của zoompan,
+        # nhanh hơn ~5x so với 8000px cũ, đủ precision để zoom mượt ở 720p
+        dynamic_upscale_w = 3840
 
     # Tính toán tham số Fast Boxblur cho ảnh nền
     bg_small_w = max(16, out_w // 8)
@@ -353,21 +353,20 @@ def _build_segment_blur_contain(
         scene_cx = max(0.0, min(1.0, scene_cx))
         scene_cy = max(0.0, min(1.0, scene_cy))
         zoom_per_frame = (ZOOM_DELTA_PER_SECOND * zoom_speed) / float(fps)
+        zoom_cap_val = 1.0 + zoom_delta_max
+        ease_frames = max(1, int(0.4 * fps))
 
-        base_zoom = max(1.0, float(raw_ih) / 1600.0)
-        zoom_cap_adj = base_zoom + zoom_delta_max
-        fast_sec = 0.4
-        fast_frames = max(1, int(fast_sec * fps))
-        N = fast_frames
-        N3 = N * N * N
-
-        # Zoom mượt transition: N frame đầu zoom nhanh từ 1.0 lên base_zoom. Sau đó zoom chậm.
+        # Speed-ramp ease-in: N frame đầu acceleration từ 0→zoom_per_frame,
+        # sau đó constant speed. Luôn start từ 1.0 (không dùng base_zoom).
+        # on < N: z = 1 + zoom_per_frame * on²/(2N)  — speed tăng tuyến tính
+        # on ≥ N: z = 1 + zoom_per_frame * (N/2 + on - N)  — speed = zoom_per_frame
         z_expr = (
-            f"min(if(lt(on,{N}),"
-            f"1.0+({base_zoom:.6f}-1.0)*(on*on*(3*{N}-2*on)/{N3:.6f}),"
-            f"{base_zoom:.6f}+{zoom_per_frame:.6f}*(on-{N})),"
-            f"{zoom_cap_adj:.6f})"
+            f"min(1.0+{zoom_per_frame:.6f}*"
+            f"if(lt(on,{ease_frames}),on*on/(2*{ease_frames}),"
+            f"{ease_frames / 2:.6f}+(on-{ease_frames})),"
+            f"{zoom_cap_val:.6f})"
         )
+        # x/y phải inline z_expr — zoompan FFmpeg 6.0 không hỗ trợ biến z trong x/y expr
         x_expr = f"min(max(0,iw*{scene_cx:.6f}-iw/(2*({z_expr}))),iw-iw/({z_expr}))"
         y_expr = f"min(max(0,ih*{scene_cy:.6f}-ih/(2*({z_expr}))),ih-ih/({z_expr}))"
 
@@ -379,7 +378,7 @@ def _build_segment_blur_contain(
             f"x='{x_expr}':"
             f"y='{y_expr}':"
             f"d=1:s={dynamic_upscale_w}x{dynamic_upscale_h}:fps={fps}[fgz];"
-            f"[fgz]scale={out_w}:{out_h}:flags=bicubic,format=yuv420p[fgz_scaled];"
+            f"[fgz]scale={out_w}:{out_h}:flags=lanczos,format=yuv420p[fgz_scaled];"
             f"[fgz_scaled]trim=duration={total_dur_f:.6f},setpts=PTS-STARTPTS,setsar=1[vout];"
         )
 
@@ -706,7 +705,7 @@ def _concat_xfade_acrossfade_batch(
     for i in range(1, n):
         nxt = f"[{i}:a]"
         out_label = f"axf{i}" if i < n - 1 else "outa"
-        a_parts.append(f"{cur_a}{nxt}acrossfade=d={fdur}:c1=nofade:c2=tri[{out_label}]")
+        a_parts.append(f"{cur_a}{nxt}acrossfade=d={fdur}:c1=tri:c2=tri[{out_label}]")
         cur_a = f"[{out_label}]"
 
     graph = ";".join(v_parts + a_parts)

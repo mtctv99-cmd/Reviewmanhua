@@ -205,6 +205,14 @@ class RenderVideoService:
 
             work_root = project_root / "render_work"
             work_root.mkdir(parents=True, exist_ok=True)
+            # Dọn các batch_* cũ từ lần render trước (giữ seg_*.mp4 để resume)
+            try:
+                import shutil
+                for old_dir in list(work_root.iterdir()):
+                    if old_dir.is_dir() and old_dir.name.startswith("batch_"):
+                        shutil.rmtree(old_dir, ignore_errors=True)
+            except Exception:
+                pass
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             batch_dir = work_root / f"batch_{stamp}"
             batch_dir.mkdir(parents=True, exist_ok=True)
@@ -570,22 +578,18 @@ class RenderVideoService:
                 import shutil
 
                 await asyncio.to_thread(shutil.copy2, str(raw_concat_file), str(out_file))
-            finally:
-                # Don dep file tam
-                try:
-                    if raw_concat_file.is_file():
-                        raw_concat_file.unlink()
-                except OSError:
-                    pass
-                try:
-                    import shutil
 
-                    if batch_dir.is_dir():
-                        shutil.rmtree(batch_dir, ignore_errors=True)
-                except Exception:
-                    pass
             rel = out_file.resolve().relative_to(project_root).as_posix()
             state_manager.complete_render(render_id, rel, out_file.stat().st_size, 0.0)
+
+            # Dọn toàn bộ work_root sau khi render thành công — giữ lại video final
+            try:
+                import shutil
+                if work_root.is_dir():
+                    shutil.rmtree(work_root, ignore_errors=True)
+            except Exception:
+                pass
+
             return {"output_path": rel, "render_id": render_id}
 
         except Exception as exc:

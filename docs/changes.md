@@ -8,24 +8,6 @@
 - **VisionStream `_coerce_output`**: Thêm `scene_tempo` field
 - **ConsistencyCheck**: Dùng `parse_json_object` thay `json.loads` — xử lý model trả text thừa
 
-## 2026-07-09 — 4-trạm architecture: Vision batch → Context Builder → Writer → QC
-
-- **Tách `_UNIFIED_SYSTEM_PROMPT` thành 4 trạm riêng biệt**:
-  - `vision_stream.py`: `_VISION_BATCH_SYSTEM_PROMPT` (extract thuần, KHÔNG narration) + `analyze_batch()` gửi 3 ảnh/lần → list[Evidence]
-  - `agent_context.py`: `_CONTEXT_BUILDER_SYSTEM_PROMPT` + `ContextBuilder.build()` — nhận Evidence + ảnh gốc, dịch OCR Trung→Việt, tạo DirectorPlan cho Writer
-  - `reviewer.py`: `_WRITER_SYSTEM_PROMPT` + `ScriptReviewer.write()` — viết narration từ Evidence + DirectorPlan + ChapterContext + Bible
-  - `reviewer.py`: Giữ nguyên `_BATCH_REVIEW_SYSTEM_PROMPT` + `review_batch()` cho QC (Trạm 4)
-- **`pipeline_v3.py`**: Restructure loop — batch 3 frame → vision batch → per frame context+writer → QC mỗi 5-8 frame. Bỏ `_get_text_reup()`, queues, unified loop
-- **`ai_settings.py`**: Import `_VISION_BATCH_SYSTEM_PROMPT` thay `_UNIFIED_SYSTEM_PROMPT`
-- **`engine_builder.py`**: Không đổi (pipeline nhận profiles từ ngoài)
-
-- **vision_stream.py**: Restructure prompt — bỏ `"1 frame = 1 câu"`, thay bằng mạch kể liên tục, yêu cầu quote thoại có tự dịch từ ảnh (+ ví dụ đúng/sai), đa dạng hóa từ nối, nới độ dài 80→200 ký tự
-- **chapter_context.py**: `render_for_unified()` gửi FULL last narration (không truncate 120 ký tự) + format rõ `"→ Câu cuối: ..."` để model nối tiếp chính xác
-- **reviewer.py**: Thêm section 7 kiểm tra liền mạch cross-frame: không reset mạch kể, đa dạng hóa mở đầu, nhất quán xưng hô
-- **pipeline_v3.py**: Batch size 15→8 để context reviewed nhanh hơn (frame 8+ thấy narration reviewed thay vì draft thô)
-- **pipeline_v3.py**: Thêm `_merge_preserve_quotes()` — tự động khôi phục dialogue trong `""` nếu consistency checker xóa
-- **consistency_check.py**: Thêm dimension 6 "mất liền mạch" + warning giữ nguyên nội dung trong `""`
-
 ## 2026-07-09 — Chuyển từ V4 (multi-agent) sang V3 (unified)
 
 - **Vấn đề**: V4 tách Detector + Writer + Critic → Detector đọc ảnh ra OCR tiếng Trung, không dịch được sang Việt dù đã thử nhiều cách (prompt engineering, CJK detection, vi_fallback).
@@ -1859,35 +1841,7 @@ eeds_review=True, score below threshold
 - **Tạo mới TTS 100%:** Sửa logic trong `RenderVideoService` để khi bật `force_tts` thì toàn bộ các video segment cũ cũng sẽ bị bỏ qua (không tái sử dụng) nhằm đảm bảo video segment được dựng mới 100% bằng file audio TTS mới tạo.
 - **Đồng bộ Text kịch bản thời gian thực:** Sửa điều kiện nhận EventStream trong `usePipelineJobs.ts` để cập nhật trực tiếp `narration_text` lên các ô soạn thảo của khung hình (Frame text) ngay khi luồng con AI của `render.full` đang chạy.
 
-## 2026-07-09 — Chuyển Vbee client sang OmniVoice Remote API (async job)
+## 2026-07-06 — Sửa lỗi deep merge khi xóa TTS/Video
 
-- **Server mới**: OmniVoice Master-Satellite (port 8090, async job model)
-  - API thay đổi: `/api/tts/text` → `POST /api/tts/generate` (trả job_id) + poll `/api/tts/jobs/{id}` + download `/api/tts/jobs/{id}/audio`
-  - Auth: Bearer → `X-API-Key` header
-  - Voices: `GET /api/tts/voices`
-- **`vbee_tts_client.py`**: Viết lại hoàn toàn (bỏ Vbee cũ, dùng async job polling)
-  - `synthesize_vbee_to_file()`: POST generate → poll → download WAV
-  - `fetch_vbee_voices_from_server()`: GET `/api/tts/voices`
-  - `DEFAULT_VBEE_VOICE_CODE` → `"ngoc_huyen"` (khớp server mới)
-- **`settings.json`**: `voice_id` từ `"1"` → `"ngoc_huyen"` (cả vbee_tts.voices, tts_tool_defaults, render_profile.tts)
-- **Xoá** `tests/test_vbee_tts_client.py` (test cũ không còn dùng)
-- **Sửa** `test_tts_soft_truncate.py::test_vbee_voices_fetch_mocked` → `test_omnivoice_remote_voices_fetch_mocked` (khớp API mới)
-
-## 2026-07-09 — Fix Render timeout: giảm zoompan upscale từ 8000px → 2560px
-
-- **`ffmpeg_builder.py`**: `dynamic_upscale_w` cho ảnh tĩnh từ 8000 → 2560
-  - Zoompan canvas 8000x4500 (36MP/frame) quá nặng → encode CPU 0.09x speed, timeout 60s
-  - 2560x1440 (3.7MP/frame) vẫn đủ mượt cho output 720p, nhanh hơn ~10x
-  - Video reup giữ nguyên 3000px; draft mode giữ 2000px
-
-## 2026-07-09 — Fix zoompan giật: ease-in, upscale, lanczos
-
-- **`ffmpeg_builder.py`**: Sửa zoom expression — bỏ `base_zoom` (luôn =1.0 với ảnh portrait, khiến ease-in vô hiệu).
-  Dùng speed-ramp ease-in mới: frame 0→N acceleration từ 0→zoom_per_frame, frame N+ trở đi constant speed.
-  Luôn start từ 1.0, không phụ thuộc chiều cao ảnh.
-- **`dynamic_upscale_w`**: 2560 → 3840px (giảm sub-pixel rounding artifact).
-- **`flags=bicubic` → `flags=lanczos`**: Nét hơn ở scale cuối.
-- **`frame_sync.py`**: Bump version `v_zoom_smooth_v10` → `v11` để rebuild cache cũ.
-
-
+- **Khắc phục lỗi ghi đè dữ liệu rỗng:** Sửa hàm clear_generated_frame_texts và clear_generated_tts_and_video để gán giá trị của 	ts và sync thành None thay vì {}. Cách này giúp vô hiệu hóa cơ chế _deep_merge tự động giữ lại thông tin cũ của backend, đảm bảo thông tin file âm thanh và video segment cũ được xóa sạch 100% khi chạy mới.
 

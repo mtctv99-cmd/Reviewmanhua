@@ -212,8 +212,6 @@ class TtsService:
         self._ps = project_service
         self._omnivoice_num_step = 32
         self._omnivoice_guidance_scale = 2.0
-        # Per-frame lock: chặn concurrent TTS cho cùng 1 frame từ 2 task render
-        self._tts_in_progress: set[int] = set()
 
     def _frame_prosody(self, row_index: int) -> dict[str, Any] | None:
         """Return prosody hints stored on the frame's pipeline_state.
@@ -400,14 +398,6 @@ class TtsService:
         ref_audio: str,
         ref_text: str,
     ) -> dict[str, Any] | None:
-        # Nếu frame bị đánh dấu tts_failed thì không reuse, phải sinh lại
-        pst = {}
-        try:
-            pst = self._ps.manager.get_frame_pipeline_state_by_row(row_index) or {}
-        except Exception:
-            pass
-        if isinstance(pst, dict) and pst.get("tts_failed"):
-            return None
         if not self._audio_file_looks_ready(out_file):
             return None
         # Kiểm tra text hiện tại khớp với audio đã sinh — nếu text đổi thì
@@ -547,21 +537,7 @@ class TtsService:
             await self._synth_omnivoice(text, temp_file, ref_audio, ref_text)
         else:
             raise ValueError("Engine không hỗ trợ.")
-        # Retry rename khi file đích bị khóa (WinError 5 — Windows Defender / process khác)
-        # hoặc khi temp file bị task concurrent xóa mất (Errno 2)
-        import shutil as _shutil
-
-        for rename_attempt in range(5):
-            try:
-                _shutil.move(str(temp_file), str(out_file))
-                break
-            except (PermissionError, FileNotFoundError) as _rename_err:
-                if rename_attempt < 4:
-                    await asyncio.sleep(0.5 * (rename_attempt + 1))
-                else:
-                    raise RuntimeError(
-                        f"Không thể rename {temp_file} → {out_file} sau 5 lần: {_rename_err}"
-                    ) from _rename_err
+        temp_file.replace(out_file)
 
     async def _synth_selected_engine_with_retry(
         self,
@@ -789,11 +765,6 @@ class TtsService:
             if callable(cancel_check) and cancel_check():
                 raise asyncio.CancelledError()
             idx = int(frame.get("index", 0))
-            # Per-frame lock: chặn 2 task render concurrent xử lý cùng 1 frame
-            if idx in self._tts_in_progress:
-                results.append({"frame_index": idx, "skipped": True, "reason": "concurrent_tts"})
-                continue
-            self._tts_in_progress.add(idx)
             combined = _resolve_tts_source(frame)
             txt = _preprocess_tts_text(combined)
             pct = 5 + int(((len(results) + 1) / max(1, total_frames)) * 25)
@@ -814,7 +785,6 @@ class TtsService:
                     skipped_count=skipped_count,
                     action="skipped",
                 )
-                self._tts_in_progress.discard(idx)
                 continue
 
             out_file = tts_dir / f"frame_{idx:05d}.mp3"
@@ -881,7 +851,6 @@ class TtsService:
                     action="reused",
                     audio_path=existing_meta["audio_path"],
                 )
-                self._tts_in_progress.discard(idx)
                 continue
 
             base_detail = {
@@ -907,14 +876,6 @@ class TtsService:
                 )
             except Exception as e:
                 logger.error(f"TTS frame {idx} failed, skipping: {e}")
-                # Đánh dấu pipeline_state.tts_failed để render lần sau retry
-                try:
-                    self._ps.manager.update_frame_pipeline_state(
-                        idx, {"tts_failed": True}, record_history=False, emit_change=False
-                    )
-                except Exception:
-                    pass
-                self._tts_in_progress.discard(idx)
                 results.append({"frame_index": idx, "skipped": True, "error": str(e)})
                 continue
 
@@ -935,15 +896,6 @@ class TtsService:
             )
             self._write_manifest(out_file, meta)
             self._set_frame_tts(idx, meta)
-            # Xóa flag tts_failed khi TTS thành công
-            try:
-                pst = self._ps.manager.get_frame_pipeline_state_by_row(idx) or {}
-                if isinstance(pst, dict) and pst.get("tts_failed"):
-                    self._ps.manager.update_frame_pipeline_state(
-                        idx, {"tts_failed": False}, record_history=False, emit_change=False
-                    )
-            except Exception:
-                pass
             if hasattr(self._ps.manager, "get_project_data"):
                 rows = self._ps.manager.get_project_data()
                 if 0 <= idx < len(rows):
@@ -979,7 +931,6 @@ class TtsService:
                 action="generated",
                 audio_path=meta["audio_path"],
             )
-            self._tts_in_progress.discard(idx)
 
         if metadata_changed:
             self._ps.manager.save_project()

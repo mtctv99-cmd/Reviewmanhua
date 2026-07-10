@@ -226,8 +226,8 @@ def test_segment_builder_zoom_applies_to_full_video_canvas(monkeypatch, tmp_path
     filt = captured["args"][captured["args"].index("-filter_complex") + 1]
     assert "[bg2][fgs]overlay=x=(W-w)/2:y=(H-h)/2,setsar=1[scene];" in filt
     assert "[scene]fps=30,format=rgb24[scene0];" in filt
-    assert "s=3840x2160:fps=30" in filt
-    assert "if(lt(on,12),on*on/(2*12)" in filt
+    assert "s=8000x4500:fps=30" in filt
+    assert "min(if(lt(on,12)" in filt
     assert "s=360x720" not in filt
 
 
@@ -304,6 +304,6 @@ def test_segment_builder_crop_above_1600(monkeypatch, tmp_path):
 
     filt = captured["args"][captured["args"].index("-filter_complex") + 1]
     assert "[scene]fps=30,format=rgb24[scene0];" in filt
-    assert "s=3840x2160:fps=30" in filt
-    assert "1.0+0.000500*if(lt(on,12)" in filt
+    assert "s=8000x4500:fps=30" in filt
+    assert "1.250000" in filt
     assert "s=360x720" not in filt

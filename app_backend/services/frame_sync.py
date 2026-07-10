@@ -39,7 +39,7 @@ def render_settings_hash(
     aspect_ratio: str = "16:9",
     draft_mode: bool = False,
 ) -> str:
-    version = "v_zoom_smooth_v11"
+    version = "v_zoom_smooth_v10"
     return short_hash(
         f"version={version}|frame_silence_seconds={frame_silence_seconds:.6f}|auto_zoom={int(auto_zoom_enabled)}|fps={fps}|luma={blur_luma}|chroma={blur_chroma}|zoom_delta={zoom_delta_max:.6f}|zoom_speed={zoom_speed:.6f}|aspect={aspect_ratio}|draft={int(draft_mode)}"
     )

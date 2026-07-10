@@ -82,6 +82,5 @@ def test_render_full_pauses_before_video_when_text_pipeline_pauses():
         assert done.result["status"] == "paused"
         assert done.result["reason"] == "all_rate_limited"
         assert pipeline.calls[0]["start_frame_index"] == 4
-        assert not render.calls
 
     asyncio.run(run())

@@ -605,34 +605,34 @@ class JobManager:
             job.progress_detail = {"phase": "text", "stage": "queued", "message": job.message}
             await self._publish(job)
 
-            # Chạy text pipeline
-            pipeline_task = asyncio.create_task(
-                self._narration_pipeline_service.run_batch(
-                    force=bool(job.payload.get("force_text", False)),
-                    dry_run=False,
-                    start_frame_index=int(job.payload.get("start_frame_index", 0) or 0),
-                    on_progress=self._make_progress_callback(job),
-                    cancel_check=lambda: self._is_job_cancelled(job.id),
-                    job_id=job.id,
-                    pipelined_render=True,
-                )
-            )
+            profile = job.payload.get("profile")
+            frames_completed: set[int] = set()
 
-            # Gối đầu: bắt đầu TTS+render ngay, text vẫn chạy background
-            render_task = asyncio.create_task(
-                self._render_video_service.run(
-                    on_progress=self._make_progress_callback(job),
-                    cancel_check=lambda: self._is_job_cancelled(job.id),
-                    profile=job.payload.get("profile"),
+            def _on_frame(idx: int) -> None:
+                """Callback từ narration: text xong frame idx → TTS + segment ngay."""
+                if idx in frames_completed:
+                    return
+                frames_completed.add(idx)
+                # Chạy render_video_service một lần — nó skip frame đã có TTS/segment
+                asyncio.create_task(
+                    self._render_video_service.run(
+                        on_progress=self._make_progress_callback(job),
+                        cancel_check=lambda: self._is_job_cancelled(job.id),
+                        profile=profile,
+                    )
                 )
-            )
 
-            pipeline_result = await pipeline_task
+            pipeline_result = await self._narration_pipeline_service.run_batch(
+                force=bool(job.payload.get("force_text", False)),
+                dry_run=False,
+                start_frame_index=int(job.payload.get("start_frame_index", 0) or 0),
+                on_progress=self._make_progress_callback(job),
+                cancel_check=lambda: self._is_job_cancelled(job.id),
+                job_id=job.id,
+                pipelined_render=True,
+                frame_completed_cb=_on_frame,
+            )
             if isinstance(pipeline_result, dict) and pipeline_result.get("status") in ("cancelled", "paused", "failed"):
-                # Hủy render task nếu text failed
-                render_task.cancel()
-                try: await render_task
-                except: pass
                 if pipeline_result.get("status") == "cancelled":
                     await self._mark_cancelled(job, result=pipeline_result, message="Đã dừng ở bước text.")
                 elif pipeline_result.get("status") == "paused":
@@ -641,10 +641,7 @@ class JobManager:
                     await self._mark_failed_result(job, result=pipeline_result, message=str(pipeline_result.get("error") or "Sinh text thất bại."), log_label="job_render_full")
                 return
 
-            # Đợi render concurrent xong — nó đã xử lý frame nào có text lúc chạy
-            first_render_result = await render_task
-
-            # Text đã xong hết: chạy render lần cuối để bắt các frame sót
+            # Text xong hết: chạy render lần cuối bắt nốt frame sót + concat
             job.message = "Đang tạo giọng + ghép video…"
             job.progress = max(int(job.progress or 0), 35)
             job.progress_detail = {
@@ -657,7 +654,7 @@ class JobManager:
             render_result = await self._render_video_service.run(
                 on_progress=self._make_progress_callback(job),
                 cancel_check=lambda: self._is_job_cancelled(job.id),
-                profile=job.payload.get("profile"),
+                profile=profile,
             )
             if isinstance(render_result, dict) and render_result.get("status") == "cancelled":
                 await self._mark_cancelled(

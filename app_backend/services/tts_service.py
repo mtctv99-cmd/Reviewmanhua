@@ -212,6 +212,8 @@ class TtsService:
         self._ps = project_service
         self._omnivoice_num_step = 32
         self._omnivoice_guidance_scale = 2.0
+        # Per-frame lock: chặn concurrent TTS cho cùng 1 frame từ 2 task render
+        self._tts_in_progress: set[int] = set()
 
     def _frame_prosody(self, row_index: int) -> dict[str, Any] | None:
         """Return prosody hints stored on the frame's pipeline_state.
@@ -546,17 +548,20 @@ class TtsService:
         else:
             raise ValueError("Engine không hỗ trợ.")
         # Retry rename khi file đích bị khóa (WinError 5 — Windows Defender / process khác)
+        # hoặc khi temp file bị task concurrent xóa mất (Errno 2)
         import shutil as _shutil
 
         for rename_attempt in range(5):
             try:
                 _shutil.move(str(temp_file), str(out_file))
                 break
-            except PermissionError:
+            except (PermissionError, FileNotFoundError) as _rename_err:
                 if rename_attempt < 4:
                     await asyncio.sleep(0.5 * (rename_attempt + 1))
                 else:
-                    raise
+                    raise RuntimeError(
+                        f"Không thể rename {temp_file} → {out_file} sau 5 lần: {_rename_err}"
+                    ) from _rename_err
 
     async def _synth_selected_engine_with_retry(
         self,
@@ -784,6 +789,11 @@ class TtsService:
             if callable(cancel_check) and cancel_check():
                 raise asyncio.CancelledError()
             idx = int(frame.get("index", 0))
+            # Per-frame lock: chặn 2 task render concurrent xử lý cùng 1 frame
+            if idx in self._tts_in_progress:
+                results.append({"frame_index": idx, "skipped": True, "reason": "concurrent_tts"})
+                continue
+            self._tts_in_progress.add(idx)
             combined = _resolve_tts_source(frame)
             txt = _preprocess_tts_text(combined)
             pct = 5 + int(((len(results) + 1) / max(1, total_frames)) * 25)
@@ -804,6 +814,7 @@ class TtsService:
                     skipped_count=skipped_count,
                     action="skipped",
                 )
+                self._tts_in_progress.discard(idx)
                 continue
 
             out_file = tts_dir / f"frame_{idx:05d}.mp3"
@@ -870,6 +881,7 @@ class TtsService:
                     action="reused",
                     audio_path=existing_meta["audio_path"],
                 )
+                self._tts_in_progress.discard(idx)
                 continue
 
             base_detail = {
@@ -902,6 +914,7 @@ class TtsService:
                     )
                 except Exception:
                     pass
+                self._tts_in_progress.discard(idx)
                 results.append({"frame_index": idx, "skipped": True, "error": str(e)})
                 continue
 
@@ -966,6 +979,7 @@ class TtsService:
                 action="generated",
                 audio_path=meta["audio_path"],
             )
+            self._tts_in_progress.discard(idx)
 
         if metadata_changed:
             self._ps.manager.save_project()

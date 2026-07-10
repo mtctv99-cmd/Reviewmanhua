@@ -398,6 +398,14 @@ class TtsService:
         ref_audio: str,
         ref_text: str,
     ) -> dict[str, Any] | None:
+        # Nếu frame bị đánh dấu tts_failed thì không reuse, phải sinh lại
+        pst = {}
+        try:
+            pst = self._ps.manager.get_frame_pipeline_state_by_row(row_index) or {}
+        except Exception:
+            pass
+        if isinstance(pst, dict) and pst.get("tts_failed"):
+            return None
         if not self._audio_file_looks_ready(out_file):
             return None
         # Kiểm tra text hiện tại khớp với audio đã sinh — nếu text đổi thì
@@ -537,7 +545,18 @@ class TtsService:
             await self._synth_omnivoice(text, temp_file, ref_audio, ref_text)
         else:
             raise ValueError("Engine không hỗ trợ.")
-        temp_file.replace(out_file)
+        # Retry rename khi file đích bị khóa (WinError 5 — Windows Defender / process khác)
+        import shutil as _shutil
+
+        for rename_attempt in range(5):
+            try:
+                _shutil.move(str(temp_file), str(out_file))
+                break
+            except PermissionError:
+                if rename_attempt < 4:
+                    await asyncio.sleep(0.5 * (rename_attempt + 1))
+                else:
+                    raise
 
     async def _synth_selected_engine_with_retry(
         self,
@@ -876,6 +895,13 @@ class TtsService:
                 )
             except Exception as e:
                 logger.error(f"TTS frame {idx} failed, skipping: {e}")
+                # Đánh dấu pipeline_state.tts_failed để render lần sau retry
+                try:
+                    self._ps.manager.update_frame_pipeline_state(
+                        idx, {"tts_failed": True}, record_history=False, emit_change=False
+                    )
+                except Exception:
+                    pass
                 results.append({"frame_index": idx, "skipped": True, "error": str(e)})
                 continue
 
@@ -896,6 +922,15 @@ class TtsService:
             )
             self._write_manifest(out_file, meta)
             self._set_frame_tts(idx, meta)
+            # Xóa flag tts_failed khi TTS thành công
+            try:
+                pst = self._ps.manager.get_frame_pipeline_state_by_row(idx) or {}
+                if isinstance(pst, dict) and pst.get("tts_failed"):
+                    self._ps.manager.update_frame_pipeline_state(
+                        idx, {"tts_failed": False}, record_history=False, emit_change=False
+                    )
+            except Exception:
+                pass
             if hasattr(self._ps.manager, "get_project_data"):
                 rows = self._ps.manager.get_project_data()
                 if 0 <= idx < len(rows):

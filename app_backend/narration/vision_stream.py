@@ -197,8 +197,8 @@ class VisionAnalyzer:
                 "speaker_visibility": "unknown",
             })
 
-        char_ids = [c.get("id", "") for c in (data.get("characters") or []) if c.get("id", "")]
-        unmatched = [c for c in (data.get("characters") or []) if c.get("id", "").startswith("unknown") or not c.get("id", "")]
+        char_ids = [c.get("id") for c in (data.get("characters") or []) if c.get("id")]
+        unmatched = [c for c in (data.get("characters") or []) if (c.get("id") or "").startswith("unknown") or not c.get("id")]
 
         return Evidence(
             frame_index=frame_index,
@@ -265,11 +265,11 @@ class VisionAnalyzer:
             )
 
         # All character IDs from vision — both known (CHAR_xxx) and unknown
-        char_ids = [c.get("id", "") for c in output.characters if c.get("id", "")]
+        char_ids = [c.get("id") for c in output.characters if c.get("id")]
         unmatched = [
             c
             for c in output.characters
-            if c.get("id", "").startswith("unknown") or not c.get("id", "")
+            if (c.get("id") or "").startswith("unknown") or not c.get("id")
         ]
 
         return Evidence(

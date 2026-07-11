@@ -278,6 +278,7 @@ def _build_segment_blur_contain(
     video_path: Path | None = None,
     out_w: int = OUT_W,
     out_h: int = OUT_H,
+    base_zoom: float = 1.0,
 ) -> None:
     """
     Hai lớp từ cùng một ảnh hoặc từ video gốc:
@@ -309,8 +310,8 @@ def _build_segment_blur_contain(
         # Nếu là video reup, dùng 3000px để tránh quá tải CPU/GPU
         dynamic_upscale_w = 3000
     else:
-        # Với ảnh tĩnh (truyện tranh), dùng 8000px để đảm bảo hiệu ứng zoompan siêu mượt mà không bị giật
-        dynamic_upscale_w = 8000
+        # Với ảnh tĩnh (truyện tranh), dùng 3840px (4K) để đảm bảo hiệu ứng zoompan siêu mượt mà không bị giật và nhanh hơn
+        dynamic_upscale_w = 3840
 
     # Tính toán tham số Fast Boxblur cho ảnh nền
     bg_small_w = max(16, out_w // 8)
@@ -325,7 +326,7 @@ def _build_segment_blur_contain(
     # Tạo nền mờ nhanh
     bg_chain = (
         f"{bg_source}scale={bg_small_w}:{bg_small_h}:force_original_aspect_ratio=increase,crop={bg_small_w}:{bg_small_h},"
-        f"boxblur={small_blur_luma}:{small_blur_chroma},scale={out_w}:{out_h},setsar=1[bg];"
+        f"boxblur={small_blur_luma}:{small_blur_chroma},scale={out_w}:{out_h},fps={fps},setsar=1[bg];"
         f"[bg]trim=duration={total_dur_f:.6f},setpts=PTS-STARTPTS[bg2];"
     )
 
@@ -342,7 +343,7 @@ def _build_segment_blur_contain(
     # Zoompan chain
     scene_chain: str
     if zoom_center is None:
-        scene_chain = "[scene]format=yuv420p,setsar=1[vout];"
+        scene_chain = f"[scene]fps={fps},format=yuv420p,setsar=1[vout];"
     else:
         cx, cy = zoom_center
         cx = max(0.0, min(1.0, float(cx)))
@@ -353,8 +354,7 @@ def _build_segment_blur_contain(
         scene_cx = max(0.0, min(1.0, scene_cx))
         scene_cy = max(0.0, min(1.0, scene_cy))
         zoom_per_frame = (ZOOM_DELTA_PER_SECOND * zoom_speed) / float(fps)
-
-        base_zoom = max(1.0, float(raw_ih) / 1600.0)
+        base_zoom = max(1.0, float(base_zoom), float(raw_ih) / 1600.0)
         zoom_cap_adj = base_zoom + zoom_delta_max
         fast_sec = 0.4
         fast_frames = max(1, int(fast_sec * fps))
@@ -368,8 +368,10 @@ def _build_segment_blur_contain(
             f"{base_zoom:.6f}+{zoom_per_frame:.6f}*(on-{N})),"
             f"{zoom_cap_adj:.6f})"
         )
-        x_expr = f"min(max(0,iw*{scene_cx:.6f}-iw/(2*({z_expr}))),iw-iw/({z_expr}))"
-        y_expr = f"min(max(0,ih*{scene_cy:.6f}-ih/(2*({z_expr}))),ih-ih/({z_expr}))"
+
+        # FFmpeg zoompan expose zoom hiện tại qua biến 'zoom', không phải option name 'z'.
+        x_expr = f"min(max(0,iw*{scene_cx:.6f}-iw/(2*zoom)),iw-iw/zoom)"
+        y_expr = f"min(max(0,ih*{scene_cy:.6f}-ih/(2*zoom)),ih-ih/zoom)"
 
         dynamic_upscale_h = int(round(dynamic_upscale_w * out_h / out_w)) // 2 * 2
         scene_chain = (

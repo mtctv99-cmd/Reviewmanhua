@@ -221,13 +221,14 @@ def test_segment_builder_zoom_applies_to_full_video_canvas(monkeypatch, tmp_path
         tmp_path / "out.mp4",
         (0.5, 0.5),
         0.0,
+        base_zoom=1.25,
     )
 
     filt = captured["args"][captured["args"].index("-filter_complex") + 1]
     assert "[bg2][fgs]overlay=x=(W-w)/2:y=(H-h)/2,setsar=1[scene];" in filt
     assert "[scene]fps=30,format=rgb24[scene0];" in filt
-    assert "s=8000x4500:fps=30" in filt
-    assert "min(if(lt(on,12)" in filt
+    assert "s=3840x2160:fps=30" in filt
+    assert "1.250000+" in filt
     assert "s=360x720" not in filt
 
 
@@ -256,10 +257,11 @@ def test_resolve_frame_image_path_center_crops_tall_images(tmp_path, monkeypatch
     work_dir = tmp_path / "work"
     work_dir.mkdir()
 
-    result_path = service._resolve_frame_image_path(frame, work_dir)
+    result_path, base_zoom = service._resolve_frame_image_path(frame, work_dir)
     assert result_path is not None
     assert result_path.exists()
     assert result_path != orig_img_path
+    assert base_zoom == 3000.0 / 1600.0
 
     with Image.open(result_path) as cropped_im:
         w, h = cropped_im.size
@@ -300,10 +302,11 @@ def test_segment_builder_crop_above_1600(monkeypatch, tmp_path):
         tmp_path / "out.mp4",
         (0.5, 0.5),
         0.0,
+        base_zoom=1.25,
     )
 
     filt = captured["args"][captured["args"].index("-filter_complex") + 1]
     assert "[scene]fps=30,format=rgb24[scene0];" in filt
-    assert "s=8000x4500:fps=30" in filt
+    assert "s=3840x2160:fps=30" in filt
     assert "1.250000" in filt
     assert "s=360x720" not in filt

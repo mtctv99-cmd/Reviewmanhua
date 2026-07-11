@@ -89,7 +89,7 @@ class RenderVideoService:
                     continue
         return roots
 
-    def _resolve_frame_image_path(self, frame: dict[str, Any], work_dir: Path) -> Path | None:
+    def _resolve_frame_image_path(self, frame: dict[str, Any], work_dir: Path) -> tuple[Path | None, float]:
         img = (frame.get("image") or "").strip()
         vid = (frame.get("video_reup") or "").strip()
         extra_roots = self._frame_extra_roots()
@@ -114,10 +114,10 @@ class RenderVideoService:
 
                             im_cropped = im.crop((0, top, w_orig, bottom))
                             im_cropped.save(tmp_scaled, "JPEG", quality=95)
-                            return tmp_scaled
-                except Exception as e:
-                    self.logger.warning(f"Không thể pre-scale ảnh frame {idx} bằng PIL: {e}")
-            return p
+                            return tmp_scaled, float(h_orig) / 1600.0
+                except Exception as exc:
+                    logger.warning("Không thể pre-scale ảnh frame %s bằng PIL: %s", idx, exc)
+            return p, 1.0
         if vid:
             p = resolve_media_path(
                 vid,
@@ -126,12 +126,29 @@ class RenderVideoService:
                 extra_roots=extra_roots,
             )
             if p is None or not p.is_file():
-                return None
+                return None, 1.0
             tmp = work_dir / f"thumb_{idx:05d}.png"
             ffmpeg = resolve_ffmpeg_bin()
             _extract_video_frame(ffmpeg, p, tmp)
-            return tmp
-        return None
+            try:
+                from PIL import Image
+                with Image.open(tmp) as im:
+                    w_orig, h_orig = im.size
+                    if h_orig > 1600:
+                        top = (h_orig - 1600) // 2
+                        bottom = top + 1600
+                        tmp_scaled = work_dir / f"scaled_thumb_{idx:05d}.png"
+                        im_cropped = im.crop((0, top, w_orig, bottom))
+                        im_cropped.save(tmp_scaled, "PNG")
+                        try:
+                            tmp.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        return tmp_scaled, float(h_orig) / 1600.0
+            except Exception:
+                pass
+            return tmp, 1.0
+        return None, 1.0
 
     def _resolve_frame_video_path(self, frame: dict[str, Any]) -> Path | None:
         vid = (frame.get("video_reup") or "").strip()
@@ -216,8 +233,11 @@ class RenderVideoService:
             output_block = resolved_profile.get("output") or {}
             fps = int(output_block.get("fps") or 30)
 
-            zoom_delta_max = float(animation_block.get("zoom_delta_max") or 0.5)
-            zoom_speed = float(animation_block.get("zoom_speed") or 1.0)
+            z_raw = animation_block.get("zoom_delta_max")
+            zoom_delta_max = float(z_raw) if z_raw is not None else 0.08
+            zoom_delta_max = max(0.0, min(0.2, zoom_delta_max))  # Capping at 20% zoom
+            zs_raw = animation_block.get("zoom_speed")
+            zoom_speed = float(zs_raw) if zs_raw is not None else 1.0
 
             # Các tham số Draft Mode, Tỉ lệ khung hình (Aspect Ratio), Nhạc nền BGM
             draft_mode = bool(resolved_profile.get("draft_mode", False))
@@ -302,6 +322,7 @@ class RenderVideoService:
                         task_info.get("video_path"),
                         task_info.get("out_w", 1280),
                         task_info.get("out_h", 720),
+                        task_info.get("base_zoom", 1.0),
                     )
 
                     segment_map[idx] = seg_path
@@ -413,7 +434,7 @@ class RenderVideoService:
                     reused_segment_count += 1
                     continue
 
-                img_path = self._resolve_frame_image_path(fr, batch_dir)
+                img_path, base_zoom = self._resolve_frame_image_path(fr, batch_dir)
                 if img_path is None:
                     raise ValueError(
                         f"Frame {idx}: không tìm thấy ảnh/video. "
@@ -434,6 +455,7 @@ class RenderVideoService:
 
                 task_data = {
                     "img_path": img_path,
+                    "base_zoom": base_zoom,
                     "audio_path": audio_path,
                     "zoom_center": zoom_center,
                     "frame_silence_seconds": frame_silence_seconds,
@@ -591,6 +613,7 @@ class RenderVideoService:
         except Exception as exc:
             state_manager.fail_render(render_id, str(exc))
             raise
+
 
 
 def _generate_srt_content(

@@ -3,6 +3,8 @@ import hashlib
 import json
 import logging
 import os
+import shutil
+import threading
 import time
 
 
@@ -38,6 +40,7 @@ class ProjectManager:
         self._history_stack = []
         self._history_index = -1
         self._max_history_states = 30
+        self._save_lock = threading.RLock()
         self._save_state()
 
     @classmethod
@@ -183,74 +186,74 @@ class ProjectManager:
             return False
 
     def save_project(self, path=None):
-        target_path = path or self.file_path
-        if not target_path:
-            raise ValueError("No file path provided")
+        with self._save_lock:
+            target_path = path or self.file_path
+            if not target_path:
+                raise ValueError("No file path provided")
 
-        self.file_path = target_path
-        target_dir = os.path.dirname(os.path.abspath(self.file_path)) or "."
-        os.makedirs(target_dir, exist_ok=True)
-        clean_settings = dict(self.project_settings or {})
-        clean_settings.pop("notebook_context", None)
+            self.file_path = target_path
+            target_dir = os.path.dirname(os.path.abspath(self.file_path)) or "."
+            os.makedirs(target_dir, exist_ok=True)
+            clean_settings = dict(self.project_settings or {})
+            clean_settings.pop("notebook_context", None)
 
-        project_data = {
-            "name": self.project_name,
-            "data": self.data,
-            "settings": clean_settings,
-            "project_uid": self.get_project_uid(),
-            "created": (
-                os.path.getctime(os.path.dirname(self.file_path))
-                if os.path.exists(os.path.dirname(self.file_path))
-                else None
-            ),
-        }
+            project_data = {
+                "name": self.project_name,
+                "data": self.data,
+                "settings": clean_settings,
+                "project_uid": self.get_project_uid(),
+                "created": (
+                    os.path.getctime(os.path.dirname(self.file_path))
+                    if os.path.exists(os.path.dirname(self.file_path))
+                    else None
+                ),
+            }
 
-        encoded = json.dumps(project_data, ensure_ascii=False, indent=2)
-        json.loads(encoded)
-        stamp = f"{int(time.time() * 1000)}-{os.getpid()}"
-        target_name = os.path.basename(self.file_path)
-        tmp_path = os.path.join(target_dir, f".{target_name}.{stamp}.tmp")
-        backup_path = f"{self.file_path}.bak"
+            encoded = json.dumps(project_data, ensure_ascii=False, indent=2)
+            json.loads(encoded)
+            stamp = f"{int(time.time() * 1000)}-{os.getpid()}"
+            target_name = os.path.basename(self.file_path)
+            tmp_path = os.path.join(target_dir, f".{target_name}.{stamp}.tmp")
+            backup_path = f"{self.file_path}.bak"
 
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                f.write(encoded)
-                f.flush()
-                os.fsync(f.fileno())
-            with open(tmp_path, "r", encoding="utf-8") as f:
-                json.load(f)
-            if os.path.exists(self.file_path):
-                try:
-                    if os.path.exists(backup_path):
-                        os.replace(self.file_path, backup_path)
-                    else:
-                        os.rename(self.file_path, backup_path)
-                except OSError:
-                    self.logger.warning(
-                        "Could not rotate project backup before save", exc_info=True
-                    )
             try:
-                os.replace(tmp_path, self.file_path)
-            except Exception:
-                if not os.path.exists(self.file_path) and os.path.exists(backup_path):
-                    os.replace(backup_path, self.file_path)
-                raise
-        finally:
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    self.logger.debug("Could not remove temp project file: %s", tmp_path)
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    f.write(encoded)
+                    f.flush()
+                    os.fsync(f.fileno())
+                with open(tmp_path, "r", encoding="utf-8") as f:
+                    json.load(f)
+                if os.path.exists(self.file_path):
+                    try:
+                        shutil.copy2(self.file_path, backup_path)
+                    except OSError:
+                        self.logger.warning(
+                            "Could not copy project backup before save", exc_info=True
+                        )
+                for attempt in range(3):
+                    try:
+                        os.replace(tmp_path, self.file_path)
+                        break
+                    except PermissionError:
+                        if attempt == 2:
+                            raise
+                        time.sleep(0.1 * (attempt + 1))
+            finally:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        self.logger.debug("Could not remove temp project file: %s", tmp_path)
 
-        try:
-            from app_backend.core.settings import Settings
+            try:
+                from app_backend.core.settings import Settings
 
-            Settings.add_recent(self.file_path)
-        except Exception as exc:  # noqa: BLE001
-            self.logger.debug("Could not add recent project after save: %s", exc)
+                Settings.add_recent(self.file_path)
+            except Exception as exc:  # noqa: BLE001
+                self.logger.debug("Could not add recent project after save: %s", exc)
 
-        self._has_unsaved_changes = False
-        self.project_saved.emit(self.file_path)
+            self._has_unsaved_changes = False
+            self.project_saved.emit(self.file_path)
 
     def normalize_row(self, item):
         if not item:

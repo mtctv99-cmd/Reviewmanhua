@@ -32,21 +32,12 @@ logger = logging.getLogger("MKStudio.Narration.ChatAdapters")
 
 
 def _extract_text(raw: dict) -> str:
-    choices = raw.get("choices") if isinstance(raw, dict) else None
-    if not choices:
-        return ""
-    msg = choices[0].get("message") or {}
-    content = msg.get("content")
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts = [
-            str(p.get("text") or "")
-            for p in content
-            if isinstance(p, dict) and p.get("type") == "text"
-        ]
-        return "\n".join(s for s in parts if s).strip()
-    return ""
+    from app_backend.adapters.ai.openai_compatible_adapter import _first_content
+
+    try:
+        return _first_content(raw)
+    except AIProviderError as exc:
+        raise ChatError(str(exc), retryable=True) from exc
 
 
 def _image_part_data_url(path: str) -> dict | None:

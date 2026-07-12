@@ -368,6 +368,7 @@ class RenderVideoService:
                 engine=engine,
                 voice_id=voice_id,
                 skip_existing_per_frame_files=not force_tts,
+                progress_callback=prog,
                 cancel_check=cancel_check,
             ):
                 if cancel_check and cancel_check():

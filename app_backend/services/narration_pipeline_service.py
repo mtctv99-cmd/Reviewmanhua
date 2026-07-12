@@ -66,8 +66,6 @@ class NarrationPipelineService:
         cancel_check: Any | None,
         job_id: str | None,
         on_progress: Any | None = None,
-        pipelined_render: bool = False,
-        frame_completed_cb: Any = None,
     ) -> dict:
         full_rerun_from_start = force and start_frame_index == 0
         if full_rerun_from_start and hasattr(self._project_service, "clear_generated_frame_texts"):
@@ -84,14 +82,6 @@ class NarrationPipelineService:
 
         def _persist(result: Any) -> None:
             frame_index = int(result.frame_index)
-            if callable(save_fn):
-                save_fn(frame_index, result.narration_text)
-            # Gối đầu: text xong frame nào → báo cho render service TTS+segment frame đó
-            if pipelined_render and frame_completed_cb is not None:
-                try:
-                    frame_completed_cb(frame_index)
-                except Exception:
-                    pass
             # Không ghi đè save_generated_frame_ocr — pipeline Trạm 2 (Context Builder)
             # đã lưu OCR đã dịch (tiếng Việt) qua save_generated_frame_ocr ở trên.
             # Raw OCR được lưu trong metadata.ocr_raw_typed bên dưới.
@@ -119,6 +109,8 @@ class NarrationPipelineService:
                     "error": getattr(result, "error", "") or "",
                 }
                 save_meta_fn(frame_index, meta)
+            if callable(save_fn):
+                save_fn(frame_index, result.narration_text)
 
         results = await pipeline.run(
             self._to_frame_refs(frames),
@@ -188,8 +180,6 @@ class NarrationPipelineService:
         start_frame_index: int = 0,
         continue_review: bool = False,
         job_id: str | None = None,
-        pipelined_render: bool = False,
-        frame_completed_cb: Any = None,
     ) -> dict:
         frames = self._get_frames(start_frame_index)
         if not frames:
@@ -203,8 +193,6 @@ class NarrationPipelineService:
             cancel_check=cancel_check,
             job_id=job_id,
             on_progress=on_progress,
-            pipelined_render=pipelined_render,
-            frame_completed_cb=frame_completed_cb,
         )
 
     async def run_frame(
@@ -215,7 +203,6 @@ class NarrationPipelineService:
         on_progress: Any | None = None,
         cancel_check: Any | None = None,
         job_id: str | None = None,
-        pipelined_render: bool = False,
     ) -> dict:
         frames = self._get_frames(0)
         frame = next((f for f in frames if int(f.get("index", -1)) == frame_index), None)
@@ -232,5 +219,4 @@ class NarrationPipelineService:
             cancel_check=cancel_check,
             job_id=job_id,
             on_progress=on_progress,
-            pipelined_render=pipelined_render,
         )

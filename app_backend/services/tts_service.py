@@ -403,10 +403,6 @@ class TtsService:
         # Kiểm tra text hiện tại khớp với audio đã sinh — nếu text đổi thì
         # KHÔNG reuse audio cũ, buộc sinh lại.
         manifest = self._read_manifest(out_file)
-        if manifest:
-            saved_hash = manifest.get("source_hash", "")
-            if saved_hash and saved_hash != self._text_hash(txt):
-                return None
         meta = self._build_frame_tts_meta(
             row_index=row_index,
             txt=txt,
@@ -418,8 +414,11 @@ class TtsService:
             ref_text=ref_text,
         )
         if manifest:
-            meta.update(manifest)
-            meta["audio_path"] = _rel(out_file, root)
+            if (
+                manifest.get("source_hash") != meta["source_hash"]
+                or manifest.get("settings_hash") != meta["settings_hash"]
+            ):
+                return None
         else:
             meta["trusted_existing_file"] = True
             meta["resume_reason"] = "audio_file_exists"

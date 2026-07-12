@@ -51,6 +51,7 @@ type QueueBatchRunOptions = {
 
 type QueueFullRenderOptions = {
   forceText?: boolean;
+  forceTts?: boolean;
   startFrameIndex?: number;
   profile?: RenderProfile;
 };
@@ -233,7 +234,7 @@ export function usePipelineJobs({
     jobEvent: JobEvent,
     appliedLocalPatch: boolean,
   ) => {
-    if (appliedLocalPatch || jobEvent.type !== "pipeline.run-batch") {
+    if (appliedLocalPatch || (jobEvent.type !== "pipeline.run-batch" && jobEvent.type !== "render.full")) {
       return;
     }
     const detail = jobEvent.progress_detail;
@@ -312,8 +313,6 @@ export function usePipelineJobs({
   const hasAnyFrameText = useMemo(() => frames.some((frame) => (frame.text ?? "").trim().length > 0), [frames]);
   const continueReviewStartIndex = useMemo(() => findContinueReviewStartIndex(frames), [frames]);
   const generatorBusy = activeJobId !== null || jobLaunchPending;
-  const batchRunLabel = stoppingJob ? "Đang dừng…" : generatorBusy ? "Dừng" : "Run";
-
   const enqueueRenderVideo = useCallback(async (options?: {
     skipBusyCheck?: boolean;
     skipClientCanRenderCheck?: boolean;
@@ -372,12 +371,21 @@ export function usePipelineJobs({
     setJobLaunchPending(true);
     setRenderVideoJob({ pct: 0, message: "Đang chuẩn bị render…" });
     renderVideoJobIdRef.current = "__pending__";
+    setCurrentProcessingFrameIndex(frames.length > 0 ? (options?.startFrameIndex ?? 0) : null);
+    setTotalProcessingFrames(frames.length);
+    setPipelineStage("Đang tạo lời dẫn");
+    setBatchStartTime(Date.now());
+    setAvgFrameTime(0);
+    completedFramesRef.current = 0;
+    completedFrameIndicesRef.current = new Set();
+    setFocusedProcessingFrame(frames.length > 0 ? (options?.startFrameIndex ?? 0) : null);
     setStatusText("Đang chuẩn bị render…");
     try {
       const response = await fetchJson<ApiResponse<JobEvent>>("/pipeline/render-full", {
         method: "POST",
         body: JSON.stringify({
           force_text: options?.forceText ?? false,
+          force_tts: options?.forceTts ?? false,
           start_frame_index: options?.startFrameIndex ?? 0,
           ...(options?.profile ? { profile: options.profile } : {}),
         }),
@@ -386,6 +394,7 @@ export function usePipelineJobs({
       const jobId = response.data?.id ?? null;
       renderVideoJobIdRef.current = jobId;
       setActiveJobId(jobId);
+      setActiveFrameRefreshJobId(jobId);
       setStatusText("Đã bắt đầu render.");
     } catch (reason) {
       renderVideoJobIdRef.current = null;
@@ -792,16 +801,30 @@ export function usePipelineJobs({
         }
       }
       const progressDetail = trackedJobEvent.progress_detail;
-      if (trackedJobEvent.status === "running" && progressDetail && typeof progressDetail.completed === "number") {
+      if (trackedJobEvent.status === "running" && progressDetail) {
+        const total = progressDetail.total_frames ?? totalProcessingFrames ?? "?";
         const currentFrameNumber =
           typeof progressDetail.frame_index === "number"
             ? progressDetail.frame_index + 1
             : typeof progressDetail.current_frame === "number"
               ? progressDetail.current_frame
-              : progressDetail.completed + 1;
-        setStatusText(
-          `Đang xử lý khung ${currentFrameNumber}/${progressDetail.total_frames ?? totalProcessingFrames ?? "?"}…`,
-        );
+              : typeof progressDetail.current === "number"
+                ? progressDetail.current
+                : typeof progressDetail.completed === "number"
+                  ? progressDetail.completed
+                  : null;
+        const phaseLabel =
+          progressDetail.phase === "tts"
+            ? "Đang tạo giọng đọc"
+            : progressDetail.phase === "render_segments"
+              ? "Đang dựng phân đoạn"
+              : progressDetail.phase === "render_concat" || progressDetail.phase === "subtitle_gen" || progressDetail.phase === "post_processing"
+                ? "Đang ghép và hậu kỳ"
+                : "Đang tạo lời dẫn";
+        setPipelineStage(phaseLabel);
+        if (currentFrameNumber !== null) {
+          setStatusText(`${phaseLabel} khung ${currentFrameNumber}/${total}…`);
+        }
       }
     }
 
@@ -935,7 +958,6 @@ export function usePipelineJobs({
     canRenderVideo,
     hasAnyFrameText,
     continueReviewStartIndex,
-    batchRunLabel,
     currentProcessingFrameIndex,
     totalProcessingFrames,
     pipelineStage,

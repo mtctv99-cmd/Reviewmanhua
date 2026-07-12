@@ -205,6 +205,14 @@ class JobManager:
     async def enqueue_render_video(
         self, profile: dict | None = None, force_tts: bool = False
     ) -> Job:
+        active = self._find_active_job(self._PIPELINE_JOB_TYPES | {"render.video", "render.full"})
+        if active is not None:
+            self._logger.info(
+                "job_enqueue_reused_active requested=render.video active_id=%s active_type=%s",
+                active.id,
+                active.type,
+            )
+            return active
         payload = {}
         if profile:
             payload["profile"] = profile
@@ -217,7 +225,9 @@ class JobManager:
 
     async def enqueue_render_full(
         self,
-        force_text: bool,
+        *,
+        force_text: bool = False,
+        force_tts: bool = False,
         start_frame_index: int | None = None,
         profile: dict | None = None,
     ) -> Job:
@@ -231,6 +241,7 @@ class JobManager:
             return active
         payload: dict = {
             "force_text": bool(force_text),
+            "force_tts": bool(force_tts),
             "start_frame_index": 0 if start_frame_index is None else int(start_frame_index),
         }
         if profile:
@@ -281,10 +292,14 @@ class JobManager:
                 self._run_pipeline_batch,
             )
         if kind == "render.video":
-            return await self.enqueue_render_video(profile=payload.get("profile"))
+            return await self.enqueue_render_video(
+                profile=payload.get("profile"),
+                force_tts=self._coerce_bool(payload.get("force_tts", False)),
+            )
         if kind == "render.full":
             return await self.enqueue_render_full(
                 force_text=self._coerce_bool(payload.get("force_text", False)),
+                force_tts=self._coerce_bool(payload.get("force_tts", False)),
                 start_frame_index=self._coerce_int(payload.get("start_frame_index", 0)),
                 profile=payload.get("profile"),
             )
@@ -386,7 +401,7 @@ class JobManager:
         await self._publish(job)
         self._evict_completed_jobs()
 
-    def _make_progress_callback(self, job: Job):
+    def _make_progress_callback(self, job: Job, start_pct: int = 0, end_pct: int = 100):
         loop = asyncio.get_running_loop()
         job_id = job.id
 
@@ -400,24 +415,10 @@ class JobManager:
             # never breaks ``message.toLowerCase()`` on the frontend.
             if detail is None:
                 detail = {}
-            if isinstance(detail, dict):
-                try:
-                    frames = self._project_service.list_frames()
-                    total = len(frames)
-                    text_done = sum(1 for f in frames if (f.get("text") or "").strip())
-                    tts_done = sum(1 for f in frames if f.get("sync_status", {}).get("has_audio") and not f.get("sync_status", {}).get("audio_stale"))
-                    video_done = sum(1 for f in frames if f.get("sync_status", {}).get("segment_valid"))
-                    detail["text_done"] = text_done
-                    detail["text_total"] = total
-                    detail["tts_done"] = tts_done
-                    detail["tts_total"] = total
-                    detail["video_done"] = video_done
-                    detail["video_total"] = total
-                except Exception as exc:
-                    self._logger.warning("Enrich progress fail: %s", exc)
 
             job.message = msg if isinstance(msg, str) else "" if msg is None else str(msg)
-            job.progress = val
+            mapped_pct = start_pct + (val / 100.0) * (end_pct - start_pct)
+            job.progress = int(mapped_pct)
             job.progress_detail = detail
             if isinstance(detail, dict) and isinstance(detail.get("frame_result"), dict):
                 asyncio.run_coroutine_threadsafe(
@@ -605,55 +606,87 @@ class JobManager:
             job.progress_detail = {"phase": "text", "stage": "queued", "message": job.message}
             await self._publish(job)
 
-            pipeline_result = await self._narration_pipeline_service.run_batch(
-                force=bool(job.payload.get("force_text", False)),
-                dry_run=False,
-                start_frame_index=int(job.payload.get("start_frame_index", 0) or 0),
-                on_progress=self._make_progress_callback(job),
-                cancel_check=lambda: self._is_job_cancelled(job.id),
-                job_id=job.id,
-                pipelined_render=True,
-            )
-            if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "cancelled":
-                await self._mark_cancelled(
-                    job, result=pipeline_result, message="Đã dừng ở bước text."
-                )
-                return
-            if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "paused":
-                await self._mark_cancelled(
-                    job,
-                    result=pipeline_result,
-                    message=str(
-                        pipeline_result.get("message") or "Tạm dừng ở bước text, có thể resume."
-                    ),
-                )
-                return
-            if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "failed":
-                await self._mark_failed_result(
-                    job,
-                    result=pipeline_result,
-                    message=str(
-                        pipeline_result.get("error")
-                        or pipeline_result.get("message")
-                        or "Sinh text thất bại."
-                    ),
-                    log_label="job_render_full",
-                )
-                return
+            force_text = bool(job.payload.get("force_text", False))
+            force_tts = bool(job.payload.get("force_tts", False))
+            start_frame_index = int(job.payload.get("start_frame_index", 0) or 0)
 
-            job.message = "Đang tạo giọng + ghép video…"
-            job.progress = max(int(job.progress or 0), 35)
+            if force_tts:
+                if hasattr(self._project_service, "clear_generated_tts_and_video"):
+                    self._project_service.clear_generated_tts_and_video()
+
+            # Xác định xem có cần chạy bước tạo text (AI) khong
+            run_text_pipeline = True
+            if not force_text:
+                if hasattr(self._project_service, "list_frames"):
+                    frames = self._project_service.list_frames()
+                    first_empty_index = -1
+                    for idx, f in enumerate(frames):
+                        if idx >= start_frame_index:
+                            txt = (f.get("text") or "").strip()
+                            pst = f.get("pipeline_state") or {}
+                            pst_txt = (pst.get("narration_text") or "").strip()
+                            if not txt and not pst_txt:
+                                first_empty_index = idx
+                                break
+                    if first_empty_index == -1:
+                        run_text_pipeline = False
+                    else:
+                        start_frame_index = first_empty_index
+
+            pipeline_result = None
+            if run_text_pipeline:
+                pipeline_result = await self._narration_pipeline_service.run_batch(
+                    force=force_text,
+                    dry_run=False,
+                    start_frame_index=start_frame_index,
+                    on_progress=self._make_progress_callback(job, 0, 45),
+                    cancel_check=lambda: self._is_job_cancelled(job.id),
+                    job_id=job.id,
+                )
+                if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "cancelled":
+                    await self._mark_cancelled(
+                        job, result=pipeline_result, message="Đã dừng ở bước text."
+                    )
+                    return
+                if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "paused":
+                    await self._mark_cancelled(
+                        job,
+                        result=pipeline_result,
+                        message=str(
+                            pipeline_result.get("message") or "Tạm dừng ở bước text, có thể resume."
+                        ),
+                    )
+                    return
+                if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "failed":
+                    await self._mark_failed_result(
+                        job,
+                        result=pipeline_result,
+                        message=str(
+                            pipeline_result.get("error")
+                            or pipeline_result.get("message")
+                            or "Sinh text thất bại."
+                        ),
+                        log_label="job_render_full",
+                    )
+                    return
+            else:
+                self._logger.info("job_render_full: all frames have text, skipping text pipeline")
+                pipeline_result = {"status": "completed", "skipped": True}
+
+            job.message = "Đang tạo audio và dựng video…"
+            job.progress = 45
             job.progress_detail = {
-                "phase": "render",
-                "stage": "tts_and_ffmpeg",
+                "phase": "tts",
+                "stage": "queued",
                 "message": job.message,
             }
             await self._publish(job)
 
             render_result = await self._render_video_service.run(
-                on_progress=self._make_progress_callback(job),
+                on_progress=self._make_progress_callback(job, 45, 99),
                 cancel_check=lambda: self._is_job_cancelled(job.id),
                 profile=job.payload.get("profile"),
+                force_tts=force_tts,
             )
             if isinstance(render_result, dict) and render_result.get("status") == "cancelled":
                 await self._mark_cancelled(

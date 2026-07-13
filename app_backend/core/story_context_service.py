@@ -136,6 +136,9 @@ class StoryContextService:
 
         # chapter/frame APIs ------------------------------------------------------
 
+    def get_chapters(self, story_id: str) -> list[dict]:
+        return self.adapter.get_chapters(story_id)
+
     def ensure_chapter(self, project_uid: str, story_id: str, chapter_index: int) -> str:
         return self.adapter.ensure_chapter(
             project_uid=project_uid, story_id=story_id, chapter_index=chapter_index

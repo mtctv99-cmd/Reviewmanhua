@@ -469,6 +469,15 @@ class StoryContextSQLiteAdapter:
             )
         return chapter_id
 
+    def get_chapters(self, story_id: str) -> list[dict]:
+        """Return all chapters for a story, ordered by chapter_index."""
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM chapters WHERE story_id = ? ORDER BY chapter_index ASC",
+                (story_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def get_chapter_rolling_summary(self, chapter_id: str) -> str:
         with self._get_conn() as conn:
             row = conn.execute(

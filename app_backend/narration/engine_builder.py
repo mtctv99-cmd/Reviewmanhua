@@ -78,7 +78,7 @@ def build_v3_pipeline(
     router: ChatRouter | None = None,
 ) -> Any:
     """Assemble a ready-to-run NarrationPipeline (V3 unified) from app settings."""
-    from app_backend.narration.pipeline_v3 import NarrationPipeline
+    from app_backend.narration.pipeline import NarrationPipeline
 
     ai_settings = ai_settings if ai_settings is not None else Settings.load_ai_settings()
     runtime = Settings.resolve_ai_runtime()

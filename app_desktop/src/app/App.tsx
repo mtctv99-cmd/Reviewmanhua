@@ -49,7 +49,6 @@ export function App() {
             onOpenDownload={() => openDownload("editor")}
             onOpenCrop={() => openCrop("editor")}
             onOpenMergeVideos={handleOpenMergeVideos}
-            hasCropSession={hasCropSession}
             refreshToken={editorRefreshToken}
           />
         ) : null}

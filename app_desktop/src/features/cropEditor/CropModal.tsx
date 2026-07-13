@@ -2372,7 +2372,7 @@ export function CropModal({
                                 transform: "translateY(-50%)",
                               }}
                             >
-                              <X weight={iconWeight.bold} size={14} />
+                              <X weight={iconWeight.regular} size={14} />
                             </button>
 
                           </div>

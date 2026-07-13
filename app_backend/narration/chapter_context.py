@@ -11,7 +11,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app_backend.narration.models import FramePreview, FrameSummary, SceneContext, VisionOutput
+from app_backend.narration.models import FramePreview, FrameSummary, SceneContext
 
 if TYPE_CHECKING:
     from app_backend.narration.character_bible import CharacterBible
@@ -140,37 +140,55 @@ class ChapterContext:
         if text:
             self.narrations.append(text)
 
-    def update_frame_summary(self, output: VisionOutput) -> FrameSummary:
-        """Tạo FrameSummary từ VisionOutput, lưu vào FrameStore + update character_states."""
+    def update_from_evidence(
+        self,
+        frame_index: int,
+        visual_event: str,
+        characters_visible: list[str],
+        ocr_typed: list[dict],
+        emotion: str,
+        importance_score: float,
+        *,
+        event_summary: str = "",
+    ) -> FrameSummary:
+        """Build FrameSummary from live pipeline Evidence, store in FrameStore, update character_states."""
         diag = [
-            te.get("text", "")
-            for te in output.text_elements
-            if te.get("type") in ("dialogue", "inner_thought")
+            t.get("text", "")
+            for t in ocr_typed
+            if t.get("type") in ("dialogue", "inner_thought")
         ]
-        speaker = ""
-        for te in output.text_elements:
-            sid = te.get("speaker_id", "")
-            if sid and not sid.startswith("unknown"):
-                speaker = sid
-                break
+        speaker = next(
+            (t.get("speaker_id", "") for t in ocr_typed
+             if t.get("speaker_id") and not t["speaker_id"].startswith("unknown")),
+            "",
+        )
 
         summary = FrameSummary(
-            frame_index=output.frame_index,
-            visual_event=output.visual_event,
-            characters=[c.get("id", "") for c in output.characters if c.get("id", "")],
+            frame_index=frame_index,
+            visual_event=visual_event,
+            characters=list(characters_visible),
             actions=[],
             dialogue=diag,
-            emotion=output.emotion,
+            emotion=emotion,
             speaker=speaker,
-            compressed_summary=output.compressed_summary,
+            compressed_summary="",
         )
-        self.frame_store.add(output.frame_index, summary)
+        self.frame_store.add(frame_index, summary)
 
-        # Update character_states ngay lập tức (không chờ scene flush)
-        for cd in output.characters:
-            cid = cd.get("id", "")
+        # Update character_states ngay lập tức
+        for cid in characters_visible:
             if cid:
-                self.character_states[cid] = output.visual_event[:80]
+                self.character_states[cid] = visual_event[:80]
+
+        # Key events tích lũy (importance >= 0.7)
+        if importance_score >= 0.7 and visual_event:
+            ev = f"F{frame_index}: {visual_event[:60]}"
+            if ev not in self.key_events:
+                self.key_events.append(ev)
+
+        # Event summary → emotional arc heuristic
+        if event_summary:
+            self.key_events.append(f"F{frame_index}: {event_summary[:80]}")
 
         return summary
 
@@ -214,6 +232,45 @@ class ChapterContext:
                     self.chapter_summary = clean
                 if len(self.chapter_summary) > _MAX_LONG_TERM_CHARS:
                     self.chapter_summary = self.chapter_summary[-_MAX_LONG_TERM_CHARS:]
+
+    def load_previous_context(
+        self,
+        story_context_service: Any,
+        story_id: str,
+        current_chapter_index: int,
+        max_previous: int = 3,
+    ) -> None:
+        """Load rolling_summaries từ các chapter trước, seed vào chapter_summary.
+
+        Cho phép context xuyên project khi nhiều project dùng chung story_id.
+        """
+        if not story_id or not story_context_service:
+            return
+        try:
+            chapters = story_context_service.get_chapters(story_id)
+        except Exception:
+            return
+
+        prev = [
+            ch for ch in chapters
+            if int(ch.get("chapter_index", 0)) < current_chapter_index
+        ]
+        if not prev:
+            return
+
+        summaries = []
+        for ch in sorted(prev, key=lambda x: int(x.get("chapter_index", 0)))[-max_previous:]:
+            s = (ch.get("rolling_summary") or "").strip()
+            if s:
+                idx = ch.get("chapter_index", "?")
+                summaries.append(f"[Chương {idx}] {s}")
+
+        if summaries:
+            self.chapter_summary = "\n\n".join(summaries)
+            logger.info(
+                "chapter_context.loaded %d previous chapters for story=%s cur_ch=%d",
+                len(summaries), story_id, current_chapter_index,
+            )
 
     def _build_preview(self, current_frame_index: int) -> FramePreview | None:
         """Tạo preview cho frame tiếp theo từ Vision đã có trong FrameStore."""

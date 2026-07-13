@@ -50,7 +50,6 @@ interface EditorRibbonProps {
   onImportFiles: (type: "images" | "text") => void;
   importingType: "images" | "text" | null;
   onOpenAISettings: () => void;
-  onOpenStoryMemory: () => void;
   onOpenRenderSettings: () => void;
   onToolAction: (toolId: string) => void;
   onUndo: () => void;
@@ -59,8 +58,6 @@ interface EditorRibbonProps {
   onCloseProject: () => void;
   onToggleTtsCombined: () => void;
   onRunBatch: () => void;
-  onRenderFull: () => void;
-  canRenderVideo: boolean;
   errorFrameCount: number;
   onRetryFailed: () => void;
 }
@@ -69,9 +66,8 @@ const STATUS_IDLE = "Sẵn sàng";
 
 /**
  * Map tool.id → icon phù hợp ý nghĩa thay vì cùng dùng Wrench.
- * Backend trả về danh sách tool có id cố định: download-images, crop-images,
- * story-memory, ai-settings, tts. Mỗi cái cần icon riêng để user phân biệt
- * trên ribbon thay vì thấy 5 cờ-lê giống hệt.
+ * Backend trả về danh sách tool có id cố định. Mỗi cái cần icon riêng
+ * để user phân biệt trên ribbon thay vì thấy nhiều cờ-lê giống hệt.
  */
 function getToolIcon(toolId: string): Icon {
   switch (toolId) {
@@ -123,7 +119,6 @@ export const EditorRibbon = React.memo(function EditorRibbon({
   onImportFiles,
   importingType,
   onOpenAISettings,
-  onOpenStoryMemory,
   onOpenRenderSettings,
   onToolAction,
   onUndo,
@@ -132,8 +127,6 @@ export const EditorRibbon = React.memo(function EditorRibbon({
   onCloseProject,
   onToggleTtsCombined,
   onRunBatch,
-  onRenderFull,
-  canRenderVideo,
   errorFrameCount,
   onRetryFailed,
 }: EditorRibbonProps) {
@@ -158,7 +151,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
     return `~${min}m${sec > 0 ? `${sec}s` : ""}`;
   })();
 
-  const filteredTools = tools.filter((t) => t.id !== "tts" && t.id !== "ai-settings" && t.id !== "story-memory");
+  const filteredTools = tools.filter((t) => t.id !== "tts" && t.id !== "ai-settings");
 
   return (
     <section className="ribbon-shell">
@@ -259,17 +252,17 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 disabled={stoppingJob || (!generatorBusy && frames.length === 0)}
                 data-tooltip={
                   generatorBusy
-                    ? "Dừng quá trình xử lý"
+                    ? "Dừng tạo text"
                     : frames.length === 0
-                      ? "Chưa có frame để xử lý."
-                      : "Run pipeline tạo lời"
+                      ? "Chưa có frame để tạo text."
+                      : "Run tạo text narration"
                 }
                 aria-label={
                   generatorBusy
-                    ? "Dừng quá trình xử lý"
+                    ? "Dừng tạo text"
                     : frames.length === 0
-                      ? "Chưa có frame để xử lý"
-                      : "Run pipeline tạo lời"
+                      ? "Chưa có frame để tạo text"
+                      : "Run tạo text narration"
                 }
                 onClick={onRunBatch}
               >
@@ -278,7 +271,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 ) : (
                   <Sparkle className="ribbon-btn-icon" weight="fill" />
                 )}
-                <span>{hasActiveProcessingJob ? "Dừng" : "Run"}</span>
+                <span>{hasActiveProcessingJob ? "Dừng" : "Run tạo text"}</span>
               </button>
               {project?.tts?.combined?.audio_path && (
                 <button
@@ -406,8 +399,8 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 type="button"
                 className="ribbon-button"
                 onClick={onOpenRenderSettings}
-                data-tooltip="Studio — mở cửa sổ thiết lập render"
-                aria-label="Studio render settings"
+                data-tooltip="Studio — thiết lập dựng + ghép video"
+                aria-label="Studio dựng và ghép video"
               >
                 <VideoCamera className="ribbon-btn-icon" weight="regular" />
                 <span>Studio</span>

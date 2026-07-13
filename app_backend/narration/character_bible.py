@@ -168,6 +168,18 @@ class CharacterBible:
                                             and alias.lower() != entry.canonical_name.lower()
                                         ):
                                             entry.aliases.append(alias)
+                                    # Set xưng hô defaults nếu chưa có
+                                    if not entry.pronoun:
+                                        if target_gender == "male":
+                                            entry.pronoun = "hắn"
+                                        elif target_gender == "female":
+                                            entry.pronoun = "cô"
+                                    if not entry.fallback_ref and k == "antagonist":
+                                        entry.fallback_ref = "kẻ phản diện" if target_gender == "male" else "ả"
+                                logger.info(
+                                    "Updated xung_ho for %s aliases=%s pronoun=%s",
+                                    entry.character_id, clean_aliases, entry.pronoun,
+                                )
                 logger.info("Merged legacy xung_ho_policy into CharacterBible")
                 return
 
@@ -393,7 +405,7 @@ class CharacterBible:
         return "\n".join(lines)
 
     def render_for_writer(self) -> str:
-        """Build character context block for Writer prompt — story profile + active characters."""
+        """Build character context block for Writer prompt — story profile + active characters + xưng hô rules."""
         lines = []
         if hasattr(self, "_story_profile") and self._story_profile:
             lines.append("=== BỐI CẢNH & PHONG CÁCH TÁC PHẨM (STORY PROFILE) ===")
@@ -412,7 +424,7 @@ class CharacterBible:
             lines.append(lore)
             lines.append("")
 
-        lines.append("=== DANH SÁCH NHÂN VẬT (chỉ gọi tên riêng nếu có ✓) ===")
+        lines.append("=== DANH SÁCH NHÂN VẬT (chỉ gọi tên riêng nếu có ✓) + QUY TẮC XƯNG HÔ ===")
         active = [e for e in self._entries.values() if e.last_seen_frame >= 0]
         entries_to_show = active if active else list(self._entries.values())
         for entry in entries_to_show:
@@ -425,7 +437,26 @@ class CharacterBible:
                 line += f" — {entry.role}"
             if entry.gender_hint and entry.gender_hint != "unknown":
                 line += f" [{entry.gender_hint}]"
+            # ── Xưng hô ───────────────────────────────────────────
+            rules = []
+            if entry.pronoun:
+                rules.append(f"đại từ: {entry.pronoun}")
+            if entry.fallback_ref:
+                rules.append(f"tên tạm: {entry.fallback_ref}")
+            if entry.address_notes:
+                rules.append(f"lưu ý: {entry.address_notes}")
+            if rules:
+                line += f" | {'; '.join(rules)}"
             lines.append(line)
+
+        # Thêm reminder rules
+        lines.append("")
+        lines.append("=== QUY TẮC XƯNG HÔ BẮT BUỘC ===")
+        lines.append("- Gọi đúng tên nhân vật (✓ = có thể dùng tên riêng, ✗ = dùng tên tạm).")
+        lines.append("- TUYỆT ĐỐI KHÔNG dùng mô tả ngoại hình thể chất ('béo', 'gầy', 'mập') làm danh xưng.")
+        lines.append("- KHÔNG tự thêm chú thích trong ngoặc đơn '(...)'. Nếu cần giải thích, lồng vào câu kể tự nhiên.")
+        lines.append("- Nếu nhân vật đổi thân xác/tên gọi, tôn trọng tên hiện tại. Đừng gọi tên cũ nếu chưa tiết lộ.")
+        lines.append("- Mỗi frame chỉ dùng 1 cách gọi cho 1 nhân vật. KHÔNG lộn xộn giữa tên + đại từ trong cùng câu.")
         return "\n".join(lines)
 
     def get_active_characters(self, window: int = 20) -> list[CharacterBibleEntry]:
@@ -450,6 +481,9 @@ class CharacterBible:
                 "aliases": e.aliases,
                 "gender_hint": e.gender_hint,
                 "confidence": e.confidence,
+                "pronoun": e.pronoun,
+                "fallback_ref": e.fallback_ref,
+                "address_notes": e.address_notes,
             }
             for char_id, e in self._entries.items()
         }
@@ -469,4 +503,7 @@ class CharacterBible:
                 aliases=d.get("aliases", []),
                 gender_hint=d.get("gender_hint", "unknown"),
                 confidence=d.get("confidence", 0.0),
+                pronoun=d.get("pronoun", ""),
+                fallback_ref=d.get("fallback_ref", ""),
+                address_notes=d.get("address_notes", ""),
             )

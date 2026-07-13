@@ -32,15 +32,17 @@ export function resolveToolTitle(toolId: string, toolsList: ToolItem[]): string 
  * Default ``narration_engine_v3.call_profiles`` mirroring the backend's
  * ``_DEFAULT_PROFILES`` in ``app_backend/narration/ai/settings_resolver.py``.
  *
- * V3 unified pipeline: vision (scene analysis), summary (context), writer (narration).
+ * V3 unified pipeline: vision, logic, writer, critic, repair.
  * ``model: ""`` = "Dùng Model chính" — the runtime main_model fills in via
  * the adapter's default_model fallback. Vision sticks on Copilot by
  * default; the others go through the OpenAI-compatible provider.
  */
 export const DEFAULT_CALL_PROFILES: Record<NarrationCallSite, NarrationCallProfile> = {
   vision: { backend: "copilot", model: "copilot", temperature: 0.3, max_tokens: 120000, fallback: ["provider"] },
-  summary: { backend: "provider", model: "", temperature: 0.2, max_tokens: 120000, fallback: ["copilot"] },
+  logic: { backend: "provider", model: "", temperature: 0.2, max_tokens: 120000, fallback: ["copilot"] },
   writer: { backend: "provider", model: "", temperature: 0.55, max_tokens: 120000, fallback: ["copilot"] },
+  critic: { backend: "provider", model: "", temperature: 0.0, max_tokens: 120000, fallback: [] },
+  repair: { backend: "provider", model: "", temperature: 0.5, max_tokens: 120000, fallback: ["copilot"] },
 };
 
 export const EMPTY_NARRATION_ENGINE_V3: NarrationEngineV3Settings = {
@@ -67,6 +69,7 @@ export const EMPTY_AI_SETTINGS: AISettings = {
   },
   models: {
     main_model: "gpt-5.4",
+    crop_model: "",
   },
   narration_engine_v3: {
     ...EMPTY_NARRATION_ENGINE_V3,
@@ -216,7 +219,7 @@ export function normalizeNarrationEngineV3(
     string,
     Partial<NarrationCallProfile> | undefined
   >;
-  const sites: NarrationCallSite[] = ["vision", "summary", "writer"];
+  const sites: NarrationCallSite[] = ["vision", "logic", "writer", "critic", "repair"];
   const callProfiles: Record<string, NarrationCallProfile> = {};
   for (const site of sites) {
     callProfiles[site] = normalizeCallProfile(site, rawProfiles[site]);
@@ -398,12 +401,6 @@ export function extractJobFramePatches(result: unknown): JobFramePatch[] {
   return patches;
 }
 
-export function getBatchPolishStatus(result: unknown): string {
-  if (!isRecord(result) || !isRecord(result.polish)) {
-    return "";
-  }
-  return typeof result.polish.status === "string" ? result.polish.status : "";
-}
 
 export function isTerminalJobEvent(
   event: JobEvent | null | undefined,

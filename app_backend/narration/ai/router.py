@@ -69,7 +69,6 @@ class ChatRouter:
             )
         last_error: Exception | None = None
         for port in chain:
-            # Retry 429 on the SAME backend before falling back to next.
             for retry in range(_RATE_LIMIT_RETRIES + 1):
                 try:
                     logger.info(
@@ -116,7 +115,6 @@ class ChatRouter:
                             port.name,
                             exc,
                         )
-                    # Non-retryable or retryable: still try the next backend.
                     break
         raise AllBackendsFailed(
             f"All backends failed for call_site={profile.call_site}: {last_error}",

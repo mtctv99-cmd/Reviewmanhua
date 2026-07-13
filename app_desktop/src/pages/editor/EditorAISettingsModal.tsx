@@ -5,7 +5,6 @@ import { Button, Modal, iconSize, iconWeight } from "../../components/ui";
 import type {
   AIModelRoles,
   AISettings,
-  CopilotAccount,
   NarrationCallSite,
 } from "./editorTypes";
 import type { EngineMode } from "./useEditorAISettings";
@@ -25,27 +24,33 @@ type EditorAISettingsModalProps = {
   onCallProfileModelChange: (site: NarrationCallSite, model: string) => void;
   onLoadModels: () => Promise<void>;
   onSaveAll: () => Promise<void>;
-  copilotAccounts?: CopilotAccount[];
-  copilotAccountsLoading?: boolean;
-  copilotAccountsSaving?: boolean;
-  onAddCopilotAccount?: () => void;
-  onUpdateCopilotAccount?: (
-    id: string,
-    patch: Partial<Pick<CopilotAccount, "label" | "email" | "password">>,
-  ) => void;
-  onRemoveCopilotAccount?: (id: string) => void;
 };
 
 const CALL_SITES: { key: NarrationCallSite; label: string; hint: string }[] = [
   {
     key: "vision",
-    label: "Vision Agent",
-    hint: "Phân tích ảnh, nhận diện nhân vật, ánh xạ OCR.",
+    label: "Vision Agent (Trạm 1)",
+    hint: "Phân tích ảnh, nhận diện nhân vật, trích xuất OCR.",
+  },
+  {
+    key: "logic",
+    label: "Logic Agent (Trạm 2)",
+    hint: "Dịch OCR, nối sự kiện, định hướng Writer.",
   },
   {
     key: "writer",
-    label: "Writer Agent",
-    hint: "Viết lời dẫn từ dữ kiện Vision và bối cảnh truyện.",
+    label: "Writer Agent (Trạm 3)",
+    hint: "Viết kịch bản TTS tự nhiên từ dữ kiện Logic.",
+  },
+  {
+    key: "critic",
+    label: "QC Agent (Trạm 4)",
+    hint: "Kiểm duyệt chéo chất lượng cụm 5 frame.",
+  },
+  {
+    key: "repair",
+    label: "Repair Agent (Trạm 5)",
+    hint: "Sửa và chốt kịch bản cuối cùng nếu QC báo lỗi.",
   },
 ];
 
@@ -64,7 +69,6 @@ export function EditorAISettingsModal({
   onCallProfileModelChange,
   onLoadModels,
   onSaveAll,
-  copilotAccountsSaving = false,
 }: EditorAISettingsModalProps) {
   useEffect(() => {
     if (open && engineMode !== "provider") {
@@ -72,7 +76,7 @@ export function EditorAISettingsModal({
     }
   }, [engineMode, onEngineModeChange, open]);
 
-  const formBusy = aiSettingsLoading || aiSettingsSaving || copilotAccountsSaving;
+  const formBusy = aiSettingsLoading || aiSettingsSaving;
   const providerName = aiSettings.provider_name || "OpenAI Compatible";
   const mainModel = aiSettings.models.main_model || "";
   const modelOptions = getModelSelectOptions(availableModels, mainModel);
@@ -230,8 +234,8 @@ export function EditorAISettingsModal({
           <Button
             variant="primary"
             onClick={() => void onSaveAll()}
-            disabled={aiSettingsLoading || aiSettingsSaving || copilotAccountsSaving}
-            loading={aiSettingsSaving || copilotAccountsSaving}
+            disabled={aiSettingsLoading || aiSettingsSaving}
+            loading={aiSettingsSaving}
             title="Lưu provider và model"
           >
             Lưu provider + model

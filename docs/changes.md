@@ -1845,3 +1845,19 @@ eeds_review=True, score below threshold
 
 - **Khắc phục lỗi ghi đè dữ liệu rỗng:** Sửa hàm clear_generated_frame_texts và clear_generated_tts_and_video để gán giá trị của 	ts và sync thành None thay vì {}. Cách này giúp vô hiệu hóa cơ chế _deep_merge tự động giữ lại thông tin cũ của backend, đảm bảo thông tin file âm thanh và video segment cũ được xóa sạch 100% khi chạy mới.
 
+
+
+## 2026-07-10 — Tối ưu hóa bộ lọc Zoompan và ổn định kết xuất video
+
+- **Tái thiết kế cơ chế zoom 1600px:** Tích hợp `base_zoom` động cho FFmpeg thông qua PIL crop ở `_resolve_frame_image_path` để lưu ảnh có chiều cao đúng 1600px nhưng vẫn thực hiện được hiệu ứng "zoom nhanh" từ tỷ lệ gốc `h_orig / 1600.0` sang các hiệu ứng zoom nâng cao của hệ thống.
+- **Sửa lỗi giật hình / lệch khung hình đầu tiên:** Đồng bộ hóa frame rate `fps={fps}` cho cả luồng ảnh nền mờ và các segment không zoom, áp dụng `setsar=1` triệt để để đảm bảo ghép nối qua `-c copy` (concat demuxer) siêu nhanh, nhẹ và không bị lệch hình hay khựng hình do lệch FPS/SAR.
+- **Tối ưu hóa độ phân giải canvas:** Giảm kích thước canvas zoompan từ `8000px` xuống `3840px` (4K) để tối ưu hóa CPU/GPU, loại bỏ hiện tượng tràn bộ nhớ và tăng tốc độ kết xuất segment lên gấp 4 lần.
+
+- **Sửa lỗi API render-full**: Cập nhật hoàn chỉnh `enqueue_render_full` trên backend và frontend để nhận cờ `force_tts`, giúp đồng bộ hóa các lựa chọn chạy mới (Fresh Run) và chạy tiếp (Resume) giữa giao diện người dùng và tiến trình chạy ngầm.
+
+## 2026-07-11 - Tái cấu trúc Luồng tạo lời (Narration Pipeline)
+
+- **Phân tách 5 trạm rõ rệt**: Chuyển luồng từ 3 trạm thành 5 trạm `Vision -> Logic -> Writer -> QC -> Repair`.
+- **Quản lý Context 3 tầng**: Áp dụng Global Context (Bible), Rolling Context (Recent Events), Frame Context.
+- **Chuẩn hóa JSON Schema**: Ép kiểu nghiêm ngặt đầu ra của các Agent bằng Pydantic models (LogicOutput, WriterOutput, QCReport, RepairOutput).
+- **Dọn dẹp code rác**: Đập bỏ `pipeline_v3.py`, `agent_context.py`, `reviewer.py` cũ và thay bằng `logic_agent.py`, `writer_agent.py`, `qc_repair_agent.py` và `pipeline.py` sạch sẽ và dễ maintain hơn.

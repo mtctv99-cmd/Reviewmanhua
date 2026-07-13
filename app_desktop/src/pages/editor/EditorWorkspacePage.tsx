@@ -10,18 +10,14 @@ import {
 } from "react";
 import { Warning, X, FileText } from "@phosphor-icons/react";
 import { fetchJson, getBackendUrl, requireDesktopBridge } from "../../api/client";
-import { fetchJsonCached, apiCache } from "../../utils/requestCache";
 import { EditorFrameList } from "../../features/editor/EditorFrameList";
 import { EditorFrameListVirtualized } from "../../features/editor/EditorFrameListVirtualized";
 import { ttsAssetUrl } from "../../features/tts/ttsAssetUrl";
-import type { JobEvent } from "../../hooks/useEventStream";
 import { Button, EmptyState, Skeleton, showToast } from "../../components/ui";
 import { createLogger } from "../../lib/logger";
 import {
   STATUS_IDLE,
-  isRecord,
   resolveToolTitle,
-  toolTitle,
 } from "./editorUtils";
 import type {
   ApiResponse,
@@ -45,22 +41,17 @@ export function EditorWorkspacePage({
   onBack,
   onOpenDownload,
   onOpenCrop,
-  hasCropSession,
+  onOpenMergeVideos,
   refreshToken,
 }: EditorWorkspaceProps) {
   const [statusText, setStatusText] = useState(STATUS_IDLE);
   const [importingType, setImportingType] = useState<"images" | "text" | null>(null);
   const [showStoryMemoryModal, setShowStoryMemoryModal] = useState(false);
   const [showRenderSettingsModal, setShowRenderSettingsModal] = useState(false);
-  const [renderChoice, setRenderChoice] = useState<{
-    profile?: import("../../features/render/RenderProfileTypes").RenderProfile;
-    type: "stale_audio" | "missing_audio" | "all_audio_matching";
-  } | null>(null);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
   const [ttsPlaying, setTtsPlaying] = useState<"combined" | number | null>(null);
   const [frameContextMenu, setFrameContextMenu] = useState<FrameContextMenuState | null>(null);
   const [showBatchRunChoiceModal, setShowBatchRunChoiceModal] = useState(false);
-  const [batchRunChoiceAutoRender, setBatchRunChoiceAutoRender] = useState(false);
   const [highlightedFrameIndex, setHighlightedFrameIndex] = useState<number | null>(null);
   const editorGridRef = useRef<HTMLDivElement | null>(null);
   const [editorGridHeight, setEditorGridHeight] = useState(0);
@@ -124,16 +115,13 @@ export function EditorWorkspacePage({
     setRenderVideoJob,
     renderVideoJobIdRef,
     generatorBusy,
-    canRenderVideo,
     hasAnyFrameText,
     continueReviewStartIndex,
-    batchRunLabel,
     currentProcessingFrameIndex,
     totalProcessingFrames,
     pipelineStage,
     avgFrameTime,
     batchStartTime,
-    handleRenderVideo,
     queueFullRender,
     handleCancelActiveJob,
     handleRunFrame,
@@ -218,12 +206,6 @@ export function EditorWorkspacePage({
     handleProviderFieldChange,
     handleLoadModels,
     handleSaveAll,
-    copilotAccounts,
-    copilotAccountsLoading,
-    copilotAccountsSaving,
-    handleAddCopilotAccount,
-    handleUpdateCopilotAccount,
-    handleRemoveCopilotAccount,
   } = useEditorAISettings({
     setStatusText,
   });
@@ -237,7 +219,6 @@ export function EditorWorkspacePage({
       return;
     }
     if (hasAnyFrameText) {
-      setBatchRunChoiceAutoRender(false);
       setShowBatchRunChoiceModal(true);
       return;
     }
@@ -267,60 +248,10 @@ export function EditorWorkspacePage({
     }
   }, [generatorBusy]);
 
-  const handleRenderFull = useCallback(async () => {
-    if (generatorBusy || jobLaunchPending || frames.length === 0) {
-      return;
-    }
-    if (canRenderVideo) {
-      const hasAnyEmptyText = frames.length === 0 || frames.some((f) => !(f.text ?? "").trim());
-      if (hasAnyEmptyText) {
-        void queueFullRender({ forceText: true, startFrameIndex: 0 });
-        return;
-      }
-      const anyStale = frames.some((f) => f.sync_status?.audio_stale);
-      const anyMissing = frames.some((f) => f.sync_status?.audio_missing || (f.text && !f.sync_status?.has_audio));
-      const allMatching = frames.every((f) => f.sync_status?.has_audio && !f.sync_status?.audio_stale);
-
-      if (anyStale) {
-        setRenderChoice({ type: "stale_audio" });
-      } else if (anyMissing) {
-        setRenderChoice({ type: "missing_audio" });
-      } else if (allMatching) {
-        setRenderChoice({ type: "all_audio_matching" });
-      } else {
-        void handleRenderVideo();
-      }
-    } else {
-      if (!hasAnyFrameText) {
-        void queueFullRender({ forceText: true, startFrameIndex: 0 });
-      } else {
-        setBatchRunChoiceAutoRender(true);
-        setShowBatchRunChoiceModal(true);
-      }
-    }
-  }, [
-    generatorBusy,
-    jobLaunchPending,
-    frames,
-    canRenderVideo,
-    hasAnyFrameText,
-    queueFullRender,
-    handleRenderVideo,
-    setRenderChoice,
-    setBatchRunChoiceAutoRender,
-    setShowBatchRunChoiceModal
-  ]);
-
   function setProjectDirtyState(dirty: boolean) {
     setProject((current) => (current ? { ...current, dirty } : current));
   }
 
-  function getBatchPolishStatus(result: unknown): string {
-    if (!isRecord(result) || !isRecord(result.polish)) {
-      return "";
-    }
-    return typeof result.polish.status === "string" ? result.polish.status : "";
-  }
 
   useEffect(
     () => () => {
@@ -435,6 +366,10 @@ export function EditorWorkspacePage({
       onOpenMergeVideos();
       return;
     }
+    if (toolId === "story-memory") {
+      setShowStoryMemoryModal(true);
+      return;
+    }
     if (!selectedFrame) {
       setStatusText("Chọn một dòng để chạy công cụ.");
       return;
@@ -507,37 +442,6 @@ export function EditorWorkspacePage({
     });
   }
 
-  function buildJobStatusMessage(event: JobEvent): string {
-    const detail = event.progress_detail;
-    if (detail?.message) {
-      return detail.message;
-    }
-    if (event.cancel_requested && event.status === "stopping") {
-      return "Đang yêu cầu dừng tác vụ…";
-    }
-    return event.error
-      ? `${event.message ?? event.type}: ${event.error}`
-      : event.message || `${event.type} ${event.status}`;
-  }
-
-  function extractJobFocusFrame(event: JobEvent): number | null {
-    const detail = event.progress_detail;
-    if (typeof detail?.frame_index === "number" && detail.frame_index >= 0) {
-      return detail.frame_index;
-    }
-    const currentFrame = typeof detail?.current_frame === "number" ? detail.current_frame : null;
-    if (currentFrame !== null && currentFrame > 0) {
-      return currentFrame - 1;
-    }
-    const messageText =
-      typeof event.message === "string" ? event.message : "";
-    const frameMatch = /frame\s+(\d+)(?:\s*-\s*(\d+))?\s*\/\s*(\d+)/i.exec(messageText);
-    if (!frameMatch) {
-      return null;
-    }
-    const frameNumber = Number.parseInt(frameMatch[1] ?? "", 10);
-    return !Number.isNaN(frameNumber) && frameNumber > 0 ? frameNumber - 1 : null;
-  }
 
   async function handleProcessSingleFrame(frameIndex: number) {
     closeFrameContextMenu();
@@ -584,10 +488,6 @@ export function EditorWorkspacePage({
   );
 
   const isPreviewMode = !project?.has_project;
-  const contextualTools = useMemo(
-    () => tools.filter((tool) => tool.kind === "contextual"),
-    [tools],
-  );
 
   // Keyboard Shortcuts handler - use refs to avoid re-subscription on state changes
   const framesLengthRef = useRef(0);
@@ -710,17 +610,14 @@ export function EditorWorkspacePage({
         onImportFiles={(type) => void handleImportFiles(type)}
         importingType={importingType}
         onOpenAISettings={() => void openAISettingsModal()}
-        onOpenStoryMemory={() => setShowStoryMemoryModal(true)}
         onOpenRenderSettings={() => setShowRenderSettingsModal(true)}
         onToolAction={(toolId) => void handleToolAction(toolId)}
         onUndo={() => void handleUndo()}
         onRedo={() => void handleRedo()}
         onClearAll={() => setClearAllPending(true)}
         onCloseProject={() => void handleCloseProject()}
-        onToggleTtsCombined={() => toggleTtsCombined()}
+        onToggleTtsCombined={toggleTtsCombined}
         onRunBatch={() => void handleRunBatch()}
-        onRenderFull={() => void handleRenderFull()}
-        canRenderVideo={canRenderVideo}
         errorFrameCount={errorFrameCount}
         onRetryFailed={() => void handleRetryFailed()}
       />
@@ -890,12 +787,7 @@ export function EditorWorkspacePage({
         setShowStoryMemoryModal={setShowStoryMemoryModal}
         showRenderSettingsModal={showRenderSettingsModal}
         setShowRenderSettingsModal={setShowRenderSettingsModal}
-        renderChoice={renderChoice}
-        setRenderChoice={setRenderChoice}
         frames={frames}
-        refreshWorkspaceState={refreshWorkspaceStateWithDraftHandling}
-        canRenderVideo={canRenderVideo}
-        handleRenderVideo={handleRenderVideo}
         renderVideoJob={renderVideoJob}
         setRenderVideoJob={setRenderVideoJob}
         renderVideoJobIdRef={renderVideoJobIdRef}
@@ -913,12 +805,6 @@ export function EditorWorkspacePage({
         handleCallProfileModelChange={handleCallProfileModelChange}
         handleLoadModels={handleLoadModels}
         handleSaveAll={handleSaveAll}
-        copilotAccounts={copilotAccounts}
-        copilotAccountsLoading={copilotAccountsLoading}
-        copilotAccountsSaving={copilotAccountsSaving}
-        handleAddCopilotAccount={handleAddCopilotAccount}
-        handleUpdateCopilotAccount={handleUpdateCopilotAccount}
-        handleRemoveCopilotAccount={handleRemoveCopilotAccount}
         frameDeletePending={frameDeletePending}
         setFrameDeletePending={setFrameDeletePending}
         confirmDeleteFrame={confirmDeleteFrame}
@@ -931,7 +817,6 @@ export function EditorWorkspacePage({
         setStatusText={setStatusText}
         showBatchRunChoiceModal={showBatchRunChoiceModal}
         setShowBatchRunChoiceModal={setShowBatchRunChoiceModal}
-        batchRunChoiceAutoRender={batchRunChoiceAutoRender}
         continueReviewStartIndex={continueReviewStartIndex}
         queueBatchRun={queueBatchRun}
         queueFullRender={queueFullRender}

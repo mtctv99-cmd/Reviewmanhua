@@ -36,7 +36,6 @@ export type RenderSettingsModalProps = {
   open: boolean;
   onClose: () => void;
   frames: RenderSettingsModalFrame[];
-  canRender: boolean;
   onRenderStarted: (profile: RenderProfile) => void;
 };
 
@@ -158,7 +157,6 @@ export function RenderSettingsModal({
   open,
   onClose,
   frames,
-  canRender,
   onRenderStarted,
 }: RenderSettingsModalProps) {
   const store = useRenderProfileStore();
@@ -211,14 +209,26 @@ export function RenderSettingsModal({
     }
   }, [store]);
 
-  const handleRenderNow = useCallback(() => {
+  const handleRenderNow = useCallback(async () => {
     if (frames.length === 0) {
       showToast.error("Chưa có frame để render.");
       return;
     }
-    onRenderStarted(store.profile);
-    onClose();
-  }, [frames.length, onClose, onRenderStarted, store.profile]);
+    if (saving) return;
+    setSaving(true);
+    try {
+      const saved = await saveRenderProfile(store.profile);
+      store.hydrate(saved);
+      onRenderStarted(saved);
+      onClose();
+    } catch (reason) {
+      showToast.error(
+        reason instanceof Error ? reason.message : "Không lưu được cấu hình render.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }, [frames.length, onClose, onRenderStarted, saving, store]);
 
   const renderDisabledTitle = frames.length === 0
     ? "Chưa có frame nào để render."
@@ -233,7 +243,7 @@ export function RenderSettingsModal({
     >
       <div className="modal-header render-settings-header">
         <h2 className="modal-title" id="render-settings-title">
-          Render video
+          Dựng + ghép video
         </h2>
         <button
           type="button"
@@ -293,10 +303,10 @@ export function RenderSettingsModal({
         <Button
           variant="primary"
           onClick={handleRenderNow}
-          disabled={loading || frames.length === 0}
-          title={renderDisabledTitle ?? "Bắt đầu render với cấu hình hiện tại"}
+          disabled={saving || loading || frames.length === 0}
+          title={renderDisabledTitle ?? "Bắt đầu dựng + ghép video với cấu hình hiện tại"}
         >
-          Render ngay
+          Dựng video ngay
         </Button>
       </div>
     </Modal>

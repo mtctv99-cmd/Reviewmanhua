@@ -9,7 +9,6 @@ import type {
   Frame,
   AISettings,
   AIModelRoles,
-  CopilotAccount,
   NarrationCallSite,
 } from "./editorTypes";
 import { EditorAISettingsModal } from "./EditorAISettingsModal";
@@ -44,9 +43,6 @@ type EditorWorkspaceModalsProps = {
   showRenderSettingsModal: boolean;
   setShowRenderSettingsModal: React.Dispatch<React.SetStateAction<boolean>>;
   frames: Frame[];
-  refreshWorkspaceState: (forceFresh?: boolean, clearDrafts?: boolean) => Promise<void>;
-  canRenderVideo: boolean;
-  handleRenderVideo: (profile?: import("../../features/render/RenderProfileTypes").RenderProfile & { force_tts?: boolean }) => Promise<void>;
   renderVideoJob: RenderVideoJobState | null;
   setRenderVideoJob: React.Dispatch<React.SetStateAction<RenderVideoJobState | null>>;
   renderVideoJobIdRef: React.MutableRefObject<string | null>;
@@ -64,15 +60,6 @@ type EditorWorkspaceModalsProps = {
   handleCallProfileModelChange: (site: NarrationCallSite, value: string) => void;
   handleLoadModels: () => Promise<void>;
   handleSaveAll: () => Promise<void>;
-  copilotAccounts: CopilotAccount[];
-  copilotAccountsLoading: boolean;
-  copilotAccountsSaving: boolean;
-  handleAddCopilotAccount: () => void;
-  handleUpdateCopilotAccount: (
-    id: string,
-    patch: Partial<Pick<CopilotAccount, "label" | "email" | "password">>,
-  ) => void;
-  handleRemoveCopilotAccount: (id: string) => void;
   frameDeletePending: number | null;
   setFrameDeletePending: React.Dispatch<React.SetStateAction<number | null>>;
   confirmDeleteFrame: () => Promise<void>;
@@ -85,7 +72,6 @@ type EditorWorkspaceModalsProps = {
   setStatusText: React.Dispatch<React.SetStateAction<string>>;
   showBatchRunChoiceModal: boolean;
   setShowBatchRunChoiceModal: React.Dispatch<React.SetStateAction<boolean>>;
-  batchRunChoiceAutoRender: boolean;
   continueReviewStartIndex: number | null;
   queueBatchRun: (options?: {
     continueReview?: boolean;
@@ -93,17 +79,9 @@ type EditorWorkspaceModalsProps = {
     startFrameIndex?: number;
     renderAfterComplete?: boolean;
   }) => Promise<void>;
-  queueFullRender: (options?: { forceText?: boolean; startFrameIndex?: number; profile?: import("../../features/render/RenderProfileTypes").RenderProfile }) => Promise<void>;
+  queueFullRender: (options?: { forceText?: boolean; forceTts?: boolean; startFrameIndex?: number; profile?: import("../../features/render/RenderProfileTypes").RenderProfile }) => Promise<void>;
   handleCancelActiveJob?: () => Promise<void>;
   stoppingJob?: boolean;
-  renderChoice: {
-    profile?: import("../../features/render/RenderProfileTypes").RenderProfile;
-    type: "stale_audio" | "missing_audio" | "all_audio_matching";
-  } | null;
-  setRenderChoice: React.Dispatch<React.SetStateAction<{
-    profile?: import("../../features/render/RenderProfileTypes").RenderProfile;
-    type: "stale_audio" | "missing_audio" | "all_audio_matching";
-  } | null>>;
 };
 
 function getRenderFrameNumber(detail: RenderVideoProgressDetail): number | null {
@@ -186,9 +164,6 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     showRenderSettingsModal,
     setShowRenderSettingsModal,
     frames,
-    refreshWorkspaceState,
-    canRenderVideo,
-    handleRenderVideo,
     renderVideoJob,
     setRenderVideoJob,
     renderVideoJobIdRef,
@@ -206,12 +181,6 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     handleCallProfileModelChange,
     handleLoadModels,
     handleSaveAll,
-    copilotAccounts,
-    copilotAccountsLoading,
-    copilotAccountsSaving,
-    handleAddCopilotAccount,
-    handleUpdateCopilotAccount,
-    handleRemoveCopilotAccount,
     frameDeletePending,
     setFrameDeletePending,
     confirmDeleteFrame,
@@ -224,14 +193,11 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     setStatusText,
     showBatchRunChoiceModal,
     setShowBatchRunChoiceModal,
-    batchRunChoiceAutoRender,
     continueReviewStartIndex,
     queueBatchRun,
     queueFullRender,
     handleCancelActiveJob,
     stoppingJob,
-    renderChoice,
-    setRenderChoice,
   } = props;
 
   const [renderChoiceStep, setRenderChoiceStep] = useState<"resume_or_fresh" | "fresh_step_choice" | null>(null);
@@ -240,26 +206,12 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
   const handleResumeChoice = () => {
     setRenderChoiceStep(null);
     if (!pendingProfile) return;
-
-    const firstEmptyTextIndex = frames.findIndex(
-      (f) => !(f.text ?? "").trim() && !(f.pipeline_state?.narration_text ?? "").trim()
-    );
-
-    if (firstEmptyTextIndex !== -1) {
-      void queueFullRender({
-        forceText: false,
-        startFrameIndex: firstEmptyTextIndex,
-        profile: pendingProfile,
-      });
-    } else {
-      const anyStale = frames.some((f) => f.sync_status?.audio_stale);
-      const anyMissing = frames.some((f) => f.sync_status?.audio_missing || (f.text && !f.sync_status?.has_audio));
-      if (anyStale || anyMissing) {
-        void handleRenderVideo({ ...pendingProfile, force_tts: false } as any);
-      } else {
-        void handleRenderVideo(pendingProfile);
-      }
-    }
+    void queueFullRender({
+      forceText: false,
+      forceTts: false,
+      startFrameIndex: 0,
+      profile: pendingProfile,
+    });
   };
 
   const handleFreshChoice = () => {
@@ -271,6 +223,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     if (!pendingProfile) return;
     void queueFullRender({
       forceText: true,
+      forceTts: true,
       startFrameIndex: 0,
       profile: pendingProfile,
     });
@@ -279,67 +232,62 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
   const handleFreshFromTts = () => {
     setRenderChoiceStep(null);
     if (!pendingProfile) return;
-    void handleRenderVideo({
-      ...pendingProfile,
-      force_tts: true,
-    } as any);
+    void queueFullRender({
+      forceText: false,
+      forceTts: true,
+      startFrameIndex: 0,
+      profile: pendingProfile,
+    });
   };
-
-  
 
   const runBatchFromChoice = (options: { continueReview?: boolean; force?: boolean; startFrameIndex?: number }) => {
     setShowBatchRunChoiceModal(false);
-    if (batchRunChoiceAutoRender) {
-      void queueFullRender({
-        forceText: options.force ?? false,
-        startFrameIndex: options.continueReview ? (continueReviewStartIndex ?? 0) : (options.startFrameIndex ?? 0),
-      });
-      return;
-    }
     void queueBatchRun(options);
   };
   const detail = renderVideoJob?.detail;
   const totalFrames = (detail && typeof detail === 'object' && 'text_total' in detail ? (detail as any).text_total : 0) || frames.length || 1;
 
   let textPct = 0;
-  if (detail && typeof detail === 'object' && 'text_done' in detail) {
-    textPct = ((detail as any).text_done / totalFrames) * 100;
-  } else if (renderVideoJob?.pct !== undefined) {
-    textPct = (detail as any)?.phase === "text" ? renderVideoJob.pct : 100;
-  }
-  if (detail && typeof detail === 'object' && (detail as any).phase && (detail as any).phase !== "text" && (detail as any).phase !== "text_pipelined") {
-    textPct = 100;
-  }
-  textPct = Math.min(100, Math.max(0, textPct));
-
   let ttsPct = 0;
-  if (detail && typeof detail === 'object' && (detail as any).phase === "tts") {
-    const reused = (detail as any).reused_existing ?? 0;
-    const gen = (detail as any).generated ?? 0;
-    const sk = (detail as any).skipped ?? 0;
-    ttsPct = ((reused + gen + sk) / totalFrames) * 100;
-  } else if (detail && typeof detail === 'object' && 'tts_done' in detail) {
-    ttsPct = ((detail as any).tts_done / totalFrames) * 100;
-  }
-  if (detail && typeof detail === 'object' && (detail as any).phase && !["text", "text_pipelined", "tts"].includes((detail as any).phase)) {
-    ttsPct = 100;
-  }
-  ttsPct = Math.min(100, Math.max(0, ttsPct));
-
   let videoPct = 0;
-  if (detail && typeof detail === 'object' && (detail as any).phase === "render_segments") {
-    const curSeg = (detail as any).current ?? 0;
-    videoPct = (curSeg / totalFrames) * 100;
-  } else if (detail && typeof detail === 'object' && 'video_done' in detail) {
-    videoPct = ((detail as any).video_done / totalFrames) * 100;
-  }
-  if (detail && typeof detail === 'object' && (detail as any).phase && !["text", "text_pipelined", "tts", "render_segments"].includes((detail as any).phase)) {
-    videoPct = 100;
-  }
-  videoPct = Math.min(100, Math.max(0, videoPct));
-
   let concatPct = 0;
-  if (detail && typeof detail === 'object') {
+
+  if (renderVideoJob?.pct === 100) {
+    textPct = 100;
+    ttsPct = 100;
+    videoPct = 100;
+    concatPct = 100;
+  } else if (detail && typeof detail === 'object') {
+    // 1. Text progress
+    if ('text_done' in detail) {
+      textPct = ((detail as any).text_done / totalFrames) * 100;
+    } else {
+      textPct = (detail as any).phase === "text" ? (renderVideoJob.pct || 0) : 100;
+    }
+
+    // 2. TTS progress
+    if ((detail as any).phase === "tts") {
+      const reused = (detail as any).reused_existing ?? 0;
+      const gen = (detail as any).generated ?? 0;
+      const sk = (detail as any).skipped ?? 0;
+      ttsPct = ((reused + gen + sk) / totalFrames) * 100;
+    } else if ('tts_done' in detail) {
+      ttsPct = ((detail as any).tts_done / totalFrames) * 100;
+    } else {
+      ttsPct = ((detail as any).phase === "text") ? 0 : 100;
+    }
+
+    // 3. Video progress
+    if ((detail as any).phase === "render_segments") {
+      const curSeg = (detail as any).current ?? 0;
+      videoPct = (curSeg / totalFrames) * 100;
+    } else if ('video_done' in detail) {
+      videoPct = ((detail as any).video_done / totalFrames) * 100;
+    } else {
+      videoPct = ((detail as any).phase === "text" || (detail as any).phase === "tts") ? 0 : 100;
+    }
+
+    // 4. Concat progress
     const ph = (detail as any).phase;
     if (ph === "render_concat") {
       concatPct = 30;
@@ -351,9 +299,10 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
       concatPct = 100;
     }
   }
-  if (renderVideoJob?.pct === 100) {
-    concatPct = 100;
-  }
+
+  textPct = Math.min(100, Math.max(0, textPct));
+  ttsPct = Math.min(100, Math.max(0, ttsPct));
+  videoPct = Math.min(100, Math.max(0, videoPct));
   concatPct = Math.min(100, Math.max(0, concatPct));
 
   const renderVideoDetailText = buildRenderVideoProgressDetailText(renderVideoJob?.detail);
@@ -377,7 +326,6 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
             imageUrl: asset ? `${getBackendUrl()}/assets/${encodeURIComponent(asset)}` : null,
           };
         })}
-        canRender={canRenderVideo}
         onRenderStarted={(profile) => {
           setPendingProfile(profile);
           setRenderChoiceStep("resume_or_fresh");
@@ -597,12 +545,6 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         onCallProfileModelChange={handleCallProfileModelChange}
         onLoadModels={handleLoadModels}
         onSaveAll={handleSaveAll}
-        copilotAccounts={copilotAccounts}
-        copilotAccountsLoading={copilotAccountsLoading}
-        copilotAccountsSaving={copilotAccountsSaving}
-        onAddCopilotAccount={handleAddCopilotAccount}
-        onUpdateCopilotAccount={handleUpdateCopilotAccount}
-        onRemoveCopilotAccount={handleRemoveCopilotAccount}
       />
 
       <ConfirmModal
@@ -649,7 +591,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
       >
         <div className="modal-header">
           <h2 id="batch-run-choice-title">
-            {batchRunChoiceAutoRender ? "Run với project đã có dữ liệu" : "Project đã có dữ liệu"}
+            Project đã có dữ liệu
           </h2>
           <button
             type="button"
@@ -661,17 +603,12 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
           </button>
         </div>
         <div className="modal-body">
-          <p className="confirm-modal-message">Project này đã có text ở một hoặc nhiều frame.</p>
+          <p className="confirm-modal-message">Dự án này đã có văn bản (text) ở một hoặc nhiều khung (frame).</p>
           <p className="confirm-modal-message">
             {continueReviewStartIndex !== null
-              ? `Bạn muốn chạy các frame chưa xử lý từ frame ${continueReviewStartIndex + 1}, hay chạy lại toàn bộ từ đầu?`
-              : "Hiện không còn frame có ảnh và ô chữ trống để tiếp tục, nên bạn chỉ có thể chạy lại toàn bộ từ đầu."}
+              ? `Bạn muốn chạy tiếp để tạo text cho các khung còn trống (từ khung ${continueReviewStartIndex + 1}), hay tạo lại văn bản từ đầu (ghi đè văn bản cũ)?`
+              : "Tất cả các khung đều đã có văn bản. Bạn chỉ có thể chạy lại từ đầu (ghi đè)."}
           </p>
-          {batchRunChoiceAutoRender ? (
-            <p className="confirm-modal-message">
-              Sau khi batch hoàn tất, app sẽ tự render video bằng thiết lập render/TTS đã lưu.
-            </p>
-          ) : null}
         </div>
         <div className="modal-footer">
           <Button variant="ghost" onClick={() => setShowBatchRunChoiceModal(false)}>
@@ -682,11 +619,11 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
               variant="secondary"
               onClick={() => runBatchFromChoice({ continueReview: true, force: false })}
             >
-              {batchRunChoiceAutoRender ? "Chạy tiếp rồi render" : "Chạy frame chưa xử lý"}
+              Chạy tiếp
             </Button>
           ) : null}
           <Button variant="primary" onClick={() => runBatchFromChoice({ force: true, startFrameIndex: 0 })}>
-            {batchRunChoiceAutoRender ? "Chạy lại rồi render" : "Chạy lại từ đầu"}
+            Chạy lại từ đầu
           </Button>
         </div>
       </Modal>

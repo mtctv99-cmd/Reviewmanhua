@@ -54,6 +54,7 @@ class NarrationPipeline:
         *,
         force: bool = False,
         start_frame_index: int = 0,
+        chapter_index: int = 1,
         cancel_check: Callable[[], bool] | None = None,
         on_progress: OnProgressCallback | None = None,
         job_id: str = "",
@@ -80,9 +81,19 @@ class NarrationPipeline:
         if story_id and self._story_context_service:
             self._bible.load_from_story_brain(story_id)
 
+        # Merge xung_ho_policy từ project settings
+        if self._project_service:
+            self._bible.load_from_project_settings(self._project_service)
+
         chapter_context = ChapterContext(story_id=story_id)
         chapter_context.set_total_frames(total)
         chapter_context.set_bible(self._bible)
+
+        # Seed context từ DB — context xuyên chapter/project
+        if story_id and self._story_context_service:
+            chapter_context.load_previous_context(
+                self._story_context_service, story_id, chapter_index
+            )
 
         # 2. Khởi tạo Agents
         vision_profile = self._profiles.get("vision")
@@ -112,7 +123,6 @@ class NarrationPipeline:
         # Helper lưu OCR và Result
         def _save_ocr_and_result(ev: Evidence, writer_out: WriterOutput):
             speaker_id = "unknown"
-            # Tìm speaker từ LogicOutput or raw
             temp_res = FrameResult(
                 frame_index=ev.frame_index,
                 narration_text=writer_out.tts_script,
@@ -129,7 +139,6 @@ class NarrationPipeline:
                 characters_visible=ev.characters_visible,
                 speaker_id=speaker_id,
             )
-            # update results
             for i, r in enumerate(results):
                 if r.frame_index == ev.frame_index:
                     results[i] = temp_res
@@ -140,26 +149,40 @@ class NarrationPipeline:
             if persist_callback:
                 persist_callback(temp_res)
 
-        # Xử lý từng frame (hoặc batch)
-        # Để đơn giản và an toàn, ta xử lý tuần tự: Vision -> Logic -> Writer. Sau đó 5 frames thì QC -> Repair.
+        MAX_RECENT_CHARS = 5000
+
+        # Per-frame loop: Vision -> Logic -> Writer + context update
         for frame in frames:
             if cancel_check and cancel_check():
                 break
 
-            # TRẠM 1: Vision
+            # TRẠM 1: Vision (batch 3)
             evidences = await vision_analyzer.analyze_batch([frame])
             ev = evidences[0] if evidences else None
             if ev and ev.extraction_failed:
                 logger.warning("pipeline.vision_retry frame=%s", frame.index)
                 await asyncio.sleep(1)
-                retry_evidences = await vision_analyzer.analyze_batch([frame])
-                ev = retry_evidences[0] if retry_evidences else ev
+                retry = await vision_analyzer.analyze_batch([frame])
+                ev = retry[0] if retry else ev
                 if ev.extraction_failed:
                     logger.warning("pipeline.vision_retry_exhausted frame=%s", frame.index)
-            if not ev:
+            if not ev or ev.extraction_failed:
+                logger.warning("pipeline.skip_no_vision frame=%s", frame.index)
+                # Fallback: dùng OCR raw text làm narration
+                ocr_texts = []
+                if ev and ev.ocr_typed:
+                    ocr_texts = [t.get("text", "") for t in ev.ocr_typed if t.get("text")]
+                fallback_text = "; ".join(ocr_texts) if ocr_texts else ""
+                results.append(FrameResult(
+                    frame_index=frame.index,
+                    narration_text=fallback_text,
+                    scene_id=f"scene_{frame.index}",
+                    scene_purpose="vision_failed",
+                    visual_event=fallback_text,
+                ))
                 continue
 
-            # Mở khóa nhân vật bằng raw OCR trước
+            # OCR unlock
             if not ev.extraction_failed and ev.ocr_typed:
                 ocr_texts = [t.get("text", "") for t in ev.ocr_typed if t.get("text")]
                 if ocr_texts:
@@ -184,11 +207,13 @@ class NarrationPipeline:
                 except Exception as exc:
                     logger.warning(f"pipeline.save_ocr_failed frame={ev.frame_index} err={exc}")
 
-            # Update Rolling Context
+            # Update Rolling Context (5000 ký tự)
             if logic_out.event_summary:
-                recent_events.append(logic_out.event_summary)
-                if len(recent_events) > 5:
+                recent_events.append(f"F{ev.frame_index}: {logic_out.event_summary}")
+                total_recent = sum(len(e) + 1 for e in recent_events)
+                while total_recent > MAX_RECENT_CHARS and len(recent_events) > 1:
                     recent_events.pop(0)
+                    total_recent = sum(len(e) + 1 for e in recent_events)
 
             # TRẠM 3: Writer
             writer_out = await writer_agent.write(
@@ -199,9 +224,22 @@ class NarrationPipeline:
             )
             prev_narration = writer_out.tts_script
 
-            # Lưu trữ draft (không save vội)
-            qc_batch.append((ev, writer_out, frame))
+            # Update ChapterContext sau mỗi frame
+            chapter_context.update_from_evidence(
+                frame_index=ev.frame_index,
+                visual_event=ev.visual_event,
+                characters_visible=ev.characters_visible,
+                ocr_typed=ev.ocr_typed,
+                emotion=ev.emotion,
+                importance_score=ev.importance_score,
+                event_summary=logic_out.event_summary if logic_out else "",
+            )
+            chapter_context.add_narration(prev_narration)
 
+            # Lưu narration ngay, không chờ QC batch
+            _save_ocr_and_result(ev, writer_out)
+
+            qc_batch.append((ev, writer_out, frame))
             frames_processed += 1
             if on_progress:
                 pct = int(frames_processed / total * 100)
@@ -218,28 +256,18 @@ class NarrationPipeline:
                     },
                 )
 
-            # TRẠM 4 & 5: QC và Repair mỗi 5 frames
+            # TRẠM 4 & 5: QC + Repair mỗi 5 frames
             if len(qc_batch) >= 5 or frames_processed >= total:
                 logger.info(f"pipeline.qc_repair_batch size={len(qc_batch)}")
                 batch_for_qc = [(ev_b, w_out_b) for ev_b, w_out_b, _ in qc_batch]
-                
-                # TRẠM 4: QC
                 qc_report = await qc_repair_agent.review_batch(batch_for_qc)
-                
-                # TRẠM 5: Repair
                 if qc_report.status != "pass" and qc_report.issues:
                     repair_out = await qc_repair_agent.repair(batch_for_qc, qc_report)
-                    
                     if repair_out and repair_out.repaired_scripts:
                         for ev_b, w_out_b, _ in qc_batch:
                             new_script = repair_out.repaired_scripts.get(ev_b.frame_index)
                             if new_script:
                                 w_out_b.tts_script = new_script
-
-                # BÂY GIỜ MỚI LƯU KẾT QUẢ FINAL VÀ TRIGGER TTS
-                for ev_b, w_out_b, _ in qc_batch:
-                    _save_ocr_and_result(ev_b, w_out_b)
-
                 qc_batch.clear()
 
         return results

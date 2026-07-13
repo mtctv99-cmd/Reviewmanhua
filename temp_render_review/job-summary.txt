@@ -1,0 +1,37 @@
+STATUS=failed ELAPSED_SECONDS=132.8 PROGRESS=40
+ERROR=ffmpeg quá thời gian (60s): 5.0 size=     256KiB time=00:00:02.60 bitrate= 806.7kbits/s dup=0 drop=26 speed=0.0618x    
+frame=   69 fps=1.6 q=25.0 size=     256KiB time=00:00:02.68 bitrate= 782.7kbits/s dup=0 drop=26 speed=0.063x    
+frame=   71 fps=1.6 q=25.0 size=     256KiB time=00:00:02.76 bitrate= 760.0kbits/s dup=0 drop=26 speed=0.0641x    
+frame=   72 fps=1.7 q=25.0 size=     256KiB time=00:00:02.80 bitrate= 749.1kbits/s dup=0 drop=27 speed=0.0642x    
+frame=   74 fps=1.7 q=25.0 size=     256KiB time=00:00:02.88 bitrate= 728.3kbits/s dup=0 drop=27 speed=0.0653x    
+frame=   75 fps=1.7 q=25.0 size=     256KiB time=00:00:02.92 bitrate= 718.3kbits/s dup=0 drop=27 speed=0.0654x    
+frame=   76 fps=1.7 q=25.0 size=     256KiB time=00:00:02.96 bitrate= 708.6kbits/s dup=0 drop=27 speed=0.0655x    
+frame=   78 fps=1.7 q=25.0 size=     256KiB time=00:00:03.04 bitrate= 690.0kbits/s dup=0 drop=28 speed=0.0666x    
+frame=   80 fps=1.7 q=25.0 size=     256KiB time=00:00:03.12 bitrate= 672.3kbits/s dup=0 drop=28 speed=0.0675x    
+frame=   81 fps=1.7 q=25.0 size=     256KiB time=00:00:03.16 bitrate= 663.8kbits/s dup=0 drop=28 speed=0.0677x    
+frame=   81 fps=1.7 q=25.0 size=     256KiB time=00:00:03.16 bitrate= 663.8kbits/s dup=0 drop=28 speed=0.0669x    
+frame=   81 fps=1.7 q=25.0 size=     256KiB time=00:00:03.16 bitrate= 663.8kbits/s dup=0 drop=28 speed=0.0662x    
+frame=   81 fps=1.7 q=25.0 size=     256KiB time=00:00:03.16 bitrate= 663.8kbits/s dup=0 drop=28 speed=0.0655x    
+frame=   81 fps=1.7 q=25.0 size=     256KiB time=00:00:03.16 bitrate= 663.8kbits/s dup=0 drop=28 speed=0.0648x    
+frame=   81 fps=1.6 q=25.0 size=     256KiB time=00:00:03.16 bitrate= 663.8kbits/s dup=0 drop=28 speed=0.0641x    
+frame=   90 fps=1.8 q=25.0 size=     256KiB time=00:00:03.52 bitrate= 595.9kbits/s dup=0 drop=30 speed=0.0707x    
+frame=   90 fps=1.8 q=25.0 size=     256KiB time=00:00:03.52 bitrate= 595.9kbits/s dup=0 drop=30 speed=0.0699x    
+frame=   90 fps=1.8 q=25.0 size=     256KiB time=00:00:03.52 bitrate= 595.9kbits/s dup=0 drop=30 speed=0.0692x    
+frame=   90 fps=1.8 q=25.0 size=     256KiB time=00:00:03.52 bitrate= 595.9kbits/s dup=0 drop=30 speed=0.0685x    
+frame=   97 fps=1.9 q=25.0 size=     256KiB time=00:00:03.80 bitrate= 552.0kbits/s dup=0 drop=32 speed=0.0732x    
+frame=   99 fps=1.9 q=25.0 size=     512KiB time=00:00:03.88 bitrate=1081.1kbits/s dup=0 drop=32 speed=0.074x    
+frame=  101 fps=1.9 q=25.0 size=     512KiB time=00:00:03.96 bitrate=1059.3kbits/s dup=0 drop=32 speed=0.0748x    
+frame=  102 fps=1.9 q=25.0 size=     512KiB time=00:00:04.00 bitrate=1048.7kbits/s dup=0 drop=33 speed=0.0748x    
+frame=  104 fps=1.9 q=25.0 size=     512KiB time=00:00:04.08 bitrate=1028.1kbits/s dup=0 drop=33 speed=0.0756x    
+frame=  106 fps=1.9 q=25.0 size=     512KiB time=00:00:04.16 bitrate=1008.3kbits/s dup=0 drop=33 speed=0.0763x    
+frame=  107 fps=1.9 q=25.0 size=     512KiB time=00:00:04.20 bitrate= 998.7kbits/s dup=0 drop=34 speed=0.0763x    
+frame=  109 fps=2.0 q=25.0 size=     512KiB time=00:00:04.28 bitrate= 980.1kbits/s dup=0 drop=34 speed=0.0771x    
+frame=  111 fps=2.0 q=25.0 size=     512KiB time=00:00:04.36 bitrate= 962.1kbits/s dup=0 drop=34 speed=0.0778x    
+frame=  112 fps=2.0 q=25.0 size=     512KiB time=00:00:04.40 bitrate= 953.3kbits/s dup=0 drop=35 speed=0.0778x    
+frame=  114 fps=2.0 q=25.0 size=     512KiB time=00:00:04.48 bitrate= 936.3kbits/s dup=0 drop=35 speed=0.0785x    
+frame=  116 fps=2.0 q=25.0 size=     512KiB time=00:00:04.56 bitrate= 919.9kbits/s dup=0 drop=35 speed=0.0792x    
+frame=  117 fps=2.0 q=25.0 size=     512KiB time=00:00:04.60 bitrate= 911.9kbits/s dup=0 drop=36 speed=0.0791x    
+frame=  119 fps=2.0 q=25.0 size=     512KiB time=00:00:04.68 bitrate= 896.3kbits/s dup=0 drop=36 speed=0.0798x    
+frame=  121 fps=2.0 q=25.0 size=     512KiB time=00:00:04.76 bitrate= 881.2kbits/s dup=0 drop=36 speed=0.0805x    
+frame=  122 fps=2.0 q=25.0 size=     512KiB time=00:00:04.80 bitrate= 873.9kbits/s dup=0 drop=37 speed=0.0804x    
+

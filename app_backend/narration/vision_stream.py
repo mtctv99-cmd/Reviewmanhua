@@ -30,8 +30,19 @@ logger = logging.getLogger("MKStudio.Narration.VisionStream")
 _VALID_OCR_TYPES = frozenset(
     {"dialogue", "narration", "system", "inner_thought", "sound_effect", "irrelevant"}
 )
+_PSEUDO_SPEAKERS = {
+    "narration": "narrator",
+    "system": "system",
+    "sound_effect": "sound_effect",
+    "irrelevant": "irrelevant",
+}
 
-_VISION_BATCH_SYSTEM_PROMPT = """\
+
+def _normalize_ocr_speaker(kind: str, value: Any) -> str:
+    speaker = str(value or "").strip()
+    return _PSEUDO_SPEAKERS.get(kind, speaker or "unknown_speaker")
+
+_VISION_BATCH_SYSTEM_PROMPT_3 = """\
 Bạn là mắt phân tích ảnh truyện tranh manhwa/webtoon chuyên nghiệp.
 Nhiệm vụ duy nhất của bạn là trích xuất dữ kiện sự thật vật lý từ chuỗi ảnh.
 TUYỆT ĐỐI CẤM sáng tác văn xuôi, cấm viết lời kể recap, cấm tự bịa đặt tình tiết không xuất hiện trực quan.
@@ -53,6 +64,31 @@ Với MỖI frame, hãy trích xuất:
 11. confidence: 0.0-1.0
 
 Output JSON: {"frames": [{...}, {...}, {...}]}
+Mỗi phần tử theo cấu trúc trên. KHÔNG narration_text, KHÔNG compressed_summary.
+"""
+
+_VISION_BATCH_SYSTEM_PROMPT_1 = """\
+Bạn là mắt phân tích ảnh truyện tranh manhwa/webtoon chuyên nghiệp.
+Nhiệm vụ duy nhất của bạn là trích xuất dữ kiện sự thật vật lý từ chuỗi ảnh.
+TUYỆT ĐỐI CẤM sáng tác văn xuôi, cấm viết lời kể recap, cấm tự bịa đặt tình tiết không xuất hiện trực quan.
+
+Bạn sẽ nhận 1 ảnh frame + Character Bible + Chapter Context.
+Với frame này, hãy trích xuất:
+
+1. frame_index: <int>
+2. frame_type: "action" | "dialogue_heavy" | "narration_only" | "text_heavy" | "mixed"
+3. visual_event: mô tả ngắn hành động/sự kiện chính (TIẾNG VIỆT, ≤150 ký tự)
+4. characters: [{id, reasoning, confidence}] — CHỈ con người/á nhân, đối chiếu Bible
+5. text_elements: tất cả chữ trong ảnh [{text: NỘI DUNG GỐC (giữ nguyên Trung/Anh), type, speaker_id}]
+   - type: dialogue|narration|inner_thought|system|sound_effect|irrelevant
+6. emotion: cảm xúc frame (TIẾNG VIỆT)
+7. camera_focus: góc máy (TIẾNG VIỆT)
+8. importance_score: 0.0-1.0
+9. scene_tension: 0.0-1.0
+10. scene_tempo: high|medium|low|pause
+11. confidence: 0.0-1.0
+
+Output JSON: {"frames": [{...}]}
 Mỗi phần tử theo cấu trúc trên. KHÔNG narration_text, KHÔNG compressed_summary.
 """
 
@@ -116,9 +152,11 @@ class VisionAnalyzer:
     async def analyze_batch(
         self,
         frames: list[FrameRef],
+        *,
+        vision_history: list[str] | None = None,
     ) -> list[Evidence]:
         """Phân tích 3 frame liên tiếp trong 1 API call. Trả về list Evidence (không narration)."""
-        messages = self._build_batch_messages(frames)
+        messages = self._build_batch_messages(frames, vision_history=vision_history)
         try:
             result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
         except ChatError as exc:
@@ -144,12 +182,28 @@ class VisionAnalyzer:
         logger.info("vision_stream.batch_ok frames=%d ok=%d/%d", len(frames), ok_count, len(frames))
         return evidences
 
-    def _build_batch_messages(self, frames: list[FrameRef]) -> list[ChatMessage]:
-        """Build messages for batch vision: 3 frames + Character Bible context."""
+    def _build_batch_messages(
+        self,
+        frames: list[FrameRef],
+        *,
+        vision_history: list[str] | None = None,
+    ) -> list[ChatMessage]:
+        """Build messages for batch vision: 1-3 frames + Character Bible + vision history context."""
+        n = len(frames)
         indices_str = ", ".join(str(f.index) for f in frames)
-        lines = [f"=== PHÂN TÍCH 3 FRAME LIÊN TIẾP: {indices_str} ==="]
+        lines = [f"=== PHÂN TÍCH {n} FRAME LIÊN TIẾP: {indices_str} ==="]
         lines.append("")
         lines.append(self._bible.render_for_vision())
+
+        # Inject vision_history — diễn biến visual các frame trước
+        vh = vision_history or []
+        if vh:
+            lines.append("")
+            lines.append("=== DIỄN BIẾN CÁC FRAME TRƯỚC (VISUAL HISTORY) ===")
+            for evt in vh[-9:]:
+                lines.append(f"  {evt}")
+            lines.append("")
+
         if self._chapter_context:
             lines.append("")
             lines.append(self._chapter_context.render_for_unified(frames[0].index))
@@ -166,7 +220,7 @@ class VisionAnalyzer:
                 images.append(url)
 
         return [
-            ChatMessage(role="system", text=_VISION_BATCH_SYSTEM_PROMPT),
+            ChatMessage(role="system", text=_VISION_BATCH_SYSTEM_PROMPT_3 if len(frames) == 3 else _VISION_BATCH_SYSTEM_PROMPT_1),
             ChatMessage(role="user", text=text, image_paths=images),
         ]
 
@@ -190,7 +244,7 @@ class VisionAnalyzer:
             ocr_typed.append({
                 "text": str(te.get("text", "")),
                 "type": kind,
-                "speaker_id": str(te.get("speaker_id", "")),
+                "speaker_id": _normalize_ocr_speaker(kind, te.get("speaker_id")),
                 "speaker_ref": str(te.get("speaker_ref", "")),
                 "speaker_confidence": 0.0,
                 "speaker_evidence": "",
@@ -256,7 +310,7 @@ class VisionAnalyzer:
                 {
                     "text": te.get("text", ""),
                     "type": kind,
-                    "speaker_id": te.get("speaker_id", ""),
+                    "speaker_id": _normalize_ocr_speaker(kind, te.get("speaker_id")),
                     "speaker_ref": te.get("speaker_ref", ""),
                     "speaker_confidence": 0.0,
                     "speaker_evidence": "",

@@ -1,0 +1,36 @@
+{
+  "version": "1.0",
+  "renders": [
+    {
+      "render_id": "render_20260710_204910",
+      "created_at": "2026-07-10T13:49:10.156742+00:00",
+      "updated_at": "2026-07-10T13:51:22.803694+00:00",
+      "status": "failed",
+      "output_path": null,
+      "settings": {
+        "resolution": "1280x720",
+        "fps": 30,
+        "codec": "h264",
+        "engine": "ffmpeg"
+      },
+      "frames": {
+        "total": 20,
+        "processed": 0,
+        "failed": 0,
+        "skipped": 0
+      },
+      "progress_percent": 0,
+      "elapsed_seconds": 0,
+      "output_size_bytes": null,
+      "output_duration_seconds": null,
+      "error": "ffmpeg quá thời gian (60s): 5.0 size=     256KiB time=00:00:02.60 bitrate= 806.7kbits/s dup=0 drop=26 speed=0.0618x    \nframe=   69 fps=1.6 q=25.0 size=     256KiB time=00:00:02.68 bitrate= 782.7kbits/s dup=0 drop=26 speed=0.063x    \nframe=   71 fps=1.6 q=25.0 size=     256KiB time=00:00:02.76 bitrate= 760.0kbits/s dup=0 drop=26 speed=0.0641x    \nframe=   72 fps=1.7 q=25.0 size=     256KiB time=00:00:02.80 bitrate= 749.1kbits/s dup=0 drop=27 speed=0.0642x    \nframe=   74 fps=1.7 q=25.0 size=     256KiB time=00:00:02.88 bitrate= 728.3kbits/s dup=0 drop=27 speed=0.0653x    \nframe=   75 fps=1.7 q=25.0 size=     256KiB time=00:00:02.92 bitrate= 718.3kbits/s dup=0 drop=27 speed=0.0654x    \nframe=   76 fps=1.7 q=25.0 size=     256KiB time=00:00:02.96 bitrate= 708.6kbits/s dup=0 drop=27 speed=0.0655x    \nframe=   78 fps=1.7 q=25.0 size=     256KiB time=00:00:03.04 bitrate= 690.0kbits/s dup=0 drop=28 speed=0.0666x    \nframe=   80 fps=1.7 q=25.0 size=     256KiB time=00:00:03.12 bitrate= 672.3kbits/s dup=0 drop=28 speed=0.0675x    \nframe=   81 fps=1.7 q=25.0 size=     256KiB time=00:00:03.16 bitrate= 663.8kbits/s dup=0 drop=28 speed=0.0677x    \nframe=   81 fps=1.7 q=25.0 size=     256KiB time=00:00:03.16 bitrate= 663.8kbits/s dup=0 drop=28 speed=0.0669x    \nframe=   81 fps=1.7 q=25.0 size=     256KiB time=00:00:03.16 bitrate= 663.8kbits/s dup=0 drop=28 speed=0.0662x    \nframe=   81 fps=1.7 q=25.0 size=     256KiB time=00:00:03.16 bitrate= 663.8kbits/s dup=0 drop=28 speed=0.0655x    \nframe=   81 fps=1.7 q=25.0 size=     256KiB time=00:00:03.16 bitrate= 663.8kbits/s dup=0 drop=28 speed=0.0648x    \nframe=   81 fps=1.6 q=25.0 size=     256KiB time=00:00:03.16 bitrate= 663.8kbits/s dup=0 drop=28 speed=0.0641x    \nframe=   90 fps=1.8 q=25.0 size=     256KiB time=00:00:03.52 bitrate= 595.9kbits/s dup=0 drop=30 speed=0.0707x    \nframe=   90 fps=1.8 q=25.0 size=     256KiB time=00:00:03.52 bitrate= 595.9kbits/s dup=0 drop=30 speed=0.0699x    \nframe=   90 fps=1.8 q=25.0 size=     256KiB time=00:00:03.52 bitrate= 595.9kbits/s dup=0 drop=30 speed=0.0692x    \nframe=   90 fps=1.8 q=25.0 size=     256KiB time=00:00:03.52 bitrate= 595.9kbits/s dup=0 drop=30 speed=0.0685x    \nframe=   97 fps=1.9 q=25.0 size=     256KiB time=00:00:03.80 bitrate= 552.0kbits/s dup=0 drop=32 speed=0.0732x    \nframe=   99 fps=1.9 q=25.0 size=     512KiB time=00:00:03.88 bitrate=1081.1kbits/s dup=0 drop=32 speed=0.074x    \nframe=  101 fps=1.9 q=25.0 size=     512KiB time=00:00:03.96 bitrate=1059.3kbits/s dup=0 drop=32 speed=0.0748x    \nframe=  102 fps=1.9 q=25.0 size=     512KiB time=00:00:04.00 bitrate=1048.7kbits/s dup=0 drop=33 speed=0.0748x    \nframe=  104 fps=1.9 q=25.0 size=     512KiB time=00:00:04.08 bitrate=1028.1kbits/s dup=0 drop=33 speed=0.0756x    \nframe=  106 fps=1.9 q=25.0 size=     512KiB time=00:00:04.16 bitrate=1008.3kbits/s dup=0 drop=33 speed=0.0763x    \nframe=  107 fps=1.9 q=25.0 size=     512KiB time=00:00:04.20 bitrate= 998.7kbits/s dup=0 drop=34 speed=0.0763x    \nframe=  109 fps=2.0 q=25.0 size=     512KiB time=00:00:04.28 bitrate= 980.1kbits/s dup=0 drop=34 speed=0.0771x    \nframe=  111 fps=2.0 q=25.0 size=     512KiB time=00:00:04.36 bitrate= 962.1kbits/s dup=0 drop=34 speed=0.0778x    \nframe=  112 fps=2.0 q=25.0 size=     512KiB time=00:00:04.40 bitrate= 953.3kbits/s dup=0 drop=35 speed=0.0778x    \nframe=  114 fps=2.0 q=25.0 size=     512KiB time=00:00:04.48 bitrate= 936.3kbits/s dup=0 drop=35 speed=0.0785x    \nframe=  116 fps=2.0 q=25.0 size=     512KiB time=00:00:04.56 bitrate= 919.9kbits/s dup=0 drop=35 speed=0.0792x    \nframe=  117 fps=2.0 q=25.0 size=     512KiB time=00:00:04.60 bitrate= 911.9kbits/s dup=0 drop=36 speed=0.0791x    \nframe=  119 fps=2.0 q=25.0 size=     512KiB time=00:00:04.68 bitrate= 896.3kbits/s dup=0 drop=36 speed=0.0798x    \nframe=  121 fps=2.0 q=25.0 size=     512KiB time=00:00:04.76 bitrate= 881.2kbits/s dup=0 drop=36 speed=0.0805x    \nframe=  122 fps=2.0 q=25.0 size=     512KiB time=00:00:04.80 bitrate= 873.9kbits/s dup=0 drop=37 speed=0.0804x    \n",
+      "dependencies_ready": {
+        "vision": false,
+        "writer": false,
+        "zoom": false,
+        "tts": false
+      }
+    }
+  ],
+  "latest_render_id": "render_20260710_204910"
+}

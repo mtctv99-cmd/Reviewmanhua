@@ -53,9 +53,9 @@ def test_migrate_from_legacy_stage_pools():
     # writer migrated to provider backend with its model
     assert profiles["writer"].backend == "provider"
     assert profiles["writer"].model == "gemini-3-flash"
-    # context legacy stage aliases onto summary
-    assert profiles["summary"].model == "ctx-model"
-    assert profiles["summary"].backend == "provider"
+    # context legacy stage aliases onto logic
+    assert profiles["logic"].model == "ctx-model"
+    assert profiles["logic"].backend == "provider"
     # vision provider=copilot -> copilot backend
     assert profiles["vision"].backend == "copilot"
 
@@ -79,8 +79,8 @@ def test_invalid_backend_falls_back_to_default():
 
 
 def test_chain_auto_expands_provider_then_copilot():
-    settings = {"narration_engine_v3": {"call_profiles": {"summary": {"backend": "auto"}}}}
-    assert resolve_call_profile(settings, "summary").chain()[:2] == ["provider", "copilot"]
+    settings = {"narration_engine_v3": {"call_profiles": {"logic": {"backend": "auto"}}}}
+    assert resolve_call_profile(settings, "logic").chain()[:2] == ["provider", "copilot"]
 
 
 def test_engine_mode_provider_flips_vision_default_to_provider():

@@ -28,6 +28,10 @@ class CharacterBibleEntry:
     aliases: list[str] = field(default_factory=list)
     gender_hint: str = "unknown"
     confidence: float = 0.0
+    # ── Xưng hô ───────────────────────────────────────────────────
+    pronoun: str = ""          # "hắn" | "anh" | "cô" | "nó" | "hắn ta"...
+    fallback_ref: str = ""     # tên gọi khi chưa unlock (VD: "thanh niên", "ông lão")
+    address_notes: str = ""    # chỉ dẫn đặc biệt (VD: "gọi 'Lưu Hồng Viễn' sau khi hồi sinh")
 
 
 @dataclass
@@ -146,39 +150,76 @@ class Evidence:
         return self.confidence < 0.35
 
 
-@dataclass(slots=True)
-class CharLocks:
-    """Naming constraints for the writer on a single frame."""
-
-    allowed_names: list[str] = field(default_factory=list)
-    allowed_descriptors: dict[str, str] = field(default_factory=dict)
-    forbidden_names: list[str] = field(default_factory=list)
-    speaker_ref: str = ""
-    usage_rule: str = "neutral_ref"  # can_name|neutral_ref|describe_only
-
+# --- MỚI: Các cấu trúc dữ liệu chặt chẽ cho 5 trạm ---
 
 @dataclass(slots=True)
-class Draft:
-    """A writer's draft narration before critique.
+class OcrTranslation:
+    raw_ocr: str = ""
+    corrected_ocr: str = ""
+    translated_vi: str = ""
+    must_include: bool = True
+    type: str = "dialogue"
+    speaker: str = "unknown"
 
-    Sau refactor v3.1: chỉ còn 1 trường ``text`` liền mạch (đã embed
-    inline dialogue/SFX/system + paraphrase narration_box). UI và TTS
-    đều đọc trường này. Marker ``[Hệ thống]/[Lời dẫn]/[Âm thanh]`` và
-    pattern ``Speaker: "..."`` bị Critic hard-fail.
-    """
+@dataclass(slots=True)
+class CharacterResolution:
+    temp_id: str = ""
+    resolved_character_id: str = "unknown"
+    confidence: float = 0.0
+    reason: str = ""
 
-    frame_index: int
-    text: str = ""
-    opener: str = ""
-    connector: str = ""
-    speaker_id: str = ""
-    is_narration_heavy: bool = False
+@dataclass(slots=True)
+class WriterGuidance:
+    focus: str = ""
+    must_include_lines: list[dict[str, str]] = field(default_factory=list)
+    ocr_plan: list[dict[str, str]] = field(default_factory=list)
+    avoid: list[str] = field(default_factory=list)
+    tone: str = ""
 
+@dataclass(slots=True)
+class LogicOutput:
+    """Đầu ra của Logic Agent (Trạm 2)"""
+    ocr_translations: list[OcrTranslation] = field(default_factory=list)
+    character_resolutions: list[CharacterResolution] = field(default_factory=list)
+    event_summary: str = ""
+    writer_guidance: WriterGuidance = field(default_factory=WriterGuidance)
+
+
+@dataclass(slots=True)
+class WriterOutput:
+    """Đầu ra của Writer Agent (Trạm 3)"""
+    tts_script: str = ""
+    included_ocr: list[str] = field(default_factory=list)
+    style_notes: str = ""
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class QCIssue:
+    type: str = ""
+    frame_index: int = -1
+    severity: str = "medium"
+    description: str = ""
+    suggested_fix: str = ""
+
+@dataclass(slots=True)
+class QCReport:
+    """Đầu ra của QC Agent (Trạm 4)"""
+    status: str = "pass" # pass | fail
+    issues: list[QCIssue] = field(default_factory=list)
+    repair_instruction: str = ""
+
+
+@dataclass(slots=True)
+class RepairOutput:
+    """Đầu ra của Repair Agent (Trạm 5)"""
+    repaired_scripts: dict[int, str] = field(default_factory=dict)
+    changes_made: list[str] = field(default_factory=list)
+    remaining_risks: list[str] = field(default_factory=list)
 
 @dataclass(slots=True)
 class FrameSummary:
     """Per-frame tóm tắt cho short-term context."""
-
     frame_index: int
     visual_event: str = ""
     characters: list[str] = field(default_factory=list)
@@ -188,11 +229,9 @@ class FrameSummary:
     speaker: str = ""
     compressed_summary: str = ""
 
-
 @dataclass(slots=True)
 class FramePreview:
     """Preview frame tiếp theo — chỉ dùng cho Writer."""
-
     next_frame_index: int
     visual_event: str = ""
     suspect_characters: list[str] = field(default_factory=list)
@@ -200,42 +239,15 @@ class FramePreview:
 
 
 @dataclass(slots=True)
-class CriticReport:
-    """Result of one critic review pass."""
-
-    frame_index: int
-    passed: bool = False
-    score: float = 0.0  # 0..10
-    issues: list[str] = field(default_factory=list)
-    repaired_text: str = ""
-    needs_review: bool = False
-
-
-@dataclass(slots=True)
 class FrameResult:
-    """Final narration for a frame after the critic loop.
-
-    Sau refactor v3.1: ``narration_text`` là đoạn liền mạch duy nhất
-    (đã embed inline dialogue/SFX/system, không marker). TTS và UI
-    đọc trực tiếp trường này. ``ocr_raw_typed`` giữ raw OCR đã phân
-    loại từ Vision cho audit/debug.
-    """
-
+    """Kết quả cuối cùng của 1 frame."""
     frame_index: int
     narration_text: str = ""
     error: str = ""
     is_narration_heavy: bool = False
-    critic_score: float = 0.0
-    critic_issues: list[str] = field(default_factory=list)
-    needs_review: bool = False
-    rounds: int = 0
     speaker_id: str = ""
-    # Snapshot of the evidence the writer/critic decided from. Persisting it
-    # next to the frame lets the editor surface "why was this scored 6?" and
-    # makes downstream audit/debug possible without replaying the run.
     scene_id: str = ""
     scene_purpose: str = ""
-    scene_tempo: str = ""
     visual_event: str = ""
     scene_description: str = ""
     emotion: str = ""
@@ -243,8 +255,6 @@ class FrameResult:
     importance_score: float = 0.0
     scene_tension: float = 0.0
     vision_confidence: float = 0.0
-    # Raw typed OCR snapshot for audit. UI ẩn theo mặc định, hiện qua
-    # toggle "Audit". Pipeline KHÔNG ghép field này vào TTS hay UI text.
     ocr_raw_typed: list[dict[str, Any]] = field(default_factory=list)
     characters_visible: list[str] = field(default_factory=list)
     unmatched_candidates: list[dict[str, Any]] = field(default_factory=list)

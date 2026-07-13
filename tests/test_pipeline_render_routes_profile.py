@@ -59,7 +59,7 @@ class _StubJobManager:
         self.last_render_video_profile = profile
         return _StubJob("job_render_video_1")
 
-    async def enqueue_render_full(self, force_text, start_frame_index=None, profile=None):
+    async def enqueue_render_full(self, force_text, force_tts=False, start_frame_index=None, profile=None):
         self.last_render_full_profile = profile
         return _StubJob("job_render_full_1")
 

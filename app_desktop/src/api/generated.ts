@@ -862,24 +862,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/settings/narration-style": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Narration Style */
-        get: operations["get_narration_style_settings_narration_style_get"];
-        put?: never;
-        /** Save Narration Style */
-        post: operations["save_narration_style_settings_narration_style_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/settings/copilot-accounts": {
         parameters: {
             query?: never;
@@ -2231,6 +2213,11 @@ export interface components {
             /** Midroll */
             midroll?: components["schemas"]["RenderProfileMidrollItem"][];
             playback?: components["schemas"]["RenderProfilePlaybackBlock"];
+            /**
+             * Draft Mode
+             * @default false
+             */
+            draft_mode: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -2662,36 +2649,6 @@ export interface components {
         SaveCopilotAccountsRequest: {
             /** Accounts */
             accounts?: components["schemas"]["CopilotAccountInput"][];
-        };
-        /**
-         * SaveNarrationStyleRequest
-         * @description Persist narrator persona + genre into ``settings.narration_engine``.
-         *
-         *     Both fields are free-form strings — empty string ``""`` means "use
-         *     pipeline default" (no style preset / no genre density bias). Allowed
-         *     values are validated by the route, not the schema.
-         */
-        SaveNarrationStyleRequest: {
-            /**
-             * Narrator Style
-             * @default
-             */
-            narrator_style: string;
-            /**
-             * Genre
-             * @default
-             */
-            genre: string;
-            /**
-             * Narration Mode
-             * @default scene_beat
-             */
-            narration_mode: string;
-            /**
-             * Critic Enabled
-             * @default true
-             */
-            critic_enabled: boolean;
         };
         /** SaveProjectRequest */
         SaveProjectRequest: {
@@ -4377,59 +4334,6 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SaveRenderToolDefaultsRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_narration_style_settings_narration_style_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiResponse"];
-                };
-            };
-        };
-    };
-    save_narration_style_settings_narration_style_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SaveNarrationStyleRequest"];
             };
         };
         responses: {

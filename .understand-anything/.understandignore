@@ -1,0 +1,39 @@
+# .understandignore — patterns for files/dirs to exclude from analysis
+# Syntax: same as .gitignore (globs, # comments, ! negation, trailing / for dirs)
+# Lines below are suggestions — uncomment to activate.
+# Use ! prefix to force-include something excluded by defaults.
+#
+# Built-in defaults (always excluded unless negated):
+#   node_modules/, .git/, dist/, build/, obj, *.lock, *.min.js, etc.
+
+# --- From .gitignore (uncomment to exclude) ---
+
+# app_desktop/node_modules/
+# app_desktop/dist/
+# app_desktop/dist-electron/
+# app_desktop/release/
+# .env
+# .env.local
+# __pycache__/
+# .pytest_cache/
+# htmlcov/
+# .mypy_cache/
+# build/
+# dist/
+# *.spec
+# *.log
+# _MEI*/
+# temp/
+# tmp/
+# .claude/worktrees/
+
+# --- Detected directories (uncomment to exclude) ---
+
+# tests/
+# scripts/
+
+# --- Test file patterns (uncomment to exclude) ---
+
+# *.test.*
+# *.spec.*
+# *.snap

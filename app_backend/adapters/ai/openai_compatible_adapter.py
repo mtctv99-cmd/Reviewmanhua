@@ -1056,7 +1056,7 @@ def _first_content(payload: dict[str, Any]) -> str:
                 return t
     if isinstance(choice0.get("text"), str) and choice0["text"].strip():
         return str(choice0["text"]).strip()
-    raise AIProviderError("Provider content is empty", error_code="empty_content", retryable=False)
+    raise AIProviderError("Provider content is empty", error_code="empty_content", retryable=True)
 
 
 def _gemini_style_to_openai_chat(value: dict[str, Any]) -> dict[str, Any] | None:
@@ -1065,6 +1065,9 @@ def _gemini_style_to_openai_chat(value: dict[str, Any]) -> dict[str, Any] | None
     if not isinstance(cands, list) or not cands:
         return None
     first = cands[0] if isinstance(cands[0], dict) else {}
+    finish_reason = first.get("finishReason") or first.get("finish_reason") or "unknown"
+    safety = first.get("safetyRatings") or first.get("safety_ratings") or []
+
     parts = (
         (((first.get("content") or {}).get("parts")) or [])
         if isinstance(first.get("content"), dict)
@@ -1075,6 +1078,12 @@ def _gemini_style_to_openai_chat(value: dict[str, Any]) -> dict[str, Any] | None
         if isinstance(p, dict) and isinstance(p.get("text"), str) and p["text"].strip():
             texts.append(p["text"].strip())
     if not texts:
+        if finish_reason != "stop" and finish_reason != "unknown":
+            LOGGER.warning(
+                "gemini_empty_content finish_reason=%s safety=%s",
+                finish_reason,
+                safety,
+            )
         return None
     joined = "\n".join(texts)
     return {
@@ -1082,7 +1091,7 @@ def _gemini_style_to_openai_chat(value: dict[str, Any]) -> dict[str, Any] | None
             {
                 "index": 0,
                 "message": {"role": "assistant", "content": joined},
-                "finish_reason": "stop",
+                "finish_reason": finish_reason,
             }
         ]
     }

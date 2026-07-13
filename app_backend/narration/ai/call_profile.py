@@ -12,14 +12,15 @@ from dataclasses import dataclass, field
 
 # Known call sites in the narration engine. Free-form strings are allowed
 # too, but these are the ones the engine emits by default.
-CALL_SITES = (
+CALL_SITES = {
     "scene_plan",
     "vision",
     "summary",
+    "logic",
     "writer",
     "critic",
     "repair",
-)
+}
 
 # Backend identifiers a CallProfile may target.
 BACKEND_COPILOT = "copilot"

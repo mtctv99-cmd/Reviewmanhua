@@ -12,7 +12,6 @@ import type {
   AIModelRoles,
   AISettings,
   ApiResponse,
-  CopilotAccount,
   NarrationCallSite,
 } from "./editorTypes";
 
@@ -23,13 +22,9 @@ type UseEditorAISettingsArgs = {
 export type EngineMode = "copilot" | "provider";
 
 /**
- * Editor AI settings hook — streaming-pipeline edition.
+ * Editor AI settings hook — provider-focused modal.
  *
- * Exposes:
- * - Engine mode selector (copilot vs provider)
- * - Copilot accounts list (compact, popup-based add)
- * - Provider settings (url, api_key, model dropdown)
- * - Narration style (delegated to modal)
+ * Exposes provider settings, model dropdown, and per-agent model picker.
  */
 export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) {
   const [showAISettingsModal, setShowAISettingsModal] = useState(false);
@@ -43,42 +38,8 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
   const [aiSettingsLoaded, setAiSettingsLoaded] = useState(false);
   const [modelsLoading, setModelsLoading] = useState(false);
 
-  // Engine mode: copilot (default) or provider (OpenAI-compatible)
+  // Engine mode vẫn lưu để backend resolver nhận provider-only từ modal này.
   const [engineMode, setEngineMode] = useState<EngineMode>("copilot");
-
-  // Copilot accounts (round-robin pool credentials for the streaming pipeline)
-  const [copilotAccounts, setCopilotAccounts] = useState<CopilotAccount[]>([]);
-  const [copilotAccountsLoading, setCopilotAccountsLoading] = useState(false);
-  const [copilotAccountsSaving, setCopilotAccountsSaving] = useState(false);
-
-  // Add account popup state
-  const [showAddAccountPopup, setShowAddAccountPopup] = useState(false);
-
-  function makeCopilotAccountId(): string {
-    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-      return `acc_${crypto.randomUUID().slice(0, 8)}`;
-    }
-    return `acc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  }
-
-  function normalizeCopilotAccountList(raw: unknown): CopilotAccount[] {
-    if (!Array.isArray(raw)) return [];
-    return raw
-      .map((entry) => {
-        if (!entry || typeof entry !== "object") return null;
-        const item = entry as Record<string, unknown>;
-        const id = typeof item.id === "string" ? item.id.trim() : "";
-        if (!id) return null;
-        return {
-          id,
-          label: typeof item.label === "string" ? item.label : "",
-          email: typeof item.email === "string" ? item.email : "",
-          password: "",
-          has_password: Boolean(item.has_password),
-        } satisfies CopilotAccount;
-      })
-      .filter((item): item is CopilotAccount => item !== null);
-  }
 
   function deriveEngineMode(settings: AISettings): EngineMode {
     return (settings.engine_mode || "").trim().toLowerCase() === "provider"
@@ -87,15 +48,14 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
   }
 
   const closeAISettingsModal = useCallback(() => {
-    if (aiSettingsSaving || copilotAccountsSaving) return;
+    if (aiSettingsSaving) return;
     setShowAISettingsModal(false);
-  }, [aiSettingsSaving, copilotAccountsSaving]);
+  }, [aiSettingsSaving]);
 
   const openAISettingsModal = useCallback(async () => {
     setShowAISettingsModal(true);
     setAiSettingsLoading(true);
     setAiSettingsLoaded(false);
-    setCopilotAccountsLoading(true);
     let loadedSettings: AISettings | null = null;
     try {
       const response = await fetchJson<ApiResponse<AISettings>>("/settings/ai");
@@ -112,22 +72,6 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
       showToast.error(reason instanceof Error ? reason.message : "Không tải được cài đặt AI.");
     } finally {
       setAiSettingsLoading(false);
-    }
-
-    try {
-      const response = await fetchJson<ApiResponse<{ accounts: unknown }>>(
-        "/settings/copilot-accounts",
-      );
-      setCopilotAccounts(normalizeCopilotAccountList(response.data?.accounts));
-    } catch (reason) {
-      setCopilotAccounts([]);
-      showToast.error(
-        reason instanceof Error
-          ? reason.message
-          : "Không tải được danh sách tài khoản Copilot.",
-      );
-    } finally {
-      setCopilotAccountsLoading(false);
     }
 
     // Auto-load model list ngầm khi modal mở — nếu đã có base_url + api_key
@@ -164,74 +108,6 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }));
   }, []);
 
-  // --- Copilot accounts ---
-  const handleAddCopilotAccount = useCallback(() => {
-    setCopilotAccounts((current) => [
-      ...current,
-      {
-        id: makeCopilotAccountId(),
-        label: "",
-        email: "",
-        password: "",
-        has_password: false,
-      },
-    ]);
-  }, []);
-
-  const handleUpdateCopilotAccount = useCallback(
-    (id: string, patch: Partial<CopilotAccount>) => {
-      setCopilotAccounts((current) =>
-        current.map((account) =>
-          account.id === id
-            ? {
-                ...account,
-                ...patch,
-                has_password:
-                  patch.password !== undefined
-                    ? patch.password.length > 0
-                    : account.has_password,
-              }
-            : account,
-        ),
-      );
-    },
-    [],
-  );
-
-  const handleRemoveCopilotAccount = useCallback((id: string) => {
-    setCopilotAccounts((current) => current.filter((account) => account.id !== id));
-  }, []);
-
-  const handleSaveCopilotAccounts = useCallback(async () => {
-    setCopilotAccountsSaving(true);
-    try {
-      const response = await fetchJson<ApiResponse<{ accounts: unknown }>>(
-        "/settings/copilot-accounts",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            accounts: copilotAccounts.map((account) => ({
-              id: account.id,
-              label: account.label,
-              email: account.email,
-              password: account.password,
-            })),
-          }),
-        },
-      );
-      setCopilotAccounts(normalizeCopilotAccountList(response.data?.accounts));
-      showToast.success("Đã lưu tài khoản Copilot.");
-    } catch (reason) {
-      showToast.error(
-        reason instanceof Error
-          ? reason.message
-          : "Không lưu được danh sách tài khoản Copilot.",
-      );
-    } finally {
-      setCopilotAccountsSaving(false);
-    }
-  }, [copilotAccounts]);
-
   // --- Provider settings ---
   function handleProviderFieldChange(field: keyof AISettings, value: string) {
     setAiSettings((current) => ({ ...current, [field]: value }));
@@ -244,8 +120,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }));
   }
 
-  // Per-site model picker (vision/summary/writer). Empty string =
-  // "Dùng Model chính" — backend adapter falls back to runtime main_model.
+  // Per-site model picker. Empty string = "Dùng Model chính".
   function handleCallProfileModelChange(site: NarrationCallSite, model: string) {
     setAiSettings((current) => {
       const v3 = normalizeNarrationEngineV3(current.narration_engine_v3);
@@ -257,8 +132,8 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
           ...v3,
           call_profiles: {
             ...v3.call_profiles,
-            [site]: { 
-              ...existing, 
+            [site]: {
+              ...existing,
               model: model.trim(),
               backend: isCopilot ? "copilot" : "provider",
             },
@@ -308,7 +183,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }
     setAiSettingsSaving(true);
     try {
-      const response = await fetchJson<ApiResponse<AISettings & { copilot_accounts?: CopilotAccount[] }>>("/settings/ai", {
+      const response = await fetchJson<ApiResponse<AISettings>>("/settings/ai", {
         method: "POST",
         body: JSON.stringify({
           engine_mode: engineMode,
@@ -323,22 +198,10 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
           memory_rag: aiSettings.memory_rag,
           models: { ...aiSettings.models },
           narration_engine_v3: aiSettings.narration_engine_v3,
-          copilot_accounts: copilotAccounts.map((account) => ({
-            id: account.id,
-            label: account.label,
-            email: account.email,
-            password: account.password,
-          })),
         }),
       });
-      
-      const newSettings = normalizeAISettings(response.data);
-      setAiSettings(newSettings);
-      
-      if (response.data?.copilot_accounts) {
-        setCopilotAccounts(normalizeCopilotAccountList(response.data.copilot_accounts));
-      }
-      
+
+      setAiSettings(normalizeAISettings(response.data));
       showToast.success("Đã lưu tất cả cài đặt.");
       setStatusText("Đã lưu cài đặt AI");
       window.setTimeout(() => setStatusText(STATUS_IDLE), 1600);
@@ -347,10 +210,8 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     } finally {
       setAiSettingsSaving(false);
     }
-  }, [aiSettings, engineMode, copilotAccounts, setStatusText, aiSettingsLoaded]);
+  }, [aiSettings, engineMode, setStatusText, aiSettingsLoaded]);
 
-  // Single-button save: batch AI settings + Copilot accounts in one click so
-  // the modal footer has one obvious primary action.
   const handleSaveAll = useCallback(async () => {
     await handleSaveAISettings();
   }, [handleSaveAISettings]);
@@ -370,16 +231,6 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     handleCallProfileModelChange,
     handleProviderFieldChange,
     handleLoadModels,
-    handleSaveAISettings,
     handleSaveAll,
-    copilotAccounts,
-    copilotAccountsLoading,
-    copilotAccountsSaving,
-    showAddAccountPopup,
-    setShowAddAccountPopup,
-    handleAddCopilotAccount,
-    handleUpdateCopilotAccount,
-    handleRemoveCopilotAccount,
-    handleSaveCopilotAccounts,
   };
 }

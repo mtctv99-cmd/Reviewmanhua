@@ -80,6 +80,15 @@ class NarrationPipelineService:
         save_ocr_fn = getattr(self._project_service, "save_generated_frame_ocr", None)
         save_meta_fn = getattr(self._project_service, "save_generated_frame_metadata", None)
 
+        # Lấy chapter_index từ story context
+        chapter_index = 1
+        try:
+            ctx = getattr(self._project_service.manager, "get_story_context", lambda: {})() or {}
+            raw = ctx.get("chapter_index") or ctx.get("chapter") or 1
+            chapter_index = int(raw)
+        except (TypeError, ValueError, AttributeError):
+            pass
+
         def _persist(result: Any) -> None:
             frame_index = int(result.frame_index)
             # Không ghi đè save_generated_frame_ocr — pipeline Trạm 2 (Context Builder)
@@ -116,6 +125,7 @@ class NarrationPipelineService:
             self._to_frame_refs(frames),
             force=force,
             start_frame_index=start_frame_index,
+            chapter_index=chapter_index,
             cancel_check=cancel_check,
             job_id=job_id or "",
             on_progress=on_progress,

@@ -31,9 +31,9 @@ _DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
     "scene_plan": {
         "backend": "provider",
         "model": "",
-        "temperature": 0.2,
+        "temperature": 0.4,
         "max_tokens": _MAX_TOKENS_DEFAULT,
-        "fallback": ["copilot"],
+        "fallback": [],
     },
     "vision": {
         "backend": "copilot",
@@ -42,7 +42,7 @@ _DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
         "max_tokens": _MAX_TOKENS_DEFAULT,
         "fallback": ["provider"],
     },
-    "summary": {
+    "logic": {
         "backend": "provider",
         "model": "",
         "temperature": 0.2,
@@ -69,6 +69,13 @@ _DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
         "temperature": 0.5,
         "max_tokens": _MAX_TOKENS_DEFAULT,
         "fallback": ["copilot"],
+    },
+    "summary": {
+        "backend": "provider",
+        "model": "",
+        "temperature": 0.4,
+        "max_tokens": _MAX_TOKENS_DEFAULT,
+        "fallback": [],
     },
 }
 
@@ -141,8 +148,8 @@ def _migrate_from_stage_pools(ai_settings: dict[str, Any]) -> dict[str, dict[str
     if not isinstance(stage_pools, dict):
         return {}
     migrated: dict[str, dict[str, Any]] = {}
-    # context/final_check legacy stages map onto summary/critic respectively.
-    alias = {"context": "summary", "final_check": "critic"}
+    # context/final_check legacy stages map onto logic/critic respectively.
+    alias = {"context": "logic", "final_check": "critic"}
     for stage, pool in stage_pools.items():
         if not isinstance(pool, dict):
             continue

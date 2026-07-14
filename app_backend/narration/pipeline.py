@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import asdict
 from typing import Any, Callable
 
 from app_backend.narration.ai.call_profile import CallProfile
@@ -121,6 +122,17 @@ class NarrationPipeline:
         frames_processed = 0
 
         # Helper lưu OCR và Result
+        def _publish_frame_result(result_obj: FrameResult, message: str) -> None:
+            if persist_callback:
+                persist_callback(result_obj)
+            if on_progress:
+                completed = len(results)
+                on_progress(message, int(completed / total * 100), {
+                    "phase": "text", "frame_index": result_obj.frame_index,
+                    "completed": completed, "total_frames": total,
+                    "frame_result": asdict(result_obj),
+                })
+
         def _save_ocr_and_result(ev: Evidence, writer_out: WriterOutput):
             speaker_id = "unknown"
             temp_res = FrameResult(
@@ -168,18 +180,20 @@ class NarrationPipeline:
                     logger.warning("pipeline.vision_retry_exhausted frame=%s", frame.index)
             if not ev or ev.extraction_failed:
                 logger.warning("pipeline.skip_no_vision frame=%s", frame.index)
-                # Fallback: dùng OCR raw text làm narration
                 ocr_texts = []
                 if ev and ev.ocr_typed:
                     ocr_texts = [t.get("text", "") for t in ev.ocr_typed if t.get("text")]
                 fallback_text = "; ".join(ocr_texts) if ocr_texts else ""
-                results.append(FrameResult(
+                temp_res = FrameResult(
                     frame_index=frame.index,
                     narration_text=fallback_text,
+                    error="Vision analysis failed",
                     scene_id=f"scene_{frame.index}",
                     scene_purpose="vision_failed",
                     visual_event=fallback_text,
-                ))
+                )
+                results.append(temp_res)
+                _publish_frame_result(temp_res, f"Frame vision failed, fallback used")
                 continue
 
             # OCR unlock
@@ -251,6 +265,7 @@ class NarrationPipeline:
                         "frame_index": ev.frame_index,
                         "completed": frames_processed,
                         "total_frames": total,
+                        "frame_result": asdict(results[-1]) if results else None,
                         "text_done": frames_processed,
                         "text_total": total,
                     },

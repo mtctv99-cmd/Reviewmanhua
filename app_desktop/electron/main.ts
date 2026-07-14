@@ -659,7 +659,6 @@ ipcMain.handle(
   "system:open-crop-tool-window",
   async (_event, payload: { sessionId: string | null; launchOrigin: string }) => {
     if (cropToolWindow && !cropToolWindow.isDestroyed()) {
-      loadCropToolWindowContents(cropToolWindow, payload);
       cropToolWindow.focus();
       return;
     }
@@ -966,8 +965,8 @@ function createWindow() {
 
   mainWindow.on("close", () => {
     if (mainWindow) saveWindowState(mainWindow);
-    if (cropToolWindow && !cropToolWindow.isDestroyed()) {
-      cropToolWindow.close();
+    for (const w of [cropToolWindow, downloadToolWindow, mergeToolWindow]) {
+      if (w && !w.isDestroyed()) w.close();
     }
   });
 

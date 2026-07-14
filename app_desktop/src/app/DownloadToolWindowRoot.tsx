@@ -28,7 +28,9 @@ export function DownloadToolWindowRoot({ launchOrigin }: DownloadToolWindowRootP
       onClose={() => {
         window.close();
       }}
-      onDownloadComplete={() => {}}
+      onDownloadComplete={(sessionId) => {
+        void desktop?.notifyMainWindow({ type: "session-registered", sessionId });
+      }}
       onChooseCrop={(sessionId) => {
         void desktop?.openCropToolWindow({ sessionId, launchOrigin });
         window.close();

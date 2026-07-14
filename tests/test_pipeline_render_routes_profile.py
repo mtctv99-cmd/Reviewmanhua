@@ -54,6 +54,7 @@ class _StubJobManager:
     def __init__(self):
         self.last_render_video_profile = "<unset>"
         self.last_render_full_profile = "<unset>"
+        self.last_render_full_force_tts = None
 
     async def enqueue_render_video(self, profile=None, force_tts=False):
         self.last_render_video_profile = profile
@@ -61,6 +62,7 @@ class _StubJobManager:
 
     async def enqueue_render_full(self, force_text, force_tts=False, start_frame_index=None, profile=None):
         self.last_render_full_profile = profile
+        self.last_render_full_force_tts = force_tts
         return _StubJob("job_render_full_1")
 
 
@@ -118,5 +120,20 @@ def test_render_full_route_accepts_profile_in_body():
         assert response.status_code == 200
         assert stub.job_manager.last_render_full_profile is not None
         assert stub.job_manager.last_render_full_profile["output"]["resolution"] == "720p"
+    finally:
+        _clear_override()
+
+
+def test_render_full_request_accepts_force_tts():
+    req = PipelineRenderFullRequest.model_validate({"force_tts": True})
+    assert req.force_tts is True
+
+
+def test_render_full_route_passes_force_tts_to_job_manager():
+    client, stub = _client_with_stub()
+    try:
+        response = client.post("/pipeline/render-full", json={"force_tts": True})
+        assert response.status_code == 200
+        assert stub.job_manager.last_render_full_force_tts is True
     finally:
         _clear_override()

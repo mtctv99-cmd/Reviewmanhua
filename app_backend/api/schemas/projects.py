@@ -84,6 +84,7 @@ class PipelineRenderVideoRequest(BaseModel):
 
 class PipelineRenderFullRequest(BaseModel):
     force_text: bool = False
+    force_tts: bool = False
     start_frame_index: int | None = None
     profile: RenderProfile | None = None
 

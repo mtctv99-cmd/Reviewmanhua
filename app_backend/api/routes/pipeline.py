@@ -129,6 +129,7 @@ async def render_full(
     profile_dict = payload.profile.model_dump() if payload.profile is not None else None
     job = await container.job_manager.enqueue_render_full(
         force_text=bool(payload.force_text),
+        force_tts=bool(payload.force_tts),
         start_frame_index=payload.start_frame_index,
         profile=profile_dict,
     )

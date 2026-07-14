@@ -158,7 +158,7 @@ describe("usePipelineJobs", () => {
     expect(refreshWorkspaceState).toHaveBeenCalledWith(true, false);
   });
 
-  it("cap nhat live final text va pipeline_state tu streaming event", async () => {
+  it("cap nhat live text tu pipeline.frame.updated", async () => {
     fetchJsonMock.mockResolvedValueOnce({
       data: {
         id: "job-live-text",
@@ -176,13 +176,16 @@ describe("usePipelineJobs", () => {
 
     await act(async () => {
       window.dispatchEvent(
-        new CustomEvent("mkstudio.streaming_pipeline.frame.completed", {
+        new CustomEvent("mkstudio.pipeline.frame.updated", {
           detail: {
-            frame_index: 0,
-            narration_text: "Text final mới.",
-            batch_index: 0,
-            batch_progress: "1/1",
             job_id: "job-live-text",
+            job_type: "pipeline.run-batch",
+            frame_result: {
+              frame_index: 0,
+              narration_text: "Text final mới.",
+              error: "",
+            },
+            progress_detail: { completed: 1, total_frames: 1 },
           },
         }),
       );
@@ -192,10 +195,10 @@ describe("usePipelineJobs", () => {
     expect(result.current.frames[0].pipeline_state.caption).toBe("Text final mới.");
     expect(result.current.frames[0].pipeline_state.narration_text).toBe("Text final mới.");
     expect(result.current.frames[0].pipeline_state.status).toBe("completed");
-    expect(result.current.frames[0].pipeline_state.needs_review).toBe(false);
+    expect(result.current.frames[0].pipeline_state.needs_review).toBe(true);
   });
 
-  it("bo qua streaming event khong thuoc active job", async () => {
+  it("bo qua pipeline.frame.updated khong thuoc active job", async () => {
     fetchJsonMock.mockResolvedValueOnce({
       data: {
         id: "job-current",
@@ -213,11 +216,16 @@ describe("usePipelineJobs", () => {
 
     await act(async () => {
       window.dispatchEvent(
-        new CustomEvent("mkstudio.streaming_pipeline.frame.completed", {
+        new CustomEvent("mkstudio.pipeline.frame.updated", {
           detail: {
-            frame_index: 0,
-            narration_text: "Text job cũ.",
             job_id: "job-old",
+            job_type: "pipeline.run-batch",
+            frame_result: {
+              frame_index: 0,
+              narration_text: "Text job cũ.",
+              error: "",
+            },
+            progress_detail: { completed: 1, total_frames: 1 },
           },
         }),
       );

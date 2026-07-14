@@ -676,91 +676,34 @@ export function usePipelineJobs({
           result: { frame_result: frameEvent.frame_result },
           progress_detail: frameEvent.progress_detail,
         });
+        const fi = frameEvent.frame_result?.frame_index;
+        if (typeof fi === "number" && fi >= 0) {
+          setCurrentProcessingFrameIndex(fi);
+          setFocusedProcessingFrame(fi);
+          const total = frames.length;
+          if (total > 0) {
+            setStatusText(`Đang xử lý khung ${fi + 1}/${total}…`);
+          }
+          if (!completedFrameIndicesRef.current.has(fi)) {
+            completedFrameIndicesRef.current.add(fi);
+            const newTotal = completedFramesRef.current + 1;
+            completedFramesRef.current = newTotal;
+            if (newTotal >= 2 && batchStartTime > 0) {
+              const now = Date.now();
+              const elapsed = now - batchStartTime;
+              setAvgFrameTime(elapsed / newTotal);
+            }
+            lastFrameTimeRef.current = Date.now();
+          }
+        }
       }
     };
     window.addEventListener("mkstudio.pipeline.frame.updated", handleFrameUpdated);
     return () => window.removeEventListener("mkstudio.pipeline.frame.updated", handleFrameUpdated);
-  }, [activeJobId, applyJobResultLocally]);
+  }, [activeJobId, frames.length, applyJobResultLocally, setFrames, setStatusText]);
 
-  // Streaming pipeline (Pool_W) publishes ``streaming_pipeline.frame.completed``
-  // the moment a single frame's narration is ready. Patch the editor list
-  // text cell live so the user sees output flow in instead of waiting for
-  // the whole batch to finish. We only honour events for the active job
-  // and ignore them otherwise — stale events from a cancelled run must
-  // not overwrite freshly edited text.
-  useEffect(() => {
-    const handler = (e: Event) => {
-      if (!activeJobId) return;
-      const detail = (e as CustomEvent<{
-        frame_index?: number;
-        narration_text?: string;
-        batch_index?: number;
-        batch_progress?: string;
-        job_id?: string;
-      }>).detail;
-      if (!detail || detail.job_id !== activeJobId) return;
-      const frameIndex =
-        typeof detail.frame_index === "number" ? detail.frame_index : null;
-      const narrationText =
-        typeof detail.narration_text === "string" ? detail.narration_text : "";
-      if (frameIndex === null || frameIndex < 0 || !narrationText) return;
-      setFrames((current) => {
-        let changed = false;
-        const next = current.map((frame) => {
-          if (frame.index !== frameIndex) return frame;
-          const nextPipelineState = {
-            ...frame.pipeline_state,
-            status: "completed",
-            stage: "writer",
-            error: "",
-            caption: narrationText,
-            narration_text: narrationText,
-            needs_review: false,
-          };
-          if (
-            (frame.text || "") === narrationText &&
-            frame.pipeline_state?.caption === narrationText &&
-            frame.pipeline_state?.narration_text === narrationText &&
-            frame.pipeline_state?.status === "completed"
-          ) return frame;
-          changed = true;
-          return {
-            ...frame,
-            text: narrationText,
-            pipeline_state: nextPipelineState,
-          };
-        });
-        return changed ? next : current;
-      });
-      invalidateFrameDraft(frameIndex);
-      // Drive the ribbon's progress pill + status indicator from the
-      // streaming SSE so the user sees Pool_W's per-frame cadence
-      // instead of waiting on the slower batch-level job progress.
-      setCurrentProcessingFrameIndex(frameIndex);
-      setFocusedProcessingFrame(frameIndex);
-      const total = typeof frames.length === "number" ? frames.length : 0;
-      if (total > 0) {
-        setStatusText(`Đang xử lý khung ${frameIndex + 1}/${total}…`);
-      }
-      const firstCompletionForFrame = !completedFrameIndicesRef.current.has(frameIndex);
-      if (firstCompletionForFrame) {
-        completedFrameIndicesRef.current.add(frameIndex);
-        completedFramesRef.current += 1;
-        const now = Date.now();
-        if (completedFramesRef.current >= 2 && batchStartTime > 0) {
-          const elapsed = now - batchStartTime;
-          const avg = elapsed / completedFramesRef.current;
-          setAvgFrameTime(avg);
-        }
-        lastFrameTimeRef.current = now;
-      }
-    };
-    window.addEventListener("mkstudio.streaming_pipeline.frame.completed", handler);
-    return () =>
-      window.removeEventListener("mkstudio.streaming_pipeline.frame.completed", handler);
-  }, [activeJobId, frames.length, invalidateFrameDraft, setFrames, setStatusText]);
-
-  // ❌ Removed CustomEvent listener - duplicate logic with jobEvents useEffect below
+  // ❌ Removed streaming_pipeline.frame.completed listener — no backend publisher
+  // Per-frame progress comes via jobEvents polling + applyProgressFrameResultLocally.
   // This was causing double-update pattern: CustomEvent + jobEvents state change
   // The useEffect with jobEvents (line ~597) already handles all job updates
 

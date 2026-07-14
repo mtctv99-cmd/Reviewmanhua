@@ -761,6 +761,7 @@ def _apply_post_processing(
     logo_max_width_pct: float = 12.0,
     bgm_path: Path | None = None,
     bgm_volume: float = 0.3,
+    master_volume: float = 1.0,
     playback_speed: float = 1.0,
     out_w: int = OUT_W,
     out_h: int = OUT_H,
@@ -772,19 +773,21 @@ def _apply_post_processing(
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     inputs = ["-i", str(video_in)]
-    v_input_idx = 0
+    next_input_index = 1
 
     # BGM input
     bgm_idx = -1
     if bgm_path and bgm_path.is_file():
+        bgm_idx = next_input_index
         inputs.extend(["-stream_loop", "-1", "-i", str(bgm_path)])
-        bgm_idx = len(inputs) // 2 - 1
+        next_input_index += 1
 
     # Logo input
     logo_idx = -1
     if logo_path and logo_path.is_file():
+        logo_idx = next_input_index
         inputs.extend(["-i", str(logo_path)])
-        logo_idx = len(inputs) // 2 - 1
+        next_input_index += 1
 
     filter_complex_parts = []
     v_label = f"{v_input_idx}:v"
@@ -856,6 +859,13 @@ def _apply_post_processing(
         speed = max(0.5, min(2.0, float(playback_speed)))
         a_next = "a_speed"
         filter_complex_parts.append(f"[{a_label}]atempo={speed:.6f}[{a_next}]")
+        a_label = a_next
+
+    # Master volume: clamp 0.0 to 2.0
+    mv = max(0.0, min(2.0, float(master_volume)))
+    if abs(mv - 1.0) >= 0.005:
+        a_next = "a_master"
+        filter_complex_parts.append(f"[{a_label}]volume={mv:.6f}[{a_next}]")
         a_label = a_next
 
     filter_complex_parts.append(f"[{a_label}]anull[aout]")

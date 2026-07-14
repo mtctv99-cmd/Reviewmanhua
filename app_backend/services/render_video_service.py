@@ -215,6 +215,7 @@ class RenderVideoService:
             frame_silence_seconds = float(
                 audio_block.get("frame_silence_seconds") or DEFAULT_FRAME_SILENCE_SECONDS
             )
+            master_volume = float(audio_block.get("master_volume") or 1.0)
             auto_zoom_enabled = bool(animation_block.get("auto_zoom_enabled", True))
             transition_block = resolved_profile.get("transition") or {}
             transition_type = str(transition_block.get("type") or "none").strip()
@@ -525,10 +526,10 @@ class RenderVideoService:
                 {"phase": "render_concat", "stage": "ffmpeg_concat"},
             )
 
+            srt_overlap = transition_dur if transition_type != "none" and transition_dur > 0.05 else 0.0
+
             try:
-                if transition_type == "none" or transition_dur <= 0.05:
-                    await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
-                else:
+                if srt_overlap > 0.0:
                     await asyncio.to_thread(
                         _concat_xfade_acrossfade,
                         ffmpeg,
@@ -538,6 +539,8 @@ class RenderVideoService:
                         transition_dur,
                         transition_type,
                     )
+                else:
+                    await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
             except Exception:
                 await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
 
@@ -550,7 +553,7 @@ class RenderVideoService:
                         "Dang tao tep phu de...", 90, {"phase": "subtitle_gen", "stage": "srt_gen"}
                     )
                     srt_content = _generate_srt_content(
-                        segments, ffprobe, transition_dur, frames, sorted_indices
+                        segments, ffprobe, srt_overlap, frames, sorted_indices
                     )
                     srt_path = batch_dir / "temp_subtitle.srt"
                     srt_path.write_text(srt_content, encoding="utf-8")
@@ -564,57 +567,53 @@ class RenderVideoService:
                 {"phase": "post_processing", "stage": "ffmpeg_post"},
             )
 
-            try:
-                logo_path_resolved = None
-                if bool(logo_block.get("enabled")):
-                    lp = str(logo_block.get("file_path") or "").strip()
-                    if lp and Path(lp).is_file():
-                        logo_path_resolved = Path(lp)
+            logo_path_resolved = None
+            if bool(logo_block.get("enabled")):
+                lp = str(logo_block.get("file_path") or "").strip()
+                if lp and Path(lp).is_file():
+                    logo_path_resolved = Path(lp)
 
-                await asyncio.to_thread(
-                    _apply_post_processing,
-                    ffmpeg,
-                    raw_concat_file,
-                    out_file,
-                    srt_path=srt_path,
-                    subtitle_style=sub_block if bool(sub_block.get("enabled")) else None,
-                    logo_path=logo_path_resolved,
-                    logo_position=str(logo_block.get("position") or "br"),
-                    logo_margin=int(logo_block.get("margin_px") or 16),
-                    logo_max_width_pct=float(logo_block.get("max_width_pct") or 12.0),
-                    bgm_path=bgm_path,
-                    bgm_volume=float(bgm_block.get("volume") or 0.3),
-                    playback_speed=playback_speed,
-                    out_w=out_w,
-                    out_h=out_h,
-                )
-            except Exception as e:
-                logger.error("Loi hau xu ly video: %s, fallback dung file ghep tho", e)
-                import shutil
+            await asyncio.to_thread(
+                _apply_post_processing,
+                ffmpeg,
+                raw_concat_file,
+                out_file,
+                srt_path=srt_path,
+                subtitle_style=sub_block if bool(sub_block.get("enabled")) else None,
+                logo_path=logo_path_resolved,
+                logo_position=str(logo_block.get("position") or "br"),
+                logo_margin=int(logo_block.get("margin_px") or 16),
+                logo_max_width_pct=float(logo_block.get("max_width_pct") or 12.0),
+                bgm_path=bgm_path,
+                bgm_volume=float(bgm_block.get("volume") or 0.3),
+                master_volume=master_volume,
+                playback_speed=playback_speed,
+                out_w=out_w,
+                out_h=out_h,
+            )
 
-                await asyncio.to_thread(shutil.copy2, str(raw_concat_file), str(out_file))
-            finally:
-                # Don dep file tam
-                try:
-                    if raw_concat_file.is_file():
-                        raw_concat_file.unlink()
-                except OSError:
-                    pass
-                try:
-                    import shutil
-
-                    if batch_dir.is_dir():
-                        shutil.rmtree(batch_dir, ignore_errors=True)
-                except Exception:
-                    pass
             rel = out_file.resolve().relative_to(project_root).as_posix()
             state_manager.complete_render(render_id, rel, out_file.stat().st_size, 0.0)
             return {"output_path": rel, "render_id": render_id}
 
         except Exception as exc:
+            logger.error("Loi xu ly phu de: job fail")
             state_manager.fail_render(render_id, str(exc))
             raise
+        finally:
+            # Don dep file tam
+            try:
+                if raw_concat_file.is_file():
+                    raw_concat_file.unlink()
+            except OSError:
+                pass
+            try:
+                import shutil
 
+                if batch_dir.is_dir():
+                    shutil.rmtree(batch_dir, ignore_errors=True)
+            except Exception:
+                pass
 
 
 def _generate_srt_content(

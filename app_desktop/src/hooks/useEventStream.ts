@@ -80,16 +80,6 @@ export function useEventStream() {
       try {
         const payload = JSON.parse((event as MessageEvent).data) as PipelineFrameEvent;
         window.dispatchEvent(
-          new CustomEvent("review.frame.updated", {
-            detail: {
-              job_id: payload.job_id,
-              job_type: payload.job_type,
-              frame_result: payload.frame_result,
-              progress_detail: payload.progress_detail,
-            },
-          }),
-        );
-        window.dispatchEvent(
           new CustomEvent("mkstudio.pipeline.frame.updated", {
             detail: {
               job_id: payload.job_id,
@@ -104,17 +94,6 @@ export function useEventStream() {
       }
     });
 
-    source.addEventListener("review.frame.updated", (event) => {
-      try {
-        const payload = JSON.parse((event as MessageEvent).data);
-        window.dispatchEvent(
-          new CustomEvent("review.frame.updated", { detail: payload }),
-        );
-      } catch (error) {
-        logger.error("Review frame event parse failed", error);
-      }
-    });
-
     source.addEventListener("crop:suggest_progress", (event) => {
       try {
         const payload = JSON.parse((event as MessageEvent).data);
@@ -123,17 +102,6 @@ export function useEventStream() {
         );
       } catch (error) {
         logger.error("Crop suggest progress event parse failed", error);
-      }
-    });
-
-    source.addEventListener("crop:section_suggested", (event) => {
-      try {
-        const payload = JSON.parse((event as MessageEvent).data);
-        window.dispatchEvent(
-          new CustomEvent("mkstudio.crop.section_suggested", { detail: payload }),
-        );
-      } catch (error) {
-        logger.error("Crop section suggested event parse failed", error);
       }
     });
 

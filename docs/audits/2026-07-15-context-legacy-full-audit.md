@@ -59,4 +59,5 @@
 | Hậu kỳ fail | copy raw_concat, job success | raise, fail render | `c6a09bb6` |
 | Crop window mở lại | reload navigation mất state | focus + return | `bd63a012` |
 | Download báo session | no-op | `notifyMainWindow(session-registered)` | `bd63a012` |
-| Đóng main window | chỉ đóng crop | đóng cả download, merge | `bd63a012` |
+| Dead SSE listener `review.frame.updated` — không consumer | Xóa 2 dispatch + 1 SSE listener | `useEventStream.ts` | `18de7259` |
+| Dead SSE listener `crop:section_suggested` — không producer | Xóa SSE listener | `useEventStream.ts` | `18de7259` |

@@ -229,16 +229,7 @@ class NarrationPipeline:
                     recent_events.pop(0)
                     total_recent = sum(len(e) + 1 for e in recent_events)
 
-            # TRẠM 3: Writer
-            writer_out = await writer_agent.write(
-                evidence=ev,
-                logic_output=logic_out,
-                chapter_context=chapter_context,
-                prev_narration=prev_narration,
-            )
-            prev_narration = writer_out.tts_script
-
-            # Update ChapterContext sau mỗi frame
+            # Update ChapterContext TRƯỚC Writer — để Writer có frame store + history
             chapter_context.update_from_evidence(
                 frame_index=ev.frame_index,
                 visual_event=ev.visual_event,
@@ -248,6 +239,17 @@ class NarrationPipeline:
                 importance_score=ev.importance_score,
                 event_summary=logic_out.event_summary if logic_out else "",
             )
+
+            # TRẠM 3: Writer — với rolling context, bible, chapter context đã update
+            writer_out = await writer_agent.write(
+                evidence=ev,
+                logic_output=logic_out,
+                chapter_context=chapter_context,
+                prev_narration=prev_narration,
+                recent_events=recent_events,
+                bible=self._bible,
+            )
+            prev_narration = writer_out.tts_script
             chapter_context.add_narration(prev_narration)
 
             # Lưu narration ngay, không chờ QC batch

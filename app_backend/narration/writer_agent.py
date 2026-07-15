@@ -61,9 +61,11 @@ class WriterAgent:
         *,
         chapter_context: Any = None,
         prev_narration: str = "",
+        recent_events: list[str] | None = None,
+        bible: Any = None,
     ) -> WriterOutput:
         messages = self._build_messages(
-            evidence, logic_output, chapter_context, prev_narration
+            evidence, logic_output, chapter_context, prev_narration, recent_events, bible
         )
         try:
             result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
@@ -94,12 +96,14 @@ class WriterAgent:
         logic_output: LogicOutput,
         chapter_context: Any,
         prev_narration: str,
+        recent_events: list[str] | None = None,
+        bible: Any = None,
     ) -> list[ChatMessage]:
         lines = [f"=== VIẾT LỜI CHO FRAME {evidence.frame_index} ==="]
         lines.append("\n=== EVIDENCE ===")
         lines.append(f"Visual: {evidence.visual_event}")
         lines.append(f"Emotion: {evidence.emotion}")
-        
+
         lines.append("\n=== DIRECTOR GUIDANCE ===")
         wg = logic_output.writer_guidance
         lines.append(f"Focus: {wg.focus}")
@@ -126,8 +130,23 @@ class WriterAgent:
         if prev_narration:
             lines.append(f"\n=== CÂU KỂ TRƯỚC ===\n\"{prev_narration}\"")
 
-        if chapter_context and hasattr(chapter_context, "render_for_unified"):
-            lines.append(f"\n{chapter_context.render_for_unified(evidence.frame_index)}")
+        # Rolling context — diễn biến gần đây
+        if recent_events:
+            lines.append("\n=== DIỄN BIẾN GẦN ĐÂY (ROLLING CONTEXT) ===")
+            for ev in recent_events[-5:]:
+                lines.append(f"- {ev}")
+            lines.append("")
+
+        # Bible context — story profile + lore + characters + xưng hô rules
+        if bible and hasattr(bible, "render_for_writer"):
+            ctx = bible.render_for_writer()
+            if ctx.strip():
+                lines.append(f"\n{ctx}")
+                lines.append("")
+
+        # Chapter context — dùng render_for_writer (có preview, narration-focused)
+        if chapter_context and hasattr(chapter_context, "render_for_writer"):
+            lines.append(f"\n{chapter_context.render_for_writer(evidence.frame_index)}")
 
         text = "\n".join(lines)
         return [

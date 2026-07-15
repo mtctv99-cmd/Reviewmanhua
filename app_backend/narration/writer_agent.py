@@ -68,9 +68,15 @@ class WriterAgent:
             evidence, logic_output, chapter_context, prev_narration, recent_events, bible
         )
         try:
-            result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
+            result = await asyncio.wait_for(
+                asyncio.to_thread(self._router.complete, messages, profile=self._profile),
+                timeout=60,
+            )
         except ChatError as exc:
             logger.warning(f"writer_agent.error frame={evidence.frame_index} err={exc}")
+            return WriterOutput(tts_script=evidence.visual_event)
+        except asyncio.TimeoutError:
+            logger.warning(f"writer_agent.timeout frame={evidence.frame_index}")
             return WriterOutput(tts_script=evidence.visual_event)
 
         data = parse_json_object(result.text)

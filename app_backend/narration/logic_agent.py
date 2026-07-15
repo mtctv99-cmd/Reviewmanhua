@@ -232,9 +232,15 @@ class LogicAgent:
             evidence, image_path, chapter_context, recent_events
         )
         try:
-            result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
+            result = await asyncio.wait_for(
+                asyncio.to_thread(self._router.complete, messages, profile=self._profile),
+                timeout=60,
+            )
         except ChatError as exc:
             logger.warning(f"logic_agent.error frame={evidence.frame_index} err={exc}")
+            return LogicOutput()
+        except asyncio.TimeoutError:
+            logger.warning(f"logic_agent.timeout frame={evidence.frame_index}")
             return LogicOutput()
 
         data = parse_json_object(result.text)

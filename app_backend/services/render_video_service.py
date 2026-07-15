@@ -188,6 +188,10 @@ class RenderVideoService:
 
         state_manager.start_render(render_id, render_settings, total_frames)
 
+        # Khởi tạo trước try để finally block không bị NameError
+        raw_concat_file: Path | None = None
+        batch_dir: Path | None = None
+
         try:
             if cancel_check and cancel_check():
                 return {"status": "cancelled", "message": "Đã dừng render video."}
@@ -596,24 +600,28 @@ class RenderVideoService:
             state_manager.complete_render(render_id, rel, out_file.stat().st_size, 0.0)
             return {"output_path": rel, "render_id": render_id}
 
+        except asyncio.CancelledError:
+            state_manager.fail_render(render_id, "cancelled")
+            raise
         except Exception as exc:
-            logger.error("Loi xu ly phu de: job fail")
+            logger.error("Loi xu ly render: job fail")
             state_manager.fail_render(render_id, str(exc))
             raise
         finally:
-            # Don dep file tam
-            try:
-                if raw_concat_file.is_file():
-                    raw_concat_file.unlink()
-            except OSError:
-                pass
-            try:
-                import shutil
+            if raw_concat_file is not None:
+                try:
+                    if raw_concat_file.is_file():
+                        raw_concat_file.unlink()
+                except OSError:
+                    pass
+            if batch_dir is not None:
+                try:
+                    import shutil
 
-                if batch_dir.is_dir():
-                    shutil.rmtree(batch_dir, ignore_errors=True)
-            except Exception:
-                pass
+                    if batch_dir.is_dir():
+                        shutil.rmtree(batch_dir, ignore_errors=True)
+                except Exception:
+                    pass
 
 
 def _generate_srt_content(

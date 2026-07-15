@@ -158,10 +158,16 @@ class VisionAnalyzer:
         """Phân tích 3 frame liên tiếp trong 1 API call. Trả về list Evidence (không narration)."""
         messages = self._build_batch_messages(frames, vision_history=vision_history)
         try:
-            result = await asyncio.to_thread(self._router.complete, messages, profile=self._profile)
+            result = await asyncio.wait_for(
+                asyncio.to_thread(self._router.complete, messages, profile=self._profile),
+                timeout=120,
+            )
         except ChatError as exc:
             logger.warning("vision_stream.analyze_batch_failed frames=%s err=%s",
                            [f.index for f in frames], exc)
+            return [Evidence(frame_index=f.index, extraction_failed=True) for f in frames]
+        except asyncio.TimeoutError:
+            logger.warning("vision_stream.analyze_batch_timeout frames=%s", [f.index for f in frames])
             return [Evidence(frame_index=f.index, extraction_failed=True) for f in frames]
 
         data = parse_json_object(result.text)

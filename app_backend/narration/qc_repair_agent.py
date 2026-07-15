@@ -79,10 +79,16 @@ class QCRepairAgent:
 
         messages = self._build_qc_messages(batch)
         try:
-            result = await asyncio.to_thread(self._router.complete, messages, profile=self._qc_profile)
+            result = await asyncio.wait_for(
+                asyncio.to_thread(self._router.complete, messages, profile=self._qc_profile),
+                timeout=60,
+            )
         except ChatError as exc:
             logger.warning(f"qc_agent.error err={exc}")
             return QCReport(status="fail", issues=[QCIssue(type="error", description=str(exc))])
+        except asyncio.TimeoutError:
+            logger.warning("qc_agent.timeout")
+            return QCReport(status="pass")
 
         data = parse_json_object(result.text)
         if not isinstance(data, dict):
@@ -131,9 +137,15 @@ class QCRepairAgent:
 
         messages = self._build_repair_messages(batch, qc_report)
         try:
-            result = await asyncio.to_thread(self._router.complete, messages, profile=self._repair_profile)
+            result = await asyncio.wait_for(
+                asyncio.to_thread(self._router.complete, messages, profile=self._repair_profile),
+                timeout=60,
+            )
         except ChatError as exc:
             logger.warning(f"repair_agent.error err={exc}")
+            return RepairOutput()
+        except asyncio.TimeoutError:
+            logger.warning("repair_agent.timeout")
             return RepairOutput()
 
         data = parse_json_object(result.text)

@@ -358,6 +358,13 @@ class ScriptReviewer:
             return []
 
         lines = ["=== DANH SÁCH PHÂN CẢNH CẦN BIÊN TẬP ==="]
+
+        # Thêm character bible context cho batch review
+        if hasattr(self, '_bible') and self._bible:
+            bible_text = self._bible.render_for_writer()
+            if bible_text.strip():
+                lines.append(bible_text)
+                lines.append("")
         for draft, ev in zip(drafts, evidences):
             lines.append(f"--- FRAME {draft.frame_index} ---")
             lines.append(f"  [Visual Event]: {ev.visual_event}")

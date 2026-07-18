@@ -30,6 +30,30 @@ logger = logging.getLogger("MKStudio.Narration.Pipeline")
 OnProgressCallback = Callable[[str, int, dict[str, Any] | None], None]
 
 
+def _resolve_speaker(ev: Evidence, logic_out: LogicOutput | None) -> str:
+    """Resolve speaker_id từ Evidence + LogicOutput.
+
+    Priority:
+      1. logic_out.ocr_translations[].speaker — đã resolve qua LogicAgent
+      2. evidence.ocr_typed[].speaker_id — raw từ VisionAnalyzer
+      3. \"unknown\"
+    """
+    if logic_out and logic_out.ocr_translations:
+        for ot in logic_out.ocr_translations:
+            if ot.type in ("dialogue", "inner_thought"):
+                s = (ot.speaker or "").strip()
+                if s and s not in ("unknown", "unknown_speaker"):
+                    return s
+    if ev and ev.ocr_typed:
+        for ocr in ev.ocr_typed:
+            kind = str(ocr.get("type", "") or "").strip()
+            if kind in ("dialogue", "inner_thought"):
+                sid = str(ocr.get("speaker_id", "") or "").strip()
+                if sid and sid not in ("unknown", "unknown_speaker"):
+                    return sid
+    return "unknown"
+
+
 class NarrationPipeline:
     """Luồng tạo Text theo kiến trúc 5 trạm: Vision -> Logic -> Writer -> QC -> Repair"""
 
@@ -134,7 +158,7 @@ class NarrationPipeline:
                 })
 
         def _save_ocr_and_result(ev: Evidence, writer_out: WriterOutput):
-            speaker_id = "unknown"
+            speaker_id = _resolve_speaker(ev, logic_out)
             temp_res = FrameResult(
                 frame_index=ev.frame_index,
                 narration_text=writer_out.tts_script,
@@ -162,15 +186,27 @@ class NarrationPipeline:
                 persist_callback(temp_res)
 
         MAX_RECENT_CHARS = 5000
+        VISION_BATCH = 3
+
+        # ── Pre-batch: Vision 3 frame trước ──────────────────────
+        vision_cache: dict[int, Evidence] = {}
+        if len(frames) >= VISION_BATCH:
+            batch = frames[:VISION_BATCH]
+            evs = await vision_analyzer.analyze_batch(batch)
+            for f_ref, ev in zip(batch, evs):
+                if ev and not ev.extraction_failed:
+                    vision_cache[f_ref.index] = ev
 
         # Per-frame loop: Vision -> Logic -> Writer + context update
         for frame in frames:
             if cancel_check and cancel_check():
                 break
 
-            # TRẠM 1: Vision (batch 3)
-            evidences = await vision_analyzer.analyze_batch([frame])
-            ev = evidences[0] if evidences else None
+            # TRẠM 1: Vision — ưu tiên cache (đã batch 3 trước)
+            ev = vision_cache.pop(frame.index, None)
+            if not ev:
+                evs = await vision_analyzer.analyze_batch([frame])
+                ev = evs[0] if evs else None
             if ev and ev.extraction_failed:
                 logger.warning("pipeline.vision_retry frame=%s", frame.index)
                 await asyncio.sleep(1)
@@ -210,6 +246,22 @@ class NarrationPipeline:
                 recent_events=recent_events,
             )
 
+            # ── Fix speaker_id từ character_resolutions ──────────────
+            # LogicAgent có ảnh gốc + recent events + chapter context → resolve chính xác hơn Vision.
+            # Dùng character_resolutions (temp_id → Bible ID) để gán đúng speaker cho ocr_typed
+            # và cập nhật characters_visible (resolve unknown → đúng ID).
+            if logic_out and logic_out.character_resolutions:
+                res_map = {r.temp_id.lower(): r.resolved_character_id for r in logic_out.character_resolutions
+                          if r.resolved_character_id and not r.resolved_character_id.startswith("unknown")}
+                if res_map:
+                    for ocr in ev.ocr_typed:
+                        raw = str(ocr.get("speaker_id", "") or "").strip().lower()
+                        if raw in res_map:
+                            ocr["speaker_id"] = res_map[raw]
+                    ev.characters_visible = [
+                        res_map.get(c.lower(), c) for c in ev.characters_visible
+                    ]
+
             # Save OCR
             if self._project_service and logic_out.ocr_translations:
                 try:
@@ -223,7 +275,11 @@ class NarrationPipeline:
 
             # Update Rolling Context (5000 ký tự)
             if logic_out.event_summary:
-                recent_events.append(f"F{ev.frame_index}: {logic_out.event_summary}")
+                sid = _resolve_speaker(ev, logic_out)
+                if sid and sid != "unknown":
+                    recent_events.append(f"F{ev.frame_index}: [{sid}] {logic_out.event_summary}")
+                else:
+                    recent_events.append(f"F{ev.frame_index}: {logic_out.event_summary}")
                 total_recent = sum(len(e) + 1 for e in recent_events)
                 while total_recent > MAX_RECENT_CHARS and len(recent_events) > 1:
                     recent_events.pop(0)

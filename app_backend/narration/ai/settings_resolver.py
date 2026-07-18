@@ -207,6 +207,9 @@ def resolve_call_profiles(ai_settings: dict[str, Any] | None) -> dict[str, CallP
             ("model" in raw and not str(raw_model or "").strip()) or not profile.model
         ):
             profile.model = main_model
+        # Thêm main_model làm fallback cuối nếu chưa có
+        if main_model and main_model not in profile.fallback_models:
+            profile.fallback_models.append(main_model)
         profiles[site] = profile
     return profiles
 

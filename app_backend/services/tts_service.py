@@ -648,6 +648,76 @@ class TtsService:
             detail["audio_path"] = audio_path
         progress_callback(message, pct, detail)
 
+    async def synthesize_frame(
+        self,
+        frame_index: int,
+        text: str,
+        engine: str,
+        voice_id: str,
+        *,
+        cancel_check=None,
+    ) -> dict[str, Any]:
+        """TTS 1 frame duy nhất, return dict {audio_path, reused_existing, skipped}.
+
+        Dùng cho gối đầu: gọi ngay khi frame vừa có text, không cần chạy
+        toàn bộ vòng lặp run() qua tất cả frames.
+        """
+        engine, voice_id, _ = _resolve_available_tts_engine(engine, voice_id)
+        root = _project_root(self._ps)
+        tts_dir = root / "tts"
+        tts_dir.mkdir(parents=True, exist_ok=True)
+
+        ref_audio = ref_text_resolved = ""
+        if engine == "omnivoice":
+            ref_audio, ref_text_resolved = self._resolve_voice_ref(voice_id, "", "")
+            omni_defaults = Settings.load_tts_tool_defaults()
+            self._omnivoice_num_step = omni_defaults.get("omnivoice_num_step", 32)
+            self._omnivoice_guidance_scale = omni_defaults.get("omnivoice_guidance_scale", 2.0)
+
+        txt = _preprocess_tts_text(text)
+        if not txt:
+            return {"audio_path": None, "skipped": True, "reason": "empty"}
+
+        out_file = tts_dir / f"frame_{frame_index:05d}.mp3"
+
+        # Check reuse — đọc từ project data hiện tại (text đã được _persist lưu)
+        from app_backend.services.frame_sync import compute_frame_sync
+
+        existing_meta = self._existing_tts_meta(
+            frame_index, txt, out_file, root=root,
+            engine=engine, voice_id=voice_id,
+            ref_audio=ref_audio, ref_text=ref_text_resolved,
+        )
+        if existing_meta is not None:
+            self._set_frame_tts(frame_index, existing_meta)
+            self._write_manifest_if_changed(out_file, existing_meta)
+            return {
+                "audio_path": existing_meta["audio_path"],
+                "reused_existing": True,
+                "skipped": False,
+            }
+
+        await self._synth_selected_engine_with_retry(
+            txt, engine, voice_id, out_file,
+            ref_audio=ref_audio, ref_text=ref_text_resolved,
+            frame_index=frame_index,
+        )
+
+        prosody = self._frame_prosody(frame_index)
+        if prosody:
+            self._apply_silence_padding(out_file, prosody)
+
+        meta = self._build_frame_tts_meta(
+            frame_index, txt, out_file, root=root,
+            engine=engine, voice_id=voice_id,
+            ref_audio=ref_audio, ref_text=ref_text_resolved,
+        )
+        self._write_manifest(out_file, meta)
+        self._set_frame_tts(frame_index, meta)
+        self._ps.manager.save_project()
+
+        return {"audio_path": meta["audio_path"], "skipped": False}
+
     async def run_stream(
         self,
         *args,

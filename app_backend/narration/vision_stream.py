@@ -172,6 +172,19 @@ class VisionAnalyzer:
 
         data = parse_json_object(result.text)
         raw_list = data.get("frames") if isinstance(data, dict) else None
+
+        if not isinstance(raw_list, list) or len(raw_list) == 0:
+            import json, re
+            cleaned = re.sub(r"^```(?:json)?|```$", "", result.text.strip(), flags=re.MULTILINE).strip()
+            try:
+                fallback = json.loads(cleaned)
+                if isinstance(fallback, list):
+                    raw_list = fallback
+                elif isinstance(fallback, dict) and isinstance(fallback.get("frames"), list):
+                    raw_list = fallback.get("frames")
+            except Exception:
+                pass
+
         if not isinstance(raw_list, list) or len(raw_list) == 0:
             logger.warning("vision_stream.batch_parse_failed text=%.200s", result.text[:200])
             return [Evidence(frame_index=f.index, extraction_failed=True) for f in frames]

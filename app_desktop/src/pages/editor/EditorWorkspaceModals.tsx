@@ -209,7 +209,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     void queueFullRender({
       forceText: false,
       forceTts: false,
-      startFrameIndex: 0,
+      startFrameIndex: continueReviewStartIndex ?? 0,
       profile: pendingProfile,
     });
   };

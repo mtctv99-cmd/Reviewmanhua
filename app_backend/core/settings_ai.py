@@ -98,7 +98,6 @@ def _default_ai_settings() -> dict:
         "models": {
             "main_model": "gpt-5.4",
             "embedding": "local",
-            "crop_model": "gpt-5-mini",
         },
     }
 
@@ -176,7 +175,7 @@ def _migrate_ai_settings_from_previous_schema(S: type[Settings], ai_settings: di
     raw_models = incoming.get("models")
     models: dict = raw_models if isinstance(raw_models, dict) else {}
 
-    if all(key in models for key in ("main_model", "embedding", "crop_model")):
+    if all(key in models for key in ("main_model", "embedding")):
         incoming["narration_pipeline"] = _normalize_narration_pipeline(
             S, incoming.get("narration_pipeline")
         )
@@ -195,7 +194,6 @@ def _migrate_ai_settings_from_previous_schema(S: type[Settings], ai_settings: di
     incoming["models"] = {
         "main_model": main_model or "gpt-5.4",
         "embedding": embedding or "local",
-        "crop_model": main_model or main_model or "gpt-5-mini",
     }
     incoming["preset"] = str(incoming.get("preset") or "agent").strip() or "agent"
     incoming["auto_fallback"] = _coerce_bool(incoming.get("auto_fallback"), True)
@@ -244,7 +242,6 @@ def _normalize_ai_settings(S: type[Settings], ai_settings: dict | None) -> dict:
     embedding_out = canonicalize_local_embedding_field(
         _resolve_model_field("embedding", fallback=defaults["models"]["embedding"])
     )
-    crop_model_val = _resolve_model_field("crop_model", fallback=defaults["models"]["crop_model"])
 
     return {
         "provider": "openai_compatible",
@@ -286,7 +283,6 @@ def _normalize_ai_settings(S: type[Settings], ai_settings: dict | None) -> dict:
         "models": {
             "main_model": main_model_val,
             "embedding": embedding_out,
-            "crop_model": crop_model_val or main_model_val,
         },
     }
 

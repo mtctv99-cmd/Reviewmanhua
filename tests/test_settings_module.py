@@ -90,7 +90,6 @@ def test_settings_build_preset_models():
         "models": {
             "main_model": "custom-main",
             "embedding": "",
-            "crop_model": "",
         },
     }
 
@@ -113,7 +112,6 @@ def test_settings_build_preset_models_uses_stage_pool_models():
         "models": {
             "main_model": "main-m",
             "embedding": "local",
-            "crop_model": "crop-m",
         },
         "narration_pipeline": {
             "stage_pools": {
@@ -143,7 +141,6 @@ def test_settings_build_preset_models_keeps_gemini_alias_for_runtime():
         "models": {
             "main_model": "gemini-3-flash",
             "embedding": "local",
-            "crop_model": "gemini-3-flash",
         },
     }
 
@@ -161,7 +158,6 @@ def test_normalize_ai_settings_preserves_api_embedding():
         "models": {
             "main_model": "main",
             "embedding": "text-embedding-3-small",
-            "crop_model": "crop",
         },
     }
     out = Settings._normalize_ai_settings(raw)
@@ -176,7 +172,6 @@ def test_normalize_ai_settings_rewrites_previous_harrier_local_embedding():
         "models": {
             "main_model": "main",
             "embedding": "local:harrier-270m",
-            "crop_model": "crop",
         },
     }
     out = Settings._normalize_ai_settings(raw)
@@ -191,7 +186,6 @@ def test_agent_models_never_inject_fallback_model():
         "models": {
             "main_model": "main-m",
             "embedding": "emb-m",
-            "crop_model": "crop-m",
         },
     }
     effective = Settings._build_preset_models(test_settings)
@@ -207,7 +201,6 @@ def test_normalize_ai_settings_drops_frames_per_vision_request():
             "models": {
                 "main_model": "main-m",
                 "embedding": "local",
-                "crop_model": "crop-m",
             },
         }
     )
@@ -238,7 +231,6 @@ def test_normalize_narration_pipeline_keeps_stage_pools_and_serial_frames():
             "models": {
                 "main_model": "main-m",
                 "embedding": "local",
-                "crop_model": "crop-m",
             },
         }
     )
@@ -294,7 +286,6 @@ def test_normalize_ai_settings_keeps_transport_override():
             "models": {
                 "main_model": "main-m",
                 "embedding": "local",
-                "crop_model": "crop-m",
             },
         }
     )

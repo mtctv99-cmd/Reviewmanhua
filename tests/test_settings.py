@@ -18,7 +18,7 @@ def test_get_ai_settings(client):
     assert data["ok"] is True
     assert "data" in data
     assert isinstance(data["data"], dict)
-    assert set(data["data"]["models"].keys()) == {"main_model", "embedding", "crop_model"}
+    assert set(data["data"]["models"].keys()) == {"main_model", "embedding"}
 
 
 def test_save_ai_settings_uses_simplified_public_contract(client):
@@ -32,7 +32,7 @@ def test_save_ai_settings_uses_simplified_public_contract(client):
             "auto_fallback": True,
             "fallback_model": "",
             "reviewer_max_chars": 180,
-            "models": {"main_model": "gpt-5.4", "embedding": "local", "crop_model": "gpt-5-mini"},
+            "models": {"main_model": "gpt-5.4", "embedding": "local"},
         },
     )
     assert response.status_code == 200
@@ -41,7 +41,6 @@ def test_save_ai_settings_uses_simplified_public_contract(client):
     assert body["data"]["models"] == {
         "main_model": "gpt-5.4",
         "embedding": "local",
-        "crop_model": "gpt-5-mini",
     }
     assert "frames_per_vision_request" not in body["data"]
     assert body["data"]["narration_pipeline"]["frame_concurrency"] == 1
@@ -68,7 +67,6 @@ def test_save_ai_settings_retains_existing_models_when_payload_has_blank_values(
             "reviewer_max_chars": 180,
             "models": {
                 "main_model": "custom-main-model",
-                "crop_model": "custom-crop-model",
             },
         },
     )
@@ -84,7 +82,7 @@ def test_save_ai_settings_retains_existing_models_when_payload_has_blank_values(
             "auto_fallback": True,
             "fallback_model": "",
             "reviewer_max_chars": 180,
-            "models": {"main_model": "", "crop_model": ""},
+            "models": {"main_model": ""},
         },
     )
 
@@ -92,7 +90,6 @@ def test_save_ai_settings_retains_existing_models_when_payload_has_blank_values(
     assert second.json()["data"]["models"] == {
         "main_model": "custom-main-model",
         "embedding": "local",
-        "crop_model": "custom-crop-model",
     }
 
 
@@ -120,7 +117,7 @@ def test_save_ai_settings_accepts_stage_pools_and_browser_visibility(client):
                     "unknown": {"model": "ignored", "provider": "ignored"},
                 },
             },
-            "models": {"main_model": "gpt-5.4", "crop_model": "gpt-5-mini"},
+            "models": {"main_model": "gpt-5.4"},
         },
     )
 
@@ -221,7 +218,7 @@ def test_ai_settings_test_skips_extra_api_roles_after_provider_block(monkeypatch
 
     assert api_role_calls == []
     assert response.data["roles"]["embedding"]["skipped"] is True
-    assert response.data["roles"]["crop_model"]["skipped"] is True
+    
 
 
 def test_ai_settings_test_skips_extra_api_roles_after_unsupported_model_400(monkeypatch):
@@ -289,7 +286,7 @@ def test_ai_settings_test_skips_extra_api_roles_after_unsupported_model_400(monk
 
     assert api_role_calls == []
     assert response.data["roles"]["embedding"]["skipped"] is True
-    assert response.data["roles"]["crop_model"]["skipped"] is True
+    
     assert response.data["all_ok"] is False
 
 
@@ -345,7 +342,6 @@ def test_save_ai_settings_and_copilot_accounts_atomic(client):
         "reviewer_max_chars": 180,
         "models": {
             "main_model": "main-model-atom",
-            "crop_model": "crop-model-atom",
         },
         "copilot_accounts": [
             {

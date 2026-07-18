@@ -38,10 +38,159 @@ logger = logging.getLogger("MKStudio.RenderVideo")
 ProgressCb = Callable[[str, int, dict[str, Any] | None], None]
 
 
+def resolve_frame_image_path(
+    frame: dict[str, Any],
+    work_dir: Path,
+    manager: Any,
+) -> tuple[Path | None, float]:
+    """Standalone — used by manager gối đầu."""
+    from app_backend.utils.media_path_resolver import resolve_media_path
+
+    img = (frame.get("image") or "").strip()
+    vid = (frame.get("video_reup") or "").strip()
+    idx = int(frame.get("index", 0))
+
+    extra_roots: list[Path] = []
+    try:
+        rows = manager.get_project_data()
+    except Exception:
+        rows = None
+    if rows:
+        for row in rows:
+            if not row:
+                continue
+            for ci in (0, 1):
+                if len(row) <= ci:
+                    continue
+                p = row[ci]
+                if not p or not isinstance(p, str):
+                    continue
+                s = p.strip()
+                if not s:
+                    continue
+                path = Path(s)
+                if not path.is_absolute():
+                    continue
+                try:
+                    resolved = path.resolve(strict=False)
+                    parent = resolved.parent
+                    extra_roots.append(parent)
+                    gp = parent.parent
+                    if gp != parent:
+                        extra_roots.append(gp)
+                except OSError:
+                    continue
+
+    if img:
+        p = resolve_media_path(
+            img,
+            project_file=manager.file_path,
+            workspace_root=CONFIG.workspace_root,
+            extra_roots=extra_roots,
+        )
+        if p and p.is_file():
+            try:
+                from PIL import Image
+                with Image.open(p) as im:
+                    w_orig, h_orig = im.size
+                    if h_orig > 1600:
+                        top = (h_orig - 1600) // 2
+                        bottom = top + 1600
+                        tmp_scaled = work_dir / f"scaled_{idx:05d}.jpg"
+                        im_cropped = im.crop((0, top, w_orig, bottom))
+                        im_cropped.save(tmp_scaled, "JPEG", quality=95)
+                        return tmp_scaled, float(h_orig) / 1600.0
+            except Exception as exc:
+                logger.warning("Không thể pre-scale ảnh frame %s bằng PIL: %s", idx, exc)
+        return p, 1.0
+    if vid:
+        p = resolve_media_path(
+            vid,
+            project_file=manager.file_path,
+            workspace_root=CONFIG.workspace_root,
+            extra_roots=extra_roots,
+        )
+        if p is None or not p.is_file():
+            return None, 1.0
+        tmp = work_dir / f"thumb_{idx:05d}.png"
+        from app_backend.utils.ffmpeg_locate import resolve_ffmpeg_bin
+        ffmpeg = resolve_ffmpeg_bin()
+        _extract_video_frame(ffmpeg, p, tmp)
+        try:
+            from PIL import Image
+            with Image.open(tmp) as im:
+                w_orig, h_orig = im.size
+                if h_orig > 1600:
+                    top = (h_orig - 1600) // 2
+                    bottom = top + 1600
+                    tmp_scaled = work_dir / f"scaled_thumb_{idx:05d}.png"
+                    im_cropped = im.crop((0, top, w_orig, bottom))
+                    im_cropped.save(tmp_scaled, "PNG")
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    return tmp_scaled, float(h_orig) / 1600.0
+        except Exception:
+            pass
+        return tmp, 1.0
+    return None, 1.0
+
+
+def resolve_frame_video_path(frame: dict[str, Any], manager: Any) -> Path | None:
+    """Standalone — used by manager gối đầu."""
+    from app_backend.utils.media_path_resolver import resolve_media_path
+
+    vid = (frame.get("video_reup") or "").strip()
+    if not vid:
+        return None
+    extra_roots: list[Path] = []
+    try:
+        rows = manager.get_project_data()
+    except Exception:
+        rows = None
+    if rows:
+        for row in rows:
+            if not row:
+                continue
+            for ci in (0, 1):
+                if len(row) <= ci:
+                    continue
+                p = row[ci]
+                if not p or not isinstance(p, str):
+                    continue
+                s = p.strip()
+                if not s:
+                    continue
+                path = Path(s)
+                if not path.is_absolute():
+                    continue
+                try:
+                    resolved = path.resolve(strict=False)
+                    parent = resolved.parent
+                    extra_roots.append(parent)
+                    gp = parent.parent
+                    if gp != parent:
+                        extra_roots.append(gp)
+                except OSError:
+                    continue
+    return resolve_media_path(
+        vid,
+        project_file=manager.file_path,
+        workspace_root=CONFIG.workspace_root,
+        extra_roots=extra_roots,
+    )
+
+
 class RenderVideoService:
     def __init__(self, project_service: ProjectService, tts_service: TtsService) -> None:
         self._ps = project_service
         self._tts = tts_service
+
+    @property
+    def tts(self) -> TtsService:
+        """Expose TtsService cho manager gối đầu."""
+        return self._tts
 
     def _project_root(self) -> Path:
         fp = self._ps.manager.file_path
@@ -90,77 +239,10 @@ class RenderVideoService:
         return roots
 
     def _resolve_frame_image_path(self, frame: dict[str, Any], work_dir: Path) -> tuple[Path | None, float]:
-        img = (frame.get("image") or "").strip()
-        vid = (frame.get("video_reup") or "").strip()
-        extra_roots = self._frame_extra_roots()
-        idx = int(frame.get("index", 0))
-        if img:
-            p = resolve_media_path(
-                img,
-                project_file=self._ps.manager.file_path,
-                workspace_root=CONFIG.workspace_root,
-                extra_roots=extra_roots,
-            )
-            if p and p.is_file():
-                try:
-                    from PIL import Image
-
-                    with Image.open(p) as im:
-                        w_orig, h_orig = im.size
-                        if h_orig > 1600:
-                            top = (h_orig - 1600) // 2
-                            bottom = top + 1600
-                            tmp_scaled = work_dir / f"scaled_{idx:05d}.jpg"
-
-                            im_cropped = im.crop((0, top, w_orig, bottom))
-                            im_cropped.save(tmp_scaled, "JPEG", quality=95)
-                            return tmp_scaled, float(h_orig) / 1600.0
-                except Exception as exc:
-                    logger.warning("Không thể pre-scale ảnh frame %s bằng PIL: %s", idx, exc)
-            return p, 1.0
-        if vid:
-            p = resolve_media_path(
-                vid,
-                project_file=self._ps.manager.file_path,
-                workspace_root=CONFIG.workspace_root,
-                extra_roots=extra_roots,
-            )
-            if p is None or not p.is_file():
-                return None, 1.0
-            tmp = work_dir / f"thumb_{idx:05d}.png"
-            ffmpeg = resolve_ffmpeg_bin()
-            _extract_video_frame(ffmpeg, p, tmp)
-            try:
-                from PIL import Image
-                with Image.open(tmp) as im:
-                    w_orig, h_orig = im.size
-                    if h_orig > 1600:
-                        top = (h_orig - 1600) // 2
-                        bottom = top + 1600
-                        tmp_scaled = work_dir / f"scaled_thumb_{idx:05d}.png"
-                        im_cropped = im.crop((0, top, w_orig, bottom))
-                        im_cropped.save(tmp_scaled, "PNG")
-                        try:
-                            tmp.unlink(missing_ok=True)
-                        except OSError:
-                            pass
-                        return tmp_scaled, float(h_orig) / 1600.0
-            except Exception:
-                pass
-            return tmp, 1.0
-        return None, 1.0
+        return resolve_frame_image_path(frame, work_dir, self._ps.manager)
 
     def _resolve_frame_video_path(self, frame: dict[str, Any]) -> Path | None:
-        vid = (frame.get("video_reup") or "").strip()
-        if not vid:
-            return None
-        extra_roots = self._frame_extra_roots()
-        return resolve_media_path(
-            vid,
-            project_file=self._ps.manager.file_path,
-            workspace_root=CONFIG.workspace_root,
-            extra_roots=extra_roots,
-        )
+        return resolve_frame_video_path(frame, self._ps.manager)
 
     async def run(
         self,
@@ -617,11 +699,240 @@ class RenderVideoService:
             if batch_dir is not None:
                 try:
                     import shutil
-
                     if batch_dir.is_dir():
                         shutil.rmtree(batch_dir, ignore_errors=True)
                 except Exception:
                     pass
+
+    @staticmethod
+    def resolve_render_config(
+        profile: dict | None,
+        manager: Any,
+    ) -> dict[str, Any]:
+        """Resolve render profile → flat config dict (no services needed).
+
+        Dùng bởi cả run() (sequential) và _run_render_full (gối đầu).
+        """
+        resolved_profile = RenderVideoService._resolve_profile(profile)
+        project_root = RenderVideoService._project_root_static(manager)
+
+        tts_block = resolved_profile.get("tts") or {}
+        engine = str(tts_block.get("engine") or "edge")
+        voice_id = str(tts_block.get("voice_id") or "").strip()
+        if engine == "vbee":
+            voice_id = voice_id or DEFAULT_VBEE_VOICE_CODE
+        elif not voice_id:
+            raise ValueError("Chưa có giọng mặc định TTS.")
+
+        ffmpeg = resolve_ffmpeg_bin()
+        ffprobe = resolve_ffprobe_bin()
+        audio_block = resolved_profile.get("audio") or {}
+        animation_block = resolved_profile.get("animation") or {}
+        logo_block = resolved_profile.get("logo") or {}
+        playback_block = resolved_profile.get("playback") or {}
+        transition_block = resolved_profile.get("transition") or {}
+        background_block = resolved_profile.get("background") or {}
+        output_block = resolved_profile.get("output") or {}
+        aspect_block = resolved_profile.get("aspect") or {}
+        bgm_block = resolved_profile.get("bgm") or {}
+        sub_block = resolved_profile.get("subtitle") or {}
+        draft_mode = bool(resolved_profile.get("draft_mode", False))
+        ratio = str(aspect_block.get("ratio") or "16:9").strip()
+
+        out_w, out_h = 1280, 720
+        if ratio == "9:16":
+            out_w, out_h = 720, 1280
+        elif ratio == "1:1":
+            out_w, out_h = 720, 720
+        fps = int(output_block.get("fps") or 30)
+        if draft_mode:
+            fps = 15
+            out_w = out_w // 2
+            out_h = out_h // 2
+
+        bgm_path = None
+        bgm_path_raw = str(bgm_block.get("file_path") or "").strip()
+        if bgm_path_raw:
+            bp = Path(bgm_path_raw)
+            if bp.is_file():
+                bgm_path = bp
+            else:
+                bp_resolved = resolve_media_path(
+                    bgm_path_raw,
+                    project_file=manager.file_path,
+                    workspace_root=CONFIG.workspace_root,
+                )
+                if bp_resolved and bp_resolved.is_file():
+                    bgm_path = bp_resolved
+
+        zoom_delta_max = float(animation_block.get("zoom_delta_max") or 0.08)
+        zoom_delta_max = max(0.0, min(0.2, zoom_delta_max))
+        zoom_speed = float(animation_block.get("zoom_speed") or 1.0)
+        auto_zoom_enabled = bool(animation_block.get("auto_zoom_enabled", True))
+
+        work_root = project_root / "render_work"
+        work_root.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+        return {
+            "project_root": project_root,
+            "resolved_profile": resolved_profile,
+            "engine": engine,
+            "voice_id": voice_id,
+            "ffmpeg": ffmpeg,
+            "ffprobe": ffprobe,
+            "out_w": out_w,
+            "out_h": out_h,
+            "fps": fps,
+            "frame_silence_seconds": float(audio_block.get("frame_silence_seconds") or DEFAULT_FRAME_SILENCE_SECONDS),
+            "master_volume": float(audio_block.get("master_volume") or 1.0),
+            "auto_zoom_enabled": auto_zoom_enabled,
+            "draft_mode": draft_mode,
+            "transition_type": str(transition_block.get("type") or "none").strip(),
+            "transition_dur": float(transition_block.get("duration") or 0.0),
+            "blur_luma": int(background_block.get("blur_luma") or 20),
+            "blur_chroma": int(background_block.get("blur_chroma") or 4),
+            "zoom_delta_max": zoom_delta_max,
+            "zoom_speed": zoom_speed,
+            "logo_block": logo_block,
+            "sub_block": sub_block,
+            "bgm_path": bgm_path,
+            "bgm_volume": float(bgm_block.get("volume") or 0.3),
+            "playback_speed": float(playback_block.get("speed") or 1.0),
+            "work_root": work_root,
+            "stamp": stamp,
+            "render_hash": render_settings_hash(
+                frame_silence_seconds=float(audio_block.get("frame_silence_seconds") or DEFAULT_FRAME_SILENCE_SECONDS),
+                auto_zoom_enabled=auto_zoom_enabled and not draft_mode,
+                fps=fps,
+                blur_luma=int(background_block.get("blur_luma") or 20),
+                blur_chroma=int(background_block.get("blur_chroma") or 4),
+                zoom_delta_max=zoom_delta_max,
+                zoom_speed=zoom_speed,
+                aspect_ratio=ratio,
+                draft_mode=draft_mode,
+            ),
+        }
+
+    @staticmethod
+    def _project_root_static(manager: Any) -> Path:
+        fp = manager.file_path
+        if not fp:
+            raise ValueError("Chưa mở project.")
+        return Path(fp).resolve().parent
+
+    async def finalize_render(
+        self,
+        config: dict[str, Any],
+        segment_map: dict[int, Path],
+        sync_updates: list[tuple[int, dict[str, Any]]],
+        frames: list[dict[str, Any]],
+        on_progress: ProgressCb | None = None,
+    ) -> dict[str, Any]:
+        """Giai đoạn cuối: concat + post-processing.
+
+        Dùng bởi cả run() và _run_render_full gối đầu.
+        """
+        project_root = config["project_root"]
+        ffmpeg = config["ffmpeg"]
+        ffprobe = config["ffprobe"]
+        out_w = config["out_w"]
+        out_h = config["out_h"]
+        transition_type = config["transition_type"]
+        transition_dur = config["transition_dur"]
+        stamp = config["stamp"]
+
+        for frame_index, sync_s in sync_updates:
+            self._ps.manager.update_frame_pipeline_state(
+                frame_index,
+                {"sync": sync_s},
+                record_history=False,
+                emit_change=False,
+            )
+        if sync_updates:
+            self._ps.manager.save_project()
+
+        sorted_indices = sorted(segment_map.keys())
+        segments = [segment_map[i] for i in sorted_indices]
+        if not segments:
+            raise ValueError("Không có khung hợp lệ.")
+
+        project_name = self._ps.manager.project_name
+        if not project_name and self._ps.manager.file_path:
+            project_name = Path(self._ps.manager.file_path).stem
+        if not project_name:
+            project_name = "render"
+        import re
+        safe_project_name = re.sub(r'[\\/*?:"<>|]', "_", project_name).strip()
+        if not safe_project_name:
+            safe_project_name = "render"
+
+        out_dir = project_root / "render"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_file = out_dir / f"{safe_project_name}.mp4"
+        raw_concat_file = out_dir / f"raw_concat_{stamp}.mp4"
+
+        if on_progress:
+            on_progress("Đang ghép video...", 88, {"phase": "render_concat", "stage": "ffmpeg_concat"})
+
+        srt_overlap = transition_dur if transition_type != "none" and transition_dur > 0.05 else 0.0
+        try:
+            if srt_overlap > 0.0:
+                await asyncio.to_thread(
+                    _concat_xfade_acrossfade, ffmpeg, ffprobe, segments, raw_concat_file,
+                    transition_dur, transition_type,
+                )
+            else:
+                await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
+        except Exception:
+            await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
+
+        sub_block = config["sub_block"]
+        srt_path = None
+        if bool(sub_block.get("enabled")):
+            try:
+                if on_progress:
+                    on_progress("Đang tạo phụ đề...", 90, {"phase": "subtitle_gen", "stage": "srt_gen"})
+                srt_content = _generate_srt_content(segments, ffprobe, srt_overlap, frames, sorted_indices)
+                srt_path = config["work_root"] / f"temp_subtitle_{stamp}.srt"
+                srt_path.write_text(srt_content, encoding="utf-8")
+            except Exception as e:
+                logger.error("Lỗi tạo phụ đề: %s", e)
+
+        if on_progress:
+            on_progress("Đang xử lý hậu kỳ...", 93, {"phase": "post_processing", "stage": "ffmpeg_post"})
+
+        logo_block = config["logo_block"]
+        logo_path_resolved = None
+        if bool(logo_block.get("enabled")):
+            lp = str(logo_block.get("file_path") or "").strip()
+            if lp and Path(lp).is_file():
+                logo_path_resolved = Path(lp)
+
+        await asyncio.to_thread(
+            _apply_post_processing,
+            ffmpeg, raw_concat_file, out_file,
+            srt_path=srt_path,
+            subtitle_style=sub_block if bool(sub_block.get("enabled")) else None,
+            logo_path=logo_path_resolved,
+            logo_position=str(logo_block.get("position") or "br"),
+            logo_margin=int(logo_block.get("margin_px") or 16),
+            logo_max_width_pct=float(logo_block.get("max_width_pct") or 12.0),
+            bgm_path=config["bgm_path"],
+            bgm_volume=float(config.get("bgm_volume", 0.3)),
+            master_volume=config["master_volume"],
+            playback_speed=config["playback_speed"],
+            out_w=out_w, out_h=out_h,
+        )
+
+        try:
+            raw_concat_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+        rel = out_file.resolve().relative_to(project_root).as_posix()
+        return {"output_path": rel, "render_id": f"render_{stamp}"}
+
 
 
 def _generate_srt_content(

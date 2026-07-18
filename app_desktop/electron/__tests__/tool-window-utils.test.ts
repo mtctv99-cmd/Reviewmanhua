@@ -2,18 +2,19 @@ import { describe, it, expect, vi } from "vitest";
 
 import { shouldReloadCropToolWindow, closeOpenToolWindows } from "../tool-window-utils";
 
+// ponytail: partial mock — full BrowserWindow impossible in test
 function fakeWindow() {
   return {
     close: vi.fn(),
     isDestroyed: vi.fn(() => false),
-  };
+  } as any;
 }
 
 function destroyedWindow() {
   return {
     close: vi.fn(),
     isDestroyed: vi.fn(() => true),
-  };
+  } as any;
 }
 
 describe("shouldReloadCropToolWindow", () => {

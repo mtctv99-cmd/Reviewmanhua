@@ -790,7 +790,7 @@ def _apply_post_processing(
         next_input_index += 1
 
     filter_complex_parts = []
-    v_label = f"{v_input_idx}:v"
+    v_label = "0:v"
 
     # 1. Phụ đề Burn-in
     if srt_path and srt_path.is_file():
@@ -840,7 +840,7 @@ def _apply_post_processing(
     filter_complex_parts.append(f"[{v_label}]null[vout]")
 
     # 4. Âm thanh (Audio Ducking BGM & Tốc độ phát)
-    a_label = f"{v_input_idx}:a"
+    a_label = "0:a"
 
     if bgm_idx != -1:
         bgm_vol = max(0.01, min(1.0, float(bgm_volume)))

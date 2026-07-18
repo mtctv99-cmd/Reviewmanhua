@@ -66,6 +66,7 @@ class NarrationPipelineService:
         cancel_check: Any | None,
         job_id: str | None,
         on_progress: Any | None = None,
+        on_frame_text: Any | None = None,
     ) -> dict:
         full_rerun_from_start = force and start_frame_index == 0
         if full_rerun_from_start and hasattr(self._project_service, "clear_generated_frame_texts"):
@@ -120,6 +121,8 @@ class NarrationPipelineService:
                 save_meta_fn(frame_index, meta)
             if callable(save_fn):
                 save_fn(frame_index, result.narration_text)
+            if callable(on_frame_text):
+                on_frame_text(frame_index, result.narration_text)
 
         results = await pipeline.run(
             self._to_frame_refs(frames),
@@ -190,6 +193,7 @@ class NarrationPipelineService:
         start_frame_index: int = 0,
         continue_review: bool = False,
         job_id: str | None = None,
+        on_frame_text: Any | None = None,
     ) -> dict:
         frames = self._get_frames(start_frame_index)
         if not frames:
@@ -203,6 +207,7 @@ class NarrationPipelineService:
             cancel_check=cancel_check,
             job_id=job_id,
             on_progress=on_progress,
+            on_frame_text=on_frame_text,
         )
 
     async def run_frame(

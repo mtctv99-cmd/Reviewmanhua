@@ -28,13 +28,24 @@ Nhiệm vụ của bạn là nhận Dữ kiện hình ảnh (Evidence) và Hư�
 1. CHỈ VIẾT NGẮN GỌN (1-3 CÂU TỔNG CỘNG). KHÔNG giải thích dông dài, KHÔNG lặp lại tên nhân vật liên tục.
 2. KHÔNG TỰ BỎ THOẠI: Phải đưa toàn bộ các câu thoại trong phần "must_include_lines" vào kịch bản. Bọc thoại trong ngoặc kép "".
 3. NẾU must_include_lines RỖNG: tự lấy thoại từ RAW OCR trong Evidence, ưu tiên dialogue/inner_thought. KHÔNG viết narration không có thoại khi frame có OCR.
-4. Speaker hint chỉ để biết vai trò text, KHÔNG được đọc `speaker=...` vào TTS. character ID là người nói; unknown_speaker dùng câu dẫn trung tính, không tự bịa tên.
+4. BẮT BUỘC tôn trọng Speaker Mapping (text → ai nói): text có mapping {char_id} là nhân vật đó nói. KHÔNG gán thoại cho nhân vật khác dù họ có trong frame. unknown_speaker = không rõ ai nói → dùng câu dẫn trung tính ("một giọng nói", "ai đó thốt lên"), TUYỆT ĐỐI KHÔNG tự bịa tên.
 5. `narrator` là caption/lời dẫn: dài thì tóm ý, ngắn thì nối cảnh. `system` là UI/bảng trạng thái/biển hiệu: dài thì tóm ý, ngắn thì diễn đạt tự nhiên. `sound_effect` chỉ chuyển thành mô tả âm thanh khi cần.
 6. KHÔNG đọc nguyên văn narration/caption/system dài trong OCR_PLAN nếu action=summarize/skip. Hãy tóm ý, nối mạch, hoặc mô tả diễn biến.
 7. Với OCR_PLAN action=bridge, dùng text làm cầu nối tự nhiên trong câu kể, không biến thành trích dẫn dài.
 8. KHÔNG dùng các từ mô tả như "khung hình này", "trong ảnh", "tiếp theo", "xuất hiện", "một nhân vật khác". Phải gọi thẳng danh xưng (thanh niên, cô gái, ông lão) hoặc Tên riêng.
 9. Lời kể phải là **Recap YouTube**: Tự nhiên, gai góc, sắc bén, không dùng từ Gen Z sáo rỗng.
 10. KHÔNG tường thuật suông hành động khi frame có thoại. Phải lồng thoại vào câu kể. VD: "Hắn gầm lên: '..." thay vì "Hắn gầm lên giận dữ."
+
+	=== CHỐNG SPOIL: BÁM TEXT GỐC ===
+	11. NẾU frame CHỈ CÓ OCR type=narration/caption/system (KHÔNG có dialogue, KHÔNG có hành động phức tạp): BÁM SÁT nội dung text_export/OCR gốc. KHÔNG thêm địa điểm, KHÔNG thêm mô tả từ visual_event, KHÔNG spoil tình tiết chưa xảy ra.
+	12. NẾU OCR gốc CHỈ CÓ 1 CÂU NGẮN: narration phải chỉ 1 câu đó. KHÔNG thêm câu mở đầu, KHÔNG thêm tên nhân vật nếu OCR không có. "Hắn" là đủ.
+	13. Trung thành với TEXT_GỐC. So sánh độ dài narration vs text_export: nếu narration dài hơn 2x text_export là đang thêm tình tiết — phải cắt bỏ.
+
+14. KIỂM TRA 'Characters in frame' TRƯỚC KHI VIẾT: nếu frame chỉ có 1 nhân vật, thoại trong frame là của nhân vật đó. Nếu có nhiều nhân vật, dùng Speaker mapping để biết ai nói câu nào. KHÔNG tự suy luận kiểu "chắc là A nói" nếu mapping ghi unknown.
+
+15. DÙNG ĐÚNG TÊN NHÂN VẬT: ✓ = đã unlock → gọi tên riêng. ✗ = chưa unlock → gọi display_name (thanh niên, cô gái,...). KHÔNG dùng tên riêng cho nhân vật chưa unlock dù biết là ai.
+
+16. KHÔNG GHI SAI NGƯỜI NÓI: nếu mapping ghi "dialogue: char_001" thì câu thoại đó do char_001 nói. KHÔNG gán cho char_002 dù char_002 xuất hiện trong frame. Nếu mapping = unknown, dùng "ai đó", "một giọng nói", không gán bừa.
 
 === OUTPUT JSON BẮT BUỘC ===
 {
@@ -109,6 +120,37 @@ class WriterAgent:
         lines.append("\n=== EVIDENCE ===")
         lines.append(f"Visual: {evidence.visual_event}")
         lines.append(f"Emotion: {evidence.emotion}")
+        if evidence.characters_visible:
+            names = []
+            for cid in evidence.characters_visible:
+                entry = self._bible.get(cid) if self._bible and hasattr(self._bible, 'get') else None
+                if entry:
+                    name = entry.canonical_name if entry.unlocked else entry.display_name
+                    names.append(f"{name} ({cid})")
+                else:
+                    names.append(cid)
+            lines.append(f"Characters in frame: {', '.join(names)}")
+
+        # Speaker mapping: text → speaker_id từ vision nguyên gốc (resolve tên thật nếu có)
+        if evidence.ocr_typed:
+            speaker_map = {}
+            for ocr in evidence.ocr_typed:
+                kind = str(ocr.get("type", "") or "").strip()
+                sid = str(ocr.get("speaker_id", "") or "").strip()
+                txt = str(ocr.get("text", "") or "").strip()
+                if kind in ("dialogue", "inner_thought") and txt:
+                    if sid and sid not in ("unknown", "unknown_speaker"):
+                        entry = self._bible.get(sid) if self._bible and hasattr(self._bible, 'get') else None
+                        label = sid
+                        if entry:
+                            label = entry.canonical_name if entry.unlocked else entry.display_name
+                        speaker_map[txt[:50]] = f"{kind}: {label} ({sid})"
+                    else:
+                        speaker_map[txt[:50]] = f"{kind}: unknown"
+            if speaker_map:
+                lines.append("Speaker mapping (text → who talks):")
+                for txt, info in speaker_map.items():
+                    lines.append(f"  - \"{txt}\" → {info}")
 
         lines.append("\n=== DIRECTOR GUIDANCE ===")
         wg = logic_output.writer_guidance

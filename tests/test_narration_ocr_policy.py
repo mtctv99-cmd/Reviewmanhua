@@ -208,7 +208,7 @@ def test_logic_prompt_includes_speaker_hints_for_every_ocr_role():
 
 def test_writer_prompt_explains_pseudo_speaker_roles():
     assert "`narrator` là caption/lời dẫn" in __import__("app_backend.narration.writer_agent", fromlist=["_WRITER_AGENT_SYSTEM_PROMPT"])._WRITER_AGENT_SYSTEM_PROMPT
-    assert "Speaker hint chỉ để biết vai trò text" in __import__("app_backend.narration.writer_agent", fromlist=["_WRITER_AGENT_SYSTEM_PROMPT"])._WRITER_AGENT_SYSTEM_PROMPT
+    assert "BẮT BUỘC tôn trọng Speaker Mapping" in __import__("app_backend.narration.writer_agent", fromlist=["_WRITER_AGENT_SYSTEM_PROMPT"])._WRITER_AGENT_SYSTEM_PROMPT
 
 
 def test_vision_normalizes_pseudo_speakers_for_every_output_path():

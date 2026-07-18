@@ -86,7 +86,6 @@ def _validate_ai_settings_payload(payload: SaveAISettingsRequest) -> dict:
         raise ValueError("Hãy nhập Base URL.")
 
     main_model = str(models.get("main_model") or "").strip()
-    crop_model = str(models.get("crop_model") or "").strip() or main_model
     engine_mode = str(payload.engine_mode or "").strip().lower()
     if engine_mode not in {"copilot", "provider"}:
         engine_mode = "copilot"
@@ -108,7 +107,6 @@ def _validate_ai_settings_payload(payload: SaveAISettingsRequest) -> dict:
         "models": {
             **({"main_model": main_model} if main_model else {}),
             "embedding": "local",
-            **({"crop_model": crop_model} if crop_model else {}),
         },
     }
     # Per-site model overrides land here. Skip when the renderer hasn't sent

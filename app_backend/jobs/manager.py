@@ -633,85 +633,265 @@ class JobManager:
                     else:
                         start_frame_index = first_empty_index
 
+            # ── Prepare render config ──────────────────────────────
+            # Chỉ resolve config khi thực sự cần TTS+segment (sau text pipeline)
+            profile = job.payload.get("profile")
+            from app_backend.services.render_video_service import (
+                RenderVideoService,
+                resolve_frame_image_path,
+                resolve_frame_video_path,
+            )
+            from app_backend.services.ffmpeg_builder import (
+                _build_segment_blur_contain,
+                _concat_xfade_acrossfade,
+                _concat_simple,
+                _apply_post_processing,
+                _rel,
+                _manual_zoom_center,
+                _infer_auto_zoom_center,
+            )
+            from pathlib import Path
+            from app_backend.services.frame_sync import compute_frame_sync, render_settings_hash
+
+            config: dict[str, Any] | None = None
+            engine = voice_id = ffmpeg = ffprobe = ""
+            work_root: Path | None = None
+            project_root: Path | None = None
+            frame_silence_seconds = frame_silence_seconds_holder = 0.0
+            auto_zoom_enabled = draft_mode = False
+            out_w = out_h = fps = blur_luma = blur_chroma = 0
+            zoom_delta_max = zoom_speed = transition_dur = 0.0
+            transition_type = ""
+            render_hash = ""
+            stamp = ""
+
+            def _ensure_config():
+                nonlocal config, engine, voice_id, ffmpeg, ffprobe
+                nonlocal work_root, project_root, frame_silence_seconds
+                nonlocal auto_zoom_enabled, draft_mode, out_w, out_h, fps
+                nonlocal blur_luma, blur_chroma, render_hash, stamp
+                nonlocal zoom_delta_max, zoom_speed, transition_type, transition_dur
+                if config is not None:
+                    return
+                config = self._render_video_service.__class__.resolve_render_config(profile, self._project_service.manager)
+                engine = config["engine"]
+                voice_id = config["voice_id"]
+                ffmpeg = config["ffmpeg"]
+                ffprobe = config["ffprobe"]
+                work_root = config["work_root"]
+                project_root = config["project_root"]
+                frame_silence_seconds = config["frame_silence_seconds"]
+                auto_zoom_enabled = config["auto_zoom_enabled"]
+                draft_mode = config["draft_mode"]
+                out_w = config["out_w"]
+                out_h = config["out_h"]
+                fps = config["fps"]
+                blur_luma = config["blur_luma"]
+                blur_chroma = config["blur_chroma"]
+                render_hash = config["render_hash"]
+                stamp = config["stamp"]
+                zoom_delta_max = config["zoom_delta_max"]
+                zoom_speed = config["zoom_speed"]
+                transition_type = config["transition_type"]
+                transition_dur = config["transition_dur"]
+
+            # ── Consumer function (shared) ─────────────────────────
+            frame_queue: asyncio.Queue[tuple[int, str] | None] = asyncio.Queue()
+            segment_map: dict[int, Path] = {}
+            sync_updates: list[tuple[int, dict[str, Any]]] = []
+            consumer_errors: list[Exception] = []
+            _seg_semaphore = asyncio.Semaphore(3)
+
+            async def _consumer():
+                """Đọc queue, TTS + build segment cho từng frame, gối đầu với text pipeline."""
+                while True:
+                    item = await frame_queue.get()
+                    if item is None:
+                        frame_queue.task_done()
+                        break
+
+                    _ensure_config()  # lazy: chỉ resolve khi có frame đầu tiên
+
+                    idx, narration_text = item
+                    try:
+                        # TTS
+                        tts_res = await self._render_video_service.tts.synthesize_frame(
+                            idx, narration_text, engine, voice_id,
+                            cancel_check=lambda: self._is_job_cancelled(job.id),
+                        )
+                        if tts_res.get("skipped"):
+                            raise ValueError(f"Frame {idx}: TTS bỏ qua (trống).")
+
+                        audio_path = project_root / tts_res["audio_path"]
+                        if not audio_path.exists():
+                            raise ValueError(f"Frame {idx}: file TTS không tồn tại {audio_path}")
+
+                        # Frame data
+                        fr = None
+                        for f in self._project_service.list_frames():
+                            if int(f.get("index", -1)) == idx:
+                                fr = f
+                                break
+                        if not fr:
+                            continue
+
+                        # Resolve ảnh
+                        img_path, base_zoom = resolve_frame_image_path(
+                            fr, work_root / f"batch_{stamp}", self._project_service.manager,
+                        )
+                        if img_path is None:
+                            raise ValueError(f"Frame {idx}: không tìm thấy ảnh/video.")
+
+                        video_path = resolve_frame_video_path(fr, self._project_service.manager)
+                        pst = fr.get("pipeline_state") or {}
+
+                        zoom_center = None
+                        if not draft_mode:
+                            zoom_center = _manual_zoom_center(pst) if isinstance(pst, dict) else None
+                            if zoom_center is None and auto_zoom_enabled:
+                                zoom_center = _infer_auto_zoom_center(img_path)
+
+                        # Build segment (ffmpeg trong thread)
+                        seg_path = work_root / f"seg_{idx:05d}.mp4"
+                        async with _seg_semaphore:
+                            await asyncio.to_thread(
+                                _build_segment_blur_contain,
+                                ffmpeg, img_path, audio_path, seg_path,
+                                zoom_center, frame_silence_seconds,
+                                fps, blur_luma, blur_chroma,
+                                zoom_delta_max, zoom_speed,
+                                video_path, out_w, out_h, base_zoom,
+                            )
+
+                        segment_map[idx] = seg_path
+                        text = (fr.get("text") or "").strip()
+                        sync_updates.append((
+                            idx,
+                            compute_frame_sync(
+                                text=text,
+                                image_path=fr.get("image"),
+                                video_reup_path=fr.get("video_reup"),
+                                pipeline_state=pst,
+                                segment_path=_rel(seg_path, project_root),
+                                segment_exists=True,
+                                render_hash=render_hash,
+                            ) | {"segment_valid": True, "video_stale": False, "image_stale": False},
+                        ))
+
+                        current = len(segment_map)
+                        total_frames_local = len(self._project_service.list_frames())
+                        pct_val = 45 + min(45, int((current / max(1, total_frames_local)) * 45))
+                        job.message = f"Đang dựng khung {current}/{total_frames_local}…"
+                        job.progress = pct_val
+                        job.progress_detail = {
+                            "phase": "tts_segment", "stage": "segment_build",
+                            "current": current, "total_frames": total_frames_local,
+                        }
+                        await self._publish(job)
+
+                    except Exception as exc:
+                        consumer_errors.append(exc)
+                        break
+                    finally:
+                        frame_queue.task_done()
+
+            # ── Text Producer (on_frame_text) ───────────────────────
             pipeline_result = None
-            if run_text_pipeline:
-                pipeline_result = await self._narration_pipeline_service.run_batch(
-                    force=force_text,
-                    dry_run=False,
-                    start_frame_index=start_frame_index,
-                    on_progress=self._make_progress_callback(job, 0, 45),
-                    cancel_check=lambda: self._is_job_cancelled(job.id),
-                    job_id=job.id,
-                )
-                if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "cancelled":
-                    await self._mark_cancelled(
-                        job, result=pipeline_result, message="Đã dừng ở bước text."
-                    )
-                    return
-                if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "paused":
-                    await self._mark_cancelled(
-                        job,
-                        result=pipeline_result,
-                        message=str(
-                            pipeline_result.get("message") or "Tạm dừng ở bước text, có thể resume."
-                        ),
-                    )
-                    return
-                if isinstance(pipeline_result, dict) and pipeline_result.get("status") == "failed":
-                    await self._mark_failed_result(
-                        job,
-                        result=pipeline_result,
-                        message=str(
-                            pipeline_result.get("error")
-                            or pipeline_result.get("message")
-                            or "Sinh text thất bại."
-                        ),
-                        log_label="job_render_full",
-                    )
-                    return
-            else:
-                self._logger.info("job_render_full: all frames have text, skipping text pipeline")
-                pipeline_result = {"status": "completed", "skipped": True}
+            text_task: asyncio.Task | None = None
+            consumer_task = asyncio.create_task(_consumer())
 
-            job.message = "Đang tạo audio và dựng video…"
-            job.progress = 45
-            job.progress_detail = {
-                "phase": "tts",
-                "stage": "queued",
-                "message": job.message,
-            }
+            try:
+                if run_text_pipeline:
+                    for fr in self._project_service.list_frames():
+                        if int(fr.get('index', 0)) < start_frame_index and (fr.get('text') or '').strip():
+                            frame_queue.put_nowait((int(fr.get('index', 0)), (fr.get('text') or '').strip()))
+
+                    async def _run_text():
+                        nonlocal pipeline_result
+                        pipeline_result = await self._narration_pipeline_service.run_batch(
+                            force=force_text,
+                            dry_run=False,
+                            start_frame_index=start_frame_index,
+                            on_progress=self._make_progress_callback(job, 0, 45),
+                            cancel_check=lambda: self._is_job_cancelled(job.id),
+                            job_id=job.id,
+                            on_frame_text=lambda idx, txt: frame_queue.put_nowait((idx, txt)),
+                        )
+                        return pipeline_result
+
+                    text_task = asyncio.create_task(_run_text())
+                    pipeline_result = await text_task
+
+                    # Kiểm tra kết quả text pipeline
+                    if isinstance(pipeline_result, dict):
+                        status = pipeline_result.get("status")
+                        if status in ("cancelled", "paused", "failed"):
+                            # Drain queue + sentinel để consumer tự thoát
+                            try:
+                                while True:
+                                    frame_queue.get_nowait()
+                                    frame_queue.task_done()
+                            except asyncio.QueueEmpty:
+                                pass
+                            frame_queue.put_nowait(None)
+                            await consumer_task
+                            if status == "cancelled":
+                                await self._mark_cancelled(job, result=pipeline_result, message="Đã dừng ở bước text.")
+                            elif status == "paused":
+                                await self._mark_cancelled(job, result=pipeline_result, message=str(
+                                    pipeline_result.get("message") or "Tạm dừng ở bước text, có thể resume."
+                                ))
+                            else:
+                                await self._mark_failed_result(job, result=pipeline_result, message=str(
+                                    pipeline_result.get("error") or pipeline_result.get("message") or "Sinh text thất bại."
+                                ), log_label="job_render_full")
+                            return
+                else:
+                    self._logger.info("job_render_full: all frames have text, skipping text pipeline")
+                    pipeline_result = {"status": "completed", "skipped": True}
+                    # Với frames đã có text, feed queue từ frames list
+                    frames = self._project_service.list_frames()
+                    for f in frames:
+                        idx = int(f.get("index", 0))
+                        txt = (f.get("text") or "").strip()
+                        if txt:
+                            frame_queue.put_nowait((idx, txt))
+
+            except asyncio.CancelledError:
+                consumer_task.cancel()
+                raise
+
+            # ── Stop consumer ───────────────────────────────────────
+            frame_queue.put_nowait(None)  # sentinel
+            try:
+                await consumer_task
+            except Exception as exc:
+                consumer_errors.append(exc)
+
+            if consumer_errors:
+                raise consumer_errors[0]
+
+            if not segment_map:
+                raise ValueError("Không có segment nào được tạo.")
+
+            # ── Finalize: concat + post ─────────────────────────────
+            job.message = "Đang ghép video..."
             await self._publish(job)
+            result = await self._render_video_service.finalize_render(
+                config, segment_map, sync_updates,
+                self._project_service.list_frames(),
+                on_progress=lambda msg, pct, detail: self._make_progress_callback(job, 90, 99)(msg, pct, detail)
+                if self._make_progress_callback else None,
+            )
 
-            render_result = await self._render_video_service.run(
-                on_progress=self._make_progress_callback(job, 45, 99),
-                cancel_check=lambda: self._is_job_cancelled(job.id),
-                profile=job.payload.get("profile"),
-                force_tts=force_tts,
-            )
-            if isinstance(render_result, dict) and render_result.get("status") == "cancelled":
-                await self._mark_cancelled(
-                    job, result=render_result, message="Đã dừng ở bước video."
-                )
-                return
-            result = {
+            final = {
                 "pipeline": pipeline_result,
-                **(render_result if isinstance(render_result, dict) else {"render": render_result}),
+                **(result if isinstance(result, dict) else {"render": result}),
             }
-            self._logger.info(
-                "job_render_full:completed id=%s result=%s",
-                job.id,
-                self._summarize_result_for_log(result),
-            )
-            await self._mark_completed(
-                job,
-                result=result,
-                message="Hoàn tất.",
-                progress_detail={
-                    "phase": "completed",
-                    "stage": "completed",
-                    "message": "Hoàn tất.",
-                },
-            )
+            self._logger.info("job_render_full:completed id=%s result=%s", job.id, self._summarize_result_for_log(final))
+            await self._mark_completed(job, result=final, message="Hoàn tất.",
+                                       progress_detail={"phase": "completed", "stage": "completed", "message": "Hoàn tất."})
+
         except asyncio.CancelledError:
             await self._mark_cancelled(job)
             raise

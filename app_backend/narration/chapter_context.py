@@ -158,8 +158,12 @@ class ChapterContext:
             if t.get("type") in ("dialogue", "inner_thought")
         ]
         speaker = next(
-            (t.get("speaker_id", "") for t in ocr_typed
-             if t.get("speaker_id") and not t["speaker_id"].startswith("unknown")),
+            (
+                t.get("speaker_id", "") for t in ocr_typed
+                if t.get("type") in ("dialogue", "inner_thought")
+                and t.get("speaker_id")
+                and not str(t["speaker_id"]).startswith("unknown")
+            ),
             "",
         )
 

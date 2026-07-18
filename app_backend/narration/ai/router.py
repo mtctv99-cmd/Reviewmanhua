@@ -1,9 +1,9 @@
-"""ChatRouter — pick a ChatPort per CallProfile, with fallback.
+"""ChatRouter — pick a ChatPort per CallProfile, with model + backend fallback.
 
 The router owns the (at most) two backends and dispatches each call to the
-profile's backend chain: it tries the primary, and on RateLimited /
-retryable ChatError moves to the next backend in the chain. This is where
-"use Copilot as vision tool, fall back to provider on error" lives.
+profile's backend chain: it tries the primary model, then fallback_models
+on the same backend, then the next backend. This is where
+"use provider model X, fall back to main_model on error" lives.
 """
 
 from __future__ import annotations
@@ -26,9 +26,8 @@ from app_backend.narration.ai.chat_port import (
 
 logger = logging.getLogger("MKStudio.Narration.ChatRouter")
 
-# 429 retry: max attempts per backend before falling back to next backend.
 _RATE_LIMIT_RETRIES = 2
-_RATE_LIMIT_DELAYS = (2, 5)  # seconds between retries
+_RATE_LIMIT_DELAYS = (2, 5)
 
 
 class AllBackendsFailed(ChatError):
@@ -59,6 +58,61 @@ class ChatRouter:
                 chain.append(port)
         return chain
 
+    def _try_model(
+        self,
+        port: ChatPort,
+        messages: list[ChatMessage],
+        profile: CallProfile,
+        model: str,
+    ) -> ChatResult | None:
+        """Try one model on one backend, return None if model exhausted."""
+        trial = CallProfile(
+            call_site=profile.call_site,
+            backend=profile.backend,
+            model=model,
+            temperature=profile.temperature,
+            max_tokens=profile.max_tokens,
+            fallback=profile.fallback,
+        )
+        for retry in range(_RATE_LIMIT_RETRIES + 1):
+            try:
+                logger.info(
+                    "chat_router.dispatch call_site=%s backend=%s model=%r attempt=%d",
+                    profile.call_site, port.name, model or "(default)", retry + 1,
+                )
+                result = port.complete(messages, profile=trial)
+                logger.info(
+                    "chat_router.ok call_site=%s backend=%s model=%r used_model=%r",
+                    profile.call_site, port.name, model or "(default)",
+                    getattr(result, "model", None),
+                )
+                return result
+            except RateLimited as exc:
+                if retry < _RATE_LIMIT_RETRIES:
+                    delay = _RATE_LIMIT_DELAYS[min(retry, len(_RATE_LIMIT_DELAYS) - 1)]
+                    logger.warning(
+                        "chat_router.rate_limited call_site=%s backend=%s model=%r retry=%d/%d wait=%ds",
+                        profile.call_site, port.name, model, retry + 1, _RATE_LIMIT_RETRIES, delay,
+                    )
+                    time.sleep(delay)
+                else:
+                    logger.warning(
+                        "chat_router.rate_limited_exhausted call_site=%s backend=%s model=%r -> fallback",
+                        profile.call_site, port.name, model,
+                    )
+                    raise  # RateLimited across retries, try next backend
+            except ChatError as exc:
+                logger.warning(
+                    "chat_router.model_failed call_site=%s backend=%s model=%r error=%s retryable=%s",
+                    profile.call_site, port.name, model, exc, exc.retryable,
+                )
+                if exc.retryable and retry < _RATE_LIMIT_RETRIES:
+                    delay = _RATE_LIMIT_DELAYS[min(retry, len(_RATE_LIMIT_DELAYS) - 1)]
+                    time.sleep(delay)
+                    continue
+                return None  # model exhausted on this backend
+        return None
+
     def complete(self, messages: list[ChatMessage], *, profile: CallProfile) -> ChatResult:
         chain = self._resolve_chain(profile)
         if not chain:
@@ -67,55 +121,23 @@ class ChatRouter:
                 f"(wanted {profile.chain()}, have {self.available_backends()})",
                 backend="",
             )
+
+        # Build model list: primary + fallback_models
+        models = [profile.model] if profile.model else [""]
+        for fm in profile.fallback_models:
+            if fm and fm not in models:
+                models.append(fm)
+
         last_error: Exception | None = None
         for port in chain:
-            for retry in range(_RATE_LIMIT_RETRIES + 1):
+            for model in models:
                 try:
-                    logger.info(
-                        "chat_router.dispatch call_site=%s backend=%s model=%r attempt=%d",
-                        profile.call_site,
-                        port.name,
-                        profile.model,
-                        retry + 1,
-                    )
-                    result = port.complete(messages, profile=profile)
-                    logger.info(
-                        "chat_router.ok call_site=%s backend=%s model=%r used_model=%r",
-                        profile.call_site,
-                        port.name,
-                        profile.model,
-                        getattr(result, "model", None),
-                    )
-                    return result
-                except RateLimited as exc:
-                    last_error = exc
-                    if retry < _RATE_LIMIT_RETRIES:
-                        delay = _RATE_LIMIT_DELAYS[min(retry, len(_RATE_LIMIT_DELAYS) - 1)]
-                        logger.warning(
-                            "chat_router.rate_limited call_site=%s backend=%s retry=%d/%d wait=%ds",
-                            profile.call_site,
-                            port.name,
-                            retry + 1,
-                            _RATE_LIMIT_RETRIES,
-                            delay,
-                        )
-                        time.sleep(delay)
-                    else:
-                        logger.warning(
-                            "chat_router.rate_limited_exhausted call_site=%s backend=%s -> fallback",
-                            profile.call_site,
-                            port.name,
-                        )
+                    result = self._try_model(port, messages, profile, model)
+                    if result is not None:
+                        return result
                 except ChatError as exc:
                     last_error = exc
-                    if not exc.retryable:
-                        logger.warning(
-                            "chat_router.fatal call_site=%s backend=%s error=%s",
-                            profile.call_site,
-                            port.name,
-                            exc,
-                        )
-                    break
+                    break  # RateLimited exhausted, try next backend
         raise AllBackendsFailed(
             f"All backends failed for call_site={profile.call_site}: {last_error}",
             backend="",

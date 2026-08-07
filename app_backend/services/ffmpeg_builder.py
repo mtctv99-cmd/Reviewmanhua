@@ -463,16 +463,16 @@ def _build_segment_blur_contain(
         x_expr = f"min(max(0,iw*{scene_cx:.6f}-iw/(2*zoom)),iw-iw/zoom)"
         y_expr = f"min(max(0,ih*{scene_cy:.6f}-ih/(2*zoom)),ih-ih/zoom)"
 
-        # zoompan trực tiếp từ scene (1280×720 nếu video_reup, 1472×828 nếu frame
-        # tĩnh headroom) → s=out_w:out_h. Không upscale trước như đường cũ 2000/3000/3840
-        # (chậm 16×, chỉ để chống pixel-snap — đo được không cần vì d=1 từng khung).
+        # zoompan trên canvas headroom (ví dụ 1472×828) rồi downscale về out_w×out_h với flags=bicubic
+        # giúp nắn mịn các bước nhảy integer pixel, triệt tiêu hoàn toàn micro-jitter (giật nấc 1px).
+        zoom_canvas_w, zoom_canvas_h = _zoom_headroom_apply(out_w, out_h, ZOOM_HEADROOM)
         scene_chain = (
             f"[scene]fps={fps},format=rgb24[scene0];"
             f"[scene0]zoompan=z='{z_expr}':"
             f"x='{x_expr}':"
             f"y='{y_expr}':"
-            f"d=1:s={out_w}x{out_h}:fps={fps}[fgz];"
-            f"[fgz]format=yuv420p,trim=duration={total_dur_f:.6f},setpts=PTS-STARTPTS,setsar=1[vout];"
+            f"d=1:s={zoom_canvas_w}x{zoom_canvas_h}:fps={fps}[fgz];"
+            f"[fgz]scale={out_w}:{out_h}:flags=bicubic,format=yuv420p,trim=duration={total_dur_f:.6f},setpts=PTS-STARTPTS,setsar=1[vout];"
         )
 
     audio_chain = (
@@ -560,13 +560,14 @@ def _build_segment_blur_contain(
                     str(out_mp4),
                 ]
             else:
-                # Zoom động = zoompan trực tiếp từ frame (đúng tâm zoom_center, không
-                # phóng ngược vì frame có headroom). Không pipe PIL qua RAM nữa.
+                # Zoom động = zoompan trên canvas headroom (1472×828) rồi downscale bicubic về 1280×720
+                # triệt tiêu hoàn toàn hiện tượng micro-jitter (giật nấc 1px) khi zoom chậm.
                 _cx = max(0.0, min(1.0, float(zoom_center[0])))
                 _cy = max(0.0, min(1.0, float(zoom_center[1])))
                 _z_expr = _zoompan_z_expr(base_zoom, zoom_delta_max, zoom_speed, total_dur_f, fps)
                 _x_expr = f"min(max(0,iw*{_cx:.6f}-iw/(2*zoom)),iw-iw/zoom)"
                 _y_expr = f"min(max(0,ih*{_cy:.6f}-ih/(2*zoom)),ih-ih/zoom)"
+                _zcanvas_w, _zcanvas_h = _zoom_headroom_apply(out_w, out_h, ZOOM_HEADROOM)
                 _args = [
                     ffmpeg_bin, "-y",
                     "-loop", "1",
@@ -574,8 +575,8 @@ def _build_segment_blur_contain(
                     "-i", str(static_frame),
                     "-i", str(audio_path),
                     "-filter_complex",
-                    f"[0:v]fps={fps},format=rgb24,zoompan=z='{_z_expr}':x='{_x_expr}':y='{_y_expr}':d=1:s={out_w}x{out_h}:fps={fps},format=yuv420p[vout];"
-                    f"[1:a]atrim=start=0:duration={dur_f:.6f},asetpts=PTS-STARTPTS,"
+                    f"[0:v]fps={fps},format=rgb24,zoompan=z='{_z_expr}':x='{_x_expr}':y='{_y_expr}':d=1:s={_zcanvas_w}x{_zcanvas_h}:fps={fps},scale={out_w}:{out_h}:flags=bicubic,format=yuv420p[vout];"
+                    f"[1:a]atrim=start=0:duration={total_dur_f:.6f},asetpts=PTS-STARTPTS,"
                     f"apad=pad_dur={silence_f:.6f},atrim=duration={total_dur_f:.6f}[aout]",
                     "-map", "[vout]", "-map", "[aout]",
                     *seg_encode_args,

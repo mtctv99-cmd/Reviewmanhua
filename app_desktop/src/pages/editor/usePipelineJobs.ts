@@ -688,11 +688,13 @@ export function usePipelineJobs({
         const phaseLabel =
           progressDetail.phase === "tts"
             ? "Đang tạo giọng đọc"
-            : progressDetail.phase === "render_segments"
+            : progressDetail.phase === "render_segments" || progressDetail.phase === "tts_segment" || progressDetail.stage === "segment_build"
               ? "Đang dựng phân đoạn"
-              : progressDetail.phase === "render_concat" || progressDetail.phase === "subtitle_gen" || progressDetail.phase === "post_processing"
-                ? "Đang ghép và hậu kỳ"
-                : "Đang tạo lời dẫn";
+              : progressDetail.stage === "segment_reused"
+                ? "Dùng lại phân đoạn"
+                : progressDetail.phase === "render_concat" || progressDetail.phase === "subtitle_gen" || progressDetail.phase === "post_processing"
+                  ? "Đang ghép và hậu kỳ"
+                  : "Đang tạo lời dẫn";
         setPipelineStage(phaseLabel);
         if (currentFrameNumber !== null) {
           setStatusText(`${phaseLabel} khung ${currentFrameNumber}/${total}…`);

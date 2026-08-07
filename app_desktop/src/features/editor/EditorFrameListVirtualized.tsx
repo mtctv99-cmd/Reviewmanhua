@@ -19,6 +19,9 @@ const STAGE_LABELS: Record<string, string> = {
   continuity_resolver: "Nối mạch truyện",
   narration_writer_v2: "Viết lời bình",
   tts_guard: "Kiểm TTS",
+  segment_build: "Dựng video",
+  segment_reused: "Dùng lại video",
+  generating: "Tạo giọng đọc",
   completed: "Hoàn tất",
   failed: "Lỗi",
 };

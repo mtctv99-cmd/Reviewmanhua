@@ -96,12 +96,11 @@ def test_settings_build_preset_models():
     effective = Settings._build_preset_models(test_settings)
 
     assert isinstance(effective, dict)
-    assert "vision_facts" in effective
-    assert "text_filter_translate" in effective
+    assert "vision" in effective
     assert "narrator" in effective
     assert "embedding" in effective
     assert len(effective) >= 6
-    assert effective["vision_facts"] == "custom-main"
+    assert effective["vision"] == "custom-main"
     assert effective["narrator"] == "custom-main"
     assert effective["embedding"] == "local"
 
@@ -127,11 +126,11 @@ def test_settings_build_preset_models_uses_stage_pool_models():
 
     effective = Settings._build_preset_models(test_settings)
 
-    assert effective["unified_vision_analyzer"] == "vision-m"
+    assert effective["vision"] == "vision-m"
     assert effective["summary"] == "summary-m"
     assert effective["logic"] == "context-m"
     assert effective["story_narration_writer"] == "writer-m"
-    assert effective["tts_guard"] == "check-m"
+    assert effective["final_check"] == "check-m"
     assert effective["repair"] == "repair-m"
 
 
@@ -190,7 +189,7 @@ def test_agent_models_never_inject_fallback_model():
     }
     effective = Settings._build_preset_models(test_settings)
     assert effective["narrator"] == "main-m"
-    assert effective["vision_facts"] == "main-m"
+    assert effective["vision"] == "main-m"
     assert "cheap-fallback" not in effective.values()
 
 

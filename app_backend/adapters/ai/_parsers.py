@@ -17,7 +17,6 @@ from ._utils import (
     _text_lang_hint,
 )
 
-
 VISION_SCHEMA_HINT = {
     "characters": ["..."],
     "characters_visible": [
@@ -112,12 +111,24 @@ def _parse_text_blocks(data: dict[str, Any]) -> list[TextBlock]:
                     is_story_text=is_story_text,
                     confidence=float(block.get("confidence") or 0.0),
                     name_candidates=[
-                        str(x).strip() for x in (block.get("name_candidates") or []) if str(x).strip()
+                        str(x).strip()
+                        for x in (block.get("name_candidates") or [])
+                        if str(x).strip()
                     ],
                     metadata={
-                        k: v for k, v in block.items()
-                        if k not in {"block_id", "block_type", "raw_text", "translated_text",
-                                     "source_lang", "is_story_text", "confidence", "name_candidates"}
+                        k: v
+                        for k, v in block.items()
+                        if k
+                        not in {
+                            "block_id",
+                            "block_type",
+                            "raw_text",
+                            "translated_text",
+                            "source_lang",
+                            "is_story_text",
+                            "confidence",
+                            "name_candidates",
+                        }
                     },
                 )
             )
@@ -166,14 +177,25 @@ def _parse_characters(data: dict[str, Any]) -> list[CharacterEvidence]:
                     local_ref=str(item.get("local_ref") or f"char_{idx}"),
                     gender_guess=str(item.get("gender_guess") or ""),
                     age_band=str(item.get("age_band") or ""),
-                    appearance=[str(x).strip() for x in (item.get("appearance") or []) if str(x).strip()],
+                    appearance=[
+                        str(x).strip() for x in (item.get("appearance") or []) if str(x).strip()
+                    ],
                     role_hint=str(item.get("role_hint") or ""),
                     position=str(item.get("position") or ""),
                     confidence=float(item.get("confidence") or data.get("confidence") or 0.0),
                     metadata={
-                        k: v for k, v in item.items()
-                        if k not in {"local_ref", "gender_guess", "age_band", "appearance",
-                                     "role_hint", "position", "confidence"}
+                        k: v
+                        for k, v in item.items()
+                        if k
+                        not in {
+                            "local_ref",
+                            "gender_guess",
+                            "age_band",
+                            "appearance",
+                            "role_hint",
+                            "position",
+                            "confidence",
+                        }
                     },
                 )
             )
@@ -190,7 +212,9 @@ def _parse_characters(data: dict[str, Any]) -> list[CharacterEvidence]:
     ]
 
 
-def _build_evidence_packet(data: dict[str, Any], payload: VisionInput, panel_id: str) -> EvidencePacket:
+def _build_evidence_packet(
+    data: dict[str, Any], payload: VisionInput, panel_id: str
+) -> EvidencePacket:
     return EvidencePacket(
         panel_id=panel_id,
         image_source=str(payload.image_url or ""),

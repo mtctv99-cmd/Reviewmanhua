@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { X } from "@phosphor-icons/react";
 
 import { Button, ConfirmModal, Modal, iconSize, iconWeight } from "../../components/ui";
@@ -28,6 +28,10 @@ type RenderVideoProgressDetail = {
   message?: string;
   audio_path?: string;
   segments?: number;
+  /** Backend emits true khi Resume (không chạy text pipeline) */
+  skip_text?: boolean;
+  /** Tên file ảnh ngắn của frame đang xử lý */
+  image_name?: string;
 };
 
 type RenderVideoJobState = {
@@ -35,6 +39,8 @@ type RenderVideoJobState = {
   message: string;
   detail?: RenderVideoProgressDetail | null;
   error?: string | null;
+  /** Epoch ms khi job bắt đầu — để tính ETA */
+  startedAt?: number;
 };
 
 type EditorWorkspaceModalsProps = {
@@ -73,11 +79,11 @@ type EditorWorkspaceModalsProps = {
   showBatchRunChoiceModal: boolean;
   setShowBatchRunChoiceModal: React.Dispatch<React.SetStateAction<boolean>>;
   continueReviewStartIndex: number | null;
+  hasAnyFrameText: boolean;
   queueBatchRun: (options?: {
     continueReview?: boolean;
     force?: boolean;
     startFrameIndex?: number;
-    renderAfterComplete?: boolean;
   }) => Promise<void>;
   queueFullRender: (options?: { forceText?: boolean; forceTts?: boolean; startFrameIndex?: number; profile?: import("../../features/render/RenderProfileTypes").RenderProfile }) => Promise<void>;
   handleCancelActiveJob?: () => Promise<void>;
@@ -105,6 +111,25 @@ function formatTtsCounters(detail: RenderVideoProgressDetail): string | null {
   return `dùng lại ${detail.reused_existing ?? 0}, tạo mới ${detail.generated ?? 0}, bỏ qua ${
     detail.skipped ?? 0
   }`;
+}
+
+function PhaseBar({ label, pct, mini, bold }: { label: string; pct: number; mini?: boolean; bold?: boolean }) {
+  const h = mini ? 7 : 12;
+  const r = h / 2;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: bold ? "13px" : "12px", fontWeight: bold ? 600 : 400 }}>
+        <span style={{ opacity: pct > 0 ? 1 : 0.5 }}>{label}</span>
+        <span>{Math.round(pct)}%</span>
+      </div>
+      <progress
+        className={mini ? "render-video-progress-bar-mini" : "render-video-progress-bar"}
+        style={{ width: "100%", height: `${h}px`, borderRadius: `${r}px`, overflow: "hidden" }}
+        max={100}
+        value={pct}
+      />
+    </div>
+  );
 }
 
 export function buildRenderVideoProgressDetailText(detail: RenderVideoProgressDetail | null | undefined): string {
@@ -194,6 +219,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     showBatchRunChoiceModal,
     setShowBatchRunChoiceModal,
     continueReviewStartIndex,
+    hasAnyFrameText,
     queueBatchRun,
     queueFullRender,
     handleCancelActiveJob,
@@ -202,6 +228,20 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
 
   const [renderChoiceStep, setRenderChoiceStep] = useState<"resume_or_fresh" | "fresh_step_choice" | null>(null);
   const [pendingProfile, setPendingProfile] = useState<any>(null);
+
+  // ETA tracking
+  const renderStartedAtRef = useRef<number | null>(null);
+  const prevPctRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (renderVideoJob === null) {
+      renderStartedAtRef.current = null;
+      prevPctRef.current = 0;
+    } else if (renderStartedAtRef.current === null && (renderVideoJob.pct ?? 0) > 0) {
+      renderStartedAtRef.current = Date.now();
+      prevPctRef.current = renderVideoJob.pct;
+    }
+  }, [renderVideoJob]);
 
   const handleResumeChoice = () => {
     setRenderChoiceStep(null);
@@ -246,6 +286,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
   };
   const detail = renderVideoJob?.detail;
   const totalFrames = (detail && typeof detail === 'object' && 'text_total' in detail ? (detail as any).text_total : 0) || frames.length || 1;
+  const isResume = Boolean(detail?.skip_text);
 
   let textPct = 0;
   let ttsPct = 0;
@@ -258,45 +299,32 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     videoPct = 100;
     concatPct = 100;
   } else if (detail && typeof detail === 'object') {
-    // 1. Text progress
-    if ('text_done' in detail) {
-      textPct = ((detail as any).text_done / totalFrames) * 100;
-    } else {
-      textPct = (detail as any).phase === "text" ? (renderVideoJob.pct || 0) : 100;
-    }
+    const phase = detail.phase ?? '';
 
-    // 2. TTS progress
-    if ((detail as any).phase === "tts") {
-      const reused = (detail as any).reused_existing ?? 0;
-      const gen = (detail as any).generated ?? 0;
-      const sk = (detail as any).skipped ?? 0;
-      ttsPct = ((reused + gen + sk) / totalFrames) * 100;
-    } else if ('tts_done' in detail) {
-      ttsPct = ((detail as any).tts_done / totalFrames) * 100;
+    if (phase === "text") {
+      textPct = renderVideoJob?.pct ?? 0;
+    } else if (phase === "tts" || phase === "tts_segment") {
+      textPct = isResume ? 0 : 100;  // Resume: text bar ẩn (0), Fresh: 100
+      const cur = detail.current ?? 0;
+      const total = detail.total_frames ?? totalFrames;
+      // Fix: khi cur=0 (frame đầu tiên đang xử lý), dùng 0 thay vì fallback về pct cũ
+      ttsPct = total > 0 ? (cur / total) * 100 : 0;
+      // tts_segment bao gồm cả build segment → dùng ttsPct cho cả video bar
+      if (phase === "tts_segment") {
+        videoPct = ttsPct;
+      }
+    } else if (phase === "render_segments") {
+      textPct = 100;
+      ttsPct = 100;
+      videoPct = ((detail.current ?? 0) / totalFrames) * 100;
+    } else if (phase === "render_concat" || phase === "subtitle_gen" || phase === "post_processing") {
+      textPct = isResume ? 0 : 100;
+      ttsPct = 100;
+      videoPct = 100;
+      const pct = renderVideoJob?.pct ?? 85;
+      concatPct = Math.min(100, Math.max(0, ((pct - 80) / 20) * 100));
     } else {
-      ttsPct = ((detail as any).phase === "text") ? 0 : 100;
-    }
-
-    // 3. Video progress
-    if ((detail as any).phase === "render_segments") {
-      const curSeg = (detail as any).current ?? 0;
-      videoPct = (curSeg / totalFrames) * 100;
-    } else if ('video_done' in detail) {
-      videoPct = ((detail as any).video_done / totalFrames) * 100;
-    } else {
-      videoPct = ((detail as any).phase === "text" || (detail as any).phase === "tts") ? 0 : 100;
-    }
-
-    // 4. Concat progress
-    const ph = (detail as any).phase;
-    if (ph === "render_concat") {
-      concatPct = 30;
-    } else if (ph === "subtitle_gen") {
-      concatPct = 60;
-    } else if (ph === "post_processing") {
-      concatPct = 90;
-    } else if (ph === "completed") {
-      concatPct = 100;
+      textPct = isResume ? 0 : (renderVideoJob?.pct ?? 0);
     }
   }
 
@@ -304,6 +332,29 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
   ttsPct = Math.min(100, Math.max(0, ttsPct));
   videoPct = Math.min(100, Math.max(0, videoPct));
   concatPct = Math.min(100, Math.max(0, concatPct));
+
+  // ETA
+  let etaText = "";
+  const currentPct = renderVideoJob?.pct ?? 0;
+  if (renderStartedAtRef.current && currentPct > 2 && currentPct < 99) {
+    const elapsed = (Date.now() - renderStartedAtRef.current) / 1000;
+    const remaining = elapsed / (currentPct / 100) - elapsed;
+    if (remaining > 5) {
+      const mins = Math.floor(remaining / 60);
+      const secs = Math.floor(remaining % 60);
+      etaText = mins > 0 ? `~${mins} phút ${secs}s còn lại` : `~${secs}s còn lại`;
+    }
+  }
+
+  // Frame info text
+  const frameInfoText = (() => {
+    if (!detail) return "";
+    const cur = detail.current ?? (typeof detail.frame_index === "number" ? detail.frame_index + 1 : null);
+    const total = detail.total_frames ?? totalFrames;
+    const imgName = detail.image_name ? ` — ${detail.image_name}` : "";
+    if (cur && total) return `Frame ${cur}/${total}${imgName}`;
+    return "";
+  })();
 
   const renderVideoDetailText = buildRenderVideoProgressDetailText(renderVideoJob?.detail);
 
@@ -327,9 +378,21 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
           };
         })}
         onRenderStarted={(profile) => {
+          setShowRenderSettingsModal(false);
+          // Project mới (chưa có text nào) -> không hỏi chạy tiếp, chạy thẳng từ đầu
+          if (!hasAnyFrameText) {
+            setPendingProfile(null);
+            setRenderChoiceStep(null);
+            void queueFullRender({
+              forceText: true,
+              forceTts: true,
+              startFrameIndex: 0,
+              profile,
+            });
+            return;
+          }
           setPendingProfile(profile);
           setRenderChoiceStep("resume_or_fresh");
-          setShowRenderSettingsModal(false);
         }}
       />
 
@@ -453,69 +516,56 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
               {renderVideoJob.error}
             </p>
           ) : null}
-          <p className="render-video-progress-msg">{renderVideoJob?.message ?? "…"}</p>
-          {renderVideoDetailText ? (
-            <p className="render-video-progress-msg">
-              {renderVideoDetailText}
+
+          {/* Status message */}
+          <p className="render-video-progress-msg" style={{ marginBottom: 2 }}>
+            {renderVideoJob?.message ?? "…"}
+          </p>
+
+          {/* Frame info + detail */}
+          {(frameInfoText || renderVideoDetailText) ? (
+            <p className="render-video-progress-msg" style={{ fontSize: "12px", opacity: 0.75, marginTop: 2 }}>
+              {frameInfoText ? <span style={{ marginRight: 8 }}>{frameInfoText}</span> : null}
+              {renderVideoDetailText || null}
             </p>
           ) : null}
-          <div className="render-mini-progress-bars" style={{ display: "flex", flexDirection: "column", gap: "12px", margin: "20px 0", padding: "0 4px" }}>
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "13px" }}>
-                <span>1. Tạo lời dẫn (Text)</span>
-                <span>{Math.round(textPct)}%</span>
-              </div>
-              <progress
-                className="render-video-progress-bar-mini"
-                style={{ width: "100%", height: "8px", borderRadius: "4px", overflow: "hidden" }}
-                max={100}
-                value={textPct}
-              />
-            </div>
 
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "13px" }}>
-                <span>2. Chuyển giọng đọc (TTS)</span>
-                <span>{Math.round(ttsPct)}%</span>
-              </div>
-              <progress
-                className="render-video-progress-bar-mini"
-                style={{ width: "100%", height: "8px", borderRadius: "4px", overflow: "hidden" }}
-                max={100}
-                value={ttsPct}
-              />
-            </div>
+          {/* Phase bars */}
+          <div className="render-mini-progress-bars" style={{ display: "flex", flexDirection: "column", gap: "10px", margin: "16px 0 12px", padding: "0 2px" }}>
+            {/* Text phase — ẩn khi Resume */}
+            {!isResume && (
+              <PhaseBar label="1. Tạo lời dẫn (AI)" pct={textPct} mini />
+            )}
+            <PhaseBar
+              label={isResume ? "1. Âm thanh (TTS)" : "2. Âm thanh (TTS)"}
+              pct={ttsPct}
+              mini
+            />
+            <PhaseBar
+              label={isResume ? "2. Dựng phân đoạn (Video)" : "3. Dựng phân đoạn (Video)"}
+              pct={videoPct}
+              mini
+            />
 
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "13px" }}>
-                <span>3. Dựng phân đoạn (Video)</span>
-                <span>{Math.round(videoPct)}%</span>
-              </div>
-              <progress
-                className="render-video-progress-bar-mini"
-                style={{ width: "100%", height: "8px", borderRadius: "4px", overflow: "hidden" }}
-                max={100}
-                value={videoPct}
-              />
-            </div>
+            <hr style={{ border: "none", borderTop: "1px solid rgba(255,255,255,0.12)", margin: "4px 0" }} />
 
-            <hr style={{ border: "none", borderTop: "1px solid rgba(255, 255, 255, 0.15)", margin: "10px 0" }} />
-
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: "bold", fontSize: "14px" }}>
-                <span>4. Ghép nối & Hậu kỳ (Final Video)</span>
-                <span>{Math.round(concatPct)}%</span>
-              </div>
-              <progress
-                className="render-video-progress-bar"
-                style={{ width: "100%", height: "14px", borderRadius: "7px", overflow: "hidden" }}
-                max={100}
-                value={concatPct}
-              />
-            </div>
+            <PhaseBar
+              label={isResume ? "3. Ghép nối & Hậu kỳ" : "4. Ghép nối & Hậu kỳ"}
+              pct={concatPct}
+              bold
+            />
           </div>
-          <div className="render-video-progress-footer" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "12px" }}>
-            <p className="render-video-progress-pct" style={{ margin: 0 }}>{Math.round(renderVideoJob?.pct ?? 0)}%</p>
+
+          {/* Footer: tổng % + ETA + nút hủy */}
+          <div className="render-video-progress-footer" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "8px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <p className="render-video-progress-pct" style={{ margin: 0 }}>
+                {Math.round(renderVideoJob?.pct ?? 0)}%
+              </p>
+              {etaText ? (
+                <span style={{ fontSize: "11px", opacity: 0.6 }}>{etaText}</span>
+              ) : null}
+            </div>
             {handleCancelActiveJob && (renderVideoJob?.pct ?? 0) < 100 && !renderVideoJob?.error && (
               <Button
                 variant="secondary"

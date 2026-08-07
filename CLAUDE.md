@@ -86,7 +86,8 @@ Các khối quan trọng ở backend:
 - `services/`: business logic cấp ứng dụng. Điểm trung tâm là `ServiceContainer` (`app_backend/services/service_container.py`) tạo singleton cho `ProjectService`, `NarrationPipelineService`, `DownloadCropService`, `DownloadSeriesService`, `JobManager`, `EventHub`, `TtsService`, `RenderVideoService`, `SystemCapabilitiesService`. `StoryContextService` được expose qua `@property` (lazy/per-call construction).
 - `core/`: domain models, settings, project manager (`project_manager.py`, `project_state_manager.py`), story context (`story_context_service.py`), logger, ports.
 - `adapters/ai/`: OpenAI-compatible adapter và embedding factory. `StoryContextSQLiteAdapter` nằm trong `core/adapters/story_db.py`.
-- `narration/`: pipeline 3 trạm streaming. `pipeline.py` là orchestrator, `vision_stream.py` (Trạm 1 — VisionAnalyzer), `context_builder.py` (Trăm 2 — scene grouping + summary), `scriptwriter.py` (Trạm 3 — viết narration). Bên cạnh đó: `character_bible.py` (bộ nhớ nhân vật), `chapter_context.py` (3-tier memory xuyên chapter), `scene_detector.py` (histogram boundary), `consistency_check.py` (verify tên nhất quán). Tầng LLM: `ai/{chat_port,router,call_profile,settings_resolver,chat_adapters}.py`. `engine_builder.py` ráp pipeline từ settings.
+- `story_brain/`: CharacterCard model, được import bởi `narration_pipeline_service.py`.
+- `narration/`: pipeline 5 trạm: Vision → Logic → Writer → QC → Repair. `pipeline.py` là orchestrator, `vision_stream.py` (Trạm 1 — VisionAnalyzer), `logic_agent.py` (Trạm 2 — LogicAgent), `writer_agent.py` (Trạm 3 — WriterAgent), `qc_repair_agent.py` (Trạm 4 QC + Trạm 5 Repair). Bên cạnh đó: `character_bible.py` (bộ nhớ nhân vật), `chapter_context.py` (3-tier memory xuyên chapter), Tầng LLM: `ai/{chat_port,router,call_profile,settings_resolver,chat_adapters}.py`. `engine_builder.py` ráp pipeline từ settings.
 
 ### Frontend/backend interaction
 
@@ -117,9 +118,9 @@ Các điểm cần nhớ:
 - `NarrationPipelineService` (`app_backend/services/narration_pipeline_service.py`) là cổng duy nhất cho run frame/batch. Nó gọi `NarrationPipeline` (kiến trúc Hợp nhất & Review theo cụm).
 - Kiến trúc Hợp nhất & Review:
   - **Unified AI** (`vision_stream.py`): Phân tích hình ảnh, OCR, và biên kịch kịch bản thô của từng frame trong 1 lần gọi duy nhất.
-  - **ScriptReviewer** (`reviewer.py`): Biên tập viên duyệt kịch bản theo cụm (10-20 frame) để tối ưu mạch kể chuyện, sửa lỗi lặp từ xưng hô, đối chiếu nhất quán xưng hô và sửa lỗi tên nhân vật.
-- Provider OpenAI-compatible là backend chính. Vision mặc định dùng Copilot, fallback sang provider. Cấu hình ở `ai/settings_json.narration_engine_v3.call_profiles` (2 sites hoạt động: vision (Unified), writer (Reviewer)).
-- SSE events: `pipeline.frame.progress`, `pipeline.frame.completed`, `pipeline.batch.completed`. Job progress qua `job.updated`.
+  - **Self-Review** (`reviewer.py`): Hàm `self_review_text()` — tự review standalone, không batch review.
+- Provider OpenAI-compatible là backend chính. Vision mặc định dùng Copilot, fallback sang provider. Cấu hình ở `ai/settings_json.narration_engine_v3.call_profiles` (7 sites: scene_plan, vision, summary, logic, writer, critic, repair).
+- SSE events: `pipeline.frame.updated`, `job.updated`.
 
 ### Jobs + realtime events
 

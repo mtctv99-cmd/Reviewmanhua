@@ -21,10 +21,7 @@ class FakeProjectService:
 
     def list_frames(self):
         img = str(Path.cwd() / "tests" / "test_frame.png")
-        return [
-            {"index": i, "text": "", "image": img, "pipeline_state": {}}
-            for i in range(10)
-        ]
+        return [{"index": i, "text": "", "image": img, "pipeline_state": {}} for i in range(10)]
 
 
 class FakePipelineService:
@@ -76,24 +73,49 @@ class FakeRenderVideoService:
     @staticmethod
     def resolve_render_config(profile, manager):
         from app_backend.utils.ffmpeg_locate import resolve_ffmpeg_bin, resolve_ffprobe_bin
+
         ffmpeg = resolve_ffmpeg_bin()
         ffprobe = resolve_ffprobe_bin()
         return {
-            "project_root": Path("."), "engine": "edge", "voice_id": "vi",
-            "ffmpeg": ffmpeg, "ffprobe": ffprobe, "out_w": 1280, "out_h": 720,
-            "fps": 30, "frame_silence_seconds": 0.35, "master_volume": 1.0,
-            "auto_zoom_enabled": False, "draft_mode": False,
-            "transition_type": "none", "transition_dur": 0.0,
-            "blur_luma": 20, "blur_chroma": 4,
-            "zoom_delta_max": 0.08, "zoom_speed": 1.0,
-            "logo_block": {}, "sub_block": {}, "bgm_path": None,
-            "bgm_volume": 0.3, "playback_speed": 1.0,
-            "work_root": Path("."), "stamp": "test",
+            "project_root": Path("."),
+            "engine": "edge",
+            "voice_id": "vi",
+            "ffmpeg": ffmpeg,
+            "ffprobe": ffprobe,
+            "out_w": 1280,
+            "out_h": 720,
+            "fps": 30,
+            "frame_silence_seconds": 0.35,
+            "master_volume": 1.0,
+            "auto_zoom_enabled": False,
+            "draft_mode": False,
+            "transition_type": "none",
+            "transition_dur": 0.0,
+            "blur_luma": 20,
+            "blur_chroma": 4,
+            "zoom_delta_max": 0.08,
+            "zoom_speed": 1.0,
+            "logo_block": {},
+            "sub_block": {},
+            "bgm_path": None,
+            "bgm_volume": 0.3,
+            "playback_speed": 1.0,
+            "work_root": Path("."),
+            "stamp": "test",
             "render_hash": "test_hash",
         }
 
+    async def run(self, profile=None, force_tts=False, on_progress=None, cancel_check=None, **kwargs):
+        segment_map = {0: Path("seg_00000.mp4")}
+        self.calls.append(
+            {"profile": profile, "segment_map": segment_map, "force_tts": force_tts}
+        )
+        return {"output_path": "render/render_test.mp4", "status": "completed"}
+
     async def finalize_render(self, config, segment_map, sync_updates, frames, **kwargs):
-        self.calls.append({"config": config, "segment_map": segment_map, "sync_updates": sync_updates})
+        self.calls.append(
+            {"config": config, "segment_map": segment_map, "sync_updates": sync_updates}
+        )
         return {"output_path": "render/render_test.mp4", "segments": len(segment_map)}
 
 

@@ -5,7 +5,7 @@ export type LogoPosition = "br" | "bl" | "tr" | "tl";
 export type ResolutionId = "720p" | "1080p";
 export type AspectRatio = "16:9" | "9:16" | "1:1";
 export type QualityPreset = "fast" | "balanced" | "high";
-export type FpsValue = 30 | 60;
+export type FpsValue = 24 | 25 | 30 | 60;
 
 export type RenderProfileTts = {
   engine: TtsEngineId;
@@ -117,7 +117,7 @@ export function createDefaultRenderProfile(): RenderProfile {
     audio: { frame_silence_seconds: 0.35, master_volume: 1 },
     animation: {
       auto_zoom_enabled: true,
-      zoom_delta_max: 0.08,
+      zoom_delta_max: 0.2,
       zoom_speed: 1,
     },
     background: {

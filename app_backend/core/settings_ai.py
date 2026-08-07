@@ -20,6 +20,7 @@ def _default_ai_settings() -> dict:
         "auto_fallback": True,
         "fallback_model": "",
         "reviewer_max_chars": 180,
+        "providers": [],  # list of {"name","base_url","api_key","transport_override"}
         "memory_rag": {
             "enabled": True,
             "mode": "story",
@@ -365,24 +366,16 @@ def _build_preset_models(S: type[Settings], settings: dict) -> dict:
     repair_model = resolve_stage_model("repair", writer_model)
 
     return {
-        "vision_facts": vision_model,
-        "text_filter_translate": vision_model,
         "narrator": writer_model,
-        "chapter_writer": writer_model,
         "embedding": embedding,
-        "unified_vision_analyzer": vision_model,
-        "vision_observer": vision_model,
         "logic": context_model,
         "story_narrator": writer_model,
-        "tts_guard": final_check_model,
         "character_registry": context_model,
         "vision": vision_model,
-        "unified_vision": vision_model,
         "summary": summary_model,
         "context": context_model,
         "final_check": final_check_model,
         "repair": repair_model,
-        "final_text": writer_model,
         "story_narration_writer": writer_model,
     }
 
@@ -391,6 +384,31 @@ def resolve_ai_runtime(S: type[Settings]) -> dict:
     settings = load_ai_settings(S)
     models = _build_preset_models(S, settings)
     fallback_model = str(settings.get("fallback_model") or "").strip()
+
+    # Coerce providers list — giữ base_url/api_key cũ làm fallback
+    raw_providers = settings.get("providers")
+    providers_list = raw_providers if isinstance(raw_providers, list) else []
+    safe_providers: list[dict[str, str]] = []
+    for p in providers_list:
+        if isinstance(p, dict) and str(p.get("base_url") or "").strip():
+            safe_providers.append(
+                {
+                    "name": str(p.get("name") or "").strip() or f"provider_{len(safe_providers)}",
+                    "base_url": str(p.get("base_url") or "").strip(),
+                    "api_key": str(p.get("api_key") or "").strip(),
+                    "transport_override": str(p.get("transport_override") or "").strip(),
+                }
+            )
+    if not safe_providers:
+        safe_providers.append(
+            {
+                "name": "default",
+                "base_url": str(settings.get("base_url") or "https://api.openai.com/v1").strip(),
+                "api_key": str(settings.get("api_key") or "").strip(),
+                "transport_override": str(settings.get("transport_override") or "").strip(),
+            }
+        )
+
     return {
         "provider": "openai_compatible",
         "provider_name": str(settings.get("provider_name") or "OpenAI Compatible").strip()
@@ -412,4 +430,5 @@ def resolve_ai_runtime(S: type[Settings]) -> dict:
         ),
         "prompt_versions": dict(settings.get("prompt_versions") or {}),
         "models": models,
+        "providers": safe_providers,
     }

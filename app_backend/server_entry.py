@@ -1,10 +1,28 @@
 import os
 import sys
+import threading
+import traceback
 
 # Force UTF-8 on stdout/stderr BEFORE any logging is configured.
 for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
         _stream.reconfigure(encoding="utf-8", errors="replace")
+
+# Capture thread-level crashes (asyncio.to_thread, ThreadPoolExecutor)
+_default_excepthook = threading.excepthook
+def _thread_excepthook(args):
+    try:
+        import logging
+        logging.getLogger("MKStudio.ThreadCrash").error(
+            "Thread %s crashed: %s\n%s",
+            args.thread.name,
+            args.exc_value,
+            "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)),
+        )
+    except Exception:
+        pass
+    _default_excepthook(args)
+threading.excepthook = _thread_excepthook
 
 import uvicorn
 

@@ -27,6 +27,13 @@ def media_hash(path: str | Path | None) -> str:
     return short_hash(payload)
 
 
+def zoom_center_hash(zoom_center: tuple[float, float] | None) -> str:
+    if zoom_center is None:
+        return ""
+    cx, cy = zoom_center
+    return short_hash(f"zc={cx:.4f},{cy:.4f}")
+
+
 def render_settings_hash(
     *,
     frame_silence_seconds: float,
@@ -38,10 +45,11 @@ def render_settings_hash(
     zoom_speed: float = 1.0,
     aspect_ratio: str = "16:9",
     draft_mode: bool = False,
+    logo_info: str = "none",
 ) -> str:
-    version = "v_zoom_smooth_v10"
+    version = "v_zoom_full_duration_v7"
     return short_hash(
-        f"version={version}|frame_silence_seconds={frame_silence_seconds:.6f}|auto_zoom={int(auto_zoom_enabled)}|fps={fps}|luma={blur_luma}|chroma={blur_chroma}|zoom_delta={zoom_delta_max:.6f}|zoom_speed={zoom_speed:.6f}|aspect={aspect_ratio}|draft={int(draft_mode)}"
+        f"version={version}|frame_silence_seconds={frame_silence_seconds:.6f}|auto_zoom={int(auto_zoom_enabled)}|fps={fps}|luma={blur_luma}|chroma={blur_chroma}|zoom_delta={zoom_delta_max:.6f}|zoom_speed={zoom_speed:.6f}|aspect={aspect_ratio}|draft={int(draft_mode)}|logo={logo_info}"
     )
 
 
@@ -54,6 +62,7 @@ def compute_frame_sync(
     segment_path: str | None = None,
     segment_exists: bool | None = None,
     render_hash: str = "",
+    zoom_center_hash: str = "",
 ) -> dict[str, Any]:
     state: dict[str, Any] = pipeline_state if isinstance(pipeline_state, dict) else {}
     tts_meta = (
@@ -73,6 +82,7 @@ def compute_frame_sync(
     current_image_hash = media_hash(video_reup_path or image_path)
     previous_image_hash = str(old_sync.get("image_hash") or "")
     previous_render_hash = str(old_sync.get("render_hash") or "")
+    previous_zc_hash = str(old_sync.get("zoom_center_hash") or "")
     effective_segment_path = str(segment_path or old_sync.get("segment_path") or "")
     previous_segment_valid = bool(old_sync.get("segment_valid"))
     if segment_exists is None:
@@ -89,7 +99,10 @@ def compute_frame_sync(
     render_changed = bool(
         render_hash and previous_render_hash and previous_render_hash != render_hash
     )
-    video_stale = bool(audio_stale or image_changed or render_changed)
+    zc_changed = bool(
+        zoom_center_hash and previous_zc_hash and previous_zc_hash != zoom_center_hash
+    )
+    video_stale = bool(audio_stale or image_changed or render_changed or zc_changed)
     segment_valid = bool(
         previous_segment_valid
         and effective_segment_path
@@ -112,6 +125,7 @@ def compute_frame_sync(
         "segment_path": effective_segment_path,
         "segment_valid": segment_valid,
         "render_hash": render_hash or previous_render_hash,
+        "zoom_center_hash": zoom_center_hash or previous_zc_hash,
         "has_text": has_text,
         "has_audio": has_audio,
         "has_media": has_media,

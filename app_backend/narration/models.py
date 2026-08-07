@@ -29,9 +29,9 @@ class CharacterBibleEntry:
     gender_hint: str = "unknown"
     confidence: float = 0.0
     # ── Xưng hô ───────────────────────────────────────────────────
-    pronoun: str = ""          # "hắn" | "anh" | "cô" | "nó" | "hắn ta"...
-    fallback_ref: str = ""     # tên gọi khi chưa unlock (VD: "thanh niên", "ông lão")
-    address_notes: str = ""    # chỉ dẫn đặc biệt (VD: "gọi 'Lưu Hồng Viễn' sau khi hồi sinh")
+    pronoun: str = ""  # "hắn" | "anh" | "cô" | "nó" | "hắn ta"...
+    fallback_ref: str = ""  # tên gọi khi chưa unlock (VD: "thanh niên", "ông lão")
+    address_notes: str = ""  # chỉ dẫn đặc biệt (VD: "gọi 'Lưu Hồng Viễn' sau khi hồi sinh")
 
 
 @dataclass
@@ -152,6 +152,7 @@ class Evidence:
 
 # --- MỚI: Các cấu trúc dữ liệu chặt chẽ cho 5 trạm ---
 
+
 @dataclass(slots=True)
 class OcrTranslation:
     raw_ocr: str = ""
@@ -161,12 +162,14 @@ class OcrTranslation:
     type: str = "dialogue"
     speaker: str = "unknown"
 
+
 @dataclass(slots=True)
 class CharacterResolution:
     temp_id: str = ""
     resolved_character_id: str = "unknown"
     confidence: float = 0.0
     reason: str = ""
+
 
 @dataclass(slots=True)
 class WriterGuidance:
@@ -176,9 +179,11 @@ class WriterGuidance:
     avoid: list[str] = field(default_factory=list)
     tone: str = ""
 
+
 @dataclass(slots=True)
 class LogicOutput:
     """Đầu ra của Logic Agent (Trạm 2)"""
+
     ocr_translations: list[OcrTranslation] = field(default_factory=list)
     character_resolutions: list[CharacterResolution] = field(default_factory=list)
     event_summary: str = ""
@@ -188,6 +193,7 @@ class LogicOutput:
 @dataclass(slots=True)
 class WriterOutput:
     """Đầu ra của Writer Agent (Trạm 3)"""
+
     tts_script: str = ""
     included_ocr: list[str] = field(default_factory=list)
     style_notes: str = ""
@@ -202,10 +208,12 @@ class QCIssue:
     description: str = ""
     suggested_fix: str = ""
 
+
 @dataclass(slots=True)
 class QCReport:
     """Đầu ra của QC Agent (Trạm 4)"""
-    status: str = "pass" # pass | fail
+
+    status: str = "pass"  # pass | fail
     issues: list[QCIssue] = field(default_factory=list)
     repair_instruction: str = ""
 
@@ -213,13 +221,16 @@ class QCReport:
 @dataclass(slots=True)
 class RepairOutput:
     """Đầu ra của Repair Agent (Trạm 5)"""
+
     repaired_scripts: dict[int, str] = field(default_factory=dict)
     changes_made: list[str] = field(default_factory=list)
     remaining_risks: list[str] = field(default_factory=list)
 
+
 @dataclass(slots=True)
 class FrameSummary:
     """Per-frame tóm tắt cho short-term context."""
+
     frame_index: int
     visual_event: str = ""
     characters: list[str] = field(default_factory=list)
@@ -229,9 +240,11 @@ class FrameSummary:
     speaker: str = ""
     compressed_summary: str = ""
 
+
 @dataclass(slots=True)
 class FramePreview:
     """Preview frame tiếp theo — chỉ dùng cho Writer."""
+
     next_frame_index: int
     visual_event: str = ""
     suspect_characters: list[str] = field(default_factory=list)
@@ -241,6 +254,7 @@ class FramePreview:
 @dataclass(slots=True)
 class FrameResult:
     """Kết quả cuối cùng của 1 frame."""
+
     frame_index: int
     narration_text: str = ""
     error: str = ""

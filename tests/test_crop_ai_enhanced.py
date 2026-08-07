@@ -100,9 +100,6 @@ def test_detect_suspicious_sections() -> None:
     assert len(suspicious) >= 0
 
 
-
-
-
 def test_detect_suspicious_sections_short_sections() -> None:
     """Short sections should be flagged as suspicious."""
     points = [0, 100, 200, 300, 400]  # 100px sections

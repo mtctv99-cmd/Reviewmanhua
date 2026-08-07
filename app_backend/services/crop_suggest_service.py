@@ -170,7 +170,7 @@ def find_whitespace_cut_ys(
                     # Chỉ lấp (biến thành khoảng trắng) nếu lỗ này KHÔNG chứa nét vẽ đậm.
                     # Bong bóng thoại có chữ đen, nét vẽ nhân vật sẽ có min(hole_means) rất thấp (<50-80)
                     # Rác mờ, Watermark, Gradient nhẹ sẽ có min(hole_means) cao (>160) -> Lấp thành khoảng trắng.
-                    if bg_type == 'light':
+                    if bg_type == "light":
                         if min(hole_means) > 248.0:
                             for i in range(start, end):
                                 res[i] = True

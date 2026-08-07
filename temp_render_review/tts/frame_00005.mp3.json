@@ -1,9 +1,0 @@
-{
-  "audio_path": "tts/frame_00005.mp3",
-  "engine": "vbee",
-  "voice": "ngoc_huyen",
-  "source_hash": "61d63ff9951fad9c",
-  "settings_hash": "0437b4d9b2cb10f8",
-  "frame_index": 5,
-  "updated_at": "2026-07-10T13:49:36Z"
-}

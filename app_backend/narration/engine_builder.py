@@ -42,6 +42,36 @@ def _build_provider_adapter(
     return ProviderChatAdapter(client, default_model=main_model)
 
 
+def _build_provider_adapters(
+    runtime: dict[str, Any],
+    *,
+    ai_settings: dict[str, Any] | None = None,
+) -> dict[str, ProviderChatAdapter]:
+    """Build a dict of named provider adapters from runtime["providers"] list."""
+    main_model = ""
+    if isinstance(ai_settings, dict):
+        raw_models = (
+            ai_settings.get("models") if isinstance(ai_settings.get("models"), dict) else {}
+        )
+        main_model = str(raw_models.get("main_model") or "").strip()
+
+    providers: dict[str, ProviderChatAdapter] = {}
+    for entry in runtime.get("providers", []):
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        base_url = str(entry.get("base_url") or "").strip()
+        if not name or not base_url:
+            continue
+        client = OpenAICompatibleClient(
+            base_url=base_url,
+            api_key=str(entry.get("api_key") or "").strip(),
+            transport_profile=str(entry.get("transport_override") or "auto").strip() or "auto",
+        )
+        providers[name] = ProviderChatAdapter(client, default_model=main_model)
+    return providers
+
+
 def build_chat_router(
     *,
     ai_settings: dict[str, Any] | None = None,
@@ -53,7 +83,8 @@ def build_chat_router(
         runtime = Settings.resolve_ai_runtime()
     if provider_adapter is None:
         provider_adapter = _build_provider_adapter(runtime, ai_settings=ai_settings)
-    return ChatRouter(provider=provider_adapter)
+    named_adapters = _build_provider_adapters(runtime, ai_settings=ai_settings)
+    return ChatRouter(provider=provider_adapter, **named_adapters)
 
 
 def _load_story_id(project_service: Any) -> str:

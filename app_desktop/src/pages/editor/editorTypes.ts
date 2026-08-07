@@ -190,7 +190,6 @@ export type EditorWorkspaceProps = {
   refreshToken?: number;
 };
 
-export type FramePatchPayload = Record<string, unknown>;
 
 export type JobFramePatch = {
   rowIndex: number;

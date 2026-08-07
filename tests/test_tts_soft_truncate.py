@@ -118,8 +118,12 @@ def test_vbee_synth_calls_are_serialized(monkeypatch, tmp_path):
 
     async def run_two():
         await asyncio.gather(
-            svc._synth_selected_engine("a", "vbee", "1", tmp_path / "a.mp3", ref_audio="", ref_text=""),
-            svc._synth_selected_engine("b", "vbee", "1", tmp_path / "b.mp3", ref_audio="", ref_text=""),
+            svc._synth_selected_engine(
+                "a", "vbee", "1", tmp_path / "a.mp3", ref_audio="", ref_text=""
+            ),
+            svc._synth_selected_engine(
+                "b", "vbee", "1", tmp_path / "b.mp3", ref_audio="", ref_text=""
+            ),
         )
 
     asyncio.run(run_two())

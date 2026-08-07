@@ -11,7 +11,7 @@ class AgentModelMapping(BaseModel):
 
 
 class MemoryRagSettings(BaseModel):
-    top_k: int = 20
+    top_k: int = 24
 
 
 class NarrationStagePoolSettings(BaseModel):
@@ -143,17 +143,3 @@ class CopilotAccountInput(BaseModel):
 
 class SaveCopilotAccountsRequest(BaseModel):
     accounts: List[CopilotAccountInput] = Field(default_factory=list)
-
-
-class SaveNarrationStyleRequest(BaseModel):
-    """Persist narrator persona + genre into ``settings.narration_engine``.
-
-    Both fields are free-form strings — empty string ``""`` means "use
-    pipeline default" (no style preset / no genre density bias). Allowed
-    values are validated by the route, not the schema.
-    """
-
-    narrator_style: str = ""
-    genre: str = ""
-    narration_mode: str = "scene_beat"
-    critic_enabled: bool = True

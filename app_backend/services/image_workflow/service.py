@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any
 
 from app_backend.events.hub import EventHub
+from app_backend.services.download_series_service import DownloadSeriesService
 from app_backend.services.image_workflow import crop_service as _crop
 from app_backend.services.image_workflow import downloader as _downloader
 from app_backend.services.image_workflow import suggest_service as _suggest
@@ -34,7 +36,6 @@ from app_backend.services.image_workflow.sites import (
     recover_happymh_network_warning,
     smart_scroll,
 )
-from app_backend.services.download_series_service import DownloadSeriesService
 from app_backend.services.project_service import ProjectService
 
 logger = logging.getLogger("MKStudio.DownloadCrop")
@@ -445,38 +446,20 @@ class DownloadCropService:
 
             def _fire_progress(c, t, m, chunk_cuts=None, chunk_excluded_ranges=None):
                 try:
-                    import json as _json
-
                     if chunk_cuts is not None:
-                        _payload = (
-                            f"event: crop:heuristic_suggested\ndata: "
-                            + _json.dumps(
-                                {
-                                    "session_id": session_id,
-                                    "current": c,
-                                    "total": t,
-                                    "message": m,
-                                    "cuts": chunk_cuts,
-                                    "excluded_ranges": chunk_excluded_ranges or [],
-                                },
-                                ensure_ascii=False,
-                            )
-                            + "\n\n"
-                        )
+                        event = "crop:heuristic_suggested"
+                        data = {
+                            "session_id": session_id,
+                            "current": c,
+                            "total": t,
+                            "message": m,
+                            "cuts": chunk_cuts,
+                            "excluded_ranges": chunk_excluded_ranges or [],
+                        }
                     else:
-                        _payload = (
-                            f"event: crop:suggest_progress\ndata: "
-                            + _json.dumps(
-                                {"session_id": session_id, "current": c, "total": t, "message": m},
-                                ensure_ascii=False,
-                            )
-                            + "\n\n"
-                        )
-                    for _q in list(self._event_hub._subscribers):
-                        try:
-                            _q.put_nowait(_payload)
-                        except Exception:
-                            self._event_hub._subscribers.discard(_q)
+                        event = "crop:suggest_progress"
+                        data = {"session_id": session_id, "current": c, "total": t, "message": m}
+                    asyncio.ensure_future(self._event_hub.publish(event, data))
                     self._logger.debug(
                         "suggest_crop:progress session=%s current=%d/%d", session_id, c, t
                     )

@@ -361,37 +361,47 @@ def _normalize_intermediate_scaffold(
     if not isinstance(payload, SummaryInput):
         resolved_refs: list[str] = []
     else:
-        resolved_refs = [
-            str(item.preferred_ref or "").strip()
-            for item in payload.context_packet.resolved_entities
-            if str(item.preferred_ref or "").strip()
-        ] if payload.context_packet is not None else []
+        resolved_refs = (
+            [
+                str(item.preferred_ref or "").strip()
+                for item in payload.context_packet.resolved_entities
+                if str(item.preferred_ref or "").strip()
+            ]
+            if payload.context_packet is not None
+            else []
+        )
 
     speaker_anchor = _strip_summary_noise(data.get("speaker_anchor") or "")
     if not speaker_anchor:
         speaker_anchor = resolved_refs[0] if resolved_refs else ""
     if not speaker_anchor:
-        speaker_anchor = _strip_summary_noise(
-            (payload.vision.characters or [""])[0]
-        ) if hasattr(payload, "vision") and hasattr(payload.vision, "characters") else ""
+        speaker_anchor = (
+            _strip_summary_noise((payload.vision.characters or [""])[0])
+            if hasattr(payload, "vision") and hasattr(payload.vision, "characters")
+            else ""
+        )
 
     return {
         "speaker_anchor": speaker_anchor,
         "continuity_line": _limit_summary_words(
-            _strip_summary_noise(data.get("continuity_line") or ""), 8,
+            _strip_summary_noise(data.get("continuity_line") or ""),
+            8,
         ),
         "core_message_vi": _limit_summary_words(
-            _strip_summary_noise(data.get("core_message_vi") or ""), 18,
+            _strip_summary_noise(data.get("core_message_vi") or ""),
+            18,
         ),
         "speech_type": _safe_summary_speech_type(data.get("speech_type")),
         "carry_name_next": _strip_summary_noise(
             data.get("carry_name_next") or speaker_anchor or ""
         ),
         "tone_hint": _limit_summary_words(
-            _strip_summary_noise(data.get("tone_hint") or ""), 4,
+            _strip_summary_noise(data.get("tone_hint") or ""),
+            4,
         ),
         "emotion": _limit_summary_words(
-            _strip_summary_noise(data.get("emotion") or ""), 4,
+            _strip_summary_noise(data.get("emotion") or ""),
+            4,
         ),
     }
 

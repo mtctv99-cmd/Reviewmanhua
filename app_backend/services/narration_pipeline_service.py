@@ -137,7 +137,11 @@ class NarrationPipelineService:
         narrations = [r.narration_text for r in results]
         cancelled = bool(cancel_check and cancel_check())
         has_errors = any(getattr(r, "error", "") for r in results)
-        status = "cancelled" if cancelled and len(results) < len(frames) else ("completed_with_errors" if has_errors else "completed")
+        status = (
+            "cancelled"
+            if cancelled and len(results) < len(frames)
+            else ("completed_with_errors" if has_errors else "completed")
+        )
 
         # Story Brain: WikiBuilder consolidate sau run
         wiki_error = None
@@ -159,11 +163,14 @@ class NarrationPipelineService:
                     profiles = resolve_call_profiles(Settings.load_ai_settings())
                     builder = WikiBuilder(store, router=router, profile=profiles.get("writer"))
                     project_uid = self._project_service.manager.get_project_uid()
-                    story_ctx = getattr(
-                        self._project_service.manager, "get_story_context", lambda: {}
-                    )() or {}
+                    story_ctx = (
+                        getattr(self._project_service.manager, "get_story_context", lambda: {})()
+                        or {}
+                    )
                     try:
-                        chapter_index = int(story_ctx.get("chapter_index") or story_ctx.get("chapter") or 1)
+                        chapter_index = int(
+                            story_ctx.get("chapter_index") or story_ctx.get("chapter") or 1
+                        )
                     except Exception:
                         chapter_index = 1
                     consolidation = await builder.consolidate(

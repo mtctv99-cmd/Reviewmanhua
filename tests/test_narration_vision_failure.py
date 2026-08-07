@@ -2,9 +2,9 @@
 
 import pytest
 
-from app_backend.narration.models import FrameRef, Evidence
-from app_backend.narration.pipeline import NarrationPipeline
 from app_backend.narration.ai.call_profile import CallProfile
+from app_backend.narration.models import Evidence, FrameRef
+from app_backend.narration.pipeline import NarrationPipeline
 
 
 class _FakeVision:
@@ -23,6 +23,7 @@ class _FakeLogic:
 
     async def analyze(self, **kwargs):
         from app_backend.narration.models import LogicOutput
+
         return LogicOutput(event_summary="", ocr_translations=[])
 
 
@@ -32,6 +33,7 @@ class _FakeWriter:
 
     async def write(self, **kwargs):
         from app_backend.narration.models import WriterOutput
+
         return WriterOutput(tts_script="")
 
 
@@ -52,7 +54,9 @@ async def test_vision_failure_persists_error_and_frame_result_progress(monkeypat
     monkeypatch.setattr("app_backend.narration.pipeline.QCRepairAgent", _FakeQC)
 
     router = object()
-    profiles = {k: CallProfile(call_site="test") for k in ("vision", "logic", "writer", "critic", "repair")}
+    profiles = {
+        k: CallProfile(call_site="test") for k in ("vision", "logic", "writer", "critic", "repair")
+    }
     pipe = NarrationPipeline(router, profiles, None)
 
     persisted, progress = [], []

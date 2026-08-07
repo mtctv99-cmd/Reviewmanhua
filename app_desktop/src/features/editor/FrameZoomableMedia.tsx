@@ -51,8 +51,8 @@ export function FrameZoomableMedia({
   }
 
   const encodedAssetPath = encodeURIComponent(assetPath);
-  const originalSrc = `${backendBase}/assets/${encodedAssetPath}`;
-  const fallbackSrc = `${backendBase}/assets/preview/${encodedAssetPath}?width=480`;
+  const originalSrc = `${backendBase}/assets/${encodedAssetPath}?v=1`;
+  const fallbackSrc = `${backendBase}/assets/preview/${encodedAssetPath}?width=480&v=1`;
 
   return (
     <div

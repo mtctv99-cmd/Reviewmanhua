@@ -11,7 +11,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app_backend.narration.models import FramePreview, FrameSummary, SceneContext
+from app_backend.narration.models import FrameSummary, SceneContext
 
 if TYPE_CHECKING:
     from app_backend.narration.character_bible import CharacterBible
@@ -123,7 +123,6 @@ class ChapterContext:
     scene_summaries: list[str] = field(default_factory=list)
 
     frame_store: FrameStore = field(default_factory=FrameStore)
-    preview: FramePreview | None = None
     _bible: CharacterBible | None = None
 
     _total_frames: int = 0
@@ -153,13 +152,12 @@ class ChapterContext:
     ) -> FrameSummary:
         """Build FrameSummary from live pipeline Evidence, store in FrameStore, update character_states."""
         diag = [
-            t.get("text", "")
-            for t in ocr_typed
-            if t.get("type") in ("dialogue", "inner_thought")
+            t.get("text", "") for t in ocr_typed if t.get("type") in ("dialogue", "inner_thought")
         ]
         speaker = next(
             (
-                t.get("speaker_id", "") for t in ocr_typed
+                t.get("speaker_id", "")
+                for t in ocr_typed
                 if t.get("type") in ("dialogue", "inner_thought")
                 and t.get("speaker_id")
                 and not str(t["speaker_id"]).startswith("unknown")
@@ -255,10 +253,7 @@ class ChapterContext:
         except Exception:
             return
 
-        prev = [
-            ch for ch in chapters
-            if int(ch.get("chapter_index", 0)) < current_chapter_index
-        ]
+        prev = [ch for ch in chapters if int(ch.get("chapter_index", 0)) < current_chapter_index]
         if not prev:
             return
 
@@ -273,23 +268,10 @@ class ChapterContext:
             self.chapter_summary = "\n\n".join(summaries)
             logger.info(
                 "chapter_context.loaded %d previous chapters for story=%s cur_ch=%d",
-                len(summaries), story_id, current_chapter_index,
+                len(summaries),
+                story_id,
+                current_chapter_index,
             )
-
-    def _build_preview(self, current_frame_index: int) -> FramePreview | None:
-        """Tạo preview cho frame tiếp theo từ Vision đã có trong FrameStore."""
-        next_idx = current_frame_index + 1
-        next_summary = self.frame_store.get(next_idx)
-        if not next_summary:
-            return None
-
-        suspect = [c for c in next_summary.characters if c not in self.character_states]
-        return FramePreview(
-            next_frame_index=next_idx,
-            visual_event=next_summary.visual_event,
-            suspect_characters=suspect[:3],
-            scene_position="giữa scene",
-        )
 
     # ── Render methods ──────────────────────────────────────────
 
@@ -369,21 +351,10 @@ class ChapterContext:
         lines.append(self.render_all_frames_history(frame_index, max_chars=1500))
         lines.append("")
 
-        if self.narrations:
-            lines.append("=== NARRATION THỰC TẾ GẦN ĐÂY (ĐỌC KỸ ĐỂ VIẾT CÂU KẾ TIẾP) ===")
-            last = self.narrations[-1]
-            lines.append(f"→ Câu cuối frame trước: \"{last}\"")
-            if len(self.narrations) >= 2:
-                older = "\n".join(f"  • {n[:120]}" for n in self.narrations[-3:-1])
-                if older:
-                    lines.append(f"Các câu trước đó:\n{older}")
-            lines.append("")
-
         return "\n".join(lines)
 
     def render_for_writer(self, frame_index: int) -> str:
         """Trimmed context block for Writer prompt — chapter memory & history."""
-        preview = self._build_preview(frame_index)
         current = self.frame_store.get(frame_index)
 
         lines = []
@@ -397,14 +368,9 @@ class ChapterContext:
 
         if current:
             lines.append(f"=== FRAME NÀY ({frame_index}) ===")
-            lines.append(self.frame_store.render_frame(frame_index, max_chars=_WRITER_CURRENT_CHARS))
-            lines.append("")
-
-        if preview:
-            lines.append("=== FRAME TIẾP THEO (chỉ tham khảo, KHÔNG spoil) ===")
-            lines.append(f"  F{preview.next_frame_index}: {preview.visual_event}")
-            if preview.suspect_characters:
-                lines.append(f"  Có thể xuất hiện: {', '.join(preview.suspect_characters)}")
+            lines.append(
+                self.frame_store.render_frame(frame_index, max_chars=_WRITER_CURRENT_CHARS)
+            )
             lines.append("")
 
         if self.narrations:

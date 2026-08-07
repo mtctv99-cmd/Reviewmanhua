@@ -37,12 +37,16 @@ class CallProfile:
     model: str = ""
     temperature: float = 0.4
     max_tokens: int = 80000
+    provider_name: str = ""  # tên provider trong list, rỗng = default
     # Ordered fallback backends tried when the primary fails/rate-limits.
     fallback: list[str] = field(default_factory=list)
     # Fallback models tried when the primary model fails (after retries).
     # If set, the pipeline switches to the first model in this list
     # instead of retrying the same model.
     fallback_models: list[str] = field(default_factory=list)
+    # Fallback providers tried when the primary provider fails.
+    # Each entry is a provider name from the providers list in settings.
+    fallback_providers: list[str] = field(default_factory=list)
 
     def chain(self) -> list[str]:
         """Primary backend followed by the fallback chain, de-duplicated.

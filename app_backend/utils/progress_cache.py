@@ -54,8 +54,3 @@ def get_cached_progress(project_id: str) -> Optional[Any]:
 def set_cached_progress(project_id: str, data: Any) -> None:
     """Cache progress data for project"""
     _progress_cache.set(f"progress:{project_id}", data)
-
-
-def clear_progress_cache(project_id: str) -> None:
-    """Clear progress cache for project"""
-    _progress_cache.clear(f"progress:{project_id}")

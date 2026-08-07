@@ -130,8 +130,10 @@ def _profile_from_raw(call_site: str, raw: dict[str, Any], base: dict[str, Any])
         model=str(raw.get("model") or base["model"]).strip(),
         temperature=_coerce_float(raw.get("temperature"), base["temperature"]),
         max_tokens=_coerce_int(raw.get("max_tokens"), base["max_tokens"]),
+        provider_name=str(raw.get("provider_name") or "").strip(),
         fallback=_coerce_fallback(raw.get("fallback")) or list(base["fallback"]),
         fallback_models=_coerce_fallback_models(raw.get("fallback_models")) or [],
+        fallback_providers=_coerce_fallback_models(raw.get("fallback_providers")) or [],
     )
 
 

@@ -19,15 +19,40 @@ function mergeProfile(partial: Partial<RenderProfile> | null | undefined): Rende
   return { ...createDefaultRenderProfile(), ...(partial ?? {}) } as RenderProfile;
 }
 
-export async function getRenderProfile(): Promise<RenderProfilePayload> {
-  const res = await fetchJson<ApiResponse<RenderProfilePayload>>("/render/profile", {
-    method: "GET",
-  });
-  const data = res.data ?? ({} as RenderProfilePayload);
-  return {
-    profile: mergeProfile(data.profile as Partial<RenderProfile>),
-    options: data.options ?? { engines: [], voices_by_engine: {} },
-  };
+let cachedPayload: RenderProfilePayload | null = null;
+let fetchPromise: Promise<RenderProfilePayload> | null = null;
+
+export async function getRenderProfile(forceRefresh = false): Promise<RenderProfilePayload> {
+  if (cachedPayload && !forceRefresh) {
+    void fetchJson<ApiResponse<RenderProfilePayload>>("/render/profile", { method: "GET" })
+      .then((res) => {
+        if (res.data) {
+          cachedPayload = {
+            profile: mergeProfile(res.data.profile as Partial<RenderProfile>),
+            options: res.data.options ?? { engines: [], voices_by_engine: {} },
+          };
+        }
+      })
+      .catch(() => {});
+    return cachedPayload;
+  }
+  if (!fetchPromise || forceRefresh) {
+    fetchPromise = fetchJson<ApiResponse<RenderProfilePayload>>("/render/profile", { method: "GET" })
+      .then((res) => {
+        const data = res.data ?? ({} as RenderProfilePayload);
+        cachedPayload = {
+          profile: mergeProfile(data.profile as Partial<RenderProfile>),
+          options: data.options ?? { engines: [], voices_by_engine: {} },
+        };
+        fetchPromise = null;
+        return cachedPayload;
+      })
+      .catch((err) => {
+        fetchPromise = null;
+        throw err;
+      });
+  }
+  return fetchPromise;
 }
 
 export async function saveRenderProfile(profile: RenderProfile): Promise<RenderProfile> {

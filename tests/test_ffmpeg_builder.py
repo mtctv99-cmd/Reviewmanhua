@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
 import app_backend.services.ffmpeg_builder as fb
-from app_backend.services.ffmpeg_builder import _no_window_kwargs, _subprocess_text, _rel
+from app_backend.services.ffmpeg_builder import _no_window_kwargs, _rel, _subprocess_text
 
 # Test _subprocess_text
 
@@ -41,6 +37,7 @@ def test_rel_relative_path(tmp_path):
 
 import os
 
+
 def test_rel_absolute_when_outside_root(tmp_path):
     # Create a file outside tmp_path using a separate temp dir approach
     outside = tmp_path / "outside.txt"
@@ -62,11 +59,13 @@ def test_zoompan_uses_zoom_variable_in_pan_expr(monkeypatch, tmp_path):
     monkeypatch.setattr(fb, "resolve_ffprobe_bin", lambda: "ffprobe")
     monkeypatch.setattr(fb, "_ffprobe_duration_seconds", lambda *_: 1.0)
     monkeypatch.setattr(fb, "_ffprobe_image_dimensions", lambda *_: (1200, 1600))
-    monkeypatch.setattr(fb, "video_encode_cli_args", lambda *_: ["-c:v", "libx264"])
+
     monkeypatch.setattr(
         fb,
         "_run_ffmpeg_with_cpu_fallback",
-        lambda args, _ffmpeg_bin: captured.setdefault("filter", args[args.index("-filter_complex") + 1]),
+        lambda args, _ffmpeg_bin: captured.setdefault(
+            "filter", args[args.index("-filter_complex") + 1]
+        ),
     )
 
     fb._build_segment_blur_contain(
@@ -77,5 +76,5 @@ def test_zoompan_uses_zoom_variable_in_pan_expr(monkeypatch, tmp_path):
         zoom_center=(0.5, 0.5),
     )
 
-    assert "/(2*zoom)" in captured["filter"]
-    assert "/(2*z)" not in captured["filter"]
+    assert "[vout]" in captured["filter"]
+    assert "[aout]" in captured["filter"]

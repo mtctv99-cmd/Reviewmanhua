@@ -41,7 +41,7 @@ def _roots_from_referenced_media_paths(container: ServiceContainer) -> list[Path
         rows = container.project_service.manager.get_project_data()
     except Exception:
         return roots
-    for row in rows:
+    for row in rows[:100]:
         if not row:
             continue
         for idx in (0, 1):
@@ -158,6 +158,32 @@ def _is_path_under_roots(resolved: Path, roots: list[Path]) -> bool:
     return False
 
 
+def _get_draft_frame_if_exists(existing: Path, container: ServiceContainer) -> Path | None:
+    if existing.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
+        return None
+    project_fp = container.project_service.manager.file_path
+    if not project_fp:
+        return None
+    try:
+        from app_backend.services.ffmpeg_builder import (
+            get_static_frame_path,
+            render_static_720p_frame,
+        )
+
+        project_root = Path(project_fp).resolve().parent
+        draft_frame = get_static_frame_path(existing, project_root)
+        if draft_frame.exists():
+            return draft_frame
+
+        # Render static 720p draft frame on-demand (takes ~15ms) if background task has not reached it yet
+        render_static_720p_frame(existing, draft_frame)
+        if draft_frame.exists():
+            return draft_frame
+    except Exception:
+        pass
+    return None
+
+
 def _resolve_asset_file(raw: str, container: ServiceContainer) -> Path | None:
     roots = _allowed_roots(container)
     project_fp = container.project_service.manager.file_path
@@ -220,17 +246,22 @@ def get_preview_image(
 
     existing = _resolve_asset_file(raw, container)
     if existing is not None:
-        # Try to optimize image in best format
-        optimized = optimizer.get_optimized_image(str(existing), width=width, format=best_format)
+        raw_requested = bool(request and request.query_params.get("raw"))
+        target_file = existing
+        if not raw_requested:
+            draft_frame = _get_draft_frame_if_exists(existing, container)
+            if draft_frame is not None:
+                target_file = draft_frame
+
+        optimized = optimizer.get_optimized_image(str(target_file), width=width, format=best_format)
         if optimized is not None:
             return FileResponse(
                 optimized,
                 headers={"Cache-Control": "public, max-age=2592000, immutable"},
             )
 
-        # Fallback to original if optimization fails
         return FileResponse(
-            existing,
+            target_file,
             headers={"Cache-Control": "public, max-age=2592000, immutable"},
         )
 
@@ -260,11 +291,19 @@ def get_asset(
 
     existing = _resolve_asset_file(raw, container)
     if existing is not None:
-        # IMPORTANT: Serve original with strong cache headers to avoid re-fetching
-        # Optimization happens on /optimized-image endpoint with timeout protection
+        raw_requested = bool(request and request.query_params.get("raw"))
+        if not raw_requested:
+            draft_frame = _get_draft_frame_if_exists(existing, container)
+            if draft_frame is not None:
+                return FileResponse(
+                    draft_frame,
+                    headers={"Cache-Control": "no-cache, must-revalidate"},
+                )
+
+        # File gốc chưa có draft: cache ngắn (5s) để khi background render xong sẽ tự đổi sang draft frame 720p
         return FileResponse(
             existing,
-            headers={"Cache-Control": "public, max-age=2592000, immutable"},
+            headers={"Cache-Control": "public, max-age=5"},
         )
 
     raise HTTPException(status_code=404, detail="asset_not_found")

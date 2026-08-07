@@ -25,7 +25,7 @@ LogoPosition = Literal["br", "bl", "tr", "tl"]
 ResolutionId = Literal["720p", "1080p"]
 AspectRatio = Literal["16:9", "9:16", "1:1"]
 QualityPreset = Literal["fast", "balanced", "high"]
-FpsValue = Literal[30, 60]
+FpsValue = Literal[24, 25, 30, 60]
 
 
 class RenderProfileTtsBlock(BaseModel):
@@ -68,7 +68,7 @@ class RenderProfileAnimationBlock(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     auto_zoom_enabled: bool = True
-    zoom_delta_max: float = 0.08
+    zoom_delta_max: float = 0.2
     zoom_speed: float = 1.0
 
     @field_validator("zoom_delta_max", mode="before")
@@ -179,7 +179,7 @@ class RenderProfileSubtitleBlock(BaseModel):
     size: int = 36
     color: str = "#FFFFFF"
     stroke: bool = True
-    position: str = "bottom"
+    position: Literal["top", "bottom"] = "bottom"
 
 
 class RenderProfileAspectBlock(BaseModel):
@@ -255,3 +255,4 @@ class RenderProfile(BaseModel):
     bgm: RenderProfileBgmBlock = Field(default_factory=RenderProfileBgmBlock)
     midroll: List[RenderProfileMidrollItem] = Field(default_factory=list)
     playback: RenderProfilePlaybackBlock = Field(default_factory=RenderProfilePlaybackBlock)
+    draft_mode: bool = False

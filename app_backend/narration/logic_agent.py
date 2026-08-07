@@ -96,7 +96,9 @@ def _normalize_writer_guidance(wg_data: Any, ocr_trans: list[OcrTranslation]) ->
             seen_must.add(key)
             must_include.append({"speaker": speaker, "text": text, "type": kind})
 
-    def add_plan(kind: str, text: str, action: str = "", reason: str = "", speaker: str = "") -> None:
+    def add_plan(
+        kind: str, text: str, action: str = "", reason: str = "", speaker: str = ""
+    ) -> None:
         text = str(text or "").strip()
         if not text:
             return
@@ -165,7 +167,7 @@ sau đó chuẩn hóa OCR, nhận diện nhân vật và soạn hướng dẫn c
 1. Chuẩn hóa & Dịch OCR: Dịch sát nghĩa tiếng Việt các câu thoại/text từ ngôn ngữ gốc. Giữ nguyên nghĩa.
 2. Phân loại OCR theo vai trò nhìn thấy trên ảnh: dialogue (thoại bong bóng), inner_thought (suy nghĩ), narration (hộp dẫn truyện/caption), system/sign (bảng trạng thái, điện thoại, giấy tờ, biển hiệu), sound_effect/sfx (âm thanh), irrelevant (watermark/trang trí).
 3. Nhận diện nhân vật: Dựa vào ngoại hình, bối cảnh và câu thoại để đoán ai đang nói/xuất hiện. Cần có confidence score.
-4. Tóm tắt sự kiện: Tóm tắt hành động chính trong frame này thành 1 câu ngắn.
+4. Tóm tắt sự kiện: Chỉ mô tả những gì THẤY ĐƯỢC TRONG ẢNH (hành động, biểu cảm, thoại trong frame). TUYỆT ĐỐI KHÔNG thêm bối cảnh tiểu sử nhân vật, quá khứ, hay nguyên nhân sâu xa — đó là lúc trạm Vision/WRITER xử lý.
 5. Hướng dẫn Writer: Chỉ định rõ Writer cần tập trung vào điều gì, MUST_INCLUDE những câu thoại nào, và xử lý text OCR không-thoại ra sao.
 
 === CHÍNH SÁCH OCR CHO WRITER ===
@@ -212,6 +214,7 @@ sau đó chuẩn hóa OCR, nhận diện nhân vật và soạn hướng dẫn c
 Lưu ý: Bạn KHÔNG ĐƯỢC viết lời TTS. Chỉ xuất ra JSON hướng dẫn.
 """
 
+
 class LogicAgent:
     """Trạm 2: Xử lý ngữ cảnh, dịch OCR, nhận diện nhân vật."""
 
@@ -227,9 +230,10 @@ class LogicAgent:
         *,
         chapter_context: Any = None,
         recent_events: list[str] | None = None,
+        preview_evidences: list[Evidence] | None = None,
     ) -> LogicOutput:
         messages = self._build_messages(
-            evidence, image_path, chapter_context, recent_events
+            evidence, image_path, chapter_context, recent_events, preview_evidences
         )
         try:
             result = await asyncio.wait_for(
@@ -301,11 +305,14 @@ class LogicAgent:
         image_path: str,
         chapter_context: Any,
         recent_events: list[str] | None,
+        preview_evidences: list[Evidence] | None = None,
     ) -> list[ChatMessage]:
         lines = [f"=== FRAME {evidence.frame_index} ==="]
         lines.append(f"Visual event: {evidence.visual_event}")
-        lines.append(f"Characters visible: {', '.join(evidence.characters_visible) if evidence.characters_visible else 'none'}")
-        
+        lines.append(
+            f"Characters visible: {', '.join(evidence.characters_visible) if evidence.characters_visible else 'none'}"
+        )
+
         if evidence.ocr_typed:
             lines.append("\n=== RAW OCR ===")
             for ocr in evidence.ocr_typed:
@@ -316,6 +323,12 @@ class LogicAgent:
                 if speaker_ref and speaker == "unknown_speaker":
                     hint += f" speaker_ref={speaker_ref}"
                 lines.append(f'[{kind}{hint}] "{ocr.get("text", "")}"')
+
+        # Preview frames từ Vision (trạm 1) — tầm nhìn 1-2 frame sắp tới
+        if preview_evidences:
+            lines.append("\n=== FRAME TIẾP THEO (PREVIEW) ===")
+            for p in preview_evidences[:2]:
+                lines.append(f"  F{p.frame_index}: {p.visual_event}")
 
         if chapter_context and hasattr(chapter_context, "render_for_unified"):
             lines.append(f"\n{chapter_context.render_for_unified(evidence.frame_index)}")
@@ -329,6 +342,7 @@ class LogicAgent:
         images = []
         if image_path:
             from app_backend.narration.vision_stream import _build_image_data_url
+
             url = _build_image_data_url(image_path)
             if url:
                 images.append(url)

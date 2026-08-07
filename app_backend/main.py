@@ -147,10 +147,10 @@ def create_app() -> FastAPI:
     async def add_cache_headers(request: Request, call_next):
         response = await call_next(request)
 
-        # Add cache headers for asset endpoints (images, thumbnails)
+        # Add cache headers for asset endpoints (images, thumbnails) if not already set by endpoint
         if request.url.path.startswith("/assets/"):
-            # Cache for 30 days (2592000 seconds)
-            response.headers["Cache-Control"] = "public, max-age=2592000, immutable"
+            if "Cache-Control" not in response.headers:
+                response.headers["Cache-Control"] = "public, max-age=2592000, immutable"
         elif (
             request.url.path.startswith("/projects/current/frames/paginated")
             or request.url.path == "/projects/current"

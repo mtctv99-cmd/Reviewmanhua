@@ -106,7 +106,9 @@ class CharacterBible:
                         disp_name = "Người này"
 
                 # Tránh trường hợp display_name bị lưu nhầm dạng character_X hoặc legacy_X
-                if disp_name and re.match(r"\b(?:character|legacy)_\d+\b", disp_name, re.IGNORECASE):
+                if disp_name and re.match(
+                    r"\b(?:character|legacy)_\d+\b", disp_name, re.IGNORECASE
+                ):
                     disp_name = "Thanh niên"
 
                 entry = CharacterBibleEntry(
@@ -175,10 +177,14 @@ class CharacterBible:
                                         elif target_gender == "female":
                                             entry.pronoun = "cô"
                                     if not entry.fallback_ref and k == "antagonist":
-                                        entry.fallback_ref = "kẻ phản diện" if target_gender == "male" else "ả"
+                                        entry.fallback_ref = (
+                                            "kẻ phản diện" if target_gender == "male" else "ả"
+                                        )
                                 logger.info(
                                     "Updated xung_ho for %s aliases=%s pronoun=%s",
-                                    entry.character_id, clean_aliases, entry.pronoun,
+                                    entry.character_id,
+                                    clean_aliases,
+                                    entry.pronoun,
                                 )
                 logger.info("Merged legacy xung_ho_policy into CharacterBible")
                 return
@@ -258,12 +264,58 @@ class CharacterBible:
         """Scan OCR text for canonical names — auto-unlock if found using word boundaries."""
         # Common Vietnamese pronouns that should never trigger auto-unlock
         _PRONOUN_STOPWORDS = {
-            "y", "ta", "han", "nó", "ai", "gi", "anh", "co", "ong", "ba",
-            "me", "cha", "con", "chi", "em", "chu", "bac", "thim", "mo",
-            "cau", "to", "minh", "chung", "toi", "tao", "may", "ho", "do",
-            "day", "nao", "sao", "the", "nay", "kia", "ay", "hắn", "cô",
-            "gì", "chị", "bố", "mẹ", "hắn ta", "cậu ta", "cô ta", "gã",
-            "hắn", "cậu", "gã", "y ta", "cô ấy", "anh ta", "chị ta",
+            "y",
+            "ta",
+            "han",
+            "nó",
+            "ai",
+            "gi",
+            "anh",
+            "co",
+            "ong",
+            "ba",
+            "me",
+            "cha",
+            "con",
+            "chi",
+            "em",
+            "chu",
+            "bac",
+            "thim",
+            "mo",
+            "cau",
+            "to",
+            "minh",
+            "chung",
+            "toi",
+            "tao",
+            "may",
+            "ho",
+            "do",
+            "day",
+            "nao",
+            "sao",
+            "the",
+            "nay",
+            "kia",
+            "ay",
+            "hắn",
+            "cô",
+            "gì",
+            "chị",
+            "bố",
+            "mẹ",
+            "hắn ta",
+            "cậu ta",
+            "cô ta",
+            "gã",
+            "hắn",
+            "cậu",
+            "gã",
+            "y ta",
+            "cô ấy",
+            "anh ta",
+            "chị ta",
         }
         unlocked: list[str] = []
         for entry in self._entries.values():
@@ -272,8 +324,7 @@ class CharacterBible:
             names_to_check = [entry.canonical_name] + entry.aliases
             # Filter out common pronouns to prevent false unlocks
             names_to_check = [
-                n for n in names_to_check
-                if n and n.strip().lower() not in _PRONOUN_STOPWORDS
+                n for n in names_to_check if n and n.strip().lower() not in _PRONOUN_STOPWORDS
             ]
             unlocked_this_entry = False
             for ocr in ocr_texts:
@@ -375,7 +426,9 @@ class CharacterBible:
             line = f"- ID: {entry.character_id} | Tên: {entry.canonical_name}{aliases_str}{gender_str} | Ngoại hình: {desc}{role_str}{relation_str}"
             budget -= len(line) + 1
             if budget < 0 and char_count >= 10:
-                lines.append(f"... và {len(self._entries) - char_count} nhân vật khác (xem Story Brain để biết chi tiết)")
+                lines.append(
+                    f"... và {len(self._entries) - char_count} nhân vật khác (xem Story Brain để biết chi tiết)"
+                )
                 break
             lines.append(line)
             char_count += 1
@@ -453,10 +506,18 @@ class CharacterBible:
         lines.append("")
         lines.append("=== QUY TẮC XƯNG HÔ BẮT BUỘC ===")
         lines.append("- Gọi đúng tên nhân vật (✓ = có thể dùng tên riêng, ✗ = dùng tên tạm).")
-        lines.append("- TUYỆT ĐỐI KHÔNG dùng mô tả ngoại hình thể chất ('béo', 'gầy', 'mập') làm danh xưng.")
-        lines.append("- KHÔNG tự thêm chú thích trong ngoặc đơn '(...)'. Nếu cần giải thích, lồng vào câu kể tự nhiên.")
-        lines.append("- Nếu nhân vật đổi thân xác/tên gọi, tôn trọng tên hiện tại. Đừng gọi tên cũ nếu chưa tiết lộ.")
-        lines.append("- Mỗi frame chỉ dùng 1 cách gọi cho 1 nhân vật. KHÔNG lộn xộn giữa tên + đại từ trong cùng câu.")
+        lines.append(
+            "- TUYỆT ĐỐI KHÔNG dùng mô tả ngoại hình thể chất ('béo', 'gầy', 'mập') làm danh xưng."
+        )
+        lines.append(
+            "- KHÔNG tự thêm chú thích trong ngoặc đơn '(...)'. Nếu cần giải thích, lồng vào câu kể tự nhiên."
+        )
+        lines.append(
+            "- Nếu nhân vật đổi thân xác/tên gọi, tôn trọng tên hiện tại. Đừng gọi tên cũ nếu chưa tiết lộ."
+        )
+        lines.append(
+            "- Mỗi frame chỉ dùng 1 cách gọi cho 1 nhân vật. KHÔNG lộn xộn giữa tên + đại từ trong cùng câu."
+        )
         return "\n".join(lines)
 
     def get_active_characters(self, window: int = 20) -> list[CharacterBibleEntry]:

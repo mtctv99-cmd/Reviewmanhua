@@ -219,7 +219,13 @@ def _find_by_filename(filename: str, roots: list[Path]) -> Path | None:
         try:
             if not root.exists() or not root.is_dir():
                 continue
-            for candidate in root.rglob(filename):
+            # Direct check in root and top-level subdirectories only (avoid recursive rglob disk thrashing)
+            candidates = list(root.glob(filename))
+            for marker in MEDIA_DIR_MARKERS:
+                marker_dir = root / marker
+                if marker_dir.is_dir():
+                    candidates.extend(marker_dir.glob(filename))
+            for candidate in candidates:
                 if not candidate.is_file() or _fold_part(candidate.name) != folded_name:
                     continue
                 resolved = candidate.resolve(strict=False)

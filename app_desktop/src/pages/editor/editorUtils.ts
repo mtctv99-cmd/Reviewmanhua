@@ -20,10 +20,6 @@ export const TOOL_TITLE_FALLBACK: Record<string, string> = {
   tts: "TTS (giọng đọc)",
 };
 
-export function toolTitle(tool: ToolItem): string {
-  return tool.title || TOOL_TITLE_FALLBACK[tool.id] || tool.id;
-}
-
 export function resolveToolTitle(toolId: string, toolsList: ToolItem[]): string {
   return toolsList.find((t) => t.id === toolId)?.title || TOOL_TITLE_FALLBACK[toolId] || toolId;
 }
@@ -77,46 +73,14 @@ export const EMPTY_AI_SETTINGS: AISettings = {
   },
 };
 
-export const TRANSPORT_OVERRIDE_OPTIONS = [
-  { value: "auto", label: "Auto - tự nhận diện" },
-  { value: "openai_compatible", label: "OpenAI-compatible" },
-  { value: "gemini_native", label: "Google Gemini native" },
-  { value: "ollama", label: "Ollama" },
-] as const;
 
-export function getTransportOverrideLabel(value: string | undefined | null): string {
-  const normalized = (value ?? "").trim() || "auto";
-  return TRANSPORT_OVERRIDE_OPTIONS.find((item) => item.value === normalized)?.label || normalized;
-}
-
-export function describeDetectedTransport(
-  profile?: string,
-  label?: string,
-  note?: string,
-): string | null {
-  const parts: string[] = [];
-  if ((label ?? "").trim()) {
-    parts.push((label ?? "").trim());
-  } else if ((profile ?? "").trim()) {
-    parts.push(getTransportOverrideLabel(profile));
-  }
-  if ((profile ?? "").trim()) {
-    parts.push(`(${(profile ?? "").trim()})`);
-  }
-  if ((note ?? "").trim()) {
-    parts.push((note ?? "").trim());
-  }
-  return parts.length > 0 ? parts.join(" - ") : null;
-}
-
-export function clampReviewerMaxChars(n: number): number {
+function clampReviewerMaxChars(n: number): number {
   if (!Number.isFinite(n)) return EMPTY_AI_SETTINGS.reviewer_max_chars;
   return Math.min(600, Math.max(20, Math.round(n)));
 }
 
-export const REVIEWER_CHAR_PRESETS = [120, 180, 240, 300, 400] as const;
 
-export function normalizeMemoryRagSettings(value?: Partial<MemoryRagSettings> | null): MemoryRagSettings {
+function normalizeMemoryRagSettings(value?: Partial<MemoryRagSettings> | null): MemoryRagSettings {
   const topK = typeof value?.top_k === "number" && Number.isFinite(value.top_k)
     ? Math.min(40, Math.max(1, Math.round(value?.top_k ?? 24)))
     : EMPTY_AI_SETTINGS.memory_rag.top_k;
@@ -263,31 +227,6 @@ export function normalizeNarrationEngineV3(
   };
 }
 
-export function buildAISettingsTestSignature(value: AISettings): string {
-  const normalized = normalizeAISettings(value);
-  return JSON.stringify({
-    provider_name: normalized.provider_name,
-    base_url: normalized.base_url,
-    api_key: normalized.api_key.trim(),
-    transport_override: normalized.transport_override,
-    auto_fallback: normalized.auto_fallback,
-    fallback_model: normalized.fallback_model,
-    reviewer_max_chars: clampReviewerMaxChars(normalized.reviewer_max_chars),
-    memory_rag: normalized.memory_rag,
-    models: normalized.models,
-  });
-}
-
-export function getAISettingsSaveBlockReason(settings: AISettings): string | null {
-  const normalized = normalizeAISettings(settings);
-  if (!normalized.base_url.trim()) {
-    return "Nhập Base URL trước khi lưu cấu hình AI.";
-  }
-  if (!normalized.models.main_model.trim()) {
-    return "Chọn model chính trước khi lưu cấu hình AI.";
-  }
-  return null;
-}
 
 
 export function findContinueReviewStartIndex(frames: Frame[]): number | null {

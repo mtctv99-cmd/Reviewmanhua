@@ -67,14 +67,14 @@ const TABS: TabSpec[] = [
   { id: "animation", label: "Hiệu ứng", description: "Ken Burns / zoom tự động", phase: 1 },
   { id: "background", label: "Nền", description: "Nền mờ, màu hoặc ảnh nền", phase: 1 },
   { id: "transition", label: "Chuyển cảnh", description: "Hiệu ứng chuyển giữa các frame", phase: 1 },
-  { id: "bgm", label: "Nhạc nền", description: "Thêm nhạc nền BGM + tự động giảm âm khi nói", phase: 1 },
-  { id: "subtitle", label: "Phụ đề", description: "Tự động chèn phụ đề AI khớp lời thoại", phase: 1 },
   { id: "aspect", label: "Tỉ lệ", description: "Tỉ lệ khung hình (16:9, 9:16, 1:1)", phase: 1 },
   { id: "logo", label: "Logo", description: "Overlay logo: vị trí, kích thước", phase: 1 },
   { id: "output", label: "Xuất", description: "Độ phân giải, FPS, chất lượng", phase: 1 },
   { id: "playback", label: "Tốc độ", description: "Tốc độ phát video final", phase: 1 },
   { id: "intro_outro", label: "Intro/Outro", description: "Intro / Outro (đang phát triển)", phase: 3 },
   { id: "midroll", label: "Mid-roll", description: "Mid-roll bumper (đang phát triển)", phase: 3 },
+  { id: "subtitle", label: "Phụ đề", description: "Phụ đề video: phông chữ, vị trí", phase: 1 },
+  { id: "bgm", label: "Nhạc nền", description: "Nhạc nền: chọn file, âm lượng", phase: 1 },
 ];
 
 function TabStrip({

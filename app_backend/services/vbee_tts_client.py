@@ -87,9 +87,7 @@ def fetch_vbee_voices_from_server(url: str, api_key: str) -> list[dict[str, Any]
         resp.raise_for_status()
         data: Any = resp.json()
     except requests.RequestException as exc:
-        raise ValueError(
-            f"Không thể kết nối đến máy chủ OmniVoice TTS. Lỗi: {exc}"
-        ) from exc
+        raise ValueError(f"Không thể kết nối đến máy chủ OmniVoice TTS. Lỗi: {exc}") from exc
 
     if not isinstance(data, dict):
         raise ValueError("Máy chủ trả về phản hồi không hợp lệ (không phải JSON object).")
@@ -164,9 +162,7 @@ def synthesize_vbee_to_file(text: str, out_path: Path, voice_code: str | None = 
     job_data: Any = resp.json()
     job_id: str | None = job_data.get("job_id") if isinstance(job_data, dict) else None
     if not job_id:
-        raise ValueError(
-            f"OmniVoice Remote: không nhận được job_id. Response: {resp.text[:300]}"
-        )
+        raise ValueError(f"OmniVoice Remote: không nhận được job_id. Response: {resp.text[:300]}")
 
     # ── Step 2: poll for completion ──
     status_url = f"{base}/api/tts/jobs/{job_id}"

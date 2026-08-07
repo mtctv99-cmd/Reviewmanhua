@@ -105,27 +105,50 @@ graph TD
 
 ## 4. Luồng Biên Kịch Kịch Bản bằng AI (AI Narration Pipeline)
 
-Quy trình tự động hóa phân tích hình ảnh và viết lời thoại/dẫn truyện bằng AI (Unified + Reviewer):
+Quy trình tự động hóa phân tích hình ảnh và viết lời thoại/dẫn truyện bằng AI, gồm 5 trạm tuần tự:
 
 ```mermaid
 graph TD
     Start([Kích hoạt AI Pipeline]) --> BatchJob[Khởi chạy Job: NarrationPipelineService]
-    BatchJob --> Unified[Trạm 1: Unified AI - vision_stream.py]
-    
-    subgraph Station1 [Trạm 1: Unified AI - Phân tích song song]
-        Unified -->|Mỗi Frame| UnifiedCall[Gọi LLM Vision API]
-        UnifiedCall -->|Output| FrameData["- Mô tả cảnh vật\n- Nhận diện OCR\n- Kịch bản dẫn truyện thô"]
+
+    %% Trạm 1: Vision
+    BatchJob --> Vision[Trạm 1: Vision - vision_stream.py]
+    subgraph Station1 [Trạm 1: Vision - Phân tích hình ảnh]
+        Vision -->|Mỗi Frame| VisionCall[Gọi LLM Vision API]
+        VisionCall -->|Output| FrameData["- Mô tả cảnh vật\n- Nhận diện OCR\n- Kịch bản dẫn truyện thô"]
     end
-    
-    FrameData --> Buffer[Gom nhóm thành cụm 10-20 Frame]
-    Buffer --> Reviewer[Trạm 2: Script Reviewer - reviewer.py]
-    
-    subgraph Station2 [Trạm 2: Script Reviewer - Biên tập nhóm]
-        Reviewer --> ReviewCall[Gọi LLM API theo cụm]
-        ReviewCall -->|Nhiệm vụ| Tasks["- Tối ưu hóa mạch kể (flow)\n- Sửa lỗi lặp từ ngữ\n- Đối chiếu nhất quán tên nhân vật"]
+
+    %% Trạm 2: Logic
+    FrameData --> Logic[Trạm 2: Logic - logic_agent.py]
+    subgraph Station2 [Trạm 2: Logic Agent - Xử lý logic]
+        Logic --> LogicCall[Gọi LLM API]
+        LogicCall -->|Output| LogicData["- Xác nhận / sửa tên nhân vật\n- Gắn tag nhân vật\n- Phát hiện conflict logic"]
     end
-    
-    Tasks --> SaveState[Tự động lưu trạng thái Project: ProjectStateManager]
+
+    %% Trạm 3: Writer
+    LogicData --> Writer[Trạm 3: Writer - writer_agent.py]
+    subgraph Station3 [Trạm 3: Writer Agent - Viết kịch bản]
+        Writer --> WriterCall[Gọi LLM API theo cụm]
+        WriterCall -->|Output| Script["- Viết lời thoại / narration\n- Tối ưu mạch kể"]
+    end
+
+    %% Trạm 4: QC
+    Script --> QC[Trạm 4: QC - qc_repair_agent.py]
+    subgraph Station4 [Trạm 4: QC Repair Agent - Kiểm tra chất lượng]
+        QC --> QCCall[Gọi LLM API]
+        QCCall -->|Output| QCTest["- Kiểm tra nhất quán\n- Phát hiện lỗi"]
+    end
+
+    %% Trạm 5: Repair (conditional)
+    QCTest --> Repair{Cần sửa?}
+    Repair -->|Có| RepairAgent[Trạm 5: Repair - qc_repair_agent.py]
+    subgraph Station5 [Trạm 5: Repair Agent - Sửa lỗi]
+        RepairAgent --> RepairCall[Gọi LLM API]
+        RepairCall --> Repaired["- Sửa lỗi theo QC report"]
+    end
+    Repair -->|Không| SaveState
+
+    Repaired --> SaveState[Tự động lưu trạng thái Project: ProjectStateManager]
     SaveState --> Finish([Hoàn tất Pipeline])
 ```
 

@@ -6,7 +6,6 @@ from app_backend.api.deps import get_container
 from app_backend.api.schemas.common import ApiResponse
 from app_backend.api.schemas.projects import (
     PipelineRenderFullRequest,
-    PipelineRenderVideoRequest,
     PipelineRunBatchRequest,
     PipelineRunFrameRequest,
 )
@@ -104,19 +103,6 @@ async def run_batch(
         force=effective_force,
         dry_run=payload.dry_run,
         start_frame_index=start_frame,
-    )
-    return ApiResponse(data=job.to_dict())
-
-
-@router.post("/render-video", response_model=ApiResponse)
-async def render_video(
-    payload: PipelineRenderVideoRequest = PipelineRenderVideoRequest(),
-    container: ServiceContainer = Depends(get_container),
-) -> ApiResponse:
-    profile_dict = payload.profile.model_dump() if payload.profile is not None else None
-    job = await container.job_manager.enqueue_render_video(
-        profile=profile_dict,
-        force_tts=bool(payload.force_tts),
     )
     return ApiResponse(data=job.to_dict())
 

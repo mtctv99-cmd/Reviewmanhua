@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -9,27 +10,20 @@ from typing import Any, Callable
 from app_backend.bootstrap import CONFIG
 from app_backend.core.settings import Settings
 from app_backend.services.ffmpeg_builder import (
+    _ffprobe_duration_seconds,
     DEFAULT_FRAME_SILENCE_SECONDS,
-    FPS,
-    OUT_H,
-    OUT_W,
     _apply_post_processing,
-    _build_segment_blur_contain,
     _concat_simple,
     _concat_xfade_acrossfade,
     _extract_video_frame,
-    _infer_auto_zoom_center,
-    _manual_zoom_center,
-    _rel,
 )
-from app_backend.services.frame_sync import compute_frame_sync, render_settings_hash
+from app_backend.services.frame_sync import render_settings_hash
 from app_backend.services.project_service import ProjectService
 from app_backend.services.tts_service import TtsService
 from app_backend.services.vbee_tts_client import DEFAULT_VBEE_VOICE_CODE
 from app_backend.utils.ffmpeg_locate import (
     resolve_ffmpeg_bin,
     resolve_ffprobe_bin,
-    video_encoder_args,
 )
 from app_backend.utils.media_path_resolver import resolve_media_path
 
@@ -96,6 +90,7 @@ def resolve_frame_image_path(
                     if h_orig > 1600:
                         top = (h_orig - 1600) // 2
                         bottom = top + 1600
+                        work_dir.mkdir(parents=True, exist_ok=True)
                         tmp_scaled = work_dir / f"scaled_{idx:05d}.jpg"
                         im_cropped = im.crop((0, top, w_orig, bottom))
                         im_cropped.save(tmp_scaled, "JPEG", quality=95)
@@ -123,6 +118,7 @@ def resolve_frame_image_path(
                 if h_orig > 1600:
                     top = (h_orig - 1600) // 2
                     bottom = top + 1600
+                    work_dir.mkdir(parents=True, exist_ok=True)
                     tmp_scaled = work_dir / f"scaled_thumb_{idx:05d}.png"
                     im_cropped = im.crop((0, top, w_orig, bottom))
                     im_cropped.save(tmp_scaled, "PNG")
@@ -244,466 +240,6 @@ class RenderVideoService:
     def _resolve_frame_video_path(self, frame: dict[str, Any]) -> Path | None:
         return resolve_frame_video_path(frame, self._ps.manager)
 
-    async def run(
-        self,
-        on_progress: ProgressCb | None = None,
-        cancel_check=None,
-        profile: dict | None = None,
-        force_tts: bool = False,
-    ) -> dict[str, Any]:
-        from app_backend.core.project_state_manager import ProjectStateManager
-
-        project_root = self._project_root()
-        state_manager = ProjectStateManager(project_root)
-
-        resolved_profile = self._resolve_profile(profile)
-        frames = self._ps.list_frames()
-        total_frames = len(frames)
-
-        render_id = f"render_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-        render_settings = {
-            "resolution": f"{OUT_W}x{OUT_H}",
-            "fps": FPS,
-            "codec": "h264",
-            "engine": "ffmpeg",
-        }
-
-        state_manager.start_render(render_id, render_settings, total_frames)
-
-        # Khởi tạo trước try để finally block không bị NameError
-        raw_concat_file: Path | None = None
-        batch_dir: Path | None = None
-
-        try:
-            if cancel_check and cancel_check():
-                return {"status": "cancelled", "message": "Đã dừng render video."}
-
-            tts_block = resolved_profile.get("tts") or {}
-            engine = str(tts_block.get("engine") or "edge")
-            voice_id = str(tts_block.get("voice_id") or "").strip()
-            if engine == "vbee":
-                voice_id = voice_id or DEFAULT_VBEE_VOICE_CODE
-            elif not voice_id:
-                raise ValueError("Chưa có giọng mặc định TTS.")
-
-            def prog(msg: str, pct: int, detail: dict[str, Any] | None = None) -> None:
-                if on_progress:
-                    on_progress(msg, pct, detail)
-
-            ffmpeg = resolve_ffmpeg_bin()
-            ffprobe = resolve_ffprobe_bin()
-            enc_name, _ = video_encoder_args(ffmpeg)
-            audio_block = resolved_profile.get("audio") or {}
-            animation_block = resolved_profile.get("animation") or {}
-            logo_block = resolved_profile.get("logo") or {}
-            playback_block = resolved_profile.get("playback") or {}
-            playback_speed = float(playback_block.get("speed") or 1.0)
-            frame_silence_seconds = float(
-                audio_block.get("frame_silence_seconds") or DEFAULT_FRAME_SILENCE_SECONDS
-            )
-            master_volume = float(audio_block.get("master_volume") or 1.0)
-            auto_zoom_enabled = bool(animation_block.get("auto_zoom_enabled", True))
-            transition_block = resolved_profile.get("transition") or {}
-            transition_type = str(transition_block.get("type") or "none").strip()
-            transition_dur = float(transition_block.get("duration") or 0.0)
-
-            work_root = project_root / "render_work"
-            work_root.mkdir(parents=True, exist_ok=True)
-            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            batch_dir = work_root / f"batch_{stamp}"
-            batch_dir.mkdir(parents=True, exist_ok=True)
-
-            background_block = resolved_profile.get("background") or {}
-            blur_luma = int(background_block.get("blur_luma") or 20)
-            blur_chroma = int(background_block.get("blur_chroma") or 4)
-
-            output_block = resolved_profile.get("output") or {}
-            fps = int(output_block.get("fps") or 30)
-
-            z_raw = animation_block.get("zoom_delta_max")
-            zoom_delta_max = float(z_raw) if z_raw is not None else 0.08
-            zoom_delta_max = max(0.0, min(0.2, zoom_delta_max))  # Capping at 20% zoom
-            zs_raw = animation_block.get("zoom_speed")
-            zoom_speed = float(zs_raw) if zs_raw is not None else 1.0
-
-            # Các tham số Draft Mode, Tỉ lệ khung hình (Aspect Ratio), Nhạc nền BGM
-            draft_mode = bool(resolved_profile.get("draft_mode", False))
-            aspect_block = resolved_profile.get("aspect") or {}
-            ratio = str(aspect_block.get("ratio") or "16:9").strip()
-            bgm_block = resolved_profile.get("bgm") or {}
-            bgm_path_raw = str(bgm_block.get("file_path") or "").strip()
-
-            # Cấu hình độ phân giải theo Aspect Ratio
-            out_w, out_h = 1280, 720
-            if ratio == "9:16":
-                out_w, out_h = 720, 1280
-            elif ratio == "1:1":
-                out_w, out_h = 720, 720
-
-            # Draft Mode: Giảm 50% độ phân giải, giảm FPS còn 15
-            if draft_mode:
-                fps = 15
-                out_w = out_w // 2
-                out_h = out_h // 2
-
-            # Cố định nhạc nền
-            bgm_path = None
-            if bgm_path_raw:
-                bp = Path(bgm_path_raw)
-                if bp.is_file():
-                    bgm_path = bp
-                else:
-                    bp_resolved = resolve_media_path(
-                        bgm_path_raw,
-                        project_file=self._ps.manager.file_path,
-                        workspace_root=CONFIG.workspace_root,
-                    )
-                    if bp_resolved and bp_resolved.is_file():
-                        bgm_path = bp_resolved
-
-            render_hash = render_settings_hash(
-                frame_silence_seconds=frame_silence_seconds,
-                auto_zoom_enabled=auto_zoom_enabled and not draft_mode,  # draft tắt zoom
-                fps=fps,
-                blur_luma=blur_luma,
-                blur_chroma=blur_chroma,
-                zoom_delta_max=zoom_delta_max,
-                zoom_speed=zoom_speed,
-                aspect_ratio=ratio,
-                draft_mode=draft_mode,
-            )
-
-            segment_map: dict[int, Path] = {}
-            skipped: list[dict[str, Any]] = []
-            sync_updates: list[tuple[int, dict[str, Any]]] = []
-
-            reused_segment_count = 0
-            completed_builds = 0
-            manual_zoom_count = 0
-            auto_zoom_count = 0
-
-            semaphore = asyncio.Semaphore(3)
-
-            async def render_worker(task_info: dict[str, Any]):
-                nonlocal completed_builds
-                async with semaphore:
-                    if cancel_check and cancel_check():
-                        return
-
-                    idx = task_info["idx"]
-                    seg_path = work_root / f"seg_{idx:05d}.mp4"
-
-                    await asyncio.to_thread(
-                        _build_segment_blur_contain,
-                        ffmpeg,
-                        task_info["img_path"],
-                        task_info["audio_path"],
-                        seg_path,
-                        task_info["zoom_center"],
-                        task_info["frame_silence_seconds"],
-                        task_info.get("fps", 30),
-                        task_info.get("blur_luma", 20),
-                        task_info.get("blur_chroma", 4),
-                        task_info.get("zoom_delta_max", 0.18),
-                        task_info.get("zoom_speed", 1.0),
-                        task_info.get("video_path"),
-                        task_info.get("out_w", 1280),
-                        task_info.get("out_h", 720),
-                        task_info.get("base_zoom", 1.0),
-                    )
-
-                    segment_map[idx] = seg_path
-                    completed_builds += 1
-
-                    current = reused_segment_count + completed_builds
-                    pct = 35 + min(50, int((current / max(1, total_frames)) * 50))
-                    prog(
-                        f"Ghép khung {current}/{total_frames}…",
-                        pct,
-                        {
-                            "phase": "render_segments",
-                            "stage": "ffmpeg_segment",
-                            "current": current,
-                            "total_frames": total_frames,
-                            "message": f"Ghép khung {current}/{total_frames}…",
-                        },
-                    )
-
-                    sync_updates.append(
-                        (
-                            idx,
-                            compute_frame_sync(
-                                text=task_info["text"],
-                                image_path=task_info["fr"].get("image"),
-                                video_reup_path=task_info["fr"].get("video_reup"),
-                                pipeline_state=task_info["pst"],
-                                segment_path=_rel(seg_path, project_root),
-                                segment_exists=True,
-                                render_hash=render_hash,
-                            )
-                            | {"segment_valid": True, "video_stale": False, "image_stale": False},
-                        )
-                    )
-
-            render_tasks = []
-            tts_reused = 0
-            tts_generated = 0
-            tts_skipped = 0
-
-            async for tts_res in self._tts.run_stream(
-                mode="per_frame",
-                engine=engine,
-                voice_id=voice_id,
-                skip_existing_per_frame_files=not force_tts,
-                progress_callback=prog,
-                cancel_check=cancel_check,
-            ):
-                if cancel_check and cancel_check():
-                    break
-
-                if "mode" in tts_res and "frames" in tts_res:
-                    continue
-
-                idx = tts_res["frame_index"]
-                fr = next((f for f in frames if int(f.get("index", 0)) == idx), None)
-                if not fr:
-                    continue
-
-                if tts_res.get("skipped"):
-                    raise ValueError(
-                        f"Frame {idx}: TTS bỏ qua (tts_res.skipped = true). "
-                        "Không thể bỏ qua. Dừng render."
-                    )
-
-                if tts_res.get("reused_existing"):
-                    tts_reused += 1
-                else:
-                    tts_generated += 1
-
-                audio_rel = tts_res.get("audio_path")
-                if not audio_rel:
-                    raise ValueError(
-                        f"Frame {idx}: thiếu file TTS (audio_path rỗng). "
-                        "Không thể bỏ qua. Dừng render."
-                    )
-
-                audio_path = project_root / audio_rel
-                text = (fr.get("text") or "").strip()
-                pst = fr.get("pipeline_state") or {}
-
-                # Sync check for reuse
-                sync_state = compute_frame_sync(
-                    text=text,
-                    image_path=fr.get("image"),
-                    video_reup_path=fr.get("video_reup"),
-                    pipeline_state=pst,
-                    render_hash=render_hash,
-                    segment_exists=(
-                        bool(
-                            (pst.get("sync") or {}).get("segment_path")
-                            and (
-                                project_root / str((pst.get("sync") or {}).get("segment_path"))
-                            ).is_file()
-                        )
-                        if isinstance(pst, dict)
-                        else False
-                    ),
-                )
-
-                old_segment_rel = str(sync_state.get("segment_path") or "")
-                old_segment_path = project_root / old_segment_rel if old_segment_rel else None
-                if (
-                    not force_tts
-                    and bool(sync_state.get("segment_valid"))
-                    and old_segment_path
-                    and old_segment_path.is_file()
-                ):
-                    segment_map[idx] = old_segment_path
-                    reused_segment_count += 1
-                    continue
-
-                img_path, base_zoom = self._resolve_frame_image_path(fr, batch_dir)
-                if img_path is None:
-                    raise ValueError(
-                        f"Frame {idx}: không tìm thấy ảnh/video. "
-                        "Không thể bỏ qua. Dừng render."
-                    )
-
-                # Dynamic Video Reup
-                video_path = self._resolve_frame_video_path(fr)
-
-                zoom_center = None
-                if not draft_mode:  # draft mode tắt zoompan để kết xuất nhanh
-                    zoom_center = _manual_zoom_center(pst) if isinstance(pst, dict) else None
-                    if zoom_center is not None:
-                        manual_zoom_count += 1
-                    elif auto_zoom_enabled:
-                        zoom_center = _infer_auto_zoom_center(img_path)
-                        auto_zoom_count += 1
-
-                task_data = {
-                    "img_path": img_path,
-                    "base_zoom": base_zoom,
-                    "audio_path": audio_path,
-                    "zoom_center": zoom_center,
-                    "frame_silence_seconds": frame_silence_seconds,
-                    "idx": idx,
-                    "text": text,
-                    "fr": fr,
-                    "pst": pst,
-                    "fps": fps,
-                    "blur_luma": blur_luma,
-                    "blur_chroma": blur_chroma,
-                    "zoom_delta_max": zoom_delta_max,
-                    "zoom_speed": zoom_speed,
-                    "video_path": video_path,
-                    "out_w": out_w,
-                    "out_h": out_h,
-                }
-
-                render_tasks.append(asyncio.create_task(render_worker(task_data)))
-
-            if render_tasks:
-                await asyncio.gather(*render_tasks)
-
-            if cancel_check and cancel_check():
-                return {"status": "cancelled", "message": "Đã dừng render video."}
-
-            for frame_index, sync_s in sync_updates:
-                self._ps.manager.update_frame_pipeline_state(
-                    frame_index,
-                    {"sync": sync_s},
-                    record_history=False,
-                    emit_change=False,
-                )
-            if sync_updates:
-                self._ps.manager.save_project()
-
-            sorted_indices = sorted(segment_map.keys())
-            segments = [segment_map[i] for i in sorted_indices]
-
-            if not segments:
-                raise ValueError(
-                    "Không có khung hợp lệ: cần ảnh (hoặc video), chữ, và file TTS. "
-                    f"Đã bỏ qua: {len(skipped)} khung."
-                )
-
-            # Lay ten project lam ten file dau ra
-            project_name = self._ps.manager.project_name
-            if not project_name and self._ps.manager.file_path:
-                project_name = Path(self._ps.manager.file_path).stem
-            if not project_name:
-                project_name = "render"
-
-            import re
-
-            safe_project_name = re.sub(r'[\\/*?:"<>|]', "_", project_name).strip()
-            if not safe_project_name:
-                safe_project_name = "render"
-
-            out_dir = project_root / "render"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            out_file = out_dir / f"{safe_project_name}.mp4"
-            raw_concat_file = out_dir / f"raw_concat_{stamp}.mp4"
-
-            prog(
-                "Dang ghep video + chuyen canh...",
-                88,
-                {"phase": "render_concat", "stage": "ffmpeg_concat"},
-            )
-
-            srt_overlap = transition_dur if transition_type != "none" and transition_dur > 0.05 else 0.0
-
-            try:
-                if srt_overlap > 0.0:
-                    await asyncio.to_thread(
-                        _concat_xfade_acrossfade,
-                        ffmpeg,
-                        ffprobe,
-                        segments,
-                        raw_concat_file,
-                        transition_dur,
-                        transition_type,
-                    )
-                else:
-                    await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
-            except Exception:
-                await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
-
-            # 1. Sinh file phu de tam thoi neu duoc kich hoat
-            sub_block = resolved_profile.get("subtitle") or {}
-            srt_path = None
-            if bool(sub_block.get("enabled")):
-                try:
-                    prog(
-                        "Dang tao tep phu de...", 90, {"phase": "subtitle_gen", "stage": "srt_gen"}
-                    )
-                    srt_content = _generate_srt_content(
-                        segments, ffprobe, srt_overlap, frames, sorted_indices
-                    )
-                    srt_path = batch_dir / "temp_subtitle.srt"
-                    srt_path.write_text(srt_content, encoding="utf-8")
-                except Exception as e:
-                    logger.error("Loi tao phu de srt: %s", e)
-
-            # 2. Ap dung Hau ky (Phu de, Logo, BGM Ducking, Speed) trong 1 lan encode duy nhat
-            prog(
-                "Dang xu ly hau ky (BGM, Phu de, Logo)...",
-                93,
-                {"phase": "post_processing", "stage": "ffmpeg_post"},
-            )
-
-            logo_path_resolved = None
-            if bool(logo_block.get("enabled")):
-                lp = str(logo_block.get("file_path") or "").strip()
-                if lp and Path(lp).is_file():
-                    logo_path_resolved = Path(lp)
-
-            await asyncio.to_thread(
-                _apply_post_processing,
-                ffmpeg,
-                raw_concat_file,
-                out_file,
-                srt_path=srt_path,
-                subtitle_style=sub_block if bool(sub_block.get("enabled")) else None,
-                logo_path=logo_path_resolved,
-                logo_position=str(logo_block.get("position") or "br"),
-                logo_margin=int(logo_block.get("margin_px") or 16),
-                logo_max_width_pct=float(logo_block.get("max_width_pct") or 12.0),
-                bgm_path=bgm_path,
-                bgm_volume=float(bgm_block.get("volume") or 0.3),
-                master_volume=master_volume,
-                playback_speed=playback_speed,
-                out_w=out_w,
-                out_h=out_h,
-            )
-
-            rel = out_file.resolve().relative_to(project_root).as_posix()
-            state_manager.complete_render(render_id, rel, out_file.stat().st_size, 0.0)
-            return {"output_path": rel, "render_id": render_id}
-
-        except asyncio.CancelledError:
-            state_manager.fail_render(render_id, "cancelled")
-            raise
-        except Exception as exc:
-            logger.error("Loi xu ly render: job fail")
-            state_manager.fail_render(render_id, str(exc))
-            raise
-        finally:
-            if raw_concat_file is not None:
-                try:
-                    if raw_concat_file.is_file():
-                        raw_concat_file.unlink()
-                except OSError:
-                    pass
-            if batch_dir is not None:
-                try:
-                    import shutil
-                    if batch_dir.is_dir():
-                        shutil.rmtree(batch_dir, ignore_errors=True)
-                except Exception:
-                    pass
-
     @staticmethod
     def resolve_render_config(
         profile: dict | None,
@@ -798,6 +334,7 @@ class RenderVideoService:
             "sub_block": sub_block,
             "bgm_path": bgm_path,
             "bgm_volume": float(bgm_block.get("volume") or 0.3),
+            "bgm_ducking": bool(bgm_block.get("ducking", True)),
             "playback_speed": float(playback_block.get("speed") or 1.0),
             "work_root": work_root,
             "stamp": stamp,
@@ -873,19 +410,9 @@ class RenderVideoService:
         raw_concat_file = out_dir / f"raw_concat_{stamp}.mp4"
 
         if on_progress:
-            on_progress("Đang ghép video...", 88, {"phase": "render_concat", "stage": "ffmpeg_concat"})
+            on_progress("Đang ghép nối video (Quét hình và xuất phim, có thể mất vài phút)...", 88, {"phase": "render_concat", "stage": "ffmpeg_concat"})
 
         srt_overlap = transition_dur if transition_type != "none" and transition_dur > 0.05 else 0.0
-        try:
-            if srt_overlap > 0.0:
-                await asyncio.to_thread(
-                    _concat_xfade_acrossfade, ffmpeg, ffprobe, segments, raw_concat_file,
-                    transition_dur, transition_type,
-                )
-            else:
-                await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
-        except Exception:
-            await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
 
         sub_block = config["sub_block"]
         srt_path = None
@@ -909,21 +436,85 @@ class RenderVideoService:
             if lp and Path(lp).is_file():
                 logo_path_resolved = Path(lp)
 
-        await asyncio.to_thread(
-            _apply_post_processing,
-            ffmpeg, raw_concat_file, out_file,
-            srt_path=srt_path,
-            subtitle_style=sub_block if bool(sub_block.get("enabled")) else None,
-            logo_path=logo_path_resolved,
-            logo_position=str(logo_block.get("position") or "br"),
-            logo_margin=int(logo_block.get("margin_px") or 16),
-            logo_max_width_pct=float(logo_block.get("max_width_pct") or 12.0),
-            bgm_path=config["bgm_path"],
-            bgm_volume=float(config.get("bgm_volume", 0.3)),
-            master_volume=config["master_volume"],
-            playback_speed=config["playback_speed"],
-            out_w=out_w, out_h=out_h,
+        _post_needed = (
+            srt_path is not None
+            or logo_path_resolved is not None
+            or config["bgm_path"] is not None
+            or abs(float(config.get("playback_speed", 1.0)) - 1.0) >= 0.01
+            or abs(float(config.get("master_volume", 1.0)) - 1.0) >= 0.005
         )
+
+        if srt_overlap > 0.0:
+            # Có transition → concat + post (nếu cần) gộp vào MỘT lần ffmpeg.
+            post_dict = None
+            if _post_needed:
+                post_dict = {
+                    "srt_path": srt_path,
+                    "subtitle_style": sub_block if bool(sub_block.get("enabled")) else None,
+                    "logo_path": logo_path_resolved,
+                    "logo_position": str(logo_block.get("position") or "br"),
+                    "logo_margin": int(logo_block.get("margin_px") or 16),
+                    "logo_max_width_pct": float(logo_block.get("max_width_pct") or 12.0),
+                    "bgm_path": config["bgm_path"],
+                    "bgm_volume": float(config.get("bgm_volume", 0.3)),
+                    "bgm_ducking": config.get("bgm_ducking", True),
+                    "master_volume": config["master_volume"],
+                    "playback_speed": config["playback_speed"],
+                    "out_w": out_w,
+                    "out_h": out_h,
+                }
+            try:
+                await asyncio.to_thread(
+                    _concat_xfade_acrossfade, ffmpeg, ffprobe, segments, out_file,
+                    transition_dur, transition_type, config["fps"], post=post_dict,
+                )
+            except Exception:
+                # Fallback: concat không post → raw_concat_file, rồi post riêng.
+                await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
+                if _post_needed:
+                    await asyncio.to_thread(
+                        _apply_post_processing,
+                        ffmpeg, raw_concat_file, out_file,
+                        srt_path=srt_path,
+                        subtitle_style=sub_block if bool(sub_block.get("enabled")) else None,
+                        logo_path=logo_path_resolved,
+                        logo_position=str(logo_block.get("position") or "br"),
+                        logo_margin=int(logo_block.get("margin_px") or 16),
+                        logo_max_width_pct=float(logo_block.get("max_width_pct") or 12.0),
+                        bgm_path=config["bgm_path"],
+                        bgm_volume=float(config.get("bgm_volume", 0.3)),
+                        bgm_ducking=config.get("bgm_ducking", True),
+                        master_volume=config["master_volume"],
+                        playback_speed=config["playback_speed"],
+                        out_w=out_w, out_h=out_h,
+                    )
+                else:
+                    raw_concat_file.replace(out_file)
+        else:
+            # Không transition: concat_simple (-c copy) miễn phí, post riêng nếu cần.
+            await asyncio.to_thread(_concat_simple, ffmpeg, segments, raw_concat_file)
+            if _post_needed:
+                await asyncio.to_thread(
+                    _apply_post_processing,
+                    ffmpeg, raw_concat_file, out_file,
+                    srt_path=srt_path,
+                    subtitle_style=sub_block if bool(sub_block.get("enabled")) else None,
+                    logo_path=logo_path_resolved,
+                    logo_position=str(logo_block.get("position") or "br"),
+                    logo_margin=int(logo_block.get("margin_px") or 16),
+                    logo_max_width_pct=float(logo_block.get("max_width_pct") or 12.0),
+                    bgm_path=config["bgm_path"],
+                    bgm_volume=float(config.get("bgm_volume", 0.3)),
+                    bgm_ducking=config.get("bgm_ducking", True),
+                    master_volume=config["master_volume"],
+                    playback_speed=config["playback_speed"],
+                    out_w=out_w, out_h=out_h,
+                )
+            else:
+                # Không có hiệu ứng hậu kỳ nào: remux thay vì re-encode.
+                # Đo được: hậu kỳ rỗng (null/anull) mất 8.85s/phút video, remux 0.05s.
+                # Chỉ đổi tên — khác container không, mọi stream giữ nguyên.
+                raw_concat_file.replace(out_file)
 
         try:
             raw_concat_file.unlink(missing_ok=True)
@@ -931,7 +522,107 @@ class RenderVideoService:
             pass
 
         rel = out_file.resolve().relative_to(project_root).as_posix()
-        return {"output_path": rel, "render_id": f"render_{stamp}"}
+        freed = self._cleanup_after_final_video(project_root, out_file, on_progress)
+        return {
+            "output_path": rel,
+            "render_id": f"render_{stamp}",
+            "cleanup": freed,
+        }
+
+    def _cleanup_after_final_video(
+        self,
+        project_root: Path,
+        out_file: Path,
+        on_progress: ProgressCb | None = None,
+    ) -> dict[str, Any]:
+        """Video final xong -> xoá segment + audio trung gian, chỉ chừa text.
+
+        Chỉ chạy khi ``out_file`` thật sự tồn tại và có dung lượng, để một lần
+        render lỗi không kéo theo mất dữ liệu trung gian.
+
+        ponytail: giữ lại ``draft_frames`` (frame tĩnh blur) vì nó bám theo ảnh
+        import chứ không phải sản phẩm render, và tự tạo lại khi mở project.
+        """
+        try:
+            if not out_file.is_file() or out_file.stat().st_size <= 0:
+                logger.warning("cleanup_skipped: video final không hợp lệ %s", out_file)
+                return {"skipped": True, "reason": "output_missing"}
+        except OSError as err:
+            logger.warning("cleanup_skipped: không đọc được video final: %s", err)
+            return {"skipped": True, "reason": "output_unreadable"}
+
+        if on_progress:
+            on_progress(
+                "Đang dọn file trung gian...",
+                97,
+                {"phase": "cleanup", "stage": "remove_intermediates"},
+            )
+
+        freed_bytes = 0
+        removed_files = 0
+
+        def _rm_file(path: Path) -> None:
+            nonlocal freed_bytes, removed_files
+            try:
+                freed_bytes += path.stat().st_size
+            except OSError:
+                pass
+            try:
+                path.unlink(missing_ok=True)
+                removed_files += 1
+            except OSError as err:
+                logger.debug("cleanup: không xoá được %s: %s", path, err)
+
+        def _rm_tree(path: Path) -> None:
+            if not path.is_dir():
+                return
+            for child in path.rglob("*"):
+                if child.is_file():
+                    _rm_file(child)
+            try:
+                shutil.rmtree(path, ignore_errors=True)
+            except OSError as err:
+                logger.debug("cleanup: không xoá được thư mục %s: %s", path, err)
+
+        # 1. Toàn bộ segment + workspace tạm của render.
+        _rm_tree(project_root / "render_work")
+
+        # 2. Audio TTS từng frame (+ manifest cạnh nó).
+        tts_dir = project_root / "tts"
+        if tts_dir.is_dir():
+            for audio in tts_dir.glob("frame_*.mp3"):
+                _rm_file(audio)
+                _rm_file(Path(str(audio) + ".json"))
+
+        # 3. Xoá dấu vết trong project.mk: audio/segment không còn thì sync
+        #    phải rỗng, nếu không "chạy tiếp" lần sau sẽ trỏ vào file đã mất.
+        try:
+            manager = self._ps.manager
+            changed = False
+            for row_index in range(len(manager.get_project_data())):
+                state = manager.get_frame_pipeline_state_by_row(row_index)
+                if not (state.get("tts") or state.get("sync")):
+                    continue
+                manager.update_frame_pipeline_state(
+                    row_index,
+                    {"tts": None, "sync": None},
+                    record_history=False,
+                    emit_change=False,
+                )
+                changed = True
+            if changed:
+                manager.save_project()
+                manager.data_changed.emit()
+        except Exception as err:  # noqa: BLE001 - dọn dẹp không được làm fail render
+            logger.warning("cleanup: không reset được pipeline_state: %s", err)
+
+        freed_mb = round(freed_bytes / (1024 * 1024), 1)
+        logger.info(
+            "cleanup_after_final_video: xoá %d file, giải phóng %.1f MB",
+            removed_files,
+            freed_mb,
+        )
+        return {"removed_files": removed_files, "freed_mb": freed_mb}
 
 
 

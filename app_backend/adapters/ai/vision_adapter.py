@@ -172,7 +172,9 @@ class OpenAICompatibleVisionAdapter(VisionModelPort):
             actions=[str(x) for x in (data.get("actions") or [])],
             scene=str(data.get("scene") or ""),
             ocr_text=str(data.get("ocr_text") or ""),
-            speech_and_narration=str(data.get("speech_and_narration") or data.get("ocr_text") or ""),
+            speech_and_narration=str(
+                data.get("speech_and_narration") or data.get("ocr_text") or ""
+            ),
             detailed_scene_events=str(data.get("detailed_scene_events") or data.get("scene") or ""),
             caption=str(data.get("caption") or ""),
             reasoning_short=str(data.get("reasoning_short") or ""),

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from dataclasses import asdict
 from typing import Any, Callable
@@ -9,21 +10,15 @@ from app_backend.narration.ai.call_profile import CallProfile
 from app_backend.narration.ai.router import ChatRouter
 from app_backend.narration.chapter_context import ChapterContext
 from app_backend.narration.character_bible import CharacterBible
-from app_backend.narration.models import (
-    FrameRef,
-    FrameResult,
-    Evidence,
-    LogicOutput,
-    WriterOutput
-)
-from app_backend.narration.vision_stream import VisionAnalyzer
 from app_backend.narration.logic_agent import LogicAgent
-from app_backend.narration.writer_agent import WriterAgent
+from app_backend.narration.models import Evidence, FrameRef, FrameResult, LogicOutput, WriterOutput
 from app_backend.narration.qc_repair_agent import QCRepairAgent
+from app_backend.narration.vision_stream import VisionAnalyzer
 from app_backend.narration.visual_history import (
     load_visual_history_by_budget,
     truncate_visual_history,
 )
+from app_backend.narration.writer_agent import WriterAgent
 
 logger = logging.getLogger("MKStudio.Narration.Pipeline")
 
@@ -133,9 +128,15 @@ class NarrationPipeline:
             character_bible=self._bible,
             chapter_context=chapter_context,
         )
-        logic_agent = LogicAgent(router=self._router, profile=logic_profile, character_bible=self._bible)
-        writer_agent = WriterAgent(router=self._router, profile=writer_profile, character_bible=self._bible)
-        qc_repair_agent = QCRepairAgent(router=self._router, qc_profile=critic_profile, repair_profile=repair_profile)
+        logic_agent = LogicAgent(
+            router=self._router, profile=logic_profile, character_bible=self._bible
+        )
+        writer_agent = WriterAgent(
+            router=self._router, profile=writer_profile, character_bible=self._bible
+        )
+        qc_repair_agent = QCRepairAgent(
+            router=self._router, qc_profile=critic_profile, repair_profile=repair_profile
+        )
 
         # 3. Trạng thái Runtime (Rolling Context)
         recent_events: list[str] = []
@@ -146,16 +147,29 @@ class NarrationPipeline:
         frames_processed = 0
 
         # Helper lưu OCR và Result
+        # ponytail: ocr_raw_typed stripped from SSE payload — too fat for EventSource
         def _publish_frame_result(result_obj: FrameResult, message: str) -> None:
             if persist_callback:
                 persist_callback(result_obj)
             if on_progress:
                 completed = len(results)
-                on_progress(message, int(completed / total * 100), {
-                    "phase": "text", "frame_index": result_obj.frame_index,
-                    "completed": completed, "total_frames": total,
-                    "frame_result": asdict(result_obj),
-                })
+                slim = {
+                    "frame_index": result_obj.frame_index,
+                    "narration_text": result_obj.narration_text,
+                }
+                if result_obj.error:
+                    slim["error"] = result_obj.error
+                on_progress(
+                    message,
+                    int(completed / total * 100),
+                    {
+                        "phase": "text",
+                        "frame_index": result_obj.frame_index,
+                        "completed": completed,
+                        "total_frames": total,
+                        "frame_result": slim,
+                    },
+                )
 
         def _save_ocr_and_result(ev: Evidence, writer_out: WriterOutput):
             speaker_id = _resolve_speaker(ev, logic_out)
@@ -188,25 +202,49 @@ class NarrationPipeline:
         MAX_RECENT_CHARS = 5000
         VISION_BATCH = 3
 
-        # ── Pre-batch: Vision 3 frame trước ──────────────────────
+        # ── Vision cache rolling batch ──────────────────────────
         vision_cache: dict[int, Evidence] = {}
+        next_cache_start = VISION_BATCH
+        _refill_tasks: list[asyncio.Task] = []  # track for cleanup
+
+        def _needs_cache_refill() -> bool:
+            return len(vision_cache) <= 1 and next_cache_start < len(frames)
+
+        async def _refill_vision_cache() -> None:
+            nonlocal next_cache_start
+            end = min(next_cache_start + VISION_BATCH, len(frames))
+            batch = frames[next_cache_start:end]
+            if not batch:
+                return
+            evs = await vision_analyzer.analyze_batch(batch)
+            for f_ref, ev in zip(batch, evs):
+                if ev and not ev.extraction_failed:
+                    vision_cache[f_ref.index] = ev
+            next_cache_start = end
+
+        # Pre-batch 3 frame đầu
         if len(frames) >= VISION_BATCH:
             batch = frames[:VISION_BATCH]
             evs = await vision_analyzer.analyze_batch(batch)
             for f_ref, ev in zip(batch, evs):
                 if ev and not ev.extraction_failed:
                     vision_cache[f_ref.index] = ev
+            next_cache_start = VISION_BATCH
 
         # Per-frame loop: Vision -> Logic -> Writer + context update
         for frame in frames:
             if cancel_check and cancel_check():
                 break
 
-            # TRẠM 1: Vision — ưu tiên cache (đã batch 3 trước)
+            # TRẠM 1: Vision — ưu tiên cache
             ev = vision_cache.pop(frame.index, None)
             if not ev:
                 evs = await vision_analyzer.analyze_batch([frame])
                 ev = evs[0] if evs else None
+            elif _needs_cache_refill():
+                # Cache hit & sắp hết → batch tiếp background
+                t = asyncio.ensure_future(_refill_vision_cache())
+                _refill_tasks.append(t)
             if ev and ev.extraction_failed:
                 logger.warning("pipeline.vision_retry frame=%s", frame.index)
                 await asyncio.sleep(1)
@@ -238,12 +276,16 @@ class NarrationPipeline:
                 if ocr_texts:
                     self._bible.try_unlock_from_ocr(ocr_texts, ev.frame_index)
 
+            # Preview frames từ vision_cache (trạm 1 đã phân tích trước)
+            preview_ev = sorted(vision_cache.values(), key=lambda x: x.frame_index)
+
             # TRẠM 2: Logic
             logic_out = await logic_agent.analyze(
                 evidence=ev,
                 image_path=frame.image_path,
                 chapter_context=chapter_context,
                 recent_events=recent_events,
+                preview_evidences=preview_ev,
             )
 
             # ── Fix speaker_id từ character_resolutions ──────────────
@@ -251,8 +293,11 @@ class NarrationPipeline:
             # Dùng character_resolutions (temp_id → Bible ID) để gán đúng speaker cho ocr_typed
             # và cập nhật characters_visible (resolve unknown → đúng ID).
             if logic_out and logic_out.character_resolutions:
-                res_map = {r.temp_id.lower(): r.resolved_character_id for r in logic_out.character_resolutions
-                          if r.resolved_character_id and not r.resolved_character_id.startswith("unknown")}
+                res_map = {
+                    r.temp_id.lower(): r.resolved_character_id
+                    for r in logic_out.character_resolutions
+                    if r.resolved_character_id and not r.resolved_character_id.startswith("unknown")
+                }
                 if res_map:
                     for ocr in ev.ocr_typed:
                         raw = str(ocr.get("speaker_id", "") or "").strip().lower()
@@ -267,7 +312,9 @@ class NarrationPipeline:
                 try:
                     save_fn = getattr(self._project_service, "save_generated_frame_ocr", None)
                     if callable(save_fn):
-                        must_includes = [t.translated_vi for t in logic_out.ocr_translations if t.must_include]
+                        must_includes = [
+                            t.translated_vi for t in logic_out.ocr_translations if t.must_include
+                        ]
                         if must_includes:
                             save_fn(ev.frame_index, "\\n".join(must_includes))
                 except Exception as exc:
@@ -304,7 +351,20 @@ class NarrationPipeline:
                 prev_narration=prev_narration,
                 recent_events=recent_events,
                 bible=self._bible,
+                preview_evidences=preview_ev,
             )
+            # Self-review: dọn leaked ID, CJK, chưa unlock, "Người này"
+            if writer_out.tts_script:
+                from app_backend.narration.reviewer import self_review_text
+
+                writer_out = dataclasses.replace(
+                    writer_out,
+                    tts_script=self_review_text(
+                        text=writer_out.tts_script,
+                        bible=self._bible,
+                        characters_visible=ev.characters_visible,
+                    ),
+                )
             prev_narration = writer_out.tts_script
             chapter_context.add_narration(prev_narration)
 
@@ -341,6 +401,20 @@ class NarrationPipeline:
                             new_script = repair_out.repaired_scripts.get(ev_b.frame_index)
                             if new_script:
                                 w_out_b.tts_script = new_script
+                                # Cập nhật lại FrameResult + persist sau repair
+                                for i, r in enumerate(results):
+                                    if r.frame_index == ev_b.frame_index:
+                                        results[i] = dataclasses.replace(
+                                            r, narration_text=new_script
+                                        )
+                                        if persist_callback:
+                                            persist_callback(results[i])
+                                        break
                 qc_batch.clear()
+
+        # Cancel orphan cache refills — no point consuming RAM after pipeline ends
+        for t in _refill_tasks:
+            if not t.done():
+                t.cancel()
 
         return results

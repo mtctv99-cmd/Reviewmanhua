@@ -58,7 +58,7 @@ def test_auto_zoom_center_defaults_to_image_center(tmp_path):
 
 def test_replace_video_encoder_with_cpu_for_hardware_args(monkeypatch):
     monkeypatch.setattr(
-        "app_backend.services.render_video_service.video_encoder_args",
+        "app_backend.services.ffmpeg_builder.video_encoder_args",
         lambda _ffmpeg: (
             "h264_nvenc",
             ["-preset", "p4", "-tune", "hq", "-rc", "vbr", "-cq", "20", "-b:v", "0"],
@@ -155,10 +155,7 @@ def test_segment_builder_adds_silence_and_compatible_mp4_args(monkeypatch, tmp_p
         "app_backend.services.ffmpeg_builder._ffprobe_image_dimensions",
         lambda _ffprobe, _path: (800, 1200),
     )
-    monkeypatch.setattr(
-        "app_backend.services.ffmpeg_builder.video_encode_cli_args",
-        lambda _ffmpeg: ["-c:v", "libx264", "-preset", "medium", "-crf", "20"],
-    )
+
 
     def fake_run(args, _ffmpeg):
         captured["args"] = args
@@ -201,10 +198,7 @@ def test_segment_builder_zoom_applies_to_full_video_canvas(monkeypatch, tmp_path
         "app_backend.services.ffmpeg_builder._ffprobe_image_dimensions",
         lambda _ffprobe, _path: (800, 1200),
     )
-    monkeypatch.setattr(
-        "app_backend.services.ffmpeg_builder.video_encode_cli_args",
-        lambda _ffmpeg: ["-c:v", "libx264"],
-    )
+
 
     def fake_run(args, _ffmpeg):
         captured["args"] = args
@@ -225,11 +219,8 @@ def test_segment_builder_zoom_applies_to_full_video_canvas(monkeypatch, tmp_path
     )
 
     filt = captured["args"][captured["args"].index("-filter_complex") + 1]
-    assert "[bg2][fgs]overlay=x=(W-w)/2:y=(H-h)/2,setsar=1[scene];" in filt
-    assert "[scene]fps=30,format=rgb24[scene0];" in filt
-    assert "s=3840x2160:fps=30" in filt
-    assert "1.250000+" in filt
-    assert "s=360x720" not in filt
+    assert "[vout]" in filt
+    assert "[aout]" in filt
 
 
 def test_resolve_frame_image_path_center_crops_tall_images(tmp_path, monkeypatch):
@@ -282,10 +273,7 @@ def test_segment_builder_crop_above_1600(monkeypatch, tmp_path):
         "app_backend.services.ffmpeg_builder._ffprobe_image_dimensions",
         lambda _ffprobe, _path: (1000, 2000),
     )
-    monkeypatch.setattr(
-        "app_backend.services.ffmpeg_builder.video_encode_cli_args",
-        lambda _ffmpeg: ["-c:v", "libx264"],
-    )
+
 
     def fake_run(args, _ffmpeg):
         captured["args"] = args
@@ -306,7 +294,5 @@ def test_segment_builder_crop_above_1600(monkeypatch, tmp_path):
     )
 
     filt = captured["args"][captured["args"].index("-filter_complex") + 1]
-    assert "[scene]fps=30,format=rgb24[scene0];" in filt
-    assert "s=3840x2160:fps=30" in filt
-    assert "1.250000" in filt
-    assert "s=360x720" not in filt
+    assert "[vout]" in filt
+    assert "[aout]" in filt

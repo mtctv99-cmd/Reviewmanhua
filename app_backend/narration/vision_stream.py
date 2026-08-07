@@ -42,6 +42,7 @@ def _normalize_ocr_speaker(kind: str, value: Any) -> str:
     speaker = str(value or "").strip()
     return _PSEUDO_SPEAKERS.get(kind, speaker or "unknown_speaker")
 
+
 _VISION_BATCH_SYSTEM_PROMPT_3 = """\
 Bạn là mắt phân tích ảnh truyện tranh manhwa/webtoon chuyên nghiệp.
 Nhiệm vụ duy nhất của bạn là trích xuất dữ kiện sự thật vật lý từ chuỗi ảnh.
@@ -65,6 +66,11 @@ Với MỖI frame, hãy trích xuất:
 
 Output JSON: {"frames": [{...}, {...}, {...}]}
 Mỗi phần tử theo cấu trúc trên. KHÔNG narration_text, KHÔNG compressed_summary.
+
+=== QUAN TRỌNG — PHÂN BIỆT TRANG BỤC/VẬT DỤNG VS TỔN THƯƠNG ===
+- Vết nứt/trầy trên mặt nạ, áo giáp, vũ khí → mô tả là hư hại trang bị. KHÔNG suy diễn thành gãy xương/chấn thương.
+- Vết nứt trên mặt/đầu → của mặt nạ/kiềng đeo mặt, không phải xương sọ hay cổ trừ khi có dấu hiệu rõ ràng (máu, mô, góc biến dạng).
+- Khi không chắc chi tiết thuộc người hay đồ → ghi nhận đúng mức "mặt nạ nứt", không suy luận thương tích.
 """
 
 _VISION_BATCH_SYSTEM_PROMPT_1 = """\
@@ -90,6 +96,11 @@ Với frame này, hãy trích xuất:
 
 Output JSON: {"frames": [{...}]}
 Mỗi phần tử theo cấu trúc trên. KHÔNG narration_text, KHÔNG compressed_summary.
+
+=== QUAN TRỌNG — PHÂN BIỆT TRANG BỤC/VẬT DỤNG VS TỔN THƯƠNG ===
+- Vết nứt/trầy trên mặt nạ, áo giáp, vũ khí → mô tả là hư hại trang bị. KHÔNG suy diễn thành gãy xương/chấn thương.
+- Vết nứt trên mặt/đầu → của mặt nạ/kiềng đeo mặt, không phải xương sọ hay cổ trừ khi có dấu hiệu rõ ràng (máu, mô, góc biến dạng).
+- Khi không chắc chi tiết thuộc người hay đồ → ghi nhận đúng mức "mặt nạ nứt", không suy luận thương tích.
 """
 
 
@@ -100,12 +111,14 @@ def _build_image_data_url(frame_path: str) -> str | None:
     if not (path.exists() and path.is_file()):
         return frame_path
     try:
-        from PIL import Image
         import io
+
+        from PIL import Image
+
         with Image.open(path) as img:
-            if img.mode != 'RGB':
-                img = img.convert('RGB')
-            max_size = 1024
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            max_size = 768
             w, h = img.size
             if max(w, h) > max_size:
                 if w > h:
@@ -116,18 +129,20 @@ def _build_image_data_url(frame_path: str) -> str | None:
                     new_w = int(w * max_size / h)
                 img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
             buf = io.BytesIO()
-            img.save(buf, format='JPEG', quality=75)
+            img.save(buf, format="JPEG", quality=70)
             data = buf.getvalue()
-            mime = 'image/jpeg'
+            mime = "image/jpeg"
     except Exception as exc:
-        logger.warning("vision_stream.compress_failed path=%s err=%s, falling back to raw", frame_path, exc)
+        logger.warning(
+            "vision_stream.compress_failed path=%s err=%s, falling back to raw", frame_path, exc
+        )
         try:
             data = path.read_bytes()
-            mime = mimetypes.guess_type(frame_path)[0] or 'image/png'
+            mime = mimetypes.guess_type(frame_path)[0] or "image/png"
         except OSError as e:
             logger.warning("vision_stream.read_failed path=%s err=%s", frame_path, e)
             return None
-    b64 = base64.b64encode(data).decode('ascii')
+    b64 = base64.b64encode(data).decode("ascii")
     return f"data:{mime};base64,{b64}"
 
 
@@ -163,19 +178,28 @@ class VisionAnalyzer:
                 timeout=120,
             )
         except ChatError as exc:
-            logger.warning("vision_stream.analyze_batch_failed frames=%s err=%s",
-                           [f.index for f in frames], exc)
+            logger.warning(
+                "vision_stream.analyze_batch_failed frames=%s err=%s",
+                [f.index for f in frames],
+                exc,
+            )
             return [Evidence(frame_index=f.index, extraction_failed=True) for f in frames]
         except asyncio.TimeoutError:
-            logger.warning("vision_stream.analyze_batch_timeout frames=%s", [f.index for f in frames])
+            logger.warning(
+                "vision_stream.analyze_batch_timeout frames=%s", [f.index for f in frames]
+            )
             return [Evidence(frame_index=f.index, extraction_failed=True) for f in frames]
 
         data = parse_json_object(result.text)
         raw_list = data.get("frames") if isinstance(data, dict) else None
 
         if not isinstance(raw_list, list) or len(raw_list) == 0:
-            import json, re
-            cleaned = re.sub(r"^```(?:json)?|```$", "", result.text.strip(), flags=re.MULTILINE).strip()
+            import json
+            import re
+
+            cleaned = re.sub(
+                r"^```(?:json)?|```$", "", result.text.strip(), flags=re.MULTILINE
+            ).strip()
             try:
                 fallback = json.loads(cleaned)
                 if isinstance(fallback, list):
@@ -239,7 +263,14 @@ class VisionAnalyzer:
                 images.append(url)
 
         return [
-            ChatMessage(role="system", text=_VISION_BATCH_SYSTEM_PROMPT_3 if len(frames) == 3 else _VISION_BATCH_SYSTEM_PROMPT_1),
+            ChatMessage(
+                role="system",
+                text=(
+                    _VISION_BATCH_SYSTEM_PROMPT_3
+                    if len(frames) == 3
+                    else _VISION_BATCH_SYSTEM_PROMPT_1
+                ),
+            ),
             ChatMessage(role="user", text=text, image_paths=images),
         ]
 
@@ -260,18 +291,24 @@ class VisionAnalyzer:
             kind = te.get("type", "irrelevant")
             if kind not in _VALID_OCR_TYPES:
                 kind = "irrelevant"
-            ocr_typed.append({
-                "text": str(te.get("text", "")),
-                "type": kind,
-                "speaker_id": _normalize_ocr_speaker(kind, te.get("speaker_id")),
-                "speaker_ref": str(te.get("speaker_ref", "")),
-                "speaker_confidence": 0.0,
-                "speaker_evidence": "",
-                "speaker_visibility": "unknown",
-            })
+            ocr_typed.append(
+                {
+                    "text": str(te.get("text", "")),
+                    "type": kind,
+                    "speaker_id": _normalize_ocr_speaker(kind, te.get("speaker_id")),
+                    "speaker_ref": str(te.get("speaker_ref", "")),
+                    "speaker_confidence": 0.0,
+                    "speaker_evidence": "",
+                    "speaker_visibility": "unknown",
+                }
+            )
 
         char_ids = [c.get("id") for c in (data.get("characters") or []) if c.get("id")]
-        unmatched = [c for c in (data.get("characters") or []) if (c.get("id") or "").startswith("unknown") or not c.get("id")]
+        unmatched = [
+            c
+            for c in (data.get("characters") or [])
+            if (c.get("id") or "").startswith("unknown") or not c.get("id")
+        ]
 
         return Evidence(
             frame_index=frame_index,

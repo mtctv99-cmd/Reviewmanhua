@@ -46,7 +46,6 @@ type QueueBatchRunOptions = {
   continueReview?: boolean;
   force?: boolean;
   startFrameIndex?: number;
-  renderAfterComplete?: boolean;
 };
 
 type QueueFullRenderOptions = {
@@ -63,7 +62,7 @@ export function selectRenderVideoEvent(
   trackedRenderJobId: string | null,
   polledEvent: JobEvent | null = null,
 ): JobEvent | null {
-  const isRenderJob = (event: JobEvent) => event.type === "render.video" || event.type === "render.full";
+  const isRenderJob = (event: JobEvent) => event.type === "render.full";
   const pollEvent =
     polledEvent && isRenderJob(polledEvent) &&
     (trackedRenderJobId === "__pending__" || polledEvent.id === trackedRenderJobId)
@@ -135,7 +134,6 @@ export function usePipelineJobs({
   const { events: jobEvents } = useEventStream();
   const renderToastJobIdRef = useRef<string | null>(null);
   const renderVideoJobIdRef = useRef<string | null>(null);
-  const autoRenderAfterBatchJobIdRef = useRef<string | null>(null);
   const pipelineFrameRefreshTimerRef = useRef<number | null>(null);
   const lastPipelineFrameRefreshAtRef = useRef(0);
   const batchCompletedToastIdRef = useRef<string | null>(null);
@@ -301,69 +299,9 @@ export function usePipelineJobs({
     return !Number.isNaN(frameNumber) && frameNumber > 0 ? frameNumber - 1 : null;
   }, []);
 
-  const canRenderVideo = useMemo(
-    () =>
-      frames.some((frame) => {
-        const hasText = (frame.text ?? "").trim().length > 0;
-        const hasMedia = Boolean((frame.image ?? "").trim()) || Boolean((frame.video_reup ?? "").trim());
-        return hasText && hasMedia;
-      }),
-    [frames],
-  );
   const hasAnyFrameText = useMemo(() => frames.some((frame) => (frame.text ?? "").trim().length > 0), [frames]);
   const continueReviewStartIndex = useMemo(() => findContinueReviewStartIndex(frames), [frames]);
   const generatorBusy = activeJobId !== null || jobLaunchPending;
-  const enqueueRenderVideo = useCallback(async (options?: {
-    skipBusyCheck?: boolean;
-    skipClientCanRenderCheck?: boolean;
-    profile?: RenderProfile & { force_tts?: boolean };
-  }): Promise<boolean> => {
-    const skipBusyCheck = options?.skipBusyCheck ?? false;
-    const skipClientCanRenderCheck = options?.skipClientCanRenderCheck ?? false;
-    if ((!skipBusyCheck && generatorBusy) || frames.length === 0) {
-      return false;
-    }
-    if (!skipClientCanRenderCheck && !canRenderVideo) {
-      return false;
-    }
-    setRenderVideoJob({ pct: 0, message: "Đang xếp hàng render…" });
-    renderVideoJobIdRef.current = "__pending__";
-    setStatusText("Đang xếp hàng render video…");
-    
-    // Tách riêng force_tts ra khỏi profile nếu có
-    const { force_tts, ...restProfile } = options?.profile ?? {};
-    
-    try {
-      const response = await fetchJson<ApiResponse<JobEvent>>("/pipeline/render-video", {
-        method: "POST",
-        body: JSON.stringify({ 
-            ...(Object.keys(restProfile).length > 0 ? { profile: restProfile } : {}),
-            force_tts: force_tts ?? false 
-        }),
-        timeout: NO_TIMEOUT,
-      });
-      const jobId = response.data?.id ?? null;
-      if (renderVideoJobIdRef.current === "__pending__") {
-        renderVideoJobIdRef.current = jobId;
-      }
-      setActiveJobId(jobId);
-      setStatusText("Đã xếp hàng render video (TTS + FFmpeg)…");
-      return true;
-    } catch (reason) {
-      renderVideoJobIdRef.current = null;
-      setRenderVideoJob(null);
-      setStatusText(reason instanceof Error ? reason.message : "Render video thất bại.");
-      return false;
-    }
-  }, [canRenderVideo, frames.length, generatorBusy, setStatusText]);
-
-  const handleRenderVideo = useCallback(
-    async (profile?: RenderProfile & { force_tts?: boolean }) => {
-      await enqueueRenderVideo(profile ? { profile } : undefined);
-    },
-    [enqueueRenderVideo],
-  );
-
   const queueFullRender = useCallback(async (options?: QueueFullRenderOptions) => {
     if (generatorBusy || jobLaunchPending || frames.length === 0) {
       return;
@@ -462,7 +400,6 @@ export function usePipelineJobs({
     const continueReview = options?.continueReview ?? false;
     const force = options?.force ?? !continueReview;
     const startFrameIndex = options?.startFrameIndex ?? 0;
-    const renderAfterComplete = options?.renderAfterComplete ?? false;
     const resumeStart = continueReview ? continueReviewStartIndex : startFrameIndex;
     const queuedLabel = continueReview ? "tiếp tục Run" : "Run";
     const queuedDoneLabel = continueReview ? "tiếp tục Run" : "Run";
@@ -492,7 +429,6 @@ export function usePipelineJobs({
       const jobId = response.data?.id ?? null;
       setActiveJobId(jobId);
       setActiveFrameRefreshJobId(jobId);
-      autoRenderAfterBatchJobIdRef.current = renderAfterComplete && jobId ? jobId : null;
       if (isFullRerunFromStart) {
         clearAllFrameDrafts();
         setFrames((current) =>
@@ -516,15 +452,8 @@ export function usePipelineJobs({
       }
       setCurrentProcessingFrameIndex(resumeStart ?? 0);
       setTotalProcessingFrames(frames.length);
-      setStatusText(
-        renderAfterComplete
-          ? `Đã xếp hàng ${queuedDoneLabel}; xong sẽ tự render video.`
-          : `Đã xếp hàng ${queuedDoneLabel}.`,
-      );
+      setStatusText(`Đã xếp hàng ${queuedDoneLabel}.`);
     } catch (reason) {
-      if (renderAfterComplete) {
-        autoRenderAfterBatchJobIdRef.current = null;
-      }
       setFocusedProcessingFrame(null);
       setCurrentProcessingFrameIndex(null);
       setTotalProcessingFrames(0);
@@ -797,17 +726,6 @@ export function usePipelineJobs({
       trackedJobEvent.status === "cancelled";
 
     if (isTerminal) {
-      const shouldAutoRenderAfterBatch =
-        trackedJobEvent.type === "pipeline.run-batch" &&
-        trackedJobEvent.status === "completed" &&
-        autoRenderAfterBatchJobIdRef.current === trackedJobEvent.id;
-      if (
-        trackedJobEvent.type === "pipeline.run-batch" &&
-        trackedJobEvent.status !== "completed" &&
-        autoRenderAfterBatchJobIdRef.current === trackedJobEvent.id
-      ) {
-        autoRenderAfterBatchJobIdRef.current = null;
-      }
       const isBatchLike =
         trackedJobEvent.type === "pipeline.run-frame" ||
         trackedJobEvent.type === "pipeline.run-batch" ||
@@ -843,17 +761,6 @@ export function usePipelineJobs({
       setAvgFrameTime(0);
       completedFramesRef.current = 0;
       void fetchErrorFrameCount();
-
-      if (shouldAutoRenderAfterBatch) {
-        autoRenderAfterBatchJobIdRef.current = null;
-        setStatusText("Batch đã xong, đang chuẩn bị render video…");
-        window.setTimeout(() => {
-          void enqueueRenderVideo({
-            skipBusyCheck: true,
-            skipClientCanRenderCheck: true,
-          });
-        }, 700);
-      }
     }
   }, [
     activeJobId,
@@ -861,7 +768,6 @@ export function usePipelineJobs({
     applyProgressFrameResultLocally,
     applyJobResultLocally,
     buildJobStatusMessage,
-    enqueueRenderVideo,
     extractJobFocusFrame,
     fetchErrorFrameCount,
     jobEvents,
@@ -884,7 +790,6 @@ export function usePipelineJobs({
     renderToastJobIdRef.current = null;
     batchCompletedToastIdRef.current = null;
     renderVideoJobIdRef.current = null;
-    autoRenderAfterBatchJobIdRef.current = null;
   }, [clearPipelineFrameRefreshTimer]);
 
   return {
@@ -898,7 +803,6 @@ export function usePipelineJobs({
     setRenderVideoJob,
     renderVideoJobIdRef,
     generatorBusy,
-    canRenderVideo,
     hasAnyFrameText,
     continueReviewStartIndex,
     currentProcessingFrameIndex,
@@ -906,7 +810,6 @@ export function usePipelineJobs({
     pipelineStage,
     avgFrameTime,
     batchStartTime,
-    handleRenderVideo,
     queueFullRender,
     handleCancelActiveJob,
     handleRunFrame,

@@ -218,7 +218,6 @@ def test_ai_settings_test_skips_extra_api_roles_after_provider_block(monkeypatch
 
     assert api_role_calls == []
     assert response.data["roles"]["embedding"]["skipped"] is True
-    
 
 
 def test_ai_settings_test_skips_extra_api_roles_after_unsupported_model_400(monkeypatch):
@@ -286,7 +285,7 @@ def test_ai_settings_test_skips_extra_api_roles_after_unsupported_model_400(monk
 
     assert api_role_calls == []
     assert response.data["roles"]["embedding"]["skipped"] is True
-    
+
     assert response.data["all_ok"] is False
 
 

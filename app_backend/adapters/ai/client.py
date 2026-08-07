@@ -95,7 +95,9 @@ class OpenAICompatibleClient:
             if endpoint.endswith("/models"):
                 return _dedupe_keep_order(["/api/tags", "/v1/models", "/models"])
             if "chat/completions" in endpoint:
-                return _dedupe_keep_order(["/api/chat", "/v1/chat/completions", "/chat/completions"])
+                return _dedupe_keep_order(
+                    ["/api/chat", "/v1/chat/completions", "/chat/completions"]
+                )
             return [endpoint]
         if normalized_profile == TRANSPORT_PROFILE_GEMINI:
             if endpoint.endswith("/models"):
@@ -399,7 +401,9 @@ class OpenAICompatibleClient:
                     continue
                 methods = item.get("supportedGenerationMethods") or []
                 if isinstance(methods, list) and methods:
-                    if not any(str(method).lower().endswith("generatecontent") for method in methods):
+                    if not any(
+                        str(method).lower().endswith("generatecontent") for method in methods
+                    ):
                         continue
                 model_id = _strip_model_prefix(str(item.get("name") or "").strip())
                 if not model_id or model_id in seen:
@@ -427,7 +431,9 @@ class OpenAICompatibleClient:
             for item in data:
                 if not isinstance(item, dict):
                     continue
-                model_id = str(item.get("name") or item.get("model") or item.get("id") or "").strip()
+                model_id = str(
+                    item.get("name") or item.get("model") or item.get("id") or ""
+                ).strip()
                 if not model_id or model_id in seen:
                     continue
                 seen.add(model_id)
@@ -500,7 +506,9 @@ class OpenAICompatibleClient:
             payload = _ensure_json_mode_message_hint(payload)
         model_name = str(payload.get("model") or "").strip()
         if "chat/completions" not in ep:
-            return self._post_json_openai_compatible(endpoint, payload, model_name, extra_headers=extra_headers)
+            return self._post_json_openai_compatible(
+                endpoint, payload, model_name, extra_headers=extra_headers
+            )
         last_error: Exception | None = None
         for profile in self._transport_candidates():
             try:
@@ -508,7 +516,9 @@ class OpenAICompatibleClient:
                     return self._post_json_gemini_native(payload, model_name)
                 if profile == TRANSPORT_PROFILE_OLLAMA:
                     return self._post_json_ollama_chat(payload, model_name)
-                return self._post_json_openai_compatible(endpoint, payload, model_name, extra_headers=extra_headers)
+                return self._post_json_openai_compatible(
+                    endpoint, payload, model_name, extra_headers=extra_headers
+                )
             except Exception as exc:
                 last_error = exc
                 if self.transport_profile != TRANSPORT_PROFILE_AUTO:
@@ -518,7 +528,12 @@ class OpenAICompatibleClient:
                         raise
                     if str(exc.error_code or "").startswith("http_"):
                         raise
-                    if exc.error_code in {"invalid_json", "empty_choices", "empty_content", "agent_tool_failed"}:
+                    if exc.error_code in {
+                        "invalid_json",
+                        "empty_choices",
+                        "empty_content",
+                        "agent_tool_failed",
+                    }:
                         raise
                 continue
         if isinstance(last_error, AIProviderError):
@@ -638,7 +653,13 @@ def _parse_sse_openai_chat_completion(body: str) -> dict[str, Any] | None:
         return None
     joined = "".join(parts)
     out: dict[str, Any] = {
-        "choices": [{"index": 0, "message": {"role": "assistant", "content": joined}, "finish_reason": "stop"}]
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": joined},
+                "finish_reason": "stop",
+            }
+        ]
     }
     if model_id:
         out["model"] = model_id
@@ -664,7 +685,15 @@ def _gemini_style_to_openai_chat(value: dict[str, Any]) -> dict[str, Any] | None
     if not texts:
         return None
     joined = "\n".join(texts)
-    return {"choices": [{"index": 0, "message": {"role": "assistant", "content": joined}, "finish_reason": "stop"}]}
+    return {
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": joined},
+                "finish_reason": "stop",
+            }
+        ]
+    }
 
 
 def _anthropic_envelope_to_openai_chat(value: dict[str, Any]) -> dict[str, Any] | None:
@@ -673,7 +702,11 @@ def _anthropic_envelope_to_openai_chat(value: dict[str, Any]) -> dict[str, Any] 
     raw = value.get("content")
     if not isinstance(raw, list):
         return None
-    return {"choices": [{"index": 0, "message": {"role": "assistant", "content": raw}, "finish_reason": "stop"}]}
+    return {
+        "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": raw}, "finish_reason": "stop"}
+        ]
+    }
 
 
 def _ollama_envelope_to_openai_chat(value: dict[str, Any]) -> dict[str, Any] | None:
@@ -682,7 +715,16 @@ def _ollama_envelope_to_openai_chat(value: dict[str, Any]) -> dict[str, Any] | N
         content = msg.get("content")
         if isinstance(content, str):
             out: dict[str, Any] = {
-                "choices": [{"index": 0, "message": {"role": str(msg.get("role") or "assistant"), "content": content}, "finish_reason": "stop" if value.get("done") else "max_tokens"}]
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": str(msg.get("role") or "assistant"),
+                            "content": content,
+                        },
+                        "finish_reason": "stop" if value.get("done") else "max_tokens",
+                    }
+                ]
             }
             if isinstance(value.get("model"), str):
                 out["model"] = value["model"]
@@ -692,14 +734,31 @@ def _ollama_envelope_to_openai_chat(value: dict[str, Any]) -> dict[str, Any] | N
         content = message.get("content")
         if isinstance(content, str) and content.strip():
             out = {
-                "choices": [{"index": 0, "message": {"role": str(message.get("role") or "assistant"), "content": content.strip()}, "finish_reason": "stop"}]
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": str(message.get("role") or "assistant"),
+                            "content": content.strip(),
+                        },
+                        "finish_reason": "stop",
+                    }
+                ]
             }
             if isinstance(value.get("model"), str):
                 out["model"] = value["model"]
             return out
     response_text = value.get("response")
     if isinstance(response_text, str) and response_text.strip():
-        return {"choices": [{"index": 0, "message": {"role": "assistant", "content": response_text.strip()}, "finish_reason": "stop"}]}
+        return {
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": response_text.strip()},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
     return None
 
 
@@ -757,7 +816,9 @@ def _coerce_http_body_to_openai_chat_dict(value: Any) -> dict[str, Any]:
         found = _find_openai_chat_completion_dict(value)
         if found is not None:
             return found
-    raise AIProviderError("Provider response must be a JSON object", error_code="invalid_json", retryable=False)
+    raise AIProviderError(
+        "Provider response must be a JSON object", error_code="invalid_json", retryable=False
+    )
 
 
 def _parse_first_json_value(text: str) -> Any:
@@ -832,7 +893,9 @@ def _parse_http_response_json_dict(resp: requests.Response) -> dict[str, Any]:
         value = value[0]
     if isinstance(value, dict):
         return value
-    raise AIProviderError("Provider response must be a JSON object", error_code="invalid_json", retryable=False)
+    raise AIProviderError(
+        "Provider response must be a JSON object", error_code="invalid_json", retryable=False
+    )
 
 
 def _parse_json_object_from_model_text(text: str) -> dict[str, Any]:
@@ -891,7 +954,9 @@ def _text_from_assistant_message(message: dict[str, Any]) -> str:
 def _first_content(payload: dict[str, Any]) -> str:
     choices = payload.get("choices") or []
     if not choices:
-        raise AIProviderError("No choices returned by provider", error_code="empty_choices", retryable=False)
+        raise AIProviderError(
+            "No choices returned by provider", error_code="empty_choices", retryable=False
+        )
     choice0 = choices[0] or {}
     for key in ("message", "delta"):
         msg = choice0.get(key)

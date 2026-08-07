@@ -818,6 +818,7 @@ export function EditorWorkspacePage({
         showBatchRunChoiceModal={showBatchRunChoiceModal}
         setShowBatchRunChoiceModal={setShowBatchRunChoiceModal}
         continueReviewStartIndex={continueReviewStartIndex}
+        hasAnyFrameText={hasAnyFrameText}
         queueBatchRun={queueBatchRun}
         queueFullRender={queueFullRender}
         handleCancelActiveJob={handleCancelActiveJob}

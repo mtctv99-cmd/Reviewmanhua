@@ -415,13 +415,22 @@ class TtsService:
         )
         if manifest:
             if (
-                manifest.get("source_hash") != meta["source_hash"]
-                or manifest.get("settings_hash") != meta["settings_hash"]
+                manifest.get("source_hash") == meta["source_hash"]
+                and manifest.get("settings_hash") == meta["settings_hash"]
             ):
-                return None
-        else:
+                return manifest
+            # Manifest có nhưng hash không khớp — file audio vẫn hợp lệ (>128 bytes),
+            # giữ file hiện tại để tránh regenerate toàn bộ cho project lớn.
+            logger.warning(
+                "tts_reuse_mismatch frame=%s hash khong khop nhung file van hop le — keep existing",
+                row_index,
+            )
             meta["trusted_existing_file"] = True
-            meta["resume_reason"] = "audio_file_exists"
+            meta["resume_reason"] = "hash_mismatch_but_file_valid"
+            return meta
+        # File có sẵn nhưng chưa có manifest (legacy) → trust file, reuse.
+        meta["trusted_existing_file"] = True
+        meta["resume_reason"] = "audio_file_exists"
         return meta
 
     def _tts_up_to_date(self, row_index: int, txt: str, out_file: Path) -> bool:
@@ -536,7 +545,13 @@ class TtsService:
             await self._synth_omnivoice(text, temp_file, ref_audio, ref_text)
         else:
             raise ValueError("Engine không hỗ trợ.")
-        temp_file.replace(out_file)
+        try:
+            temp_file.replace(out_file)
+        except Exception:
+            import shutil
+
+            shutil.copy2(temp_file, out_file)
+            temp_file.unlink(missing_ok=True)
 
     async def _synth_selected_engine_with_retry(
         self,
@@ -602,7 +617,9 @@ class TtsService:
                     attempts,
                     exc,
                 )
-            out_file.with_name(f"{out_file.stem}.attempt{attempt}.tmp{out_file.suffix}").unlink(missing_ok=True)
+            out_file.with_name(f"{out_file.stem}.attempt{attempt}.tmp{out_file.suffix}").unlink(
+                missing_ok=True
+            )
             if attempt < attempts:
                 # Exponential backoff nhe: 1.5s, 3.0s, 4.5s
                 backoff_sec = attempt * 1.5
@@ -684,9 +701,14 @@ class TtsService:
         from app_backend.services.frame_sync import compute_frame_sync
 
         existing_meta = self._existing_tts_meta(
-            frame_index, txt, out_file, root=root,
-            engine=engine, voice_id=voice_id,
-            ref_audio=ref_audio, ref_text=ref_text_resolved,
+            frame_index,
+            txt,
+            out_file,
+            root=root,
+            engine=engine,
+            voice_id=voice_id,
+            ref_audio=ref_audio,
+            ref_text=ref_text_resolved,
         )
         if existing_meta is not None:
             self._set_frame_tts(frame_index, existing_meta)
@@ -698,8 +720,12 @@ class TtsService:
             }
 
         await self._synth_selected_engine_with_retry(
-            txt, engine, voice_id, out_file,
-            ref_audio=ref_audio, ref_text=ref_text_resolved,
+            txt,
+            engine,
+            voice_id,
+            out_file,
+            ref_audio=ref_audio,
+            ref_text=ref_text_resolved,
             frame_index=frame_index,
         )
 
@@ -708,9 +734,14 @@ class TtsService:
             self._apply_silence_padding(out_file, prosody)
 
         meta = self._build_frame_tts_meta(
-            frame_index, txt, out_file, root=root,
-            engine=engine, voice_id=voice_id,
-            ref_audio=ref_audio, ref_text=ref_text_resolved,
+            row_index=frame_index,
+            txt=txt,
+            out_file=out_file,
+            root=root,
+            engine=engine,
+            voice_id=voice_id,
+            ref_audio=ref_audio,
+            ref_text=ref_text_resolved,
         )
         self._write_manifest(out_file, meta)
         self._set_frame_tts(frame_index, meta)
@@ -830,6 +861,12 @@ class TtsService:
         skipped_count = 0
         metadata_changed = False
         total_frames = len(frames)
+        # ponytail: cache project data once — avoids O(n^2) normalize_row calls per frame
+        _cached_project_rows = (
+            self._ps.manager.get_project_data()
+            if hasattr(self._ps.manager, "get_project_data")
+            else None
+        )
         for frame in frames:
             if callable(cancel_check) and cancel_check():
                 raise asyncio.CancelledError()
@@ -872,30 +909,32 @@ class TtsService:
                 else None
             )
             if existing_meta is not None:
-                metadata_changed = self._set_frame_tts(idx, existing_meta) or metadata_changed
-                if hasattr(self._ps.manager, "get_project_data"):
-                    rows = self._ps.manager.get_project_data()
-                    if 0 <= idx < len(rows):
-                        _im, _vr, _tr, _te, _zin = rows[idx]
-                        new_sync = compute_frame_sync(
-                            text=str(
-                                _tr
-                                or (frame.get("pipeline_state") or {}).get("narration_text")
-                                or (frame.get("pipeline_state") or {}).get("caption")
-                                or ""
-                            ),
-                            image_path=_im,
-                            video_reup_path=_vr,
-                            pipeline_state=dict(
-                                frame.get("pipeline_state") or {}, tts=existing_meta
-                            ),
-                        )
-                        self._ps.manager.update_frame_pipeline_state(
-                            idx, {"sync": new_sync}, record_history=False, emit_change=False
-                        )
-                metadata_changed = (
-                    self._write_manifest_if_changed(out_file, existing_meta) or metadata_changed
-                )
+                current_tts_meta = (frame.get("pipeline_state") or {}).get("tts")
+                if current_tts_meta != existing_meta:
+                    metadata_changed = self._set_frame_tts(idx, existing_meta) or metadata_changed
+                    if _cached_project_rows is not None:
+                        rows = _cached_project_rows
+                        if 0 <= idx < len(rows):
+                            _im, _vr, _tr, _te, _zin = rows[idx]
+                            new_sync = compute_frame_sync(
+                                text=str(
+                                    _tr
+                                    or (frame.get("pipeline_state") or {}).get("narration_text")
+                                    or (frame.get("pipeline_state") or {}).get("caption")
+                                    or ""
+                                ),
+                                image_path=_im,
+                                video_reup_path=_vr,
+                                pipeline_state=dict(
+                                    frame.get("pipeline_state") or {}, tts=existing_meta
+                                ),
+                            )
+                            self._ps.manager.update_frame_pipeline_state(
+                                idx, {"sync": new_sync}, record_history=False, emit_change=False
+                            )
+                    metadata_changed = (
+                        self._write_manifest_if_changed(out_file, existing_meta) or metadata_changed
+                    )
                 reused_count += 1
                 res = {
                     "frame_index": idx,
@@ -905,21 +944,23 @@ class TtsService:
                 }
                 results.append(res)
                 yield res
-                self._emit_tts_progress(
-                    progress_callback,
-                    message=(
-                        f"TTS frame {idx + 1}/{total_frames}: đã có audio, bỏ qua "
-                        f"({reused_count} reuse)."
-                    ),
-                    pct=pct,
-                    frame_index=idx,
-                    total_frames=total_frames,
-                    reused_count=reused_count,
-                    generated_count=generated_count,
-                    skipped_count=skipped_count,
-                    action="reused",
-                    audio_path=existing_meta["audio_path"],
-                )
+                # Throttling log progress khi reuse: log theo bước hợp lý dựa vào tổng số frame
+                log_step = max(50, total_frames // 20)
+                if idx + 1 == total_frames or (idx + 1) % log_step == 0 or idx == 0:
+                    self._emit_tts_progress(
+                        progress_callback,
+                        message=(
+                            f"TTS ({reused_count}/{total_frames}): đã có audio, bỏ qua quét nhanh."
+                        ),
+                        pct=pct,
+                        frame_index=idx,
+                        total_frames=total_frames,
+                        reused_count=reused_count,
+                        generated_count=generated_count,
+                        skipped_count=skipped_count,
+                        action="reused",
+                        audio_path=existing_meta["audio_path"],
+                    )
                 continue
 
             base_detail = {
@@ -965,8 +1006,8 @@ class TtsService:
             )
             self._write_manifest(out_file, meta)
             self._set_frame_tts(idx, meta)
-            if hasattr(self._ps.manager, "get_project_data"):
-                rows = self._ps.manager.get_project_data()
+            if _cached_project_rows is not None:
+                rows = _cached_project_rows
                 if 0 <= idx < len(rows):
                     _im, _vr, _tr, _te, _zin = rows[idx]
                     new_sync = compute_frame_sync(

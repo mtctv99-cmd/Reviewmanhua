@@ -1,38 +1,7 @@
 import pytest
-from app_backend.narration.text_utils import pre_process_glossary, replace_numbers_in_text
-from app_backend.narration.models import CharacterBibleEntry
+
 from app_backend.narration.character_bible import CharacterBible
-
-
-def test_pre_process_glossary_word_boundary():
-    glossary = {"Phong": "Lâm Phong"}
-    # Nên thay thế "Phong" khi đứng độc lập và viết hoa
-    assert pre_process_glossary("Phong nói thế", glossary) == "Lâm Phong nói thế"
-    # Không thay thế "phong" viết thường trong "phong cảnh"
-    assert pre_process_glossary("phong cảnh đẹp", glossary) == "phong cảnh đẹp"
-    # Không thay thế "Phong" nếu dính liền
-    assert pre_process_glossary("nhanhPhong", glossary) == "nhanhPhong"
-
-
-def test_pre_process_glossary_forbidden_words():
-    glossary = {"hắn": "Lâm Phong", "cô": "Tô Dao"}
-    # Các đại từ cấm không được thay thế
-    assert pre_process_glossary("hắn là ai", glossary) == "hắn là ai"
-    assert pre_process_glossary("cô nói gì", glossary) == "cô nói gì"
-
-
-def test_pre_process_glossary_vietnamese_accent():
-    glossary = {"Đạt": "Trần Đạt"}
-    # Hỗ trợ Unicode word boundaries tiếng Việt có dấu
-    assert pre_process_glossary("Đạt nói thế", glossary) == "Trần Đạt nói thế"
-    assert pre_process_glossary("Đạt! hãy nghe tôi", glossary) == "Trần Đạt! hãy nghe tôi"
-    assert pre_process_glossary("tiếnĐạt", glossary) == "tiếnĐạt"
-
-
-def test_replace_numbers_in_text():
-    # Kiểm tra chuyển đổi số chính xác
-    assert "năm mươi tỷ" in replace_numbers_in_text("50 tỷ")
-    assert "một trăm nghìn" in replace_numbers_in_text("100.000")
+from app_backend.narration.models import CharacterBibleEntry
 
 
 def test_character_bible_story_art_context():

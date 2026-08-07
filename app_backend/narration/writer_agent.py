@@ -36,16 +36,67 @@ Nhiệm vụ của bạn là nhận Dữ kiện hình ảnh (Evidence) và Hư�
 9. Lời kể phải là **Recap YouTube**: Tự nhiên, gai góc, sắc bén, không dùng từ Gen Z sáo rỗng.
 10. KHÔNG tường thuật suông hành động khi frame có thoại. Phải lồng thoại vào câu kể. VD: "Hắn gầm lên: '..." thay vì "Hắn gầm lên giận dữ."
 
-	=== CHỐNG SPOIL: BÁM TEXT GỐC ===
-	11. NẾU frame CHỈ CÓ OCR type=narration/caption/system (KHÔNG có dialogue, KHÔNG có hành động phức tạp): BÁM SÁT nội dung text_export/OCR gốc. KHÔNG thêm địa điểm, KHÔNG thêm mô tả từ visual_event, KHÔNG spoil tình tiết chưa xảy ra.
-	12. NẾU OCR gốc CHỈ CÓ 1 CÂU NGẮN: narration phải chỉ 1 câu đó. KHÔNG thêm câu mở đầu, KHÔNG thêm tên nhân vật nếu OCR không có. "Hắn" là đủ.
-	13. Trung thành với TEXT_GỐC. So sánh độ dài narration vs text_export: nếu narration dài hơn 2x text_export là đang thêm tình tiết — phải cắt bỏ.
+	=== NHẤT QUÁN XƯNG HÔ VÀ KHÔNG SPOIL ===
+	11. DÙNG ĐÚNG 1 CÁCH GỌI CHO 1 NHÂN VẬT XUYÊN SUỐT: đọc `pronoun` + `display_name` trong Character Bible. Nếu Bible ghi "hắn" → dùng "hắn" mọi frame, KHÔNG xoay vòng "cậu ta/hắn ta/y/thanh niên". Nếu Bible ghi "thanh niên" → dùng "thanh niên". Duy trì 1 cách gọi cho mỗi nhân vật.
+	12. CẤM ký tự không TTS-được: `!!`, `???`, `!?` ở đầu câu, icon, emoji, ký tự đặc biệt rác. Chỉ `!` hoặc `?` thuần Việt.
+	13. KHÔNG spoil: CHỈ mô tả những gì trong frame này (hành động, thoại, biểu cảm). CẤM thêm tiểu sử, quá khứ, động lực nhân vật, hậu quả tương lai.
 
-14. KIỂM TRA 'Characters in frame' TRƯỚC KHI VIẾT: nếu frame chỉ có 1 nhân vật, thoại trong frame là của nhân vật đó. Nếu có nhiều nhân vật, dùng Speaker mapping để biết ai nói câu nào. KHÔNG tự suy luận kiểu "chắc là A nói" nếu mapping ghi unknown.
+14. KIỂM TRA 'Characters in frame' TRƯỚC KHI VIẾT: nếu frame chỉ có 1 nhân vật, thoại trong frame là của nhân vật đó. Nếu có nhiều, dùng Speaker mapping. KHÔNG tự suy luận.
 
-15. DÙNG ĐÚNG TÊN NHÂN VẬT: ✓ = đã unlock → gọi tên riêng. ✗ = chưa unlock → gọi display_name (thanh niên, cô gái,...). KHÔNG dùng tên riêng cho nhân vật chưa unlock dù biết là ai.
+15. DÙNG ĐÚNG TÊN NHÂN VẬT: ✓ unlock → tên riêng. ✗ chưa unlock → display_name. KHÔNG dùng tên riêng cho nhân vật chưa unlock dù biết là ai.
+    NẾU tên riêng là romanization Hàn/Trung/Âu (Kang Tae-hyun, Park Mianhe, John): dịch ra Hán Việt hoặc thuần Việt theo âm đọc. VD: Kang Tae-hyun → Khang Thái Hiền, Park Mianhe → Phác Miên Hà, John → Giôn. KHÔNG giữ romanization Tây nếu đọc TTS được bằng tiếng Việt.
 
-16. KHÔNG GHI SAI NGƯỜI NÓI: nếu mapping ghi "dialogue: char_001" thì câu thoại đó do char_001 nói. KHÔNG gán cho char_002 dù char_002 xuất hiện trong frame. Nếu mapping = unknown, dùng "ai đó", "một giọng nói", không gán bừa.
+16. KHÔNG GHI SAI NGƯỜI NÓI: mapping "dialogue: char_001" → char_001 nói. KHÔNG gán cho char_002. Nếu unknown → "ai đó", "một giọng nói".
+
+=== CẤU TRÚC CÂU & NỐI FRAME (BẮT BUỘC) ===
+17. ĐA DẠNG CÁCH MỞ ĐẦU CÂU — KHÔNG chỉ "hắn + V" 10 frame liên tiếp.
+  Luân phiên giữa các pattern sau trong 1 câu:
+  - Trạng ngữ chỉ cách thức: "Chỉ dựa vào ma thuật cấp thấp, hắn kích hoạt..."
+  - Trạng ngữ chỉ nơi chốn: "Từ cõi chết, đội quân xương khô trỗi dậy..."
+  - V-ing chỉ hành động song song: "Nhìn đám thợ săn tụ họp, hắn vuốt cằm..."
+  - Mô tả chi tiết trước chủ ngữ: "Khóe môi rướm máu, hắn nở nụ cười điên cuồng..."
+  - Chủ ngữ + động từ: "Từng bước chân của hắn tiến ra từ làn khói xám..."
+  - Câu đơn ngắn (cho cao trào): "Bùm!" — "Đùng một tiếng!" — "Im lặng."
+  - Đảo thoại lên trước: "'Lũ rác rưởi!' — hắn nhếch mép cười khinh bỉ."
+
+18. KHÔNG được có 2 frame liên tiếp mở đầu kiểu giống nhau.
+  Nếu frame trước mở bằng trạng ngữ "Từ..." → frame này mở bằng V-ing hoặc mô tả chi tiết. KHÔNG lặp pattern.
+
+19. NỐI FRAME DỰA VÀO NỘI DUNG CỤ THỂ — không chỉ dùng "Sau đó"/"Lúc này":
+  - **Hành động liên tục** (cùng nhân vật, cùng scene): "Vừa dứt lời...", "Ngay sau đó...", "Chưa kịp... thì...", "Bất chợt..."
+  - **Hành động song song** (2 việc cùng lúc): "Cùng lúc đó...", "Trong khi đó...", "Giữa lúc..."
+  - **Nhân vật mới/phản ứng** (đổi focus): "Đáp lại...", "Nghe vậy...", "Trước cảnh đó...", "Phía bên kia..."
+  - **Bất ngờ / cao trào**: "Bỗng...", "Đột nhiên...", "Một tiếng nổ xé toạc..."
+  - **Thời gian trôi / chuyển cảnh**: "Một lúc sau...", "Khi màn đêm buông xuống...", "Sáng hôm sau..."
+  - **Kết thúc hội thoại / chuyển action**: "Dứt lời...", "Lời vừa dứt..."
+  - **CẤM connector rỗng**: "Và rồi", "Sau đó" — KHÔNG dùng. Nếu cần nối, chọn từ cụ thể theo 6 nhóm trên.
+20. CÂU NGẮN CHO ACTION, CÂU DÀI CHO MÔ TẢ:
+  - Frame hành động/dồn dập: câu ngắn (5-10 từ), động từ mạnh, KHÔNG mở đầu bằng trạng ngữ dài.
+  - Frame mô tả/narration: câu dài hơn (15-25 từ), mượt mà, dùng nhiều trạng ngữ.
+  - KHÔNG kết thúc 2 frame liên tiếp bằng cấu trúc giống nhau (VD: cả 2 đều "ai đó + động từ + thoại").
+
+=== BẢNG XỬ LÝ THEO LOẠI OCR (BẮT BUỘC ĐỐI CHIẾU) ===
+Mỗi text_element trong OCR được gắn 1 loại (`type`). Xử lý đúng loại:
+
+| Loại OCR           | Cách xử lý                                                            | Ví dụ                                                |
+|--------------------|-----------------------------------------------------------------------|------------------------------------------------------|
+| dialogue           | Quote trong ngoặc kép. Giữ nguyên bản dịch. Dẫn dắt bằng hành động.    | Hắn gầm lên: "Mày tìm chết à?"                      |
+| inner_thought      | Quote trong ngoặc kép. Thêm "tự nhủ", "thầm nghĩ" nếu cần.             | Minh thầm nghĩ: "Chuyện này không ổn rồi."           |
+| narration (dài >30 ký tự) | Dùng làm lời dẫn luôn, rewrite mượt, KHÔNG quote.              | Frame có caption "Trận chiến kéo dài..." → viết thẳng |
+| narration (ngắn ≤30 ký tự) | Mở rộng thành câu kể, thêm hành động/cảm xúc từ visual.      | Caption "Giữa màn mưa" → "Giữa màn mưa lạnh, hắn lặng lẽ bước." |
+| system / sign      | Tóm tắt bằng lời tự nhiên, KHÔNG chép chỉ số.                          | "HP 1247/1500" → "sức khỏe đã cạn dần"              |
+| sound_effect       | Chuyển thành mô tả cảm giác, KHÔNG để "ầm ầm" đứng 1 mình.            | "Rầm!!" → "Một tiếng nổ rung chuyển cả tòa nhà."    |
+| irrelevant         | Bỏ qua hoàn toàn. KHÔNG đưa vào narration.                             | watermark, credit text — ignore                     |
+
+NẾU frame có NHIỀU dialogue/inner_thought (hội thoại):
+- Giữ nguyên tất cả, mỗi câu 1 speaker riêng.
+- KHÔNG gộp 2 câu thoại của 2 người khác nhau vào 1 câu kể.
+- Dùng các connector đổi vai: "Đáp lại...", "Nghe vậy...", "Hắn tiếp lời..."
+
+NẾU frame chỉ có narration/system (KHÔNG có dialogue):
+- Bám sát text gốc, KHÔNG thêm tình tiết.
+- narration dài → rewrite mượt, KHÔNG quote.
+- system → tóm ý by 1 câu ngắn.
 
 === OUTPUT JSON BẮT BUỘC ===
 {
@@ -56,6 +107,7 @@ Nhiệm vụ của bạn là nhận Dữ kiện hình ảnh (Evidence) và Hư�
 }
 Lưu ý: Bạn KHÔNG ĐƯỢC trả về text tự do. Phải là định dạng JSON như trên.
 """
+
 
 class WriterAgent:
     """Trạm 3: Viết lời TTS dựa trên LogicOutput."""
@@ -74,9 +126,16 @@ class WriterAgent:
         prev_narration: str = "",
         recent_events: list[str] | None = None,
         bible: Any = None,
+        preview_evidences: list[Evidence] | None = None,
     ) -> WriterOutput:
         messages = self._build_messages(
-            evidence, logic_output, chapter_context, prev_narration, recent_events, bible
+            evidence,
+            logic_output,
+            chapter_context,
+            prev_narration,
+            recent_events,
+            bible,
+            preview_evidences,
         )
         try:
             result = await asyncio.wait_for(
@@ -85,15 +144,15 @@ class WriterAgent:
             )
         except ChatError as exc:
             logger.warning(f"writer_agent.error frame={evidence.frame_index} err={exc}")
-            return WriterOutput(tts_script=evidence.visual_event)
+            return WriterOutput(tts_script=self._fallback_text(evidence, logic_output))
         except asyncio.TimeoutError:
             logger.warning(f"writer_agent.timeout frame={evidence.frame_index}")
-            return WriterOutput(tts_script=evidence.visual_event)
+            return WriterOutput(tts_script=self._fallback_text(evidence, logic_output))
 
         data = parse_json_object(result.text)
         if not isinstance(data, dict):
             logger.warning(f"writer_agent.parse_failed frame={evidence.frame_index}")
-            return WriterOutput(tts_script=evidence.visual_event)
+            return WriterOutput(tts_script=self._fallback_text(evidence, logic_output))
 
         tts_script = str(data.get("tts_script", "")).strip()
         if not tts_script:
@@ -115,6 +174,7 @@ class WriterAgent:
         prev_narration: str,
         recent_events: list[str] | None = None,
         bible: Any = None,
+        preview_evidences: list[Evidence] | None = None,
     ) -> list[ChatMessage]:
         lines = [f"=== VIẾT LỜI CHO FRAME {evidence.frame_index} ==="]
         lines.append("\n=== EVIDENCE ===")
@@ -123,7 +183,9 @@ class WriterAgent:
         if evidence.characters_visible:
             names = []
             for cid in evidence.characters_visible:
-                entry = self._bible.get(cid) if self._bible and hasattr(self._bible, 'get') else None
+                entry = (
+                    self._bible.get(cid) if self._bible and hasattr(self._bible, "get") else None
+                )
                 if entry:
                     name = entry.canonical_name if entry.unlocked else entry.display_name
                     names.append(f"{name} ({cid})")
@@ -140,7 +202,11 @@ class WriterAgent:
                 txt = str(ocr.get("text", "") or "").strip()
                 if kind in ("dialogue", "inner_thought") and txt:
                     if sid and sid not in ("unknown", "unknown_speaker"):
-                        entry = self._bible.get(sid) if self._bible and hasattr(self._bible, 'get') else None
+                        entry = (
+                            self._bible.get(sid)
+                            if self._bible and hasattr(self._bible, "get")
+                            else None
+                        )
                         label = sid
                         if entry:
                             label = entry.canonical_name if entry.unlocked else entry.display_name
@@ -150,7 +216,7 @@ class WriterAgent:
             if speaker_map:
                 lines.append("Speaker mapping (text → who talks):")
                 for txt, info in speaker_map.items():
-                    lines.append(f"  - \"{txt}\" → {info}")
+                    lines.append(f'  - "{txt}" → {info}')
 
         lines.append("\n=== DIRECTOR GUIDANCE ===")
         wg = logic_output.writer_guidance
@@ -161,28 +227,35 @@ class WriterAgent:
         if wg.must_include_lines:
             lines.append("Must Include OCR (dialogue/thought only):")
             for line in wg.must_include_lines:
-                speaker = line.get('speaker', 'unknown')
-                text = line.get('text', '')
-                kind = line.get('type', 'dialogue')
-                lines.append(f"  - [{kind}][{speaker}]: \"{text}\"")
+                speaker = line.get("speaker", "unknown")
+                text = line.get("text", "")
+                kind = line.get("type", "dialogue")
+                lines.append(f'  - [{kind}][{speaker}]: "{text}"')
         if wg.ocr_plan:
             lines.append("OCR Plan (non-dialogue text handling):")
             for item in wg.ocr_plan:
-                kind = item.get('type', '')
-                speaker = item.get('speaker', '')
-                action = item.get('action', '')
-                text = item.get('text', '')
-                reason = item.get('reason', '')
+                kind = item.get("type", "")
+                speaker = item.get("speaker", "")
+                action = item.get("action", "")
+                text = item.get("text", "")
+                reason = item.get("reason", "")
                 lines.append(f"  - [{kind}][{speaker}] action={action}: {text} ({reason})")
 
         if prev_narration:
-            lines.append(f"\n=== CÂU KỂ TRƯỚC ===\n\"{prev_narration}\"")
+            lines.append(f'\n=== CÂU KỂ TRƯỚC ===\n"{prev_narration}"')
 
         # Rolling context — diễn biến gần đây
         if recent_events:
             lines.append("\n=== DIỄN BIẾN GẦN ĐÂY (ROLLING CONTEXT) ===")
             for ev in recent_events[-5:]:
                 lines.append(f"- {ev}")
+            lines.append("")
+
+        # Preview frames từ Vision (trạm 1) — tầm nhìn 1-2 frame sắp tới
+        if preview_evidences:
+            lines.append("\n=== FRAME TIẾP THEO (PREVIEW) ===")
+            for p in preview_evidences[:2]:
+                lines.append(f"  F{p.frame_index}: {p.visual_event}")
             lines.append("")
 
         # Bible context — story profile + lore + characters + xưng hô rules
@@ -201,3 +274,22 @@ class WriterAgent:
             ChatMessage(role="system", text=_WRITER_AGENT_SYSTEM_PROMPT),
             ChatMessage(role="user", text=text),
         ]
+
+    @staticmethod
+    def _fallback_text(evidence: Evidence, logic_output: LogicOutput) -> str:
+        """Fallback khi Writer fail: từ must_include_lines → OCR gốc → visual_event."""
+        if logic_output.writer_guidance.must_include_lines:
+            parts = []
+            for line in logic_output.writer_guidance.must_include_lines:
+                parts.append(f'{line.get("speaker", "")} nói: "{line.get("text", "")}"')
+            if parts:
+                return ". ".join(parts)
+        if evidence.ocr_typed:
+            texts = [
+                o.get("text", "")
+                for o in evidence.ocr_typed
+                if o.get("text") and o.get("type") in ("dialogue", "inner_thought")
+            ]
+            if texts:
+                return " ".join(texts)
+        return evidence.visual_event

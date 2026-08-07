@@ -491,9 +491,9 @@ class LazyStitchedImage:
 
         Trả về list[float] dài = total_height, mỗi phần tử là mean gray (0-255).
         """
-        import numpy as np
-
         import concurrent.futures
+
+        import numpy as np
 
         def _proc_one(file_info):
             try:

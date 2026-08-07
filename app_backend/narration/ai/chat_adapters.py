@@ -37,7 +37,10 @@ def _extract_text(raw: dict) -> str:
     try:
         return _first_content(raw)
     except AIProviderError as exc:
-        raise ChatError(str(exc), retryable=True) from exc
+        # empty_content sẽ retry vô ích — gateway trả content rỗng kiểu intermittent,
+        # retry cùng model không giúp gì. Fallback ngay sang model khác.
+        retryable = exc.retryable and exc.error_code not in {"empty_content"}
+        raise ChatError(str(exc), retryable=retryable) from exc
 
 
 def _image_part_data_url(path: str) -> dict | None:

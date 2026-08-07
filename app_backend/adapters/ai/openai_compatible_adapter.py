@@ -97,8 +97,7 @@ def infer_transport_profile(base_url: str) -> str:
         return TRANSPORT_PROFILE_OPENAI
     if (
         "generativelanguage.googleapis.com" in joined
-        or "googleapis.com" in joined
-        or "gemini" in joined
+        or ("googleapis.com" in joined and "gemini" in joined)
     ):
         return TRANSPORT_PROFILE_GEMINI
     if (

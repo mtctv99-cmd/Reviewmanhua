@@ -278,77 +278,11 @@ describe("usePipelineJobs", () => {
     expect(result.current.statusText).not.toContain("Đang xử lý khung 2/1");
   });
 
-  it("run all enqueue render video sau khi batch completed", async () => {
-    fetchJsonMock.mockImplementation(async (path: string) => {
-      if (path === "/pipeline/run-batch") {
-        return {
-          data: {
-            id: "batch-1",
-            type: "pipeline.run-batch",
-            status: "queued",
-            progress: 0,
-          },
-        };
-      }
-      if (path === "/jobs/batch-1") {
-        return {
-          data: {
-            id: "batch-1",
-            type: "pipeline.run-batch",
-            status: "completed",
-            progress: 100,
-            message: "Hoàn tất batch.",
-            result: {
-              summary: { completed: 1, failed: 0, skipped: 0, total: 1 },
-            },
-            progress_detail: {
-              phase: "completed",
-              completed: 1,
-              total_frames: 1,
-            },
-          },
-        };
-      }
-      if (path === "/pipeline/render-video") {
-        return {
-          data: {
-            id: "render-1",
-            type: "render.video",
-            status: "queued",
-            progress: 0,
-          },
-        };
-      }
-      return { data: {} };
-    });
-
-    const { result } = renderHook(() => useHarness([createFrame({ text: "" })]));
-
-    await act(async () => {
-      await result.current.queueBatchRun({
-        force: true,
-        startFrameIndex: 0,
-        renderAfterComplete: true,
-      });
-    });
-
-    await waitFor(() => {
-      expect(fetchJsonMock).toHaveBeenCalledWith("/jobs/batch-1", expect.any(Object));
-    });
-
-    await waitFor(() => {
-      expect(fetchJsonMock).toHaveBeenCalledWith(
-        "/pipeline/render-video",
-        expect.objectContaining({ method: "POST" }),
-      );
-    }, { timeout: 2500 });
-  }, 4000);
-
   it("khong chon render event cu khi job moi dang pending", () => {
     const selected = selectRenderVideoEvent([
       {
         id: "old-render",
-        type: "render.video",
+        type: "render.full",
         status: "completed",
         progress: 100,
       },
@@ -361,13 +295,13 @@ describe("usePipelineJobs", () => {
     const selected = selectRenderVideoEvent([
       {
         id: "old-render",
-        type: "render.video",
+        type: "render.full",
         status: "completed",
         progress: 100,
       },
       {
         id: "new-render",
-        type: "render.video",
+        type: "render.full",
         status: "running",
         progress: 12,
       },
@@ -380,14 +314,14 @@ describe("usePipelineJobs", () => {
     const selected = selectRenderVideoEvent([
       {
         id: "render-1",
-        type: "render.video",
+        type: "render.full",
         status: "running",
         progress: 32,
         message: "TTS xong.",
       },
     ], "render-1", {
       id: "render-1",
-      type: "render.video",
+      type: "render.full",
       status: "completed",
       progress: 100,
       message: "Render video hoàn tất.",

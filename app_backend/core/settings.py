@@ -47,8 +47,10 @@ class Settings:
             path = Settings._get_json_file()
             try:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, "w", encoding="utf-8") as handle:
+                tmp_path = f"{path}.tmp"
+                with open(tmp_path, "w", encoding="utf-8") as handle:
                     json.dump(data, handle, ensure_ascii=False, indent=2)
+                os.replace(tmp_path, path)
             except Exception:  # noqa: BLE001
                 import logging
 

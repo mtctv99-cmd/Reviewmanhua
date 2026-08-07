@@ -34,7 +34,7 @@ Khi nguoi dung bam chay hang loat, backend di theo pipeline 3 trạm streaming:
    - **Tram 1 — VisionAnalyzer** (`vision_stream.py`): phan tich 2 frame (N-1, N) voi Character Bible context. Output JSON co reasoning. Hán Viet rule: ten Trung/Han/Nhat phai doc theo Hán Việt.
    - **Tram 2 — ContextBuilder** (`context_builder.py`): gom frame thanh scene (~10 frame hoac histogram boundary), update Character Bible, unlock ten tu OCR, summary scene 2-3 cau (optional LLM).
    - **Tram 3 — Scriptwriter** (`scriptwriter.py`): viet 1 cau narration drama TTS-friendly voi scene context + energy hint + self-review tich hop.
-5. Pipeline publish SSE events: `pipeline.frame.progress`, `pipeline.frame.completed`, `pipeline.batch.completed`.
+5. Pipeline publish SSE events: `pipeline.frame.updated`, `job.updated`.
 
 Nguyen tac quan trong: text final phai dung frame hien tai truoc, roi moi noi mach voi frame gan ke. Khong duoc lay su kien frame sau gan vao frame hien tai.
 

@@ -1,4 +1,19 @@
 from __future__ import annotations
+from PIL import Image, ImageFilter
+def get_static_frame_path(image_path: Path, project_root: Path) -> Path:
+    """Trả về đường dẫn file static frame trong draft_frames sử dụng hash của image_path."""
+    import hashlib
+    try:
+        resolved_str = str(image_path.resolve())
+    except Exception:
+        resolved_str = str(image_path)
+    # zoom_headroom ảnh hưởng kích thước frame → đưa vào hash để không trộn
+    # cache cũ 1280×720 với frame 1472×828 mới.
+    hash_id = hashlib.md5(f"{resolved_str}|{ZOOM_HEADROOM}".encode("utf-8", errors="replace")).hexdigest()[:10]
+    stem = image_path.stem or "frame"
+    return project_root / "draft_frames" / f"static_{stem}_{hash_id}.jpg"
+
+
 
 import logging
 import shutil
@@ -11,7 +26,6 @@ from app_backend.utils.ffmpeg_locate import (
     cpu_video_encode_cli_args,
     hardware_video_encoder_names,
     resolve_ffprobe_bin,
-    video_encode_cli_args,
     video_encoder_args,
 )
 
@@ -33,6 +47,9 @@ XFADE_SEC = 0.45
 # Ken Burns: dựng scene 1280x720 trước rồi upscale scene lên 8000px trước zoompan.
 # Cách này làm zoom trên toàn khung video, không bị bó trong khung foreground contain.
 ZOOM_UPSCALE_W = 8000
+# Frame tĩnh render dư 15% biên để zoompan crop trong đó không phóng ngược
+# (không upscale). 1280×1.15 ≈ 1472, 720×1.15 ≈ 828.
+ZOOM_HEADROOM = 1.15
 ZOOM_DELTA_MAX = 0.18
 ZOOM_DELTA_PER_SECOND = 0.015
 # Nền: phóng ×2.5 rồi crop cover + blur nhẹ (màu lan tỏa thay vùng đen khi ảnh dọc).
@@ -58,7 +75,7 @@ def _subprocess_text(value: str | bytes | None) -> str:
     return value
 
 
-def _run_ffmpeg(args: list[str], *, timeout: int = 60) -> None:
+def _run_ffmpeg(args: list[str], *, timeout: int = 600) -> None:
     try:
         r = subprocess.run(
             args,
@@ -99,12 +116,16 @@ def _replace_video_encoder_with_cpu(args: list[str], ffmpeg_bin: str) -> list[st
 def _run_ffmpeg_with_cpu_fallback(args: list[str], ffmpeg_bin: str) -> None:
     try:
         _run_ffmpeg(args)
-    except RuntimeError as exc:
+    except Exception as exc:
         fallback_args = _replace_video_encoder_with_cpu(args, ffmpeg_bin)
         if fallback_args is None:
             raise
         logger.warning("ffmpeg_hardware_encode_failed_retry_cpu: %s", exc)
-        _run_ffmpeg(fallback_args)
+        try:
+            _run_ffmpeg(fallback_args)
+        except Exception as exc_cpu:
+            logger.error("ffmpeg_cpu_fallback_failed: %s", exc_cpu)
+            raise
 
 
 def _ffconcat_escape(path: Path) -> str:
@@ -124,7 +145,7 @@ def _audio_compat_args(*, copy: bool = False) -> list[str]:
 def _ffprobe_image_dimensions(ffprobe_bin: str, image_path: Path) -> tuple[int, int]:
     # Check if we can use PIL to bypass ffprobe overhead
     try:
-        from PIL import Image
+        from PIL import Image, ImageFilter
 
         with Image.open(image_path) as img:
             return img.size[0], img.size[1]
@@ -263,6 +284,99 @@ def _xfade_offsets(durations: list[float], fade: float) -> list[float]:
     return offsets
 
 
+def render_static_720p_frame(
+    src_path: Path,
+    dst_path: Path,
+    out_w: int = OUT_W,
+    out_h: int = OUT_H,
+    blur_luma: int = 20,
+    *,
+    zoom_headroom: float = ZOOM_HEADROOM,
+) -> None:
+    """Pre-render frame tĩnh: nền blur + foreground contain. Cắt phần giữa 1600px nếu ảnh quá cao.
+
+    Mặc định render ở OUT_W×OUT_H×zoom_headroom (1472×828) — dư 15% biên để
+    zoompan zoom 1.18× trong đó mà không phóng ngược (giữ nguyên chất lượng).
+    `_zoom_headroom_apply` trả về kích thước thật, và offset foreground/bg blur
+    tính theo kích thước phóng để không lệch tỉ lệ.
+    """
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    rw, rh = _zoom_headroom_apply(out_w, out_h, zoom_headroom)
+    if not src_path.exists():
+        img = Image.new("RGB", (rw, rh), color=(128, 128, 128))
+        img.save(dst_path, "JPEG", quality=95)
+        return
+    img = Image.open(src_path).convert("RGB")
+    iw, ih = img.size
+
+    # Xử lý ảnh manhwa siêu dài / siêu cao (> 1600px): Crop phần trung tâm 1600px
+    if ih > 1600:
+        top = (ih - 1600) // 2
+        bottom = top + 1600
+        img = img.crop((0, top, iw, bottom))
+        iw, ih = img.size
+
+    scale = min(float(rw) / float(iw), float(rh) / float(ih))
+    fit_w = max(1, int(round(iw * scale)))
+    fit_h = max(1, int(round(ih * scale)))
+
+    fg = img.resize((fit_w, fit_h), Image.Resampling.LANCZOS)
+
+    bg_w = max(16, rw // 8)
+    bg_h = max(9, rh // 8)
+    bg_small = img.resize((bg_w, bg_h), Image.Resampling.BILINEAR)
+    bg_blur = bg_small.filter(ImageFilter.GaussianBlur(radius=max(1, blur_luma // 8)))
+    bg = bg_blur.resize((rw, rh), Image.Resampling.BICUBIC)
+
+    offset_x = (rw - fit_w) // 2
+    offset_y = (rh - fit_h) // 2
+    bg.paste(fg, (offset_x, offset_y))
+    bg.save(dst_path, "JPEG", quality=95)
+
+
+def _zoom_headroom_apply(out_w: int, out_h: int, zoom_headroom: float) -> tuple[int, int]:
+    """Kích thước frame tĩnh khi áp dụng headroom, làm tròn về số chẵn."""
+    hr = max(1.0, float(zoom_headroom))
+    return int(round(out_w * hr)) // 2 * 2, int(round(out_h * hr)) // 2 * 2
+
+
+def _segment_encoder_args(ffmpeg_bin: str, out_w: int) -> list[str]:
+    """Encoder cho segment dựa trên phần cứng khả dụng.
+
+    - Card rời (nvenc/amf) → dùng phần cứng (nhanh hơn CPU mọi độ phân giải).
+    - iGPU Intel (qsv) chỉ có lợi từ ~1080p; dưới ngưỡng đó libx264 veryfast
+      nhanh hơn vì chi phí copy RAM↔iGPU vượt phần tiết kiệm encode.
+    - Không có gì → libx264 veryfast (medium quá chậm cho cùng chất lượng crf20).
+    """
+    try:
+        enc, extra = video_encoder_args(ffmpeg_bin)
+    except Exception:
+        enc = "libx264"
+        extra = []
+    if enc in ("h264_qsv", "libx264") and out_w <= 1920:
+        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+    return ["-c:v", enc, *extra]
+
+
+def _zoompan_z_expr(base_zoom: float, zoom_delta_max: float, zoom_speed: float, total_dur_f: float, fps: int) -> str:
+    """Biểu thức zoom cho zoompan: N frame đầu ease-in lên base_zoom, sau đó
+    tuyến tính theo `on` (số khung). Cap ở base_zoom + zoom_delta_max."""
+    total_frames = max(1, int(round(total_dur_f * fps)))
+    zoom_per_frame = (zoom_delta_max * zoom_speed) / max(1, total_frames)
+    base_zoom = max(1.0, float(base_zoom))
+    zoom_cap_adj = base_zoom + zoom_delta_max
+    fast_sec = 0.4
+    fast_frames = max(1, int(fast_sec * fps))
+    N = fast_frames
+    N3 = N * N * N
+    return (
+        f"min(if(lt(on,{N}),"
+        f"1.0+({base_zoom:.6f}-1.0)*(on*on*(3*{N}-2*on)/{N3:.6f}),"
+        f"{base_zoom:.6f}+{zoom_per_frame:.6f}*(on-{N})),"
+        f"{zoom_cap_adj:.6f})"
+    )
+
+
 def _build_segment_blur_contain(
     ffmpeg_bin: str,
     image_path: Path,
@@ -295,23 +409,14 @@ def _build_segment_blur_contain(
     silence_f = max(0.0, min(3.0, float(frame_silence_seconds)))
     total_dur_f = dur_f + silence_f
 
+    # GL đã gỡ khỏi đường zoom (chỉ dùng ffmpeg). GLRenderer giữ lại trong
+    # gpu_engine/ làm nền cho hiệu ứng phức tạp sau này — xem ghi chú ở đó.
+    seg_encode_args = _segment_encoder_args(ffmpeg_bin, out_w)
+
     # Đo kích thước ảnh gốc
     raw_iw, raw_ih = _ffprobe_image_dimensions(ffprobe_bin, image_path)
     iw, ih = raw_iw, raw_ih
     fit_w, fit_h = _contain_fit_dimensions(iw, ih, out_w, out_h)
-
-    # Tính toán kích thước zoompan động để tránh giật hình (jitter)
-    # Bộ lọc zoompan của FFmpeg yêu cầu canvas lớn để giảm sai số làm tròn điểm ảnh (pixel snapping)
-    zoom_cap = 1.0 + zoom_delta_max
-    is_draft = out_w < 1000
-    if is_draft:
-        dynamic_upscale_w = 2000
-    elif video_path:
-        # Nếu là video reup, dùng 3000px để tránh quá tải CPU/GPU
-        dynamic_upscale_w = 3000
-    else:
-        # Với ảnh tĩnh (truyện tranh), dùng 3840px (4K) để đảm bảo hiệu ứng zoompan siêu mượt mà không bị giật và nhanh hơn
-        dynamic_upscale_w = 3840
 
     # Tính toán tham số Fast Boxblur cho ảnh nền
     bg_small_w = max(16, out_w // 8)
@@ -349,40 +454,25 @@ def _build_segment_blur_contain(
         cx = max(0.0, min(1.0, float(cx)))
         cy = max(0.0, min(1.0, float(cy)))
 
-        scene_cx = ((out_w - fit_w) / 2.0 + cx * fit_w) / float(out_w)
-        scene_cy = ((out_h - fit_h) / 2.0 + cy * fit_h) / float(out_h)
-        scene_cx = max(0.0, min(1.0, scene_cx))
-        scene_cy = max(0.0, min(1.0, scene_cy))
-        zoom_per_frame = (ZOOM_DELTA_PER_SECOND * zoom_speed) / float(fps)
-        base_zoom = max(1.0, float(base_zoom), float(raw_ih) / 1600.0)
-        zoom_cap_adj = base_zoom + zoom_delta_max
-        fast_sec = 0.4
-        fast_frames = max(1, int(fast_sec * fps))
-        N = fast_frames
-        N3 = N * N * N
-
-        # Zoom mượt transition: N frame đầu zoom nhanh từ 1.0 lên base_zoom. Sau đó zoom chậm.
-        z_expr = (
-            f"min(if(lt(on,{N}),"
-            f"1.0+({base_zoom:.6f}-1.0)*(on*on*(3*{N}-2*on)/{N3:.6f}),"
-            f"{base_zoom:.6f}+{zoom_per_frame:.6f}*(on-{N})),"
-            f"{zoom_cap_adj:.6f})"
-        )
+        scene_cx = 0.5
+        scene_cy = 0.5
+        base_zoom = max(1.0, float(base_zoom))
+        z_expr = _zoompan_z_expr(base_zoom, zoom_delta_max, zoom_speed, total_dur_f, fps)
 
         # FFmpeg zoompan expose zoom hiện tại qua biến 'zoom', không phải option name 'z'.
         x_expr = f"min(max(0,iw*{scene_cx:.6f}-iw/(2*zoom)),iw-iw/zoom)"
         y_expr = f"min(max(0,ih*{scene_cy:.6f}-ih/(2*zoom)),ih-ih/zoom)"
 
-        dynamic_upscale_h = int(round(dynamic_upscale_w * out_h / out_w)) // 2 * 2
+        # zoompan trực tiếp từ scene (1280×720 nếu video_reup, 1472×828 nếu frame
+        # tĩnh headroom) → s=out_w:out_h. Không upscale trước như đường cũ 2000/3000/3840
+        # (chậm 16×, chỉ để chống pixel-snap — đo được không cần vì d=1 từng khung).
         scene_chain = (
             f"[scene]fps={fps},format=rgb24[scene0];"
-            f"[scene0]scale={dynamic_upscale_w}:{dynamic_upscale_h}[scene_hi];"
-            f"[scene_hi]zoompan=z='{z_expr}':"
+            f"[scene0]zoompan=z='{z_expr}':"
             f"x='{x_expr}':"
             f"y='{y_expr}':"
-            f"d=1:s={dynamic_upscale_w}x{dynamic_upscale_h}:fps={fps}[fgz];"
-            f"[fgz]scale={out_w}:{out_h}:flags=bicubic,format=yuv420p[fgz_scaled];"
-            f"[fgz_scaled]trim=duration={total_dur_f:.6f},setpts=PTS-STARTPTS,setsar=1[vout];"
+            f"d=1:s={out_w}x{out_h}:fps={fps}[fgz];"
+            f"[fgz]format=yuv420p,trim=duration={total_dur_f:.6f},setpts=PTS-STARTPTS,setsar=1[vout];"
         )
 
     audio_chain = (
@@ -409,9 +499,11 @@ def _build_segment_blur_contain(
             "[vout]",
             "-map",
             "[aout]",
-            *video_encode_cli_args(ffmpeg_bin),
+            *seg_encode_args,
             *_video_compat_args(),
             *_audio_compat_args(),
+            "-r",
+            str(fps),
             "-fps_mode",
             "cfr",
             "-movflags",
@@ -419,40 +511,128 @@ def _build_segment_blur_contain(
             str(out_mp4),
         ]
     else:
-        filt = (
-            "[0:v]split=2[raw_bg][raw_fg];"
-            + bg_chain
-            + fg_chain
-            + overlay_chain
-            + scene_chain
-            + audio_chain
-        )
-        args = [
-            ffmpeg_bin,
-            "-y",
-            "-loop",
-            "1",
-            "-framerate",
-            str(fps),
-            "-i",
-            str(image_path),
-            "-i",
-            str(audio_path),
-            "-filter_complex",
-            filt,
-            "-map",
-            "[vout]",
-            "-map",
-            "[aout]",
-            *video_encode_cli_args(ffmpeg_bin),
-            *_video_compat_args(),
-            *_audio_compat_args(),
-            "-fps_mode",
-            "cfr",
-            "-movflags",
-            "+faststart",
-            str(out_mp4),
-        ]
+        static_frame = image_path
+        try:
+            project_root = out_mp4.resolve().parent.parent
+            draft_frame = get_static_frame_path(image_path, project_root)
+            if draft_frame.exists():
+                static_frame = draft_frame
+        except Exception:
+            pass
+
+        if not static_frame.exists() and image_path.exists():
+            try:
+                static_frame = out_mp4.parent / f"static_{out_mp4.stem}.jpg"
+                render_static_720p_frame(image_path, static_frame, out_w, out_h)
+            except Exception:
+                static_frame = image_path
+
+        if static_frame.exists() and static_frame != image_path:
+            # Frame tĩnh đã blur-contain sẵn, có thể to hơn out_w×out_h (headroom 1472×828).
+            # Không-zoom: scale về out trước khi mux. Zoom: zoompan trực tiếp từ frame.
+            frame_w, frame_h = _ffprobe_image_dimensions(ffprobe_bin, static_frame)
+            if zoom_center is None:
+                # Fast Path cho frame tĩnh không zoom: bypass zoompan filter complex, mux trực tiếp ảnh tĩnh + audio
+                args = [
+                    ffmpeg_bin,
+                    "-y",
+                    "-loop",
+                    "1",
+                    "-i",
+                    str(static_frame),
+                    "-i",
+                    str(audio_path),
+                    "-t",
+                    f"{total_dur_f:.6f}",
+                    "-filter_complex",
+                    f"[0:v]scale={out_w}:{out_h},fps={fps}[vout];[1:a]atrim=start=0:duration={dur_f:.6f},asetpts=PTS-STARTPTS,apad=pad_dur={silence_f:.6f},atrim=duration={total_dur_f:.6f}[aout]",
+                    "-map",
+                    "[vout]",
+                    "-map",
+                    "[aout]",
+                    *seg_encode_args,
+                    *_video_compat_args(),
+                    *_audio_compat_args(),
+                    "-fps_mode",
+                    "cfr",
+                    "-movflags",
+                    "+faststart",
+                    str(out_mp4),
+                ]
+            else:
+                # Zoom động = zoompan trực tiếp từ frame (đúng tâm zoom_center, không
+                # phóng ngược vì frame có headroom). Không pipe PIL qua RAM nữa.
+                _cx = max(0.0, min(1.0, float(zoom_center[0])))
+                _cy = max(0.0, min(1.0, float(zoom_center[1])))
+                _z_expr = _zoompan_z_expr(base_zoom, zoom_delta_max, zoom_speed, total_dur_f, fps)
+                _x_expr = f"min(max(0,iw*{_cx:.6f}-iw/(2*zoom)),iw-iw/zoom)"
+                _y_expr = f"min(max(0,ih*{_cy:.6f}-ih/(2*zoom)),ih-ih/zoom)"
+                _args = [
+                    ffmpeg_bin, "-y",
+                    "-loop", "1",
+                    "-t", f"{total_dur_f:.6f}",
+                    "-i", str(static_frame),
+                    "-i", str(audio_path),
+                    "-filter_complex",
+                    f"[0:v]fps={fps},format=rgb24,zoompan=z='{_z_expr}':x='{_x_expr}':y='{_y_expr}':d=1:s={out_w}x{out_h}:fps={fps},format=yuv420p[vout];"
+                    f"[1:a]atrim=start=0:duration={dur_f:.6f},asetpts=PTS-STARTPTS,"
+                    f"apad=pad_dur={silence_f:.6f},atrim=duration={total_dur_f:.6f}[aout]",
+                    "-map", "[vout]", "-map", "[aout]",
+                    *seg_encode_args,
+                    *_video_compat_args(), *_audio_compat_args(),
+                    "-r", str(fps), "-fps_mode", "cfr", "-movflags", "+faststart",
+                    str(out_mp4),
+                ]
+            _run_ffmpeg_with_cpu_fallback(_args, ffmpeg_bin)
+            return
+        else:
+            # Ảnh giả .jpg nhưng thực chất AVIF/WebP (vd. OneDrive) làm `-loop`
+            # fail ("Option loop not found") vì demuxer không hỗ trợ loop.
+            # Pre-convert sang JPEG để luôn dùng image2 demuxer.
+            if static_frame == image_path and image_path.exists():
+                try:
+                    with Image.open(image_path) as _probe:
+                        if _probe.format != "JPEG":
+                            static_frame = out_mp4.parent / f"static_{out_mp4.stem}.jpg"
+                            render_static_720p_frame(image_path, static_frame, out_w, out_h)
+                except Exception:
+                    static_frame = image_path
+            filt = (
+                "[0:v]split=2[raw_bg][raw_fg];"
+                + bg_chain
+                + fg_chain
+                + overlay_chain
+                + scene_chain
+                + audio_chain
+            )
+            args = [
+                ffmpeg_bin,
+                "-y",
+                "-loop",
+                "1",
+                "-t",
+                f"{total_dur_f:.6f}",
+                "-i",
+                str(static_frame),
+                "-i",
+                str(audio_path),
+                "-filter_complex",
+                filt,
+                "-map",
+                "[vout]",
+                "-map",
+                "[aout]",
+                *seg_encode_args,
+                *_video_compat_args(),
+                *_audio_compat_args(),
+                "-r",
+                str(fps),
+                "-fps_mode",
+                "cfr",
+                "-movflags",
+                "+faststart",
+                str(out_mp4),
+            ]
 
     _run_ffmpeg_with_cpu_fallback(args, ffmpeg_bin)
 
@@ -499,7 +679,7 @@ def _apply_logo_overlay(
         "[vout]",
         "-map",
         "0:a",
-        *video_encode_cli_args(ffmpeg_bin),
+        "-c:v", "libx264", "-preset", "medium", "-crf", "20",
         *_video_compat_args(),
         *_audio_compat_args(copy=True),
         "-movflags",
@@ -537,7 +717,7 @@ def _apply_speed(
         "[vout]",
         "-map",
         "[aout]",
-        *video_encode_cli_args(ffmpeg_bin),
+        "-c:v", "libx264", "-preset", "medium", "-crf", "20",
         *_video_compat_args(),
         *_audio_compat_args(),
         "-movflags",
@@ -603,6 +783,8 @@ def _concat_xfade_acrossfade(
     out_path: Path,
     fade: float,
     transition_type: str = "fade",
+    fps: int = FPS,
+    post: dict | None = None,
 ) -> None:
     n = len(segment_paths)
     if n == 0:
@@ -621,7 +803,8 @@ def _concat_xfade_acrossfade(
     batch_size = 30
     if n <= batch_size:
         _concat_xfade_acrossfade_batch(
-            ffmpeg_bin, segment_paths, durations, offsets, out_path, fade, transition_type
+            ffmpeg_bin, segment_paths, durations, offsets, out_path, fade, transition_type, fps,
+            post=post,
         )
         return
 
@@ -661,6 +844,7 @@ def _concat_xfade_acrossfade(
                     chunk_out,
                     fade,
                     transition_type,
+                    fps,
                 )
 
                 next_segments.append(chunk_out)
@@ -670,8 +854,27 @@ def _concat_xfade_acrossfade(
             current_durations = next_durations
             chunk_index += 1
 
-        # Final output
-        shutil.copy2(current_segments[0], out_path)
+        # Final output: áp dụng post nếu có (đường >30 segments không gộp được trong
+        # 1 pass vì phải batch qua temp_dir; post chạy riêng trên kết quả cuối).
+        if post:
+            _apply_post_processing(
+                ffmpeg_bin, current_segments[0], out_path,
+                srt_path=post.get("srt_path"),
+                subtitle_style=post.get("subtitle_style"),
+                logo_path=post.get("logo_path"),
+                logo_position=post.get("logo_position", "br"),
+                logo_margin=post.get("logo_margin", 16),
+                logo_max_width_pct=post.get("logo_max_width_pct", 12.0),
+                bgm_path=post.get("bgm_path"),
+                bgm_volume=post.get("bgm_volume", 0.3),
+                bgm_ducking=post.get("bgm_ducking", True),
+                master_volume=post.get("master_volume", 1.0),
+                playback_speed=post.get("playback_speed", 1.0),
+                out_w=post.get("out_w", OUT_W),
+                out_h=post.get("out_h", OUT_H),
+            )
+        else:
+            shutil.copy2(current_segments[0], out_path)
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -685,23 +888,43 @@ def _concat_xfade_acrossfade_batch(
     out_path: Path,
     fade: float,
     transition_type: str = "fade",
+    fps: int = FPS,
+    post: dict | None = None,
 ) -> None:
     n = len(segment_paths)
     inputs: list[str] = []
     for p in segment_paths:
         inputs.extend(["-i", str(p)])
 
+    # Inputs thêm cho post-processing (bgm, logo) — chỉ thêm nếu post được cung cấp.
+    bgm_idx = -1
+    logo_idx = -1
+    next_input_index = n
+    if post:
+        _bgm = post.get("bgm_path")
+        if _bgm and Path(_bgm).is_file():
+            bgm_idx = next_input_index
+            inputs.extend(["-stream_loop", "-1", "-i", str(_bgm)])
+            next_input_index += 1
+        _logo = post.get("logo_path")
+        if _logo and Path(_logo).is_file():
+            logo_idx = next_input_index
+            inputs.extend(["-i", str(_logo)])
+            next_input_index += 1
+
     v_parts: list[str] = []
     cur_v = "[0:v]"
     fdur = f"{fade:.6f}"
     for i in range(1, n):
         nxt = f"[{i}:v]"
-        out_label = f"vxf{i}" if i < n - 1 else "outv"
+        out_label = f"vxf{i}" if i < n - 1 else "vnorm"
         off = f"{offsets[i - 1]:.6f}"
         v_parts.append(
             f"{cur_v}{nxt}xfade=transition={transition_type}:duration={fdur}:offset={off}[{out_label}]"
         )
         cur_v = f"[{out_label}]"
+    # Force consistent output fps to prevent frame drops from non-uniform input fps
+    v_parts.append(f"[vnorm]fps={fps}[outv]")
 
     a_parts: list[str] = []
     cur_a = "[0:a]"
@@ -711,6 +934,36 @@ def _concat_xfade_acrossfade_batch(
         a_parts.append(f"{cur_a}{nxt}acrossfade=d={fdur}:c1=nofade:c2=tri[{out_label}]")
         cur_a = f"[{out_label}]"
 
+    # Gộp concat + post trong MỘT lần ffmpeg: nối post-filter vào sau xfade/acrossfade.
+    if post:
+        v_parts.extend(
+            _build_post_video_graph(
+                "outv",
+                srt_path=post.get("srt_path"),
+                subtitle_style=post.get("subtitle_style"),
+                logo_idx=logo_idx,
+                logo_position=post.get("logo_position", "br"),
+                logo_margin=post.get("logo_margin", 16),
+                logo_max_width_pct=post.get("logo_max_width_pct", 12.0),
+                playback_speed=post.get("playback_speed", 1.0),
+                out_w=post.get("out_w", OUT_W),
+                out_h=post.get("out_h", OUT_H),
+            )
+        )
+        a_parts.extend(
+            _build_post_audio_graph(
+                "outa",
+                bgm_idx=bgm_idx,
+                bgm_volume=post.get("bgm_volume", 0.3),
+                bgm_ducking=post.get("bgm_ducking", True),
+                playback_speed=post.get("playback_speed", 1.0),
+                master_volume=post.get("master_volume", 1.0),
+            )
+        )
+        map_v, map_a = "[vout]", "[aout]"
+    else:
+        map_v, map_a = "[outv]", "[outa]"
+
     graph = ";".join(v_parts + a_parts)
     args = [
         ffmpeg_bin,
@@ -719,10 +972,14 @@ def _concat_xfade_acrossfade_batch(
         "-filter_complex",
         graph,
         "-map",
-        "[outv]",
+        map_v,
         "-map",
-        "[outa]",
-        *video_encode_cli_args(ffmpeg_bin),
+        map_a,
+        "-r",
+        str(fps),
+        "-fps_mode",
+        "cfr",
+        "-c:v", "libx264", "-preset", "medium", "-crf", "20",
         *_video_compat_args(),
         *_audio_compat_args(),
         "-movflags",
@@ -748,6 +1005,105 @@ def _hex_to_ass_color(hex_str: str) -> str:
     return "&H00FFFFFF"
 
 
+def _build_post_video_graph(
+    v_label: str,
+    *,
+    srt_path: Path | None = None,
+    subtitle_style: dict | None = None,
+    logo_idx: int = -1,
+    logo_position: str = "br",
+    logo_margin: int = 16,
+    logo_max_width_pct: float = 12.0,
+    playback_speed: float = 1.0,
+    out_w: int = OUT_W,
+    out_h: int = OUT_H,
+) -> list[str]:
+    """Build video post-processing filter graph. Returns list of filter strings."""
+    parts: list[str] = []
+    # 1. Subtitles burn-in
+    if srt_path and srt_path.is_file():
+        escaped_srt = _escape_ffmpeg_path(srt_path)
+        style_parts = []
+        if subtitle_style:
+            font = subtitle_style.get("font") or "Arial"
+            size = subtitle_style.get("size") or 28
+            color = _hex_to_ass_color(subtitle_style.get("color") or "#FFFFFF")
+            stroke = subtitle_style.get("stroke", True)
+            position = subtitle_style.get("position") or "bottom"
+            style_parts.append(f"Fontname={font}")
+            style_parts.append(f"FontSize={size}")
+            style_parts.append(f"PrimaryColour={color}")
+            style_parts.append(f"Outline={2 if stroke else 0}")
+            style_parts.append(f"Alignment={6 if position == 'top' else 2}")
+            style_parts.append("MarginV=25")
+        force_style = ",".join(style_parts)
+        v_next = "v_sub"
+        parts.append(
+            f"[{v_label}]subtitles=filename='{escaped_srt}':force_style='{force_style}'[{v_next}]"
+        )
+        v_label = v_next
+    # 2. Logo overlay
+    if logo_idx != -1:
+        mw = max(32, min(out_w, int(out_w * max(5.0, min(45.0, logo_max_width_pct)) / 100.0)))
+        margin = max(0, min(120, logo_margin))
+        pos = logo_position if logo_position in ("br", "bl", "tr", "tl") else "br"
+        ox, oy = _logo_overlay_exprs(pos, margin)
+        parts.append(f"[{logo_idx}:v]scale={mw}:-1:flags=lanczos,format=rgba[lg]")
+        v_next = "v_logo"
+        parts.append(f"[{v_label}][lg]overlay={ox}:{oy}:format=auto[{v_next}]")
+        v_label = v_next
+    # 3. Playback speed
+    if abs(playback_speed - 1.0) >= 0.01:
+        speed = max(0.5, min(2.0, float(playback_speed)))
+        v_next = "v_speed"
+        parts.append(f"[{v_label}]setpts=PTS/{speed:.6f}[{v_next}]")
+        v_label = v_next
+    parts.append(f"[{v_label}]null[vout]")
+    return parts
+
+
+def _build_post_audio_graph(
+    a_label: str,
+    *,
+    bgm_idx: int = -1,
+    bgm_volume: float = 0.3,
+    bgm_ducking: bool = True,
+    playback_speed: float = 1.0,
+    master_volume: float = 1.0,
+) -> list[str]:
+    """Build audio post-processing filter graph. Returns list of filter strings."""
+    parts: list[str] = []
+    if bgm_idx != -1:
+        bgm_vol = max(0.01, min(1.0, float(bgm_volume)))
+        parts.append(f"[{bgm_idx}:a]volume={bgm_vol:.6f}[bgm_vol]")
+        if bgm_ducking:
+            parts.append(
+                f"[bgm_vol][{a_label}]sidechaincompress=threshold=0.10:ratio=5:attack=150:release=800[bgm_ducked]"
+            )
+            mix_label = "bgm_ducked"
+        else:
+            mix_label = "bgm_vol"
+        a_next = "a_mixed"
+        # duration=longest: BGM -stream_loop -1 là vô hạn, nếu duration=first sẽ
+        # khiến amix cắt audio chính (đo được: fused còn 2.02s thay vì 5.06s).
+        parts.append(
+            f"[{a_label}][{mix_label}]amix=inputs=2:duration=longest:dropout_transition=2[{a_next}]"
+        )
+        a_label = a_next
+    if abs(playback_speed - 1.0) >= 0.01:
+        speed = max(0.5, min(2.0, float(playback_speed)))
+        a_next = "a_speed"
+        parts.append(f"[{a_label}]atempo={speed:.6f}[{a_next}]")
+        a_label = a_next
+    mv = max(0.0, min(2.0, float(master_volume)))
+    if abs(mv - 1.0) >= 0.005:
+        a_next = "a_master"
+        parts.append(f"[{a_label}]volume={mv:.6f}[{a_next}]")
+        a_label = a_next
+    parts.append(f"[{a_label}]anull[aout]")
+    return parts
+
+
 def _apply_post_processing(
     ffmpeg_bin: str,
     video_in: Path,
@@ -761,6 +1117,7 @@ def _apply_post_processing(
     logo_max_width_pct: float = 12.0,
     bgm_path: Path | None = None,
     bgm_volume: float = 0.3,
+    bgm_ducking: bool = True,
     master_volume: float = 1.0,
     playback_speed: float = 1.0,
     out_w: int = OUT_W,
@@ -789,88 +1146,28 @@ def _apply_post_processing(
         inputs.extend(["-i", str(logo_path)])
         next_input_index += 1
 
-    filter_complex_parts = []
-    v_label = "0:v"
-
-    # 1. Phụ đề Burn-in
-    if srt_path and srt_path.is_file():
-        escaped_srt = _escape_ffmpeg_path(srt_path)
-        style_parts = []
-        if subtitle_style:
-            font = subtitle_style.get("font") or "Arial"
-            size = subtitle_style.get("size") or 28
-            color = _hex_to_ass_color(subtitle_style.get("color") or "#FFFFFF")
-            stroke = subtitle_style.get("stroke", True)
-            position = subtitle_style.get("position") or "bottom"
-
-            style_parts.append(f"Fontname={font}")
-            style_parts.append(f"FontSize={size}")
-            style_parts.append(f"PrimaryColour={color}")
-            style_parts.append(f"Outline={2 if stroke else 0}")
-            style_parts.append(f"Alignment={6 if position == 'top' else 2}")
-            style_parts.append("MarginV=25")
-
-        force_style = ",".join(style_parts)
-        v_next = "v_sub"
-        filter_complex_parts.append(
-            f"[{v_label}]subtitles=filename='{escaped_srt}':force_style='{force_style}'[{v_next}]"
+    graph = ";".join(
+        _build_post_video_graph(
+            "0:v",
+            srt_path=srt_path,
+            subtitle_style=subtitle_style,
+            logo_idx=logo_idx,
+            logo_position=logo_position,
+            logo_margin=logo_margin,
+            logo_max_width_pct=logo_max_width_pct,
+            playback_speed=playback_speed,
+            out_w=out_w,
+            out_h=out_h,
         )
-        v_label = v_next
-
-    # 2. Logo overlay
-    if logo_idx != -1:
-        mw = max(32, min(out_w, int(out_w * max(5.0, min(45.0, logo_max_width_pct)) / 100.0)))
-        margin = max(0, min(120, logo_margin))
-        pos = logo_position if logo_position in ("br", "bl", "tr", "tl") else "br"
-        ox, oy = _logo_overlay_exprs(pos, margin)
-
-        filter_complex_parts.append(f"[{logo_idx}:v]scale={mw}:-1:flags=lanczos,format=rgba[lg]")
-        v_next = "v_logo"
-        filter_complex_parts.append(f"[{v_label}][lg]overlay={ox}:{oy}:format=auto[{v_next}]")
-        v_label = v_next
-
-    # 3. Thay đổi tốc độ phát (Video)
-    if abs(playback_speed - 1.0) >= 0.01:
-        speed = max(0.5, min(2.0, float(playback_speed)))
-        v_next = "v_speed"
-        filter_complex_parts.append(f"[{v_label}]setpts=PTS/{speed:.6f}[{v_next}]")
-        v_label = v_next
-
-    # Gán nhãn đầu ra video
-    filter_complex_parts.append(f"[{v_label}]null[vout]")
-
-    # 4. Âm thanh (Audio Ducking BGM & Tốc độ phát)
-    a_label = "0:a"
-
-    if bgm_idx != -1:
-        bgm_vol = max(0.01, min(1.0, float(bgm_volume)))
-        filter_complex_parts.append(f"[{bgm_idx}:a]volume={bgm_vol:.6f}[bgm_vol]")
-        # Ducking: Nén nhạc nền khi có giọng thoại [a_label]
-        filter_complex_parts.append(
-            f"[bgm_vol][{a_label}]sidechaincompress=threshold=0.10:ratio=5:attack=150:release=800[bgm_ducked]"
+        + _build_post_audio_graph(
+            "0:a",
+            bgm_idx=bgm_idx,
+            bgm_volume=bgm_volume,
+            bgm_ducking=bgm_ducking,
+            playback_speed=playback_speed,
+            master_volume=master_volume,
         )
-        a_next = "a_mixed"
-        filter_complex_parts.append(
-            f"[{a_label}][bgm_ducked]amix=inputs=2:duration=first:dropout_transition=2[{a_next}]"
-        )
-        a_label = a_next
-
-    if abs(playback_speed - 1.0) >= 0.01:
-        speed = max(0.5, min(2.0, float(playback_speed)))
-        a_next = "a_speed"
-        filter_complex_parts.append(f"[{a_label}]atempo={speed:.6f}[{a_next}]")
-        a_label = a_next
-
-    # Master volume: clamp 0.0 to 2.0
-    mv = max(0.0, min(2.0, float(master_volume)))
-    if abs(mv - 1.0) >= 0.005:
-        a_next = "a_master"
-        filter_complex_parts.append(f"[{a_label}]volume={mv:.6f}[{a_next}]")
-        a_label = a_next
-
-    filter_complex_parts.append(f"[{a_label}]anull[aout]")
-
-    graph = ";".join(filter_complex_parts)
+    )
 
     args = [
         ffmpeg_bin,
@@ -882,7 +1179,7 @@ def _apply_post_processing(
         "[vout]",
         "-map",
         "[aout]",
-        *video_encode_cli_args(ffmpeg_bin),
+        "-c:v", "libx264", "-preset", "medium", "-crf", "20",
         *_video_compat_args(),
         *_audio_compat_args(),
         "-movflags",

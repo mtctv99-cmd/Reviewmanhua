@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -202,27 +203,6 @@ class JobManager:
             runner,
         )
 
-    async def enqueue_render_video(
-        self, profile: dict | None = None, force_tts: bool = False
-    ) -> Job:
-        active = self._find_active_job(self._PIPELINE_JOB_TYPES | {"render.video", "render.full"})
-        if active is not None:
-            self._logger.info(
-                "job_enqueue_reused_active requested=render.video active_id=%s active_type=%s",
-                active.id,
-                active.type,
-            )
-            return active
-        payload = {}
-        if profile:
-            payload["profile"] = profile
-        if force_tts:
-            payload["force_tts"] = True
-        return await self._enqueue(
-            Job(type="render.video", payload=payload),
-            self._run_render_video,
-        )
-
     async def enqueue_render_full(
         self,
         *,
@@ -231,7 +211,7 @@ class JobManager:
         start_frame_index: int | None = None,
         profile: dict | None = None,
     ) -> Job:
-        active = self._find_active_job(self._PIPELINE_JOB_TYPES | {"render.video", "render.full"})
+        active = self._find_active_job(self._PIPELINE_JOB_TYPES | {"render.full"})
         if active is not None:
             self._logger.info(
                 "job_enqueue_reused_active requested=render.full active_id=%s active_type=%s",
@@ -290,11 +270,6 @@ class JobManager:
                     },
                 ),
                 self._run_pipeline_batch,
-            )
-        if kind == "render.video":
-            return await self.enqueue_render_video(
-                profile=payload.get("profile"),
-                force_tts=self._coerce_bool(payload.get("force_tts", False)),
             )
         if kind == "render.full":
             return await self.enqueue_render_full(
@@ -562,42 +537,6 @@ class JobManager:
             success_message_factory=build_success_message,
         )
 
-    async def _run_render_video(self, job: Job) -> None:
-        try:
-            self._logger.info("job_render_video:start id=%s", job.id)
-            await self._mark_running(job, "Render video…")
-            job.progress = 0
-            await self._publish(job)
-            if bool(job.payload.get("force_tts", False)):
-                if hasattr(self._project_service, "clear_generated_tts_and_video"):
-                    self._project_service.clear_generated_tts_and_video()
-            result = await self._render_video_service.run(
-                on_progress=self._make_progress_callback(job),
-                cancel_check=lambda: self._is_job_cancelled(job.id),
-                profile=job.payload.get("profile"),
-                force_tts=bool(job.payload.get("force_tts", False)),
-            )
-            if isinstance(result, dict) and result.get("status") == "cancelled":
-                await self._mark_cancelled(job, result=result, message="Đã dừng render video.")
-                return
-            if isinstance(result, dict) and result.get("status") == "failed":
-                await self._mark_failed_result(
-                    job,
-                    result=result,
-                    message=str(
-                        result.get("error") or result.get("message") or "Render video thất bại."
-                    ),
-                    log_label="job_render_video",
-                )
-                return
-            self._logger.info("job_render_video:completed id=%s result=%s", job.id, result)
-            await self._mark_completed(job, result=result, message="Render video hoàn tất.")
-        except asyncio.CancelledError:
-            await self._mark_cancelled(job)
-            raise
-        except Exception as exc:
-            await self._mark_failed(job, exc, "job_render_video")
-
     async def _run_render_full(self, job: Job) -> None:
         try:
             self._logger.info("job_render_full:start id=%s payload=%s", job.id, job.payload)
@@ -614,24 +553,36 @@ class JobManager:
                 if hasattr(self._project_service, "clear_generated_tts_and_video"):
                     self._project_service.clear_generated_tts_and_video()
 
-            # Xác định xem có cần chạy bước tạo text (AI) khong
-            run_text_pipeline = True
-            if not force_text:
-                if hasattr(self._project_service, "list_frames"):
-                    frames = self._project_service.list_frames()
-                    first_empty_index = -1
-                    for idx, f in enumerate(frames):
-                        if idx >= start_frame_index:
-                            txt = (f.get("text") or "").strip()
-                            pst = f.get("pipeline_state") or {}
-                            pst_txt = (pst.get("narration_text") or "").strip()
-                            if not txt and not pst_txt:
-                                first_empty_index = idx
-                                break
-                    if first_empty_index == -1:
-                        run_text_pipeline = False
-                    else:
-                        start_frame_index = first_empty_index
+            # Xác định xem có cần chạy bước tạo text (AI) không
+            # Resume: chỉ chạy AI cho frame nào chưa có text. Fresh: force_text=True -> luôn chạy lại hết.
+            frames_all = self._project_service.list_frames() if hasattr(self._project_service, "list_frames") else []
+            run_text_pipeline = False
+            resume_start = start_frame_index
+            if force_text:
+                run_text_pipeline = True
+                # Fresh: text pipeline chạy lại hết từ start_frame_index
+            else:
+                # Resume: tìm frame trống GẦN NHẤT (có ảnh + text rỗng) từ start_frame_index.
+                # Xóa text từ đó về sau để pipeline tạo lại liền mạch, không ghi đè lung tung.
+                for f in frames_all:
+                    fidx = int(f.get("index", 0))
+                    if fidx < start_frame_index:
+                        continue
+                    if not (f.get("image") or "").strip():
+                        continue
+                    txt = (f.get("text") or "").strip()
+                    if not txt:
+                        run_text_pipeline = True
+                        resume_start = fidx
+                        break
+            if run_text_pipeline and not force_text:
+                clear_fn = getattr(self._project_service, "clear_generated_frame_texts", None)
+                if callable(clear_fn):
+                    clear_fn(resume_start)
+                    self._logger.info(
+                        "job_render_full: resume tiep tuc tu frame=%d, xoa text tu do ve sau",
+                        resume_start,
+                    )
 
             # ── Prepare render config ──────────────────────────────
             # Chỉ resolve config khi thực sự cần TTS+segment (sau text pipeline)
@@ -643,9 +594,6 @@ class JobManager:
             )
             from app_backend.services.ffmpeg_builder import (
                 _build_segment_blur_contain,
-                _concat_xfade_acrossfade,
-                _concat_simple,
-                _apply_post_processing,
                 _rel,
                 _manual_zoom_center,
                 _infer_auto_zoom_center,
@@ -657,7 +605,7 @@ class JobManager:
             engine = voice_id = ffmpeg = ffprobe = ""
             work_root: Path | None = None
             project_root: Path | None = None
-            frame_silence_seconds = frame_silence_seconds_holder = 0.0
+            frame_silence_seconds = 0.0
             auto_zoom_enabled = draft_mode = False
             out_w = out_h = fps = blur_luma = blur_chroma = 0
             zoom_delta_max = zoom_speed = transition_dur = 0.0
@@ -698,9 +646,13 @@ class JobManager:
             # ── Consumer function (shared) ─────────────────────────
             frame_queue: asyncio.Queue[tuple[int, str] | None] = asyncio.Queue()
             segment_map: dict[int, Path] = {}
+            reused_segments: list[int] = []
             sync_updates: list[tuple[int, dict[str, Any]]] = []
             consumer_errors: list[Exception] = []
-            _seg_semaphore = asyncio.Semaphore(3)
+            # Song song vừa đủ theo số nhân CPU; không tăng bừa vì mỗi libx264
+            # đã tự đa luồng, quá nhiều tiến trình sẽ giành CPU.
+            _seg_semaphore = asyncio.Semaphore(min(8, max(2, (os.cpu_count() or 4) // 2)))
+            _skip_text_phase = not run_text_pipeline  # True khi Resume (bỏ qua bước text)
 
             async def _consumer():
                 """Đọc queue, TTS + build segment cho từng frame, gối đầu với text pipeline."""
@@ -714,26 +666,77 @@ class JobManager:
 
                     idx, narration_text = item
                     try:
+                        # Frame data
+                        fr = _frame_by_index.get(idx)
+                        if not fr:
+                            continue
+
+                        pst = fr.get("pipeline_state") or {}
+                        text = (fr.get("text") or "").strip()
+
+                        # ── Chạy tiếp: tái dùng segment đã dựng (project.mk) ──
+                        # Kiểm tra TRƯỚC khi gọi TTS: segment_valid đã bao gồm
+                        # điều kiện có audio + audio không stale, nên bỏ qua được cả TTS.
+                        if not force_tts:
+                            old_sync = (pst.get("sync") or {}) if isinstance(pst, dict) else {}
+                            old_segment_rel = str(old_sync.get("segment_path") or "")
+                            old_segment_path = (
+                                project_root / old_segment_rel if old_segment_rel else None
+                            )
+                            sync_state = compute_frame_sync(
+                                text=text,
+                                image_path=fr.get("image"),
+                                video_reup_path=fr.get("video_reup"),
+                                pipeline_state=pst,
+                                render_hash=render_hash,
+                                segment_exists=bool(
+                                    old_segment_path and old_segment_path.is_file()
+                                ),
+                            )
+                            if bool(sync_state.get("segment_valid")) and old_segment_path:
+                                segment_map[idx] = old_segment_path
+                                reused_segments.append(idx)
+                                current = len(segment_map)
+                                total_local = len(frames_all)
+                                job.message = f"Dùng lại khung {current}/{total_local}…"
+                                job.progress = 45 + min(
+                                    45, int((current / max(1, total_local)) * 45)
+                                )
+                                job.progress_detail = {
+                                    "phase": "tts_segment", "stage": "segment_reused",
+                                    "current": current, "total_frames": total_local,
+                                    **({"skip_text": True} if _skip_text_phase else {}),
+                                }
+                                await self._publish(job)
+                                continue
+
+                        total_frames_local = len(frames_all)
+                        current_done = len(segment_map)
+                        # Publish ngay khi bắt đầu TTS frame để UI không stuck
+                        job.message = f"Đang tạo giọng đọc khung {current_done + 1}/{total_frames_local}…"
+                        job.progress = 10 + min(35, int((current_done / max(1, total_frames_local)) * 35))
+                        job.progress_detail = {
+                            "phase": "tts", "stage": "generating",
+                            "current": current_done, "total_frames": total_frames_local,
+                            "frame_index": idx,
+                        }
+                        await self._publish(job)
+                        self._logger.info("consumer.tts_start frame=%d (%d/%d)", idx, current_done + 1, total_frames_local)
                         # TTS
                         tts_res = await self._render_video_service.tts.synthesize_frame(
                             idx, narration_text, engine, voice_id,
                             cancel_check=lambda: self._is_job_cancelled(job.id),
                         )
+                        self._logger.info("consumer.tts_done frame=%d", idx)
                         if tts_res.get("skipped"):
                             raise ValueError(f"Frame {idx}: TTS bỏ qua (trống).")
 
-                        audio_path = project_root / tts_res["audio_path"]
+                        audio_rel = tts_res.get("audio_path")
+                        if not audio_rel:
+                            raise ValueError(f"Frame {idx}: TTS không trả về audio_path.")
+                        audio_path = project_root / audio_rel
                         if not audio_path.exists():
                             raise ValueError(f"Frame {idx}: file TTS không tồn tại {audio_path}")
-
-                        # Frame data
-                        fr = None
-                        for f in self._project_service.list_frames():
-                            if int(f.get("index", -1)) == idx:
-                                fr = f
-                                break
-                        if not fr:
-                            continue
 
                         # Resolve ảnh
                         img_path, base_zoom = resolve_frame_image_path(
@@ -743,7 +746,6 @@ class JobManager:
                             raise ValueError(f"Frame {idx}: không tìm thấy ảnh/video.")
 
                         video_path = resolve_frame_video_path(fr, self._project_service.manager)
-                        pst = fr.get("pipeline_state") or {}
 
                         zoom_center = None
                         if not draft_mode:
@@ -764,7 +766,6 @@ class JobManager:
                             )
 
                         segment_map[idx] = seg_path
-                        text = (fr.get("text") or "").strip()
                         sync_updates.append((
                             idx,
                             compute_frame_sync(
@@ -779,17 +780,27 @@ class JobManager:
                         ))
 
                         current = len(segment_map)
-                        total_frames_local = len(self._project_service.list_frames())
+                        total_frames_local = len(frames_all)
                         pct_val = 45 + min(45, int((current / max(1, total_frames_local)) * 45))
+                        image_name = ""
+                        if fr:
+                            raw_img = (fr.get("image") or fr.get("video_reup") or "").strip()
+                            if raw_img:
+                                from pathlib import Path as _Path
+                                p = _Path(raw_img)
+                                image_name = p.name if len(p.name) <= 30 else p.name[:27] + "…"
                         job.message = f"Đang dựng khung {current}/{total_frames_local}…"
                         job.progress = pct_val
                         job.progress_detail = {
                             "phase": "tts_segment", "stage": "segment_build",
                             "current": current, "total_frames": total_frames_local,
+                            "image_name": image_name,
+                            **({"skip_text": True} if _skip_text_phase else {}),
                         }
                         await self._publish(job)
 
                     except Exception as exc:
+                        self._logger.error("consumer_error frame=%s error=%s", idx, exc, exc_info=True)
                         consumer_errors.append(exc)
                         break
                     finally:
@@ -798,20 +809,29 @@ class JobManager:
             # ── Text Producer (on_frame_text) ───────────────────────
             pipeline_result = None
             text_task: asyncio.Task | None = None
+            # ponytail: cache frame lookup dict — avoids O(n^2) list_frames() per frame in consumer
+            _frame_by_index: dict[int, dict] = {
+                int(f.get("index", -1)): f for f in frames_all
+            }
             consumer_task = asyncio.create_task(_consumer())
 
             try:
+                _ensure_config()
                 if run_text_pipeline:
-                    for fr in self._project_service.list_frames():
-                        if int(fr.get('index', 0)) < start_frame_index and (fr.get('text') or '').strip():
-                            frame_queue.put_nowait((int(fr.get('index', 0)), (fr.get('text') or '').strip()))
+                    # Feed các frame trước resume_start đã có text sẵn vào queue
+                    for fr in frames_all:
+                        fidx = int(fr.get('index', 0))
+                        if fidx < resume_start:
+                            txt = (fr.get('text') or '').strip()
+                            if txt:
+                                frame_queue.put_nowait((fidx, txt))
 
                     async def _run_text():
                         nonlocal pipeline_result
                         pipeline_result = await self._narration_pipeline_service.run_batch(
                             force=force_text,
                             dry_run=False,
-                            start_frame_index=start_frame_index,
+                            start_frame_index=resume_start,
                             on_progress=self._make_progress_callback(job, 0, 45),
                             cancel_check=lambda: self._is_job_cancelled(job.id),
                             job_id=job.id,
@@ -847,15 +867,20 @@ class JobManager:
                                 ), log_label="job_render_full")
                             return
                 else:
+                    # Resume: tất cả frame đã có text -> bỏ qua AI, feed thẳng vào queue
                     self._logger.info("job_render_full: all frames have text, skipping text pipeline")
                     pipeline_result = {"status": "completed", "skipped": True}
-                    # Với frames đã có text, feed queue từ frames list
-                    frames = self._project_service.list_frames()
-                    for f in frames:
-                        idx = int(f.get("index", 0))
+                    job.message = "Đang dựng video…"
+                    job.progress = 10
+                    job.progress_detail = {"phase": "tts_segment", "stage": "queued", "skip_text": True}
+                    await self._publish(job)
+                    for f in frames_all:
+                        fidx = int(f.get("index", 0))
+                        if fidx < start_frame_index:
+                            continue
                         txt = (f.get("text") or "").strip()
                         if txt:
-                            frame_queue.put_nowait((idx, txt))
+                            frame_queue.put_nowait((fidx, txt))
 
             except asyncio.CancelledError:
                 consumer_task.cancel()
@@ -876,16 +901,19 @@ class JobManager:
 
             # ── Finalize: concat + post ─────────────────────────────
             job.message = "Đang ghép video..."
+            job.progress = 90
+            job.progress_detail = {"phase": "render_concat", "stage": "concat", "message": "Đang ghép video..."}
             await self._publish(job)
+            _finalize_prog = self._make_progress_callback(job, 90, 99)
             result = await self._render_video_service.finalize_render(
                 config, segment_map, sync_updates,
                 self._project_service.list_frames(),
-                on_progress=lambda msg, pct, detail: self._make_progress_callback(job, 90, 99)(msg, pct, detail)
-                if self._make_progress_callback else None,
+                on_progress=_finalize_prog,
             )
 
             final = {
                 "pipeline": pipeline_result,
+                "reused_segment_count": len(reused_segments),
                 **(result if isinstance(result, dict) else {"render": result}),
             }
             self._logger.info("job_render_full:completed id=%s result=%s", job.id, self._summarize_result_for_log(final))

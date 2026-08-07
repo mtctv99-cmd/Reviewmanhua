@@ -7,7 +7,7 @@ from typing import Any
 from app_backend.narration.ai.call_profile import CallProfile
 from app_backend.narration.ai.chat_port import ChatError, ChatMessage
 from app_backend.narration.ai.router import ChatRouter
-from app_backend.narration.models import Evidence, QCReport, QCIssue, RepairOutput, WriterOutput
+from app_backend.narration.models import Evidence, QCIssue, QCReport, RepairOutput, WriterOutput
 from app_backend.narration.text_utils import parse_json_object
 
 logger = logging.getLogger("MKStudio.Narration.QC_RepairAgent")
@@ -65,15 +65,17 @@ Lưu ý: Key của `repaired_scripts` là `frame_index` dưới dạng string. C
 class QCRepairAgent:
     """Trạm 4 (QC) và Trạm 5 (Repair)."""
 
-    def __init__(self, router: ChatRouter, qc_profile: CallProfile | None = None, repair_profile: CallProfile | None = None):
+    def __init__(
+        self,
+        router: ChatRouter,
+        qc_profile: CallProfile | None = None,
+        repair_profile: CallProfile | None = None,
+    ):
         self._router = router
         self._qc_profile = qc_profile
         self._repair_profile = repair_profile
 
-    async def review_batch(
-        self,
-        batch: list[tuple[Evidence, WriterOutput]]
-    ) -> QCReport:
+    async def review_batch(self, batch: list[tuple[Evidence, WriterOutput]]) -> QCReport:
         if not batch:
             return QCReport(status="pass")
 
@@ -118,8 +120,15 @@ class QCRepairAgent:
         for ev, writer_out in batch:
             lines.append(f"=== FRAME {ev.frame_index} ===")
             lines.append(f"Visual: {ev.visual_event}")
+            if ev.characters_visible:
+                lines.append(f"Characters visible: {', '.join(ev.characters_visible)}")
             if ev.ocr_typed:
-                lines.append("OCR: " + " | ".join([f"\"{o.get('text', '')}\"" for o in ev.ocr_typed]))
+                for ocr in ev.ocr_typed:
+                    kind = ocr.get("type", "?")
+                    text = ocr.get("text", "")
+                    sid = ocr.get("speaker_id", "")
+                    extra = f" (speaker: {sid})" if sid else ""
+                    lines.append(f'  [{kind}] "{text}"{extra}')
             lines.append(f"CURRENT TTS SCRIPT: {writer_out.tts_script}\n")
 
         return [
@@ -128,9 +137,7 @@ class QCRepairAgent:
         ]
 
     async def repair(
-        self,
-        batch: list[tuple[Evidence, WriterOutput]],
-        qc_report: QCReport
+        self, batch: list[tuple[Evidence, WriterOutput]], qc_report: QCReport
     ) -> RepairOutput:
         if qc_report.status == "pass" or not qc_report.issues:
             return RepairOutput()
@@ -166,9 +173,7 @@ class QCRepairAgent:
         )
 
     def _build_repair_messages(
-        self,
-        batch: list[tuple[Evidence, WriterOutput]],
-        qc_report: QCReport
+        self, batch: list[tuple[Evidence, WriterOutput]], qc_report: QCReport
     ) -> list[ChatMessage]:
         lines = ["=== SCRIPTS HIỆN TẠI ==="]
         for ev, writer_out in batch:

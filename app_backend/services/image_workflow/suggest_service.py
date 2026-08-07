@@ -23,6 +23,7 @@ MIN_EXCLUDED_SECTION_PX = 45
 
 _ProgressCallback = Callable[[int, int, str], None]  # current, total, message
 
+
 def _ranges_for_short_sections(cuts: list[int], height: int) -> list[tuple[int, int]]:
     points = [0] + [c for c in sorted(set(cuts)) if 0 < c < height] + [height]
     return [
@@ -237,7 +238,9 @@ def suggest_crop(
                 if d not in chunk_excl:
                     chunk_excl.append(d)
         if progress_callback:
-            progress_callback(min(chunk_end, n_files), n_files, "Dang phan tich...", chunk_cuts, chunk_excl)
+            progress_callback(
+                min(chunk_end, n_files), n_files, "Dang phan tich...", chunk_cuts, chunk_excl
+            )
         current_top = chunk_bottom
 
     section_count = len([c for c in all_cuts if 0 < c < total_height]) + 1

@@ -25,6 +25,8 @@ export function OutputTab({ store }: TabProps) {
             store.setOutputField("fps", Number(e.target.value) as FpsValue)
           }
         >
+          <option value={24}>24 fps (nhanh nhất, kiểu điện ảnh)</option>
+          <option value={25}>25 fps</option>
           <option value={30}>30 fps</option>
           <option value={60}>60 fps</option>
         </select>

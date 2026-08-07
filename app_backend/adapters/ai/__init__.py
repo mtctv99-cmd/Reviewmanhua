@@ -2,32 +2,32 @@
 
 from __future__ import annotations
 
+from ._parsers import SUMMARY_SCHEMA_HINT, VISION_SCHEMA_HINT
 from ._transport import (
     SUPPORTED_TRANSPORT_PROFILES,
     TRANSPORT_PROFILE_AUTO,
     TRANSPORT_PROFILE_GEMINI,
+    TRANSPORT_PROFILE_LABELS,
     TRANSPORT_PROFILE_OLLAMA,
     TRANSPORT_PROFILE_OPENAI,
-    TRANSPORT_PROFILE_LABELS,
     infer_transport_profile,
     normalize_transport_profile,
     transport_profile_label,
 )
-from .client import OpenAICompatibleClient
-from .embedding_adapter import OpenAICompatibleEmbeddingAdapter
-from .summary_adapter import OpenAICompatibleSummaryAdapter
-from .vision_adapter import OpenAICompatibleVisionAdapter
+from ._utils import _format_context_hint_for_prompt, _normalize_spaces
 
 # Re-export standalone functions used by other modules
 from .client import (
-    _parse_first_json_value,
-    _first_content,
-    _parse_json_object_from_model_text,
+    OpenAICompatibleClient,
     _extract_usage,
+    _first_content,
+    _parse_first_json_value,
+    _parse_json_object_from_model_text,
     _text_from_assistant_message,
 )
-from ._utils import _format_context_hint_for_prompt, _normalize_spaces
-from ._parsers import VISION_SCHEMA_HINT, SUMMARY_SCHEMA_HINT
+from .embedding_adapter import OpenAICompatibleEmbeddingAdapter
+from .summary_adapter import OpenAICompatibleSummaryAdapter
+from .vision_adapter import OpenAICompatibleVisionAdapter
 
 __all__ = [
     "OpenAICompatibleClient",

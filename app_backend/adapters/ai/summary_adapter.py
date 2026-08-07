@@ -140,7 +140,9 @@ class OpenAICompatibleSummaryAdapter(SummaryModelPort):
                 retryable=False,
             )
         model_caption = str(data.get("caption") or "").strip()
-        extracted_text = str(payload.vision.speech_and_narration or payload.vision.ocr_text or "").strip()
+        extracted_text = str(
+            payload.vision.speech_and_narration or payload.vision.ocr_text or ""
+        ).strip()
         description_text = (
             model_caption
             or str(payload.vision.detailed_scene_events or payload.vision.scene or "").strip()
@@ -156,15 +158,12 @@ class OpenAICompatibleSummaryAdapter(SummaryModelPort):
             has_previous_context=bool(payload.session_window),
         )
         intermediate_scaffold = _normalize_intermediate_scaffold(payload, data)
-        final_caption = (
-            _compose_scaffold_caption(
-                scaffold=intermediate_scaffold,
-                description_text=description_text,
-                extracted_text=extracted_text,
-                has_previous_context=bool(payload.session_window),
-            )
-            or _compose_tts_caption(description_text, extracted_text)
-        )
+        final_caption = _compose_scaffold_caption(
+            scaffold=intermediate_scaffold,
+            description_text=description_text,
+            extracted_text=extracted_text,
+            has_previous_context=bool(payload.session_window),
+        ) or _compose_tts_caption(description_text, extracted_text)
         resolved_refs: list[str] = []
         if payload.context_packet is not None:
             resolved_refs = [

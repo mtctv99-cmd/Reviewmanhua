@@ -6,6 +6,9 @@ import * as path from "node:path";
 import { startBackend, waitForBackendReady, killOrphanBackends, killBackendTree, type BackendHandle } from "./backend-process";
 import type { NotifyMainWindowPayload } from "./ipc-types";
 
+// Tăng hạn mức bộ nhớ RAM Heap cho Chromium Renderer Process lên 8GB (tránh bị OOM kill khi render dự án 3,000+ ảnh)
+app.commandLine.appendSwitch("js-flags", "--max-old-space-size=8192");
+
 let diagnosticLogFile: string | null = null;
 const pendingDiagnosticLines: string[] = [];
 const MAX_DIAGNOSTIC_LOG_BYTES = 20 * 1024 * 1024;
@@ -449,7 +452,12 @@ function saveWindowState(win: BrowserWindow) {
     const bounds = win.getBounds();
     let data: any = {};
     if (fs.existsSync(SETTINGS_FILE)) {
-      data = JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf-8"));
+      try {
+        data = JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf-8"));
+      } catch (e) {
+        console.error("settings.json unreadable, skip window state save", e);
+        return;
+      }
     }
     data.window_state = {
       width: bounds.width,
@@ -468,6 +476,63 @@ let cropToolWindow: BrowserWindow | null = null;
 let downloadToolWindow: BrowserWindow | null = null;
 let mergeToolWindow: BrowserWindow | null = null;
 let backendHandle: BackendHandle | null = null;
+let isQuitting = false;
+let backendRestartCount = 0;
+const BACKEND_MAX_RESTARTS = 5;
+let backendRestartTimer: ReturnType<typeof setTimeout> | null = null;
+
+function enableBackendWatchdog(): void {
+  if (!backendHandle) return;
+  const child = backendHandle.process;
+  // Nếu process đã chết thì không watch được nữa
+  if (child.exitCode !== null) return;
+  child.on("exit", (code, signal) => {
+    // Chỉ auto-restart nếu app chưa quit và code lỗi
+    if (code === 0) return;
+    if (isQuitting) return;
+    backendRestartCount += 1;
+    if (backendRestartCount > BACKEND_MAX_RESTARTS) {
+      console.error("backend_restart_exceeded_max", { count: backendRestartCount });
+      return;
+    }
+    console.log("backend_restart_watchdog", { code, signal, attempt: backendRestartCount });
+    // Thông báo cho renderer backend đã ngắt
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("backend:disconnected", { reason: `exit_code_${code}` });
+    }
+    // Chờ 2s rồi restart
+    if (backendRestartTimer) clearTimeout(backendRestartTimer);
+    backendRestartTimer = setTimeout(async () => {
+      console.log("backend_restart_spawning", { attempt: backendRestartCount });
+      // Kill thủ công nếu còn sống
+      killBackendTree(backendHandle);
+      try {
+        backendHandle = await startBackend();
+        await waitForBackendReady(backendHandle.url, { maxAttempts: 120, intervalMs: 500 });
+        console.log("backend_restart_ok", backendHandle?.url);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("backend:reconnected", { url: backendHandle.url });
+        }
+        enableBackendWatchdog();
+      } catch (err) {
+        console.error("backend_restart_failed", err);
+        // Thử lại 1 lần nữa sau 5s
+        setTimeout(async () => {
+          try {
+            backendHandle = await startBackend();
+            await waitForBackendReady(backendHandle.url);
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send("backend:reconnected", { url: backendHandle.url });
+            }
+            enableBackendWatchdog();
+          } catch (err2) {
+            console.error("backend_restart_retry_failed", err2);
+          }
+        }, 5000);
+      }
+    }, 2000);
+  });
+}
 
 /** Dừng Python backend: SIGTERM trên macOS/Linux (uvicorn thoát gọn), kill trực tiếp trên Windows. */
 function shutdownBackend(handle: BackendHandle | null): void {
@@ -1007,10 +1072,15 @@ function createWindow() {
   });
 
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
-    if (mainWindow) {
-      revealWindow(mainWindow, "render-process-gone");
-    }
     console.error("electron_render_process_gone", details);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      revealWindow(mainWindow, "render-process-gone");
+      dialog.showErrorBox(
+        "Sự cố bộ nhớ (Renderer Crash)",
+        `Giao diện ứng dụng bị quá tải bộ nhớ (${details.reason}). Hệ thống sẽ tự động tải lại giao diện.`
+      );
+      mainWindow.reload();
+    }
   });
 
   if (devUrl) {
@@ -1071,6 +1141,8 @@ app
   });
 
 app.on("before-quit", () => {
+  isQuitting = true;
+  if (backendRestartTimer) clearTimeout(backendRestartTimer);
   killBackendTree(backendHandle);
 });
 

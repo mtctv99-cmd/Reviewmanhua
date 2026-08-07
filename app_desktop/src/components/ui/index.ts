@@ -18,8 +18,6 @@ export type { SpinnerProps } from './Spinner';
 
 export { Toaster, showToast } from './Toast';
 
-export { Tabs } from './Tabs';
-export type { Tab, TabsProps } from './Tabs';
 
 export { EmptyState } from './EmptyState';
 export type { EmptyStateProps } from './EmptyState';
@@ -32,8 +30,6 @@ export type { ConfirmModalProps } from './ConfirmModal';
 
 export { ThemeToggle } from './ThemeToggle';
 
-export { Select } from './Select';
-export type { SelectProps } from './Select';
 
 export { iconSize, iconWeight } from './iconTokens';
 export type { IconSizeKey, IconWeight } from './iconTokens';

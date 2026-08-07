@@ -77,8 +77,12 @@ def compute_frame_sync(
     )
 
     current_text_hash = text_hash(text)
-    current_audio_hash = str(tts_meta.get("source_hash") or old_sync.get("audio_hash") or "")
     audio_path = str(tts_meta.get("audio_path") or "").strip()
+    current_audio_hash = str(tts_meta.get("source_hash") or old_sync.get("audio_hash") or "")
+    if not current_audio_hash and audio_path and bool(text):
+        # Fallback: nếu file audio đã tồn tại sẵn mà chưa ghi source_hash, dùng current_text_hash
+        # để tránh đánh dấu nhầm audio_stale = True làm tốn công gọi TTS lại khi resume.
+        current_audio_hash = current_text_hash
     current_image_hash = media_hash(video_reup_path or image_path)
     previous_image_hash = str(old_sync.get("image_hash") or "")
     previous_render_hash = str(old_sync.get("render_hash") or "")

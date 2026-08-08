@@ -140,6 +140,11 @@ Các điểm cần nhớ:
 - Các thao tác như browse file/folder, window control, open tool window, notify main window đều được expose ở `app_desktop/electron/preload.ts`.
 - Nếu đang sửa React code mà cần file system/window APIs, kiểm tra bridge trước khi thêm logic mới.
 
+### Render Video & Zoom Engine
+
+- **OpenCV Subpixel Engine (`_build_segment_opencv_subpixel`)**: Dùng `cv2.warpAffine` (Float32 subpixel + `INTER_CUBIC`) làm engine mặc định dựng Ken Burns Zoom. Triệt tiêu 100% hiện tượng giật nấc integer pixel (`zoompan` FFmpeg cũ). Fallback sang FFmpeg zoompan bicubic nếu thiếu `cv2`.
+- **PyInstaller Spec (`mk-studio-backend.spec`)**: Bắt buộc giữ `'cv2'` trong `hiddenimports` để bản EXE đóng gói không bị thiếu thư viện OpenCV.
+
 ## Development Commands
 
 ### Backend

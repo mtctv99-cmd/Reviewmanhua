@@ -16,11 +16,14 @@ export function AnimationTab({ store }: TabProps) {
           title="Bật/tắt hiệu ứng Ken Burns"
         />
       </Field>
-      <Field label="Mức zoom tối đa">
+      <Field
+        label="Mức zoom tối đa"
+        hint="Tỷ lệ phóng to tối đa trong suốt thời gian hiển thị khung (Ví dụ: 8% đến 15% cho phim ấn tượng)."
+      >
         <Slider
           value={animation.zoom_delta_max}
           min={0}
-          max={0.2}
+          max={0.5}
           step={0.01}
           disabled={!enabled}
           onChange={(next) => store.setAnimationField("zoom_delta_max", next)}

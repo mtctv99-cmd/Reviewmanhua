@@ -35,6 +35,9 @@ def test_opencv_subpixel_zoom_engine_success(tmp_path, monkeypatch):
             self.stdin = MagicMock()
             self.returncode = 0
 
+        def communicate(self, timeout=None):
+            return b"", b""
+
         def wait(self, timeout=None):
             return 0
 

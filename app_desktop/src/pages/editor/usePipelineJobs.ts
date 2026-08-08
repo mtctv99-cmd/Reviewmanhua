@@ -134,9 +134,25 @@ export function usePipelineJobs({
   const { events: jobEvents } = useEventStream();
   const renderToastJobIdRef = useRef<string | null>(null);
   const renderVideoJobIdRef = useRef<string | null>(null);
+  const renderAutoCloseTimerRef = useRef<number | null>(null);
+  const terminalRefreshTimersRef = useRef<number[]>([]);
   const pipelineFrameRefreshTimerRef = useRef<number | null>(null);
   const lastPipelineFrameRefreshAtRef = useRef(0);
   const batchCompletedToastIdRef = useRef<string | null>(null);
+
+  const clearRenderAutoCloseTimer = useCallback(() => {
+    if (renderAutoCloseTimerRef.current !== null) {
+      window.clearTimeout(renderAutoCloseTimerRef.current);
+      renderAutoCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const clearTerminalRefreshTimers = useCallback(() => {
+    for (const timerId of terminalRefreshTimersRef.current) {
+      window.clearTimeout(timerId);
+    }
+    terminalRefreshTimersRef.current = [];
+  }, []);
 
   const clearPipelineFrameRefreshTimer = useCallback(() => {
     if (pipelineFrameRefreshTimerRef.current !== null) {
@@ -170,14 +186,16 @@ export function usePipelineJobs({
 
   const scheduleTerminalPipelineFrameRefresh = useCallback(() => {
     clearPipelineFrameRefreshTimer();
+    clearTerminalRefreshTimers();
     const delays = [0, 450, 1400, 3000];
     for (const delayMs of delays) {
-      window.setTimeout(() => {
+      const timerId = window.setTimeout(() => {
         lastPipelineFrameRefreshAtRef.current = Date.now();
         void refreshWorkspaceState(true, true).catch(() => undefined);
       }, delayMs);
+      terminalRefreshTimersRef.current.push(timerId);
     }
-  }, [clearPipelineFrameRefreshTimer, refreshWorkspaceState]);
+  }, [clearPipelineFrameRefreshTimer, clearTerminalRefreshTimers, refreshWorkspaceState]);
 
   const applyJobResultLocally = useCallback((jobEvent: JobEvent): boolean => {
     const patches = extractJobFramePatches(jobEvent.result);
@@ -531,11 +549,13 @@ export function usePipelineJobs({
       renderEvent.status === "cancelled"
     ) {
       renderVideoJobIdRef.current = null;
-      window.setTimeout(() => {
+      clearRenderAutoCloseTimer();
+      renderAutoCloseTimerRef.current = window.setTimeout(() => {
+        renderAutoCloseTimerRef.current = null;
         setRenderVideoJob(null);
       }, renderEvent.status === "completed" ? 2200 : 5000);
     }
-  }, [jobEvents, polledJobEvent]);
+  }, [clearRenderAutoCloseTimer, jobEvents, polledJobEvent]);
 
   useEffect(() => {
     if (activeJobId) {
@@ -789,10 +809,12 @@ export function usePipelineJobs({
 
   const cleanupPipelineJobResources = useCallback(() => {
     clearPipelineFrameRefreshTimer();
+    clearRenderAutoCloseTimer();
+    clearTerminalRefreshTimers();
     renderToastJobIdRef.current = null;
     batchCompletedToastIdRef.current = null;
     renderVideoJobIdRef.current = null;
-  }, [clearPipelineFrameRefreshTimer]);
+  }, [clearPipelineFrameRefreshTimer, clearRenderAutoCloseTimer, clearTerminalRefreshTimers]);
 
   return {
     processingFrameIndices,

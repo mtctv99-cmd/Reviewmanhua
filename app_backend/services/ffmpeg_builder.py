@@ -385,7 +385,8 @@ def _build_segment_opencv_subpixel(
         import cv2
         import numpy as np
 
-        img_bgr = cv2.imread(str(static_frame))
+        img_bytes = np.fromfile(str(static_frame), dtype=np.uint8)
+        img_bgr = cv2.imdecode(img_bytes, cv2.IMREAD_COLOR)
         if img_bgr is None:
             return False
 
@@ -469,9 +470,9 @@ def _build_segment_opencv_subpixel(
 
         if proc.stdin:
             proc.stdin.close()
-        proc.wait(timeout=30)
+        stdout_data, stderr_data = proc.communicate(timeout=30)
         if proc.returncode != 0:
-            stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+            stderr = stderr_data.decode("utf-8", errors="replace") if stderr_data else ""
             raise RuntimeError(f"OpenCV subpixel pipe FFmpeg exit {proc.returncode}: {stderr}")
         return True
     except Exception as err:
@@ -1128,7 +1129,7 @@ def _concat_xfade_acrossfade_batch(
 def _escape_ffmpeg_path(path: Path) -> str:
     """Thoát chuỗi đường dẫn tệp tin đặc biệt cho bộ lọc subtitles của FFmpeg (đặc biệt trên Windows)."""
     s = path.resolve().as_posix()
-    s = s.replace(":", "\\:")
+    s = s.replace(":", "\\:").replace("'", "'\\\\''")
     return s
 
 

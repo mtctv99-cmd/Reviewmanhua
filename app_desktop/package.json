@@ -1,7 +1,7 @@
 {
   "name": "mk-studio-desktop",
   "private": true,
-  "version": "0.1.93",
+  "version": "0.1.94",
   "main": "dist-electron/main.js",
   "build": {
     "appId": "com.mkstudio.desktop",

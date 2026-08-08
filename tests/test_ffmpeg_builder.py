@@ -25,7 +25,58 @@ def test_subprocess_text_with_unicode():
     assert _subprocess_text(text) == text
 
 
-# Test _rel
+def test_opencv_subpixel_zoom_engine_success(tmp_path, monkeypatch):
+    """Bảo đảm _build_segment_opencv_subpixel khởi tạo và gọi ffmpeg pipe thành công."""
+    captured_args = []
+
+    class MockProc:
+        def __init__(self, *args, **kwargs):
+            captured_args.append(args[0])
+            self.stdin = MagicMock()
+            self.returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+    from unittest.mock import MagicMock
+    monkeypatch.setattr("subprocess.Popen", MockProc)
+
+    img_path = tmp_path / "static.jpg"
+    import cv2
+    import numpy as np
+    img = np.zeros((100, 100, 3), dtype=np.uint8)
+    cv2.imwrite(str(img_path), img)
+
+    audio_path = tmp_path / "audio.wav"
+    audio_path.write_bytes(b"RIFF....WAVE")
+
+    out_mp4 = tmp_path / "out.mp4"
+
+    res = fb._build_segment_opencv_subpixel(
+        "ffmpeg",
+        img_path,
+        audio_path,
+        out_mp4,
+        zoom_center=(0.5, 0.5),
+        total_dur_f=1.0,
+        dur_f=1.0,
+        silence_f=0.0,
+        fps=30,
+        zoom_delta_max=0.08,
+        zoom_speed=1.0,
+        out_w=1280,
+        out_h=720,
+        base_zoom=1.0,
+        seg_encode_args=["-c:v", "libx264"],
+    )
+
+    assert res is True
+    assert len(captured_args) == 1
+    assert "-f" in captured_args[0]
+    assert "rawvideo" in captured_args[0]
 def test_rel_relative_path(tmp_path):
     child = tmp_path / "sub" / "file.txt"
     child.parent.mkdir()

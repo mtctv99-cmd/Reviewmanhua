@@ -321,8 +321,9 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
       textPct = isResume ? 0 : 100;
       ttsPct = 100;
       videoPct = 100;
-      const pct = renderVideoJob?.pct ?? 85;
-      concatPct = Math.min(100, Math.max(0, ((pct - 80) / 20) * 100));
+      const pct = renderVideoJob?.pct ?? 90;
+      // Map progress từ mốc 90% tới 100% của backend sang 0% tới 100% của thanh Concat UI
+      concatPct = Math.min(100, Math.max(0, ((pct - 90) / 10) * 100));
     } else {
       textPct = isResume ? 0 : (renderVideoJob?.pct ?? 0);
     }

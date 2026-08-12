@@ -664,10 +664,10 @@ class JobManager:
             # Segment build (ffmpeg) chạy song song nhưng giới hạn theo số nhân CPU;
             # mỗi libx264 đã tự đa luồng, quá nhiều tiến trình sẽ giành CPU.
             _seg_semaphore = asyncio.Semaphore(min(8, max(2, (os.cpu_count() or 4) // 2)))
-            # Builder pool: giữ ít builders để tránh saturate event loop.
-            # Quá nhiều builders → HTTP poll/gợi API × N → event loop contention
-            # → asyncio.sleep(3s) bị kéo dài 9-12s thay vì đúng 3s.
-            _BUILDER_CONCURRENT = 4
+            # Builder pool: giữ vừa đủ builders để gối đầu audio nhưng
+            # không saturate event loop. TTS server xử lý ~10s/frame nên
+            # builders chạy SONG SONG sẽ xử lý nhiều frame cùng lúc.
+            _BUILDER_CONCURRENT = 8
             _skip_text_phase = not run_text_pipeline  # True khi Resume (bỏ qua bước text)
 
             async def _tts_submitter():
@@ -772,8 +772,8 @@ class JobManager:
                             t_after_http - t_before_http,
                         )
 
-                        # Rate-limit: cách 3s giữa các lần submit lên server
-                        await asyncio.sleep(3.0)
+                        # Rate-limit: cách 1s giữa các lần submit lên server
+                        await asyncio.sleep(1.0)
 
                     except Exception as exc:
                         self._logger.error(

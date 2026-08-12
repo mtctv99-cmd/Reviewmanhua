@@ -664,9 +664,10 @@ class JobManager:
             # Segment build (ffmpeg) chạy song song nhưng giới hạn theo số nhân CPU;
             # mỗi libx264 đã tự đa luồng, quá nhiều tiến trình sẽ giành CPU.
             _seg_semaphore = asyncio.Semaphore(min(8, max(2, (os.cpu_count() or 4) // 2)))
-            # Builder pool rộng hơn semaphore để các frame đang chờ audio được gối
-            # đầu, nhưng ffmpeg vẫn bị chặn đúng CPU cap.
-            _BUILDER_CONCURRENT = min(12, max(4, (os.cpu_count() or 4)))
+            # Builder pool: giữ ít builders để tránh saturate event loop.
+            # Quá nhiều builders → HTTP poll/gợi API × N → event loop contention
+            # → asyncio.sleep(3s) bị kéo dài 9-12s thay vì đúng 3s.
+            _BUILDER_CONCURRENT = 4
             _skip_text_phase = not run_text_pipeline  # True khi Resume (bỏ qua bước text)
 
             async def _tts_submitter():
@@ -747,12 +748,6 @@ class JobManager:
                             "frame_index": idx,
                         }
                         await self._publish(job)
-                        self._logger.info(
-                            "tts.submit_start frame=%d (%d/%d)",
-                            idx,
-                            current_done,
-                            total_frames_local,
-                        )
 
                         # Check TRƯỚC khi submit — nếu text pipeline đã fail
                         # trong lúc chờ, bỏ qua frame này luôn.
@@ -761,14 +756,21 @@ class JobManager:
 
                         # ── Fire TTS ngay (POST → job_id, không chờ audio) ──
                         tts_svc = self._render_video_service.tts
+                        t_before_http = time.monotonic()
                         submit_result = await tts_svc.submit_frame_job(
                             idx, narration_text, engine, voice_id
                         )
+                        t_after_http = time.monotonic()
 
                         if abort_requested:
                             break
                         await audio_queue.put((idx, fr, pst, text, submit_result))
-                        self._logger.info("tts.submit_done frame=%d", idx)
+                        self._logger.info(
+                            "tts.submit_done frame=%d job=%s http=%.3fs",
+                            idx,
+                            getattr(submit_result, "job_id", "?"),
+                            t_after_http - t_before_http,
+                        )
 
                         # Rate-limit: cách 3s giữa các lần submit lên server
                         await asyncio.sleep(3.0)

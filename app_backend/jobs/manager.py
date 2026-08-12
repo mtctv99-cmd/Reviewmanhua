@@ -673,7 +673,7 @@ class JobManager:
             _skip_text_phase = not run_text_pipeline  # True khi Resume (bỏ qua bước text)
 
             async def _tts_submitter():
-                """Submit TTS TUẦN TỰ: 1 frame mỗi lần, cách nhau 3s. Không pool.
+                """Submit TTS TUẦN TỰ: 1 frame mỗi lần, cách nhau 1s. Không pool.
 
                 Submit gối đầu lên server OmniVoice dễ quá tải/rate-limit nên bước
                 này luôn chỉ 1 luồng. Frame sau khi submit (fire-and-forget) được
@@ -974,14 +974,14 @@ class JobManager:
             text_task: asyncio.Task | None = None
             # ponytail: cache frame lookup dict — avoids O(n^2) list_frames() per frame in consumer
             _frame_by_index: dict[int, dict] = {int(f.get("index", -1)): f for f in frames_all}
-            # TTS submit TUẦN TỰ (1 frame/3s, không pool) — 1 task duy nhất.
+            # TTS submit TUẦN TỰ (1 frame/1s, không pool) — 1 task duy nhất.
             # Builder dựng segment SONG SONG thông minh: chỉ frame đã submit audio.
             submitter_task = asyncio.create_task(_tts_submitter())
             builder_tasks = [asyncio.create_task(_builder()) for _ in range(_BUILDER_CONCURRENT)]
             self._logger.info(
-                "tts_submitter sequential=1 spacing=3s builders=%d seg_sem=%d",
+                "tts_submitter sequential=1 spacing=1s builders=%d seg_sem=%d",
                 _BUILDER_CONCURRENT,
-                _seg_semaphore._value,
+                _seg_semaphore._value if hasattr(_seg_semaphore, '_value') else '?',
             )
 
             try:

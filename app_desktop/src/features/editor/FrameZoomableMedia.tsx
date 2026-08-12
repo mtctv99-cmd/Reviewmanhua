@@ -51,7 +51,7 @@ export function FrameZoomableMedia({
   }
 
   const encodedAssetPath = encodeURIComponent(assetPath);
-  const originalSrc = `${backendBase}/assets/${encodedAssetPath}?v=1`;
+  const primarySrc = `${backendBase}/assets/${encodedAssetPath}?v=1`;
   const fallbackSrc = `${backendBase}/assets/preview/${encodedAssetPath}?width=480&v=1`;
 
   return (
@@ -71,7 +71,7 @@ export function FrameZoomableMedia({
             loading={loading}
             decoding="async"
             fetchPriority={loading === "eager" ? "high" : "auto"}
-            src={originalSrc}
+            src={primarySrc}
             alt={`Xem trước khung ${frame.index + 1}`}
             onLoad={(e) => {
               setImageLoaded(true);

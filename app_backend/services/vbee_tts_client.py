@@ -12,6 +12,7 @@ Auth: X-API-Key header.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -28,7 +29,9 @@ logger = logging.getLogger("MKStudio.OmniVoiceRemote")
 DEFAULT_VOICE_ID = "ngoc_huyen"
 DEFAULT_QUALITY = "thuong"
 POLL_INTERVAL_SEC = 0.5
-MAX_POLL_TIME_SEC = 120
+# 40s quá gắt khi server OmniVoice xếp hàng tuần tự + submit 3s/frame;
+# job đã fire có thể chờ >1 phút trước khi synth xong.
+MAX_POLL_TIME_SEC = 120.0
 
 # Kept for backward compatibility with existing imports
 DEFAULT_VBEE_VOICE_CODE = DEFAULT_VOICE_ID
@@ -202,6 +205,100 @@ def synthesize_vbee_to_file(text: str, out_path: Path, voice_code: str | None = 
     if not audio_bytes or len(audio_bytes) < 64:
         raise ValueError("OmniVoice Remote: audio rỗng hoặc quá nhỏ.")
 
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(audio_bytes)
+    logger.info("omnivoice_remote_done job=%s out=%s size=%d", job_id, out_path, len(audio_bytes))
+
+
+# ── async fire-and-collect API ──────────────────────────────────────────────
+
+
+async def submit_vbee_job(text: str, voice_code: str | None = None, max_retries: int = 3) -> str:
+    """Fire POST /generate, return job_id immediately (non-blocking)."""
+    url = _resolve_tts_url()
+    api_key = _resolve_api_key()
+    if not url or not api_key:
+        raise ValueError("Chưa cấu hình URL/API key OmniVoice TTS.")
+    voice = (voice_code or DEFAULT_VOICE_ID).strip() or DEFAULT_VOICE_ID
+    quality = (os.getenv("VBEE_QUALITY") or DEFAULT_QUALITY).strip() or DEFAULT_QUALITY
+    base = url.rstrip("/")
+    body = {"text": text, "voice_id": voice, "quality": quality}
+
+    def _post() -> str:
+        resp = requests.post(f"{base}/api/tts/generate", json=body, headers=_headers(), timeout=30)
+        resp.raise_for_status()
+        job_id = (resp.json() or {}).get("job_id")
+        if not job_id:
+            raise ValueError(f"OmniVoice Remote: không nhận được job_id. {resp.text[:200]}")
+        return str(job_id)
+
+    # Step 1: Submit job with 3-strike retry
+    for attempt in range(1, max_retries + 1):
+        try:
+            job_id = await asyncio.to_thread(_post)
+            break
+        except Exception as exc:
+            if attempt >= max_retries:
+                raise ValueError(
+                    f"OmniVoice Remote: lỗi submit job sau {max_retries} lần: {exc}"
+                ) from exc
+            await asyncio.sleep(2.0)
+
+    # Rate-limit 3s giữa các lần submit được quản lý ở tầng orchestrator
+    # (JobManager._tts_submitter) — hàm này chỉ fire-and-forget, không chờ.
+    return job_id
+
+
+async def await_vbee_job(job_id: str, out_path: Path, max_retries: int = 3) -> None:
+    """Poll job until COMPLETED then download audio with auto-retry.
+
+    Pure async: asyncio.sleep giữa mỗi lần poll — không chiếm thread pool slot.
+    Mỗi HTTP request chạy trong asyncio.to_thread riêng (~10ms/request).
+    N consumers poll song song mà không tranh nhau thread.
+    """
+    url = _resolve_tts_url()
+    base = (url or "").rstrip("/")
+    h = _headers()
+    status_url = f"{base}/api/tts/jobs/{job_id}"
+    deadline = time.monotonic() + MAX_POLL_TIME_SEC
+
+    def _get_status() -> str:
+        r = requests.get(status_url, headers=h, timeout=10)
+        r.raise_for_status()
+        data: Any = r.json()
+        return str((data or {}).get("status") or "").upper()
+
+    def _download() -> bytes:
+        r = requests.get(f"{base}/api/tts/jobs/{job_id}/audio", headers=h, timeout=30)
+        r.raise_for_status()
+        return r.content
+
+    consecutive_poll_errors = 0
+    # Poll loop: asyncio.sleep nhả event loop giữa mỗi lần chờ
+    while True:
+        try:
+            status = await asyncio.to_thread(_get_status)
+            consecutive_poll_errors = 0
+        except requests.RequestException as exc:
+            consecutive_poll_errors += 1
+            if consecutive_poll_errors > max_retries:
+                raise ValueError(
+                    f"OmniVoice Remote: lỗi poll {job_id} (thử {max_retries} lần không thành công): {exc}"
+                ) from exc
+            await asyncio.sleep(2.0)
+            continue
+
+        if status == "COMPLETED":
+            break
+        if status in ("FAILED", "ERROR", "CANCELLED"):
+            raise ValueError(f"OmniVoice Remote: job {job_id} thất bại: {status}")
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"OmniVoice Remote: job {job_id} timeout {MAX_POLL_TIME_SEC}s")
+        await asyncio.sleep(POLL_INTERVAL_SEC)  # nhả event loop, không giữ thread
+
+    audio_bytes = await asyncio.to_thread(_download)
+    if not audio_bytes or len(audio_bytes) < 64:
+        raise ValueError("OmniVoice Remote: audio rỗng hoặc quá nhỏ.")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(audio_bytes)
     logger.info("omnivoice_remote_done job=%s out=%s size=%d", job_id, out_path, len(audio_bytes))

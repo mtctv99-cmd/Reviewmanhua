@@ -30,6 +30,8 @@ MAX_COMBINED_TTS_CHARS = 20000
 DEFAULT_TTS_SYNTH_TIMEOUT_SEC = 60
 DEFAULT_OMNIVOICE_SYNTH_ATTEMPTS = 3
 ProgressCb = Callable[[str, int, dict[str, Any] | None], None]
+# TTS vbee luôn serialize: gửi 1 lần 1 frame, không pool. Server OmniVoice là
+# queue + worker pool, gửi song song dễ quá tải/rate-limit.
 _VBEE_SYNTH_LOCK = asyncio.Lock()
 
 GOOGLE_VOICES: list[dict[str, str]] = [{"id": "vi", "name": "Tiếng Việt", "locale": "vi"}]
@@ -419,15 +421,11 @@ class TtsService:
                 and manifest.get("settings_hash") == meta["settings_hash"]
             ):
                 return manifest
-            # Manifest có nhưng hash không khớp — file audio vẫn hợp lệ (>128 bytes),
-            # giữ file hiện tại để tránh regenerate toàn bộ cho project lớn.
-            logger.warning(
-                "tts_reuse_mismatch frame=%s hash khong khop nhung file van hop le — keep existing",
-                row_index,
+            # Manifest có nhưng hash không khớp (text hoặc voice đã đổi) → buộc re-synth
+            logger.info(
+                "tts_hash_mismatch frame=%s text/voice changed — regenerate audio", row_index
             )
-            meta["trusted_existing_file"] = True
-            meta["resume_reason"] = "hash_mismatch_but_file_valid"
-            return meta
+            return None
         # File có sẵn nhưng chưa có manifest (legacy) → trust file, reuse.
         meta["trusted_existing_file"] = True
         meta["resume_reason"] = "audio_file_exists"
@@ -538,7 +536,6 @@ class TtsService:
         elif engine == "google":
             await asyncio.to_thread(self._synth_google, text, voice_id, temp_file)
         elif engine == "vbee":
-            # ponytail: local Vbee server behaves like a single queue; remove when API proves safe under parallel load.
             async with _VBEE_SYNTH_LOCK:
                 await self._synth_vbee(text, temp_file, voice_id)
         elif engine == "omnivoice":
@@ -664,6 +661,95 @@ class TtsService:
         if audio_path:
             detail["audio_path"] = audio_path
         progress_callback(message, pct, detail)
+
+    async def submit_frame_job(
+        self,
+        frame_index: int,
+        text: str,
+        engine: str,
+        voice_id: str,
+    ) -> dict[str, Any] | str:
+        """Fire TTS job immediately, return job_id string (vbee) or cached audio dict.
+
+        Pattern: call submit for many frames at once (fire-and-forget),
+        then call await_frame_job per frame to poll+download in parallel.
+        Only works for engine='vbee'. Falls back to synthesize_frame for others.
+        """
+        from app_backend.services.vbee_tts_client import submit_vbee_job
+
+        engine_r, voice_id_r, _ = _resolve_available_tts_engine(engine, voice_id)
+        root = _project_root(self._ps)
+        tts_dir = root / "tts"
+        tts_dir.mkdir(parents=True, exist_ok=True)
+        out_file = tts_dir / f"frame_{frame_index:05d}.mp3"
+        txt = _preprocess_tts_text(text)
+
+        if not txt:
+            return {"audio_path": None, "skipped": True, "reason": "empty"}
+
+        # Check reuse first — no need to hit server
+        existing_meta = self._existing_tts_meta(
+            frame_index,
+            txt,
+            out_file,
+            root=root,
+            engine=engine_r,
+            voice_id=voice_id_r,
+            ref_audio="",
+            ref_text="",
+        )
+        if existing_meta is not None:
+            self._set_frame_tts(frame_index, existing_meta)
+            self._write_manifest_if_changed(out_file, existing_meta)
+            return {
+                "audio_path": existing_meta["audio_path"],
+                "reused_existing": True,
+                "skipped": False,
+            }
+
+        if engine_r != "vbee":
+            # Non-vbee: no fire-and-forget, fall back to full synthesize
+            return await self.synthesize_frame(frame_index, text, engine, voice_id)
+
+        job_id = await submit_vbee_job(txt, voice_id_r)
+        logger.info("tts_submit frame=%d job=%s", frame_index, job_id)
+        return job_id  # caller stores this, then calls await_frame_job
+
+    async def await_frame_job(
+        self,
+        frame_index: int,
+        text: str,
+        engine: str,
+        voice_id: str,
+        job_id: str,
+    ) -> dict[str, Any]:
+        """Poll + download a previously submitted vbee job, save audio, return audio_path dict."""
+        from app_backend.services.vbee_tts_client import await_vbee_job
+
+        engine_r, voice_id_r, _ = _resolve_available_tts_engine(engine, voice_id)
+        root = _project_root(self._ps)
+        tts_dir = root / "tts"
+        txt = _preprocess_tts_text(text)
+        # Use attempt2 suffix to not conflict with existing attempt1 files
+        out_file = tts_dir / f"frame_{frame_index:05d}.mp3"
+
+        await await_vbee_job(job_id, out_file)
+
+        meta = self._build_frame_tts_meta(
+            row_index=frame_index,
+            txt=txt,
+            out_file=out_file,
+            root=root,
+            engine=engine_r,
+            voice_id=voice_id_r,
+            ref_audio="",
+            ref_text="",
+        )
+        self._write_manifest(out_file, meta)
+        self._set_frame_tts(frame_index, meta)
+        # save_project() gọi SAU KHI builders xong ở manager.py để tránh
+        # race condition khi N builders ghi project cùng lúc.
+        return {"audio_path": meta["audio_path"], "skipped": False}
 
     async def synthesize_frame(
         self,

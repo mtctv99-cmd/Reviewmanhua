@@ -55,13 +55,24 @@ class FakeTtsService:
         self._tmp_dir = Path("tts")
         self._tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    async def synthesize_frame(self, frame_index, text, engine, voice_id, **kwargs):
+    def _write_fake_audio(self, frame_index):
         audio_path = self._tmp_dir / f"frame_{frame_index:05d}.mp3"
         src = Path(__file__).resolve().parent / "test_audio.mp3"
         if src.is_file():
             audio_path.write_bytes(src.read_bytes())
         else:
             audio_path.write_bytes(b"\xff\xf3\x18\x04")
+        return audio_path
+
+    async def synthesize_frame(self, frame_index, text, engine, voice_id, **kwargs):
+        return await self.submit_frame_job(frame_index, text, engine, voice_id)
+
+    async def submit_frame_job(self, frame_index, text, engine, voice_id):
+        self._write_fake_audio(frame_index)
+        return {"audio_path": f"tts/frame_{frame_index:05d}.mp3", "skipped": False}
+
+    async def await_frame_job(self, frame_index, text, engine, voice_id, job_id):
+        self._write_fake_audio(frame_index)
         return {"audio_path": f"tts/frame_{frame_index:05d}.mp3", "skipped": False}
 
 
@@ -105,11 +116,11 @@ class FakeRenderVideoService:
             "render_hash": "test_hash",
         }
 
-    async def run(self, profile=None, force_tts=False, on_progress=None, cancel_check=None, **kwargs):
+    async def run(
+        self, profile=None, force_tts=False, on_progress=None, cancel_check=None, **kwargs
+    ):
         segment_map = {0: Path("seg_00000.mp4")}
-        self.calls.append(
-            {"profile": profile, "segment_map": segment_map, "force_tts": force_tts}
-        )
+        self.calls.append({"profile": profile, "segment_map": segment_map, "force_tts": force_tts})
         return {"output_path": "render/render_test.mp4", "status": "completed"}
 
     async def finalize_render(self, config, segment_map, sync_updates, frames, **kwargs):

@@ -1,4 +1,4 @@
-## 2026-08-03 — Vá lỗi mất cấu hình TTS/giọng đọc trong settings.json
+﻿## 2026-08-03 — Vá lỗi mất cấu hình TTS/giọng đọc trong settings.json
 
 - **Nguyên nhân**: `saveWindowState` (`app_desktop/electron/main.ts`) mỗi lần đóng app đều đọc cả file `settings.json`, set `window_state`, ghi đè toàn bộ file. Nếu `JSON.parse` thất bại (file đang bị backend ghi dở dang), `data = {}` → ghi lại file CHỈ còn `window_state`, xoá sạch `vbee_tts` (danh sách giọng), `tts_tool_defaults`, `render_profile`, `ai/settings_json`, `recent_files`. Backend `Settings._save_json_settings` ghi file không nguyên tử (`open("w")` + `json.dump`) nên Electron có thể đọc file đang dở.
 - **Vá**: Electron bỏ qua lưu window state nếu file đọc lỗi (không bao giờ ghi đè xoá sạch); backend ghi `settings.json` nguyên tử qua `settings.json.tmp` + `os.replace` để không ai đọc được file nửa chừng.
@@ -33,6 +33,33 @@
 - Fix: Cap nhat \z_expr\ dung base_zoom lam diem bat dau, nhan zoom_delta vói zoom_speed de dieu khien toc do zoom, va ap dung zoom pan cho ca nhanh xuong video_path branch.
 
 # Logic and Feature Changes
+
+## 2026-08-12 — Vá regression sau fix crash/TTS (sentinel race + SSE activity + poll timeout)
+
+> **Context**: Đây là vá regression từ thay đổi kiến trúc 2026-08-11 (submitter/builder tách tầng).
+
+- **Race shutdown builder** (`jobs/manager.py`): Trước đây thả `None` sentinel vào `audio_queue` ngay sau khi text xong, song song với submitter còn đẩy frame → builder có thể thoát sớm, sót segment. Fix: `await submitter_task` xong mới thả N sentinel builder (cả nhánh success và abort).
+- **EventHub activity tracking** (`events/hub.py`): Bỏ `age > 600` hard-kill (giết SSE live sau 10 phút render dài). Đổi sang chỉ cập nhật `last_activity` khi **consumer** đọc event/keepalive trong `stream()` — zombie queue không còn được "hồi sinh" bởi `publish`, TTL 5 phút eviction đúng; job dài nhiều giờ vẫn sống nhờ keepalive 15s. Giữ `_MAX_SUBSCRIBERS=20`.
+- **Typo UI message**: `khúng` → `khung` trong progress TTS/segment.
+- **`MAX_POLL_TIME_SEC`**: khôi phục 120s (40s quá gắt khi OmniVoice xếp hàng + spacing submit 3s/frame).
+- **Builder pool vs ffmpeg semaphore**: `_BUILDER_CONCURRENT` rộng hơn `_seg_semaphore` để các frame đang chờ audio được gối đầu, ffmpeg vẫn bị chặn đúng CPU cap.
+
+## 2026-08-11 — TTS vbee tuần tự (1 frame/3s) + Dựng segment song song thông minh
+
+- **Thay đổi luồng render-full** trong `app_backend/jobs/manager.py`: tách 2 tầng thay cho N consumer chạy gối đầu.
+  - `_tts_submitter` (1 task duy nhất): submit TTS **tuần tự, 1 frame mỗi lần, cách nhau 3s**, không pool — tránh quá tải/rate-limit server OmniVoice. Sau khi fire-and-forget xong, đẩy frame sang `audio_queue`.
+  - `_builder` (N task song song): chỉ xử lý frame đã có audio submit. Resolve ảnh trong lúc chờ, poll+download audio, dựng segment — **song song thông minh**, ffmpeg vẫn bị chặn bởi `_seg_semaphore` theo CPU.
+- **Bỏ hẳn `_probe_tts_concurrency`** (probe tốn 1 job TTS thật "kiểm tra tốc độ." + sleep 3s mỗi lần khởi động backend nhưng kết quả bị vứt đi, pool cứng 3).
+- **`submit_vbee_job`** (`app_backend/services/vbee_tts_client.py`): bỏ `await asyncio.sleep(3.0)` bên trong — hàm chỉ fire-and-forget, spacing 3s do submitter quản lý.
+- **`_VBEE_SYNTH_SEM = Semaphore(4)` → `_VBEE_SYNTH_LOCK`**: vbee synth cũng serialize (khớp yêu cầu "TTS không pool").
+- **`submit_frame_job` / `await_frame_job`** (`app_backend/services/tts_service.py`): Thêm 2 API mới tách riêng submit và poll/download. `submit_frame_job` fire TTS ngay, trả `job_id` (vbee) hoặc cached dict (non-vbee/reused). `await_frame_job` poll + download audio, save manifest, trả `audio_path`. Non-vbee fallback về `synthesize_frame` đầy đủ.
+- **Hash mismatch → forced re-synth** (`tts_service.py`): `_existing_tts_meta` khi `settings_hash` không khớp trả `None` thay vì giữ file cũ — tránh stale audio khi user sửa text/voice.
+- **Test**: cập nhật `FakeTtsService` trong `tests/test_render_full_job.py` hỗ trợ `submit_frame_job`/`await_frame_job`. `pytest` 301 passed, 8 skipped.
+
+## 2026-08-11 — Fix crash khi treo máy: poll 404 flood + SSE subscriber leak
+
+- **Frontend poll 404 flood** (`usePipelineJobs.ts`): Khi render xong, `activeJobId` không được clear → poll effect tiếp tục gửi `GET /jobs/{id}` mỗi 5s → backend evict job sau 1 giờ → 404 flood hàng trăm request. Fix: (1) Guard poll effect chỉ chạy khi `activeJobId` đúng format `job_[hex32+]`, (2) Clear `activeJobId` ngay khi render terminal (completed/failed/cancelled). Thêm `setActiveJobId(null)` trong branch terminal của render event handler.
+- **EventHub SSE subscriber leak** (`events/hub.py`): Nếu SSE connection drop đột ngột mà `stream()` finally block không chạy, queue vẫn nằm trong `_subscribers` → memory leak dần vì publish liên tục cập nhật `last_activity` → TTL không bao giờ evict. (Đã tinh chỉnh 2026-08-12: track activity phía consumer, không hard-kill theo age.)
 
 ## 2026-07-31 — Chuyển Sang Pillow 32-bit Lanczos Subpixel Frame Engine (Triệt Tiêu 100% Hiện Tượng Rung/Khựng/Lệch Pixel Khi Zoom)
 

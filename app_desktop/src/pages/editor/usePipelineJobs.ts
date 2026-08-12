@@ -549,6 +549,7 @@ export function usePipelineJobs({
       renderEvent.status === "cancelled"
     ) {
       renderVideoJobIdRef.current = null;
+      setActiveJobId(null);
       clearRenderAutoCloseTimer();
       renderAutoCloseTimerRef.current = window.setTimeout(() => {
         renderAutoCloseTimerRef.current = null;
@@ -564,7 +565,7 @@ export function usePipelineJobs({
   }, [activeJobId]);
 
   useEffect(() => {
-    if (!activeJobId) {
+    if (!activeJobId || !/^job_[0-9a-f]{32,}$/i.test(activeJobId)) {
       setPolledJobEvent(null);
       return;
     }

@@ -661,6 +661,8 @@ class JobManager:
             consumer_errors: list[Exception] = []
             tts_submitted_count = 0  # số frame đã fire TTS (để UI progress phản ánh sớm hơn)
             abort_requested = False  # text pipeline fail/cancel → dừng submit nhanh
+            render_failed = False  # builder retry hết → dừng pipeline
+            _BUILDER_MAX_RETRIES = 3  # số lần retry khi 1 frame lỗi
             # Segment build (ffmpeg) chạy song song nhưng giới hạn theo số nhân CPU;
             # mỗi libx264 đã tự đa luồng, quá nhiều tiến trình sẽ giành CPU.
             _seg_semaphore = asyncio.Semaphore(min(8, max(2, (os.cpu_count() or 4) // 2)))
@@ -751,7 +753,7 @@ class JobManager:
 
                         # Check TRƯỚC khi submit — nếu text pipeline đã fail
                         # trong lúc chờ, bỏ qua frame này luôn.
-                        if abort_requested:
+                        if abort_requested or render_failed:
                             break
 
                         # ── Fire TTS ngay (POST → job_id, không chờ audio) ──
@@ -791,132 +793,167 @@ class JobManager:
                 download audio, rồi dựng segment (ffmpeg giới hạn _seg_semaphore
                 theo CPU). Frame nào audio chưa sẵn sàng thì builder cứ await —
                 không khóa TTS submit ở phía trước.
+
+                Retry: mỗi frame lỗi sẽ retry tối đa _BUILDER_MAX_RETRIES lần.
+                Nếu hết retry → set render_failed = True → dừng pipeline.
                 """
+                nonlocal render_failed
                 while True:
                     item = await audio_queue.get()
                     if item is None:
                         audio_queue.task_done()
                         break
                     idx, fr, pst, text, submit_result = item
-                    try:
-                        _ensure_config()
 
-                        # Resolve ảnh sớm trong khi TTS đang chạy trên server
-                        img_path, base_zoom = resolve_frame_image_path(
-                            fr,
-                            work_root / f"batch_{stamp}",
-                            self._project_service.manager,
-                        )
-                        if img_path is None:
-                            raise ValueError(f"Frame {idx}: không tìm thấy ảnh/video.")
-                        video_path = resolve_frame_video_path(fr, self._project_service.manager)
-                        zoom_center = None
-                        if not draft_mode:
-                            zoom_center = (
-                                _manual_zoom_center(pst) if isinstance(pst, dict) else None
+                    # ── Retry loop ──
+                    last_error = None
+                    for attempt in range(1, _BUILDER_MAX_RETRIES + 1):
+                        if render_failed:
+                            break
+                        try:
+                            _ensure_config()
+
+                            # Resolve ảnh sớm trong khi TTS đang chạy trên server
+                            img_path, base_zoom = resolve_frame_image_path(
+                                fr,
+                                work_root / f"batch_{stamp}",
+                                self._project_service.manager,
                             )
-                            if zoom_center is None and auto_zoom_enabled:
-                                zoom_center = _infer_auto_zoom_center(img_path)
-
-                        # ── Await audio (poll + download, chạy trong thread) ──
-                        tts_svc = self._render_video_service.tts
-                        if submit_result.job_id:
-                            # Vbee: poll + download
-                            tts_res = await tts_svc.await_frame_job(
-                                idx, text, engine, voice_id, submit_result.job_id
-                            )
-                        else:
-                            # Reused / non-vbee / skipped — kết quả đã có sẵn
-                            tts_res = {
-                                "audio_path": submit_result.audio_path,
-                                "skipped": submit_result.skipped,
-                            }
-
-                        if tts_res.get("skipped"):
-                            raise ValueError(f"Frame {idx}: TTS bỏ qua (trống).")
-                        audio_rel = tts_res.get("audio_path")
-                        if not audio_rel:
-                            raise ValueError(f"Frame {idx}: TTS không trả về audio_path.")
-                        audio_path = project_root / audio_rel
-                        if not audio_path.exists():
-                            raise ValueError(f"Frame {idx}: file TTS không tồn tại {audio_path}")
-
-                        self._logger.info("builder.tts_done frame=%d", idx)
-
-                        # ── Build segment (ffmpeg trong thread) ──
-                        seg_path = work_root / f"seg_{idx:05d}.mp4"
-                        async with _seg_semaphore:
-                            await asyncio.to_thread(
-                                _build_segment_blur_contain,
-                                ffmpeg,
-                                img_path,
-                                audio_path,
-                                seg_path,
-                                zoom_center,
-                                frame_silence_seconds,
-                                fps,
-                                blur_luma,
-                                blur_chroma,
-                                zoom_delta_max,
-                                zoom_speed,
-                                video_path,
-                                out_w,
-                                out_h,
-                                base_zoom,
-                            )
-
-                        segment_map[idx] = seg_path
-                        sync_updates.append(
-                            (
-                                idx,
-                                compute_frame_sync(
-                                    text=text,
-                                    image_path=fr.get("image"),
-                                    video_reup_path=fr.get("video_reup"),
-                                    pipeline_state=pst,
-                                    segment_path=_rel(seg_path, project_root),
-                                    segment_exists=True,
-                                    render_hash=render_hash,
+                            if img_path is None:
+                                raise ValueError(f"Frame {idx}: không tìm thấy ảnh/video.")
+                            video_path = resolve_frame_video_path(fr, self._project_service.manager)
+                            zoom_center = None
+                            if not draft_mode:
+                                zoom_center = (
+                                    _manual_zoom_center(pst) if isinstance(pst, dict) else None
                                 )
-                                | {
-                                    "segment_valid": True,
-                                    "video_stale": False,
-                                    "image_stale": False,
-                                },
+                                if zoom_center is None and auto_zoom_enabled:
+                                    zoom_center = _infer_auto_zoom_center(img_path)
+
+                            # ── Await audio (poll + download, chạy trong thread) ──
+                            tts_svc = self._render_video_service.tts
+                            if submit_result.job_id:
+                                # Vbee: poll + download
+                                tts_res = await tts_svc.await_frame_job(
+                                    idx, text, engine, voice_id, submit_result.job_id
+                                )
+                            else:
+                                # Reused / non-vbee / skipped — kết quả đã có sẵn
+                                tts_res = {
+                                    "audio_path": submit_result.audio_path,
+                                    "skipped": submit_result.skipped,
+                                }
+
+                            if tts_res.get("skipped"):
+                                raise ValueError(f"Frame {idx}: TTS bỏ qua (trống).")
+                            audio_rel = tts_res.get("audio_path")
+                            if not audio_rel:
+                                raise ValueError(f"Frame {idx}: TTS không trả về audio_path.")
+                            audio_path = project_root / audio_rel
+                            if not audio_path.exists():
+                                raise ValueError(f"Frame {idx}: file TTS không tồn tại {audio_path}")
+
+                            self._logger.info("builder.tts_done frame=%d", idx)
+
+                            # ── Build segment (ffmpeg trong thread) ──
+                            seg_path = work_root / f"seg_{idx:05d}.mp4"
+                            async with _seg_semaphore:
+                                await asyncio.to_thread(
+                                    _build_segment_blur_contain,
+                                    ffmpeg,
+                                    img_path,
+                                    audio_path,
+                                    seg_path,
+                                    zoom_center,
+                                    frame_silence_seconds,
+                                    fps,
+                                    blur_luma,
+                                    blur_chroma,
+                                    zoom_delta_max,
+                                    zoom_speed,
+                                    video_path,
+                                    out_w,
+                                    out_h,
+                                    base_zoom,
+                                )
+
+                            segment_map[idx] = seg_path
+                            sync_updates.append(
+                                (
+                                    idx,
+                                    compute_frame_sync(
+                                        text=text,
+                                        image_path=fr.get("image"),
+                                        video_reup_path=fr.get("video_reup"),
+                                        pipeline_state=pst,
+                                        segment_path=_rel(seg_path, project_root),
+                                        segment_exists=True,
+                                        render_hash=render_hash,
+                                    )
+                                    | {
+                                        "segment_valid": True,
+                                        "video_stale": False,
+                                        "image_stale": False,
+                                    },
+                                )
                             )
+
+                            current = len(segment_map)
+                            total_frames_local = len(frames_all)
+                            pct_val = 45 + min(45, int((current / max(1, total_frames_local)) * 45))
+                            image_name = ""
+                            if fr:
+                                raw_img = (fr.get("image") or fr.get("video_reup") or "").strip()
+                                if raw_img:
+                                    from pathlib import Path as _Path
+
+                                    p = _Path(raw_img)
+                                    image_name = p.name if len(p.name) <= 30 else p.name[:27] + "…"
+                            job.message = f"Đang dựng khung {current}/{total_frames_local}…"
+                            job.progress = max(job.progress, pct_val)
+                            job.progress_detail = {
+                                "phase": "tts_segment",
+                                "stage": "segment_build",
+                                "current": current,
+                                "total_frames": total_frames_local,
+                                "image_name": image_name,
+                                **({} if not _skip_text_phase else {"skip_text": True}),
+                            }
+                            await self._publish(job)
+                            last_error = None
+                            break  # Thành công → thoát retry loop
+
+                        except Exception as exc:
+                            last_error = exc
+                            self._logger.warning(
+                                "builder.retry frame=%d attempt=%d/%d error=%s",
+                                idx, attempt, _BUILDER_MAX_RETRIES, exc,
+                            )
+                            if attempt < _BUILDER_MAX_RETRIES:
+                                await asyncio.sleep(2.0)  # Chờ 2s trước khi retry
+
+                    # ── Sau retry loop ──
+                    if last_error is not None:
+                        self._logger.error(
+                            "builder.FAILED frame=%d after %d retries: %s",
+                            idx, _BUILDER_MAX_RETRIES, last_error,
                         )
-
-                        current = len(segment_map)
-                        total_frames_local = len(frames_all)
-                        pct_val = 45 + min(45, int((current / max(1, total_frames_local)) * 45))
-                        image_name = ""
-                        if fr:
-                            raw_img = (fr.get("image") or fr.get("video_reup") or "").strip()
-                            if raw_img:
-                                from pathlib import Path as _Path
-
-                                p = _Path(raw_img)
-                                image_name = p.name if len(p.name) <= 30 else p.name[:27] + "…"
-                        job.message = f"Đang dựng khung {current}/{total_frames_local}…"
-                        job.progress = max(job.progress, pct_val)
+                        consumer_errors.append(last_error)
+                        render_failed = True
+                        # Publish thông báo lỗi lên UI
+                        job.message = (
+                            f"Lỗi frame {idx} sau {_BUILDER_MAX_RETRIES} lần thử: {last_error}"
+                        )
                         job.progress_detail = {
                             "phase": "tts_segment",
-                            "stage": "segment_build",
-                            "current": current,
-                            "total_frames": total_frames_local,
-                            "image_name": image_name,
-                            **({} if not _skip_text_phase else {"skip_text": True}),
+                            "stage": "error",
+                            "frame_index": idx,
+                            "error": str(last_error),
+                            "retries_exhausted": True,
                         }
                         await self._publish(job)
 
-                    except Exception as exc:
-                        self._logger.error(
-                            "builder.error frame=%s error=%s", idx, exc, exc_info=True
-                        )
-                        consumer_errors.append(exc)
-                        break
-                    finally:
-                        audio_queue.task_done()
+                    audio_queue.task_done()
 
             # ── Text Producer (on_frame_text) ───────────────────────
             pipeline_result = None
@@ -1055,6 +1092,21 @@ class JobManager:
             # Lưu project SAU KHI builders xong — tránh race condition khi
             # N builders cùng gọi save_project() song song.
             self._project_service.manager.save_project()
+
+            if render_failed:
+                # Builder retry hết → dừng pipeline, không concat
+                error_msg = consumer_errors[0] if consumer_errors else ValueError("Render failed after retries")
+                await self._mark_failed_result(
+                    job,
+                    result={
+                        "rendered_frames": len(segment_map),
+                        "total_frames": len(frames_all),
+                        "error": str(error_msg),
+                    },
+                    message=f"Render thất bại: {error_msg}",
+                    log_label="job_render_full",
+                )
+                return
 
             if consumer_errors:
                 raise consumer_errors[0]

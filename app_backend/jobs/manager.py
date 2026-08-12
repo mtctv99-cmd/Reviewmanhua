@@ -833,16 +833,25 @@ class JobManager:
                             # ── Await audio (poll + download, chạy trong thread) ──
                             tts_svc = self._render_video_service.tts
                             if submit_result.job_id:
+                                if attempt > 1:
+                                    # Retry: resubmit job MỚI thay vì poll job cũ stuck
+                                    self._logger.info(
+                                        "builder.resubmit frame=%d attempt=%d", idx, attempt
+                                    )
+                                    submit_result = await tts_svc.resubmit_frame_job(
+                                        idx, text, engine, voice_id
+                                    )
                                 # Vbee: poll + download
-                                tts_res = await tts_svc.await_frame_job(
-                                    idx, text, engine, voice_id, submit_result.job_id
-                                )
-                            else:
-                                # Reused / non-vbee / skipped — kết quả đã có sẵn
-                                tts_res = {
-                                    "audio_path": submit_result.audio_path,
-                                    "skipped": submit_result.skipped,
-                                }
+                                if submit_result.job_id:
+                                    tts_res = await tts_svc.await_frame_job(
+                                        idx, text, engine, voice_id, submit_result.job_id
+                                    )
+                                else:
+                                    # Reused / non-vbee / skipped — kết quả đã có sẵn
+                                    tts_res = {
+                                        "audio_path": submit_result.audio_path,
+                                        "skipped": submit_result.skipped,
+                                    }
 
                             if tts_res.get("skipped"):
                                 raise ValueError(f"Frame {idx}: TTS bỏ qua (trống).")

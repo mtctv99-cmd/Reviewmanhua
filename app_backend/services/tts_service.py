@@ -731,6 +731,42 @@ class TtsService:
         logger.info("tts_submit frame=%d job=%s", frame_index, job_id)
         return SubmitFrameResult(job_id=job_id)
 
+    async def resubmit_frame_job(
+        self,
+        frame_index: int,
+        text: str,
+        engine: str,
+        voice_id: str,
+    ) -> SubmitFrameResult:
+        """Resubmit TTS job mới khi retry — bỏ qua reuse check.
+
+        Dùng khi job cũ timeout/stuck trên server. Không check reuse vì
+        audio file cũ có thể corrupted hoặc stale từ lần timeout.
+        """
+        from app_backend.services.vbee_tts_client import submit_vbee_job
+
+        engine_r, voice_id_r, _ = _resolve_available_tts_engine(engine, voice_id)
+        root = _project_root(self._ps)
+        tts_dir = root / "tts"
+        tts_dir.mkdir(parents=True, exist_ok=True)
+        txt = _preprocess_tts_text(text)
+
+        if not txt:
+            return SubmitFrameResult(skipped=True)
+
+        if engine_r != "vbee":
+            # Non-vbee: fall back to full synthesize
+            res = await self.synthesize_frame(frame_index, text, engine, voice_id)
+            return SubmitFrameResult(
+                audio_path=res.get("audio_path"),
+                skipped=res.get("skipped", False),
+                reused_existing=res.get("reused_existing", False),
+            )
+
+        job_id = await submit_vbee_job(txt, voice_id_r)
+        logger.info("tts_resubmit frame=%d job=%s", frame_index, job_id)
+        return SubmitFrameResult(job_id=job_id)
+
     async def await_frame_job(
         self,
         frame_index: int,

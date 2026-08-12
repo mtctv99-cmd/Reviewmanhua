@@ -31,7 +31,7 @@ DEFAULT_QUALITY = "thuong"
 POLL_INTERVAL_SEC = 0.5
 # 40s quá gắt khi server OmniVoice xếp hàng tuần tự + submit 3s/frame;
 # job đã fire có thể chờ >1 phút trước khi synth xong.
-MAX_POLL_TIME_SEC = 60.0
+MAX_POLL_TIME_SEC = 120.0
 
 # Kept for backward compatibility with existing imports
 DEFAULT_VBEE_VOICE_CODE = DEFAULT_VOICE_ID

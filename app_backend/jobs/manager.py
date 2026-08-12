@@ -10,6 +10,7 @@ from typing import Any
 from app_backend.events.hub import EventHub
 from app_backend.jobs.models import Job, utc_now
 from app_backend.services.project_service import ProjectService
+from app_backend.services.tts_service import SubmitFrameResult
 
 
 class JobManager:
@@ -817,14 +818,17 @@ class JobManager:
 
                         # ── Await audio (poll + download, chạy trong thread) ──
                         tts_svc = self._render_video_service.tts
-                        if isinstance(submit_result, dict):
-                            # Reused / non-vbee / skipped
-                            tts_res = submit_result
-                        else:
-                            # job_id string — poll + download
+                        if submit_result.job_id:
+                            # Vbee: poll + download
                             tts_res = await tts_svc.await_frame_job(
-                                idx, text, engine, voice_id, str(submit_result)
+                                idx, text, engine, voice_id, submit_result.job_id
                             )
+                        else:
+                            # Reused / non-vbee / skipped — kết quả đã có sẵn
+                            tts_res = {
+                                "audio_path": submit_result.audio_path,
+                                "skipped": submit_result.skipped,
+                            }
 
                         if tts_res.get("skipped"):
                             raise ValueError(f"Frame {idx}: TTS bỏ qua (trống).")

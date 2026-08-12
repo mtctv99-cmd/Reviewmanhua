@@ -68,8 +68,10 @@ class FakeTtsService:
         return await self.submit_frame_job(frame_index, text, engine, voice_id)
 
     async def submit_frame_job(self, frame_index, text, engine, voice_id):
+        from app_backend.services.tts_service import SubmitFrameResult
+
         self._write_fake_audio(frame_index)
-        return {"audio_path": f"tts/frame_{frame_index:05d}.mp3", "skipped": False}
+        return SubmitFrameResult(audio_path=f"tts/frame_{frame_index:05d}.mp3")
 
     async def await_frame_job(self, frame_index, text, engine, voice_id, job_id):
         self._write_fake_audio(frame_index)

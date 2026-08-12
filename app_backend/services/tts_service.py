@@ -24,7 +24,19 @@ from app_backend.utils.voice_ref_catalog import (
     list_voice_refs_for_ui,
 )
 
+from dataclasses import dataclass
+
 logger = logging.getLogger("MKStudio.TtsService")
+
+
+@dataclass(frozen=True, slots=True)
+class SubmitFrameResult:
+    """Kết quả từ submit_frame_job — thay thế dict|str union."""
+
+    job_id: str | None = None
+    audio_path: str | None = None
+    skipped: bool = False
+    reused_existing: bool = False
 
 MAX_COMBINED_TTS_CHARS = 20000
 DEFAULT_TTS_SYNTH_TIMEOUT_SEC = 60
@@ -668,8 +680,8 @@ class TtsService:
         text: str,
         engine: str,
         voice_id: str,
-    ) -> dict[str, Any] | str:
-        """Fire TTS job immediately, return job_id string (vbee) or cached audio dict.
+    ) -> SubmitFrameResult:
+        """Fire TTS job immediately, return SubmitFrameResult.
 
         Pattern: call submit for many frames at once (fire-and-forget),
         then call await_frame_job per frame to poll+download in parallel.
@@ -685,7 +697,7 @@ class TtsService:
         txt = _preprocess_tts_text(text)
 
         if not txt:
-            return {"audio_path": None, "skipped": True, "reason": "empty"}
+            return SubmitFrameResult(skipped=True)
 
         # Check reuse first — no need to hit server
         existing_meta = self._existing_tts_meta(
@@ -701,19 +713,23 @@ class TtsService:
         if existing_meta is not None:
             self._set_frame_tts(frame_index, existing_meta)
             self._write_manifest_if_changed(out_file, existing_meta)
-            return {
-                "audio_path": existing_meta["audio_path"],
-                "reused_existing": True,
-                "skipped": False,
-            }
+            return SubmitFrameResult(
+                audio_path=existing_meta["audio_path"],
+                reused_existing=True,
+            )
 
         if engine_r != "vbee":
             # Non-vbee: no fire-and-forget, fall back to full synthesize
-            return await self.synthesize_frame(frame_index, text, engine, voice_id)
+            res = await self.synthesize_frame(frame_index, text, engine, voice_id)
+            return SubmitFrameResult(
+                audio_path=res.get("audio_path"),
+                skipped=res.get("skipped", False),
+                reused_existing=res.get("reused_existing", False),
+            )
 
         job_id = await submit_vbee_job(txt, voice_id_r)
         logger.info("tts_submit frame=%d job=%s", frame_index, job_id)
-        return job_id  # caller stores this, then calls await_frame_job
+        return SubmitFrameResult(job_id=job_id)
 
     async def await_frame_job(
         self,

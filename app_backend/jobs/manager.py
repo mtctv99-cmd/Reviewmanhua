@@ -847,11 +847,16 @@ class JobManager:
                                         idx, text, engine, voice_id, submit_result.job_id
                                     )
                                 else:
-                                    # Reused / non-vbee / skipped — kết quả đã có sẵn
                                     tts_res = {
                                         "audio_path": submit_result.audio_path,
                                         "skipped": submit_result.skipped,
                                     }
+                            else:
+                                # Reused / non-vbee / skipped — kết quả đã có sẵn
+                                tts_res = {
+                                    "audio_path": submit_result.audio_path,
+                                    "skipped": submit_result.skipped,
+                                }
 
                             if tts_res.get("skipped"):
                                 raise ValueError(f"Frame {idx}: TTS bỏ qua (trống).")

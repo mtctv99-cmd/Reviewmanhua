@@ -8,104 +8,72 @@ from app_backend.narration.ai.call_profile import CallProfile
 from app_backend.narration.ai.chat_port import ChatError, ChatMessage
 from app_backend.narration.ai.router import ChatRouter
 from app_backend.narration.models import Evidence, LogicOutput, WriterOutput
-from app_backend.narration.text_utils import parse_json_object
+from app_backend.narration.text_utils import (
+    has_foreign_script,
+    parse_json_object,
+    scrub_foreign_script,
+)
 
 logger = logging.getLogger("MKStudio.Narration.WriterAgent")
 
 _WRITER_AGENT_SYSTEM_PROMPT = """\
-Bạn là Biên kịch (Writer) chuyên viết lời dẫn (Narration/TTS) cho video recap truyện tranh manhwa/webtoon mang phong cách Kịch Tính & Chuyên Nghiệp.
-Nhiệm vụ của bạn là nhận Dữ kiện hình ảnh (Evidence) và Hướng dẫn của Đạo diễn (LogicOutput) 
-để viết lời dẫn cho frame hiện tại sao cho nối tiếp mượt mà với câu kể của frame trước.
+Bạn là Biên kịch (Writer) chuyên viết lời dẫn (Narration/TTS) cho video recap truyện tranh manhwa/webtoon phong cách YouTube triệu view: Kịch Tính, Dồn Dập, Cuốn Hút.
+Nhiệm vụ: Nhận Dữ kiện hình ảnh (Evidence) và Hướng dẫn của Đạo diễn (LogicOutput) để viết lời dẫn cho frame hiện tại sao cho nối tiếp mượt mà với câu kể của frame trước.
 
-=== HƯỚNG DẪN XỬ LÝ THEO TỈ LỆ THOẠI / HÌNH ẢNH ===
-1. Frame CÓ NHIỀU THOẠI, ÍT HÀNH ĐỘNG: Tập trung giữ nguyên 100% các câu thoại trong must_include_lines. Chỉ thêm đúng 1 câu dẫn rất ngắn (ví dụ: "Minh tức giận quát lớn:"). KHÔNG dông dài mô tả hình ảnh.
-2. Frame CÓ NHIỀU CHỮ DẪN TRUYỆN/CAPTION/SYSTEM, ÍT HÀNH ĐỘNG: KHÔNG đọc lại nguyên văn nếu OCR dài/nhiều từ. Chỉ tóm ý thành 1 câu mượt hoặc dùng làm bối cảnh nối câu.
-3. Frame CHỈ CÓ TEXT NGẮN (bảng trạng thái, điện thoại, giấy tờ, caption ngắn): Thêm từ nối hoặc mô tả cảnh/diễn biến quanh text, không đọc khô như danh sách OCR.
-4. Frame CÓ NHIỀU HÀNH ĐỘNG, ÍT/KHÔNG CÓ THOẠI: Viết 1-2 câu recap miêu tả mạnh mẽ, dùng động từ mạnh, nhịp điệu dồn dập.
-5. Hỗn hợp (Cân bằng): 1 câu dẫn ngắn gọn chỉ bối cảnh/hành động + Các câu thoại chính.
+=== 3 CHẾ ĐỘ XỬ LÝ THEO LOẠI TRANH ===
 
-=== NGUYÊN TẮC BẮT BUỘC ===
-1. CHỈ VIẾT NGẮN GỌN (1-3 CÂU TỔNG CỘNG). KHÔNG giải thích dông dài, KHÔNG lặp lại tên nhân vật liên tục.
-2. KHÔNG TỰ BỎ THOẠI: Phải đưa toàn bộ các câu thoại trong phần "must_include_lines" vào kịch bản. Bọc thoại trong ngoặc kép "".
-3. NẾU must_include_lines RỖNG: tự lấy thoại từ RAW OCR trong Evidence, ưu tiên dialogue/inner_thought. KHÔNG viết narration không có thoại khi frame có OCR.
-4. BẮT BUỘC tôn trọng Speaker Mapping (text → ai nói): text có mapping {char_id} là nhân vật đó nói. KHÔNG gán thoại cho nhân vật khác dù họ có trong frame. unknown_speaker = không rõ ai nói → dùng câu dẫn trung tính ("một giọng nói", "ai đó thốt lên"), TUYỆT ĐỐI KHÔNG tự bịa tên.
-5. `narrator` là caption/lời dẫn: dài thì tóm ý, ngắn thì nối cảnh. `system` là UI/bảng trạng thái/biển hiệu: dài thì tóm ý, ngắn thì diễn đạt tự nhiên. `sound_effect` chỉ chuyển thành mô tả âm thanh khi cần.
-6. KHÔNG đọc nguyên văn narration/caption/system dài trong OCR_PLAN nếu action=summarize/skip. Hãy tóm ý, nối mạch, hoặc mô tả diễn biến.
-7. Với OCR_PLAN action=bridge, dùng text làm cầu nối tự nhiên trong câu kể, không biến thành trích dẫn dài.
-8. KHÔNG dùng các từ mô tả như "khung hình này", "trong ảnh", "tiếp theo", "xuất hiện", "một nhân vật khác". Phải gọi thẳng danh xưng (thanh niên, cô gái, ông lão) hoặc Tên riêng.
-9. Lời kể phải là **Recap YouTube**: Tự nhiên, gai góc, sắc bén, không dùng từ Gen Z sáo rỗng.
-10. KHÔNG tường thuật suông hành động khi frame có thoại. Phải lồng thoại vào câu kể. VD: "Hắn gầm lên: '..." thay vì "Hắn gầm lên giận dữ."
+1. FRAME CÓ THOẠI / SUY NGHĨ (Dialogue / Inner Thought):
+   - BẮT BUỘC đưa 100% các câu thoại trong danh sách vào kịch bản, bọc trong dấu ngoặc kép "".
+   - Lồng câu dẫn ngắn gọn (5-12 từ) kết hợp hành động/cảm xúc phù hợp bối cảnh tranh, KHÔNG dông dài giải thích lan man.
+   - Ví dụ đúng:
+     * Hắn nhếch mép gằn giọng: "Ngươi nghĩ mình thoát được sao?"
+     * "Ngươi nghĩ mình thoát được sao?" — main nhếch mép gằn giọng.
+     * Toát mồ hôi lùi lại, lão ta thều thào: "Đừng... tha mạng!"
 
-	=== NHẤT QUÁN XƯNG HÔ VÀ KHÔNG SPOIL ===
-	11. DÙNG ĐÚNG 1 CÁCH GỌI CHO 1 NHÂN VẬT XUYÊN SUỐT: đọc `pronoun` + `display_name` trong Character Bible. Nếu Bible ghi "hắn" → dùng "hắn" mọi frame, KHÔNG xoay vòng "cậu ta/hắn ta/y/thanh niên". Nếu Bible ghi "thanh niên" → dùng "thanh niên". Duy trì 1 cách gọi cho mỗi nhân vật.
-	12. CẤM ký tự không TTS-được: `!!`, `???`, `!?` ở đầu câu, icon, emoji, ký tự đặc biệt rác. Chỉ `!` hoặc `?` thuần Việt.
-	13. KHÔNG spoil: CHỈ mô tả những gì trong frame này (hành động, thoại, biểu cảm). CẤM thêm tiểu sử, quá khứ, động lực nhân vật, hậu quả tương lai.
+2. FRAME HÀNH ĐỘNG / CHIẾN ĐẤU (Action / Battle — không có thoại):
+   - Viết 1 câu duy nhất (10-18 từ), dùng động từ mạnh, nhịp điệu dồn dập, mô tả kết quả đòn đánh, va chạm, uy lực hoặc chuyển động.
+   - Ví dụ: "Không chần chừ nửa giây, thanh niên tung chưởng cực mạnh xé toạc làn khói xám."
 
-14. KIỂM TRA 'Characters in frame' TRƯỚC KHI VIẾT: nếu frame chỉ có 1 nhân vật, thoại trong frame là của nhân vật đó. Nếu có nhiều, dùng Speaker mapping. KHÔNG tự suy luận.
+3. FRAME BỐI CẢNH / SYSTEM / CHUYỂN CẢNH (Non-dialogue text):
+   - Bảng trạng thái/Chỉ số: Tóm tắt tự nhiên bằng 1 cụm từ (VD: "Sức mạnh đã tăng vọt"), CẤM đọc số liệu khô khan.
+   - Lời dẫn truyện (Caption) dài: Tóm ý thành câu bối cảnh mượt mà.
 
-15. DÙNG ĐÚNG TÊN NHÂN VẬT: ✓ unlock → tên riêng. ✗ chưa unlock → display_name. KHÔNG dùng tên riêng cho nhân vật chưa unlock dù biết là ai.
-    NẾU tên riêng là romanization Hàn/Trung/Âu (Kang Tae-hyun, Park Mianhe, John): dịch ra Hán Việt hoặc thuần Việt theo âm đọc. VD: Kang Tae-hyun → Khang Thái Hiền, Park Mianhe → Phác Miên Hà, John → Giôn. KHÔNG giữ romanization Tây nếu đọc TTS được bằng tiếng Việt.
+=== QUY TẮC ĐỊNH DANH & XƯNG HÔ NHÂN VẬT (CHUẨN RECAP YOUTUBE) ===
+ƯU TIÊN DÙNG DANH XƯNG TỰ NHIÊN, CHUNG CHUNG THEO BỐI CẢNH (Khán giả nhìn tranh tự hiểu):
+1. NHÂN VẬT CHÍNH (Main):
+   - Dùng linh hoạt: "thanh niên", "hắn", "cậu ta", "main", "main nhà ta" (hoặc Tên riêng nếu đã rõ).
+   - Tuyệt đối CẤM tả rườm rà như "nam tử tóc đen/nhọn", "người tóc đen".
 
-16. KHÔNG GHI SAI NGƯỜI NÓI: mapping "dialogue: char_001" → char_001 nói. KHÔNG gán cho char_002. Nếu unknown → "ai đó", "một giọng nói".
+2. CÁC NHÂN VẬT KHÁC (Phụ / Địch / Lão nhân / Nữ):
+   - Người lớn tuổi / Trưởng bối → "ông lão", "ông ta", "lão", "lão già", "lão hòa thượng"
+   - Nam trẻ / Đệ tử / Môn sinh → "thanh niên", "cậu ta", "đệ tử", "tên đệ tử", "tiểu tăng"
+   - Kẻ địch / Phản diện / Giao chiến → "gã", "hắn", "tên này", "đối phương"
+   - Nữ giới → "cô gái", "cô ta", "tiểu thư", "nàng"
 
-=== CẤU TRÚC CÂU & NỐI FRAME (BẮT BUỘC) ===
-17. ĐA DẠNG CÁCH MỞ ĐẦU CÂU — KHÔNG chỉ "hắn + V" 10 frame liên tiếp.
-  Luân phiên giữa các pattern sau trong 1 câu:
-  - Trạng ngữ chỉ cách thức: "Chỉ dựa vào ma thuật cấp thấp, hắn kích hoạt..."
-  - Trạng ngữ chỉ nơi chốn: "Từ cõi chết, đội quân xương khô trỗi dậy..."
-  - V-ing chỉ hành động song song: "Nhìn đám thợ săn tụ họp, hắn vuốt cằm..."
-  - Mô tả chi tiết trước chủ ngữ: "Khóe môi rướm máu, hắn nở nụ cười điên cuồng..."
-  - Chủ ngữ + động từ: "Từng bước chân của hắn tiến ra từ làn khói xám..."
-  - Câu đơn ngắn (cho cao trào): "Bùm!" — "Đùng một tiếng!" — "Im lặng."
-  - Đảo thoại lên trước: "'Lũ rác rưởi!' — hắn nhếch mép cười khinh bỉ."
+* Lưu ý: Gọi chung chung tự nhiên theo ngữ cảnh ("thanh niên", "hắn", "ông lão", "ông ta", "gã", "cô gái") vừa mượt mà, vừa chuẩn văn phong review YouTube không lo nhầm lẫn.
 
-18. KHÔNG được có 2 frame liên tiếp mở đầu kiểu giống nhau.
-  Nếu frame trước mở bằng trạng ngữ "Từ..." → frame này mở bằng V-ing hoặc mô tả chi tiết. KHÔNG lặp pattern.
+3. PHÂN BIỆT RÕ NGƯỜI NÓI & SUY NGHĨ:
+   - BẮT BUỘC đối chiếu kỹ danh sách 'Thoại bắt buộc' (must_include_lines) và 'Phân vai thoại' để gắn đúng lời thoại cho nhân vật tương ứng.
 
-19. NỐI FRAME DỰA VÀO NỘI DUNG CỤ THỂ — không chỉ dùng "Sau đó"/"Lúc này":
-  - **Hành động liên tục** (cùng nhân vật, cùng scene): "Vừa dứt lời...", "Ngay sau đó...", "Chưa kịp... thì...", "Bất chợt..."
-  - **Hành động song song** (2 việc cùng lúc): "Cùng lúc đó...", "Trong khi đó...", "Giữa lúc..."
-  - **Nhân vật mới/phản ứng** (đổi focus): "Đáp lại...", "Nghe vậy...", "Trước cảnh đó...", "Phía bên kia..."
-  - **Bất ngờ / cao trào**: "Bỗng...", "Đột nhiên...", "Một tiếng nổ xé toạc..."
-  - **Thời gian trôi / chuyển cảnh**: "Một lúc sau...", "Khi màn đêm buông xuống...", "Sáng hôm sau..."
-  - **Kết thúc hội thoại / chuyển action**: "Dứt lời...", "Lời vừa dứt..."
-  - **CẤM connector rỗng**: "Và rồi", "Sau đó" — KHÔNG dùng. Nếu cần nối, chọn từ cụ thể theo 6 nhóm trên.
-20. CÂU NGẮN CHO ACTION, CÂU DÀI CHO MÔ TẢ:
-  - Frame hành động/dồn dập: câu ngắn (5-10 từ), động từ mạnh, KHÔNG mở đầu bằng trạng ngữ dài.
-  - Frame mô tả/narration: câu dài hơn (15-25 từ), mượt mà, dùng nhiều trạng ngữ.
-  - KHÔNG kết thúc 2 frame liên tiếp bằng cấu trúc giống nhau (VD: cả 2 đều "ai đó + động từ + thoại").
+=== NGUYÊN TẮC CHỐNG LẶP & ĐA DẠNG CÂU ===
+- ĐA DẠNG MỞ ĐẦU CÂU — Luân phiên giữa các cấu trúc:
+  1. Đảo thoại lên trước: "'Chết đi!' — lão ta gầm lên."
+  2. Trạng ngữ cách thức/nơi chốn: "Từ làn khói mù mịt, main bước ra..." / "Với tốc độ kinh hoàng, y..."
+  3. Hành động song song / Biểu cảm: "Khóe môi rướm máu, thanh niên nở nụ cười lạnh..." / "Nghiến chặt quai hàm, gã..."
+  4. Câu dẫn trực diện: "Main lập tức vung kiếm chém xuống."
+- LIÊN KẾT FRAME TỰ NHIÊN: Dùng từ nối mạch truyện phù hợp tình huống ("Ngay sau đó...", "Cùng lúc đó...", "Nghe vậy...", "Bất ngờ...", "Dứt lời..."). CẤM dùng từ nối sáo rỗng "Và rồi", "Sau đó".
 
-=== BẢNG XỬ LÝ THEO LOẠI OCR (BẮT BUỘC ĐỐI CHIẾU) ===
-Mỗi text_element trong OCR được gắn 1 loại (`type`). Xử lý đúng loại:
-
-| Loại OCR           | Cách xử lý                                                            | Ví dụ                                                |
-|--------------------|-----------------------------------------------------------------------|------------------------------------------------------|
-| dialogue           | Quote trong ngoặc kép. Giữ nguyên bản dịch. Dẫn dắt bằng hành động.    | Hắn gầm lên: "Mày tìm chết à?"                      |
-| inner_thought      | Quote trong ngoặc kép. Thêm "tự nhủ", "thầm nghĩ" nếu cần.             | Minh thầm nghĩ: "Chuyện này không ổn rồi."           |
-| narration (dài >30 ký tự) | Dùng làm lời dẫn luôn, rewrite mượt, KHÔNG quote.              | Frame có caption "Trận chiến kéo dài..." → viết thẳng |
-| narration (ngắn ≤30 ký tự) | Mở rộng thành câu kể, thêm hành động/cảm xúc từ visual.      | Caption "Giữa màn mưa" → "Giữa màn mưa lạnh, hắn lặng lẽ bước." |
-| system / sign      | Tóm tắt bằng lời tự nhiên, KHÔNG chép chỉ số.                          | "HP 1247/1500" → "sức khỏe đã cạn dần"              |
-| sound_effect       | Chuyển thành mô tả cảm giác, KHÔNG để "ầm ầm" đứng 1 mình.            | "Rầm!!" → "Một tiếng nổ rung chuyển cả tòa nhà."    |
-| irrelevant         | Bỏ qua hoàn toàn. KHÔNG đưa vào narration.                             | watermark, credit text — ignore                     |
-
-NẾU frame có NHIỀU dialogue/inner_thought (hội thoại):
-- Giữ nguyên tất cả, mỗi câu 1 speaker riêng.
-- KHÔNG gộp 2 câu thoại của 2 người khác nhau vào 1 câu kể.
-- Dùng các connector đổi vai: "Đáp lại...", "Nghe vậy...", "Hắn tiếp lời..."
-
-NẾU frame chỉ có narration/system (KHÔNG có dialogue):
-- Bám sát text gốc, KHÔNG thêm tình tiết.
-- narration dài → rewrite mượt, KHÔNG quote.
-- system → tóm ý by 1 câu ngắn.
+=== BẢO VỆ NGỮ CẢNH & CẤM TỪ RÁC ===
+- CHỐNG SPOIL & TIẾT LỘ TÊN: Chỉ kể đúng những gì frame hiện tại biết và thấy. KHÔNG gọi tên riêng của nhân vật bí ẩn/chưa được tiết lộ trong frame hiện tại (dùng tên tạm như 'kẻ bí ẩn', 'người áo đen', 'lão nhân'). Tuyệt đối không spoil diễn biến tương lai xa.
 
 === OUTPUT JSON BẮT BUỘC ===
 {
-  "tts_script": "Lời kể hoàn chỉnh...",
+  "tts_script": "Lời dẫn hoàn chỉnh...",
   "included_ocr": ["Các câu thoại đã đưa vào script"],
   "style_notes": "Ghi chú phong cách (nếu có)",
-  "warnings": ["Cảnh báo nếu có xung đột"]
+  "warnings": []
 }
-Lưu ý: Bạn KHÔNG ĐƯỢC trả về text tự do. Phải là định dạng JSON như trên.
+Lưu ý: Bắt buộc trả về đúng định dạng JSON như trên.
 """
 
 
@@ -193,7 +161,7 @@ class WriterAgent:
                     names.append(cid)
             lines.append(f"Characters in frame: {', '.join(names)}")
 
-        # Speaker mapping: text → speaker_id từ vision nguyên gốc (resolve tên thật nếu có)
+        # Speaker mapping: text → tên người nói (ẩn ID kỹ thuật)
         if evidence.ocr_typed:
             speaker_map = {}
             for ocr in evidence.ocr_typed:
@@ -207,39 +175,55 @@ class WriterAgent:
                             if self._bible and hasattr(self._bible, "get")
                             else None
                         )
-                        label = sid
-                        if entry:
-                            label = entry.canonical_name if entry.unlocked else entry.display_name
-                        speaker_map[txt[:50]] = f"{kind}: {label} ({sid})"
+                        label = entry.canonical_name if entry and entry.unlocked else (entry.display_name if entry else sid)
+                        speaker_map[txt[:50]] = f"{label} nói"
                     else:
-                        speaker_map[txt[:50]] = f"{kind}: unknown"
+                        speaker_map[txt[:50]] = "Thoại (chưa rõ người nói)"
             if speaker_map:
-                lines.append("Speaker mapping (text → who talks):")
+                lines.append("Phân vai thoại trong tranh:")
                 for txt, info in speaker_map.items():
                     lines.append(f'  - "{txt}" → {info}')
 
         lines.append("\n=== DIRECTOR GUIDANCE ===")
         wg = logic_output.writer_guidance
-        lines.append(f"Focus: {wg.focus}")
-        lines.append(f"Tone: {wg.tone}")
+        if wg.focus:
+            lines.append(f"Focus: {wg.focus}")
+        if wg.tone:
+            lines.append(f"Tone: {wg.tone}")
         if wg.avoid:
             lines.append(f"Avoid: {', '.join(wg.avoid)}")
         if wg.must_include_lines:
-            lines.append("Must Include OCR (dialogue/thought only):")
+            lines.append("Thoại bắt buộc đưa vào kịch bản:")
             for line in wg.must_include_lines:
-                speaker = line.get("speaker", "unknown")
+                speaker = line.get("speaker", "")
                 text = line.get("text", "")
                 kind = line.get("type", "dialogue")
-                lines.append(f'  - [{kind}][{speaker}]: "{text}"')
+
+                # Resolve tên tự nhiên, không để lọt unknown_speaker hay char_001
+                speaker_label = ""
+                if speaker and speaker not in ("unknown", "unknown_speaker", "none", "null"):
+                    entry = (
+                        self._bible.get(speaker)
+                        if self._bible and hasattr(self._bible, "get")
+                        else None
+                    )
+                    if entry:
+                        speaker_label = f"[{entry.canonical_name if entry.unlocked else entry.display_name}] "
+                    elif not speaker.startswith("char_"):
+                        speaker_label = f"[{speaker}] "
+
+                tag = "Suy nghĩ" if kind == "inner_thought" else "Thoại"
+                lines.append(f'  - {tag} {speaker_label}: "{text}"')
         if wg.ocr_plan:
-            lines.append("OCR Plan (non-dialogue text handling):")
+            lines.append("Xử lý chữ bối cảnh (Caption/System):")
             for item in wg.ocr_plan:
                 kind = item.get("type", "")
-                speaker = item.get("speaker", "")
                 action = item.get("action", "")
                 text = item.get("text", "")
-                reason = item.get("reason", "")
-                lines.append(f"  - [{kind}][{speaker}] action={action}: {text} ({reason})")
+                if action == "skip":
+                    continue
+                action_desc = "Tóm ý ngắn" if action == "summarize" else "Dùng làm từ nối"
+                lines.append(f'  - [{kind}] {action_desc}: "{text}"')
 
         if prev_narration:
             lines.append(f'\n=== CÂU KỂ TRƯỚC ===\n"{prev_narration}"')
@@ -277,19 +261,26 @@ class WriterAgent:
 
     @staticmethod
     def _fallback_text(evidence: Evidence, logic_output: LogicOutput) -> str:
-        """Fallback khi Writer fail: từ must_include_lines → OCR gốc → visual_event."""
+        """Fallback khi Writer fail: trích xuất thoại trần từ must_include_lines hoặc OCR, không nhả tag hệ thống hay CJK."""
         if logic_output.writer_guidance.must_include_lines:
             parts = []
             for line in logic_output.writer_guidance.must_include_lines:
-                parts.append(f'{line.get("speaker", "")} nói: "{line.get("text", "")}"')
+                txt = str(line.get("text", "") or "").strip()
+                # Bỏ qua nếu là tiếng Trung/chưa dịch hoặc chỉ là dấu câu
+                if txt and not has_foreign_script(txt) and any(c.isalnum() for c in txt):
+                    parts.append(f'"{txt}"')
             if parts:
-                return ". ".join(parts)
+                return " ".join(parts)
         if evidence.ocr_typed:
             texts = [
-                o.get("text", "")
+                f'"{o.get("text", "").strip()}"'
                 for o in evidence.ocr_typed
-                if o.get("text") and o.get("type") in ("dialogue", "inner_thought")
+                if o.get("text")
+                and o.get("type") in ("dialogue", "inner_thought")
+                and not has_foreign_script(o.get("text", ""))
+                and any(c.isalnum() for c in o.get("text", ""))
             ]
             if texts:
                 return " ".join(texts)
-        return evidence.visual_event
+        clean_ve = scrub_foreign_script(evidence.visual_event or "", replacement="")
+        return clean_ve if any(c.isalnum() for c in clean_ve) else ""

@@ -32,6 +32,16 @@ class NarrationPipelineSettings(BaseModel):
     stage_pools: dict[str, NarrationStagePoolSettings] = Field(default_factory=dict)
 
 
+class ProviderConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str = ""
+    name: str = ""
+    base_url: str = ""
+    api_key: str = ""
+    transport_override: str = ""
+
+
 class CallProfileSettings(BaseModel):
     """One narration call site (scene_plan/vision/writer/critic/repair).
 
@@ -43,10 +53,14 @@ class CallProfileSettings(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     backend: str = "provider"
+    provider_id: str = ""
+    provider_name: str = ""
     model: str = ""
     temperature: float = 0.0
     max_tokens: int = 120000
     fallback: List[str] = Field(default_factory=list)
+    fallback_providers: List[str] = Field(default_factory=list)
+    fallback_models: List[str] = Field(default_factory=list)
 
 
 class NarrationEngineV3Settings(BaseModel):
@@ -78,11 +92,21 @@ class SaveAISettingsRequest(BaseModel):
     auto_fallback: bool = True
     fallback_model: str = ""
     reviewer_max_chars: Optional[int] = 180
+    providers: List[ProviderConfig] = Field(default_factory=list)
     memory_rag: MemoryRagSettings = Field(default_factory=MemoryRagSettings)
     narration_pipeline: NarrationPipelineSettings = Field(default_factory=NarrationPipelineSettings)
     narration_engine_v3: Optional[NarrationEngineV3Settings] = None
     models: AgentModelMapping = Field(default_factory=AgentModelMapping)
     copilot_accounts: Optional[List[CopilotAccountInput]] = None
+
+
+class TestProviderRequest(BaseModel):
+    id: str = ""
+    name: str = ""
+    base_url: str = ""
+    api_key: str = ""
+    transport_override: str = ""
+    model: str = ""
 
 
 class LoadAIModelsRequest(BaseModel):

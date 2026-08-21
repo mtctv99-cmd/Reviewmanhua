@@ -118,3 +118,11 @@ _stt.log
 *_copilot.log
 ui-*.log
 build_*.log
+.agents/
+.zcode/
+.serena/
+extracted_*.json
+run_full_project_narration.py
+scripts/run_luan_hoi_pipeline.py
+scripts/inspect_luan_hoi.py
+TEST_INFRA.md

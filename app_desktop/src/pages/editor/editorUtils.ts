@@ -60,6 +60,7 @@ export const EMPTY_AI_SETTINGS: AISettings = {
   auto_fallback: true,
   fallback_model: "",
   reviewer_max_chars: 180,
+  providers: [],
   memory_rag: {
     top_k: 24,
   },
@@ -117,6 +118,18 @@ export function normalizeAISettings(value?: Partial<AISettings> | null): AISetti
     EMPTY_AI_SETTINGS.models.main_model,
   );
 
+  const rawProviders = Array.isArray(value?.providers) ? value!.providers : [];
+  const providers = rawProviders
+    .filter((p): p is Record<string, unknown> => typeof p === "object" && p !== null)
+    .map((p, idx) => ({
+      id: typeof p.id === "string" && p.id.trim() ? p.id.trim() : `provider_${idx + 1}`,
+      name: typeof p.name === "string" && p.name.trim() ? p.name.trim() : `Provider ${idx + 1}`,
+      base_url: typeof p.base_url === "string" ? p.base_url.trim() : "",
+      api_key: typeof p.api_key === "string" ? p.api_key.trim() : "",
+      transport_override: typeof p.transport_override === "string" ? p.transport_override.trim() : "auto",
+    }))
+    .filter((p) => Boolean(p.base_url));
+
   return {
     provider: value?.provider?.trim() || EMPTY_AI_SETTINGS.provider,
     engine_mode:
@@ -132,6 +145,7 @@ export function normalizeAISettings(value?: Partial<AISettings> | null): AISetti
     reviewer_max_chars: clampReviewerMaxChars(
       value?.reviewer_max_chars ?? EMPTY_AI_SETTINGS.reviewer_max_chars,
     ),
+    providers,
     memory_rag: normalizeMemoryRagSettings(value?.memory_rag),
     models: {
       main_model: mainModel,
@@ -157,7 +171,15 @@ function normalizeCallProfile(
   const fallback = Array.isArray(raw?.fallback)
     ? raw!.fallback.map((item) => String(item).trim()).filter((item) => item.length > 0)
     : [...base.fallback];
+  const fallbackProviders = Array.isArray(raw?.fallback_providers)
+    ? raw!.fallback_providers.map((item) => String(item).trim()).filter((item) => item.length > 0)
+    : [];
+  const fallbackModels = Array.isArray(raw?.fallback_models)
+    ? raw!.fallback_models.map((item) => String(item).trim()).filter((item) => item.length > 0)
+    : [];
   const backend = (raw?.backend ?? "").trim() || base.backend;
+  const providerId = (raw?.provider_id ?? "").trim();
+  const providerName = (raw?.provider_name ?? "").trim();
   const model = typeof raw?.model === "string" ? raw.model.trim() : "";
   const temperature =
     typeof raw?.temperature === "number" && Number.isFinite(raw.temperature)
@@ -169,10 +191,14 @@ function normalizeCallProfile(
       : base.max_tokens;
   return {
     backend,
+    provider_id: providerId,
+    provider_name: providerName,
     model,
     temperature,
     max_tokens: maxTokens,
     fallback,
+    fallback_providers: fallbackProviders,
+    fallback_models: fallbackModels,
   };
 }
 

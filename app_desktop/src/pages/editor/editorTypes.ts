@@ -107,12 +107,24 @@ export type AIModelRoles = {
   crop_model: string;
 };
 
+export type AIProviderConfig = {
+  id: string;
+  name: string;
+  base_url: string;
+  api_key: string;
+  transport_override?: string;
+};
+
 export type NarrationCallProfile = {
   backend: string;
+  provider_id?: string;
+  provider_name?: string;
   model: string;
   temperature: number;
   max_tokens: number;
   fallback: string[];
+  fallback_providers?: string[];
+  fallback_models?: string[];
 };
 
 export type NarrationCallSite = "vision" | "logic" | "writer" | "critic" | "repair";
@@ -136,6 +148,7 @@ export type AISettings = {
   auto_fallback: boolean;
   fallback_model: string;
   reviewer_max_chars: number;
+  providers: AIProviderConfig[];
   memory_rag: MemoryRagSettings;
   models: AIModelRoles;
   narration_engine_v3: NarrationEngineV3Settings;

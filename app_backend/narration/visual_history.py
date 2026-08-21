@@ -1,8 +1,6 @@
 import csv
 import logging
-import os
 from pathlib import Path
-from typing import Any
 
 logger = logging.getLogger("MKStudio.Narration.VisualHistory")
 

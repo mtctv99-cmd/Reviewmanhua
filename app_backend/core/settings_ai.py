@@ -212,6 +212,36 @@ def _migrate_ai_settings_from_previous_schema(S: type[Settings], ai_settings: di
     return incoming
 
 
+def _normalize_providers(raw_providers: list | None) -> list[dict[str, str]]:
+    if not isinstance(raw_providers, list):
+        return []
+    import uuid
+    safe: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for idx, p in enumerate(raw_providers):
+        if not isinstance(p, dict):
+            continue
+        base_url = str(p.get("base_url") or "").strip()
+        if not base_url:
+            continue
+        pid = str(p.get("id") or "").strip()
+        if not pid or pid in seen_ids:
+            pid = str(p.get("name") or "").strip().lower().replace(" ", "_") or f"provider_{idx + 1}"
+            if pid in seen_ids or not pid:
+                pid = str(uuid.uuid4())[:8]
+        seen_ids.add(pid)
+        safe.append(
+            {
+                "id": pid,
+                "name": str(p.get("name") or "").strip() or f"Provider {idx + 1}",
+                "base_url": base_url,
+                "api_key": str(p.get("api_key") or "").strip(),
+                "transport_override": str(p.get("transport_override") or "").strip(),
+            }
+        )
+    return safe
+
+
 def _normalize_ai_settings(S: type[Settings], ai_settings: dict | None) -> dict:
     defaults = _default_ai_settings()
     incoming = _migrate_ai_settings_from_previous_schema(S, ai_settings or {})
@@ -244,6 +274,8 @@ def _normalize_ai_settings(S: type[Settings], ai_settings: dict | None) -> dict:
         _resolve_model_field("embedding", fallback=defaults["models"]["embedding"])
     )
 
+    normalized_providers = _normalize_providers(merged.get("providers"))
+
     return {
         "provider": "openai_compatible",
         "engine_mode": engine_mode,
@@ -257,6 +289,7 @@ def _normalize_ai_settings(S: type[Settings], ai_settings: dict | None) -> dict:
         "auto_fallback": _coerce_bool(merged.get("auto_fallback"), True),
         "fallback_model": str(merged.get("fallback_model") or "").strip(),
         "reviewer_max_chars": _clamp_reviewer_max_chars(merged.get("reviewer_max_chars", 180)),
+        "providers": normalized_providers,
         "memory_rag": _normalize_memory_rag(S, merged.get("memory_rag")),
         "narration_pipeline": _normalize_narration_pipeline(S, merged.get("narration_pipeline")),
         "narration_engine_v3": S._deep_merge(
@@ -387,22 +420,12 @@ def resolve_ai_runtime(S: type[Settings]) -> dict:
 
     # Coerce providers list — giữ base_url/api_key cũ làm fallback
     raw_providers = settings.get("providers")
-    providers_list = raw_providers if isinstance(raw_providers, list) else []
-    safe_providers: list[dict[str, str]] = []
-    for p in providers_list:
-        if isinstance(p, dict) and str(p.get("base_url") or "").strip():
-            safe_providers.append(
-                {
-                    "name": str(p.get("name") or "").strip() or f"provider_{len(safe_providers)}",
-                    "base_url": str(p.get("base_url") or "").strip(),
-                    "api_key": str(p.get("api_key") or "").strip(),
-                    "transport_override": str(p.get("transport_override") or "").strip(),
-                }
-            )
+    safe_providers = _normalize_providers(raw_providers)
     if not safe_providers:
         safe_providers.append(
             {
-                "name": "default",
+                "id": "default",
+                "name": str(settings.get("provider_name") or "OpenAI Compatible").strip() or "OpenAI Compatible",
                 "base_url": str(settings.get("base_url") or "https://api.openai.com/v1").strip(),
                 "api_key": str(settings.get("api_key") or "").strip(),
                 "transport_override": str(settings.get("transport_override") or "").strip(),

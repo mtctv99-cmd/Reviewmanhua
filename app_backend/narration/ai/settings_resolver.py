@@ -130,6 +130,7 @@ def _profile_from_raw(call_site: str, raw: dict[str, Any], base: dict[str, Any])
         model=str(raw.get("model") or base["model"]).strip(),
         temperature=_coerce_float(raw.get("temperature"), base["temperature"]),
         max_tokens=_coerce_int(raw.get("max_tokens"), base["max_tokens"]),
+        provider_id=str(raw.get("provider_id") or "").strip(),
         provider_name=str(raw.get("provider_name") or "").strip(),
         fallback=_coerce_fallback(raw.get("fallback")) or list(base["fallback"]),
         fallback_models=_coerce_fallback_models(raw.get("fallback_models")) or [],
@@ -193,7 +194,8 @@ def resolve_call_profiles(ai_settings: dict[str, Any] | None) -> dict[str, CallP
     explicit = explicit if isinstance(explicit, dict) else {}
     migrated = _migrate_from_stage_pools(ai_settings)
 
-    raw_models = ai_settings.get("models") if isinstance(ai_settings.get("models"), dict) else {}
+    models_obj = ai_settings.get("models") if isinstance(ai_settings, dict) else {}
+    raw_models = models_obj if isinstance(models_obj, dict) else {}
     main_model = str(raw_models.get("main_model") or "").strip()
 
     profiles: dict[str, CallProfile] = {}

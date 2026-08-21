@@ -29,7 +29,7 @@ class CharacterBible:
         self._story_id = story_id
         self._frame_counter = 0
         self._story_profile = None
-        self._lore_docs = []
+        self._lore_docs: list[Any] = []
 
     # ── load / seed ──────────────────────────────────────────────
 
@@ -141,7 +141,8 @@ class CharacterBible:
             )
             gen = pipeline.get("generator") if isinstance(pipeline, dict) else {}
             bible = gen.get("story_bible") if isinstance(gen, dict) else {}
-            policy = bible.get("xung_ho_policy") or {}
+            policy = bible.get("xung_ho_policy") if isinstance(bible, dict) else {}
+            policy = policy or {}
 
             mapping = {
                 "protagonist_male": ("main", "male"),
@@ -347,6 +348,7 @@ class CharacterBible:
         canonical_name: str,
         visual_descriptors: list[str] | None = None,
         role: str = "",
+        unlocked: bool = False,
     ) -> CharacterBibleEntry:
         entry = CharacterBibleEntry(
             character_id=character_id,
@@ -354,7 +356,7 @@ class CharacterBible:
             canonical_name=canonical_name,
             visual_descriptors=visual_descriptors or [],
             role=role,
-            unlocked=False,
+            unlocked=unlocked,
         )
         self._entries[character_id] = entry
         return entry
@@ -407,7 +409,7 @@ class CharacterBible:
 
         lines.append("=== DANH SÁCH NHÂN VẬT TRONG TRUYỆN (BẮT BUỘC ĐỐI CHIẾU ĐỂ GÁN ĐÚNG ID) ===")
         # Giới hạn số nhân vật để tránh prompt quá dài gây model reject
-        budget = max_chars - sum(len(l) + 1 for l in lines)
+        budget = max_chars - sum(len(line_item) + 1 for line_item in lines)
         char_count = 0
         for entry in self._entries.values():
             desc = (
@@ -505,7 +507,15 @@ class CharacterBible:
         # Thêm reminder rules
         lines.append("")
         lines.append("=== QUY TẮC XƯNG HÔ BẮT BUỘC ===")
-        lines.append("- Gọi đúng tên nhân vật (✓ = có thể dùng tên riêng, ✗ = dùng tên tạm).")
+        lines.append(
+            "- NHÂN VẬT CHÍNH (Main Character): Luân phiên gọi bằng tên riêng (nếu có ✓), 'thanh niên', 'main' (VD: 'main nhà ta', 'thấy main ung dung...'), hoặc 'hắn' (hạn chế 'hắn' khi trong cảnh có kẻ địch nam để tránh nhầm lẫn)."
+        )
+        lines.append(
+            "- NHÂN VẬT PHỤ / KẺ ĐỊCH: Gọi bằng tên riêng (nếu có ✓), hoặc danh xưng vai vế/chức vụ (Minh chủ, Đạo trưởng, Lão nhân, Gia chủ), hoặc đại từ phù hợp (lão, gã, y, nàng, đối phương)."
+        )
+        lines.append(
+            "- PHÂN BIỆT RÕ NGƯỜI NÓI & SUY NGHĨ: Đọc kỹ 'Thoại bắt buộc' (must_include_lines) và 'Phân vai thoại' để biết câu nói/suy nghĩ đó là của MAIN hay KẺ ĐỊCH. Tuyệt đối không gán nhầm suy nghĩ của kẻ địch cho Main và ngược lại."
+        )
         lines.append(
             "- TUYỆT ĐỐI KHÔNG dùng mô tả ngoại hình thể chất ('béo', 'gầy', 'mập') làm danh xưng."
         )

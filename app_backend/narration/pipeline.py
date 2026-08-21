@@ -1,23 +1,19 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import logging
-from dataclasses import asdict
 from typing import Any, Callable
 
 from app_backend.narration.ai.call_profile import CallProfile
 from app_backend.narration.ai.router import ChatRouter
 from app_backend.narration.chapter_context import ChapterContext
 from app_backend.narration.character_bible import CharacterBible
+from app_backend.narration.graph import build_narration_graph, run_narration_batch
+from app_backend.narration.graph_state import create_initial_state
 from app_backend.narration.logic_agent import LogicAgent
-from app_backend.narration.models import Evidence, FrameRef, FrameResult, LogicOutput, WriterOutput
+from app_backend.narration.models import Evidence, FrameEvidence, FrameRef, FrameResult
 from app_backend.narration.qc_repair_agent import QCRepairAgent
 from app_backend.narration.vision_stream import VisionAnalyzer
-from app_backend.narration.visual_history import (
-    load_visual_history_by_budget,
-    truncate_visual_history,
-)
 from app_backend.narration.writer_agent import WriterAgent
 
 logger = logging.getLogger("MKStudio.Narration.Pipeline")
@@ -25,20 +21,23 @@ logger = logging.getLogger("MKStudio.Narration.Pipeline")
 OnProgressCallback = Callable[[str, int, dict[str, Any] | None], None]
 
 
-def _resolve_speaker(ev: Evidence, logic_out: LogicOutput | None) -> str:
-    """Resolve speaker_id từ Evidence + LogicOutput.
+def _resolve_speaker(ev: Evidence | None, logic_guidance: Any = None) -> str:
+    """Resolve speaker_id from LogicGuidance / Evidence.
 
     Priority:
-      1. logic_out.ocr_translations[].speaker — đã resolve qua LogicAgent
-      2. evidence.ocr_typed[].speaker_id — raw từ VisionAnalyzer
-      3. \"unknown\"
+      1. logic_guidance.must_include_lines[].speaker — resolved by Logic
+      2. evidence.ocr_typed[].speaker_id — raw from Vision
+      3. "unknown"
     """
-    if logic_out and logic_out.ocr_translations:
-        for ot in logic_out.ocr_translations:
-            if ot.type in ("dialogue", "inner_thought"):
-                s = (ot.speaker or "").strip()
-                if s and s not in ("unknown", "unknown_speaker"):
-                    return s
+    if (
+        logic_guidance
+        and hasattr(logic_guidance, "must_include_lines")
+        and logic_guidance.must_include_lines
+    ):
+        for line in logic_guidance.must_include_lines:
+            s = str(line.get("speaker", "") or "").strip()
+            if s and s not in ("unknown", "unknown_speaker"):
+                return s
     if ev and ev.ocr_typed:
         for ocr in ev.ocr_typed:
             kind = str(ocr.get("type", "") or "").strip()
@@ -50,23 +49,24 @@ def _resolve_speaker(ev: Evidence, logic_out: LogicOutput | None) -> str:
 
 
 class NarrationPipeline:
-    """Luồng tạo Text theo kiến trúc 5 trạm: Vision -> Logic -> Writer -> QC -> Repair"""
+    """Luồng tạo Text theo kiến trúc 5 trạm LangGraph: Vision -> Logic -> Writer -> QC -> Repair -> Memory."""
 
     def __init__(
         self,
         router: ChatRouter,
         profiles: dict[str, CallProfile],
-        character_bible: CharacterBible,
+        character_bible: CharacterBible | None = None,
         project_service: Any = None,
         event_hub: Any = None,
         story_context_service: Any = None,
     ):
         self._router = router
         self._profiles = profiles
-        self._bible = character_bible
+        self._bible = character_bible if character_bible is not None else CharacterBible()
         self._project_service = project_service
         self._event_hub = event_hub
         self._story_context_service = story_context_service
+        self._graph = build_narration_graph()
 
     async def run(
         self,
@@ -98,11 +98,15 @@ class NarrationPipeline:
             except Exception as exc:
                 logger.warning(f"pipeline.story_id_err: {exc}")
 
-        if story_id and self._story_context_service:
+        if (
+            story_id
+            and self._story_context_service
+            and hasattr(self._bible, "load_from_story_brain")
+        ):
             self._bible.load_from_story_brain(story_id)
 
         # Merge xung_ho_policy từ project settings
-        if self._project_service:
+        if self._project_service and hasattr(self._bible, "load_from_project_settings"):
             self._bible.load_from_project_settings(self._project_service)
 
         chapter_context = ChapterContext(story_id=story_id)
@@ -116,11 +120,11 @@ class NarrationPipeline:
             )
 
         # 2. Khởi tạo Agents
-        vision_profile = self._profiles.get("vision")
-        logic_profile = self._profiles.get("logic")
-        writer_profile = self._profiles.get("writer")
-        critic_profile = self._profiles.get("critic")
-        repair_profile = self._profiles.get("repair")
+        vision_profile = self._profiles.get("vision") or CallProfile(call_site="vision")
+        logic_profile = self._profiles.get("logic") or CallProfile(call_site="logic")
+        writer_profile = self._profiles.get("writer") or CallProfile(call_site="writer")
+        critic_profile = self._profiles.get("critic") or CallProfile(call_site="critic")
+        repair_profile = self._profiles.get("repair") or CallProfile(call_site="repair")
 
         vision_analyzer = VisionAnalyzer(
             router=self._router,
@@ -138,16 +142,11 @@ class NarrationPipeline:
             router=self._router, qc_profile=critic_profile, repair_profile=repair_profile
         )
 
-        # 3. Trạng thái Runtime (Rolling Context)
-        recent_events: list[str] = []
-        prev_narration = ""
         results: list[FrameResult] = []
-        qc_batch: list[tuple[Evidence, WriterOutput, FrameRef]] = []
-
         frames_processed = 0
+        rolling_summary = ""
 
         # Helper lưu OCR và Result
-        # ponytail: ocr_raw_typed stripped from SSE payload — too fat for EventSource
         def _publish_frame_result(result_obj: FrameResult, message: str) -> None:
             if persist_callback:
                 persist_callback(result_obj)
@@ -171,250 +170,195 @@ class NarrationPipeline:
                     },
                 )
 
-        def _save_ocr_and_result(ev: Evidence, writer_out: WriterOutput):
-            speaker_id = _resolve_speaker(ev, logic_out)
-            temp_res = FrameResult(
-                frame_index=ev.frame_index,
-                narration_text=writer_out.tts_script,
-                scene_id=f"scene_{ev.frame_index}",
-                scene_purpose=ev.frame_type,
-                visual_event=ev.visual_event,
-                scene_description=ev.visual_event[:200],
-                emotion=ev.emotion,
-                camera_focus=ev.camera_focus,
-                importance_score=ev.importance_score,
-                scene_tension=ev.scene_tension,
-                vision_confidence=ev.confidence,
-                ocr_raw_typed=[dict(t) for t in ev.ocr_typed],
-                characters_visible=ev.characters_visible,
-                speaker_id=speaker_id,
-            )
-            for i, r in enumerate(results):
-                if r.frame_index == ev.frame_index:
-                    results[i] = temp_res
-                    if persist_callback:
-                        persist_callback(temp_res)
-                    return
-            results.append(temp_res)
-            if persist_callback:
-                persist_callback(temp_res)
+        BATCH_SIZE = 5
+        shared_evidences: dict[int, Evidence] = {}
+        ready_events: dict[int, asyncio.Event] = {f.index: asyncio.Event() for f in frames}
 
-        MAX_RECENT_CHARS = 5000
-        VISION_BATCH = 3
+        # ── Background Continuous Vision Producer (Chạy trước 4-5 frame/lần liên tục) ──
+        async def _continuous_vision_producer() -> None:
+            """Vision Producer chạy nền liên tục 4-5 frame 1 lần, bơm dữ kiện vào buffer không dừng."""
+            logger.info("pipeline.vision_producer started for %d frames", total)
+            vision_history: list[str] = []
+            for v_start in range(0, total, BATCH_SIZE):
+                if cancel_check and cancel_check():
+                    logger.info("pipeline.vision_producer cancelled")
+                    break
 
-        # ── Vision cache rolling batch ──────────────────────────
-        vision_cache: dict[int, Evidence] = {}
-        next_cache_start = VISION_BATCH
-        _refill_tasks: list[asyncio.Task] = []  # track for cleanup
-
-        def _needs_cache_refill() -> bool:
-            return len(vision_cache) <= 1 and next_cache_start < len(frames)
-
-        async def _refill_vision_cache() -> None:
-            nonlocal next_cache_start
-            end = min(next_cache_start + VISION_BATCH, len(frames))
-            batch = frames[next_cache_start:end]
-            if not batch:
-                return
-            evs = await vision_analyzer.analyze_batch(batch)
-            for f_ref, ev in zip(batch, evs):
-                if ev and not ev.extraction_failed:
-                    vision_cache[f_ref.index] = ev
-            next_cache_start = end
-
-        # Pre-batch 3 frame đầu
-        if len(frames) >= VISION_BATCH:
-            batch = frames[:VISION_BATCH]
-            evs = await vision_analyzer.analyze_batch(batch)
-            for f_ref, ev in zip(batch, evs):
-                if ev and not ev.extraction_failed:
-                    vision_cache[f_ref.index] = ev
-            next_cache_start = VISION_BATCH
-
-        # Per-frame loop: Vision -> Logic -> Writer + context update
-        for frame in frames:
-            if cancel_check and cancel_check():
-                break
-
-            # TRẠM 1: Vision — ưu tiên cache
-            ev = vision_cache.pop(frame.index, None)
-            if not ev:
-                evs = await vision_analyzer.analyze_batch([frame])
-                ev = evs[0] if evs else None
-            elif _needs_cache_refill():
-                # Cache hit & sắp hết → batch tiếp background
-                t = asyncio.ensure_future(_refill_vision_cache())
-                _refill_tasks.append(t)
-            if ev and ev.extraction_failed:
-                logger.warning("pipeline.vision_retry frame=%s", frame.index)
-                await asyncio.sleep(1)
-                retry = await vision_analyzer.analyze_batch([frame])
-                ev = retry[0] if retry else ev
-                if ev.extraction_failed:
-                    logger.warning("pipeline.vision_retry_exhausted frame=%s", frame.index)
-            if not ev or ev.extraction_failed:
-                logger.warning("pipeline.skip_no_vision frame=%s", frame.index)
-                ocr_texts = []
-                if ev and ev.ocr_typed:
-                    ocr_texts = [t.get("text", "") for t in ev.ocr_typed if t.get("text")]
-                fallback_text = "; ".join(ocr_texts) if ocr_texts else ""
-                temp_res = FrameResult(
-                    frame_index=frame.index,
-                    narration_text=fallback_text,
-                    error="Vision analysis failed",
-                    scene_id=f"scene_{frame.index}",
-                    scene_purpose="vision_failed",
-                    visual_event=fallback_text,
-                )
-                results.append(temp_res)
-                _publish_frame_result(temp_res, f"Frame vision failed, fallback used")
-                continue
-
-            # OCR unlock
-            if not ev.extraction_failed and ev.ocr_typed:
-                ocr_texts = [t.get("text", "") for t in ev.ocr_typed if t.get("text")]
-                if ocr_texts:
-                    self._bible.try_unlock_from_ocr(ocr_texts, ev.frame_index)
-
-            # Preview frames từ vision_cache (trạm 1 đã phân tích trước)
-            preview_ev = sorted(vision_cache.values(), key=lambda x: x.frame_index)
-
-            # TRẠM 2: Logic
-            logic_out = await logic_agent.analyze(
-                evidence=ev,
-                image_path=frame.image_path,
-                chapter_context=chapter_context,
-                recent_events=recent_events,
-                preview_evidences=preview_ev,
-            )
-
-            # ── Fix speaker_id từ character_resolutions ──────────────
-            # LogicAgent có ảnh gốc + recent events + chapter context → resolve chính xác hơn Vision.
-            # Dùng character_resolutions (temp_id → Bible ID) để gán đúng speaker cho ocr_typed
-            # và cập nhật characters_visible (resolve unknown → đúng ID).
-            if logic_out and logic_out.character_resolutions:
-                res_map = {
-                    r.temp_id.lower(): r.resolved_character_id
-                    for r in logic_out.character_resolutions
-                    if r.resolved_character_id and not r.resolved_character_id.startswith("unknown")
-                }
-                if res_map:
-                    for ocr in ev.ocr_typed:
-                        raw = str(ocr.get("speaker_id", "") or "").strip().lower()
-                        if raw in res_map:
-                            ocr["speaker_id"] = res_map[raw]
-                    ev.characters_visible = [
-                        res_map.get(c.lower(), c) for c in ev.characters_visible
+                v_frames = frames[v_start : v_start + BATCH_SIZE]
+                try:
+                    ev_list = await vision_analyzer.analyze_batch(
+                        v_frames, vision_history=vision_history
+                    )
+                except Exception as exc:
+                    logger.warning("pipeline.vision_producer batch error v_start=%d: %s", v_start, exc)
+                    ev_list = [
+                        FrameEvidence(frame_index=f.index, extraction_failed=True)
+                        for f in v_frames
                     ]
 
-            # Save OCR
-            if self._project_service and logic_out.ocr_translations:
-                try:
-                    save_fn = getattr(self._project_service, "save_generated_frame_ocr", None)
-                    if callable(save_fn):
-                        must_includes = [
-                            t.translated_vi for t in logic_out.ocr_translations if t.must_include
-                        ]
-                        if must_includes:
-                            save_fn(ev.frame_index, "\\n".join(must_includes))
-                except Exception as exc:
-                    logger.warning(f"pipeline.save_ocr_failed frame={ev.frame_index} err={exc}")
+                for idx, f_ref in enumerate(v_frames):
+                    ev = ev_list[idx] if idx < len(ev_list) else FrameEvidence(frame_index=f_ref.index, extraction_failed=True)
+                    shared_evidences[f_ref.index] = ev
+                    ready_events[f_ref.index].set()
+                    if ev.visual_event:
+                        vision_history.append(f"F{f_ref.index}: {ev.visual_event}")
 
-            # Update Rolling Context (5000 ký tự)
-            if logic_out.event_summary:
-                sid = _resolve_speaker(ev, logic_out)
-                if sid and sid != "unknown":
-                    recent_events.append(f"F{ev.frame_index}: [{sid}] {logic_out.event_summary}")
-                else:
-                    recent_events.append(f"F{ev.frame_index}: {logic_out.event_summary}")
-                total_recent = sum(len(e) + 1 for e in recent_events)
-                while total_recent > MAX_RECENT_CHARS and len(recent_events) > 1:
-                    recent_events.pop(0)
-                    total_recent = sum(len(e) + 1 for e in recent_events)
+            logger.info("pipeline.vision_producer finished scanning all %d frames", total)
 
-            # Update ChapterContext TRƯỚC Writer — để Writer có frame store + history
-            chapter_context.update_from_evidence(
-                frame_index=ev.frame_index,
-                visual_event=ev.visual_event,
-                characters_visible=ev.characters_visible,
-                ocr_typed=ev.ocr_typed,
-                emotion=ev.emotion,
-                importance_score=ev.importance_score,
-                event_summary=logic_out.event_summary if logic_out else "",
-            )
+        # Khởi động Vision Producer chạy nền song song
+        vision_task = asyncio.create_task(_continuous_vision_producer())
 
-            # TRẠM 3: Writer — với rolling context, bible, chapter context đã update
-            writer_out = await writer_agent.write(
-                evidence=ev,
-                logic_output=logic_out,
-                chapter_context=chapter_context,
-                prev_narration=prev_narration,
-                recent_events=recent_events,
-                bible=self._bible,
-                preview_evidences=preview_ev,
-            )
-            # Self-review: dọn leaked ID, CJK, chưa unlock, "Người này"
-            if writer_out.tts_script:
-                from app_backend.narration.reviewer import self_review_text
+        try:
+            # Process frames in batches through the 4-Tier StateGraph Engine (Consumer Loop)
+            for batch_start in range(0, len(frames), BATCH_SIZE):
+                if cancel_check and cancel_check():
+                    logger.info("pipeline.cancelled")
+                    break
 
-                writer_out = dataclasses.replace(
-                    writer_out,
-                    tts_script=self_review_text(
-                        text=writer_out.tts_script,
-                        bible=self._bible,
-                        characters_visible=ev.characters_visible,
-                    ),
+                batch_frames = frames[batch_start : batch_start + BATCH_SIZE]
+                current_frame_ids = [f.index for f in batch_frames]
+                images_paths = {f.index: f.image_path for f in batch_frames}
+
+                # Đợi Vision Producer bơm xong dữ kiện cho batch hiện tại
+                wait_events = [ready_events[fid].wait() for fid in current_frame_ids if fid in ready_events]
+                if wait_events:
+                    try:
+                        await asyncio.wait_for(asyncio.gather(*wait_events), timeout=180)
+                    except asyncio.TimeoutError:
+                        logger.warning("pipeline.wait_vision_timeout batch=%s", current_frame_ids)
+
+                # Nạp evidences của batch hiện tại và Lookahead Preview từ các frame tiếp theo
+                batch_evidences: dict[int, FrameEvidence] = {}
+                for fid in current_frame_ids:
+                    batch_evidences[fid] = shared_evidences.get(
+                        fid, FrameEvidence(frame_index=fid, extraction_failed=True)
+                    )
+
+                unlocked_set = set()
+                if self._bible and hasattr(self._bible, "all_entries"):
+                    unlocked_set = {
+                        e.canonical_name
+                        for e in self._bible.all_entries()
+                        if getattr(e, "unlocked", False) and getattr(e, "canonical_name", "")
+                    }
+
+                initial_state = create_initial_state(
+                    current_frame_ids=current_frame_ids,
+                    images_paths=images_paths,
+                    rolling_summary=rolling_summary,
+                    character_bible=self._bible,
+                    unlocked_characters=unlocked_set,
+                    chapter_index=chapter_index,
+                    story_id=story_id,
+                    job_id=job_id,
                 )
-            prev_narration = writer_out.tts_script
-            chapter_context.add_narration(prev_narration)
+                initial_state["evidences"] = batch_evidences
 
-            # Lưu narration ngay, không chờ QC batch
-            _save_ocr_and_result(ev, writer_out)
-
-            qc_batch.append((ev, writer_out, frame))
-            frames_processed += 1
-            if on_progress:
-                pct = int(frames_processed / total * 100)
-                on_progress(
-                    f"Frame {frames_processed}/{total}",
-                    pct,
-                    {
-                        "phase": "text",
-                        "frame_index": ev.frame_index,
-                        "completed": frames_processed,
-                        "total_frames": total,
-                        "frame_result": asdict(results[-1]) if results else None,
-                        "text_done": frames_processed,
-                        "text_total": total,
+                config = {
+                    "vision_analyzer": vision_analyzer,
+                    "logic_agent": logic_agent,
+                    "writer_agent": writer_agent,
+                    "qc_agent": qc_repair_agent,
+                    "repair_agent": qc_repair_agent,
+                    "chapter_context": chapter_context,
+                    "lookahead_buffer": shared_evidences,
+                    "configurable": {
+                        "thread_id": f"{story_id or 'default'}_ch{chapter_index}_{job_id or 'run'}"
                     },
+                }
+
+                # Execute StateGraph batch (Logic Planner -> Writer -> QC -> Repair -> Memory)
+                final_state = await run_narration_batch(
+                    initial_state,
+                    graph=self._graph,
+                    config=config,
                 )
 
-            # TRẠM 4 & 5: QC + Repair mỗi 5 frames
-            if len(qc_batch) >= 5 or frames_processed >= total:
-                logger.info(f"pipeline.qc_repair_batch size={len(qc_batch)}")
-                batch_for_qc = [(ev_b, w_out_b) for ev_b, w_out_b, _ in qc_batch]
-                qc_report = await qc_repair_agent.review_batch(batch_for_qc)
-                if qc_report.status != "pass" and qc_report.issues:
-                    repair_out = await qc_repair_agent.repair(batch_for_qc, qc_report)
-                    if repair_out and repair_out.repaired_scripts:
-                        for ev_b, w_out_b, _ in qc_batch:
-                            new_script = repair_out.repaired_scripts.get(ev_b.frame_index)
-                            if new_script:
-                                w_out_b.tts_script = new_script
-                                # Cập nhật lại FrameResult + persist sau repair
-                                for i, r in enumerate(results):
-                                    if r.frame_index == ev_b.frame_index:
-                                        results[i] = dataclasses.replace(
-                                            r, narration_text=new_script
-                                        )
-                                        if persist_callback:
-                                            persist_callback(results[i])
-                                        break
-                qc_batch.clear()
+                # Extract outputs
+                evidences = final_state.get("evidences", batch_evidences)
+                logic_guidance = final_state.get("logic_guidance", {})
+                final_scripts = final_state.get("final_scripts", {})
+                draft_scripts = final_state.get("draft_scripts", {})
+                rolling_summary = final_state.get("rolling_summary", rolling_summary)
 
-        # Cancel orphan cache refills — no point consuming RAM after pipeline ends
-        for t in _refill_tasks:
-            if not t.done():
-                t.cancel()
+                for f_ref in batch_frames:
+                    fid = f_ref.index
+                    ev = evidences.get(fid)
+                    guidance = logic_guidance.get(fid)
+                    script = final_scripts.get(fid) or draft_scripts.get(fid, "")
+
+                    error_msg = ""
+                    if not ev or ev.extraction_failed:
+                        error_msg = "Vision analysis failed"
+                        if not script:
+                            ocr_texts = (
+                                [t.get("text", "") for t in ev.ocr_typed if t.get("text")]
+                                if ev and ev.ocr_typed
+                                else []
+                            )
+                            script = "; ".join(ocr_texts) if ocr_texts else ""
+
+                    speaker_id = _resolve_speaker(ev, guidance)
+
+                    frame_res = FrameResult(
+                        frame_index=fid,
+                        narration_text=script,
+                        error=error_msg,
+                        scene_id=f"scene_{fid}",
+                        scene_purpose=ev.frame_type if ev else "action",
+                        visual_event=ev.visual_event if ev else "",
+                        scene_description=(ev.visual_event[:200] if ev and ev.visual_event else ""),
+                        emotion=ev.emotion if ev else "",
+                        camera_focus=ev.camera_focus if ev else "",
+                        importance_score=ev.importance_score if ev else 0.5,
+                        scene_tension=ev.scene_tension if ev else 0.0,
+                        vision_confidence=ev.confidence if ev else 0.0,
+                        ocr_raw_typed=[dict(t) for t in ev.ocr_typed] if ev and ev.ocr_typed else [],
+                        characters_visible=ev.characters_visible if ev else [],
+                        speaker_id=speaker_id,
+                    )
+
+                    # Save OCR to project service if requested
+                    if self._project_service and guidance and guidance.must_include_lines:
+                        try:
+                            save_fn = getattr(self._project_service, "save_generated_frame_ocr", None)
+                            if callable(save_fn):
+                                must_includes = [
+                                    line.get("text", "")
+                                    for line in guidance.must_include_lines
+                                    if line.get("text")
+                                ]
+                                if must_includes:
+                                    save_fn(fid, "; ".join(must_includes))
+                        except Exception:
+                            pass
+
+                    results.append(frame_res)
+                    frames_processed += 1
+
+                    # Update chapter_context
+                    if ev:
+                        chapter_context.update_from_evidence(
+                            frame_index=fid,
+                            visual_event=ev.visual_event,
+                            characters_visible=ev.characters_visible,
+                            ocr_typed=ev.ocr_typed,
+                            emotion=ev.emotion,
+                            importance_score=ev.importance_score,
+                            event_summary=guidance.focus if guidance else "",
+                        )
+                    chapter_context.add_narration(script)
+
+                    _publish_frame_result(
+                        frame_res,
+                        f"Frame {frames_processed}/{total}" + (" (vision failed)" if error_msg else ""),
+                    )
+        finally:
+            if not vision_task.done():
+                vision_task.cancel()
+                try:
+                    await vision_task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
         return results

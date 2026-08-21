@@ -141,10 +141,10 @@ def test_writer_prompt_separates_dialogue_from_non_dialogue_ocr_plan():
     )
 
     user_text = router.messages[1].text
-    assert "Must Include OCR (dialogue/thought only):" in user_text
-    assert '[dialogue][char_001]: "Không thể nào!"' in user_text
-    assert "OCR Plan (non-dialogue text handling):" in user_text
-    assert "[narration][] action=summarize" in user_text
+    assert "Thoại bắt buộc đưa vào kịch bản:" in user_text
+    assert '"Không thể nào!"' in user_text
+    assert "Xử lý chữ bối cảnh (Caption/System):" in user_text
+    assert '[narration] Tóm ý ngắn: "Bí mật kéo dài suốt mười năm."' in user_text
 
 
 def test_logic_keeps_vision_speaker_for_dialogue_and_pseudo_speakers_by_role():
@@ -221,18 +221,12 @@ def test_logic_prompt_includes_speaker_hints_for_every_ocr_role():
 
 
 def test_writer_prompt_explains_pseudo_speaker_roles():
-    assert (
-        "`narrator` là caption/lời dẫn"
-        in __import__(
-            "app_backend.narration.writer_agent", fromlist=["_WRITER_AGENT_SYSTEM_PROMPT"]
-        )._WRITER_AGENT_SYSTEM_PROMPT
-    )
-    assert (
-        "BẮT BUỘC tôn trọng Speaker Mapping"
-        in __import__(
-            "app_backend.narration.writer_agent", fromlist=["_WRITER_AGENT_SYSTEM_PROMPT"]
-        )._WRITER_AGENT_SYSTEM_PROMPT
-    )
+    prompt = __import__(
+        "app_backend.narration.writer_agent", fromlist=["_WRITER_AGENT_SYSTEM_PROMPT"]
+    )._WRITER_AGENT_SYSTEM_PROMPT
+    assert "FRAME CÓ THOẠI / SUY NGHĨ" in prompt
+    assert "FRAME HÀNH ĐỘNG / CHIẾN ĐẤU" in prompt
+    assert "BẢO VỆ NGỮ CẢNH & CẤM TỪ RÁC" in prompt
 
 
 def test_vision_normalizes_pseudo_speakers_for_every_output_path():

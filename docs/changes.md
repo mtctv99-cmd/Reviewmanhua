@@ -1,4 +1,114 @@
-﻿## 2026-08-03 — Vá lỗi mất cấu hình TTS/giọng đọc trong settings.json
+## 2026-08-21 — Multi-Provider Support & Automatic Fallback Pooling
+
+- **Multi-Provider Backend Configuration & Schemas (`app_backend/core/settings_ai.py`, `app_backend/api/schemas/settings.py`)**:
+  - Hỗ trợ lưu trữ và chuẩn hóa danh sách nhiều AI Provider (`providers: list[ProviderConfig]`).
+  - Hỗ trợ gán `provider_id`, `provider_name`, `fallback_providers`, `fallback_models` theo từng CallProfile.
+- **AI Router Failover & Cooldown Pooling (`app_backend/narration/ai/router.py`, `app_backend/narration/engine_builder.py`)**:
+  - Tự động map tất cả adapter theo cả ID và tên (`provider:<id>`, `provider:<name>`).
+  - `ChatRouter` tự động failover sang provider tiếp theo khi gặp lỗi kết nối 5xx, cookie hết hạn hoặc 429 RateLimit.
+  - Tự động thiết lập cooldown 30-60s cho provider lỗi, tránh nghẽn luồng batching của engine.
+- **Standalone Provider Testing API (`app_backend/api/routes/settings.py`)**:
+  - Bổ sung route `POST /settings/ai/test-provider` kiểm tra độc lập kết nối và phản hồi của từng provider riêng lẻ.
+- **Desktop UI Multi-Provider Management (`app_desktop/src/pages/editor/`)**:
+  - Cập nhật giao diện Modal AI Settings: Thêm/Sửa/Xóa nhiều provider, nút Test kết nối và Tải model riêng cho từng provider.
+  - Ma trận Agent Call Sites cho phép chọn Provider chính + Fallback Gateway cho từng Station (Vision, Logic, Writer, QC, Repair).
+- **Đóng gói Desktop Release v0.1.104 (`app_desktop/release/MK Studio-0.1.104-win.zip`)**.
+
+## 2026-08-21 — Natural Generic Naming & Regex Sanitizer Optimization
+
+- **Writer Agent Naming Rules (`app_backend/narration/writer_agent.py`)**:
+  - Chuẩn hóa toàn diện quy tắc định danh chuẩn recap YouTube: Ưu tiên dùng các danh xưng ngắn gọn, tự nhiên theo ngữ cảnh (`thanh niên`, `hắn`, `cậu ta`, `ông lão`, `ông ta`, `gã`, `đệ tử`, `cô gái`).
+  - Cấm tuyệt đối miêu tả ngoại hình rườm rà dài dòng (*"nam tử tóc đen/nhọn"*, *"thiếu niên tóc..."*, *"người tóc đen"*).
+- **Sanitizer Guardrails (`app_backend/narration/reviewer.py`)**:
+  - Bổ sung regex filter `_NAM_TU_TOC_RE` tự động phẫu thuật và thay thế các biến thể văn hoa rườm rà thành `thanh niên` / `cậu ta` trước khi xuất kịch bản TTS.
+- **Tạo bản Desktop Release v0.1.101 (`app_desktop/release/MK Studio-0.1.101-win.zip`)**.
+
+## 2026-08-20 — Continuous Streaming Vision Producer (Chạy trước 4-5 frame/lần liên tục & Bơm Buffer)
+
+- **Continuous Streaming Vision Producer (`app_backend/narration/pipeline.py`)**:
+  - Triển khai cơ chế Producer-Consumer bất đồng bộ hoàn toàn (`_continuous_vision_producer` background task):
+    * Tầng 1 (Vision) chạy liên tục không dừng theo từng batch 4-5 frames từ đầu đến cuối project, bóc tách `FrameEvidence`, `dialogue_ocr`, `characters_visible` và bơm dữ kiện vào `shared_evidences` buffer.
+    * Tự động nhận diện và mở khóa tên nhân vật (`bible.try_unlock_from_ocr`) ngay khi Vision phát hiện OCR từ các frame tương lai.
+    * Tầng 2-4 (Planner, Writer, QC, Memory) hoạt động như Consumer: chỉ việc lấy dữ kiện đã có sẵn trong Buffer để xử lý, đồng thời luôn có sẵn **Deep Lookahead Preview 5-10 frames** từ trước để cài cắm phục bút và liên kết câu thoại dài.
+  - Tối ưu hóa 100% thời gian chờ I/O, loại bỏ thắt cổ chai giữa khâu đọc ảnh và khâu viết kịch bản.
+- **Kiểm định**: 157/157 narration tests pass 100%, 0 flake8 errors.
+
+## 2026-08-20 — Milestone 3 (M3: Tier 3 Story Planner & Fact vs Inference)
+
+- **Tier 3 Story Planner (`app_backend/narration/logic_agent.py`)**:
+  - Triển khai class `StoryPlanner` (và giữ alias tương thích `LogicAgent`):
+    * Phân tích bối cảnh toàn diện kết hợp `FrameEvidence` (Tier 1), Lookahead Buffer quét trước 5-10 frames (`lookahead_evidences`), và Bộ nhớ phân tầng Tier 2 (`GlobalMemory`, `ChapterMemory`, `SceneMemory`, `PageFrameMemory`).
+    * Định hướng ý đồ phân cảnh (Scene Intent & Goal Framing): `scene_goal`, `narrative_hook`, `climax_target`, `key_events`, `pacing_instruction`, `foreshadowing_hints`.
+    * Phân định triệt để tính xác thực (Fact vs Inference vs Unknown):
+      - `FACT`: Dữ kiện nhìn thấy rõ ràng trên tranh và thoại OCR -> Khẳng định chắc chắn, dứt khoát.
+      - `INFERENCE`: Suy luận logic có căn cứ từ bối cảnh trước -> Viết bằng giọng phỏng đoán/mềm ("dường như", "có vẻ", "đang toan tính").
+      - `UNKNOWN`: Chi tiết chưa rõ, bí ẩn, chưa unlock -> Tuyệt đối cấm tự bịa thông tin / phóng tác lai lịch.
+    * Phân loại OCR và gán người nói (`speaker` resolution), phân biệt rạch ròi Main vs Kẻ địch vs NPC.
+    * Sinh `WriterGuidance` chi tiết: `must_include_lines` (thoại/suy nghĩ bắt buộc trích dẫn), `ocr_plan` (`summarize`, `bridge`, `skip`), `naming_directive` (quy tắc gọi tên Main *Khương Thái Hằng*, *main*, *thanh niên*, *hắn*), `avoid` (từ rác meta, leaked IDs), `tone`.
+    * Hỗ trợ công cụ phân loại độc lập `classify_epistemic_status(statement, evidence, bible)` và cơ chế dự phòng tất định (`plan_deterministic`) khi offline / không có API key.
+- **Tích hợp Station Node (`app_backend/narration/station_nodes.py`)**:
+  - Nâng cấp `logic_station_node`: Tiếp nhận lookahead buffer và 4 tầng memory, gọi `StoryPlanner.plan_frame`, cập nhật đồng thời cả `plan_guidance` và `logic_guidance` vào `NarrationGraphState`.
+  - Cập nhật `writer_station_node`: Truyền đầy đủ `plan_guidance` cùng `writer_guidance` sang `writer_agent`.
+- **Mở rộng Test Suite (`tests/narration/test_tier3_story_planner.py`)**:
+  - Viết mới 16 test cases toàn diện: EpistemicStatus enum, PlanGuidance model structure, Fact vs Inference vs Unknown classification, LLM structured JSON parsing, Lookahead Buffer climax & foreshadowing anticipation, 4-tier memory integration, deterministic fallback, naming directive, station node integration, boundary & error handling, LogicAgent alias compatibility.
+- **Kiểm định**: Toàn bộ 59/59 test trong `tests/narration/` và 156/156 narration tests pass 100%, 0 flake8 errors, mypy clean.
+
+## 2026-08-20 — Milestone 2 (M2: Tier 1 Vision Reader & Tier 2 Story Memory)
+
+- **Tier 1 Vision Reader & LookaheadBuffer (`app_backend/narration/vision_stream.py`)**:
+  - Triển khai class `LookaheadBuffer`: Quản lý bộ đệm trượt quét trước 5-10 frames (`get_lookahead_evidences`, `get_preview_evidences`, `prefetch_window`), trích xuất chuỗi nối tiếp bong bóng thoại (`get_dialogue_continuity`) và chuỗi hành động (`get_action_sequence`).
+  - Nâng cấp `VisionAnalyzer`: Cập nhật prompt trích xuất thuần túy dữ kiện khách quan (`characters`, `location`, `visual_events`, `dialogue_ocr`, `emotion`, `importance`, `scene_tempo`), triệt tiêu 100% văn xuôi/phóng tác để chống hallucination.
+  - Tích hợp `vision_station_node` trong `station_nodes.py`: Nạp `lookahead_evidences` trực tiếp vào `NarrationGraphState`.
+- **Tier 2 Hierarchical Story Memory & SlidingCompactor (`app_backend/narration/chapter_context.py`)**:
+  - Triển khai class `SlidingCompactor`: Thuật toán nén trượt ký ức lũy kế, tóm tắt và tỉa bớt các dòng cũ nhất khi vượt ngưỡng, đảm bảo `rolling_summary <= 5000 ký tự` và tổng prompt tokens luôn `< 4000 tokens` xuyên suốt 500-1000 frames; bảo tồn các cột mốc quan trọng (`key_milestones`).
+  - Quản lý 4 cấp độ ký ức trong `ChapterContext`: `GlobalMemory` (Cấp 1), `ChapterMemory` (Cấp 2), `SceneMemory` (Cấp 3 - Cửa sổ 10 frames), `PageFrameMemory` (Cấp 4 - Dữ kiện frame).
+  - Bổ sung `render_hierarchical_context` phân bổ ngân sách token thông minh theo từng tầng và hỗ trợ snapshot SQLite (`to_dict` / `from_dict`).
+  - Tích hợp `memory_manager_node` trong `station_nodes.py`: Đồng bộ `rolling_summary`, `chapter_memory`, và `scene_memory`.
+- **Mở rộng Test Suite (`tests/narration/`)**:
+  - `tests/narration/test_tier1_vision_reader.py`: Bao phủ toàn diện LookaheadBuffer, Factual JSON extraction, CJK scrubbing, Anti-hallucination guard, Thin evidence handling.
+  - `tests/narration/test_tier2_story_memory.py`: Bao phủ 4-tier memory lifecycle, SlidingCompactor simulation 1000 frames, Token containment (<4000 tokens), SQLite snapshot roundtrip.
+- **Kiểm định**: 119/119 unit/integration tests narration pass 100%, 0 flake8 errors, mypy clean.
+
+## 2026-08-20 — Milestone 1 (M1: Data Schemas & Test Infrastructure cho 4-Tier Hierarchical Narration Engine)
+
+- **Cập nhật Data Models (`app_backend/narration/models.py`)**:
+  - Bổ sung enum `EpistemicStatus(str, Enum)` với 3 trạng thái nhận thức: `FACT`, `INFERENCE`, `UNKNOWN`.
+  - Định nghĩa 4 cấp độ ký ức: `GlobalMemory` (Bối cảnh thế giới & CharacterBible), `ChapterMemory` (Mục tiêu chương & Rolling Summary), `SceneMemory` (Cửa sổ 10 frames gần nhất), `PageFrameMemory` (Dữ kiện frame hiện tại).
+  - Bổ sung data model `PlanGuidance` cho Tier 3 Story Planner (`scene_goal`, `narrative_hook`, `climax_target`, `key_events`, `epistemic_tags`, `pacing_instruction`, `foreshadowing_hints`).
+  - Mở rộng `FrameEvidence`, `WriterGuidance`, `QCReport`, và `QCIssue` (hỗ trợ kiểm duyệt 4 chiều: Fact Check, Continuity, Narrative Hook, TTS Flow).
+- **Cập nhật Graph State (`app_backend/narration/graph_state.py`)**:
+  - Cập nhật `NarrationGraphState` TypedDict bổ sung đầy đủ các trường: `plan_guidance`, `global_memory`, `chapter_memory`, `scene_memory`, `lookahead_evidences`.
+  - Nâng cấp hàm `create_initial_state` khởi tạo mặc định toàn vẹn cho hệ thống 4 tầng ký ức và lookahead preview.
+- **Xây dựng Test Suite Nền Tảng (`tests/narration/`)**:
+  - `tests/narration/test_tier1_vision_reader.py`: Kiểm thử Factual Frame Extraction, Thin Evidence logic, Lookahead windowing.
+  - `tests/narration/test_tier2_story_memory.py`: Kiểm thử 4 tầng ký ức, CharacterBible unlocking, Sliding Compaction (<4000 tokens).
+  - `tests/narration/test_tier3_story_planner.py`: Kiểm thử EpistemicStatus, PlanGuidance, Fact vs Inference vs Unknown.
+  - `tests/narration/test_tier4_writer_checker.py`: Kiểm thử WriterGuidance, 4D QC Inspector, QCIssue severity, Targeted Repair.
+  - `tests/narration/test_narration_stategraph_e2e.py`: Kiểm thử State schema completeness, State transitions, Backward compatibility.
+- **Kiểm định**: Toàn bộ 103/103 test narration pass 100%, 0 flake8 errors, 0 isort violations, 0 black diffs, mypy sạch.
+
+## 2026-08-20 — Nâng cấp Quy Tắc Định Danh Nhân Vật Chính & Phân Định Speaker trong Narration Engine
+
+- **Cải tiến Định Danh Nhân Vật Chính (Main Character Address Rules)**:
+  - Cập nhật `_WRITER_AGENT_SYSTEM_PROMPT` trong `writer_agent.py`: Cho phép linh hoạt luân phiên gọi nhân vật chính bằng: **Tên riêng** (ví dụ: Khương Thái Hằng, Giang Thái Hằng), **"thanh niên"**, **"main"** (ví dụ: *"main nhà ta liền nhếch mép cười khẩy..."*, *"thấy main ung dung bước đi..."*), hoặc **"hắn"** (hạn chế dùng 'hắn' khi trong cảnh có kẻ địch nam để tránh nhầm lẫn).
+  - Đối với nhân vật phụ / kẻ địch / phản diện: Gọi bằng tên riêng (nếu có: Đạo trưởng Thanh Thủy, Lưu Hồng Viễn) hoặc chức vị/vai vế (Minh chủ, Đạo trưởng, Lão nhân, Gia chủ), hoặc đại từ đối xứng (lão, gã, y, nàng, đối phương).
+- **Phân định rõ ràng Người nói & Suy nghĩ (Speaker Resolution)**:
+  - Cập nhật `logic_agent.py`: Bổ sung nguyên tắc phân định chính xác hướng bong bóng thoại trên tranh để gán đúng `speaker` cho câu thoại/suy nghĩ, tuyệt đối không gán nhầm suy nghĩ của kẻ địch cho Main và ngược lại.
+  - Cập nhật `character_bible.py`: Cung cấp quy tắc định danh chi tiết trong `render_for_writer`.
+- **Bảo toàn Test Suite**: 76/76 unit & integration tests narration pass 100%.
+
+## 2026-08-19 — 5-Station Narration Engine (LangGraph StateGraph & Guardrails)
+
+- **Triển khai kiến trúc 5 Trạm LangGraph StateGraph**:
+  - `graph_state.py`: Định nghĩa `NarrationGraphState` (TypedDict) cùng các cấu trúc dữ liệu `FrameEvidence`, `WriterGuidance`, `QCReport`, `QCIssue`, `CharacterBibleEntry`.
+  - `station_nodes.py`: Cài đặt 6 Station Nodes chuẩn (`vision_station`, `logic_station`, `writer_station`, `qc_station`, `repair_station`, `memory_manager`) cùng conditional edge router `qc_router`.
+  - `graph.py`: Lắp ráp đồ thị tuần hoàn StateGraph `START -> vision -> logic -> writer -> qc -> conditional(qc_router) -> {repair -> qc, memory_manager -> END}` kèm bộ thực thi `NativeStateGraph` dự phòng zero-dependency và lưu trữ checkpoint SQLite (`SqliteCheckpointer`).
+  - `reviewer.py` / `text_utils.py`: Bộ lọc regex tự động dọn sạch rò rỉ CJK/Hán tự, frame meta-descriptions ("khung này", "trong ảnh"...), technical IDs (`character_0`, `char_001`), tên nhân vật chưa unlock, và đại từ xưng hô ("Người này" -> "cậu ta"/"cô ta").
+  - `pipeline.py`: Tích hợp StateGraph vào `NarrationPipeline.run()` chia batch 5 frames, đảm bảo tương thích ngược 100% với các server API và UI progress events.
+- **Kiểm thử**: Viết mới 20 unit/integration tests (`test_narration_state_schema.py`, `test_narration_stations_unit.py`, `test_narration_guardrails.py`, `test_narration_graph_integration.py`). Toàn bộ 61 test narration pass 100%.
+
+## 2026-08-03 — Vá lỗi mất cấu hình TTS/giọng đọc trong settings.json
+
 
 - **Nguyên nhân**: `saveWindowState` (`app_desktop/electron/main.ts`) mỗi lần đóng app đều đọc cả file `settings.json`, set `window_state`, ghi đè toàn bộ file. Nếu `JSON.parse` thất bại (file đang bị backend ghi dở dang), `data = {}` → ghi lại file CHỈ còn `window_state`, xoá sạch `vbee_tts` (danh sách giọng), `tts_tool_defaults`, `render_profile`, `ai/settings_json`, `recent_files`. Backend `Settings._save_json_settings` ghi file không nguyên tử (`open("w")` + `json.dump`) nên Electron có thể đọc file đang dở.
 - **Vá**: Electron bỏ qua lưu window state nếu file đọc lỗi (không bao giờ ghi đè xoá sạch); backend ghi `settings.json` nguyên tử qua `settings.json.tmp` + `os.replace` để không ai đọc được file nửa chừng.

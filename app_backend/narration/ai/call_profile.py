@@ -37,6 +37,7 @@ class CallProfile:
     model: str = ""
     temperature: float = 0.4
     max_tokens: int = 80000
+    provider_id: str = ""  # id provider trong list, rỗng = default
     provider_name: str = ""  # tên provider trong list, rỗng = default
     # Ordered fallback backends tried when the primary fails/rate-limits.
     fallback: list[str] = field(default_factory=list)
@@ -45,20 +46,21 @@ class CallProfile:
     # instead of retrying the same model.
     fallback_models: list[str] = field(default_factory=list)
     # Fallback providers tried when the primary provider fails.
-    # Each entry is a provider name from the providers list in settings.
+    # Each entry is a provider id/name from the providers list in settings.
     fallback_providers: list[str] = field(default_factory=list)
 
     def chain(self) -> list[str]:
-        """Primary backend followed by the fallback chain, de-duplicated.
-
-        ``auto`` expands to provider-then-copilot: prefer a configured API
-        endpoint, fall back to the local browser Copilot.
-        """
+        """Primary backend followed by provider fallback and backend fallbacks, de-duplicated."""
         primary = self.backend or BACKEND_AUTO
         if primary == BACKEND_AUTO:
             ordered = [BACKEND_PROVIDER, BACKEND_COPILOT]
         else:
             ordered = [primary]
+        for fb_prov in self.fallback_providers:
+            if fb_prov:
+                prov_key = fb_prov if fb_prov.startswith("provider:") else f"provider:{fb_prov}"
+                if prov_key not in ordered:
+                    ordered.append(prov_key)
         for fb in self.fallback:
             if fb and fb not in ordered:
                 ordered.append(fb)

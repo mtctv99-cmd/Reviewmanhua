@@ -25,6 +25,7 @@ from app_backend.api.schemas.settings import (
     SaveTtsToolDefaultsRequest,
     SaveVbeeTtsRequest,
     TestAISettingsRequest,
+    TestProviderRequest,
 )
 from app_backend.core.settings import Settings
 
@@ -88,6 +89,9 @@ def _validate_ai_settings_payload(payload: SaveAISettingsRequest) -> dict:
     engine_mode = str(payload.engine_mode or "").strip().lower()
     if engine_mode not in {"copilot", "provider"}:
         engine_mode = "copilot"
+
+    raw_providers = [p.model_dump() for p in payload.providers] if payload.providers else []
+
     out: dict = {
         "provider": "openai_compatible",
         "engine_mode": engine_mode,
@@ -99,6 +103,7 @@ def _validate_ai_settings_payload(payload: SaveAISettingsRequest) -> dict:
         "auto_fallback": bool(payload.auto_fallback),
         "fallback_model": str(payload.fallback_model or "").strip(),
         "reviewer_max_chars": Settings._clamp_reviewer_max_chars(payload.reviewer_max_chars),
+        "providers": raw_providers,
         "memory_rag": Settings._normalize_memory_rag(payload.memory_rag.model_dump()),
         "narration_pipeline": Settings._normalize_narration_pipeline(
             payload.narration_pipeline.model_dump()
@@ -482,6 +487,50 @@ def load_ai_models(payload: LoadAIModelsRequest) -> ApiResponse:
             "detected_profile": client.get_effective_transport_profile(),
             "transport_label": client.get_effective_transport_label(),
             "message": client.get_last_probe_message(),
+        }
+    )
+
+
+@router.post("/ai/test-provider", response_model=ApiResponse)
+def test_ai_provider(payload: TestProviderRequest) -> ApiResponse:
+    base_url = payload.base_url.strip()
+    api_key = payload.api_key.strip()
+    transport_override = str(payload.transport_override or "").strip()
+    model_name = str(payload.model or "").strip()
+
+    if not base_url:
+        raise ValueError("Hãy nhập Base URL.")
+
+    client = OpenAICompatibleClient(
+        base_url=base_url,
+        api_key=api_key,
+        transport_profile=transport_override or "auto",
+        timeout_sec=20,
+        max_retries=1,
+    )
+    connection = _test_connection(client)
+    effective_transport_profile = client.get_effective_transport_profile()
+    effective_transport_label = client.get_effective_transport_label()
+    last_probe_message = client.get_last_probe_message()
+
+    model_test = None
+    if model_name:
+        model_test = _test_chat_like_model(
+            client,
+            model_name,
+            f"Provider ({payload.name or base_url})",
+            "Viết đúng một câu final ngắn để xác nhận model hoạt động.",
+        )
+
+    all_ok = connection["ok"] and (model_test["ok"] if model_test is not None else True)
+    return ApiResponse(
+        data={
+            "all_ok": all_ok,
+            "connection": connection,
+            "model_test": model_test,
+            "transport_profile": effective_transport_profile,
+            "transport_profile_label": effective_transport_label,
+            "transport_profile_note": last_probe_message,
         }
     )
 

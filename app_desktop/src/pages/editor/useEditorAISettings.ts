@@ -10,6 +10,7 @@ import {
 } from "./editorUtils";
 import type {
   AIModelRoles,
+  AIProviderConfig,
   AISettings,
   ApiResponse,
   NarrationCallSite,
@@ -22,23 +23,20 @@ type UseEditorAISettingsArgs = {
 export type EngineMode = "copilot" | "provider";
 
 /**
- * Editor AI settings hook — provider-focused modal.
- *
- * Exposes provider settings, model dropdown, and per-agent model picker.
+ * Editor AI settings hook — multi-provider and fallback pooling support.
  */
 export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) {
   const [showAISettingsModal, setShowAISettingsModal] = useState(false);
   const [aiSettings, setAiSettings] = useState<AISettings>(EMPTY_AI_SETTINGS);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [providerModels, setProviderModels] = useState<Record<string, string[]>>({});
+  const [testingProviderId, setTestingProviderId] = useState<string | null>(null);
+  const [loadingProviderId, setLoadingProviderId] = useState<string | null>(null);
   const [aiSettingsLoading, setAiSettingsLoading] = useState(false);
   const [aiSettingsSaving, setAiSettingsSaving] = useState(false);
-  // Guard: chỉ true sau khi GET /settings/ai trả về thành công. Nếu user
-  // bấm Save trong khi flag = false, ta abort — tránh trường hợp save
-  // EMPTY_AI_SETTINGS đè lên file đĩa (data loss).
   const [aiSettingsLoaded, setAiSettingsLoaded] = useState(false);
   const [modelsLoading, setModelsLoading] = useState(false);
 
-  // Engine mode vẫn lưu để backend resolver nhận provider-only từ modal này.
   const [engineMode, setEngineMode] = useState<EngineMode>("copilot");
 
   function deriveEngineMode(settings: AISettings): EngineMode {
@@ -64,9 +62,6 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
       setEngineMode(deriveEngineMode(normalized));
       setAiSettingsLoaded(true);
       loadedSettings = normalized;
-      // KHÔNG wipe availableModels ở đây — wipe khiến user tưởng save thất
-      // bại (dropdown trống dù aiSettings đã có model đúng). Giữ list cũ và
-      // refresh ngầm bên dưới sau khi load settings.
     } catch (reason) {
       setAiSettings(normalizeAISettings());
       showToast.error(reason instanceof Error ? reason.message : "Không tải được cài đặt AI.");
@@ -74,9 +69,6 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
       setAiSettingsLoading(false);
     }
 
-    // Auto-load model list ngầm khi modal mở — nếu đã có base_url + api_key
-    // (lần thứ 2 trở đi). Tránh tình trạng dropdown trống làm user tưởng
-    // settings chưa lưu, dù aiSettings đã có model đúng từ backend.
     if (loadedSettings?.base_url && loadedSettings.api_key) {
       try {
         const resp = await fetchJson<ApiResponse<{ models: string[] }>>(
@@ -86,6 +78,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
             body: JSON.stringify({
               base_url: loadedSettings.base_url,
               api_key: loadedSettings.api_key,
+              transport_override: loadedSettings.transport_override,
             }),
           },
         );
@@ -94,12 +87,11 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
           setAvailableModels(models);
         }
       } catch {
-        // Im lặng — user vẫn có thể bấm "Tải models" thủ công nếu cần.
+        // Silent
       }
     }
   }, []);
 
-  // --- Engine mode ---
   const handleEngineModeChange = useCallback((mode: EngineMode) => {
     setEngineMode(mode);
     setAiSettings((current) => ({
@@ -108,7 +100,6 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }));
   }, []);
 
-  // --- Provider settings ---
   function handleProviderFieldChange(field: keyof AISettings, value: string) {
     setAiSettings((current) => ({ ...current, [field]: value }));
   }
@@ -120,7 +111,105 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }));
   }
 
-  // Per-site model picker. Empty string = "Dùng Model chính".
+  // --- Multi-provider CRUD ---
+  const handleAddProvider = useCallback(() => {
+    setAiSettings((current) => {
+      const idx = current.providers.length + 1;
+      const newId = `prov_${Date.now().toString(36)}`;
+      const newProv: AIProviderConfig = {
+        id: newId,
+        name: `Provider ${idx}`,
+        base_url: "https://api.openai.com/v1",
+        api_key: "",
+        transport_override: "auto",
+      };
+      return {
+        ...current,
+        providers: [...current.providers, newProv],
+      };
+    });
+  }, []);
+
+  const handleUpdateProvider = useCallback((id: string, patch: Partial<AIProviderConfig>) => {
+    setAiSettings((current) => ({
+      ...current,
+      providers: current.providers.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+    }));
+  }, []);
+
+  const handleRemoveProvider = useCallback((id: string) => {
+    setAiSettings((current) => ({
+      ...current,
+      providers: current.providers.filter((p) => p.id !== id),
+    }));
+  }, []);
+
+  const handleTestProvider = useCallback(async (provider: AIProviderConfig) => {
+    if (!provider.base_url.trim()) {
+      showToast.error("Hãy nhập Base URL cho Provider.");
+      return;
+    }
+    setTestingProviderId(provider.id);
+    try {
+      const resp = await fetchJson<ApiResponse<{ all_ok: boolean; connection: { ok: boolean; message: string } }>>(
+        "/settings/ai/test-provider",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            id: provider.id,
+            name: provider.name,
+            base_url: provider.base_url,
+            api_key: provider.api_key,
+            transport_override: provider.transport_override || "auto",
+          }),
+        },
+      );
+      if (resp.data?.all_ok || resp.data?.connection?.ok) {
+        showToast.success(`Kết nối tới "${provider.name}" thành công!`);
+      } else {
+        showToast.error(`Lỗi kết nối "${provider.name}": ${resp.data?.connection?.message || "Không phản hồi"}`);
+      }
+    } catch (err) {
+      showToast.error(err instanceof Error ? err.message : "Kiểm tra kết nối thất bại.");
+    } finally {
+      setTestingProviderId(null);
+    }
+  }, []);
+
+  const handleLoadProviderModels = useCallback(async (provider: AIProviderConfig) => {
+    if (!provider.base_url.trim()) {
+      showToast.error("Hãy nhập Base URL trước khi tải model.");
+      return;
+    }
+    setLoadingProviderId(provider.id);
+    try {
+      const resp = await fetchJson<ApiResponse<{ models: string[] }>>(
+        "/settings/ai/load-models",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            base_url: provider.base_url,
+            api_key: provider.api_key,
+            transport_override: provider.transport_override || "auto",
+          }),
+        },
+      );
+      const models = resp.data?.models ?? [];
+      if (models.length > 0) {
+        setProviderModels((prev) => ({ ...prev, [provider.id]: models }));
+        setAvailableModels((prev) => Array.from(new Set([...prev, ...models])));
+        showToast.success(`Đã tải ${models.length} model từ "${provider.name}".`);
+      } else {
+        showToast.custom("Không tìm thấy model nào.");
+      }
+    } catch (err) {
+      showToast.error(err instanceof Error ? err.message : "Không tải được model.");
+    } finally {
+      setLoadingProviderId(null);
+    }
+  }, []);
+
+  // Per-site call profile updates
   function handleCallProfileModelChange(site: NarrationCallSite, model: string) {
     setAiSettings((current) => {
       const v3 = normalizeNarrationEngineV3(current.narration_engine_v3);
@@ -135,7 +224,49 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
             [site]: {
               ...existing,
               model: model.trim(),
+              backend: isCopilot ? "copilot" : (existing.backend || "provider"),
+            },
+          },
+        },
+      };
+    });
+  }
+
+  function handleCallProfileProviderChange(site: NarrationCallSite, providerId: string) {
+    setAiSettings((current) => {
+      const v3 = normalizeNarrationEngineV3(current.narration_engine_v3);
+      const existing = v3.call_profiles[site] ?? v3.call_profiles.writer;
+      const isCopilot = providerId === "copilot";
+      return {
+        ...current,
+        narration_engine_v3: {
+          ...v3,
+          call_profiles: {
+            ...v3.call_profiles,
+            [site]: {
+              ...existing,
+              provider_id: isCopilot ? "" : providerId,
               backend: isCopilot ? "copilot" : "provider",
+            },
+          },
+        },
+      };
+    });
+  }
+
+  function handleCallProfileFallbackProvidersChange(site: NarrationCallSite, fallbackProviders: string[]) {
+    setAiSettings((current) => {
+      const v3 = normalizeNarrationEngineV3(current.narration_engine_v3);
+      const existing = v3.call_profiles[site] ?? v3.call_profiles.writer;
+      return {
+        ...current,
+        narration_engine_v3: {
+          ...v3,
+          call_profiles: {
+            ...v3.call_profiles,
+            [site]: {
+              ...existing,
+              fallback_providers: fallbackProviders,
             },
           },
         },
@@ -153,6 +284,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
           body: JSON.stringify({
             base_url: aiSettings.base_url,
             api_key: aiSettings.api_key,
+            transport_override: aiSettings.transport_override,
           }),
         },
       );
@@ -170,13 +302,9 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     } finally {
       setModelsLoading(false);
     }
-  }, [aiSettings.base_url, aiSettings.api_key]);
+  }, [aiSettings.base_url, aiSettings.api_key, aiSettings.transport_override]);
 
   const handleSaveAISettings = useCallback(async () => {
-    // Guard: nếu settings chưa load xong từ backend (state vẫn là
-    // EMPTY_AI_SETTINGS), abort save ngay để KHÔNG đè defaults rỗng lên
-    // file đĩa. Đây là root cause của data loss khi user bấm "Lưu tất cả"
-    // trước khi GET /settings/ai kịp trả về.
     if (!aiSettingsLoaded) {
       showToast.error("Cài đặt AI chưa load xong. Đợi 1 giây rồi bấm Lưu lại.");
       return;
@@ -195,6 +323,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
           auto_fallback: aiSettings.auto_fallback,
           fallback_model: aiSettings.fallback_model,
           reviewer_max_chars: aiSettings.reviewer_max_chars,
+          providers: aiSettings.providers,
           memory_rag: aiSettings.memory_rag,
           models: { ...aiSettings.models },
           narration_engine_v3: aiSettings.narration_engine_v3,
@@ -220,6 +349,9 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     showAISettingsModal,
     aiSettings,
     availableModels,
+    providerModels,
+    testingProviderId,
+    loadingProviderId,
     aiSettingsLoading,
     aiSettingsSaving,
     modelsLoading,
@@ -229,7 +361,14 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     handleEngineModeChange,
     handleAIModelFieldChange,
     handleCallProfileModelChange,
+    handleCallProfileProviderChange,
+    handleCallProfileFallbackProvidersChange,
     handleProviderFieldChange,
+    handleAddProvider,
+    handleUpdateProvider,
+    handleRemoveProvider,
+    handleTestProvider,
+    handleLoadProviderModels,
     handleLoadModels,
     handleSaveAll,
   };

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
 
 from app_backend.narration.ai.call_profile import CallProfile
 from app_backend.narration.ai.chat_port import ChatError, ChatMessage
@@ -80,9 +79,10 @@ class QCRepairAgent:
             return QCReport(status="pass")
 
         messages = self._build_qc_messages(batch)
+        profile = self._qc_profile or CallProfile(call_site="critic")
         try:
             result = await asyncio.wait_for(
-                asyncio.to_thread(self._router.complete, messages, profile=self._qc_profile),
+                asyncio.to_thread(self._router.complete, messages, profile=profile),
                 timeout=60,
             )
         except ChatError as exc:
@@ -143,9 +143,10 @@ class QCRepairAgent:
             return RepairOutput()
 
         messages = self._build_repair_messages(batch, qc_report)
+        profile = self._repair_profile or CallProfile(call_site="repair")
         try:
             result = await asyncio.wait_for(
-                asyncio.to_thread(self._router.complete, messages, profile=self._repair_profile),
+                asyncio.to_thread(self._router.complete, messages, profile=profile),
                 timeout=60,
             )
         except ChatError as exc:

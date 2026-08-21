@@ -35,9 +35,8 @@ def _build_provider_adapter(
     )
     main_model = ""
     if isinstance(ai_settings, dict):
-        raw_models = (
-            ai_settings.get("models") if isinstance(ai_settings.get("models"), dict) else {}
-        )
+        models_obj = ai_settings.get("models")
+        raw_models = models_obj if isinstance(models_obj, dict) else {}
         main_model = str(raw_models.get("main_model") or "").strip()
     return ProviderChatAdapter(client, default_model=main_model)
 
@@ -50,25 +49,29 @@ def _build_provider_adapters(
     """Build a dict of named provider adapters from runtime["providers"] list."""
     main_model = ""
     if isinstance(ai_settings, dict):
-        raw_models = (
-            ai_settings.get("models") if isinstance(ai_settings.get("models"), dict) else {}
-        )
+        models_obj = ai_settings.get("models")
+        raw_models = models_obj if isinstance(models_obj, dict) else {}
         main_model = str(raw_models.get("main_model") or "").strip()
 
     providers: dict[str, ProviderChatAdapter] = {}
     for entry in runtime.get("providers", []):
         if not isinstance(entry, dict):
             continue
+        pid = str(entry.get("id") or "").strip()
         name = str(entry.get("name") or "").strip()
         base_url = str(entry.get("base_url") or "").strip()
-        if not name or not base_url:
+        if not base_url:
             continue
         client = OpenAICompatibleClient(
             base_url=base_url,
             api_key=str(entry.get("api_key") or "").strip(),
             transport_profile=str(entry.get("transport_override") or "auto").strip() or "auto",
         )
-        providers[name] = ProviderChatAdapter(client, default_model=main_model)
+        adapter = ProviderChatAdapter(client, default_model=main_model)
+        if pid:
+            providers[pid] = adapter
+        if name and name != pid:
+            providers[name] = adapter
     return providers
 
 

@@ -56,6 +56,9 @@ type EditorWorkspaceModalsProps = {
   closeAISettingsModal: () => void;
   aiSettings: AISettings;
   availableModels: string[];
+  providerModels?: Record<string, string[]>;
+  testingProviderId?: string | null;
+  loadingProviderId?: string | null;
   aiSettingsLoading: boolean;
   aiSettingsSaving: boolean;
   modelsLoading: boolean;
@@ -64,6 +67,13 @@ type EditorWorkspaceModalsProps = {
   handleProviderFieldChange: (field: keyof AISettings, value: string) => void;
   handleAIModelFieldChange: (field: keyof AIModelRoles, value: string) => void;
   handleCallProfileModelChange: (site: NarrationCallSite, value: string) => void;
+  handleCallProfileProviderChange?: (site: NarrationCallSite, providerId: string) => void;
+  handleCallProfileFallbackProvidersChange?: (site: NarrationCallSite, fallbackProviders: string[]) => void;
+  handleAddProvider?: () => void;
+  handleUpdateProvider?: (id: string, patch: Partial<import("./editorTypes").AIProviderConfig>) => void;
+  handleRemoveProvider?: (id: string) => void;
+  handleTestProvider?: (provider: import("./editorTypes").AIProviderConfig) => Promise<void>;
+  handleLoadProviderModels?: (provider: import("./editorTypes").AIProviderConfig) => Promise<void>;
   handleLoadModels: () => Promise<void>;
   handleSaveAll: () => Promise<void>;
   frameDeletePending: number | null;
@@ -196,6 +206,9 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     closeAISettingsModal,
     aiSettings,
     availableModels,
+    providerModels,
+    testingProviderId,
+    loadingProviderId,
     aiSettingsLoading,
     aiSettingsSaving,
     modelsLoading,
@@ -204,6 +217,13 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     handleProviderFieldChange,
     handleAIModelFieldChange,
     handleCallProfileModelChange,
+    handleCallProfileProviderChange,
+    handleCallProfileFallbackProvidersChange,
+    handleAddProvider,
+    handleUpdateProvider,
+    handleRemoveProvider,
+    handleTestProvider,
+    handleLoadProviderModels,
     handleLoadModels,
     handleSaveAll,
     frameDeletePending,
@@ -586,6 +606,9 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         onClose={closeAISettingsModal}
         aiSettings={aiSettings}
         availableModels={availableModels}
+        providerModels={providerModels}
+        testingProviderId={testingProviderId}
+        loadingProviderId={loadingProviderId}
         aiSettingsLoading={aiSettingsLoading}
         aiSettingsSaving={aiSettingsSaving}
         modelsLoading={modelsLoading}
@@ -594,6 +617,13 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         onProviderFieldChange={handleProviderFieldChange}
         onModelFieldChange={handleAIModelFieldChange}
         onCallProfileModelChange={handleCallProfileModelChange}
+        onCallProfileProviderChange={handleCallProfileProviderChange}
+        onCallProfileFallbackProvidersChange={handleCallProfileFallbackProvidersChange}
+        onAddProvider={handleAddProvider}
+        onUpdateProvider={handleUpdateProvider}
+        onRemoveProvider={handleRemoveProvider}
+        onTestProvider={handleTestProvider}
+        onLoadProviderModels={handleLoadProviderModels}
         onLoadModels={handleLoadModels}
         onSaveAll={handleSaveAll}
       />

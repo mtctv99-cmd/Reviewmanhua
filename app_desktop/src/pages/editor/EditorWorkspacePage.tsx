@@ -194,6 +194,9 @@ export function EditorWorkspacePage({
     showAISettingsModal,
     aiSettings,
     availableModels,
+    providerModels,
+    testingProviderId,
+    loadingProviderId,
     aiSettingsLoading,
     aiSettingsSaving,
     modelsLoading,
@@ -203,7 +206,14 @@ export function EditorWorkspacePage({
     handleEngineModeChange,
     handleAIModelFieldChange,
     handleCallProfileModelChange,
+    handleCallProfileProviderChange,
+    handleCallProfileFallbackProvidersChange,
     handleProviderFieldChange,
+    handleAddProvider,
+    handleUpdateProvider,
+    handleRemoveProvider,
+    handleTestProvider,
+    handleLoadProviderModels,
     handleLoadModels,
     handleSaveAll,
   } = useEditorAISettings({
@@ -795,6 +805,9 @@ export function EditorWorkspacePage({
         closeAISettingsModal={closeAISettingsModal}
         aiSettings={aiSettings}
         availableModels={availableModels}
+        providerModels={providerModels}
+        testingProviderId={testingProviderId}
+        loadingProviderId={loadingProviderId}
         aiSettingsLoading={aiSettingsLoading}
         aiSettingsSaving={aiSettingsSaving}
         modelsLoading={modelsLoading}
@@ -803,6 +816,13 @@ export function EditorWorkspacePage({
         handleProviderFieldChange={handleProviderFieldChange}
         handleAIModelFieldChange={handleAIModelFieldChange}
         handleCallProfileModelChange={handleCallProfileModelChange}
+        handleCallProfileProviderChange={handleCallProfileProviderChange}
+        handleCallProfileFallbackProvidersChange={handleCallProfileFallbackProvidersChange}
+        handleAddProvider={handleAddProvider}
+        handleUpdateProvider={handleUpdateProvider}
+        handleRemoveProvider={handleRemoveProvider}
+        handleTestProvider={handleTestProvider}
+        handleLoadProviderModels={handleLoadProviderModels}
         handleLoadModels={handleLoadModels}
         handleSaveAll={handleSaveAll}
         frameDeletePending={frameDeletePending}

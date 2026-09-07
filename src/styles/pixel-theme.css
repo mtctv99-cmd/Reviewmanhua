@@ -1,0 +1,85 @@
+/**
+ * modern-theme.css — Clean Pro Studio Overrides
+ * Căng chỉnh tỷ lệ & góc cạnh sắc nét chuẩn pro studio.
+ */
+
+/* Bo góc tinh tế & transition cho controls */
+button,
+.btn,
+input,
+textarea,
+select,
+.card,
+.panel-card,
+.modal-content,
+.hero-card,
+.workspace-panel {
+  transition: background-color var(--duration-fast) var(--ease-out),
+              border-color var(--duration-fast) var(--ease-out),
+              box-shadow var(--duration-fast) var(--ease-out),
+              transform var(--duration-fast) var(--ease-out);
+}
+
+/* Bo góc chuẩn control sắc nét */
+input,
+textarea,
+select {
+  border-radius: var(--radius-control) !important;
+  border: 1px solid var(--border-default) !important;
+  background-color: var(--bg-input) !important;
+  color: var(--text-primary) !important;
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: var(--accent-primary) !important;
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.18) !important;
+  outline: none !important;
+}
+
+/* Nút bấm sắc nét */
+button,
+.btn {
+  border-radius: var(--radius-control) !important;
+  font-weight: var(--font-medium);
+  letter-spacing: normal !important;
+}
+
+/* Card & Panels bo góc chuẩn tỷ lệ studio */
+.card,
+.panel-card,
+.hero-card,
+.workspace-panel,
+.modal-dialog,
+.modern-popup,
+.tool-card {
+  border-radius: var(--radius-card) !important;
+  border: 1px solid var(--border-default) !important;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Scrollbar mỏng, thanh lịch */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 9999px !important;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+/* Focus ring tinh tế */
+:focus-visible {
+  outline: 2px solid var(--accent-primary) !important;
+  outline-offset: 1px;
+}

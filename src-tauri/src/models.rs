@@ -1,0 +1,1124 @@
+use serde::{Deserialize, Serialize};
+
+// ============================================================
+// PROJECT DATA MODELS
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub version: String,
+    pub project_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub story_id: Option<String>,
+    #[serde(default)]
+    pub story_arc_name: Option<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub settings: RenderSettings,
+    pub chapters: Vec<Chapter>,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        Self {
+            version: "2.0".to_string(),
+            project_id: format!("proj_{}", now),
+            title: String::new(),
+            story_id: None,
+            story_arc_name: None,
+            created_at: now,
+            updated_at: now,
+            settings: RenderSettings::default(),
+            chapters: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Chapter {
+    pub id: String,
+    pub chapter_number: u32,
+    pub title: String,
+    pub scenes: Vec<Scene>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Scene {
+    pub id: String,
+    pub image_path: String,
+    pub narration_text: String,
+    pub audio_path: Option<String>,
+    pub duration_sec: f32,
+    pub zoom_center: [f32; 2],
+    pub base_zoom: f32,
+    pub pipeline_state: Option<PipelineState>,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            image_path: String::new(),
+            narration_text: String::new(),
+            audio_path: None,
+            duration_sec: 3.0,
+            zoom_center: [0.5, 0.5],
+            base_zoom: 1.0,
+            pipeline_state: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PipelineState {
+    pub tts: Option<TtsState>,
+    pub sync: Option<SyncState>,
+    pub narration: Option<NarrationState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TtsState {
+    pub audio_path: String,
+    pub duration_sec: f32,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncState {
+    pub render_hash: String,
+    pub segment_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NarrationState {
+    pub text: String,
+    pub provider: String,
+    pub model: String,
+    pub generated_at: u64,
+}
+
+// ============================================================
+// RENDER SETTINGS (per-project)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderSettings {
+    pub out_w: u32,
+    pub out_h: u32,
+    pub fps: u32,
+    pub aspect_ratio: String,
+    pub zoom_delta_max: f32,
+    pub zoom_speed: f32,
+    pub auto_zoom_enabled: bool,
+    pub default_silence_sec: f32,
+    pub master_volume: f32,
+    pub draft_mode: bool,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        Self {
+            out_w: 1280,
+            out_h: 720,
+            fps: 25,
+            aspect_ratio: "16:9".to_string(),
+            zoom_delta_max: 0.08,
+            zoom_speed: 1.0,
+            auto_zoom_enabled: true,
+            default_silence_sec: 0.35,
+            master_volume: 1.0,
+            draft_mode: false,
+        }
+    }
+}
+
+impl RenderSettings {
+    pub fn from_aspect_ratio(ratio: &str) -> Self {
+        let (w, h) = match ratio {
+            "9:16" => (720, 1280),
+            "1:1" => (720, 720),
+            _ => (1280, 720),
+        };
+        Self {
+            out_w: w,
+            out_h: h,
+            aspect_ratio: ratio.to_string(),
+            ..Default::default()
+        }
+    }
+}
+
+// ============================================================
+// GLOBAL SETTINGS (settings.json)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalSettings {
+    pub recent_files: Vec<String>,
+    pub ai: AiSettings,
+    pub system: SystemSettings,
+    pub render_profile: RenderProfile,
+    pub vbee_tts: VbeeTtsSettings,
+}
+
+impl Default for GlobalSettings {
+    fn default() -> Self {
+        Self {
+            recent_files: Vec::new(),
+            ai: AiSettings::default(),
+            system: SystemSettings::default(),
+            render_profile: RenderProfile::default(),
+            vbee_tts: VbeeTtsSettings::default(),
+        }
+    }
+}
+
+/// Container-level serde(default): cho phép FE POST payload THIẾU trường
+/// (preset/prompt_versions/narration_pipeline...) mà không vỡ deserialize —
+/// trường thiếu lấy từ Default. Trước đây save AI settings fail âm thầm vì lỗi này.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiSettings {
+    pub provider: String,
+    pub engine_mode: String,
+    pub provider_name: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub transport_override: String,
+    pub preset: String,
+    pub auto_fallback: bool,
+    pub fallback_model: String,
+    pub reviewer_max_chars: usize,
+    /// Registry đa provider — Narration V2 xếp tầng fallback dựa trên id ở đây.
+    #[serde(default)]
+    pub providers: Vec<AiProvider>,
+    pub memory_rag: MemoryRagSettings,
+    pub narration_pipeline: NarrationPipelineSettings,
+    pub narration_engine_v3: NarrationEngineV3,
+    pub narration_engine_v2: NarrationEngineV2,
+    pub prompt_versions: PromptVersions,
+    pub models: AiModels,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            provider: "openai_compatible".to_string(),
+            engine_mode: "provider".to_string(),
+            provider_name: String::new(),
+            base_url: String::new(),
+            api_key: String::new(),
+            transport_override: "auto".to_string(),
+            preset: "agent".to_string(),
+            auto_fallback: true,
+            fallback_model: String::new(),
+            reviewer_max_chars: 180,
+            providers: Vec::new(),
+            memory_rag: MemoryRagSettings::default(),
+            narration_pipeline: NarrationPipelineSettings::default(),
+            narration_engine_v3: NarrationEngineV3::default(),
+            narration_engine_v2: NarrationEngineV2::default(),
+            prompt_versions: PromptVersions::default(),
+            models: AiModels::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryRagSettings {
+    pub enabled: bool,
+    pub mode: String,
+    pub top_k: usize,
+    pub prefer_recent_frames: bool,
+}
+
+impl Default for MemoryRagSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: "story".to_string(),
+            top_k: 5,
+            prefer_recent_frames: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NarrationPipelineSettings {
+    pub executor: String,
+    pub frame_concurrency: usize,
+    pub browser_visible: bool,
+    pub stage_pools: StagePools,
+}
+
+impl Default for NarrationPipelineSettings {
+    fn default() -> Self {
+        Self {
+            executor: "serial_stage_pools".to_string(),
+            frame_concurrency: 1,
+            browser_visible: false,
+            stage_pools: StagePools::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StagePools {
+    pub vision: StagePool,
+    pub summary: StagePool,
+    pub context: StagePool,
+    pub writer: StagePool,
+    pub final_check: StagePool,
+    pub repair: StagePool,
+}
+
+impl Default for StagePools {
+    fn default() -> Self {
+        Self {
+            vision: StagePool::new("narration:vision"),
+            summary: StagePool::new("narration:summary"),
+            context: StagePool::new("narration:context"),
+            writer: StagePool::new("narration:writer"),
+            final_check: StagePool::new("narration:final_check"),
+            repair: StagePool::new("narration:repair"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StagePool {
+    pub model: String,
+    pub provider: String,
+    pub pool_key: String,
+    pub profile: String,
+}
+
+impl Default for StagePool {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            provider: String::new(),
+            pool_key: String::new(),
+            profile: String::new(),
+        }
+    }
+}
+
+impl StagePool {
+    fn new(pool_key: &str) -> Self {
+        Self {
+            model: String::new(),
+            provider: String::new(),
+            pool_key: pool_key.to_string(),
+            profile: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NarrationEngineV3 {
+    pub executor: String,
+    pub critic_threshold: u32,
+    pub critic_rounds: u32,
+    pub vision_images_per_call: usize,
+    pub rag: RagV3Settings,
+    pub call_profiles: CallProfiles,
+}
+
+impl Default for NarrationEngineV3 {
+    fn default() -> Self {
+        Self {
+            executor: String::new(),
+            critic_threshold: 7,
+            critic_rounds: 3,
+            vision_images_per_call: 5,
+            rag: RagV3Settings::default(),
+            call_profiles: CallProfiles::default(),
+        }
+    }
+}
+
+/// Một nhà cung cấp OpenAI-compatible trong registry đa provider.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiProvider {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    #[serde(rename = "api_key")]
+    pub api_key: String,
+    pub enabled: bool,
+}
+
+impl Default for AiProvider {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            base_url: String::new(),
+            api_key: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+/// Một tầng trong chuỗi fallback của Narration V2.
+/// Tầng 0 là primary; các tầng sau được thử theo thứ tự khi tầng trước hỏng.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NarrationTier {
+    /// Trỏ vào `AiProvider.id`; rỗng = dùng provider chính (top-level).
+    pub provider_id: String,
+    pub model: String,
+}
+
+impl Default for NarrationTier {
+    fn default() -> Self {
+        Self {
+            provider_id: String::new(),
+            model: String::new(),
+        }
+    }
+}
+
+/// Cấu hình tầng fallback cho một call-site của Narration V2 (analyst | narrator).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct NarrationCallSiteV2 {
+    pub tiers: Vec<NarrationTier>,
+}
+
+/// V2 Two-Call Engine settings: ~0.4 LLM call/frame.
+/// Đây là engine narration DUY NHẤT sau khi bỏ legacy 5 trạm.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NarrationEngineV2 {
+    pub batch_size: usize,
+    pub analyst_timeout_secs: u64,
+    pub narrator_timeout_secs: u64,
+    pub max_script_chars: usize,
+    /// Tầng fallback cho Call 1 (SceneAnalyst).
+    pub analyst: NarrationCallSiteV2,
+    /// Tầng fallback cho Call 2 (BatchNarrator).
+    pub narrator: NarrationCallSiteV2,
+    /// Tầng fallback cho Crop Tool AI Vision.
+    #[serde(default)]
+    pub crop_vision: NarrationCallSiteV2,
+}
+
+impl Default for NarrationEngineV2 {
+    fn default() -> Self {
+        Self {
+            batch_size: 5,
+            analyst_timeout_secs: 180,
+            narrator_timeout_secs: 120,
+            max_script_chars: 180,
+            analyst: NarrationCallSiteV2::default(),
+            narrator: NarrationCallSiteV2::default(),
+            crop_vision: NarrationCallSiteV2::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RagV3Settings {
+    pub enabled: bool,
+    pub top_k: usize,
+    pub deep_top_k: usize,
+    pub per_scene: bool,
+}
+
+impl Default for RagV3Settings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            top_k: 6,
+            deep_top_k: 10,
+            per_scene: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallProfiles {
+    pub scene_plan: CallProfile,
+    pub vision: CallProfile,
+    pub summary: CallProfile,
+    pub writer: CallProfile,
+    pub critic: CallProfile,
+    pub repair: CallProfile,
+    pub logic: CallProfile,
+}
+
+impl Default for CallProfiles {
+    fn default() -> Self {
+        Self {
+            scene_plan: CallProfile::new(0.2, 120000),
+            vision: CallProfile::with_model("gemini-3.6-flash", 0.3, 120000),
+            summary: CallProfile::new(0.2, 120000),
+            writer: CallProfile::with_model("gemini-3.6-flash", 0.55, 120000),
+            critic: CallProfile::with_model("gemini-3.6-flash", 0.0, 120000),
+            repair: CallProfile::with_model("gemini-3.6-flash", 0.5, 120000),
+            logic: CallProfile::with_model("gemini-3.6-flash", 0.2, 120000),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallProfile {
+    pub backend: String,
+    pub model: String,
+    pub temperature: f32,
+    pub max_tokens: usize,
+    pub fallback: Vec<String>,
+}
+
+impl Default for CallProfile {
+    fn default() -> Self {
+        Self {
+            backend: "provider".to_string(),
+            model: String::new(),
+            temperature: 0.4,
+            max_tokens: 120000,
+            fallback: Vec::new(),
+        }
+    }
+}
+
+impl CallProfile {
+    fn new(temperature: f32, max_tokens: usize) -> Self {
+        Self {
+            backend: "provider".to_string(),
+            model: String::new(),
+            temperature,
+            max_tokens,
+            fallback: vec!["copilot".to_string()],
+        }
+    }
+
+    fn with_model(model: &str, temperature: f32, max_tokens: usize) -> Self {
+        Self {
+            backend: "provider".to_string(),
+            model: model.to_string(),
+            temperature,
+            max_tokens,
+            fallback: vec!["copilot".to_string()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PromptVersions {
+    pub analysis: String,
+    pub narrator: String,
+    pub output: String,
+}
+
+impl Default for PromptVersions {
+    fn default() -> Self {
+        Self {
+            analysis: "story-analysis-unified-2026-04-21".to_string(),
+            narrator: "story-caption-unified-2026-04-21".to_string(),
+            output: "story-output-unified-2026-04-21".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiModels {
+    pub main_model: String,
+    pub fallback_model: String,
+    pub crop_model: String,
+    pub embedding: String,
+}
+
+impl Default for AiModels {
+    fn default() -> Self {
+        Self {
+            main_model: "gemini-2.0-flash".to_string(),
+            fallback_model: "gemini-2.0-flash".to_string(),
+            crop_model: "gemini-2.0-flash".to_string(),
+            embedding: "local".to_string(),
+        }
+    }
+}
+
+impl AiModels {
+    pub fn get_fallback_model(&self) -> String {
+        if !self.fallback_model.trim().is_empty() {
+            self.fallback_model.clone()
+        } else if !self.crop_model.trim().is_empty() {
+            self.crop_model.clone()
+        } else if !self.main_model.trim().is_empty() {
+            self.main_model.clone()
+        } else {
+            "gemini-2.0-flash".to_string()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemSettings {
+    pub hardware: HardwareSettings,
+}
+
+impl Default for SystemSettings {
+    fn default() -> Self {
+        Self {
+            hardware: HardwareSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HardwareSettings {
+    pub ffmpeg_bin: String,
+    pub ffprobe_bin: String,
+    pub encoder: String,
+    pub extra_args: Vec<String>,
+}
+
+impl Default for HardwareSettings {
+    fn default() -> Self {
+        Self {
+            ffmpeg_bin: "ffmpeg".to_string(),
+            ffprobe_bin: "ffprobe".to_string(),
+            encoder: "auto".to_string(),
+            extra_args: vec![
+                "-preset".to_string(),
+                "p4".to_string(),
+                "-tune".to_string(),
+                "hq".to_string(),
+                "-rc".to_string(),
+                "vbr".to_string(),
+                "-cq".to_string(),
+                "20".to_string(),
+                "-b:v".to_string(),
+                "0".to_string(),
+            ],
+        }
+    }
+}
+
+// ============================================================
+// RENDER PROFILE (from settings.json render_profile)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderProfile {
+    pub tts: TtsProfile,
+    pub audio: AudioProfile,
+    pub animation: AnimationProfile,
+    pub background: BackgroundProfile,
+    pub transition: TransitionProfile,
+    pub logo: LogoProfile,
+    pub output: OutputProfile,
+    pub subtitle: SubtitleProfile,
+    pub aspect: AspectProfile,
+    pub intro_outro: IntroOutroProfile,
+    pub bgm: BgmProfile,
+    pub midroll: Vec<serde_json::Value>,
+    pub playback: PlaybackProfile,
+    pub draft_mode: bool,
+}
+
+impl Default for RenderProfile {
+    fn default() -> Self {
+        Self {
+            tts: TtsProfile::default(),
+            audio: AudioProfile::default(),
+            animation: AnimationProfile::default(),
+            background: BackgroundProfile::default(),
+            transition: TransitionProfile::default(),
+            logo: LogoProfile::default(),
+            output: OutputProfile::default(),
+            subtitle: SubtitleProfile::default(),
+            aspect: AspectProfile::default(),
+            intro_outro: IntroOutroProfile::default(),
+            bgm: BgmProfile::default(),
+            midroll: Vec::new(),
+            playback: PlaybackProfile::default(),
+            draft_mode: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TtsProfile {
+    pub engine: String,
+    pub voice_id: String,
+    pub ref_audio_path: String,
+    pub ref_text: String,
+    pub omnivoice_num_step: Option<u32>,
+    pub omnivoice_guidance_scale: Option<f32>,
+}
+
+impl Default for TtsProfile {
+    fn default() -> Self {
+        Self {
+            engine: "vbee".to_string(),
+            voice_id: "ngoc_huyen".to_string(),
+            ref_audio_path: String::new(),
+            ref_text: String::new(),
+            omnivoice_num_step: None,
+            omnivoice_guidance_scale: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioProfile {
+    pub frame_silence_seconds: f32,
+    pub master_volume: f32,
+}
+
+impl Default for AudioProfile {
+    fn default() -> Self {
+        Self {
+            frame_silence_seconds: 0.35,
+            master_volume: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnimationProfile {
+    pub auto_zoom_enabled: bool,
+    pub zoom_delta_max: f32,
+    pub zoom_speed: f32,
+}
+
+impl Default for AnimationProfile {
+    fn default() -> Self {
+        Self {
+            auto_zoom_enabled: true,
+            zoom_delta_max: 0.08,
+            zoom_speed: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackgroundProfile {
+    pub mode: String,
+    pub blur_luma: u32,
+    pub blur_chroma: u32,
+    pub color: String,
+    pub image_path: String,
+}
+
+impl Default for BackgroundProfile {
+    fn default() -> Self {
+        Self {
+            mode: "blur".to_string(),
+            blur_luma: 20,
+            blur_chroma: 4,
+            color: "#000000".to_string(),
+            image_path: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransitionProfile {
+    pub r#type: String,
+    pub duration: f32,
+}
+
+impl Default for TransitionProfile {
+    fn default() -> Self {
+        Self {
+            r#type: "fade".to_string(),
+            duration: 0.45,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogoProfile {
+    pub enabled: bool,
+    pub file_path: String,
+    pub position: String,
+    pub margin_px: u32,
+    pub max_width_pct: f32,
+}
+
+impl Default for LogoProfile {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            file_path: String::new(),
+            position: "br".to_string(),
+            margin_px: 16,
+            max_width_pct: 12.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutputProfile {
+    pub resolution: String,
+    pub fps: u32,
+    pub quality_preset: String,
+}
+
+impl Default for OutputProfile {
+    fn default() -> Self {
+        Self {
+            resolution: "720p".to_string(),
+            fps: 25,
+            quality_preset: "balanced".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubtitleProfile {
+    pub enabled: bool,
+    pub font: String,
+    pub size: u32,
+    pub color: String,
+    pub stroke: bool,
+    pub position: String,
+}
+
+impl Default for SubtitleProfile {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            font: String::new(),
+            size: 36,
+            color: "#FFFFFF".to_string(),
+            stroke: true,
+            position: "bottom".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AspectProfile {
+    pub ratio: String,
+}
+
+impl Default for AspectProfile {
+    fn default() -> Self {
+        Self {
+            ratio: "16:9".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IntroOutroProfile {
+    pub intro_path: String,
+    pub outro_path: String,
+}
+
+impl Default for IntroOutroProfile {
+    fn default() -> Self {
+        Self {
+            intro_path: String::new(),
+            outro_path: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BgmProfile {
+    pub file_path: String,
+    pub volume: f32,
+    pub ducking: bool,
+}
+
+impl Default for BgmProfile {
+    fn default() -> Self {
+        Self {
+            file_path: String::new(),
+            volume: 0.3,
+            ducking: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaybackProfile {
+    pub speed: f32,
+}
+
+impl Default for PlaybackProfile {
+    fn default() -> Self {
+        Self { speed: 1.0 }
+    }
+}
+
+// ============================================================
+// VBEE TTS SETTINGS
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VbeeTtsSettings {
+    pub url: String,
+    pub api_key: String,
+    pub voices: Vec<VoiceInfo>,
+}
+
+impl Default for VbeeTtsSettings {
+    fn default() -> Self {
+        Self {
+            url: "https://tts.maika.sbs".to_string(),
+            api_key: String::new(),
+            voices: vec![
+                VoiceInfo::new("ngoc_huyen", "Ngọc Huyền", "vi-VN"),
+                VoiceInfo::new("thai", "Thái", "vi-VN"),
+                VoiceInfo::new("BV074_streaming", "TikTok - Giọng nữ Việt Nam", "vi-VN"),
+                VoiceInfo::new("BV075_streaming", "TikTok - Giọng nam Việt Nam", "vi-VN"),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceInfo {
+    pub id: String,
+    pub name: String,
+    pub locale: String,
+}
+
+impl Default for VoiceInfo {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            locale: "vi-VN".to_string(),
+        }
+    }
+}
+
+impl VoiceInfo {
+    fn new(id: &str, name: &str, locale: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            name: name.to_string(),
+            locale: locale.to_string(),
+        }
+    }
+}
+
+// ============================================================
+// SYSTEM CAPABILITIES
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemCapabilities {
+    pub cpu_logical_cores: usize,
+    pub ram_gb: f32,
+    pub available_encoders: Vec<String>,
+    pub ffmpeg_found: bool,
+    pub ffmpeg_version: String,
+}
+
+// ============================================================
+// RENDER PROGRESS
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderProgress {
+    pub job_id: String,
+    pub current_step: usize,
+    pub total_steps: usize,
+    pub percent: f32,
+    pub phase: String,
+    pub message: String,
+}
+
+// ============================================================
+// AI MODELS
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScriptGenerationRequest {
+    pub prompt: String,
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedScene {
+    pub narration_text: String,
+    pub image_prompt: String,
+    pub suggested_zoom: [f32; 2],
+}
+
+// ============================================================
+// CROP TOOL
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CropRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+// ============================================================
+// STORY MODELS
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoryContext {
+    pub story_title: String,
+    pub current_chapter: u32,
+    pub summary_so_far: String,
+    pub characters: Vec<CharacterMemory>,
+    pub world_notes: String,
+}
+
+impl Default for StoryContext {
+    fn default() -> Self {
+        Self {
+            story_title: String::new(),
+            current_chapter: 1,
+            summary_so_far: String::new(),
+            characters: Vec::new(),
+            world_notes: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CharacterMemory {
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub gender: String,
+    pub role: String,
+    pub appearance: String,
+    pub speech_style: String,
+    pub description: String,
+}
+
+// ============================================================
+// JOB MODELS
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Job {
+    pub id: String,
+    pub job_type: String,
+    pub status: String,
+    pub progress: f32,
+    pub message: String,
+    pub created_at: u64,
+    pub completed_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiResponse<T: Serialize> {
+    pub ok: bool,
+    pub data: Option<T>,
+    pub error: Option<String>,
+}
+
+impl<T: Serialize> ApiResponse<T> {
+    pub fn success(data: T) -> Self {
+        Self {
+            ok: true,
+            data: Some(data),
+            error: None,
+        }
+    }
+
+    pub fn error(msg: &str) -> Self {
+        Self {
+            ok: false,
+            data: None,
+            error: Some(msg.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod ai_settings_tests {
+    use super::*;
+
+    /// Payload y hệt những gì FE gửi từ handleSaveAISettings — cố tình THIẾU
+    /// preset / prompt_versions / narration_pipeline. Trước khi có
+    /// #[serde(default)] ở container, payload này làm save fail âm thầm
+    /// (provider/tier tạo xong mở lại mất).
+    #[test]
+    fn test_ai_settings_accepts_partial_frontend_payload() {
+        let payload = serde_json::json!({
+            "engine_mode": "provider",
+            "provider_name": "OpenAI",
+            "provider": "openai_compatible",
+            "base_url": "https://api.openai.com/v1",
+            "api_key": "sk-test",
+            "transport_override": "auto",
+            "auto_fallback": true,
+            "fallback_model": "",
+            "reviewer_max_chars": 180,
+            "providers": [
+                { "id": "local_qwen", "name": "Qwen", "base_url": "http://localhost:8000/v1", "api_key": "", "enabled": true }
+            ],
+            "memory_rag": { "top_k": 24 },
+            "models": { "main_model": "gpt-4o", "crop_model": "" },
+            "narration_engine_v2": {
+                "batch_size": 5,
+                "analyst_timeout_secs": 180,
+                "narrator_timeout_secs": 120,
+                "max_script_chars": 180,
+                "analyst": { "tiers": [ { "provider_id": "local_qwen", "model": "qwen-vl" } ] },
+                "narrator": { "tiers": [] }
+            }
+        });
+
+        let ai: AiSettings = serde_json::from_value(payload)
+            .expect("Payload thiếu preset/prompt_versions phải vẫn parse được");
+
+        assert_eq!(ai.providers.len(), 1);
+        assert_eq!(ai.providers[0].id, "local_qwen");
+        assert!(ai.providers[0].enabled);
+        assert_eq!(ai.narration_engine_v2.analyst.tiers[0].model, "qwen-vl");
+        // Trường thiếu lấy giá trị Default của struct (preset mặc định "agent")
+        assert_eq!(ai.preset, "agent");
+    }
+
+    #[test]
+    fn test_ai_settings_empty_object_uses_defaults() {
+        let ai: AiSettings = serde_json::from_value(serde_json::json!({}))
+            .expect("Object rỗng phải parse được nhờ serde(default)");
+        assert!(ai.providers.is_empty());
+    }
+
+    /// Settings.json CŨ chứa key đã bị xóa (enabled / max_sweep_rounds trong
+    /// narration_engine_v2) — unknown field phải được bỏ qua, không fail.
+    #[test]
+    fn test_ai_settings_tolerates_removed_legacy_keys() {
+        let legacy = serde_json::json!({
+            "narration_engine_v2": {
+                "enabled": true,
+                "max_sweep_rounds": 2,
+                "batch_size": 4
+            },
+            "preset": "agent"
+        });
+        let ai: AiSettings = serde_json::from_value(legacy).expect("Key cũ phải bỏ qua được");
+        assert_eq!(ai.narration_engine_v2.batch_size, 4);
+    }
+}
+

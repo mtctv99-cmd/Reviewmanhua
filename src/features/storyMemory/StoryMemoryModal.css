@@ -1,0 +1,138 @@
+/* StoryMemoryModal.css — styles cho modal Trí nhớ AI
+ * Tách từ 07-editor.css để CSS đi cùng feature.
+ * Cascade: import từ StoryMemoryModal.tsx (sau index.css).
+ */
+
+.story-context-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.story-context-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  padding: 0.9rem;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+}
+
+.story-context-item.is-active {
+  border-color: color-mix(in srgb, var(--accent-primary) 42%, var(--border-subtle));
+  background: color-mix(in srgb, var(--surface-elevated) 86%, var(--accent-primary) 14%);
+}
+
+.story-context-item-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.story-context-item-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.story-context-item-head strong {
+  font-size: 0.97rem;
+  color: var(--text-main);
+}
+
+.story-context-item-meta {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.story-context-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.memory-toolbar {
+  margin-bottom: 1rem;
+}
+
+.memory-section-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.memory-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.memory-composer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.memory-list-container {
+  min-height: 250px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.memory-list-skeletons,
+.memory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.memory-item {
+  padding: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+}
+
+.memory-item-editor {
+  min-height: 112px;
+}
+
+.memory-item-text {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1.6;
+  color: var(--text-main);
+  white-space: pre-wrap;
+}
+
+.memory-item-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.memory-item-date {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.memory-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.memory-item-actions--editing {
+  justify-content: flex-end;
+}

@@ -1,0 +1,50 @@
+.empty-state-card {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-5);
+  text-align: center;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  transition:
+    border-color var(--duration-base) var(--ease-out),
+    box-shadow var(--duration-base) var(--ease-out);
+}
+
+.empty-state-card:hover {
+  border-color: rgba(var(--accent-rgb), 0.22);
+  box-shadow: var(--shadow-md);
+}
+
+.empty-state-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.empty-state-icon {
+  width: 52px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+
+.empty-state-title {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.empty-state-description {
+  font-size: var(--font-size-md);
+  color: var(--text-secondary);
+  margin: 0;
+  line-height: 1.5;
+}
+
+.empty-state-action {
+  margin-top: var(--space-4);
+}

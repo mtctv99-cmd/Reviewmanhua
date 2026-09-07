@@ -1,0 +1,2738 @@
+import {
+
+  type MouseEvent,
+
+  memo,
+
+  useCallback,
+
+  useEffect,
+
+  useLayoutEffect,
+
+  useMemo,
+
+  useRef,
+
+  useState,
+
+} from "react";
+
+import {
+
+  ArrowCounterClockwise,
+
+  ArrowClockwise,
+
+  Scissors,
+
+  Sparkle,
+  Robot,
+  Broom,
+  X,
+  XCircle,
+
+  Plus,
+
+  Minus,
+
+  Check,
+
+  FolderOpen,
+
+
+
+} from "@phosphor-icons/react";
+
+
+
+import { fetchJson, getBackendUrl, maximizeDesktopWindow, requireDesktopBridge, NO_TIMEOUT } from "../../api/client";
+
+import { getLocalApiToken, localApiTokenQuery } from "../../api/localApiAuth";
+
+import { iconSize, iconWeight, showToast, Spinner, Button } from "../../components/ui";
+
+import { useDialogA11y } from "../../hooks/useDialogA11y";
+
+import { SessionManager } from "../../services/SessionManager";
+
+import { useUndoHistory } from "./useUndoHistory";
+
+import { CropSectionSidebar } from "./CropSectionSidebar";
+
+import "./CropSectionSidebar.css";
+
+
+
+
+
+import {
+
+  CROP_PREVIEW_FIT_WIDTH,
+
+  DEFAULT_BLUR_RADIUS,
+
+  type DownloadCropDraft,
+
+  type DownloadCropLaunchOrigin,
+
+  type DownloadCropSession,
+
+  type FinalizeMode,
+
+  contentBandAtStitchedY,
+
+  formatPath,
+
+  normalizeCuts,
+
+  splitHorizontalBandsForYRange,
+
+} from "../downloadCrop/downloadCropShared";
+
+import { CropImportFolderModal } from "./CropImportFolderModal";
+
+import { workflowAssetUrl, workflowAssetPreviewUrl } from "../downloadCrop/workflowAsset";
+
+import type { ApiResponse } from "../../api/types";
+
+
+
+type CropStep = "crop" | "finish";
+
+
+
+/** Hệ số nhân trên scale “vừa khung ngang”; mặc định nhỏ để xem toàn chiều cao webtoon. */
+
+const PREVIEW_ZOOM_MIN = 0.1;
+
+const PREVIEW_ZOOM_MAX = 2.5;
+
+const PREVIEW_ZOOM_STEP = 0.06;
+
+const PREVIEW_ZOOM_DEFAULT = 0.55;
+
+const AUTO_SCROLL_SPEED_MIN = 20;
+const AUTO_SCROLL_SPEED_MAX = 600;
+const AUTO_SCROLL_SPEED_STEP = 20;
+const AUTO_SCROLL_SPEED_DEFAULT = 120;
+
+const PREVIEW_SCALE_MIN = 0.04;
+
+const PREVIEW_SCALE_MAX = 2.8;
+
+
+
+function clampPreviewZoom(value: number) {
+
+  return Math.min(PREVIEW_ZOOM_MAX, Math.max(PREVIEW_ZOOM_MIN, value));
+
+}
+
+function clampAutoScrollSpeed(value: number) {
+  return Math.min(AUTO_SCROLL_SPEED_MAX, Math.max(AUTO_SCROLL_SPEED_MIN, value));
+}
+
+
+
+/** Memoized preview image component to prevent unnecessary re-renders during zoom. */
+
+const CropPreviewImage = memo(function CropPreviewImage({
+  assetUrl,
+  name,
+  index,
+  top,
+  width,
+  height,
+  scale,
+  canvasW,
+  cacheBust,
+}: {
+  assetUrl: string;
+  name: string;
+  index: number;
+  top: number;
+  width: number;
+  height: number;
+  scale: number;
+  canvasW: number;
+  cacheBust?: number;
+}) {
+  const leftPx = Math.max(0, ((canvasW - width) / 2) * scale);
+  const basePreviewUrl = workflowAssetPreviewUrl(assetUrl, 400);
+  const finalUrl = cacheBust ? `${basePreviewUrl}&_t=${cacheBust}` : basePreviewUrl;
+
+  return (
+    <img
+      src={finalUrl}
+      alt=""
+      className="download-crop-preview-image"
+      loading="eager"
+      decoding="async"
+      style={{
+        position: "absolute",
+        top: `${top * scale}px`,
+        left: `${leftPx}px`,
+        width: `${width * scale}px`,
+        height: `${height * scale}px`,
+      }}
+    />
+  );
+});
+
+
+
+type CropModalProps = {
+
+  sessionId: string | null;
+
+  launchOrigin: DownloadCropLaunchOrigin;
+
+  onClose: () => void;
+
+  onOpenEditor: () => void;
+
+  onProjectChanged: () => void;
+
+  onWorkflowFinished?: () => void;
+
+  /** Sau khi tạo phiên từ thư mục (mở Cắt không qua Tải ảnh). */
+
+  onSessionRegistered?: (sessionId: string) => void;
+
+  /** `standalone` = cửa sổ Electron riêng (khung hệ thống), không phủ overlay trên app chính. */
+
+  presentation?: "modal" | "standalone";
+
+};
+
+
+
+export function CropModal({
+
+  sessionId,
+
+  launchOrigin,
+
+  onClose,
+
+  onOpenEditor,
+
+  onProjectChanged,
+
+  onWorkflowFinished,
+
+  onSessionRegistered,
+
+  presentation = "modal",
+
+}: CropModalProps) {
+
+  const [session, setSession] = useState<DownloadCropSession | null>(null);
+
+  const [loadError, setLoadError] = useState("");
+
+  const [step, setStep] = useState<CropStep>("crop");
+
+  const [autoRemoveWatermark, setAutoRemoveWatermark] = useState(false);
+
+  const [loadProgress, setLoadProgress] = useState<{
+    current: number;
+    total: number;
+    percent: number;
+    message: string;
+  } | null>(null);
+
+  const [watermarkProgress, setWatermarkProgress] = useState<{
+    completed: number;
+    total: number;
+    percent: number;
+  } | null>(null);
+
+  const [busyState, setBusyState] = useState<"idle" | "session" | "crop" | "finalize" | "suggest">(
+
+    "idle",
+
+  );
+
+
+
+  const [error, setError] = useState("");
+
+  const [successMessage, setSuccessMessage] = useState("");
+
+
+
+  const [cuts, setCuts] = useState<number[]>([]);
+
+  const [excludedRanges, setExcludedRanges] = useState<{ start: number; end: number }[]>([]);
+
+  const [previewZoom, setPreviewZoom] = useState(PREVIEW_ZOOM_DEFAULT);
+
+  const [autoScrollEnabled, setAutoScrollEnabled] = useState(false);
+
+  const [autoScrollSpeed, setAutoScrollSpeed] = useState(AUTO_SCROLL_SPEED_DEFAULT);
+
+
+  // AI suggest metadata (for section sidebar)
+
+
+
+
+
+  const [suggestProgress, setSuggestProgress] = useState<{ current: number; total: number; message: string } | null>(null);
+
+
+
+  const [finalizeMode, setFinalizeMode] = useState<Exclude<FinalizeMode, "save_downloads_only">>(
+
+    "save_only",
+
+  );
+
+  const [saveDir, setSaveDir] = useState("");
+
+  const [projectName, setProjectName] = useState("");
+
+  const [projectPath, setProjectPath] = useState("");
+
+  const [finalizeResultPath, setFinalizeResultPath] = useState("");
+
+  const [cleanWatermarkBusy, setCleanWatermarkBusy] = useState(false);
+  const [cacheBustKey, setCacheBustKey] = useState<number>(Date.now());
+
+
+
+  const dialogPanelRef = useRef<HTMLDivElement>(null);
+
+  const previewScrollRef = useRef<HTMLDivElement>(null);
+
+  const draftSaveRequestIdRef = useRef(0);
+
+  const suggestRequestIdRef = useRef(0);
+
+  const saveCropRequestIdRef = useRef(0);
+
+  const stepRef = useRef(step);
+
+  useEffect(() => { stepRef.current = step; }, [step]);
+
+  const finalizeModeRef = useRef(finalizeMode);
+
+  useEffect(() => { finalizeModeRef.current = finalizeMode; }, [finalizeMode]);
+
+  const saveDirRef = useRef(saveDir);
+
+  useEffect(() => { saveDirRef.current = saveDir; }, [saveDir]);
+
+  const projectNameRef = useRef(projectName);
+
+  useEffect(() => { projectNameRef.current = projectName; }, [projectName]);
+
+  const projectPathRef = useRef(projectPath);
+
+  useEffect(() => { projectPathRef.current = projectPath; }, [projectPath]);
+
+
+
+  // --- Undo/Redo ---
+
+  const { pushSnapshot, initSnapshot, undo, redo, canUndo, canRedo } = useUndoHistory();
+
+
+
+  // Refs to avoid recreating saveToHistory on every cuts/excludedSections change
+
+  const cutsRef = useRef(cuts);
+
+  cutsRef.current = cuts;
+
+
+
+  /** Push current state to history before mutating. */
+
+  const excludedRangesRef = useRef(excludedRanges);
+
+  useEffect(() => { excludedRangesRef.current = excludedRanges; }, [excludedRanges]);
+
+
+
+  const saveToHistory = useCallback(() => {
+
+    // Compute excludedSections from cuts + excludedRanges to avoid tracking derived state
+
+    const h = session?.stitched_height || 0;
+
+    const pts = [0, ...normalizeCuts(cutsRef.current, h), h];
+
+    const ranges = excludedRangesRef.current;
+
+    const idxs: number[] = [];
+
+    for (let i = 0; i < pts.length - 1; i++) {
+
+      if (ranges.some((r) => pts[i] >= r.start - 5 && pts[i + 1] <= r.end + 5)) {
+
+        idxs.push(i);
+
+      }
+
+    }
+
+    pushSnapshot({ cuts: cutsRef.current, excludedSections: idxs, blurAreas: [] });
+
+  }, [pushSnapshot, session?.stitched_height]);
+
+
+
+  // Refs to avoid recreating saveToHistory on every cuts/excludedSections change
+
+
+
+  const handleUndo = useCallback(() => {
+
+    const snapshot = undo();
+
+    if (snapshot) {
+
+      setCuts(snapshot.cuts);
+
+      const h = session?.stitched_height || 0;
+
+      const points = [0, ...normalizeCuts(snapshot.cuts, h), h];
+
+      const ranges = snapshot.excludedSections.map((idx) => ({
+
+        start: points[idx],
+
+        end: points[idx + 1],
+
+      })).filter(r => r.start !== undefined && r.end !== undefined);
+
+      setExcludedRanges(ranges);
+
+    }
+
+  }, [undo, session?.stitched_height]);
+
+
+
+  const handleRedo = useCallback(() => {
+
+    const snapshot = redo();
+
+    if (snapshot) {
+
+      setCuts(snapshot.cuts);
+
+      const h = session?.stitched_height || 0;
+
+      const points = [0, ...normalizeCuts(snapshot.cuts, h), h];
+
+      const ranges = snapshot.excludedSections.map((idx) => ({
+
+        start: points[idx],
+
+        end: points[idx + 1],
+
+      })).filter(r => r.start !== undefined && r.end !== undefined);
+
+      setExcludedRanges(ranges);
+
+    }
+
+  }, [redo, session?.stitched_height]);
+
+
+
+  // Keyboard shortcuts: Ctrl+Z / Ctrl+Y
+
+  useEffect(() => {
+
+    const onKeyDown = (e: KeyboardEvent) => {
+
+      if (!(e.ctrlKey || e.metaKey)) return;
+
+      if (e.key === "z" && !e.shiftKey) {
+
+        e.preventDefault();
+
+        handleUndo();
+
+      } else if (e.key === "y" || (e.key === "z" && e.shiftKey)) {
+
+        e.preventDefault();
+
+        handleRedo();
+
+      }
+
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => window.removeEventListener("keydown", onKeyDown);
+
+  }, [handleUndo, handleRedo]);
+
+
+
+  const requestClose = useCallback(() => {
+
+    if (busyState === "idle") {
+
+      onClose();
+
+    }
+
+  }, [busyState, onClose]);
+
+
+
+  const canCloseViaEscape = useCallback(() => busyState === "idle", [busyState]);
+
+
+
+  useEffect(() => {
+
+    if (!sessionId) {
+
+      return;
+
+    }
+
+
+
+    let disposed = false;
+
+    setBusyState("session");
+
+    setLoadError("");
+
+
+
+    async function load() {
+      try {
+        let attempts = 0;
+        let data: DownloadCropSession | null = null;
+
+        // Nếu session mới tạo và backend đang nạp ảnh từ thư mục, poll định kỳ
+        while (!disposed && attempts < 60) {
+          const response = await fetchJson<ApiResponse<DownloadCropSession>>(
+            `/workflows/download-crop/${sessionId}`,
+          );
+          if (disposed) return;
+          data = response.data;
+          if (data && data.downloaded_files && data.downloaded_files.length > 0) {
+            break;
+          }
+          // Đợi 500ms rồi kiểm tra lại
+          await new Promise((r) => setTimeout(r, 500));
+          attempts++;
+        }
+
+        if (disposed) return;
+
+        if (data && data.downloaded_files && data.downloaded_files.length > 0) {
+          const localSession = SessionManager.loadSession(data.session_id);
+          if (!data.crop_draft && localSession?.crop_draft) {
+            data.crop_draft = localSession.crop_draft;
+          }
+          setSession(data);
+          SessionManager.saveSession(data);
+          setLoadError("");
+          setLoadProgress(null);
+        } else {
+          setLoadError("Phiên chưa có ảnh. Hãy chọn thư mục ảnh để bắt đầu cắt.");
+          setSession(null);
+        }
+
+        setBusyState("idle");
+      } catch (reason) {
+        if (disposed) return;
+        setLoadError(reason instanceof Error ? reason.message : "Không tải được phiên cắt.");
+        setSession(null);
+        setBusyState("idle");
+      }
+    }
+
+
+
+    void load();
+
+    return () => {
+
+      disposed = true;
+
+    };
+
+  }, [sessionId]);
+
+
+
+  const draftHydratedForSessionRef = useRef<string | null>(null);
+
+
+
+  useEffect(() => {
+
+    draftHydratedForSessionRef.current = null;
+
+  }, [sessionId]);
+
+
+
+  useLayoutEffect(() => {
+
+    const sid = session?.session_id;
+
+    if (!sid || !session?.stitched_height || !session.downloaded_files?.length) {
+
+      return;
+
+    }
+
+    const canHydrate = sessionId == null || sid === sessionId;
+
+    if (!canHydrate) {
+
+      return;
+
+    }
+
+    if (draftHydratedForSessionRef.current === sid) {
+
+      return;
+
+    }
+
+    draftHydratedForSessionRef.current = sid;
+
+
+
+    const draft = session.crop_draft as DownloadCropDraft | null | undefined;
+
+    const h = session.stitched_height;
+
+
+
+    if (draft && typeof draft === "object") {
+
+      if (Array.isArray(draft.cuts)) {
+
+        setCuts(normalizeCuts(draft.cuts, h));
+
+      } else {
+
+        setCuts([]);
+
+      }
+
+        const draftEx = Array.isArray(draft.excluded_sections) ? draft.excluded_sections.map((x) => Number(x)) : [];
+
+      // excludedSections is derived from excludedRanges
+
+      const points = [0, ...normalizeCuts(draft.cuts || [], h), h];
+
+      const ranges = draftEx.map((idx) => ({
+
+        start: points[idx],
+
+        end: points[idx + 1],
+
+      })).filter(r => r.start !== undefined && r.end !== undefined);
+
+      setExcludedRanges(ranges);
+
+      const pz =
+
+        typeof draft.preview_zoom === "number" && Number.isFinite(draft.preview_zoom)
+
+          ? clampPreviewZoom(draft.preview_zoom)
+
+          : PREVIEW_ZOOM_DEFAULT;
+
+      setPreviewZoom(pz);
+
+      setStep(draft.step === "finish" ? "finish" : "crop");
+
+      const fm = draft.finalize_mode;
+
+      if (
+
+        fm === "append_current_project" ||
+
+        fm === "save_only" ||
+
+        fm === "create_project" ||
+
+        fm === "open_existing_project"
+
+      ) {
+
+        setFinalizeMode(fm);
+
+      }
+
+      if (typeof draft.save_dir === "string") {
+
+        setSaveDir(draft.save_dir);
+
+      }
+
+      if (typeof draft.project_name === "string") {
+
+        setProjectName(draft.project_name);
+
+      }
+
+      if (typeof draft.project_path === "string") {
+
+        setProjectPath(draft.project_path);
+
+      }
+
+      // Init undo history with hydrated state
+
+      initSnapshot({
+
+        cuts: Array.isArray(draft.cuts) ? normalizeCuts(draft.cuts, h) : [],
+
+        excludedSections: Array.isArray(draft.excluded_sections) ? draft.excluded_sections.map((x) => Number(x)) : [],
+
+        blurAreas: [],
+
+      });
+
+    } else {
+
+      setCuts([]);
+
+      setExcludedRanges([]);
+
+        setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
+
+      setStep("crop");
+
+      setFinalizeMode("save_only");
+
+      setSaveDir("");
+
+      setProjectName("");
+
+      setProjectPath("");
+
+      setFinalizeResultPath("");
+
+      // Init undo history empty
+
+      initSnapshot({ cuts: [], excludedSections: [], blurAreas: [] });
+
+    }
+
+  }, [sessionId, session]);
+
+
+
+  // Memoized normalized cuts — tránh normalizeCuts 6 lần mỗi interaction
+
+  const normalizedCuts = useMemo(() => {
+
+    if (!session?.stitched_height) return [];
+
+    return normalizeCuts(cuts, session.stitched_height);
+
+  }, [cuts, session?.stitched_height]);
+
+
+
+  // Derive excludedSections from excludedRanges (eliminates sync effect + extra render)
+
+  const excludedSections = useMemo(() => {
+
+    if (!session?.stitched_height) return [];
+
+    const points = [0, ...normalizedCuts, session.stitched_height];
+
+    const result: number[] = [];
+
+    for (let i = 0; i < points.length - 1; i++) {
+
+      const y0 = points[i];
+
+      const y1 = points[i + 1];
+
+      if (excludedRanges.some((r) => y0 >= r.start - 5 && y1 <= r.end + 5)) {
+
+        result.push(i);
+
+      }
+
+    }
+
+    return result;
+
+  }, [cuts, excludedRanges, session?.stitched_height]);
+
+
+
+  const previewZoomRef = useRef(previewZoom);
+
+  useEffect(() => {
+
+    previewZoomRef.current = previewZoom;
+
+  }, [previewZoom]);
+
+  const autoScrollSpeedRef = useRef(autoScrollSpeed);
+
+  useEffect(() => { autoScrollSpeedRef.current = autoScrollSpeed; }, [autoScrollSpeed]);
+
+  const autoScrollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const lastWheelTimeRef = useRef(0);
+
+
+
+  useEffect(() => {
+
+
+
+    
+
+    const handleSuggestProgress = (e: Event) => {
+
+      const detail = (e as CustomEvent<any>).detail;
+
+      if (!detail || detail.session_id !== session?.session_id) return;
+
+      setSuggestProgress({ current: detail.current, total: detail.total, message: detail.message });
+
+    };
+
+    window.addEventListener("mkstudio.crop.suggest_progress", handleSuggestProgress);
+
+    
+
+    const handleHeuristicSuggested = (e: Event) => {
+
+      const detail = (e as CustomEvent<any>).detail;
+
+      if (!detail || detail.session_id !== session?.session_id) return;
+
+      
+
+      setSuggestProgress({ current: detail.current, total: detail.total, message: detail.message });
+
+      
+
+      if (detail.cuts?.length) {
+
+        setCuts(detail.cuts);
+
+      }
+
+      if (detail.excluded_ranges?.length) {
+
+        setExcludedRanges(detail.excluded_ranges);
+
+      }
+
+      setBusyState("idle");
+      setSuggestProgress(null);
+
+    };
+
+    const handleWatermarkProgress = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (detail) {
+        setWatermarkProgress({
+          completed: detail.completed,
+          total: detail.total,
+          percent: detail.percent,
+        });
+      }
+    };
+
+    const handleLoadProgress = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (detail && (!session?.session_id || detail.session_id === session?.session_id || detail.session_id === sessionId)) {
+        setLoadProgress({
+          current: detail.current,
+          total: detail.total,
+          percent: detail.percent,
+          message: detail.message || "Đang nạp ảnh...",
+        });
+      }
+    };
+
+    window.addEventListener("mkstudio.crop.suggest_progress", handleSuggestProgress);
+    window.addEventListener("mkstudio.crop.heuristic_suggested", handleHeuristicSuggested);
+    window.addEventListener("mkstudio.crop.watermark_progress", handleWatermarkProgress);
+    window.addEventListener("mkstudio.crop.load_progress", handleLoadProgress);
+
+    return () => {
+      window.removeEventListener("mkstudio.crop.suggest_progress", handleSuggestProgress);
+      window.removeEventListener("mkstudio.crop.heuristic_suggested", handleHeuristicSuggested);
+      window.removeEventListener("mkstudio.crop.watermark_progress", handleWatermarkProgress);
+      window.removeEventListener("mkstudio.crop.load_progress", handleLoadProgress);
+    };
+
+  }, [session?.session_id, session?.stitched_height]);
+
+
+
+  useEffect(() => {
+
+    const sid = session?.session_id;
+
+    if (!sid || !session?.stitched_height || !session.downloaded_files?.length) {
+
+      return;
+
+    }
+
+    if (sessionId != null && sid !== sessionId) {
+
+      return;
+
+    }
+
+    if (draftHydratedForSessionRef.current !== sid) {
+
+      return;
+
+    }
+
+    if (busyState !== "idle") {
+
+      return;
+
+    }
+
+
+
+    const draftPayload = {
+      cuts: normalizedCuts,
+      excluded_sections: excludedSections,
+      blur_areas: [],
+      blur_radius: DEFAULT_BLUR_RADIUS,
+      preview_zoom: previewZoomRef.current,
+      step: stepRef.current,
+      finalize_mode: finalizeModeRef.current,
+      save_dir: saveDirRef.current || null,
+      project_name: (projectNameRef.current || "").trim() || null,
+      project_path: projectPathRef.current || null,
+    };
+
+    // Lưu ngay lập tức vào SessionManager (local storage)
+    SessionManager.updateSessionDraft(sid, draftPayload);
+
+    const handle = window.setTimeout(() => {
+      const requestId = draftSaveRequestIdRef.current + 1;
+      draftSaveRequestIdRef.current = requestId;
+
+      void (async () => {
+        try {
+          await fetchJson<ApiResponse<DownloadCropSession>>(
+            `/workflows/download-crop/${sid}/crop/draft`,
+            {
+              method: "POST",
+              body: JSON.stringify(draftPayload),
+            },
+          );
+        } catch {
+          /* không chặn UI */
+        }
+      })();
+    }, 300);
+
+    return () => window.clearTimeout(handle);
+
+  }, [
+
+    sessionId,
+
+    session?.session_id,
+
+    session?.stitched_height,
+
+    session?.downloaded_files?.length,
+
+    busyState,
+
+    cuts,
+
+    excludedSections,
+
+    // Trước đây các field dưới đây KHÔNG nằm trong deps nên đổi finalize mode /
+    // save dir / tên dự án… không bao giờ được autosave ra draft.
+
+    previewZoom,
+
+    step,
+
+    finalizeMode,
+
+    saveDir,
+
+    projectName,
+
+    projectPath,
+
+  ]);
+
+  // Flush draft lần cuối khi component unmount (đóng cửa sổ/modal) — debounce 700ms
+  // trước đây làm mất edit cuối nếu user đóng ngay sau khi sửa.
+  const sessionRef = useRef(session);
+  useEffect(() => { sessionRef.current = session; }, [session]);
+
+  useEffect(() => {
+    return () => {
+      const sid = sessionRef.current?.session_id;
+      const h = sessionRef.current?.stitched_height || 0;
+      if (!sid || !h || draftHydratedForSessionRef.current !== sid) {
+        return;
+      }
+      const points = [0, ...normalizeCuts(cutsRef.current, h), h];
+      const idxs: number[] = [];
+      for (let i = 0; i < points.length - 1; i++) {
+        if (excludedRangesRef.current.some((r) => points[i] >= r.start - 5 && points[i + 1] <= r.end + 5)) {
+          idxs.push(i);
+        }
+      }
+      const draftPayload = {
+        cuts: normalizeCuts(cutsRef.current, h),
+        excluded_sections: idxs,
+        blur_areas: [],
+        blur_radius: DEFAULT_BLUR_RADIUS,
+        preview_zoom: previewZoomRef.current,
+        step: stepRef.current,
+        finalize_mode: finalizeModeRef.current,
+        save_dir: saveDirRef.current || null,
+        project_name: (projectNameRef.current || "").trim() || null,
+        project_path: projectPathRef.current || null,
+      };
+      // Raw fetch + keepalive để request sống sót qua window.close()
+      // (fetchJson không hỗ trợ keepalive)
+      const base = getBackendUrl().replace(/\/$/, "");
+      const tokenQuery = localApiTokenQuery();
+      void fetch(`${base}/workflows/download-crop/${sid}/crop/draft${tokenQuery}`, {
+        method: "POST",
+        keepalive: true,
+        headers: {
+          "Content-Type": "application/json",
+          ...(getLocalApiToken() ? { "X-MK-Token": getLocalApiToken() as string } : {}),
+        },
+        body: JSON.stringify(draftPayload),
+      }).catch(() => undefined);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+
+
+  const previewFitWidth = CROP_PREVIEW_FIT_WIDTH;
+
+
+
+  const fileLayouts = useMemo(() => {
+
+    const files = session?.downloaded_files ?? [];
+
+    let currentTop = 0;
+
+    return files.map((file) => {
+
+      const layout = { ...file, top: currentTop };
+
+      currentTop += file.height;
+
+      return layout;
+
+    });
+
+  }, [session?.downloaded_files]);
+
+
+
+  /** Chiều ngang canvas ghép — trùng cách căn ảnh (không lẫn previewFitWidth vs file.width). */
+
+  const layoutCanvasW = useMemo(() => {
+
+    if (!session) {
+
+      return previewFitWidth;
+
+    }
+
+    if (session.stitched_width) {
+
+      return session.stitched_width;
+
+    }
+
+    if (fileLayouts.length > 0) {
+
+      return Math.max(...fileLayouts.map((f) => f.width));
+
+    }
+
+    return previewFitWidth;
+
+  }, [session, fileLayouts, previewFitWidth]);
+
+
+
+  const previewScale = useMemo(() => {
+
+    if (!session) {
+
+      return 1;
+
+    }
+
+    const baseW = layoutCanvasW;
+
+    if (!baseW) {
+
+      return 1;
+
+    }
+
+    const raw = (previewFitWidth / baseW) * previewZoom;
+
+    return Math.max(PREVIEW_SCALE_MIN, Math.min(raw, PREVIEW_SCALE_MAX));
+
+  }, [previewZoom, session, layoutCanvasW, previewFitWidth]);
+
+
+
+  // Memoized cut bands (avoid recomputing contentBandAtStitchedY on every render)
+
+  const cutBands = useMemo(() => {
+
+    if (!session?.stitched_height) return [];
+
+    return normalizedCuts.map((cut) => {
+
+      const band = contentBandAtStitchedY(cut, fileLayouts, layoutCanvasW);
+
+      return { cut, left: band.left, width: band.width };
+
+    });
+
+  }, [cuts, fileLayouts, layoutCanvasW, session?.stitched_height]);
+
+
+
+  const hasSession = Boolean(session);
+
+  useEffect(() => {
+
+    const el = previewScrollRef.current;
+
+    if (!el) {
+
+      return;
+
+    }
+
+    const onWheel = (event: WheelEvent) => {
+
+      if (!event.ctrlKey) {
+
+        return;
+
+      }
+
+      event.preventDefault();
+
+      event.stopPropagation();
+
+      lastWheelTimeRef.current = Date.now();
+
+      const dir = event.deltaY > 0 ? -1 : 1;
+
+      const step = PREVIEW_ZOOM_STEP * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 1.25 : 1);
+
+      setPreviewZoom((current) => clampPreviewZoom(current + dir * step));
+
+    };
+
+    el.addEventListener("wheel", onWheel, { passive: false });
+
+    return () => el.removeEventListener("wheel", onWheel);
+
+    // Deps phải gồm step + hasSession: element preview unmount khi sang bước Finish,
+    // listener cũ bị gỡ khỏi node cũ và không bao giờ gắn lại nếu chỉ phụ thuộc session_id.
+
+  }, [step, hasSession]);
+
+  useEffect(() => {
+    // Chỉ bật/tắt tự cuộn khi thả Ctrl NGAY SAU khi đã cuộn-zoom (trong 1.5s)
+    // và đang ở bước cắt. Tránh đụng độ với Ctrl+C/V/S và không kích oạt ở bước Finish.
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (
+        event.key === "Control" &&
+        stepRef.current === "crop" &&
+        Date.now() - lastWheelTimeRef.current <= 1500
+      ) {
+        lastWheelTimeRef.current = 0;
+        setAutoScrollEnabled((enabled) => !enabled);
+      }
+    };
+
+    window.addEventListener("keyup", onKeyUp);
+    return () => window.removeEventListener("keyup", onKeyUp);
+  }, []);
+
+  useEffect(() => {
+    if (!autoScrollEnabled) {
+      if (autoScrollTimerRef.current) {
+        clearInterval(autoScrollTimerRef.current);
+        autoScrollTimerRef.current = null;
+      }
+      return;
+    }
+
+    autoScrollTimerRef.current = setInterval(() => {
+      const el = previewScrollRef.current;
+      if (!el) {
+        return;
+      }
+      el.scrollTop += Math.round(autoScrollSpeedRef.current * 0.1);
+    }, 100);
+
+    return () => {
+      if (autoScrollTimerRef.current) {
+        clearInterval(autoScrollTimerRef.current);
+        autoScrollTimerRef.current = null;
+      }
+    };
+  }, [autoScrollEnabled]);
+
+
+
+  const sections = useMemo(() => {
+
+    if (!session?.stitched_height) {
+
+      return [];
+
+    }
+
+    const points = [0, ...normalizedCuts, session.stitched_height];
+
+    return points.slice(0, -1).map((start, index) => ({
+
+      index,
+
+      start,
+
+      end: points[index + 1],
+
+      height: points[index + 1] - start,
+
+    }));
+
+  }, [cuts, session?.stitched_height]);
+
+
+
+  // Memoized excluded overlays (avoid splitHorizontalBandsForYRange on every render)
+
+  const excludedOverlays = useMemo(() => {
+
+    return sections
+
+      .filter((section) => excludedSections.includes(section.index))
+
+      .flatMap((section) =>
+
+        splitHorizontalBandsForYRange(section.start, section.end, fileLayouts, layoutCanvasW)
+
+          .map((band, bandIndex) => ({ sectionIndex: section.index, sectionStart: section.start, bandIndex, ...band }))
+
+      );
+
+  }, [sections, excludedSections, fileLayouts, layoutCanvasW]);
+
+
+
+  const aiExcludedIndices = useMemo(() => {
+
+    return [] as number[];
+
+  }, [sections]);
+
+
+
+  const aiReasons = useMemo(() => {
+
+    return [] as string[];
+
+  }, [sections]);
+
+  async function handleImportFromFolder() {
+
+    try {
+
+      const pick = await requireDesktopBridge("Nhập ảnh từ thư mục").browseDirectory();
+
+      if (!pick.ok || !pick.path) {
+
+        return;
+
+      }
+
+      setBusyState("session");
+
+      setLoadError("");
+
+      setError("");
+
+      const created = await fetchJson<ApiResponse<DownloadCropSession>>("/workflows/download-crop/session", {
+
+        method: "POST",
+
+        body: JSON.stringify({ launch_origin: launchOrigin }),
+
+      });
+
+      const loaded = await fetchJson<ApiResponse<DownloadCropSession>>(
+
+        `/workflows/download-crop/${created.data.session_id}/load-from-dir`,
+
+        {
+
+          method: "POST",
+
+          body: JSON.stringify({ source_dir: pick.path }),
+
+        },
+
+      );
+
+      onSessionRegistered?.(loaded.data.session_id);
+
+      setSession(loaded.data);
+
+      setCuts([]);
+
+      setExcludedRanges([]);
+
+      setPreviewZoom(PREVIEW_ZOOM_DEFAULT);
+
+      setStep("crop");
+
+      setFinalizeMode("save_only");
+
+      setSaveDir("");
+
+      setProjectName("");
+
+      setProjectPath("");
+
+      setSuccessMessage("");
+
+      setFinalizeResultPath("");
+
+      setBusyState("idle");
+
+    } catch (reason) {
+
+      setLoadError(reason instanceof Error ? reason.message : "Không nhập được ảnh từ thư mục.");
+
+      setSession(null);
+
+      setBusyState("idle");
+
+    }
+
+  }
+
+
+
+  async function handleBrowseDirectory(target: "save" | "project") {
+
+    try {
+
+      const result = await requireDesktopBridge("Chọn thư mục").browseDirectory();
+
+      if (!result.ok || !result.path) {
+
+        return;
+
+      }
+
+      if (target === "save") {
+
+        setSaveDir(result.path);
+
+      } else {
+
+        setProjectPath(result.path);
+
+      }
+
+    } catch {
+
+      setError("Không mở được hộp thoại chọn thư mục.");
+
+    }
+
+  }
+
+
+
+  async function handleBrowseProject() {
+
+    try {
+
+      const result = await requireDesktopBridge("Chọn project").browseFile({
+
+        filters: [{ name: "MK Project", extensions: ["mk", "json"] }],
+
+      });
+
+      if (result.ok && result.path) {
+
+        setProjectPath(result.path);
+
+      }
+
+    } catch {
+
+      setError("Không mở được hộp thoại chọn project.");
+
+    }
+
+  }
+
+
+
+  async function handleFinalize(
+
+    targetMode: typeof finalizeMode = finalizeMode,
+
+    activeSession: DownloadCropSession | null = session,
+
+  ) {
+
+    if (!activeSession) {
+
+      return;
+
+    }
+
+    try {
+
+      setBusyState("finalize");
+
+      setError("");
+
+      setSuccessMessage("");
+
+      const response = await fetchJson<ApiResponse<{ saved_dir?: string }>>(
+
+        `/workflows/download-crop/${activeSession.session_id}/finalize`,
+
+        {
+
+          method: "POST",
+
+          body: JSON.stringify({
+
+            target_mode: targetMode,
+
+            save_dir: saveDir || null,
+
+            project_name: projectName.trim() || null,
+
+            project_path: projectPath || null,
+
+          }),
+
+          timeout: NO_TIMEOUT,
+
+        },
+
+      );
+
+
+
+      if (targetMode === "append_current_project") {
+
+        showToast.success("Đã thêm ảnh đã cắt vào project hiện tại.");
+
+        onProjectChanged();
+
+        onWorkflowFinished?.();
+
+        onClose();
+
+        return;
+
+      }
+
+
+
+      if (targetMode === "create_project" || targetMode === "open_existing_project") {
+
+        showToast.success("Đã hoàn tất ảnh cắt và chuyển sang trình soạn thảo.");
+
+        await maximizeDesktopWindow();
+
+        onOpenEditor();
+
+        onProjectChanged();
+
+        onWorkflowFinished?.();
+
+        onClose();
+
+        return;
+
+      }
+
+
+
+      setFinalizeResultPath(response.data?.saved_dir ?? saveDir);
+
+      showToast.success(`Đã lưu ảnh đã cắt vào thư mục: ${formatPath(response.data?.saved_dir ?? saveDir)}`);
+
+      setSuccessMessage("");
+
+      onWorkflowFinished?.();
+
+      onClose();
+
+    } catch (reason) {
+
+      setError(reason instanceof Error ? reason.message : "Hoàn tất workflow thất bại.");
+
+    } finally {
+
+      setBusyState("idle");
+
+    }
+
+  }
+
+
+  async function handleSuggestHeuristic() {
+    if (!session) return;
+    const requestId = suggestRequestIdRef.current + 1;
+    suggestRequestIdRef.current = requestId;
+    const sid = session.session_id;
+
+    saveToHistory();
+    setBusyState("suggest");
+    setSuggestProgress({ current: 0, total: 0, message: "Đang phân tích Heuristic..." });
+    setError("");
+    setSuccessMessage("");
+
+    try {
+      const response = await fetchJson<ApiResponse<any>>(
+        `/workflows/download-crop/${sid}/suggest`,
+        { method: "POST", timeout: 0 }
+      );
+
+      if (suggestRequestIdRef.current !== requestId) return;
+      const localResult = response.data;
+
+      if (localResult.cuts?.length) {
+        setCuts(localResult.cuts);
+      }
+      if (previewScrollRef.current) {
+        previewScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      if (localResult.excluded_ranges?.length) {
+        setExcludedRanges(localResult.excluded_ranges);
+      }
+
+      setBusyState("idle");
+      setSuggestProgress(null);
+      showToast.success(
+        `Đã hoàn tất phân tích Heuristic! Tìm được ${localResult.cuts?.length ?? 0} đường cắt.`
+      );
+    } catch (reason) {
+      if (suggestRequestIdRef.current !== requestId) return;
+      setError(reason instanceof Error ? reason.message : "Gợi ý cắt Heuristic thất bại.");
+      setBusyState("idle");
+      setSuggestProgress(null);
+    }
+  }
+
+  async function handleSuggestAiVision() {
+    if (!session) return;
+    const requestId = suggestRequestIdRef.current + 1;
+    suggestRequestIdRef.current = requestId;
+    const sid = session.session_id;
+
+    saveToHistory();
+    setBusyState("suggest");
+    setSuggestProgress({ current: 0, total: 0, message: "Đang khởi tạo AI Vision..." });
+    setError("");
+    setSuccessMessage("");
+
+    try {
+      const response = await fetchJson<ApiResponse<any>>(
+        `/workflows/download-crop/${sid}/suggest-ai`,
+        { method: "POST", timeout: 0 }
+      );
+
+      if (suggestRequestIdRef.current !== requestId) return;
+      const localResult = response.data;
+
+      if (localResult.cuts?.length) {
+        setCuts(localResult.cuts);
+      }
+      if (previewScrollRef.current) {
+        previewScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      if (localResult.excluded_ranges?.length) {
+        setExcludedRanges(localResult.excluded_ranges);
+      }
+
+      setBusyState("idle");
+      setSuggestProgress(null);
+      showToast.success(
+        `Đã hoàn tất gợi ý bằng AI Vision! Tìm được ${localResult.cuts?.length ?? 0} đường cắt.`
+      );
+    } catch (reason) {
+      if (suggestRequestIdRef.current !== requestId) return;
+      setError(reason instanceof Error ? reason.message : "Gợi ý AI Vision thất bại.");
+      setBusyState("idle");
+      setSuggestProgress(null);
+    }
+  }
+
+
+
+  async function handleCleanWatermarksInBackground() {
+    if (!session || cleanWatermarkBusy) return;
+    const sid = session.session_id;
+
+    setCleanWatermarkBusy(true);
+    setWatermarkProgress({ completed: 0, total: session.downloaded_files?.length || 1, percent: 0 });
+    showToast.info("Đang chạy AI quét xóa logo ngầm trên các trang truyện...");
+
+    try {
+      const resp = await fetchJson<ApiResponse<{ cleaned_files_count: number }>>(
+        `/workflows/download-crop/${sid}/clean-watermarks`,
+        { method: "POST", timeout: 0 }
+      );
+
+      setCleanWatermarkBusy(false);
+      setWatermarkProgress(null);
+      // Cập nhật key cache để load lại ảnh sạch trên màn hình preview
+      setCacheBustKey(Date.now());
+      // Tự động tắt option xóa khi lưu vì đã xóa sẵn trên file gốc rồi
+      setAutoRemoveWatermark(false);
+      showToast.success(`Đã xóa sạch watermark trên ${resp.data?.cleaned_files_count ?? 0} trang truyện!`);
+    } catch (reason) {
+      setCleanWatermarkBusy(false);
+      setWatermarkProgress(null);
+      showToast.error(reason instanceof Error ? reason.message : "Xóa watermark ngầm thất bại.");
+    }
+  }
+
+  async function handleSaveCrop(promptForNewDir = false) {
+    if (!session) {
+      return;
+    }
+
+    let targetSaveDir = saveDir;
+    const isEditorAppend = launchOrigin === "editor" && session.has_open_project;
+
+    // Nếu người dùng chủ động chọn đổi thư mục HOẶC (không phải append vào editor và chưa có thư mục lưu hợp lệ)
+    if (!isEditorAppend && (promptForNewDir || !targetSaveDir || targetSaveDir.trim() === "C:\\MK_Studio\\Cropped")) {
+      try {
+        const result = await requireDesktopBridge("Chọn thư mục lưu ảnh đã cắt").browseDirectory();
+        if (!result.ok || !result.path) {
+          return;
+        }
+        targetSaveDir = result.path;
+        setSaveDir(targetSaveDir);
+      } catch {
+        setError("Không mở được hộp thoại chọn thư mục lưu.");
+        return;
+      }
+    }
+
+    const requestId = saveCropRequestIdRef.current + 1;
+    saveCropRequestIdRef.current = requestId;
+    const currentSessionId = session.session_id;
+    const currentCuts = cuts;
+    const currentExcludedSections = excludedSections;
+    const currentStitchedHeight = session.stitched_height;
+
+    try {
+      setBusyState("crop");
+      setWatermarkProgress(null);
+      setError("");
+      setSuccessMessage("");
+
+      const response = await fetchJson<ApiResponse<DownloadCropSession>>(
+        `/workflows/download-crop/${currentSessionId}/crop/save`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            cuts: normalizeCuts(currentCuts, currentStitchedHeight),
+            excluded_sections: currentExcludedSections,
+            blur_areas: [],
+            remove_watermarks: autoRemoveWatermark,
+            save_dir: targetSaveDir || null,
+          }),
+          timeout: NO_TIMEOUT,
+        },
+      );
+
+      if (saveCropRequestIdRef.current !== requestId) {
+        return;
+      }
+
+      const nextSession = response.data;
+      if (session.session_id !== currentSessionId) {
+        return;
+      }
+      setSession(nextSession);
+
+      if (isEditorAppend) {
+        await handleFinalize("append_current_project", nextSession);
+        return;
+      }
+
+      // Tự động xuất thẳng ra thư mục và hoàn tất, không hiện màn hình finish trung gian
+      const finalizeRes = await fetchJson<ApiResponse<{ saved_dir?: string }>>(
+        `/workflows/download-crop/${currentSessionId}/finalize`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            target_mode: "save_only",
+            save_dir: targetSaveDir || null,
+          }),
+          timeout: NO_TIMEOUT,
+        },
+      );
+
+      const finalPath = finalizeRes.data?.saved_dir ?? targetSaveDir;
+      showToast.success(`Đã lưu ${nextSession.cropped_count || nextSession.cropped_files?.length || ""} ảnh đã cắt vào: ${formatPath(finalPath)}`);
+      onWorkflowFinished?.();
+      onClose();
+    } catch (reason) {
+      if (saveCropRequestIdRef.current !== requestId) {
+        return;
+      }
+      setError(reason instanceof Error ? reason.message : "Lưu crop thất bại.");
+    } finally {
+      if (saveCropRequestIdRef.current === requestId) {
+        setBusyState("idle");
+      }
+    }
+  }
+
+
+
+  async function handleCancelCropOperation() {
+    const sid = session?.session_id;
+    if (sid) {
+      void fetchJson(`/workflows/download-crop/${sid}/cancel`, { method: "POST" }).catch(() => undefined);
+    }
+    saveCropRequestIdRef.current += 1;
+    suggestRequestIdRef.current += 1;
+    setBusyState("idle");
+    setWatermarkProgress(null);
+    setSuggestProgress(null);
+    showToast.custom("Đã dừng thao tác.");
+  }
+
+  function handlePreviewClick(event: MouseEvent<HTMLDivElement>) {
+
+    if (!session || event.button !== 0) {
+
+      return;
+
+    }
+
+    saveToHistory();
+
+    const rect = event.currentTarget.getBoundingClientRect();
+
+    const y = (event.clientY - rect.top) / previewScale;
+
+    setCuts((current) => normalizeCuts([...current, y], session.stitched_height));
+
+  }
+
+
+
+  function removeCutByNormalizedValue(cut: number) {
+
+    saveToHistory();
+
+    setCuts((prev) => prev.filter((value) => Math.round(value) !== cut));
+
+  }
+
+
+
+  const toggleExcludedSection = useCallback((index: number) => {
+
+    saveToHistory();
+
+    const sec = sections[index];
+
+    if (!sec) return;
+
+    setExcludedRanges((prev) => {
+      // Kiểm tra xem section này có nằm trong bất kỳ range loại trừ nào không
+      const matchedRange = prev.find((r) => sec.start >= r.start - 5 && sec.end <= r.end + 5);
+
+      if (matchedRange) {
+        // HỦY LOẠI TRỪ khúc [sec.start, sec.end]:
+        // Cắt/tách matchedRange thành các phần còn lại nếu matchedRange lớn hơn section
+        const newRanges: { start: number; end: number }[] = [];
+        for (const r of prev) {
+          if (r === matchedRange) {
+            // Phần phía trước dao cắt (nếu có)
+            if (sec.start > r.start + 5) {
+              newRanges.push({ start: r.start, end: sec.start });
+            }
+            // Phần phía sau dao cắt (nếu có)
+            if (r.end > sec.end + 5) {
+              newRanges.push({ start: sec.end, end: r.end });
+            }
+          } else {
+            newRanges.push(r);
+          }
+        }
+        return newRanges;
+      } else {
+        // THÊM LOẠI TRỪ khúc [sec.start, sec.end] và gộp các range liền kề
+        const combined = [...prev, { start: sec.start, end: sec.end }];
+        combined.sort((a, b) => a.start - b.start);
+        const merged: { start: number; end: number }[] = [];
+        for (const r of combined) {
+          if (merged.length === 0) {
+            merged.push({ ...r });
+          } else {
+            const last = merged[merged.length - 1];
+            if (r.start <= last.end + 5) {
+              last.end = Math.max(last.end, r.end);
+            } else {
+              merged.push({ ...r });
+            }
+          }
+        }
+        return merged;
+      }
+    });
+
+  }, [sections, saveToHistory]);
+
+
+
+  const handleToggleExclude = useCallback((index: number) => {
+
+    toggleExcludedSection(index);
+
+  }, [toggleExcludedSection]);
+
+
+
+  const [highlightedSection, setHighlightedSection] = useState<{ start: number; end: number; key: number } | null>(null);
+
+  const handleScrollToSection = useCallback((sectionStart: number, sectionEnd: number) => {
+    const el = previewScrollRef.current;
+    if (el) {
+      // Cuộn chính xác tới vị trí bắt đầu của khúc
+      el.scrollTo({ top: Math.max(0, sectionStart * previewScale - 40), behavior: 'smooth' });
+    }
+    // Kích hoạt hiệu ứng sáng lên (glow pulse)
+    setHighlightedSection({ start: sectionStart, end: sectionEnd, key: Date.now() });
+  }, [previewScale]);
+
+
+
+  /** Chuột phải một lần trên ảnh (chế độ Cắt): bật/tắt loại khúc chứa điểm bấm — giống app cũ, không cần kéo. */
+
+  const handlePreviewContextMenu = useCallback(
+
+    (event: MouseEvent<HTMLDivElement>) => {
+
+      if (!session) {
+
+        return;
+
+      }
+
+      const target = event.target as HTMLElement;
+
+      if (target.closest(".download-crop-cut-line")) {
+
+        return;
+
+      }
+
+      event.preventDefault();
+
+      event.stopPropagation();
+
+      const rect = event.currentTarget.getBoundingClientRect();
+
+      const y = Math.max(0, Math.min(session.stitched_height, (event.clientY - rect.top) / previewScale));
+
+      let hit = sections.find((section) => y >= section.start && y < section.end);
+
+      if (!hit && sections.length > 0) {
+
+        const last = sections[sections.length - 1];
+
+        if (y >= last.start && y <= last.end) {
+
+          hit = last;
+
+        }
+
+      }
+
+      if (hit) {
+
+        toggleExcludedSection(hit.index);
+
+      }
+
+    },
+
+    [session, previewScale, sections, toggleExcludedSection],
+
+  );
+
+
+
+  const canFinalize =
+
+    finalizeMode === "save_only"
+
+      ? Boolean(saveDir.trim())
+
+      : finalizeMode === "create_project"
+
+        ? Boolean(saveDir.trim() && projectName.trim())
+
+        : Boolean(projectPath.trim());
+
+
+
+  const showSpinner = busyState === "session" && !session;
+
+  const spinnerLabel = sessionId ? "Đang tải phiên..." : "Đang nhập ảnh từ thư mục...";
+
+  const showImportGate = !session && !sessionId && busyState === "idle";
+
+  const isStandalone = presentation === "standalone";
+
+  /** Popup chọn thư mục chỉ dùng trong modal (trình duyệt / fallback); cửa cắt riêng nhận phiên từ cửa chính trước. */
+
+  const showImportFolderPopup = showImportGate && !isStandalone;
+
+
+
+  useDialogA11y({
+
+    open: isStandalone ? true : !showImportGate,
+
+    onClose: requestClose,
+
+    containerRef: dialogPanelRef,
+
+    canClose: canCloseViaEscape,
+
+  });
+
+
+
+  return (
+
+    <>
+
+    <div
+
+      className={isStandalone ? "crop-tool-standalone-root" : "modal-overlay"}
+
+      role={isStandalone ? undefined : "presentation"}
+
+      onClick={isStandalone ? undefined : requestClose}
+
+    >
+
+      <div
+
+        ref={dialogPanelRef}
+
+        role="dialog"
+
+        aria-modal="true"
+
+        aria-labelledby="crop-modal-title"
+
+        className={`modal-content modern-popup download-crop-modal download-crop-modal--wide download-crop-modal--image-first${
+
+          isStandalone ? " download-crop-modal--standalone-window" : ""
+
+        }`}
+
+        onClick={(event) => event.stopPropagation()}
+
+      >
+
+        <div className="download-crop-shell download-crop-shell--crop download-crop-shell--dense">
+
+          <div className="download-crop-header download-crop-header--toolbar">
+
+              <h2 id="crop-modal-title">Cắt ảnh</h2>
+
+              <button
+
+                type="button"
+
+                className="close-btn close-btn--compact"
+
+                onClick={requestClose}
+
+                aria-label="Đóng cửa sổ"
+
+              >
+
+                <X size={iconSize.md} weight={iconWeight.regular} />
+
+              </button>
+
+            </div>
+
+
+
+          {launchOrigin === "editor" ? (
+
+            <div className="download-crop-origin-chip" role="status">
+
+              <span className="download-crop-origin-chip__dot" aria-hidden />
+
+              <span>Phiên cắt thuộc project hiện tại</span>
+
+            </div>
+
+          ) : null}
+
+
+
+          {error ? <div className="download-crop-banner error">{error}</div> : null}
+
+          {successMessage ? (
+
+            <div className="download-crop-banner success">
+
+              <strong>{successMessage}</strong>
+
+              {finalizeResultPath ? <span>{formatPath(finalizeResultPath)}</span> : null}
+
+            </div>
+
+          ) : null}
+
+
+
+          {/* Loading tiến trình quét nạp ảnh từ thư mục */}
+          {loadProgress && !session ? (
+            <div className="download-crop-no-session-card" style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", padding: "40px", textAlign: "center", gap: "16px" }}>
+              <Spinner size={32} />
+              <h3 style={{ margin: 0, fontSize: "16px", color: "var(--text-primary)" }}>{loadProgress.message}</h3>
+              <div style={{ width: "320px", height: "8px", background: "rgba(255,255,255,0.1)", borderRadius: "4px", overflow: "hidden" }}>
+                <div style={{ width: `${loadProgress.percent}%`, height: "100%", background: "var(--accent, #f97316)", transition: "width 0.2s ease" }} />
+              </div>
+              <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>{loadProgress.current} / {loadProgress.total} ảnh ({loadProgress.percent}%)</span>
+            </div>
+          ) : (!session && (loadError || showImportGate)) ? (
+            <div className="download-crop-no-session-card" style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", padding: "40px", textAlign: "center", gap: "16px" }}>
+              <div style={{ fontSize: "36px" }}>✂️</div>
+              <h3 style={{ margin: 0, fontSize: "18px", color: "var(--text-primary)" }}>Bắt đầu phiên cắt ảnh mới</h3>
+              <p style={{ margin: 0, fontSize: "13px", color: "var(--text-secondary)", maxWidth: "420px" }}>
+                Chọn một thư mục chứa các file ảnh (JPG, PNG, WEBP) trên máy tính để ghép dọc và tạo đường cắt tự động.
+              </p>
+              {/* Trước đây loadError bị nuốt — user chỉ thấy text generic thay vì lỗi thật */}
+              {loadError ? (
+                <div className="download-crop-banner error" role="alert" style={{ maxWidth: "480px" }}>{loadError}</div>
+              ) : null}
+              <Button
+                variant="primary"
+                onClick={() => void handleImportFromFolder()}
+                disabled={busyState !== "idle"}
+                style={{ marginTop: "8px", padding: "10px 24px", fontSize: "14px" }}
+              >
+                {busyState !== "idle" ? "Đang xử lý…" : "Chọn thư mục ảnh…"}
+              </Button>
+            </div>
+          ) : null}
+
+
+
+          {showSpinner ? <div className="download-crop-banner">{spinnerLabel}</div> : null}
+
+
+
+          {showImportGate && isStandalone ? (
+
+            <div className="download-crop-banner download-crop-standalone-no-session">
+
+              <p className="download-crop-standalone-no-session-text">
+
+                Chưa có phiên làm việc. Hãy chọn thư mục ảnh để bắt đầu cắt ngay trong cửa sổ này.
+
+              </p>
+
+              {loadError ? (
+                <div className="download-crop-banner error" role="alert">{loadError}</div>
+              ) : null}
+
+              <div className="download-crop-standalone-actions">
+
+                <button type="button" className="download-crop-primary" onClick={() => void handleImportFromFolder()} disabled={busyState !== "idle"}>
+
+                  Chọn thư mục ảnh
+
+                </button>
+
+                <button type="button" className="download-crop-ghost" onClick={() => window.close()}>
+
+                  Đóng cửa sổ
+
+                </button>
+
+              </div>
+
+            </div>
+
+          ) : null}
+
+
+
+          {watermarkProgress && session ? (
+            <div style={{ padding: "6px 16px", background: "rgba(249, 115, 22, 0.15)", borderBottom: "1px solid rgba(249, 115, 22, 0.4)", display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "12px", color: "var(--text-primary)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <span className="crop-ai-spinner crop-ai-inline-spinner" />
+                <span>Đang quét và xóa logo watermark ngầm ({watermarkProgress.completed}/{watermarkProgress.total} ảnh - {watermarkProgress.percent}%)</span>
+              </div>
+              <span style={{ color: "var(--accent, #f97316)", fontWeight: "bold" }}>Bạn vẫn có thể xem và chỉnh đường cắt bình thường</span>
+            </div>
+          ) : null}
+
+          {step === "crop" && session ? (
+
+            <div className="download-crop-content download-crop-content--crop download-crop-content--fill">
+
+              {/* Toolbar dọc bên trái mới */}
+
+              <aside className="crop-left-toolbar">
+
+                <button
+
+                  type="button"
+
+                  className="crop-left-toolbar-btn"
+
+                  onClick={() => setPreviewZoom((z) => clampPreviewZoom(z + PREVIEW_ZOOM_STEP))}
+
+                  title="Phóng to (Ctrl+cuộn)"
+
+                  aria-label="Phóng to"
+
+                >
+
+                  <Plus size={18} weight={iconWeight.regular} />
+
+                </button>
+
+                <span className="crop-left-toolbar-readout" style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 'bold' }}>
+
+                  {Math.round(previewZoom * 100)}%
+
+                </span>
+
+                <button
+
+                  type="button"
+
+                  className="crop-left-toolbar-btn"
+
+                  onClick={() => setPreviewZoom((z) => clampPreviewZoom(z - PREVIEW_ZOOM_STEP))}
+
+                  title="Thu nhỏ (Ctrl+cuộn)"
+
+                  aria-label="Thu nhỏ"
+
+                >
+
+                  <Minus size={18} weight={iconWeight.regular} />
+
+                </button>
+
+                
+
+                <button
+                  type="button"
+                  className={`crop-left-toolbar-btn ${autoScrollEnabled ? "is-active" : ""}`}
+                  onClick={() => setAutoScrollEnabled((enabled) => !enabled)}
+                  title="Tự cuộn (nhấn Ctrl để bật/tắt)"
+                  aria-label="Tự cuộn"
+                >
+                  ⇣
+                </button>
+
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={() => setAutoScrollSpeed((s) => clampAutoScrollSpeed(s + AUTO_SCROLL_SPEED_STEP))}
+                  title="Tăng tốc cuộn"
+                  aria-label="Tăng tốc cuộn"
+                >
+                  +
+                </button>
+
+                <input
+                  className="crop-left-toolbar-number"
+                  type="number"
+                  min={AUTO_SCROLL_SPEED_MIN}
+                  max={AUTO_SCROLL_SPEED_MAX}
+                  step={AUTO_SCROLL_SPEED_STEP}
+                  value={autoScrollSpeed}
+                  onChange={(event) => setAutoScrollSpeed(clampAutoScrollSpeed(Number(event.currentTarget.value)))}
+                  title="Nhập tốc độ cuộn"
+                  aria-label="Nhập tốc độ cuộn"
+                />
+
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={() => setAutoScrollSpeed((s) => clampAutoScrollSpeed(s - AUTO_SCROLL_SPEED_STEP))}
+                  title="Giảm tốc cuộn"
+                  aria-label="Giảm tốc cuộn"
+                >
+                  –
+                </button>
+
+                <span className="crop-left-toolbar-readout" style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 'bold' }}>px/s</span>
+
+                
+
+                <div className="crop-left-toolbar-divider" />
+
+                
+
+                <button
+
+                  type="button"
+
+                  className="crop-left-toolbar-btn"
+
+                  onClick={handleUndo}
+
+                  disabled={!canUndo()}
+
+                  title="Hoàn tác (Ctrl+Z)"
+
+                  aria-label="Hoàn tác"
+
+                >
+
+                  <ArrowCounterClockwise weight={iconWeight.regular} size={18} />
+
+                </button>
+
+                <button
+
+                  type="button"
+
+                  className="crop-left-toolbar-btn"
+
+                  onClick={handleRedo}
+
+                  disabled={!canRedo()}
+
+                  title="Làm lại (Ctrl+Y)"
+
+                  aria-label="Làm lại"
+
+                >
+
+                  <ArrowClockwise weight={iconWeight.regular} size={18} />
+
+                </button>
+
+                
+
+                <div className="crop-left-toolbar-divider" />
+
+                
+
+                <button
+
+                  type="button"
+
+                  className="crop-left-toolbar-btn"
+
+                  onClick={() => { saveToHistory(); setCuts([]); }}
+
+                  title="Xóa hết đường cắt"
+
+                  aria-label="Bỏ cắt"
+
+                >
+
+                  <Scissors weight={iconWeight.regular} size={18} />
+
+                </button>
+
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={() => void handleSuggestHeuristic()}
+                  disabled={busyState !== 'idle'}
+                  title="Gợi ý cắt nhanh (Heuristic quét khe trắng)"
+                  aria-label="Gợi ý Heuristic"
+                >
+                  {busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Sparkle weight={iconWeight.regular} size={18} />}
+                </button>
+
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={() => void handleSuggestAiVision()}
+                  disabled={busyState !== 'idle'}
+                  title="Gợi ý thông minh bằng AI Vision (Multimodal)"
+                  aria-label="Gợi ý AI Vision"
+                  style={{ color: "var(--accent, #f97316)" }}
+                >
+                  {busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Robot weight={iconWeight.fill} size={18} />}
+                </button>
+
+
+
+                
+
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={() => void handleCleanWatermarksInBackground()}
+                  disabled={cleanWatermarkBusy || busyState !== 'idle'}
+                  title="Xóa logo/watermark ngầm bằng AI (chạy nền trong lúc preview)"
+                  aria-label="Xóa logo AI"
+                  style={{ color: cleanWatermarkBusy ? "var(--accent, #f97316)" : "inherit" }}
+                >
+                  {cleanWatermarkBusy ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Broom weight={iconWeight.fill} size={18} />}
+                </button>
+
+                <div className="crop-left-toolbar-divider" />
+
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn btn-export"
+
+                  onClick={() => void handleSaveCrop()}
+
+                  disabled={busyState !== 'idle'}
+
+                  title="Lưu & xuất [Ctrl+S]"
+
+                  aria-busy={busyState === 'crop' || undefined}
+
+                >
+
+                  {busyState === 'crop' ? <Spinner size={16} /> : <Check weight={iconWeight.regular} size={18} />}
+
+                </button>
+
+              </aside>
+
+
+
+              <div className="download-crop-canvas-panel download-crop-crop-focus download-crop-canvas-panel--flush" style={{ position: 'relative' }}>
+
+
+
+                <div
+
+                  ref={previewScrollRef}
+
+                  className="download-crop-preview-scroll download-crop-preview--crop"
+
+                  title="Ctrl + cuộn: thu phóng."
+
+                >
+
+                  <div
+
+                    className="download-crop-preview"
+
+                    style={{
+
+                      width: `${layoutCanvasW * previewScale}px`,
+
+                      height: `${session.stitched_height * previewScale}px`,
+
+                      pointerEvents: busyState === "suggest" ? "none" : "auto",
+
+                    }}
+
+                    onClick={handlePreviewClick}
+
+
+
+                    onContextMenu={handlePreviewContextMenu}
+
+                    role="application"
+
+                    aria-label="Ảnh ghép: trái thêm đường cắt; phải trên đường cam xóa đường; phải trên ảnh loại khúc"
+
+                  >
+
+                    {/* Layer 1: Preview Images */}
+
+                    <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
+
+                      {fileLayouts.map((file) => (
+
+                        <CropPreviewImage
+
+                          key={`${file.index}-${file.name}`}
+
+                          assetUrl={file.asset_url}
+
+                          name={file.name}
+
+                          index={file.index}
+
+                          top={file.top}
+
+                          width={file.width}
+
+                          height={file.height}
+
+                          scale={previewScale}
+
+                          canvasW={layoutCanvasW}
+
+                          cacheBust={cacheBustKey}
+
+                        />
+
+                      ))}
+
+                    </div>
+
+
+
+                    {/* Layer 2: Cut Lines */}
+
+                    <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
+
+                      {cutBands.map(({ cut, left, width }) => {
+
+                        const hitTop = cut * previewScale - 14;
+
+                        const leftPx = left * previewScale;
+
+                        const widthPx = width * previewScale;
+
+                        return (
+
+                          <div
+
+                            key={`cut-${cut}`}
+
+                            className="download-crop-cut-line"
+
+                            style={{
+
+                              top: `${hitTop}px`,
+
+                              left: `${leftPx}px`,
+
+                              width: `${widthPx}px`,
+
+                              right: "auto",
+
+                              pointerEvents: "auto",
+
+                            }}
+
+                            role="separator"
+
+                            aria-label={`Đường cắt ${cut}px. Nhấp chuột hoặc bấm X để xóa.`}
+
+                            title="Nhấp chuột hoặc bấm nút X bên phải để xóa đường cắt này"
+
+                            onClick={(event) => {
+
+                              event.stopPropagation();
+
+                              removeCutByNormalizedValue(cut);
+
+                            }}
+
+                            onContextMenu={(event) => {
+
+                              event.preventDefault();
+
+                              event.stopPropagation();
+
+                              removeCutByNormalizedValue(cut);
+
+                            }}
+
+                          >
+
+                            <span className="download-crop-cut-line-bar" aria-hidden />
+                            <button
+                              type="button"
+                              className="download-crop-cut-line-btn-delete"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                removeCutByNormalizedValue(cut);
+                              }}
+                              title="Xóa đường cắt này"
+                              aria-label="Xóa"
+                            >
+                              <X weight={iconWeight.regular} size={13} />
+                            </button>
+
+                          </div>
+
+                        );
+
+                      })}
+
+                    </div>
+
+
+
+                    {/* Layer 2.5: Active Highlight Flash Overlay */}
+                    {highlightedSection && (
+                      <div
+                        key={`highlight-${highlightedSection.key}`}
+                        className="download-crop-highlight-flash"
+                        style={{
+                          position: "absolute",
+                          top: `${highlightedSection.start * previewScale}px`,
+                          left: 0,
+                          width: "100%",
+                          height: `${(highlightedSection.end - highlightedSection.start) * previewScale}px`,
+                          pointerEvents: "none",
+                          zIndex: 5,
+                        }}
+                      />
+                    )}
+
+                    {/* Layer 3: Excluded Overlays */}
+
+                    <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
+
+                      {excludedOverlays.map((band) => (
+
+                        <div
+
+                          key={`excluded-${band.sectionStart}-${band.bandIndex}`}
+
+                          className="download-crop-excluded-overlay"
+
+                          style={{
+
+                            top: `${band.top * previewScale}px`,
+
+                            left: `${band.left * previewScale}px`,
+
+                            width: `${band.width * previewScale}px`,
+
+                            height: `${band.height * previewScale}px`,
+
+                            right: "auto",
+
+                          }}
+
+                          aria-hidden="true"
+
+                        />
+
+                      ))}
+
+                    </div>
+
+
+
+
+
+                  </div>
+
+                </div>
+
+              </div>
+
+              <aside className="crop-right-panel">
+                {suggestProgress && busyState === "suggest" && (
+                  <div className="crop-suggest-progress-bar" style={{ padding: "8px 12px", borderBottom: "1px solid var(--color-border)", display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "var(--color-text-dim)" }}>
+                      <span>{suggestProgress.message}</span>
+                      <span>{suggestProgress.current}/{suggestProgress.total}</span>
+                    </div>
+                    <div style={{ width: "100%", height: "6px", background: "var(--color-border)", borderRadius: "3px", overflow: "hidden" }}>
+                      <div style={{ width: `${(suggestProgress.current / Math.max(1, suggestProgress.total)) * 100}%`, height: "100%", background: "var(--color-primary)", transition: "width 0.2s ease" }} />
+                    </div>
+                  </div>
+                )}
+
+                {watermarkProgress && busyState === "crop" && (
+                  <div className="crop-suggest-progress-bar" style={{ padding: "8px 12px", borderBottom: "1px solid var(--color-border)", display: "flex", flexDirection: "column", gap: "6px", background: "rgba(56, 189, 248, 0.08)" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "var(--accent-primary)" }}>
+                      <span>Đang quét & xóa logo AI...</span>
+                      <span>{watermarkProgress.completed}/{watermarkProgress.total} ({watermarkProgress.percent}%)</span>
+                    </div>
+                    <div style={{ width: "100%", height: "6px", background: "var(--color-border)", borderRadius: "3px", overflow: "hidden" }}>
+                      <div style={{ width: `${watermarkProgress.percent}%`, height: "100%", background: "var(--accent-primary)", transition: "width 0.2s ease" }} />
+                    </div>
+                  </div>
+                )}
+
+                <CropSectionSidebar
+                  sections={sections}
+                  excludedSections={excludedSections}
+                  aiReasons={aiReasons}
+                  aiExcludedIndices={aiExcludedIndices}
+                  isLoadingHeuristic={busyState === "suggest"}
+                  onToggleExclude={handleToggleExclude}
+                  onScrollToSection={handleScrollToSection}
+                  previewScale={previewScale}
+                  autoRemoveWatermark={autoRemoveWatermark}
+                  onToggleAutoRemoveWatermark={setAutoRemoveWatermark}
+                />
+
+                <div className="crop-right-controls">
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px", width: "100%" }}>
+                    <span style={{ fontSize: "11px", fontWeight: "600", color: "var(--text-secondary)" }}>
+                      {launchOrigin === "editor" && session.has_open_project ? "Đích xuất: Project hiện tại" : "Thư mục xuất ảnh:"}
+                    </span>
+                    {!(launchOrigin === "editor" && session.has_open_project) && (
+                      <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                        <div
+                          title={saveDir || "Chưa chọn (sẽ hỏi khi bấm Lưu & xuất)"}
+                          style={{
+                            flex: 1,
+                            fontSize: "11px",
+                            padding: "4px 6px",
+                            background: "var(--bg-card)",
+                            border: "1px solid var(--border-default)",
+                            borderRadius: "var(--radius-sm)",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                            color: saveDir ? "var(--text-primary)" : "var(--text-tertiary)",
+                          }}
+                        >
+                          {saveDir ? formatPath(saveDir) : "Chưa chọn thư mục…"}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleBrowseDirectory("save")}
+                          title="Đổi thư mục xuất ảnh"
+                          style={{
+                            padding: "4px 8px",
+                            fontSize: "11px",
+                            background: "var(--bg-card)",
+                            border: "1px solid var(--border-default)",
+                            borderRadius: "var(--radius-sm)",
+                            color: "var(--text-primary)",
+                            cursor: "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          <FolderOpen size={14} />
+                          Đổi
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+
+
+
+
+              </aside>
+            </div>
+          ) : null}
+
+        </div>
+      </div>
+    </div>
+
+    {busyState === "crop" || busyState === "suggest" ? (
+      <div className="modal-overlay" style={{ zIndex: 9999, background: "rgba(0, 0, 0, 0.75)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <div className="modal-content" style={{ maxWidth: "460px", width: "90%", padding: "28px", borderRadius: "var(--radius-lg)", background: "#18181b", border: "1px solid #27272a", textAlign: "center", boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.5)" }}>
+          <div style={{ display: "inline-flex", padding: "12px", borderRadius: "50%", background: "rgba(56, 189, 248, 0.1)", marginBottom: "16px" }}>
+            <Spinner size={32} />
+          </div>
+          <h3 style={{ margin: "0 0 8px", fontSize: "18px", color: "#f4f4f5", fontWeight: "600" }}>
+            {busyState === "suggest" ? (suggestProgress?.message || "Đang phân tích gợi ý...") : watermarkProgress ? "Đang quét & xóa logo AI" : "Đang cắt khung tranh..."}
+          </h3>
+          <p style={{ margin: "0 0 20px", fontSize: "13px", color: "#a1a1aa" }}>
+            {busyState === "suggest"
+              ? `Đang phân tích khung hình ${suggestProgress?.current || 0}/${suggestProgress?.total || 0}...`
+              : watermarkProgress 
+                ? `Đang xử lý ${watermarkProgress.completed}/${watermarkProgress.total} frame (${watermarkProgress.percent}%)`
+                : "Hệ thống đang trích xuất các khung ảnh và áp dụng thuật toán..."}
+          </p>
+
+          <div style={{ width: "100%", height: "8px", background: "#27272a", borderRadius: "4px", overflow: "hidden", position: "relative", marginBottom: "20px" }}>
+            {watermarkProgress ? (
+              <div style={{ width: `${watermarkProgress.percent}%`, height: "100%", background: "var(--accent-primary)", transition: "width 0.3s ease" }} />
+            ) : (
+              <div style={{ width: "100%", height: "100%", background: "var(--accent-primary)", opacity: 0.75, animation: "pulse 1.5s infinite" }} />
+            )}
+          </div>
+
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            onClick={() => void handleCancelCropOperation()}
+            style={{ width: "100%", padding: "8px", fontSize: "13px", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px" }}
+          >
+            <XCircle size={16} weight="bold" /> Hủy / Dừng thao tác
+          </Button>
+        </div>
+      </div>
+    ) : null}
+
+    {showImportFolderPopup ? (
+      <CropImportFolderModal
+        busy={busyState !== "idle"}
+        errorMessage={loadError || null}
+        onPickFolder={() => void handleImportFromFolder()}
+        onCancel={requestClose}
+      />
+    ) : null}
+    </>
+  );
+}
+
+
+
+
+
+
+
+

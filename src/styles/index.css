@@ -1,0 +1,38 @@
+/* =====================================================================
+ * MK Studio — entry stylesheet
+ * Source of truth cho thứ tự cascade. Nội dung CSS chính được tách thành
+ * 8 file 0*-*.css (split theo line range, KHÔNG phân loại lại) để giữ
+ * nguyên thứ tự khai báo cũ. Chỉnh sửa ở từng file con; thêm import mới
+ * thì cộng vào cuối nhóm tương ứng.
+ *
+ * Thử nghiệm @layer (May 2026): wrap pixel-theme + pixel-game vào @layer
+ * pixel-base / pixel-game đã FAIL vì @layer ĐẢO precedence của !important
+ * (earlier layer wins). Một số rule trong base (vd 07-editor.css
+ * .ribbon-tab svg / .ribbon-button svg !important) vốn được pixel-game
+ * !important thắng bằng source order, sau khi vào layer thì base lại
+ * thắng → ribbon icon thu về 11/14px thay vì 14/16px. Đã rollback,
+ * giữ source-order cascade cũ.
+ * ===================================================================== */
+
+/* Local fonts (offline-first) */
+@import './00-fonts.css';
+
+/* Tokens + theme overrides + scale (load đầu, các file dưới phụ thuộc) */
+@import './tokens.css';
+@import './theme-claude-overrides.css';
+@import './ui-scale.css';
+@import './layout-fixes.css';
+
+/* Shared UI primitives (component-level) */
+@import '../components/ui/EmptyState.css';
+@import '../components/ui/TextArea.css';
+
+/* Phần thân index.css cũ — split theo thứ tự cascade */
+@import './01-globals.css';          /* :root aliases, body, scrollbar, modal-portal, keyframes */
+@import './02-ui-kit.css';           /* .ui-surface-*, focus ring, .ui-kicker, .ui-icon-chip… */
+@import './03-shell-start.css';      /* app shell, header, start screen, dialog tạo dự án */
+@import './04-modal.css';            /* modal overlay, electron crop window, drag header */
+@import './05-download-crop.css';    /* download tool v2, crop modal, image grid, blur/zoom */
+@import './06-forms-settings.css';   /* native select, copilot accounts, AI settings compact */
+@import './07-editor.css';           /* ribbon, frame grid, scene-beat band, generator button */
+@import './08-misc.css';             /* frame textarea + TTS modal */

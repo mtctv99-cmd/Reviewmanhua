@@ -1,0 +1,274 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+/// Một mục OCR mà Analyst trích xuất từ frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OcrItem {
+    /// Nội dung gốc (giữ nguyên Trung/Anh/Việt)
+    pub text: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub speaker_id: String,
+    #[serde(default)]
+    pub translated_vi: String,
+}
+
+/// Thoại/suy nghĩ bắt buộc phải xuất hiện nguyên văn trong script.
+#[derive(Debug, Clone)]
+pub struct MustIncludeLine {
+    pub speaker: String,
+    pub text: String,
+    pub kind: String, // "dialogue" | "inner_thought"
+}
+
+pub const INCLUDE_OCR_KINDS: &[&str] = &["dialogue", "inner_thought"];
+
+impl OcrItem {
+    pub fn is_must_include(&self) -> bool {
+        INCLUDE_OCR_KINDS.contains(&self.kind.as_str())
+    }
+
+    /// Text ưu tiên bản dịch tiếng Việt nếu có và không lẫn chữ lạ.
+    pub fn preferred_text(&self) -> &str {
+        if !self.translated_vi.trim().is_empty()
+            && !has_foreign_script(&self.translated_vi)
+        {
+            &self.translated_vi
+        } else {
+            &self.text
+        }
+    }
+}
+
+/// Dữ kiện khách quan của một frame (output của Analyst).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FrameEvidence {
+    pub frame_index: usize,
+    #[serde(default)]
+    pub frame_type: String,
+    #[serde(default)]
+    pub visual_event: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub emotion: String,
+    #[serde(default)]
+    pub camera_focus: String,
+    /// "" | "scene_break" | "time_skip"
+    #[serde(default)]
+    pub scene_transition: String,
+    #[serde(default)]
+    pub importance: f32,
+    #[serde(default)]
+    pub scene_tension: f32,
+    #[serde(default)]
+    pub confidence: f32,
+    #[serde(default)]
+    pub extraction_failed: bool,
+    #[serde(default)]
+    pub ocr_typed: Vec<OcrItem>,
+    #[serde(default)]
+    pub characters_visible: Vec<String>,
+}
+
+impl FrameEvidence {
+    pub fn failed(frame_index: usize) -> Self {
+        Self {
+            frame_index,
+            extraction_failed: true,
+            ..Default::default()
+        }
+    }
+
+    /// Các thoại bắt buộc, dedupe theo (kind, text).
+    /// Tự động loại bỏ các ký hiệu thuần cảm thán (!!, ?!, ...) hoặc thán từ cụt không mang nghĩa trọn vẹn
+    /// để tránh ép Narrator phải đọc nguyên văn trong ngoặc kép.
+    pub fn must_include_lines(&self) -> Vec<MustIncludeLine> {
+        let mut lines = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for item in &self.ocr_typed {
+            if !item.is_must_include() {
+                continue;
+            }
+            let text = item.preferred_text().trim().to_string();
+            if text.is_empty() || is_pure_interjection_or_punctuation(&text) {
+                continue;
+            }
+            let key = format!("{}:{}", item.kind, text.to_lowercase());
+            if !seen.insert(key) {
+                continue;
+            }
+            lines.push(MustIncludeLine {
+                speaker: item.speaker_id.clone(),
+                text,
+                kind: item.kind.clone(),
+            });
+        }
+        lines
+    }
+}
+
+/// Kiểm tra xem text có phải chỉ là ký hiệu cảm thán (!, ?, ...) hoặc thán từ âm thanh cụt không
+pub fn is_pure_interjection_or_punctuation(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    // Nếu không có ký tự chữ hoặc số nào (chỉ toàn ! ? . , … - ~)
+    if !trimmed.chars().any(|c| c.is_alphanumeric()) {
+        return true;
+    }
+
+    let alpha_only: String = trimmed
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .trim()
+        .to_lowercase();
+
+    const INTERJECTIONS: &[&str] = &[
+        "ư", "ứ", "ừ", "ự", "a", "á", "à", "ả", "ã", "ạ",
+        "ơ", "ớ", "ờ", "ở", "ỡ", "ợ", "ô", "ố", "ồ", "ổ", "ỗ", "ộ",
+        "hả", "hở", "hử", "hửm", "hừ", "hừm",
+        "haizz", "haiz", "haizzz",
+        "hộc", "hực", "hự", "hức", "khụ", "ặc", "ọc", "ọe",
+        "phì", "phù", "suýt", "chậc", "tặc", "úi", "ối", "ui", "ôi",
+        "á á", "a a", "oa", "oát", "hở hở", "hức hức", "khụ khụ",
+        "hộc hộc", "hộc...", "ư...", "haizz...", "à", "ừm", "um", "ê"
+    ];
+
+    INTERJECTIONS.contains(&alpha_only.as_str())
+}
+
+/// Ý đồ phân cảnh của cả đoạn (hook → đẩy căng → cao trào → phục bút).
+#[derive(Debug, Clone, Default)]
+pub struct ArcPlan {
+    pub scene_goal: String,
+    pub narrative_hook: String,
+    pub climax_target: String,
+    pub foreshadowing: Vec<String>,
+}
+
+impl ArcPlan {
+    pub fn from_json(value: &serde_json::Value) -> Self {
+        let s = |key: &str| {
+            value
+                .get(key)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        let foreshadowing = value
+            .get("foreshadowing")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            scene_goal: s("scene_goal"),
+            narrative_hook: s("narrative_hook"),
+            climax_target: s("climax_target"),
+            foreshadowing,
+        }
+    }
+
+    /// Render thành các dòng hướng dẫn cho Narrator.
+    pub fn to_guidance_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if !self.scene_goal.is_empty() {
+            lines.push(format!("Mục tiêu phân cảnh: {}", self.scene_goal));
+        }
+        if !self.narrative_hook.is_empty() {
+            lines.push(format!("Hook mở đầu: {}", self.narrative_hook));
+        }
+        if !self.climax_target.is_empty() {
+            lines.push(format!("Cao trào hướng tới: {}", self.climax_target));
+        }
+        for hint in &self.foreshadowing {
+            lines.push(format!("Phục bút: {hint}"));
+        }
+        lines
+    }
+}
+
+/// Output của Call 1 (Analyst).
+#[derive(Debug, Clone, Default)]
+pub struct AnalystOutput {
+    pub frames: Vec<FrameEvidence>,
+    pub arc: ArcPlan,
+}
+
+/// Frame input cho engine.
+#[derive(Debug, Clone)]
+pub struct FrameRef {
+    pub index: usize,
+    pub image_path: String,
+}
+
+/// Kết quả narration của một frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FrameResult {
+    pub frame_index: usize,
+    pub narration_text: String,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub scene_purpose: String,
+    #[serde(default)]
+    pub visual_event: String,
+    #[serde(default)]
+    pub emotion: String,
+    #[serde(default)]
+    pub importance_score: f32,
+    #[serde(default)]
+    pub vision_confidence: f32,
+    #[serde(default)]
+    pub ocr_typed: Vec<OcrItem>,
+    #[serde(default)]
+    pub characters_visible: Vec<String>,
+}
+
+impl FrameResult {
+    pub fn is_empty_or_failed(&self) -> bool {
+        self.narration_text.trim().is_empty() || !self.error.is_empty()
+    }
+}
+
+/// Run dừng giữa chừng vì provider hỏng sau retry — mang theo kết quả một phần.
+#[derive(Debug)]
+pub struct NarrationRunStopped {
+    pub reason: String,
+    pub frame_index: i32,
+    pub partial_results: Vec<FrameResult>,
+}
+
+impl std::fmt::Display for NarrationRunStopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.reason)
+    }
+}
+
+impl std::error::Error for NarrationRunStopped {}
+
+// ── Text utilities dùng chung ────────────────────────────────────────────────
+
+/// Kiểm tra text có chứa chữ Trung/Hàn/Nhật/Cyrillic không.
+pub fn has_foreign_script(text: &str) -> bool {
+    text.chars().any(|c| matches!(c, '\u{3000}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{0400}'..='\u{04FF}'))
+}
+
+/// Loại bỏ chữ CJK/Cyrillic, giữ Latin + tiếng Việt + số + dấu câu.
+pub fn scrub_foreign_script(text: &str) -> String {
+    text.chars()
+        .filter(|&c| !matches!(c, '\u{3000}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{0400}'..='\u{04FF}'))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}

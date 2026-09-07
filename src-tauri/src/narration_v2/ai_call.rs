@@ -1,0 +1,357 @@
+use anyhow::{anyhow, Result};
+use base64::Engine;
+use image::imageops::FilterType;
+use image::GenericImageView;
+use reqwest::Client;
+use std::io::Cursor;
+use std::path::Path;
+use std::time::Duration;
+
+const MAX_IMAGE_LONG_SIDE: u32 = 768;
+
+/// Chat message for API calls
+#[derive(Debug, Clone)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: MessageContent,
+}
+
+#[derive(Debug, Clone)]
+pub enum MessageContent {
+    Text(String),
+    Parts(Vec<ContentPart>),
+}
+
+#[derive(Debug, Clone)]
+pub enum ContentPart {
+    Text(String),
+    ImageBase64(String, String), // (mime_type, base64_data)
+}
+
+impl ChatMessage {
+    pub fn system(text: impl Into<String>) -> Self {
+        Self {
+            role: "system".to_string(),
+            content: MessageContent::Text(text.into()),
+        }
+    }
+
+    pub fn user_text(text: impl Into<String>) -> Self {
+        Self {
+            role: "user".to_string(),
+            content: MessageContent::Text(text.into()),
+        }
+    }
+
+    pub fn user_multimodal(text: String, images: Vec<(String, String)>) -> Self {
+        let mut parts = vec![ContentPart::Text(text)];
+        for (mime, data) in images {
+            parts.push(ContentPart::ImageBase64(mime, data));
+        }
+        Self {
+            role: "user".to_string(),
+            content: MessageContent::Parts(parts),
+        }
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        match &self.content {
+            MessageContent::Text(text) => {
+                serde_json::json!({
+                    "role": self.role,
+                    "content": text
+                })
+            }
+            MessageContent::Parts(parts) => {
+                let json_parts: Vec<serde_json::Value> = parts
+                    .iter()
+                    .map(|p| match p {
+                        ContentPart::Text(text) => {
+                            serde_json::json!({"type": "text", "text": text})
+                        }
+                        ContentPart::ImageBase64(mime, data) => {
+                            serde_json::json!({
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": format!("data:{};base64,{}", mime, data)
+                                }
+                            })
+                        }
+                    })
+                    .collect();
+                serde_json::json!({
+                    "role": self.role,
+                    "content": json_parts
+                })
+            }
+        }
+    }
+}
+
+/// Nén và resize ảnh về max side 768px + JPEG quality 75% trước khi encode Base64
+/// Giúp tránh lỗi "400 Bad Request: http: request body too large" khi gửi batch nhiều ảnh.
+pub fn encode_image_base64(path: &str) -> Option<(String, String)> {
+    let p = Path::new(path);
+    if !p.exists() {
+        return None;
+    }
+
+    // Mở ảnh và kiểm tra kích thước
+    let img = match image::open(p) {
+        Ok(i) => i,
+        Err(_) => {
+            // Fallback đọc raw bytes nếu crate image không đọc được
+            let bytes = std::fs::read(p).ok()?;
+            if bytes.is_empty() {
+                return None;
+            }
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            return Some(("image/jpeg".to_string(), encoded));
+        }
+    };
+
+    let (w, h) = img.dimensions();
+    let resized = if w > MAX_IMAGE_LONG_SIDE || h > MAX_IMAGE_LONG_SIDE {
+        if w >= h {
+            let nw = MAX_IMAGE_LONG_SIDE;
+            let nh = ((h as f32 * nw as f32 / w as f32).round() as u32).max(1);
+            img.resize_exact(nw, nh, FilterType::Triangle)
+        } else {
+            let nh = MAX_IMAGE_LONG_SIDE;
+            let nw = ((w as f32 * nh as f32 / h as f32).round() as u32).max(1);
+            img.resize_exact(nw, nh, FilterType::Triangle)
+        }
+    } else {
+        img
+    };
+
+    let mut buf = Cursor::new(Vec::new());
+    if resized
+        .to_rgb8()
+        .write_to(&mut buf, image::ImageFormat::Jpeg)
+        .is_ok()
+    {
+        let data = buf.into_inner();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&data);
+        Some(("image/jpeg".to_string(), encoded))
+    } else {
+        let bytes = std::fs::read(p).ok()?;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Some(("image/jpeg".to_string(), encoded))
+    }
+}
+
+/// Gọi MỘT đích AI duy nhất (không retry) — tầng fallback do `router` lo.
+#[allow(clippy::too_many_arguments)]
+pub async fn chat_single(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    messages: &[ChatMessage],
+    timeout: Duration,
+    max_tokens: Option<u32>,
+) -> Result<String> {
+    let url = if base_url.is_empty() {
+        "https://api.openai.com/v1/chat/completions".to_string()
+    } else {
+        format!("{}/chat/completions", base_url.trim_end_matches('/'))
+    };
+
+    let model_name = if model.is_empty() { "gpt-4o-mini" } else { model };
+
+    let mut body = serde_json::json!({
+        "model": model_name,
+        "messages": messages.iter().map(|m| m.to_json()).collect::<Vec<_>>(),
+        "temperature": 0.7,
+        "stream": false,
+    });
+
+    if let Some(tokens) = max_tokens {
+        body["max_tokens"] = serde_json::json!(tokens);
+    }
+
+    let mut req_builder = client
+        .post(&url)
+        .timeout(timeout)
+        .json(&body);
+
+    if !api_key.trim().is_empty() {
+        req_builder = req_builder.header("Authorization", format!("Bearer {}", api_key.trim()));
+    }
+
+    let resp = req_builder.send().await?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let err_text = resp.text().await.unwrap_or_default();
+        return Err(anyhow!("API error {}: {}", status, truncate_err(&err_text)));
+    }
+
+    let resp_bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| anyhow!("Lỗi đọc dữ liệu phản hồi từ server: {}", e))?;
+
+    let raw_text = String::from_utf8_lossy(&resp_bytes);
+
+    // 1. Nếu phản hồi có dạng SSE stream (`data: {...}\n\n...`), parse gom các chunk lại
+    if looks_like_openai_sse(&raw_text) {
+        if let Some(streamed_content) = parse_sse_openai_chat_completion(&raw_text) {
+            if !streamed_content.trim().is_empty() {
+                return Ok(streamed_content);
+            }
+        }
+    }
+
+    // 2. Thử parse JSON đơn khối chuẩn
+    let res_json: serde_json::Value = match serde_json::from_slice(&resp_bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            // Fallback lần 2: thử parse SSE một lần nữa nếu JSON chuẩn lỗi
+            if let Some(streamed_content) = parse_sse_openai_chat_completion(&raw_text) {
+                if !streamed_content.trim().is_empty() {
+                    return Ok(streamed_content);
+                }
+            }
+            return Err(anyhow!("JSON parse thất bại: {} | Nội dung nhận được: {}", e, truncate_err(&raw_text)));
+        }
+    };
+
+    // Một số provider (Gemini/OpenAI-compat) trả `content` dưới dạng mảng các phần
+    // thay vì chuỗi. Xử lý cả hai để không fail khi đổi provider.
+    let content_value = &res_json["choices"][0]["message"]["content"];
+    let mut text = match content_value {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(parts) => {
+            let mut sb = String::new();
+            for p in parts {
+                if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                    sb.push_str(t);
+                }
+            }
+            sb
+        }
+        _ => String::new(),
+    };
+
+    if text.trim().is_empty() {
+        if let Some(t) = res_json["choices"][0]["text"].as_str() {
+            text = t.to_string();
+        } else {
+            return Err(anyhow!("Không tìm thấy nội dung phản hồi trong JSON: {:?}", res_json));
+        }
+    }
+
+    Ok(text)
+}
+
+/// Kiểm tra xem text có phải phản hồi dạng SSE stream (`data: ...`) hay không
+pub fn looks_like_openai_sse(text: &str) -> bool {
+    let t = text.trim_start();
+    if t.starts_with("data:") {
+        return true;
+    }
+    if let Some(first_line) = text.lines().next() {
+        return first_line.trim().starts_with("data:");
+    }
+    false
+}
+
+/// Gộp các chunk SSE OpenAI-style (choices[].delta.content) thành chuỗi text hoàn chỉnh.
+/// Port từ adapter v1 để hỗ trợ các proxy tự động trả về stream.
+pub fn parse_sse_openai_chat_completion(body: &str) -> Option<String> {
+    let mut parts = Vec::new();
+
+    for line in body.lines() {
+        let line = line.trim();
+        if !line.starts_with("data:") {
+            continue;
+        }
+        let payload = line["data:".len()..].trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            continue;
+        }
+
+        let Ok(chunk) = serde_json::from_str::<serde_json::Value>(payload) else {
+            continue;
+        };
+
+        if let Some(choices) = chunk.get("choices").and_then(|v| v.as_array()) {
+            if let Some(ch0) = choices.first() {
+                // 1. Kiểm tra delta (streaming chuẩn)
+                if let Some(delta) = ch0.get("delta") {
+                    if let Some(c) = delta.get("content").and_then(|v| v.as_str()) {
+                        parts.push(c.to_string());
+                    } else if let Some(arr) = delta.get("content").and_then(|v| v.as_array()) {
+                        for block in arr {
+                            if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
+                                parts.push(t.to_string());
+                            }
+                        }
+                    }
+                }
+                // 2. Kiểm tra message (non-standard streaming)
+                if let Some(msg) = ch0.get("message") {
+                    if let Some(c) = msg.get("content").and_then(|v| v.as_str()) {
+                        parts.push(c.to_string());
+                    } else if let Some(arr) = msg.get("content").and_then(|v| v.as_array()) {
+                        for block in arr {
+                            if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
+                                parts.push(t.to_string());
+                            }
+                        }
+                    }
+                }
+                // 3. Text field trần
+                if let Some(t) = ch0.get("text").and_then(|v| v.as_str()) {
+                    parts.push(t.to_string());
+                }
+            }
+        }
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(""))
+    }
+}
+
+fn truncate_err(s: &str) -> String {
+    if s.len() > 300 {
+        format!("{}...", &s[..300])
+    } else {
+        s.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_looks_like_openai_sse() {
+        assert!(looks_like_openai_sse("data: {\"choices\":[]}\n\n"));
+        assert!(looks_like_openai_sse("  data: {\"choices\":[]}"));
+        assert!(!looks_like_openai_sse("{\"choices\":[]}"));
+    }
+
+    #[test]
+    fn test_parse_sse_openai_chat_completion_delta() {
+        let sse_body = r#"
+data: {"id":"1","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+data: {"id":"1","choices":[{"index":0,"delta":{"content":"Chào "},"finish_reason":null}]}
+data: {"id":"1","choices":[{"index":0,"delta":{"content":"bạn!"},"finish_reason":null}]}
+data: [DONE]
+"#;
+        let res = parse_sse_openai_chat_completion(sse_body);
+        assert_eq!(res, Some("Chào bạn!".to_string()));
+    }
+
+    #[test]
+    fn test_parse_sse_openai_chat_completion_empty() {
+        let sse_body = "data: [DONE]\n\n";
+        assert_eq!(parse_sse_openai_chat_completion(sse_body), None);
+    }
+}

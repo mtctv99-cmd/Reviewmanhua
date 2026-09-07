@@ -1,0 +1,1059 @@
+.download-crop-content--fill {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.download-crop-canvas-panel--flush {
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
+  gap: 6px;
+}
+
+/* Lưu/Đóng + meta + Cắt/Mờ/zoom: một hàng ngang */
+.download-crop-modal--image-first .download-crop-crop-top-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+  flex-shrink: 0;
+  padding-bottom: 4px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--border-default);
+}
+
+.download-crop-modal--image-first .download-crop-preview--crop {
+  padding: 2px;
+}
+
+.download-crop-zoom-btn {
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.download-crop-zoom-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.download-crop-modal--image-first .download-crop-zoom-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 13px;
+  border-radius: 5px;
+}
+
+.download-crop-preview--crop {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  padding: 4px;
+}
+
+/* Vùng cuộn ảnh: không viền thứ hai; chiếm hết không gian còn lại */
+.download-crop-modal--image-first .download-crop-preview-scroll.download-crop-preview--crop {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  min-height: 0 !important;
+  max-height: none !important;
+  flex: 1 1 0;
+  width: 100%;
+  align-self: stretch;
+  box-sizing: border-box;
+  padding: 2px 4px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  overflow: auto;
+}
+
+.download-crop-modal--image-first .download-crop-preview-scroll.download-crop-preview--crop .download-crop-preview {
+  flex-shrink: 0;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.download-crop-content--finish-wrap {
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg-app);
+  gap: 0;
+}
+
+.download-crop-form--compact {
+  border: none !important;
+  border-radius: 0 !important;
+  padding: 12px 14px !important;
+  gap: 10px !important;
+}
+
+.download-crop-content--finish-wrap .download-crop-sidecard {
+  border-top: 1px solid var(--border-default);
+  border-radius: 0;
+}
+
+.download-crop-shell--crop {
+  gap: 10px;
+}
+
+.download-crop-content--crop {
+  grid-template-columns: 1fr;
+}
+
+.download-crop-crop-focus {
+  padding: 12px 14px 14px;
+  gap: 10px;
+  min-height: 0;
+}
+
+.download-crop-canvas-panel.download-crop-crop-focus {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.download-crop-modal--image-first .download-crop-canvas-panel.download-crop-crop-focus {
+  flex: 1 1 auto;
+}
+
+.download-crop-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Không áp max-height chung cho shell công cụ cắt (.download-crop-shell--crop) — nếu không vùng cắt bị trần ~82vh */
+.download-crop-shell:not(.download-crop-shell--crop) {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: min(82vh, 800px);
+  padding: 18px 20px;
+}
+
+.download-crop-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.download-crop-header p {
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  max-width: 700px;
+}
+
+.download-crop-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+}
+
+.download-crop-banner.error {
+  background: var(--error-bg);
+  border: 1px solid var(--error-border);
+  color: var(--error-text);
+}
+
+.download-crop-banner.success {
+  background: var(--success-bg);
+  border: 1px solid var(--success-border);
+  color: var(--success-text);
+}
+
+.download-crop-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(240px, 0.74fr);
+  gap: 12px;
+  min-height: 0;
+}
+
+/* Ghi đè: rule .download-crop-content ở trên đến sau .download-crop-content--fill nên đã từng biến vùng cắt thành grid — không giãn theo chiều cao */
+.download-crop-content.download-crop-content--crop.download-crop-content--fill {
+  display: flex;
+  flex-direction: row;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+}
+
+.download-crop-content.download-crop-content--crop.download-crop-content--fill > .download-crop-canvas-panel {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.download-crop-form,
+.download-crop-sidecard,
+.download-crop-canvas-panel {
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+}
+
+.download-crop-form,
+.download-crop-sidecard {
+  padding: 14px 16px;
+}
+
+.download-crop-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.download-crop-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: var(--text-base);
+  font-weight: var(--font-medium);
+  line-height: var(--leading-snug);
+  cursor: pointer;
+}
+
+.download-crop-toggle input {
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent-primary);
+}
+
+.download-crop-toggle span {
+  flex: 1;
+  min-width: 0;
+}
+
+.download-crop-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.download-crop-primary,
+.download-crop-secondary,
+.download-crop-ghost {
+  height: var(--control-height-tool);
+  min-height: var(--control-height-tool);
+  border-radius: var(--control-radius-tool);
+  padding: 0 16px;
+  border: 1px solid var(--border-default);
+  font-size: var(--text-base);
+  font-weight: var(--font-semibold);
+  cursor: pointer;
+}
+
+.download-crop-primary {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--text-on-accent);
+  box-shadow: none;
+  font-family: var(--font-sans);
+  letter-spacing: normal;
+  border-radius: var(--radius-md);
+}
+
+.download-crop-secondary,
+.download-crop-ghost {
+  background: var(--bg-elevated);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  letter-spacing: normal;
+  border-radius: var(--radius-md);
+}
+
+.download-crop-primary:hover {
+  background: var(--accent-hover);
+}
+
+.download-crop-secondary:hover,
+.download-crop-ghost:hover {
+  background: var(--bg-active);
+}
+
+.download-crop-primary:disabled,
+.download-crop-secondary:disabled,
+.download-crop-ghost:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.download-crop-sidecard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.download-crop-side-title {
+  font-size: var(--text-xs);
+  font-weight: var(--font-bold);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--text-label);
+}
+
+.download-crop-side-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+
+.download-crop-side-row span:first-child {
+  flex-shrink: 0;
+  color: var(--text-subtle);
+  font-weight: var(--font-normal);
+}
+
+.download-crop-side-row span:last-child {
+  text-align: right;
+  color: var(--text-primary);
+  font-weight: var(--font-medium);
+}
+
+.download-crop-canvas-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  min-height: 0;
+}
+
+/* Không áp dụng min/max cố định cho vùng cắt (CropModal) — rule đó khiến khung chỉ ~62vh, dư khoảng trống dưới cửa */
+.download-crop-preview-scroll:not(.download-crop-preview--crop) {
+  overflow: auto;
+  min-height: 420px;
+  max-height: 62vh;
+  padding: 16px;
+  border-radius: 18px;
+  background: var(--media-preview-bg);
+  border: 1px solid var(--border-default);
+}
+
+.download-crop-preview {
+  position: relative;
+  margin: 0 auto;
+  cursor: crosshair;
+  background: var(--media-preview-bg);
+}
+
+.download-crop-preview--blur-brush {
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.download-crop-preview-image {
+  position: absolute;
+  left: 0;
+  display: block;
+  /* fill: khớp đúng ô width×height đã tính — tránh khe do object-fit: cover + scale lẻ px */
+  object-fit: fill;
+  border: none;
+  pointer-events: none;
+}
+
+.download-crop-cut-line {
+  position: absolute;
+  /* left / width: inline theo band ảnh — không đặt left: 0 để tránh kéo dài full khung */
+  right: auto;
+  z-index: 2;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  pointer-events: auto;
+  /* Chiều ngang + left set inline theo đúng dải ảnh tại Y (không full stitched_width). */
+}
+
+.download-crop-cut-line-bar {
+  display: block;
+  width: 100%;
+  height: 3px;
+  background: var(--crop-cutline);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.8), 0 0 6px rgba(249, 115, 22, 0.6);
+  pointer-events: none;
+  transition: box-shadow 0.12s ease, background 0.12s ease;
+}
+
+.download-crop-cut-line:hover .download-crop-cut-line-bar {
+  background: var(--crop-cutline-hover);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.9), 0 0 10px rgba(251, 146, 60, 0.9);
+}
+
+.download-crop-blur-dot {
+  position: absolute;
+  z-index: 3;
+  border-radius: 999px;
+  border: 2px solid rgba(var(--crop-blur), 0.78);
+  background: rgba(var(--crop-blur), 0.18);
+  box-shadow: inset 0 0 30px rgba(var(--crop-blur), 0.18);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.download-crop-excluded-overlay {
+  position: absolute;
+  left: 0;
+  right: auto;
+  z-index: 1;
+  pointer-events: none;
+  background: rgba(var(--crop-excluded), 0.18);
+  box-shadow: inset 0 0 0 1px rgba(var(--crop-excluded), 0.12);
+}
+
+.crop-side {
+  min-height: 0;
+}
+
+.download-crop-inline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+
+.download-crop-inline button {
+  height: 42px;
+  border-radius: 14px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  padding: 0 14px;
+  cursor: pointer;
+}
+
+.download-crop-thumb-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.download-crop-thumb-list img {
+  width: 100%;
+  aspect-ratio: 1 / 1.25;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 1px solid var(--border-default);
+}
+
+.download-crop-option-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.download-crop-option-card {
+  min-height: 96px;
+  text-align: left;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: var(--surface-row);
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: all 0.2s ease;
+}
+
+.download-crop-option-card:hover {
+  background: var(--surface-row-hover);
+  transform: translateY(-1px);
+}
+
+.download-crop-option-card span {
+  color: var(--text-subtle);
+  line-height: 1.5;
+  font-size: 12px;
+}
+
+.download-crop-option-card strong {
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.download-crop-option-card.active {
+  border-color: var(--border-default);
+  background: var(--surface-row-active);
+  box-shadow: var(--shadow-sm);
+}
+
+@media (max-width: 980px) {
+  .download-crop-content {
+    grid-template-columns: 1fr;
+  }
+
+  .download-crop-shell:not(.download-crop-shell--crop) {
+    max-height: calc(100vh - 28px);
+    padding: 20px;
+  }
+
+  .download-crop-option-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.input-group-modern {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.input-group-modern label {
+  font-size: var(--text-sm);
+  letter-spacing: 0.01em;
+  text-transform: none;
+  color: var(--text-secondary);
+  font-weight: var(--font-semibold);
+}
+
+.input-group-modern input,
+.modern-select {
+  width: 100%;
+  background: var(--bg-input);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  color: var(--text-primary);
+  font-size: var(--text-base);
+  font-weight: var(--font-medium);
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.input-group-modern input:focus,
+.modern-select:focus {
+  outline: none;
+  border-color: rgba(var(--accent-rgb), 0.46);
+  background: var(--bg-hover);
+  box-shadow: var(--shadow-focus);
+}
+
+
+/* Chip báo phiên cắt thuộc project (khi mở từ Editor) */
+.download-crop-origin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 3px 8px;
+  font-size: var(--text-xs);
+  font-weight: var(--font-medium);
+  color: var(--text-on-accent);
+  background: var(--accent-primary);
+  border: 1px solid var(--accent-hover);
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+}
+
+.download-crop-origin-chip__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-on-accent);
+}
+
+/* Loading banner: Spinner + text căn ngang */
+.download-crop-banner--loading,
+.crop-project-session-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+
+/* === Crop tool: khung bên phải chia 2 phần (khúc trên + controls dưới) === */
+
+.crop-right-panel {
+  display: flex;
+  flex-direction: column;
+  width: 200px;
+  min-width: 180px;
+  max-width: 220px;
+  flex-shrink: 0;
+  min-height: 0;
+  border-left: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+/* Phần khúc chiếm hết khoảng trống trên, cuộn riêng */
+.crop-right-panel .crop-section-sidebar {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  min-height: 0;
+  border-left: none;
+}
+
+/* Phần controls dưới: nhỏ gọn, tách bằng đường kẻ trên */
+.crop-right-controls {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--border-default);
+  background: var(--bg-app);
+}
+
+.crop-right-controls__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.crop-right-controls__export {
+  width: 100%;
+  justify-content: center;
+}
+
+/* === Thanh công cụ dọc bên trái (Crop Tool Toolbar) === */
+.crop-left-toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 54px;
+  flex-shrink: 0;
+  padding: 12px 6px;
+  border-right: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  box-sizing: border-box;
+}
+
+.crop-left-toolbar-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-app);
+  color: var(--text-default);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  box-sizing: border-box;
+  padding: 0;
+}
+
+.crop-left-toolbar-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent-default);
+  color: var(--accent-default);
+}
+
+.crop-left-toolbar-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  border-color: var(--border-default) !important;
+  color: var(--text-muted) !important;
+}
+
+
+.crop-left-toolbar-btn.is-active {
+  background: var(--accent-subtle, rgba(98, 140, 255, 0.2));
+  border-color: var(--accent-default);
+  color: var(--accent-default);
+  box-shadow: 0 0 0 1px var(--accent-default);
+}
+
+.crop-left-toolbar-number {
+  width: 52px;
+  text-align: center;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  color: var(--text-default);
+  font-size: 11px;
+  font-family: monospace;
+  padding: 4px 2px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.crop-left-toolbar-number:focus {
+  border-color: var(--accent-default);
+}
+
+.crop-left-toolbar-number::-webkit-inner-spin-button,
+.crop-left-toolbar-number::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.crop-left-toolbar-btn.btn-export {
+  margin-top: auto; /* đẩy nút xuất xuống dưới cùng */
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.25), 0 6px 14px rgba(var(--accent-rgb), 0.24);
+}
+.crop-left-toolbar-btn.btn-export:hover {
+  background: var(--accent-hover, var(--accent-primary));
+  color: var(--text-on-accent);
+  border-color: var(--accent-hover, var(--accent-primary));
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.38), 0 8px 18px rgba(var(--accent-rgb), 0.32);
+}
+
+.crop-left-toolbar-btn.btn-export:disabled {
+  opacity: 0.65;
+  background: var(--bg-hover);
+  color: var(--text-muted) !important;
+  border-color: var(--border-strong) !important;
+  box-shadow: none;
+}
+
+.crop-left-toolbar-divider {
+  width: 60%;
+  height: 1px;
+  background: var(--border-default);
+  margin: 4px 0;
+}
+
+.crop-left-toolbar-readout {
+  font-family: monospace;
+  font-size: 10px;
+  user-select: none;
+}
+
+/* === Tối ưu hóa màu nền vùng preview để tỉa gọn hai bên === */
+.download-crop-modal--image-first .download-crop-preview-scroll.download-crop-preview--crop {
+  background: #141416 !important; /* màu tối giúp trang truyện trắng nổi bật */
+  padding: 12px 6px !important;
+}
+
+/* === Hiệu ứng Loading AI chính giữa màn hình preview === */
+.crop-ai-center-loading-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(20, 20, 22, 0.78); /* Nền tối mờ chuyên nghiệp */
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(4px); /* Làm mờ nhẹ nền đằng sau */
+  animation: crop-ai-fade-in 0.2s ease-out;
+}
+
+/* === Hiệu ứng Loading nổi chạy ngầm (Non-blocking Floating Spinner) === */
+.crop-ai-floating-spinner-wrap {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1000;
+  pointer-events: auto; /* CHẶN chuột khi đang xử lý */
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* === Hiệu ứng mờ cục bộ từng Chunk (Stream Effect) === */
+.crop-ai-chunk-overlay {
+  position: absolute;
+  background: rgba(10, 10, 14, 0.5); /* Nền mờ nhẹ che chunk */
+  backdrop-filter: blur(4px) saturate(140%);
+  -webkit-backdrop-filter: blur(4px) saturate(140%);
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none; /* KHÔNG KHÓA CHUỘT VÙNG KHÁC */
+  animation: crop-ai-fade-in 0.3s ease-out;
+  border: 1px solid rgba(99, 102, 241, 0.2);
+  border-radius: 4px;
+}
+
+.crop-ai-chunk-spinner {
+  color: var(--accent-color, #6366f1);
+  animation: spin 1s linear infinite;
+  opacity: 0.8;
+}
+
+/* === Floating Progress Card (Góc trái dưới) === */
+.crop-ai-floating-progress-card {
+  position: absolute;
+  bottom: 20px;
+  left: 20px;
+  width: 280px;
+  background: rgba(22, 22, 29, 0.9);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 16px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3), 
+              0 0 15px rgba(99, 102, 241, 0.1);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  z-index: 1002;
+  pointer-events: auto;
+  animation: crop-card-appear 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+/* Spinner và Sparkle nhấp nháy phát sáng */
+.crop-ai-loading-icon-container {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.crop-ai-loading-glow {
+  position: absolute;
+  width: 60px;
+  height: 60px;
+  background: radial-gradient(circle, rgba(99, 102, 241, 0.35) 0%, transparent 70%);
+  filter: blur(8px);
+  animation: glow-pulse 2s infinite ease-in-out;
+}
+
+.crop-ai-double-ring-spinner {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+}
+
+.crop-ai-double-ring-spinner .ring-outer {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  border: 3px solid transparent;
+  border-top-color: var(--accent-primary, #ffffff);
+  border-right-color: var(--accent-primary, #ffffff);
+  border-radius: 50%;
+  animation: spin-clockwise 1.2s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+}
+
+.crop-ai-double-ring-spinner .ring-inner {
+  position: absolute;
+  width: 82%;
+  height: 82%;
+  top: 9%;
+  left: 9%;
+  border: 3px solid transparent;
+  border-bottom-color: var(--text-tertiary, #71717a);
+  border-left-color: var(--text-tertiary, #71717a);
+  border-radius: 50%;
+  animation: spin-counter-clockwise 1s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+  opacity: 0.8;
+}
+
+.crop-ai-loading-sparkle {
+  color: var(--accent-primary, #ffffff);
+  filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.6));
+  animation: sparkle-pulse 1.5s infinite ease-in-out;
+  z-index: 2;
+}
+
+/* Phần thông tin */
+.crop-ai-loading-info {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  text-align: center;
+}
+
+.crop-ai-loading-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #ffffff;
+  letter-spacing: 0.5px;
+  margin-bottom: 6px;
+}
+
+.crop-ai-loading-message {
+  font-size: 12.5px;
+  color: var(--text-subtle, #a0aec0);
+  margin-bottom: 16px;
+  min-height: 18px;
+  display: inline-block;
+  font-weight: 500;
+}
+
+/* Đã xóa .crop-suggest-progress-container/-bar-track/-bar-fill/-percentage/-counter:
+   orphan CSS từ thiết kế cũ, không component nào dùng (progress bar hiện tại
+   render inline trong CropModal). */
+
+/* Animations */
+@keyframes crop-card-appear {
+  from {
+    opacity: 0;
+    transform: scale(0.92) translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes spin-clockwise {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes spin-counter-clockwise {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(-360deg); }
+}
+
+@keyframes glow-pulse {
+  0%, 100% { transform: scale(0.85); opacity: 0.8; }
+  50% { transform: scale(1.15); opacity: 1; }
+}
+
+@keyframes sparkle-pulse {
+  0%, 100% { 
+    transform: scale(0.9); 
+    opacity: 0.85; 
+    filter: drop-shadow(0 0 4px rgba(99, 102, 241, 0.6)); 
+  }
+  50% { 
+    transform: scale(1.1); 
+    opacity: 1; 
+    filter: drop-shadow(0 0 10px rgba(99, 102, 241, 1)); 
+  }
+}
+
+@keyframes progress-shimmer {
+  0% { left: -100%; }
+  100% { left: 100%; }
+}
+
+/* Nút X xóa cut line: hiển thị cả khi focus bằng bàn phím (trước đây opacity 0
+   khi không hover → focus target vô hình) */
+.download-crop-cut-line-btn-delete:focus-visible {
+  opacity: 1 !important;
+}
+
+.download-crop-cut-line-btn-delete {
+  position: absolute;
+  right: 6px;
+  background: #ef4444;
+  border: 1px solid rgba(0, 0, 0, 0.4);
+  color: #ffffff;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  opacity: 0.9;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  transition: opacity 0.15s ease, background 0.15s ease, transform 0.1s ease;
+  pointer-events: auto;
+  cursor: pointer;
+  z-index: 10;
+}
+
+.download-crop-cut-line:hover .download-crop-cut-line-btn-delete {
+  opacity: 1;
+  transform: translateY(-50%) scale(1.08);
+}
+
+.download-crop-cut-line-btn-delete:hover {
+  background: #dc2626;
+  color: white;
+  border-color: #b91c1c;
+}
+
+
+/* ===== Hiệu ứng sáng bừng (Glow Pulse Flash) khi click vào khúc ===== */
+.download-crop-highlight-flash {
+  background: rgba(255, 209, 84, 0.35) !important;
+  box-shadow: inset 0 0 0 3px var(--accent-primary), 0 0 20px rgba(var(--accent-rgb), 0.4) !important;
+  animation: cropHighlightFade 1.6s cubic-bezier(0.16, 1, 0.3, 1) forwards !important;
+}
+
+@keyframes cropHighlightFade {
+  0% {
+    opacity: 1;
+    transform: scale(1.005);
+  }
+  40% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+
+/* Spinner d�ng trong crop left toolbar (heuristic suggest / export) */
+.crop-ai-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--border-strong, currentColor);
+  border-top-color: transparent;
+  border-radius: 50%;
+  display: inline-block;
+  animation: spin 0.8s linear infinite;
+}
+
+.crop-ai-inline-spinner {
+  vertical-align: middle;
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}

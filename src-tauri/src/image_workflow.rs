@@ -1,0 +1,1719 @@
+use anyhow::{anyhow, Result};
+use base64::Engine;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::RwLock;
+
+/// Kích thước dự phòng khi không đọc được dimension thật của ảnh.
+pub const FALLBACK_IMAGE_WIDTH: u32 = 800;
+pub const FALLBACK_IMAGE_HEIGHT: u32 = 1200;
+
+/// Cào ảnh qua Tauri Webview ẩn cho các trang SPA/WAF phức tạp (comix.to, v.v.)
+pub async fn scrape_via_hidden_webview(
+    app_handle: &tauri::AppHandle,
+    url: &str,
+    api_token: &str,
+    scraper_tasks: Arc<tokio::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<crate::http_server::ScraperCallbackPayload>>>>,
+    timeout_secs: u64,
+) -> Result<(Vec<String>, Option<String>)> {
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let label = format!("scraper_{}", task_id.replace('-', ""));
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<crate::http_server::ScraperCallbackPayload>();
+    {
+        let mut map = scraper_tasks.lock().await;
+        map.insert(task_id.clone(), tx);
+    }
+
+    // Tạo init script hook fetch / XMLHttpRequest / canvas / DOM
+    let hook_js = format!(
+        r##"
+        (function() {{
+            const TASK_ID = "{task_id}";
+            const API_TOKEN = "{api_token}";
+            let reported = false;
+
+            function sendResult(imageUrls, nextUrl, errorMsg) {{
+                if (reported) return;
+                reported = true;
+                try {{
+                    fetch("http://127.0.0.1:8765/workflows/download-crop/scraper-callback", {{
+                        method: "POST",
+                        headers: {{
+                            "Content-Type": "application/json",
+                            "x-mk-token": API_TOKEN
+                        }},
+                        body: JSON.stringify({{
+                            task_id: TASK_ID,
+                            image_urls: imageUrls || [],
+                            next_url: nextUrl || null,
+                            error: errorMsg || null
+                        }})
+                    }}).catch(e => console.error("Scraper callback failed:", e));
+                }} catch (e) {{
+                    console.error("sendResult error:", e);
+                }}
+            }}
+
+            // 1. Hook fetch API responses
+            const origFetch = window.fetch;
+            window.fetch = async function(...args) {{
+                const res = await origFetch.apply(this, args);
+                try {{
+                    const clone = res.clone();
+                    const urlStr = typeof args[0] === "string" ? args[0] : (args[0] && args[0].url ? args[0].url : "");
+                    if (urlStr.includes("/api/v1/chapters/") || urlStr.includes("/chapter")) {{
+                        clone.json().then(data => {{
+                            const chapter = data.result || data.chapter || data.data || data;
+                            if (chapter && Array.isArray(chapter.images) && chapter.images.length > 0) {{
+                                const imgs = chapter.images.map(img => typeof img === "string" ? img : (img.url || img.src || ""));
+                                sendResult(imgs.filter(Boolean), null, null);
+                            }}
+                        }}).catch(() => {{}});
+                    }}
+                }} catch (e) {{}}
+                return res;
+            }};
+
+            // 2. Định kỳ kiểm tra thẻ <img> / <canvas> trong trang reader
+            let checkCount = 0;
+            const interval = setInterval(() => {{
+                checkCount++;
+                const imgs = Array.from(document.querySelectorAll("img")).map(i => i.src || i.getAttribute("data-src")).filter(s => s && s.startsWith("http") && !s.includes("icon") && !s.includes("logo") && !s.includes("avatar"));
+                if (imgs.length >= 3) {{
+                    clearInterval(interval);
+                    // Tìm link next
+                    let nextLink = null;
+                    const nextEl = document.querySelector("#next-chapter, .next_chapter a, a[rel='next']");
+                    if (nextEl && nextEl.href && !nextEl.href.includes("javascript:")) {{
+                        nextLink = nextEl.href;
+                    }}
+                    sendResult(imgs, nextLink, null);
+                }}
+                if (checkCount > 40) {{
+                    clearInterval(interval);
+                }}
+            }}, 500);
+        }})();
+        "##,
+        task_id = task_id,
+        api_token = api_token
+    );
+
+    // Mở webview ẩn
+    let target_url: tauri::WebviewUrl = tauri::WebviewUrl::External(url.parse().map_err(|e| anyhow!("URL không hợp lệ: {}", e))?);
+    let builder = tauri::WebviewWindowBuilder::new(app_handle, &label, target_url)
+        .title("Scraper Engine")
+        .visible(false)
+        .initialization_script(&hook_js);
+
+    let win = builder.build().map_err(|e| anyhow!("Không thể khởi tạo Webview ẩn: {}", e))?;
+
+    // Chờ kết quả từ oneshot channel với timeout
+    let wait_res = tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await;
+
+    // Dọn dẹp webview ẩn ngay lập tức
+    let _ = win.destroy();
+
+    match wait_res {
+        Ok(Ok(payload)) => {
+            if let Some(err) = payload.error {
+                return Err(anyhow!("Lỗi từ scraper webview: {}", err));
+            }
+            if payload.image_urls.is_empty() {
+                return Err(anyhow!("Không tìm thấy ảnh nào qua webview"));
+            }
+            Ok((payload.image_urls, payload.next_url))
+        }
+        Ok(Err(_)) => Err(anyhow!("Kênh truyền dữ liệu scraper bị ngắt")),
+        Err(_) => Err(anyhow!("Quá thời gian chờ tải trang ({timeout_secs}s)")),
+    }
+}
+
+/// Đọc kích thước ảnh thật từ header file (nhanh, không decode toàn bộ).
+/// Trả về None nếu file hỏng / không phải ảnh hợp lệ.
+pub fn probe_image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    image::image_dimensions(path).ok()
+}
+
+/// Chạy ffmpeg với timeout và kiểm tra exit code, trả về lỗi rõ ràng thay vì nuốt im lặng.
+#[allow(dead_code)]
+fn run_ffmpeg_with_timeout(
+    ffmpeg_bin: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<()> {
+    let mut child = Command::new(ffmpeg_bin)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| anyhow!("Không chạy được ffmpeg ({}): {}", ffmpeg_bin, e))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let output = child
+                    .wait_with_output()
+                    .map_err(|e| anyhow!("Không đọc được output ffmpeg: {}", e))?;
+                if !status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    let last_line = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+                    return Err(anyhow!("ffmpeg thất bại (code {:?}): {}", status.code(), last_line));
+                }
+                return Ok(());
+            }
+            Ok(None) => {
+                if started.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(anyhow!(
+                        "ffmpeg vượt thời gian chờ {}s",
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                return Err(anyhow!("Lỗi khi chờ ffmpeg: {}", e));
+            }
+        }
+    }
+}
+
+/// Frame đã cắt kèm dimension thật của output.
+#[derive(Debug, Clone)]
+pub struct CroppedFrame {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Kiểm tra nhanh magic bytes: chỉ chấp nhận JPEG / PNG / WebP.
+/// Lọc bỏ trang HTML lỗi (403, hotlink protection) trước đây bị lưu thành .jpg hỏng.
+fn is_supported_image_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 {
+        return false;
+    }
+    // JPEG: FF D8 FF
+    if bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return true;
+    }
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return true;
+    }
+    // WebP: "RIFF"...."WEBP"
+    if bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return true;
+    }
+    false
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadCropFile {
+    pub index: usize,
+    pub name: String,
+    pub path: String,
+    pub asset_url: String,
+    pub width: u32,
+    pub height: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DownloadCropDraft {
+    pub cuts: Vec<f64>,
+    pub excluded_sections: Vec<usize>,
+    pub blur_areas: Vec<Value>,
+    #[serde(default)]
+    pub blur_radius: f64,
+    #[serde(default = "default_preview_zoom")]
+    pub preview_zoom: f64,
+    #[serde(default = "default_step")]
+    pub step: String,
+    pub finalize_mode: Option<String>,
+    pub save_dir: Option<String>,
+    pub project_name: Option<String>,
+    pub project_path: Option<String>,
+    pub updated_at: Option<String>,
+}
+fn default_preview_zoom() -> f64 {
+    0.55
+}
+fn default_step() -> String {
+    "crop".to_string()
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DownloadProgressInfo {
+    pub phase: Option<String>,
+    pub chapter_current: Option<usize>,
+    pub chapter_total: Option<usize>,
+    pub image_current: Option<usize>,
+    pub image_total: Option<usize>,
+    pub message: Option<String>,
+    pub percent: Option<f64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadCropSessionData {
+    pub session_id: String,
+    pub status: String,
+    pub launch_origin: String,
+    pub series_id: Option<String>,
+    pub has_open_project: bool,
+    pub project_path: Option<String>,
+    pub download_dir: String,
+    pub cropped_dir: String,
+    pub downloaded_files: Vec<DownloadCropFile>,
+    pub cropped_files: Vec<DownloadCropFile>,
+    pub downloaded_count: usize,
+    pub cropped_count: usize,
+    pub stitched_width: u32,
+    pub stitched_height: u32,
+    pub error: Option<String>,
+    pub crop_draft: Option<DownloadCropDraft>,
+    pub download_progress: Option<DownloadProgressInfo>,
+    pub source_dir: Option<String>,
+    pub next_url: Option<String>,
+    /// Unix seconds — cập nhật mỗi lần mutate, dùng cho sort + phát hiện busy treo.
+    #[serde(default)]
+    pub updated_at: u64,
+}
+/// Session mặc định (một nguồn duy nhất thay vì lặp literal "C:\\MK_Studio\\..." ở nhiều nơi).
+pub fn default_session(id: &str, launch_origin: Option<&str>) -> DownloadCropSessionData {
+    DownloadCropSessionData {
+        session_id: id.to_string(),
+        status: "idle".to_string(),
+        launch_origin: launch_origin.unwrap_or("start_screen").to_string(),
+        series_id: None,
+        has_open_project: true,
+        project_path: None,
+        download_dir: "C:\\MK_Studio\\Downloads".to_string(),
+        cropped_dir: "C:\\MK_Studio\\Cropped".to_string(),
+        downloaded_files: Vec::new(),
+        cropped_files: Vec::new(),
+        downloaded_count: 0,
+        cropped_count: 0,
+        stitched_width: FALLBACK_IMAGE_WIDTH,
+        stitched_height: 0,
+        error: None,
+        crop_draft: None,
+        download_progress: None,
+        source_dir: None,
+        next_url: None,
+        updated_at: 0,
+    }
+}
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+pub struct ImageWorkflowService {
+    sessions: Arc<RwLock<HashMap<String, DownloadCropSessionData>>>,
+    base_dir: PathBuf,
+    app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
+    api_token: Arc<RwLock<Option<String>>>,
+}
+impl ImageWorkflowService {
+    pub fn new() -> Self {
+        let base_dir = dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("mk-studio-v2")
+            .join("data")
+            .join("tool_sessions")
+            .join("download_crop");
+        let _ = std::fs::create_dir_all(&base_dir);
+        Self {
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            base_dir,
+            app_handle: Arc::new(RwLock::new(None)),
+            api_token: Arc::new(RwLock::new(None)),
+        }
+    }
+    pub async fn set_app_context(&self, app_handle: tauri::AppHandle, api_token: String) {
+        let mut h = self.app_handle.write().await;
+        *h = Some(app_handle);
+        let mut t = self.api_token.write().await;
+        *t = Some(api_token);
+    }
+    fn session_dir(&self, session_id: &str) -> PathBuf {
+        self.base_dir.join(session_id)
+    }
+    fn session_file(&self, session_id: &str) -> PathBuf {
+        self.session_dir(session_id).join("session.json")
+    }
+    pub fn save_session_to_disk(&self, session: &DownloadCropSessionData) {
+        let dir = self.session_dir(&session.session_id);
+        let _ = std::fs::create_dir_all(&dir);
+        let file = self.session_file(&session.session_id);
+        if let Ok(json_str) = serde_json::to_string_pretty(session) {
+            let _ = std::fs::write(file, json_str);
+        }
+    }
+    pub fn load_session_from_disk(&self, session_id: &str) -> Option<DownloadCropSessionData> {
+        let file = self.session_file(session_id);
+        if file.exists() {
+            if let Ok(content) = std::fs::read_to_string(file) {
+                if let Ok(mut data) = serde_json::from_str::<DownloadCropSessionData>(&content) {
+                    // Tự động phục hồi giải phóng trạng thái busy khi load lại từ disk sau restart/crash
+                    if matches!(data.status.as_str(), "cropping" | "finalizing" | "downloading") {
+                        data.status = "idle".to_string();
+                    }
+                    return Some(data);
+                }
+            }
+        }
+        None
+    }
+    pub async fn get_or_create_session(&self, id: &str, launch_origin: Option<&str>) -> DownloadCropSessionData {
+        let mut map = self.sessions.write().await;
+        if let Some(s) = map.get(id) {
+            return s.clone();
+        }
+        // Đọc từ file disk session.json nếu có lưu trước đó
+        if let Some(disk_session) = self.load_session_from_disk(id) {
+            map.insert(id.to_string(), disk_session.clone());
+            return disk_session;
+        }
+        let new_session = default_session(id, launch_origin);
+        self.save_session_to_disk(&new_session);
+        map.insert(id.to_string(), new_session.clone());
+        new_session
+    }
+    /// Xóa session khỏi memory + disk (GC).
+    pub async fn delete_session(&self, id: &str) -> bool {
+        let mut map = self.sessions.write().await;
+        let existed_mem = map.remove(id).is_some();
+        let dir = self.session_dir(id);
+        let existed_disk = dir.exists();
+        if existed_disk {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        existed_mem || existed_disk
+    }
+    /// Đánh dấu bắt đầu thao tác độc quyền (crop/finalize/download).
+    /// Trả về (session_đã_đánh_dấu_bận, trạng_trạng_trước_đó) — dùng để khôi phục nếu lỗi.
+    pub async fn begin_exclusive_operation(
+        &self,
+        id: &str,
+        busy_status: &str,
+    ) -> Result<(DownloadCropSessionData, String), String> {
+        let mut map = self.sessions.write().await;
+        let session = match map.get_mut(id) {
+            Some(s) => s,
+            None => {
+                // Chưa trong memory: thử disk, rồi tạo mới (giống get_or_create nhưng giữ lock)
+                if let Some(disk_session) = self.load_session_from_disk(id) {
+                    map.insert(id.to_string(), disk_session);
+                    map.get_mut(id).expect("vừa insert")
+                } else {
+                    let ns = default_session(id, None);
+                    self.save_session_to_disk(&ns);
+                    map.insert(id.to_string(), ns);
+                    map.get_mut(id).expect("vừa insert")
+                }
+            }
+        };
+        // Busy state có thể kẹt sau crash hoặc request trước: tự động phục hồi nếu quá 10 giây
+        let stale_busy = now_unix_secs().saturating_sub(session.updated_at) > 10;
+        let is_busy =
+            matches!(session.status.as_str(), "cropping" | "finalizing" | "downloading");
+        if is_busy && !stale_busy {
+            return Err(format!(
+                "Phiên đang xử lý tác vụ khác ({}), vui lòng đợi.",
+                session.status
+            ));
+        }
+        let prev_status = session.status.clone();
+        session.status = busy_status.to_string();
+        session.updated_at = now_unix_secs();
+        Ok((session.clone(), prev_status))
+    }
+    pub async fn update_session<F>(&self, id: &str, f: F) -> Option<DownloadCropSessionData>
+    where
+        F: FnOnce(&mut DownloadCropSessionData),
+    {
+        let mut map = self.sessions.write().await;
+        if let Some(s) = map.get_mut(id) {
+            f(s);
+            s.updated_at = now_unix_secs();
+            self.save_session_to_disk(s);
+            return Some(s.clone());
+        } else if let Some(mut disk_session) = self.load_session_from_disk(id) {
+            f(&mut disk_session);
+            disk_session.updated_at = now_unix_secs();
+            self.save_session_to_disk(&disk_session);
+            map.insert(id.to_string(), disk_session.clone());
+            return Some(disk_session);
+        }
+        None
+    }
+    pub async fn get_session(&self, id: &str) -> Option<DownloadCropSessionData> {
+        let map = self.sessions.read().await;
+        if let Some(s) = map.get(id) {
+            return Some(s.clone());
+        }
+        self.load_session_from_disk(id)
+    }
+    pub async fn list_sessions(&self) -> Vec<DownloadCropSessionData> {
+        let mut results = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&self.base_dir) {
+            for entry in entries.flatten() {
+                if entry.path().is_dir() {
+                    let file = entry.path().join("session.json");
+                    if file.exists() {
+                        if let Ok(content) = std::fs::read_to_string(file) {
+                            if let Ok(data) = serde_json::from_str::<DownloadCropSessionData>(&content) {
+                                results.push(data);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Mới nhất lên đầu (theo updated_at thật, không sort theo UUID ngẫu nhiên)
+        results.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.session_id.cmp(&a.session_id))
+        });
+        results
+    }
+            pub fn compute_row_means_gray(img_path: &Path) -> Option<Vec<f32>> {
+        let img = image::open(img_path).ok()?.to_luma8();
+        let (w, h) = img.dimensions();
+        if w == 0 || h == 0 {
+            return None;
+        }
+
+        let mut row_means = Vec::with_capacity(h as usize);
+        for y in 0..h {
+            let mut sum: u64 = 0;
+            for x in 0..w {
+                sum += img.get_pixel(x, y)[0] as u64;
+            }
+            row_means.push((sum as f32) / (w as f32));
+        }
+        Some(row_means)
+    }
+
+    pub fn detect_background_color_type(row_means: &[f32]) -> bool {
+        // Trả về true nếu là dark theme, false nếu là light theme (khớp 100% v1)
+        if row_means.is_empty() {
+            return false;
+        }
+        let mut has_light_gap = false;
+        let mut consecutive = 0;
+        for &rm in row_means {
+            if rm >= 240.0 {
+                consecutive += 1;
+                if consecutive >= 10 {
+                    has_light_gap = true;
+                    break;
+                }
+            } else {
+                consecutive = 0;
+            }
+        }
+        if has_light_gap {
+            return false;
+        }
+        let avg: f32 = row_means.iter().sum::<f32>() / (row_means.len() as f32);
+        avg < 80.0
+    }
+
+    pub fn bridge_small_holes(row_means: &[f32], is_gap: &mut [bool], max_hole_len: usize, is_dark: bool) {
+        let n = is_gap.len();
+        let mut y = 0;
+        while y < n {
+            if is_gap[y] {
+                y += 1;
+                continue;
+            }
+            let start = y;
+            while y < n && !is_gap[y] {
+                y += 1;
+            }
+            let end = y;
+            if start > 0 || end < n {
+                let run_len = end - start;
+                if run_len <= max_hole_len {
+                    let hole_means = &row_means[start..end];
+                    if !is_dark {
+                        let min_val = hole_means.iter().copied().fold(255.0f32, f32::min);
+                        if min_val > 248.0 {
+                            for i in start..end {
+                                is_gap[i] = true;
+                            }
+                        }
+                    } else {
+                        let max_val = hole_means.iter().copied().fold(0.0f32, f32::max);
+                        if max_val < 15.0 {
+                            for i in start..end {
+                                is_gap[i] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn get_exact_edge(row_means: &[f32], start_y: usize, direction: i32, is_dark: bool) -> usize {
+        let h = row_means.len();
+        let mut curr = start_y as i32;
+        let threshold = if is_dark { 20.0 } else { 240.0 };
+        let mut steps = 0;
+
+        while curr > 0 && curr < (h as i32 - 1) && steps < 50 {
+            let nxt = curr + direction;
+            if nxt <= 0 || nxt >= (h as i32 - 1) {
+                break;
+            }
+            let val = row_means[curr as usize];
+            let nxt_val = row_means[nxt as usize];
+
+            if (!is_dark && nxt_val < threshold) || (is_dark && nxt_val > threshold) {
+                return curr as usize;
+            }
+            if (nxt_val - val).abs() > 15.0 {
+                return curr as usize;
+            }
+            curr = nxt;
+            steps += 1;
+        }
+        start_y
+    }
+
+    pub fn find_whitespace_cut_ys(
+        row_means: &[f32],
+        height: usize,
+    ) -> (Vec<usize>, Vec<(usize, usize)>) {
+        if height <= 2 || row_means.is_empty() {
+            log::info!("[Heuristic] Bỏ qua: ảnh rỗng hoặc quá ngắn (height={})", height);
+            return (Vec::new(), Vec::new());
+        }
+
+        let is_dark = Self::detect_background_color_type(row_means);
+        let gap_threshold = 253.0f32;
+        let min_gap_rows = if !is_dark {
+            (height / 150).clamp(35, 80)
+        } else {
+            (height / 100).clamp(24, 96)
+        };
+        // Log chẩn đoán: theme + ngưỡng áp dụng cho lần chạy này
+        let avg = row_means.iter().sum::<f32>() / row_means.len() as f32;
+        log::info!(
+            "[Heuristic] height={} theme={} avg_brightness={:.1} min_gap_rows={}",
+            height,
+            if is_dark { "dark" } else { "light" },
+            avg,
+            min_gap_rows
+        );
+
+        if !is_dark {
+            let mut is_gap_light: Vec<bool> = row_means.iter().map(|&rm| rm >= gap_threshold).collect();
+            Self::bridge_small_holes(row_means, &mut is_gap_light, 350, false);
+
+            let mut cuts_light = Vec::new();
+            let mut excluded_light = Vec::new();
+            let mut y = 0;
+
+            while y < height {
+                if !is_gap_light[y] {
+                    y += 1;
+                    continue;
+                }
+                let start = y;
+                while y < height && is_gap_light[y] {
+                    y += 1;
+                }
+                let end = y.saturating_sub(1);
+                let run_len = end.saturating_sub(start) + 1;
+
+                if run_len >= min_gap_rows {
+                    let e_start = Self::get_exact_edge(row_means, start, -1, false);
+                    let e_end = Self::get_exact_edge(row_means, end, 1, false);
+
+                    if e_start > 0 && e_end < height.saturating_sub(1) && e_end.saturating_sub(e_start) >= 30 {
+                        cuts_light.push(e_start);
+                        cuts_light.push(e_end);
+                        excluded_light.push((e_start, e_end));
+                    } else {
+                        // Chẩn đoán: dải trắng đủ dài nhưng bị hủy cả cặp dao
+                        log::info!(
+                            "[Heuristic] Bỏ dải trắng [{}..{}] (dài {}): mép start={} end={} — lý do: {}",
+                            start,
+                            end,
+                            run_len,
+                            e_start,
+                            e_end,
+                            if e_start == 0 {
+                                "mép đầu chạm rìa ảnh"
+                            } else if e_end >= height.saturating_sub(1) {
+                                "mép cuối chạm rìa ảnh"
+                            } else {
+                                "hai mép cách nhau <30px"
+                            }
+                        );
+                    }
+                }
+            }
+
+            if !cuts_light.is_empty() {
+                let mut final_cuts = cuts_light;
+                final_cuts.sort();
+                final_cuts.dedup();
+
+                let mut points = vec![0usize];
+                points.extend(&final_cuts);
+                points.push(height);
+
+                for i in 0..points.len() - 1 {
+                    let s_y = points[i];
+                    let e_y = points[i + 1];
+                    if s_y > 0 && e_y < height && (e_y - s_y) < 140 {
+                        if !excluded_light.contains(&(s_y, e_y)) {
+                            excluded_light.push((s_y, e_y));
+                        }
+                    }
+                }
+                return (final_cuts, excluded_light);
+            }
+            (Vec::new(), Vec::new())
+        } else {
+            let mut is_gap_dark: Vec<bool> = row_means.iter().map(|&rm| rm <= 15.0).collect();
+            Self::bridge_small_holes(row_means, &mut is_gap_dark, 350, true);
+
+            let mut cuts_dark = Vec::new();
+            let mut excluded_dark = Vec::new();
+            let mut y = 0;
+
+            while y < height {
+                if !is_gap_dark[y] {
+                    y += 1;
+                    continue;
+                }
+                let start = y;
+                while y < height && is_gap_dark[y] {
+                    y += 1;
+                }
+                let end = y.saturating_sub(1);
+                let run_len = end.saturating_sub(start) + 1;
+
+                if run_len >= min_gap_rows {
+                    let e_start = Self::get_exact_edge(row_means, start, -1, true);
+                    let e_end = Self::get_exact_edge(row_means, end, 1, true);
+
+                    if e_start > 0 && e_end < height.saturating_sub(1) && e_end.saturating_sub(e_start) >= 30 {
+                        cuts_dark.push(e_start);
+                        cuts_dark.push(e_end);
+                        excluded_dark.push((e_start, e_end));
+                    } else {
+                        // Chẩn đoán: dải tối đủ dài nhưng bị hủy cả cặp dao
+                        log::info!(
+                            "[Heuristic] Bỏ dải tối [{}..{}] (dài {}): mép start={} end={} — lý do: {}",
+                            start,
+                            end,
+                            run_len,
+                            e_start,
+                            e_end,
+                            if e_start == 0 {
+                                "mép đầu chạm rìa ảnh"
+                            } else if e_end >= height.saturating_sub(1) {
+                                "mép cuối chạm rìa ảnh"
+                            } else {
+                                "hai mép cách nhau <30px"
+                            }
+                        );
+                    }
+                }
+            }
+
+            let mut final_cuts_dark = cuts_dark;
+            final_cuts_dark.sort();
+            final_cuts_dark.dedup();
+
+            let mut points_dark = vec![0usize];
+            points_dark.extend(&final_cuts_dark);
+            points_dark.push(height);
+
+            for i in 0..points_dark.len() - 1 {
+                let s_y = points_dark[i];
+                let e_y = points_dark[i + 1];
+                if s_y > 0 && e_y < height && (e_y - s_y) < 140 {
+                    if !excluded_dark.contains(&(s_y, e_y)) {
+                        excluded_dark.push((s_y, e_y));
+                    }
+                }
+            }
+            (final_cuts_dark, excluded_dark)
+        }
+    }
+
+    pub fn compute_heuristic_cuts(
+        files: &[DownloadCropFile],
+        stitched_height: u32,
+    ) -> (Vec<f64>, Vec<f64>, Vec<String>, Vec<Value>) {
+        Self::compute_heuristic_cuts_with_progress(files, stitched_height, None)
+    }
+
+    /// Giống compute_heuristic_cuts nhưng báo tiến độ từng file (để emit SSE) và decode đa luồng bằng Rayon.
+    pub fn compute_heuristic_cuts_with_progress(
+        files: &[DownloadCropFile],
+        stitched_height: u32,
+        progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
+    ) -> (Vec<f64>, Vec<f64>, Vec<String>, Vec<Value>) {
+        if files.is_empty() || stitched_height == 0 {
+            return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        }
+
+        use rayon::prelude::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let total_files = files.len();
+        let counter = AtomicUsize::new(0);
+
+        // Decode đa luồng bằng Rayon cực nhanh trên toàn bộ CPU cores
+        let file_means: Vec<Vec<f32>> = files
+            .par_iter()
+            .map(|f| {
+                let file_path = Path::new(&f.path);
+                let means = if let Some(m) = Self::compute_row_means_gray(file_path) {
+                    m
+                } else {
+                    vec![255.0; f.height as usize]
+                };
+                let done = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(cb) = progress {
+                    cb(done, total_files);
+                }
+                means
+            })
+            .collect();
+
+        // Ghép mảng row_means toàn cục cho toàn bộ canvas dải ảnh
+        let mut all_row_means = Vec::with_capacity(stitched_height as usize);
+        for m in file_means {
+            all_row_means.extend(m);
+        }
+
+        let total_h = all_row_means.len();
+        let (cuts, excluded) = Self::find_whitespace_cut_ys(&all_row_means, total_h);
+
+        // Bổ sung các đoạn ngắn < 45px vào excluded_ranges giống hệt v1 (_ranges_for_short_sections)
+        let min_excluded_section_px = 45usize;
+        let mut points = vec![0usize];
+        points.extend(&cuts);
+        points.push(total_h);
+
+        let mut all_excl = excluded;
+        for i in 0..points.len() - 1 {
+            let s_y = points[i];
+            let e_y = points[i + 1];
+            if s_y < e_y && (e_y - s_y) < min_excluded_section_px {
+                if !all_excl.contains(&(s_y, e_y)) {
+                    all_excl.push((s_y, e_y));
+                }
+            }
+        }
+
+        // Gộp các vùng loại kề/gần nhau (hở <= 6px): hai dải trắng chỉ cách nhau bởi
+        // một khúc nội dung quá ngắn sẽ thành MỘT vùng duy nhất, đồng thời bỏ các dao
+        // nằm chốt bên trong vùng đã gộp — tránh giữ dao vô nghĩa cắt đôi vùng loại.
+        let raw_excl_count = all_excl.len();
+        let merged_excl = Self::merge_excluded_ranges(all_excl, 6);
+        if merged_excl.len() < raw_excl_count {
+            log::info!(
+                "[Heuristic] Gộp {} vùng loại gần nhau → còn {} vùng",
+                raw_excl_count,
+                merged_excl.len()
+            );
+        }
+        let kept_cuts: Vec<usize> = cuts
+            .into_iter()
+            .filter(|&cut| !merged_excl.iter().any(|&(s, e)| cut > s && cut < e))
+            .collect();
+
+        let final_cuts: Vec<f64> = kept_cuts.into_iter().map(|c| c as f64).collect();
+        let final_confs: Vec<f64> = vec![0.98; final_cuts.len()];
+        let final_reasons: Vec<String> = vec!["Đường phân khung tự động".to_string(); final_cuts.len()];
+
+        let resp_excl: Vec<Value> = merged_excl
+            .into_iter()
+            .map(|(s, e)| serde_json::json!({ "start": s, "end": e }))
+            .collect();
+
+        // Log chẩn đoán: tổng kết lần suggest này
+        log::info!(
+            "[Heuristic] Kết quả: {} dao, {} vùng loại (files={} stitched_height={})",
+            final_cuts.len(),
+            resp_excl.len(),
+            files.len(),
+            total_h
+        );
+
+        (final_cuts, final_confs, final_reasons, resp_excl)
+    }
+
+    /// Gộp các khoảng [start, end] kề nhau hoặc chênh nhau <= `tol` px thành một.
+    /// Trả về danh sách đã sort và không chồng lấn.
+    pub fn merge_excluded_ranges(mut ranges: Vec<(usize, usize)>, tol: usize) -> Vec<(usize, usize)> {
+        if ranges.is_empty() {
+            return ranges;
+        }
+        ranges.sort_by_key(|&(s, e)| (s, e));
+        ranges.dedup();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for &(s, e) in &ranges {
+            match merged.last_mut() {
+                Some(last) if s <= last.1.saturating_add(tol) => {
+                    if e > last.1 {
+                        last.1 = e;
+                    }
+                }
+                _ => merged.push((s, e)),
+            }
+        }
+        merged
+    }
+    pub fn estimate_cropped_frame_count(
+        files: &[DownloadCropFile],
+        cuts: &[f64],
+        excluded_sections: &[usize],
+    ) -> usize {
+        let total_h: f64 = files.iter().map(|f| f.height as f64).sum();
+        let mut sorted_cuts = cuts.to_vec();
+        sorted_cuts.retain(|c| c.is_finite() && *c > 0.0 && *c < total_h);
+        sorted_cuts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        sorted_cuts.dedup();
+
+        let mut boundaries = vec![0.0f64];
+        boundaries.extend(sorted_cuts);
+        if boundaries.last().copied().unwrap_or(0.0) < total_h {
+            boundaries.push(total_h);
+        }
+
+        let mut count = 0;
+        for (section_idx, pair) in boundaries.windows(2).enumerate() {
+            if excluded_sections.contains(&section_idx) {
+                continue;
+            }
+            if pair[1] <= pair[0] + 1.0 {
+                continue;
+            }
+            let section_h = (pair[1] - pair[0]).round() as u32;
+            if section_h >= 10 {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub fn execute_crop_slices(
+        ffmpeg_bin: &str,
+        files: &[DownloadCropFile],
+        cuts: &[f64],
+        excluded_sections: &[usize],
+        output_dir: &Path,
+    ) -> Result<Vec<CroppedFrame>> {
+        Self::execute_crop_slices_with_callback(ffmpeg_bin, files, cuts, excluded_sections, output_dir, None)
+    }
+
+    pub fn execute_crop_slices_with_callback(
+        ffmpeg_bin: &str,
+        files: &[DownloadCropFile],
+        cuts: &[f64],
+        excluded_sections: &[usize],
+        output_dir: &Path,
+        on_frame_ready: Option<&(dyn Fn(usize, &Path) + Sync + Send)>,
+    ) -> Result<Vec<CroppedFrame>> {
+        use image::GenericImageView;
+        use rayon::prelude::*;
+
+        let resolved_ffmpeg = if ffmpeg_bin == "ffmpeg" || !Path::new(ffmpeg_bin).exists() {
+            let found = crate::ffmpeg_locator::FfmpegLocator::locate_ffmpeg();
+            if found != "ffmpeg" {
+                found
+            } else {
+                ffmpeg_bin.to_string()
+            }
+        } else {
+            ffmpeg_bin.to_string()
+        };
+        let _ffmpeg_bin = resolved_ffmpeg.as_str();
+
+        std::fs::create_dir_all(output_dir)?;
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let total_h: f64 = files.iter().map(|f| f.height as f64).sum();
+        let max_w: u32 = files.iter().map(|f| f.width).max().unwrap_or(FALLBACK_IMAGE_WIDTH);
+
+        let mut sorted_cuts = cuts.to_vec();
+        sorted_cuts.retain(|c| c.is_finite() && *c > 0.0 && *c < total_h);
+        sorted_cuts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        sorted_cuts.dedup();
+        let mut boundaries = vec![0.0f64];
+        boundaries.extend(sorted_cuts);
+        if boundaries.last().copied().unwrap_or(0.0) < total_h {
+            boundaries.push(total_h);
+        }
+
+        #[derive(Clone)]
+        struct FileBand {
+            path: PathBuf,
+            start_y: f64,
+            end_y: f64,
+            width: u32,
+            height: u32,
+        }
+        let mut bands = Vec::with_capacity(files.len());
+        let mut acc_y = 0.0f64;
+        for f in files {
+            let h = f.height as f64;
+            bands.push(FileBand {
+                path: PathBuf::from(&f.path),
+                start_y: acc_y,
+                end_y: acc_y + h,
+                width: f.width,
+                height: f.height,
+            });
+            acc_y += h;
+        }
+
+        if let Ok(entries) = std::fs::read_dir(output_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("frame_") && name.ends_with(".jpg") {
+                        let _ = std::fs::remove_file(&p);
+                    }
+                }
+            }
+        }
+
+        // 1. Decode song song toàn bộ ảnh gốc vào RAM bằng Rayon trên mọi nhân CPU
+        let loaded_images: std::collections::HashMap<PathBuf, Arc<image::DynamicImage>> = files
+            .par_iter()
+            .filter_map(|f| {
+                let p = PathBuf::from(&f.path);
+                match image::open(&p) {
+                    Ok(img) => Some((p, Arc::new(img))),
+                    Err(e) => {
+                        log::warn!("Không thể đọc ảnh {}: {}", f.path, e);
+                        None
+                    }
+                }
+            })
+            .collect();
+
+        struct CropTask {
+            index: usize,
+            out_filename: String,
+            out_path: PathBuf,
+            y_start: f64,
+            y_end: f64,
+            section_h: u32,
+            intersecting_bands: Vec<FileBand>,
+        }
+
+        let mut tasks = Vec::new();
+        let mut frame_idx = 1;
+
+        for (section_idx, pair) in boundaries.windows(2).enumerate() {
+            if excluded_sections.contains(&section_idx) {
+                continue;
+            }
+            let y_start = pair[0];
+            let y_end = pair[1];
+            if y_end <= y_start + 1.0 {
+                continue;
+            }
+
+            let mut intersecting = Vec::new();
+            for band in &bands {
+                if band.end_y <= y_start || band.start_y >= y_end {
+                    continue;
+                }
+                intersecting.push(band.clone());
+            }
+
+            if intersecting.is_empty() {
+                continue;
+            }
+
+            let section_h = (y_end - y_start).round() as u32;
+            if section_h < 10 {
+                continue;
+            }
+
+            let out_filename = format!("frame_{:04}.jpg", frame_idx);
+            let out_path = output_dir.join(&out_filename);
+            tasks.push(CropTask {
+                index: frame_idx,
+                out_filename,
+                out_path,
+                y_start,
+                y_end,
+                section_h,
+                intersecting_bands: intersecting,
+            });
+            frame_idx += 1;
+        }
+
+        // 2. Cắt & Encode JPEG song song đa luồng bằng Rayon cực nhanh
+        let results: Result<Vec<Option<CroppedFrame>>> = tasks
+            .into_par_iter()
+            .map(|task| {
+                let out_frame = if task.intersecting_bands.len() == 1 {
+                    let band = &task.intersecting_bands[0];
+                    let local_top = (task.y_start - band.start_y).max(0.0) as u32;
+                    let local_bottom = (task.y_end - band.start_y).min(band.height as f64) as u32;
+                    let crop_h = local_bottom.saturating_sub(local_top);
+                    let crop_w = band.width;
+
+                    if crop_h < 10 || !band.path.exists() {
+                        return Ok(None);
+                    }
+
+                    let Some(cached_img) = loaded_images.get(&band.path) else {
+                        return Ok(None);
+                    };
+
+                    let cropped_sub = cached_img.crop_imm(0, local_top, crop_w, crop_h);
+                    let rgb_img = cropped_sub.to_rgb8();
+                    rgb_img
+                        .save_with_format(&task.out_path, image::ImageFormat::Jpeg)
+                        .map_err(|e| anyhow!("Lưu ảnh cắt khúc {} thất bại: {}", task.index, e))?;
+
+                    CroppedFrame {
+                        path: task.out_path.clone(),
+                        width: crop_w,
+                        height: crop_h,
+                    }
+                } else {
+                    let target_w = max_w;
+                    let mut stitched_canvas = image::RgbImage::from_pixel(
+                        target_w,
+                        task.section_h,
+                        image::Rgb([255, 255, 255]),
+                    );
+
+                    for band in &task.intersecting_bands {
+                        if !band.path.exists() {
+                            continue;
+                        }
+                        if let Some(src_img) = loaded_images.get(&band.path) {
+                            let (src_w, src_h) = src_img.dimensions();
+                            let overlap_start = task.y_start.max(band.start_y);
+                            let overlap_end = task.y_end.min(band.end_y);
+
+                            let src_local_top = (overlap_start - band.start_y).max(0.0) as u32;
+                            let src_local_bottom = (overlap_end - band.start_y).min(src_h as f64) as u32;
+                            let slice_h = src_local_bottom.saturating_sub(src_local_top);
+
+                            if slice_h == 0 {
+                                continue;
+                            }
+
+                            let canvas_paste_y = (overlap_start - task.y_start).max(0.0) as u32;
+                            let x_offset = (target_w.saturating_sub(src_w)) / 2;
+
+                            let src_rgb = src_img.to_rgb8();
+                            let src_raw = src_rgb.as_raw();
+                            let canvas_raw = stitched_canvas.as_mut();
+
+                            let copy_w = src_w.min(target_w.saturating_sub(x_offset));
+                            for row in 0..slice_h {
+                                let src_y = src_local_top + row;
+                                let dst_y = canvas_paste_y + row;
+                                if dst_y >= task.section_h || src_y >= src_h {
+                                    break;
+                                }
+                                let src_row_start = ((src_y * src_w) as usize) * 3;
+                                let src_row_end = src_row_start + (copy_w as usize) * 3;
+                                let dst_row_start = ((dst_y * target_w + x_offset) as usize) * 3;
+                                let dst_row_end = dst_row_start + (copy_w as usize) * 3;
+
+                                if src_row_end <= src_raw.len() && dst_row_end <= canvas_raw.len() {
+                                    canvas_raw[dst_row_start..dst_row_end]
+                                        .copy_from_slice(&src_raw[src_row_start..src_row_end]);
+                                }
+                            }
+                        }
+                    }
+
+                    stitched_canvas
+                        .save_with_format(&task.out_path, image::ImageFormat::Jpeg)
+                        .map_err(|e| anyhow!("Lưu ảnh ghép khúc {} thất bại: {}", task.index, e))?;
+
+                    CroppedFrame {
+                        path: task.out_path.clone(),
+                        width: target_w,
+                        height: task.section_h,
+                    }
+                };
+
+                use std::io::Write;
+                println!("[MK STUDIO CROP] 📷 Đã tạo & lưu {}", task.out_filename);
+                let _ = std::io::stdout().flush();
+
+                if let Some(cb) = on_frame_ready {
+                    cb(task.index, &task.out_path);
+                }
+
+                Ok(Some(out_frame))
+            })
+            .collect();
+
+        let output_frames = results?
+            .into_iter()
+            .flatten()
+            .collect();
+
+        Ok(output_frames)
+    }
+    pub async fn fetch_chapter_images(
+        &self,
+        url: &str,
+        output_dir: &Path,
+        start_file_index: usize,
+        cookie_header: Option<&str>,
+        allow_url_increment: bool,
+        scraper_tasks: Option<Arc<tokio::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<crate::http_server::ScraperCallbackPayload>>>>>,
+    ) -> Result<(Vec<String>, Option<String>)> {
+        let is_spa_site = url.contains("comix.to") || url.contains("/reader/");
+        let mut image_urls = Vec::new();
+        let mut next_url = None;
+
+        if !is_spa_site {
+            let client = reqwest::Client::builder()
+                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                .pool_max_idle_per_host(64)
+                .tcp_nodelay(true)
+                .build()?;
+            // Gửi kèm Cookie nếu có (site cần đăng nhập như happymh)
+            let mut page_req = client.get(url).header("Referer", url);
+            if let Some(cookie) = cookie_header {
+                page_req = page_req.header("Cookie", cookie);
+            }
+            if let Ok(resp) = page_req.send().await {
+                if resp.status().is_success() {
+                    if let Ok(html) = resp.text().await {
+                        // 1. Parser chuyên biệt cho Manwame / 51manga (dữ liệu mã hóa AES-128-CBC trong biến params)
+                        if url.contains("manwame.com") || url.contains("51manga.com") || html.contains("params = '") || html.contains("params = \"") {
+                            let params_regex = Regex::new(r#"params\s*=\s*['"]([^'"]+)['"]"#)?;
+                            if let Some(cap) = params_regex.captures(&html) {
+                                if let Some(param_val) = cap.get(1) {
+                                    if let Ok(decoded_bytes) = base64::engine::general_purpose::STANDARD.decode(param_val.as_str().trim()) {
+                                        if decoded_bytes.len() > 16 {
+                                            use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+                                            type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
+                                            let iv = &decoded_bytes[0..16];
+                                            let ciphertext = &decoded_bytes[16..];
+                                            
+                                            // Hỗ trợ danh sách key của các trang dùng chung CMS/framework (manwame, 51manga)
+                                            let candidate_keys: [&[u8; 16]; 2] = [
+                                                b"9S8$vJnU2ANeSRoF", // 51manga.com
+                                                b"5V&RoR%Jf@pJPydF", // manwame.com
+                                            ];
+
+                                            for key in candidate_keys {
+                                                if let Ok(decipher) = Aes128CbcDec::new_from_slices(key, iv) {
+                                                    let mut buf = ciphertext.to_vec();
+                                                    if let Ok(decrypted_bytes) = decipher.decrypt_padded_mut::<Pkcs7>(&mut buf) {
+                                                        if let Ok(json_str) = std::str::from_utf8(decrypted_bytes) {
+                                                            if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(json_str) {
+                                                                // Format 1: 51manga (json.images = ["http...", ...])
+                                                                if let Some(img_arr) = json_val["images"].as_array() {
+                                                                    for img_item in img_arr {
+                                                                        if let Some(img_str) = img_item.as_str() {
+                                                                            if !image_urls.contains(&img_str.to_string()) {
+                                                                                image_urls.push(img_str.to_string());
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+
+                                                                // Format 2: Manwame (json.chapter_images + json.images_domain)
+                                                                if image_urls.is_empty() {
+                                                                    let host_opt = json_val["images_domain"]
+                                                                        .as_str()
+                                                                        .or_else(|| json_val["images_hosts"].get(0).and_then(|v| v.as_str()))
+                                                                        .or_else(|| json_val["cdnurl"].as_str())
+                                                                        .unwrap_or("https://s1.gimg.top");
+                                                                    let base64_flag = json_val["images_base64"].as_bool().unwrap_or(false);
+                                                                    
+                                                                    if let Some(arr) = json_val["chapter_images"].as_array() {
+                                                                        for img_item in arr {
+                                                                            if let Some(rel) = img_item.as_str() {
+                                                                                let final_rel = if base64_flag {
+                                                                                    let enc = urlencoding::encode(rel).to_string();
+                                                                                    base64::engine::general_purpose::STANDARD.encode(enc)
+                                                                                } else {
+                                                                                    rel.to_string()
+                                                                                };
+                                                                                let full_url = format!("{}/{}", host_opt.trim_end_matches('/'), final_rel.trim_start_matches('/'));
+                                                                                if !image_urls.contains(&full_url) {
+                                                                                    image_urls.push(full_url);
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+
+                                                                if !image_urls.is_empty() {
+                                                                    break;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2. Parser HTML thông thường (<img> / <amp-img>)
+                        if image_urls.is_empty() {
+                            let img_tag_regex = Regex::new(r#"(?i)<(?:amp-)?img[^>]+(?:data-src|data-original|data-lazy-src|src)=["']([^"']+)["']"#)?;
+                            for cap in img_tag_regex.captures_iter(&html) {
+                                if let Some(src) = cap.get(1) {
+                                    let src_str = src.as_str().trim();
+                                    let lower = src_str.to_lowercase();
+                                    
+                                    // Lọc bỏ icon, avatar, tracking pixel, cover gợi ý ở footer
+                                    if lower.contains("icon") || lower.contains("logo") || lower.contains("avatar") || lower.contains("/cover/") || lower.contains("recommend") {
+                                        continue;
+                                    }
+                                    // Match định dạng ảnh
+                                    if lower.ends_with(".jpg") || lower.ends_with(".png") || lower.ends_with(".webp") || lower.ends_with(".jpeg") || lower.contains(".jpg?") || lower.contains(".webp?") || lower.contains(".png?") {
+                                        let full_img_url = if src_str.starts_with("http") {
+                                            src_str.to_string()
+                                        } else if src_str.starts_with("//") {
+                                            format!("https:{}", src_str)
+                                        } else if src_str.starts_with('/') {
+                                            let parsed = reqwest::Url::parse(url)?;
+                                            format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), src_str)
+                                        } else {
+                                            src_str.to_string()
+                                        };
+                                        if !image_urls.contains(&full_img_url) {
+                                            image_urls.push(full_img_url);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Tìm next_url
+                        let next_id_regex = Regex::new(r#"(?i)<a[^>]+(?:id=["']next-chapter["'][^>]+href=["']([^"']+)["']|href=["']([^"']+)["'][^>]+id=["']next-chapter["'])"#)?;
+                        if let Some(cap) = next_id_regex.captures(&html) {
+                            let matched = cap.get(1).or_else(|| cap.get(2));
+                            if let Some(href) = matched {
+                                let h = href.as_str().trim();
+                                if !h.is_empty() && h != "#" && !h.starts_with("javascript:") {
+                                    next_url = Some(if h.starts_with("http") {
+                                        h.to_string()
+                                    } else if h.starts_with("//") {
+                                        format!("https:{}", h)
+                                    } else if h.starts_with('/') {
+                                        match reqwest::Url::parse(url) {
+                                            Ok(parsed) => format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), h),
+                                            Err(_) => h.to_string(),
+                                        }
+                                    } else {
+                                        h.to_string()
+                                    });
+                                }
+                            }
+                        }
+
+                        if next_url.is_none() {
+                            let next_class_regex = Regex::new(r#"(?i)<div[^>]*class=["'][^"']*(?:next_chapter|next-chapter)[^"']*["'][^>]*>[\s\S]*?<a[^>]+href=["']([^"']+)["']"#)?;
+                            for cap in next_class_regex.captures_iter(&html) {
+                                if let Some(href) = cap.get(1) {
+                                    let h = href.as_str().trim();
+                                    if !h.ends_with("#bottom") && h != url && !h.starts_with("javascript:") {
+                                        next_url = Some(if h.starts_with("http") {
+                                            h.to_string()
+                                        } else if h.starts_with("//") {
+                                            format!("https:{}", h)
+                                        } else if h.starts_with('/') {
+                                            match reqwest::Url::parse(url) {
+                                                Ok(parsed) => format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), h),
+                                                Err(_) => h.to_string(),
+                                            }
+                                        } else {
+                                            h.to_string()
+                                        });
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Quét thẻ a chứa "下一" (Tiếp theo), /book/, /comic/chapter/
+                        if next_url.is_none() {
+                            let next_text_regex = Regex::new(r#"(?i)<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)</a>"#)?;
+                            for cap in next_text_regex.captures_iter(&html) {
+                                if let (Some(href_m), Some(text_m)) = (cap.get(1), cap.get(2)) {
+                                    let h = href_m.as_str().trim();
+                                    let t = text_m.as_str().trim();
+                                    if (t.contains("下一") || t.to_lowercase().contains("next")) && h != url && !h.ends_with("#bottom") && !h.starts_with("javascript:") {
+                                        let full_link = if h.starts_with("http") {
+                                            h.to_string()
+                                        } else if h.starts_with("//") {
+                                            format!("https:{}", h)
+                                        } else if h.starts_with('/') {
+                                            match reqwest::Url::parse(url) {
+                                                Ok(parsed) => format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), h),
+                                                Err(_) => h.to_string(),
+                                            }
+                                        } else {
+                                            h.to_string()
+                                        };
+                                        if full_link != url {
+                                            next_url = Some(full_link);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Fallback quét tổng quát các thẻ a chứa /comic/chapter/ hoặc /book/
+                        if next_url.is_none() {
+                            let link_regex = Regex::new(r#"(?i)<a[^>]+href=["']([^"']+)["']"#)?;
+                            for cap in link_regex.captures_iter(&html) {
+                                if let Some(href) = cap.get(1) {
+                                    let h = href.as_str().trim();
+                                    if (h.contains("/comic/chapter/") || h.contains("/book/")) && h.ends_with(".html") && h != url && !h.ends_with("#bottom") {
+                                        let full_link = if h.starts_with("http") {
+                                            h.to_string()
+                                        } else if h.starts_with("//") {
+                                            format!("https:{}", h)
+                                        } else if h.starts_with('/') {
+                                            match reqwest::Url::parse(url) {
+                                                Ok(parsed) => format!(
+                                                    "{}://{}{}",
+                                                    parsed.scheme(),
+                                                    parsed.host_str().unwrap_or(""),
+                                                    h
+                                                ),
+                                                Err(_) => h.to_string(),
+                                            }
+                                        } else {
+                                            h.to_string()
+                                        };
+                                        if full_link != url {
+                                            next_url = Some(full_link);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback sang Webview2 ẩn nếu không cào được bằng reqwest
+        if image_urls.is_empty() {
+            let app_h_opt = self.app_handle.read().await.clone();
+            let token_opt = self.api_token.read().await.clone();
+            if let (Some(app_h), Some(token), Some(tasks)) = (app_h_opt, token_opt, scraper_tasks) {
+                log::info!("Kích hoạt bộ cào Webview ẩn cho URL: {}", url);
+                if let Ok((wv_images, wv_next)) = scrape_via_hidden_webview(&app_h, url, &token, tasks, 20).await {
+                    image_urls = wv_images;
+                    if wv_next.is_some() {
+                        next_url = wv_next;
+                    }
+                }
+            }
+        }
+
+        if image_urls.is_empty() {
+            return Err(anyhow!("Không tìm thấy ảnh nào từ trang {}", url));
+        }
+
+        // Fallback auto increment link nếu trang không có thẻ a next
+        if next_url.is_none() && allow_url_increment {
+            let num_regex = Regex::new(r"(?i)(?:_|\/|chap(?:ter)?[-_/]?)(\d+)(?:\.html)?$")?;
+            if let Some(cap) = num_regex.captures(url) {
+                if let Some(m) = cap.get(1) {
+                    if let Ok(cur_num) = m.as_str().parse::<u64>() {
+                        let next_num = cur_num + 1;
+                        let old_str = m.as_str();
+                        let new_str = next_num.to_string();
+                        let auto_next = url.replacen(old_str, &new_str, 1);
+                        if auto_next != url {
+                            next_url = Some(auto_next);
+                        }
+                    }
+                }
+            }
+        }
+
+        // TẢI SONG SONG (CONCURRENT DOWNLOAD) VỚI SEMAPHORE GIỚI HẠN 8 LUỒNG
+        tokio::fs::create_dir_all(output_dir).await?;
+        let client_download = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+            .pool_max_idle_per_host(64)
+            .tcp_nodelay(true)
+            .build()?;
+        let client_arc = Arc::new(client_download);
+        let referer = url.to_string();
+        let cookie_arc: Arc<Option<String>> =
+            Arc::new(cookie_header.map(|s| s.to_string()));
+        // Trước đây spawn không giới hạn → hàng trăm connection cùng lúc
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(8));
+        let mut tasks = Vec::new();
+        for (i, img_url) in image_urls.iter().enumerate() {
+            let global_idx = start_file_index + i + 1;
+            let file_ext = if img_url.to_lowercase().contains(".png") {
+                "png"
+            } else if img_url.to_lowercase().contains(".webp") {
+                "webp"
+            } else {
+                "jpg"
+            };
+            let filename = format!("{:04}.{}", global_idx, file_ext);
+            let file_path = output_dir.join(&filename);
+            let c = Arc::clone(&client_arc);
+            let u = img_url.clone();
+            let ref_hdr = referer.clone();
+            let cookie_hdr = Arc::clone(&cookie_arc);
+            let sem = Arc::clone(&semaphore);
+            tasks.push(tokio::spawn(async move {
+                let _permit = sem.acquire_owned().await.ok()?;
+                let mut req = c.get(&u).header("Referer", ref_hdr);
+                if let Some(cookie) = cookie_hdr.as_deref() {
+                    req = req.header("Cookie", cookie);
+                }
+                if let Ok(img_resp) = req.send().await {
+                    if img_resp.status().is_success() {
+                        if let Ok(bytes) = img_resp.bytes().await {
+                            // Chỉ lưu bytes là ảnh thật (JPEG/PNG/WebP) — bỏ trang HTML
+                            // lỗi 403/hotlink mà trước đây bị lưu thành .jpg hỏng
+                            if !bytes.is_empty()
+                                && is_supported_image_bytes(&bytes)
+                                && tokio::fs::write(&file_path, &bytes).await.is_ok()
+                            {
+                                return Some((global_idx, file_path.to_string_lossy().to_string()));
+                            }
+                        }
+                    }
+                }
+                None
+            }));
+        }
+        let mut results = Vec::new();
+        for task in tasks {
+            if let Ok(Some(item)) = task.await {
+                results.push(item);
+            }
+        }
+        results.sort_by_key(|(idx, _)| *idx);
+        let saved_paths = results.into_iter().map(|(_, p)| p).collect();
+        Ok((saved_paths, next_url))
+    }
+    pub fn ensure_jpeg(&self, ffmpeg_bin: &str, input_path: &Path, output_jpeg: &Path) -> Result<()> {
+        if !input_path.exists() {
+            return Err(anyhow!("File ảnh không tồn tại: {:?}", input_path));
+        }
+        let status = Command::new(ffmpeg_bin)
+            .args([
+                "-y", "-i", input_path.to_str().unwrap(),
+                "-q:v", "2", output_jpeg.to_str().unwrap(),
+            ])
+            .status()?;
+        if !status.success() {
+            return Err(anyhow!("Chuyển đổi ảnh sang JPEG thất bại"));
+        }
+        Ok(())
+    }
+    pub fn crop_image(
+        &self,
+        ffmpeg_bin: &str,
+        input_path: &Path,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        output_path: &Path,
+    ) -> Result<()> {
+        let resolved_ffmpeg = if ffmpeg_bin == "ffmpeg" || !Path::new(ffmpeg_bin).exists() {
+            let found = crate::ffmpeg_locator::FfmpegLocator::locate_ffmpeg();
+            if found != "ffmpeg" {
+                found
+            } else {
+                ffmpeg_bin.to_string()
+            }
+        } else {
+            ffmpeg_bin.to_string()
+        };
+        let ffmpeg_bin = resolved_ffmpeg.as_str();
+
+        let crop_filter = format!("crop={}:{}:{}:{}", width, height, x, y);
+        let status = Command::new(ffmpeg_bin)
+            .args([
+                "-y", "-i", input_path.to_str().unwrap(),
+                "-vf", &crop_filter,
+                "-q:v", "2", output_path.to_str().unwrap(),
+            ])
+            .status()?;
+        if !status.success() {
+            return Err(anyhow!("Cắt ảnh thất bại"));
+        }
+        Ok(())
+    }
+    pub async fn download_image(&self, url: &str, output_path: &Path) -> Result<()> {
+        let client = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+            .build()?;
+        let resp = client.get(url).send().await?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("Tải ảnh thất bại HTTP {}", resp.status()));
+        }
+        let bytes = resp.bytes().await?;
+        tokio::fs::write(output_path, &bytes).await?;
+        Ok(())
+    }
+    pub fn get_image_dimensions(ffmpeg_bin: &str, input_path: &Path) -> Result<(u32, u32)> {
+        // Ưu tiên đọc header bằng image crate (nhanh và chính xác)
+        if let Some((w, h)) = probe_image_dimensions(input_path) {
+            return Ok((w, h));
+        }
+        let input = input_path.to_string_lossy().to_string();
+        let output = Command::new(ffmpeg_bin)
+            .args(["-i", input.as_str(), "-f", "null", "-"])
+            .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut width = 0u32;
+        let mut height = 0u32;
+        for line in stderr.lines() {
+            if line.contains("Video:") {
+                if let Some(dim_part) = line.split_whitespace().find(|s| s.contains('x')) {
+                    let dims: Vec<&str> = dim_part.split('x').collect();
+                    if dims.len() == 2 {
+                        if let Ok(w) = dims[0].parse::<u32>() {
+                            width = w;
+                        }
+                        // Trim dấu phẩy cuối ("800x1200,") — ffmpeg in kèm fps đằng sau
+                        if let Ok(h) = dims[1].trim_end_matches(',').parse::<u32>() {
+                            height = h;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        if width == 0 || height == 0 {
+            return Err(anyhow!("Không đọc được kích thước ảnh: {}", input));
+        }
+        Ok((width, height))
+    }
+    pub fn get_image_info(ffmpeg_bin: &str, input_path: &Path) -> Result<ImageInfo> {
+        let output = Command::new(ffmpeg_bin)
+            .args(["-i", input_path.to_str().unwrap()])
+            .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut info = ImageInfo::default();
+        for line in stderr.lines() {
+            if line.contains("Video:") {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                for (i, part) in parts.iter().enumerate() {
+                    if part.contains('x') && i > 0 {
+                        let dims: Vec<&str> = part.split('x').collect();
+                        if dims.len() == 2 {
+                            if let Ok(w) = dims[0].parse::<u32>() {
+                                info.width = w;
+                            }
+                            if let Ok(h) = dims[1].trim_end_matches(',').parse::<u32>() {
+                                info.height = h;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        Ok(info)
+    }
+}
+#[derive(Debug, Default)]
+pub struct ImageInfo {
+    pub width: u32,
+    pub height: u32,
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn test_compute_heuristic_cuts_multiframe() {
+        let files = vec![
+            DownloadCropFile {
+                index: 0,
+                name: "0001.jpg".to_string(),
+                path: "non_existent.jpg".to_string(),
+                asset_url: "/assets/1".to_string(),
+                width: 800,
+                height: 1200,
+            },
+        ];
+
+        let (cuts, confs, reasons, _) = ImageWorkflowService::compute_heuristic_cuts(&files, 1200);
+        assert_eq!(cuts.len(), confs.len());
+        assert_eq!(cuts.len(), reasons.len());
+    }
+    #[test]
+    fn test_merge_excluded_ranges_and_interior_cuts() {
+        // Hai khoảng kề nhau (chênh 2px <= tol 6) gộp thành một
+        let ranges = vec![(100, 150), (152, 200), (500, 600)];
+        let merged = ImageWorkflowService::merge_excluded_ranges(ranges, 6);
+        assert_eq!(merged, vec![(100, 200), (500, 600)]);
+
+        // Dao nằm CHỘT bên trong vùng gộp bị loại; dao biên (ngoài [s,e]) giữ lại
+        let cuts = vec![99usize, 101, 150, 151, 205, 499];
+        let kept: Vec<usize> = cuts
+            .into_iter()
+            .filter(|&c| !merged.iter().any(|&(s, e)| c > s && c < e))
+            .collect();
+        assert_eq!(kept, vec![99, 205, 499]);
+
+        // Khoảng hở lớn hơn tol thì KHÔNG gộp
+        let ranges = vec![(0, 50), (60, 100)];
+        let merged = ImageWorkflowService::merge_excluded_ranges(ranges, 6);
+        assert_eq!(merged, vec![(0, 50), (60, 100)]);
+    }
+    #[tokio::test]
+    async fn test_session_lifecycle() {
+        let svc = ImageWorkflowService::new();
+        let s = svc.get_or_create_session("s1", Some("editor")).await;
+        assert_eq!(s.session_id, "s1");
+        assert_eq!(s.launch_origin, "editor");
+        let updated = svc.update_session("s1", |data| {
+            data.status = "downloaded".to_string();
+            data.stitched_height = 2400;
+        }).await;
+        assert!(updated.is_some());
+        assert_eq!(updated.unwrap().status, "downloaded");
+        let retrieved = svc.get_session("s1").await;
+        assert!(retrieved.is_some());
+        assert_eq!(retrieved.unwrap().stitched_height, 2400);
+    }
+}
+
+

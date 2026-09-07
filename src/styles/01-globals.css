@@ -1,0 +1,155 @@
+
+:root {
+  /* color-scheme: đặt trong tokens.css (:root + [data-theme="light"]) — không set ở đây để tránh ghi đè chế độ sáng */
+
+  /* Shared app token aliases */
+  --mk-accent: var(--accent-primary);
+  --mk-accent-rgb: var(--accent-rgb);
+  --bg-dark-deep: var(--bg-app);
+  --bg-dark-surface: var(--bg-surface);
+  --bg-dark-panel: var(--bg-elevated);
+  --accent-orange: var(--accent-primary);
+  --font-family: var(--font-sans);
+
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  /* Theo token sáng/tối — tránh nền trong suốt (frameless cũ) làm lộ màu Electron cố định */
+  background: var(--bg-app);
+}
+
+html,
+body,
+#root {
+  background: var(--bg-app);
+  margin: 0;
+  min-height: 100vh;
+  overflow: hidden;
+  scroll-behavior: smooth;
+}
+
+* {
+  box-sizing: border-box;
+  scroll-behavior: smooth;
+}
+
+/* Custom Scrollbar — đồng bộ palette MK Studio */
+::-webkit-scrollbar {
+  width: var(--scrollbar-width);
+  height: var(--scrollbar-width);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 10px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+body,
+#root {
+  margin: 0;
+  min-height: 100vh;
+  overflow-x: hidden;
+  animation: fadeIn 0.8s ease-out;
+}
+
+/* Host cho createPortal (Tải ảnh / Cắt) — không tô nền; overlay con có z-index */
+#modal-portal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  pointer-events: none;
+}
+
+#modal-portal:empty {
+  display: none;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+@keyframes pulse-soft {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+/* ========== Unified progress bar ==========
+ * Dùng cho mọi inline progress (download, crop ai, bootstrap, indeterminate).
+ * Bar render-video lớn vẫn giữ <progress> riêng.
+ */
+.mk-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.mk-progress-track {
+  flex: 1 1 auto;
+  position: relative;
+  height: 4px;
+  background: var(--bg-hover);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.mk-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--accent-primary);
+  border-radius: inherit;
+  transition: width 0.4s var(--ease-out);
+}
+
+.mk-progress--indeterminate .mk-progress-fill {
+  width: 35%;
+  animation: mk-progress-indeterminate 1.4s linear infinite;
+}
+
+.mk-progress-label {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+@keyframes mk-progress-indeterminate {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mk-progress--indeterminate .mk-progress-fill {
+    animation-duration: 3s;
+  }
+}
+
+button,
+textarea {
+  font: inherit;
+}
+
+
+/* Spin: dùng chung cho mọi spinner — tránh duplicate keyframe */
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}

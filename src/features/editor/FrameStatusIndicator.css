@@ -1,0 +1,56 @@
+.frame-status-indicator {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 16px;
+  height: 16px;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.frame-status-processing {
+  color: var(--warning);
+}
+
+.frame-status-spinner {
+  animation: spin 1s linear infinite;
+  transform-origin: center;
+}
+
+.frame-status-completed {
+  color: var(--success);
+}
+
+.frame-status-failed {
+  color: var(--error);
+}
+
+/* Integration with frame card */
+.frame-card {
+  position: relative;
+}
+
+.frame-card .frame-status-indicator {
+  /* Positioned in top-right corner of frame text area */
+}
+
+/* Writer confidence dot — color theo token semantic, không hardcode hex */
+.frame-confidence-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.frame-confidence-dot.is-high {
+  background-color: var(--success);
+}
+
+.frame-confidence-dot.is-medium {
+  background-color: var(--warning);
+}
+
+.frame-confidence-dot.is-low {
+  background-color: var(--error);
+}

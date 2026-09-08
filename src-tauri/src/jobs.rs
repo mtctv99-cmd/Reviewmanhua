@@ -7,11 +7,12 @@ use crate::story_brain::StoryBrainService;
 use crate::tts::TtsService;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -849,7 +850,7 @@ impl JobManager {
             })
         };
 
-        // TASK 2: WORKER TTS + CHUNK BUFFER
+        // TASK 2: WORKER TTS + CHUNK BUFFER (song song 4, giữ thứ tự)
         let tts_task = {
             let cancel_flag = cancel_flag.clone();
             let tts_service = self.tts_service.clone();
@@ -863,68 +864,178 @@ impl JobManager {
             let tts_done_signal = tts_done_signal.clone();
 
             tokio::spawn(async move {
+                let semaphore = Arc::new(Semaphore::new(4));
+                let mut join_set: JoinSet<Result<(usize, Scene), anyhow::Error>> = JoinSet::new();
+                let mut pending: BTreeMap<usize, Scene> = BTreeMap::new();
                 let mut first_chunk_scenes: Vec<Scene> = Vec::with_capacity(CHUNK_SIZE);
                 let mut first_chunk_sent = false;
+                let mut narration_done = false;
 
-                while let Some((idx, mut scene)) = narration_rx.recv().await {
-                    if cancel_flag.load(Ordering::SeqCst) {
-                        return Ok::<(), anyhow::Error>(());
+                // Helper đẩy contiguous pending ra queue
+                async fn flush_pending(
+                    pending: &mut BTreeMap<usize, Scene>,
+                    first_chunk_scenes: &mut Vec<Scene>,
+                    first_chunk_sent: &mut bool,
+                    dynamic_queue: &Arc<Mutex<VecDeque<Scene>>>,
+                    dynamic_notify: &Arc<Notify>,
+                ) {
+                    // Lấy run liên tục từ key nhỏ nhất
+                    let run_keys: Vec<usize> = {
+                        let mut keys = Vec::new();
+                        if let Some(&first) = pending.keys().next() {
+                            let mut expected = first;
+                            for &k in pending.keys() {
+                                if k == expected {
+                                    keys.push(k);
+                                    expected += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                        keys
+                    };
+                    for k in run_keys {
+                        if let Some(scene) = pending.remove(&k) {
+                            if !*first_chunk_sent {
+                                first_chunk_scenes.push(scene);
+                                if first_chunk_scenes.len() >= CHUNK_SIZE {
+                                    let mut q = dynamic_queue.lock().await;
+                                    for s in std::mem::take(first_chunk_scenes) {
+                                        q.push_back(s);
+                                    }
+                                    *first_chunk_sent = true;
+                                    dynamic_notify.notify_one();
+                                }
+                            } else {
+                                let mut q = dynamic_queue.lock().await;
+                                q.push_back(scene);
+                                dynamic_notify.notify_one();
+                            }
+                        }
+                    }
+                }
+
+                loop {
+                    tokio::select! {
+                        maybe_item = narration_rx.recv(), if !narration_done => {
+                            match maybe_item {
+                                Some((idx, scene)) => {
+                                    if cancel_flag.load(Ordering::SeqCst) {
+                                        join_set.abort_all();
+                                        return Ok::<(), anyhow::Error>(());
+                                    }
+                                    let needs_tts = force_tts
+                                        || scene.audio_path.is_none()
+                                        || scene.audio_path.as_ref().map(|p| p.is_empty()).unwrap_or(true);
+                                    if !needs_tts {
+                                        // Không cần TTS -> đưa thẳng vào pending để flush theo thứ tự
+                                        pending.insert(idx, scene);
+                                        let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
+                                        emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
+                                        flush_pending(&mut pending, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
+                                    } else {
+                                        if scene.narration_text.trim().is_empty() {
+                                            join_set.abort_all();
+                                            return Err(anyhow::anyhow!("Khung {} chưa có lời dẫn nên không thể tạo giọng đọc", scene.id));
+                                        }
+                                        let permit = semaphore.clone().acquire_owned().await.unwrap();
+                                        let tts_service_clone = tts_service.clone();
+                                        let settings_clone = settings.clone();
+                                        let out_dir_clone = out_dir.clone();
+                                        join_set.spawn(async move {
+                                            let _permit = permit;
+                                            let audio_file = out_dir_clone.join(format!("tts_idx_{:05}_{}.mp3", idx, scene.id));
+                                            tts_service_clone
+                                                .synthesize(&scene.narration_text, &audio_file, &settings_clone, force_tts)
+                                                .await
+                                                .map_err(|e| anyhow::anyhow!("TTS thất bại ở frame {}: {}", scene.id, e))?;
+                                            let mut sc = scene;
+                                            sc.audio_path = Some(audio_file.to_str().unwrap().to_string());
+                                            let ffprobe = &settings_clone.system.hardware.ffprobe_bin;
+                                            if let Ok(dur) = tts_service_clone.get_audio_duration(ffprobe, &audio_file).await {
+                                                sc.duration_sec = dur;
+                                            }
+                                            Ok((idx, sc))
+                                        });
+                                    }
+                                }
+                                None => {
+                                    narration_done = true;
+                                }
+                            }
+                        }
+                        res = join_set.join_next(), if !join_set.is_empty() => {
+                            match res.unwrap() {
+                                Ok(Ok((idx, scene))) => {
+                                    pending.insert(idx, scene);
+                                    let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
+                                    emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
+                                    flush_pending(&mut pending, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
+                                }
+                                Ok(Err(e)) => {
+                                    join_set.abort_all();
+                                    return Err(e);
+                                }
+                                Err(e) => {
+                                    join_set.abort_all();
+                                    return Err(anyhow::anyhow!("TTS join lỗi: {:?}", e));
+                                }
+                            }
+                        }
                     }
 
-                    let needs_tts = force_tts
-                        || scene.audio_path.is_none()
-                        || scene.audio_path.as_ref().map(|p| p.is_empty()).unwrap_or(true);
-
-                    if needs_tts {
-                        if scene.narration_text.trim().is_empty() {
-                            return Err(anyhow::anyhow!(
-                                "Khung {} chưa có lời dẫn nên không thể tạo giọng đọc",
-                                scene.id
-                            ));
+                    // Khi narration xong và không còn TTS đang chạy, flush nốt pending dù chưa đủ CHUNK_SIZE
+                    if narration_done && join_set.is_empty() {
+                        // Flush tất cả pending còn lại theo thứ tự (dù không liên tục — trường hợp fill_missing gaps)
+                        // Với pending đã là BTreeMap, flush theo thứ tự key tăng dần
+                        if !pending.is_empty() {
+                            let keys: Vec<usize> = pending.keys().cloned().collect();
+                            for k in keys {
+                                if let Some(scene) = pending.remove(&k) {
+                                    if !first_chunk_sent {
+                                        first_chunk_scenes.push(scene);
+                                    } else {
+                                        let mut q = dynamic_queue.lock().await;
+                                        q.push_back(scene);
+                                        dynamic_notify.notify_one();
+                                    }
+                                }
+                            }
                         }
-                        let audio_file = out_dir.join(format!("tts_idx_{:05}_{}.mp3", idx, scene.id));
-                        tts_service
-                            .synthesize(&scene.narration_text, &audio_file, &settings, force_tts)
-                            .await
-                            .map_err(|e| anyhow::anyhow!("TTS thất bại ở frame {}: {}", scene.id, e))?;
-
-                        scene.audio_path = Some(audio_file.to_str().unwrap().to_string());
-                        let ffprobe = &settings.system.hardware.ffprobe_bin;
-                        if let Ok(dur) = tts_service.get_audio_duration(ffprobe, &audio_file).await {
-                            scene.duration_sec = dur;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    }
-
-                    let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
-                    emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
-
-                    if !first_chunk_sent {
-                        first_chunk_scenes.push(scene);
-                        if first_chunk_scenes.len() >= CHUNK_SIZE {
-                            // Đủ 20 frames đầu -> Đẩy vào queue làm Chunk 1 để Render chạy ngay!
+                        if !first_chunk_sent && !first_chunk_scenes.is_empty() {
                             let mut q = dynamic_queue.lock().await;
                             for s in std::mem::take(&mut first_chunk_scenes) {
                                 q.push_back(s);
                             }
+                            dynamic_notify.notify_one();
                             first_chunk_sent = true;
+                        }
+                        if pending.is_empty() {
+                            break;
+                        }
+                    }
+
+                    // Nếu narration_done và join_set empty nhưng pending vẫn còn (do gaps), flush nốt
+                    if narration_done && join_set.is_empty() && !pending.is_empty() {
+                        // Đã flush ở trên, nhưng nếu còn do logic first_chunk, thử lại
+                        let keys: Vec<usize> = pending.keys().cloned().collect();
+                        for k in keys {
+                            if let Some(scene) = pending.remove(&k) {
+                                let mut q = dynamic_queue.lock().await;
+                                q.push_back(scene);
+                                dynamic_notify.notify_one();
+                            }
+                        }
+                        if !first_chunk_scenes.is_empty() {
+                            let mut q = dynamic_queue.lock().await;
+                            for s in std::mem::take(&mut first_chunk_scenes) {
+                                q.push_back(s);
+                            }
                             dynamic_notify.notify_one();
                         }
-                    } else {
-                        // Từ sau chunk 1: Đẩy trực tiếp vào dynamic queue để Renderer rảnh lúc nào hốt bấy nhiêu
-                        let mut q = dynamic_queue.lock().await;
-                        q.push_back(scene);
-                        dynamic_notify.notify_one();
+                        break;
                     }
-                }
-
-                // Nếu tổng số frames của project < CHUNK_SIZE (ví dụ 10-15 frames)
-                if !first_chunk_sent && !first_chunk_scenes.is_empty() {
-                    let mut q = dynamic_queue.lock().await;
-                    for s in std::mem::take(&mut first_chunk_scenes) {
-                        q.push_back(s);
-                    }
-                    dynamic_notify.notify_one();
                 }
 
                 tts_done_signal.store(true, Ordering::SeqCst);
@@ -956,55 +1067,64 @@ impl JobManager {
                 let mut rendered_chunks: Vec<(usize, PathBuf)> = Vec::new();
                 let mut current_chunk_idx = 0usize;
                 const MAX_CHUNK_FRAMES: usize = 30;
+                // Song song 2 chunks khi đủ scene, 1 chunk cho project nhỏ
+                let parallel = if total_scenes > 30 { 2 } else { 1 };
+                let semaphore = Arc::new(Semaphore::new(parallel));
+                let mut join_set: JoinSet<Result<(usize, PathBuf, usize, String, PathBuf), anyhow::Error>> = JoinSet::new();
 
                 loop {
                     if cancel_flag.load(Ordering::SeqCst) {
+                        join_set.abort_all();
                         return Ok::<Vec<(usize, PathBuf)>, anyhow::Error>(rendered_chunks);
                     }
 
-                    // Rút scenes từ dynamic queue (tối đa MAX_CHUNK_FRAMES để tránh tràn tham số dòng lệnh OS)
+                    // Thử rút batch mới nếu còn permit
                     let scenes_with_audio: Vec<Scene> = {
                         let mut q = dynamic_queue.lock().await;
-                        let count = q.len().min(MAX_CHUNK_FRAMES);
-                        q.drain(..count).collect()
+                        if join_set.len() >= parallel {
+                            Vec::new()
+                        } else {
+                            let count = q.len().min(MAX_CHUNK_FRAMES);
+                            q.drain(..count).collect()
+                        }
                     };
 
-                    if scenes_with_audio.is_empty() {
-                        if tts_done_signal.load(Ordering::SeqCst) {
-                            // TTS đã xong và queue rỗng -> Hoàn tất render toàn bộ chunks!
-                            break;
+                    if !scenes_with_audio.is_empty() {
+                        let chunk_idx = current_chunk_idx;
+                        current_chunk_idx += 1;
+
+                        let chunk_mp4 = out_dir.join(format!("chunk_{:05}.mp4", chunk_idx));
+                        let manifest_path = out_dir.join(format!("chunk_{:05}.manifest", chunk_idx));
+
+                        let frame_hashes: Vec<String> = scenes_with_audio
+                            .iter()
+                            .map(|sc| {
+                                FrameSync::frame_sync_hash(
+                                    &sc.narration_text,
+                                    std::path::Path::new(&sc.image_path),
+                                    sc.zoom_center[0],
+                                    sc.zoom_center[1],
+                                    sc.base_zoom,
+                                    sc.duration_sec,
+                                    &render_settings_hash,
+                                )
+                            })
+                            .collect();
+                        let c_hash = FrameSync::chunk_sync_hash(&frame_hashes, &render_settings_hash);
+                        let chunk_len = scenes_with_audio.len();
+
+                        if !bypass_cache && FrameSync::is_chunk_valid(&chunk_mp4, &c_hash, &manifest_path) {
+                            log::info!("Chunk {} ({} frames) cached, bỏ qua render lại.", chunk_idx, chunk_len);
+                            let cur_rnd = rnd_ctr.fetch_add(chunk_len, Ordering::SeqCst) + chunk_len;
+                            rendered_chunks.push((chunk_idx, chunk_mp4));
+                            emit_progress(
+                                "render_segments",
+                                format!("Đang dựng video phân đoạn (chunk {} — {}/{} frames)", chunk_idx + 1, cur_rnd, total_scenes),
+                            );
+                            continue;
                         }
-                        // Chờ TTS bắn tiếp scenes mới
-                        dynamic_notify.notified().await;
-                        continue;
-                    }
 
-                    let chunk_idx = current_chunk_idx;
-                    current_chunk_idx += 1;
-
-                    let chunk_mp4 = out_dir.join(format!("chunk_{:05}.mp4", chunk_idx));
-                    let manifest_path = out_dir.join(format!("chunk_{:05}.manifest", chunk_idx));
-
-                    let frame_hashes: Vec<String> = scenes_with_audio
-                        .iter()
-                        .map(|sc| {
-                            FrameSync::frame_sync_hash(
-                                &sc.narration_text,
-                                std::path::Path::new(&sc.image_path),
-                                sc.zoom_center[0],
-                                sc.zoom_center[1],
-                                sc.base_zoom,
-                                sc.duration_sec,
-                                &render_settings_hash,
-                            )
-                        })
-                        .collect();
-                    let c_hash = FrameSync::chunk_sync_hash(&frame_hashes, &render_settings_hash);
-                    let chunk_len = scenes_with_audio.len();
-
-                    if !bypass_cache && FrameSync::is_chunk_valid(&chunk_mp4, &c_hash, &manifest_path) {
-                        log::info!("Chunk {} ({} frames) cached, bỏ qua render lại.", chunk_idx, chunk_len);
-                    } else {
+                        let permit = semaphore.clone().acquire_owned().await.unwrap();
                         let engine = render_engine.clone();
                         let p_settings = proj_settings.clone();
                         let f_bin = ffmpeg.clone();
@@ -1012,34 +1132,77 @@ impl JobManager {
                         let prof_cloned = prof.clone();
                         let extra_cloned = extra.clone();
                         let chunk_mp4_render = chunk_mp4.clone();
+                        let manifest_clone = manifest_path.clone();
+                        let c_hash_clone = c_hash.clone();
                         let root_cloned = root.clone();
                         let scs = scenes_with_audio.clone();
 
-                        tokio::task::spawn_blocking(move || {
-                            engine.render_chunk_single_pass(
-                                &scs,
-                                &p_settings,
-                                &f_bin,
-                                &encoder_cloned,
-                                &prof_cloned,
-                                &extra_cloned,
-                                &chunk_mp4_render,
-                                &root_cloned,
-                            )
-                        })
-                        .await
-                        .map_err(|e| anyhow::anyhow!("Task panic chunk {}: {:?}", chunk_idx, e))??;
-
-                        FrameSync::save_chunk_manifest(&manifest_path, &c_hash);
+                        let chunk_mp4_for_ret = chunk_mp4.clone();
+                        join_set.spawn(async move {
+                            let _permit = permit;
+                            tokio::task::spawn_blocking(move || {
+                                engine.render_chunk_single_pass(
+                                    &scs,
+                                    &p_settings,
+                                    &f_bin,
+                                    &encoder_cloned,
+                                    &prof_cloned,
+                                    &extra_cloned,
+                                    &chunk_mp4_render,
+                                    &root_cloned,
+                                )
+                            })
+                            .await
+                            .map_err(|e| anyhow::anyhow!("Task panic chunk {}: {:?}", chunk_idx, e))??;
+                            FrameSync::save_chunk_manifest(&manifest_clone, &c_hash_clone);
+                            Ok((chunk_idx, chunk_mp4_for_ret, chunk_len, c_hash_clone, manifest_clone))
+                        });
+                        continue;
                     }
 
-                    let cur_rnd = rnd_ctr.fetch_add(chunk_len, Ordering::SeqCst) + chunk_len;
-                    rendered_chunks.push((chunk_idx, chunk_mp4));
+                    // Không có batch mới
+                    if join_set.is_empty() {
+                        if tts_done_signal.load(Ordering::SeqCst) {
+                            let is_empty = { dynamic_queue.lock().await.is_empty() };
+                            if is_empty {
+                                break;
+                            }
+                        }
+                        dynamic_notify.notified().await;
+                        continue;
+                    }
 
-                    emit_progress(
-                        "render_segments",
-                        format!("Đang dựng video phân đoạn (chunk {} — {}/{} frames)", chunk_idx + 1, cur_rnd, total_scenes),
-                    );
+                    // Chờ 1 chunk hoàn tất
+                    if let Some(res) = join_set.join_next().await {
+                        match res {
+                            Ok(Ok((chunk_idx, chunk_mp4, chunk_len, _, _))) => {
+                                let cur_rnd = rnd_ctr.fetch_add(chunk_len, Ordering::SeqCst) + chunk_len;
+                                rendered_chunks.push((chunk_idx, chunk_mp4));
+                                emit_progress(
+                                    "render_segments",
+                                    format!("Đang dựng video phân đoạn (chunk {} — {}/{} frames)", chunk_idx + 1, cur_rnd, total_scenes),
+                                );
+                            }
+                            Ok(Err(e)) => return Err(e),
+                            Err(e) => return Err(anyhow::anyhow!("Join chunk task lỗi: {:?}", e)),
+                        }
+                    }
+                }
+
+                // Đợi nốt các chunk còn lại
+                while let Some(res) = join_set.join_next().await {
+                    match res {
+                        Ok(Ok((chunk_idx, chunk_mp4, chunk_len, _, _))) => {
+                            let cur_rnd = rnd_ctr.fetch_add(chunk_len, Ordering::SeqCst) + chunk_len;
+                            rendered_chunks.push((chunk_idx, chunk_mp4));
+                            emit_progress(
+                                "render_segments",
+                                format!("Đang dựng video phân đoạn (chunk {} — {}/{} frames)", chunk_idx + 1, cur_rnd, total_scenes),
+                            );
+                        }
+                        Ok(Err(e)) => return Err(e),
+                        Err(e) => return Err(anyhow::anyhow!("Join chunk task lỗi: {:?}", e)),
+                    }
                 }
 
                 Ok(rendered_chunks)
@@ -1138,33 +1301,7 @@ impl JobManager {
             return Err(anyhow::anyhow!(err_msg));
         }
 
-        // 4. ÁP DỤNG BGM NẾU CÓ
-        if cancel_flag.load(Ordering::SeqCst) {
-            self.mark_job_cancelled(&job_id, "render.full").await;
-            return Ok(job_id);
-        }
-        let post_input = if !profile.bgm.file_path.is_empty() {
-            let bgm_path = PathBuf::from(&profile.bgm.file_path);
-            let with_bgm_mp4 = output_dir.join("with_bgm.mp4");
-            match self.render_engine.add_bgm(
-                &settings.system.hardware.ffmpeg_bin,
-                &temp_concat_mp4,
-                &bgm_path,
-                profile.bgm.volume,
-                profile.bgm.ducking,
-                &with_bgm_mp4,
-            ) {
-                Ok(_) => with_bgm_mp4,
-                Err(e) => {
-                    log::warn!("Thêm BGM thất bại ({}), xuất video không BGM.", e);
-                    temp_concat_mp4
-                }
-            }
-        } else {
-            temp_concat_mp4
-        };
-
-        // 5. POST-PROCESSING (Logo, Subtitle, Speed, Volume)
+        // 4+5. HẬU KỲ GỘP: BGM + Logo/Speed/Volume/Subtitle — 1 pass duy nhất (tránh double re-encode)
         if cancel_flag.load(Ordering::SeqCst) {
             self.mark_job_cancelled(&job_id, "render.full").await;
             return Ok(job_id);
@@ -1176,7 +1313,7 @@ impl JobManager {
                 "type": "render.full",
                 "status": "running",
                 "progress": 0.96,
-                "message": "Đang xử lý hiệu ứng hậu kỳ (Logo, phụ đề, âm lượng)...",
+                "message": "Đang xử lý hậu kỳ (Logo/BGM/âm lượng)...",
                 "progress_detail": {
                     "phase": "post_processing",
                     "current": total_scenes,
@@ -1188,7 +1325,7 @@ impl JobManager {
         );
         {
             let ffmpeg_bin_cloned = settings.system.hardware.ffmpeg_bin.clone();
-            let post_input_cloned = post_input.clone();
+            let concat_input = temp_concat_mp4.clone();
             let final_mp4_cloned = final_mp4.clone();
             let profile_cloned = profile.clone();
             let out_w = project.settings.out_w;
@@ -1196,15 +1333,15 @@ impl JobManager {
             let engine_arc = self.render_engine.clone();
             let post_res = tokio::task::spawn_blocking(move || {
                 engine_arc
-                    .apply_post_processing(
+                    .apply_post_with_bgm(
                         &ffmpeg_bin_cloned,
-                        &post_input_cloned,
+                        &concat_input,
                         &final_mp4_cloned,
                         &profile_cloned,
                         out_w,
                         out_h,
                     )
-                    .map_err(|e| format!("Lỗi hậu kỳ video (post processing): {}", e))
+                    .map_err(|e| format!("Lỗi hậu kỳ gộp (post+bgm): {}", e))
             })
             .await
             .map_err(|e| anyhow::anyhow!("Task panic post: {:?}", e))?;
@@ -1215,21 +1352,28 @@ impl JobManager {
             }
         }
 
-        // Dọn dẹp file trung gian sau khi thành công
-        if let Ok(entries) = std::fs::read_dir(&output_dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                let is_audio = name.starts_with("tts_") && (name.ends_with(".mp3") || name.ends_with(".meta"));
-                let is_seg = name.starts_with("seg_") && (name.ends_with(".mp4") || name.ends_with(".manifest"));
-                if is_audio || is_seg {
-                    let _ = std::fs::remove_file(entry.path());
+        // Dọn dẹp file trung gian sau khi thành công (blocking I/O -> spawn_blocking)
+        {
+            let output_dir_clone = output_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(entries) = std::fs::read_dir(&output_dir_clone) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let is_audio = name.starts_with("tts_") && (name.ends_with(".mp3") || name.ends_with(".meta"));
+                        let is_seg = name.starts_with("seg_") && (name.ends_with(".mp4") || name.ends_with(".manifest"));
+                        // Giữ chunk_*.mp4 để cache, chỉ xóa seg_/tts_
+                        if is_audio || is_seg {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
                 }
-            }
+                let _ = std::fs::remove_file(output_dir_clone.join("concat_raw.mp4"));
+                let _ = std::fs::remove_file(output_dir_clone.join("with_bgm.mp4"));
+                let _ = std::fs::remove_file(output_dir_clone.join("concat_list.txt"));
+            })
+            .await;
+            log::info!("render.full: đã dọn dẹp audio TTS và video segment tạm sau khi hoàn tất render.");
         }
-        let _ = std::fs::remove_file(output_dir.join("concat_raw.mp4"));
-        let _ = std::fs::remove_file(output_dir.join("with_bgm.mp4"));
-        let _ = std::fs::remove_file(output_dir.join("concat_list.txt"));
-        log::info!("render.full: đã dọn dẹp audio TTS và video segment tạm sau khi hoàn tất render.");
 
         // Terminal
         if cancel_flag.load(Ordering::SeqCst) {

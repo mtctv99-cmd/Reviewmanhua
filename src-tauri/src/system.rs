@@ -97,45 +97,6 @@ impl SystemProbe {
     }
 
     pub fn detect_best_encoder(ffmpeg_bin: &str, preferred: &str) -> String {
-        if preferred != "auto" && Self::encoder_available(ffmpeg_bin, preferred) {
-            return preferred.to_string();
-        }
-
-        let fallback_order = ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"];
-        for enc in &fallback_order {
-            if Self::encoder_available(ffmpeg_bin, enc) {
-                return enc.to_string();
-            }
-        }
-
-        "libx264".to_string()
-    }
-
-    fn encoder_available(ffmpeg_bin: &str, encoder: &str) -> bool {
-        if encoder == "libx264" {
-            return true;
-        }
-
-        if let Ok(status) = Command::new(ffmpeg_bin)
-            .args([
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=s=64x64:d=0.04",
-                "-c:v",
-                encoder,
-                "-f",
-                "null",
-                "-",
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-        {
-            status.success()
-        } else {
-            false
-        }
+        crate::ffmpeg_locator::FfmpegLocator::detect_best_encoder(ffmpeg_bin, preferred)
     }
 }

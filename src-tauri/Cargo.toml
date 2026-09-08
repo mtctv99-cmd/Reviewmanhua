@@ -22,6 +22,8 @@ tokio = { version = "1", features = ["full"] }
 rayon = "1.10"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 wgpu = "24.0"
+pollster = "0.3"
+bytemuck = { version = "1.14", features = ["derive"] }
 reqwest = { version = "0.12", features = ["json", "stream"] }
 regex = "1.11"
 anyhow = "1.0"

@@ -12,6 +12,7 @@ pub mod models;
 pub mod narration;
 pub mod narration_v2;
 pub mod render_engine;
+pub mod gpu_render;
 pub mod settings;
 pub mod static_frame;
 pub mod story_brain;

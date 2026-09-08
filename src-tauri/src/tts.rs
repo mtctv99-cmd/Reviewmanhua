@@ -162,7 +162,7 @@ impl TtsService {
                         let audio_url = format!("{}/api/tts/jobs/{}/audio", base_url, job_id);
 
                         for _ in 0..240 {
-                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                             let mut poll_req = self.client.get(&status_url);
                             if !api_key.is_empty() {
                                 poll_req = poll_req.header("X-API-Key", api_key).header("Authorization", format!("Bearer {}", api_key));

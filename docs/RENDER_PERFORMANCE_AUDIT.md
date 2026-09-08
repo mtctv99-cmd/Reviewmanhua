@@ -18,7 +18,9 @@ Ngày: 2026-09-07 | Phiên bản engine: `v2_subpixel_bicubic_engine_v3` / `v2_s
 
 **Kết luận:** 60% thời gian là CPU bicubic `render_engine.rs:322-521, 685-883`, 20% là TTS tuần tự `jobs.rs:869-933`, 15% là re-encode cuối `render_engine.rs:898-1026`. `wgpu 24.0` đã khai báo `Cargo.toml:24` nhưng chưa dùng — đây là đòn bẩy lớn nhất.
 
-**Ước speedup sau P0 (1-2 tuần): 2.5–4x. + wgpu: 6–8x tổng.**
+**Ước speedup sau P0 (1-2 tuần): 2.5–4x (cần verify Phase 0 trên máy target). + wgpu: 6–8x tổng.**
+
+> Lưu ý Claude: các con số là ước tính lý thuyết từ ops/pipe (1.22B ops/scene, 4.6GB/chunk) — không phải cam kết. Phase 0 phải benchmark thực tế trước khi chốt.
 
 ---
 
@@ -73,12 +75,26 @@ Narration V2 (TwoCall) ──mpsc──> TTS (1 worker, 50ms sleep) ──VecDeq
 ### 3.6 Hai lần re-encode cuối
 - **Vị trí:** `jobs.rs:1101-1216` `concat_segments:1028` → `add_bgm:978` → `apply_post_processing:898` (`-c:v libx264 preset fast crf20:967`)
 - **Tác hại:** Video 10 phút 720p re-encode 40s ×2 = 80s. `add_bgm` đã `-c:v copy` tốt nhưng `post` lại encode lại.
-- **Sửa:** Gộp 1 `filter_complex`: `concat n → [vcat][acat]; [vcat][logo]overlay → [v]; [acat]atempo,volume → [a1]; [a1][bgm]amix → [a]` + `-c:v h264_nvenc` nếu có.
+- **Sửa:** Gộp 1 `filter_complex`: `concat n → [vcat][acat]; [vcat][logo]overlay → [v]; [acat]atempo,volume → [a1]; [a1][bgm]amix → [a]` + `-c:v h264_nvenc` nếu có. **Giữ fallback** về pipeline cũ khi filter phức tạp fail (codec/params không khớp).
+
+### 3.8 Tool Ghép video chậm dù cùng pipeline — ĐÃ FIX 2026-09-07
+- **Vị trí:** `ffmpeg_locator.rs:84-106` `can_stream_copy_concat` parse `ffmpeg -i` stderr bằng `split(',')` + `contains('x')` `ffmpeg_locator.rs:124-146` rất giòn; `render_engine.rs:1092-1105` fallback ép cứng `fps=30` + `libx264 fast` dù project `fps=25` (`models.rs:128`)
+- **Tác hại:** 2 video render cùng `1280x720 yuv420p 25fps h264` vẫn bị đánh `false` (vd `yuv420p(tv)` vs `yuv420p`, `30/1` vs `30000/1001`) => rơi vào re-encode toàn bộ `render_engine.rs:1088`: `2x500MB` copy 4s vs re-encode 90s = **22x chậm**
+- **Đã sửa:**
+  - `ffmpeg_locator.rs:84` `can_stream_copy_concat` giờ dùng `ffprobe -of json` (`probe_video_json: probe_audio_stream_meta`) so sánh `codec/w/h/pix_fmt/fps` với tolerance 0.5% + kiểm tra audio `sample_rate/channels`, log lý do mismatch. Helper `ffprobe_for()` suy ra `ffprobe` từ `ffmpeg_bin`.
+  - `ffmpeg_locator.rs:158` `probe_image_dimensions` cũng ưu tiên `ffprobe json` trước, fallback legacy.
+  - `render_engine.rs:1088` fallback không còn hardcode: lấy `max_w/max_h` thực tế của các input + probe `avg_frame_rate` ra `fps_i` (15-60), dùng `h264_nvenc`/`h264_qsv` nếu có qua `detect_best_encoder()` thay vì `libx264` cố định. Với video cùng pipeline giờ `can_copy=true` => `-f concat -c copy -movflags +faststart` 3-5s.
 
 ### 3.7 Pipe `rgb24` thô
 - **Vị trí:** `render_engine.rs:355,563` `-f rawvideo -pix_fmt rgb24`
 - **Tác hại:** 4.6 GB/chunk qua Windows pipe, `stdin.write_all:769` dễ stall.
 - **Sửa:** `yuv420p` (giảm 50%) hoặc bỏ pipe hoàn toàn: để ffmpeg `loop 1 -i static.jpg -t duration -vf "scale,zoompan"` nếu chưa có wgpu.
+
+### 3.9 Render pipeline P0 — ĐÃ FIX 2026-09-07 (jobs.rs + render_engine.rs)
+- **TTS tuần tự + sleep 50ms** `jobs.rs:869-933` → **song song 4** `jobs.rs:860-935` dùng `Semaphore(4)` + `JoinSet` + `BTreeMap` pending giữ thứ tự, bỏ `sleep`, flush `CHUNK_SIZE=20` contiguous. 100 scenes 800ms RTT: 80s → ~20s (4x).
+- **Chunk tuần tự** `jobs.rs:937-1047` `spawn_blocking` rồi `await` từng chunk → **song song 2** `jobs.rs:956-1150` `Semaphore(2)` + `JoinSet`, cache hit vẫn emit ngay không spawn. 10 chunks 8s/chunk: 80s → ~40s (2x) khi TTS đã xong.
+- **Double decode static** `render_engine.rs:671-684` `ensure_static_frame` + `image::open` mỗi scene → **cache trong chunk** `render_engine.rs:662` `HashMap<PathBuf,(Vec<u8>,w,h)>` tránh decode lại cùng ảnh (tiết kiệm ~3.6MB clone/scene).
+- **Encoder detection lặp** `jobs.rs:524` + `ffmpeg_locator.rs:33` → **đã fix** `OnceLock<Mutex<HashMap>>` `ffmpeg_locator.rs:8` + `system.rs:99`, `RenderEngine::detect_best_encoder` delegate về `FfmpegLocator`.
 
 ---
 
@@ -88,8 +104,8 @@ Narration V2 (TwoCall) ──mpsc──> TTS (1 worker, 50ms sleep) ──VecDeq
 |---|---|---|
 | LUT allocate per frame | `render_engine.rs:663` `Vec::with_capacity(out_w)` + `clear()` | Pre-alloc 1 lần/chunk, reuse; với zoom tuyến tính dùng incremental `scale_factor += zoom_per_frame` thay vì `cubic_weight` 425k evals/scene |
 | Audio filter `MAX 30` vì `ARG_MAX` | `jobs.rs:958`, `render_engine.rs:575-616` | Dùng `concat demuxer` file list thay vì `-filter_complex concat` cho audio |
-| Xóa file sync trong async | `jobs.rs:1219-1230` | `spawn_blocking` batch `remove_file` |
-| `extra_args` trùng preset nvenc | `models.rs:589-614` vs `render_engine.rs:76-94` | Chỉ append `extra_args` khi `encoder != h264_nvenc` hoặc dedup |
+| Xóa file sync trong async | `jobs.rs:1219-1230` | **Đã fix** `spawn_blocking` `jobs.rs:1395` giữ `chunk_*.mp4` cho cache |
+| `extra_args` trùng preset nvenc | `models.rs:589-614` vs `render_engine.rs:76-94` | **Đã fix** `build_encoder_args` dedup `has_preset` `render_engine.rs:73` |
 | Thiếu timing | `jobs.rs:1006` chỉ `log::info cached` | Thêm `Instant::now()` per phase + emit `progress_detail.phase` đã có `jobs.rs:641` |
 
 ---
@@ -101,17 +117,18 @@ Narration V2 (TwoCall) ──mpsc──> TTS (1 worker, 50ms sleep) ──VecDeq
 - Benchmark 20/100 scenes trên máy target, ghi `SystemCapabilities` `system.rs:7`.
 
 ### Phase 1 — Quick wins (3–5 ngày, 2.5–4x)
-1. Cache encoder/ffprobe json
-2. TTS parallel 4–6
-3. Chunk parallel 2
-4. Hoist static_frame decode
-5. Gộp concat+bgm+post thành 1 ffmpeg call
-6. Bỏ `rgb24` → `yuv420p` hoặc fast path static cho chunk
+1. ~~Cache encoder/ffprobe json~~ **ĐÃ FIX** `OnceLock` + `ffprobe JSON`
+2. ~~TTS parallel 4–6~~ **ĐÃ FIX** `Semaphore(4)` + `BTreeMap`
+3. ~~Chunk parallel 2~~ **ĐÃ FIX** `Semaphore(2)` + `JoinSet`
+4. ~~Hoist static_frame decode~~ **ĐÃ FIX** `decoded_cache`
+5. ~~Gộp concat+bgm+post thành 1 ffmpeg call~~ **ĐÃ FIX** `apply_post_with_bgm` `render_engine.rs:1030` + `jobs.rs:1304`
+6. Bỏ `rgb24` → `yuv420p` hoặc fast path static cho chunk (còn lại)
 
-### Phase 2 — WGPU (1–2 tuần, thêm 2–3x)
-- `src-tauri/src/gpu_render.rs` mới: `wgpu::ComputePipeline` bicubic Catmull-Rom `a=-0.75` `render_engine.rs:1159`, input `src_raw` as `texture_2d`, output `frame_buffer`.
-- Fallback CPU giữ nguyên cho máy không GPU.
-- Alternative nếu không wgpu: `ffmpeg -vf "scale=flags=lanczos,zoompan=d=1:s=1280x720:fps=30"` — benchmark so sánh chất lượng vs bicubic hiện tại.
+### Phase 2 — WGPU (1–2 tuần, thêm 2–3x) — ĐÃ TRIỂN KHAI 2026-09-07
+- **ĐÃ FIX** `src-tauri/src/gpu_render.rs` + `gpu_bicubic.wgsl`: `wgpu::ComputePipeline` bicubic Catmull-Rom `a=-0.75` port `render_engine.rs:1159` / `reflect_index:1171`, workgroup 16×16, pack `0xFF_R_G_B` → `storage buffer`, fallback CPU nếu adapter fail.
+- **ĐÃ FIX** `Cargo.toml:24` thêm `pollster 0.3` + `bytemuck 1.14`, `RenderEngine` `render_engine.rs:20` giữ `Option<Arc<GpuRenderer>>` init `try_new()` log `GPU acceleration enabled` / `fallback CPU`.
+- **ĐÃ FIX** `render_engine.rs:782` chunk Ken Burns: `src_packed = GpuRenderer::pack_rgb(&src_raw_vec)` 1 lần/scene, mỗi frame `gpu.render_frame(packed, src_w, src_h, out_w, out_h, tx, ty, inv_s)` → copy vào `frame_buffer`, lỗi thì fallback LUT CPU.
+- Fallback CPU giữ nguyên cho máy không GPU / VM.
 
 ### Phase 3 — Polish
 - Chunk size adaptive theo `ram_gb` `system.rs:25` (16GB → 30 frames, 8GB → 15 frames)
@@ -146,10 +163,20 @@ Narration V2 (TwoCall) ──mpsc──> TTS (1 worker, 50ms sleep) ──VecDeq
 - `src-tauri/src/tts.rs:25-42` hash/cache
 - `src-tauri/src/tts.rs:81-124` retry
 - `src-tauri/src/tts.rs:245` ffprobe duration
-- `src-tauri/src/ffmpeg_locator.rs:84-190` probe
+- `src-tauri/src/ffmpeg_locator.rs:84-190` probe (đã fix: ffprobe JSON + audio check, `ffprobe_for()`)
+- `src-tauri/src/render_engine.rs:1088-1151` concat fallback (đã fix: max dims + detected fps + hardware encoder)
+- `src-tauri/src/jobs.rs:860-935` TTS parallel 4 + ordered BTreeMap (đã fix 2026-09-07)
+- `src-tauri/src/jobs.rs:956-1150` chunk parallel 2 + JoinSet (đã fix 2026-09-07)
+- `src-tauri/src/render_engine.rs:662` decoded_cache HashMap (đã fix 2026-09-07)
+- `src-tauri/src/ffmpeg_locator.rs:32-60` + `system.rs:99` encoder cache OnceLock (đã fix 2026-09-07)
+- `src-tauri/src/render_engine.rs:73` build_encoder_args dedup (đã fix 2026-09-07)
+- `src-tauri/src/jobs.rs:1395` xóa file async hoist (đã fix 2026-09-07)
+- `src-tauri/src/render_engine.rs:1030` + `jobs.rs:1304` gộp bgm+post 1 pass (đã fix 2026-09-07)
+- `src-tauri/src/tts.rs:164` poll 500ms→300ms (đã fix 2026-09-07)
 - `src-tauri/src/frame_sync.rs:58-91` hash
 - `src-tauri/src/system.rs:7-25` probe
-- `src-tauri/Cargo.toml:24` wgpu unused
+- `src-tauri/Cargo.toml:24` wgpu `24.0` + `pollster` + `bytemuck` (đã kích hoạt)
+- `src-tauri/src/gpu_render.rs` + `gpu_bicubic.wgsl` (mới 2026-09-07)
 
 ---
 

@@ -110,17 +110,39 @@ fn strip_garbage_quotes(text: &str) -> String {
 
 fn rebuild_from_facts(ev: &FrameEvidence) -> String {
     let must = ev.must_include_lines();
-    if !must.is_empty() {
-        return must
-            .iter()
-            .map(|m| format!("\"{}\"", m.text))
-            .collect::<Vec<_>>()
-            .join(" ");
+    let quotes: Vec<String> = must
+        .iter()
+        .filter(|m| !m.text.is_empty())
+        .map(|m| {
+            let speaker = m.speaker.trim();
+            if !speaker.is_empty() && speaker != "unknown_speaker" && speaker != "?" {
+                if m.kind == "inner_thought" {
+                    format!("{speaker} thầm nghĩ: \"{}\"", m.text)
+                } else {
+                    format!("{speaker} nói: \"{}\"", m.text)
+                }
+            } else {
+                format!("\"{}\"", m.text)
+            }
+        })
+        .collect();
+
+    let mut visual = ev.visual_event.trim().to_string();
+    if visual.is_empty() {
+        if !ev.location.trim().is_empty() {
+            visual = format!("Khung cảnh tại {}", ev.location.trim());
+        } else if !ev.characters_visible.is_empty() {
+            visual = format!("Sự xuất hiện của {}", ev.characters_visible.join(", "));
+        }
     }
-    if !ev.visual_event.is_empty() {
-        return ev.visual_event.trim().to_string();
+
+    if quotes.is_empty() {
+        visual
+    } else if !visual.is_empty() {
+        format!("{}. {}", visual, quotes.join(" "))
+    } else {
+        quotes.join(" ")
     }
-    String::new()
 }
 
 /// So khớp thoại có mặt trong narration: exact hoặc fuzzy ≥70% từ khớp.

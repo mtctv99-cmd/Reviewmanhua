@@ -117,7 +117,7 @@ export function createDefaultRenderProfile(): RenderProfile {
     audio: { frame_silence_seconds: 0.35, master_volume: 1 },
     animation: {
       auto_zoom_enabled: true,
-      zoom_delta_max: 0.2,
+      zoom_delta_max: 0.08,
       zoom_speed: 1,
     },
     background: {
@@ -135,7 +135,7 @@ export function createDefaultRenderProfile(): RenderProfile {
       margin_px: 16,
       max_width_pct: 12,
     },
-    output: { resolution: "720p", fps: 25, quality_preset: "balanced" },
+    output: { resolution: "720p", fps: 30, quality_preset: "balanced" },
     subtitle: {
       enabled: false,
       font: "",

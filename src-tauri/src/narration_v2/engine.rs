@@ -189,17 +189,43 @@ impl TwoCallNarrationEngine {
         let arc_guidance = analyst_out.arc.to_guidance_lines();
 
         // ── CALL 2: Narrator ──
-        let scripts = self
+        let scripts = match self
             .call_with_retry("narrator", first_fid, || {
                 narrator.write_batch(narrator_targets, &facts, &pack, &arc_guidance, &[])
             })
-            .await?;
-
-        let scripts = if scripts.is_empty() {
-            warn!("v2.engine.narrator_empty → fallback trích thoại trần");
-            fallback_scripts(&facts)
-        } else {
-            scripts
+            .await
+        {
+            Ok(s) => {
+                if s.is_empty() {
+                    warn!("v2.engine.narrator_empty → tự chữa lành trích thoại trần");
+                    fallback_scripts(&facts)
+                } else {
+                    s
+                }
+            }
+            Err(e) => {
+                warn!(
+                    "v2.engine.narrator_all_tiers_failed err={e} → tự chữa lành batch từ facts"
+                );
+                let fallback = fallback_scripts(&facts);
+                // Kiểm tra nghiêm ngặt: TẤT CẢ frame trong batch đều phải có text hợp lệ
+                let all_have_text = batch.iter().all(|f| {
+                    fallback
+                        .get(&f.index)
+                        .map(|t| !t.trim().is_empty())
+                        .unwrap_or(false)
+                });
+                if all_have_text && !fallback.is_empty() {
+                    info!(
+                        "v2.engine.narrator_healed_from_facts batch_size={}",
+                        batch.len()
+                    );
+                    fallback
+                } else {
+                    // Không tự chữa lành đủ 100% frame -> dừng run ngay để đảm bảo không để frame trống
+                    return Err(e);
+                }
+            }
         };
 
         // ── Gate deterministic ──

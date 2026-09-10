@@ -1,3 +1,4 @@
+use crate::process_util;
 use crate::models::{RenderProfile, RenderSettings, Scene};
 use crate::static_frame::ensure_static_frame;
 use anyhow::{anyhow, Context, Result};
@@ -5,7 +6,7 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 struct LutEntryX {
     weights: [f32; 4],
@@ -120,6 +121,8 @@ impl RenderEngine {
 
         let fps = if profile.draft_mode {
             15
+        } else if profile.output.fps > 0 {
+            profile.output.fps
         } else {
             render_settings.fps.max(1)
         };
@@ -229,7 +232,7 @@ impl RenderEngine {
         extra_args: &[String],
         out_mp4: &Path,
     ) -> Result<()> {
-        let mut cmd = Command::new(ffmpeg_bin);
+        let mut cmd = process_util::std_cmd(ffmpeg_bin);
         cmd.args([
             "-y",
             "-loop",
@@ -324,7 +327,7 @@ impl RenderEngine {
         let total_frames = ((total_dur * fps as f32).round() as usize).max(1);
 
         // Chuẩn bị FFmpeg process nhận rawvideo từ stdin
-        let mut cmd = Command::new(ffmpeg_bin);
+        let mut cmd = process_util::std_cmd(ffmpeg_bin);
         cmd.args([
             "-y",
             "-f",
@@ -386,11 +389,13 @@ impl RenderEngine {
         let mut lut_y = Vec::with_capacity(out_h as usize);
 
         for fi in 0..total_frames {
-            let z = if fi < fast_frames && fast_frames > 0 {
+            let z = if base_zoom > 1.001 && fi < fast_frames && fast_frames > 0 {
                 1.0 + (base_zoom - 1.0)
                     * (fi as f32 * fi as f32 * (3.0 * fast_frames as f32 - 2.0 * fi as f32) / n3)
-            } else {
+            } else if base_zoom > 1.001 {
                 base_zoom + zoom_per_frame * (fi - fast_frames) as f32
+            } else {
+                base_zoom + zoom_per_frame * fi as f32
             }
             .min(zoom_cap);
 
@@ -513,6 +518,8 @@ impl RenderEngine {
 
         let fps = if profile.draft_mode {
             15
+        } else if profile.output.fps > 0 {
+            profile.output.fps
         } else {
             render_settings.fps.max(1)
         };
@@ -532,7 +539,7 @@ impl RenderEngine {
         let ffmpeg_bin_resolved = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
 
         // Chuẩn bị lệnh FFmpeg
-        let mut cmd = Command::new(&ffmpeg_bin_resolved);
+        let mut cmd = process_util::std_cmd(&ffmpeg_bin_resolved);
         cmd.args([
             "-y",
             "-f",
@@ -783,11 +790,13 @@ impl RenderEngine {
                 };
 
                 for fi in 0..total_frames {
-                    let z = if fi < fast_frames && fast_frames > 0 {
+                    let z = if base_zoom > 1.001 && fi < fast_frames && fast_frames > 0 {
                         1.0 + (base_zoom - 1.0)
                             * (fi as f32 * fi as f32 * (3.0 * fast_frames as f32 - 2.0 * fi as f32) / n3)
-                    } else {
+                    } else if base_zoom > 1.001 {
                         base_zoom + zoom_per_frame * (fi - fast_frames) as f32
+                    } else {
+                        base_zoom + zoom_per_frame * fi as f32
                     }
                     .min(zoom_cap);
 
@@ -950,7 +959,7 @@ impl RenderEngine {
             return Ok(());
         }
 
-        let mut cmd = Command::new(ffmpeg_bin);
+        let mut cmd = process_util::std_cmd(ffmpeg_bin);
         cmd.args(["-y", "-i", input.to_str().unwrap()]);
 
         if profile.logo.enabled && !profile.logo.file_path.is_empty() {
@@ -1000,7 +1009,7 @@ impl RenderEngine {
             )
         };
 
-        let status = Command::new(ffmpeg_bin)
+        let status = process_util::std_cmd(ffmpeg_bin)
             .args([
                 "-y",
                 "-i",
@@ -1083,7 +1092,7 @@ impl RenderEngine {
                 profile.subtitle.color.trim_start_matches('#'),
                 if profile.subtitle.stroke { 2 } else { 0 }
             );
-            let status = Command::new(ffmpeg_bin)
+            let status = process_util::std_cmd(ffmpeg_bin)
                 .args([
                     "-y", "-i", input.to_str().unwrap(),
                     "-vf", &format!("subtitles='':force_style='{}'", style),
@@ -1147,7 +1156,7 @@ impl RenderEngine {
             final_audio_label = audio_label.clone();
         }
 
-        let mut cmd = Command::new(ffmpeg_bin);
+        let mut cmd = process_util::std_cmd(ffmpeg_bin);
         cmd.args(["-y", "-i", input.to_str().unwrap()]);
         if has_logo {
             cmd.args(["-i", &profile.logo.file_path]);
@@ -1223,7 +1232,7 @@ impl RenderEngine {
             std::fs::write(&list_file, content)?;
 
             // Ghép nhanh không re-encode (-c copy)
-            let output = Command::new(ffmpeg_bin)
+            let output = process_util::std_cmd(ffmpeg_bin)
                 .args([
                     "-y",
                     "-nostdin",
@@ -1274,7 +1283,7 @@ impl RenderEngine {
             // Probe fps từ file đầu (ffprobe JSON) để không ép cứng 30
             {
                 let ffprobe_bin = crate::ffmpeg_locator::FfmpegLocator::locate_ffprobe();
-                if let Ok(out) = std::process::Command::new(&ffprobe_bin)
+                if let Ok(out) = process_util::std_cmd(&ffprobe_bin)
                     .args([
                         "-v", "error",
                         "-select_streams", "v:0",
@@ -1321,7 +1330,7 @@ impl RenderEngine {
             let fps_val = detected_fps.unwrap_or_else(|| "25".to_string());
             log::info!("Fallback concat target: {target_w}x{target_h} @ {fps_val}fps");
 
-            let mut cmd = Command::new(ffmpeg_bin);
+            let mut cmd = process_util::std_cmd(ffmpeg_bin);
             cmd.arg("-y").arg("-nostdin");
 
             let mut filter_complex = String::new();
@@ -1368,7 +1377,7 @@ impl RenderEngine {
             let mut fallback_output = cmd.stdin(Stdio::null()).output().context("Thực thi FFmpeg fallback concat thất bại")?;
             if !fallback_output.status.success() && encoder != "libx264" {
                 log::warn!("Hardware encoder {encoder} thất bại trong fallback concat, thử lại bằng libx264 (CPU)...");
-                let mut cmd_cpu = Command::new(ffmpeg_bin);
+                let mut cmd_cpu = process_util::std_cmd(ffmpeg_bin);
                 cmd_cpu.arg("-y").arg("-nostdin");
                 for p in segments {
                     cmd_cpu.args(["-i", p.to_str().unwrap()]);

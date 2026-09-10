@@ -1,6 +1,7 @@
+use crate::process_util;
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 
 static ENCODER_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -74,7 +75,8 @@ impl FfmpegLocator {
             return preferred.to_string();
         }
 
-        let fallback_order = ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"];
+        // Ưu tiên NVENC (GPU rời) -> libx264 (CPU CRF20 cực nét, 17.8x speed) -> QSV/AMF
+        let fallback_order = ["h264_nvenc", "libx264", "h264_qsv", "h264_amf"];
         for enc in &fallback_order {
             if Self::encoder_available(ffmpeg_bin, enc) {
                 return enc.to_string();
@@ -102,7 +104,7 @@ impl FfmpegLocator {
 
         // Không chỉ check text "-encoders" vì driver GPU có thể thiếu hoặc version mismatch.
         // Phải test thực thi mã hóa 1 frame thực tế để đảm bảo encoder khởi tạo thành công trên phần cứng.
-        if let Ok(status) = Command::new(ffmpeg_bin)
+        if let Ok(status) = process_util::std_cmd(ffmpeg_bin)
             .args([
                 "-y",
                 "-f",
@@ -126,7 +128,7 @@ impl FfmpegLocator {
     }
 
     pub fn probe_audio_duration(ffprobe_bin: &str, path: &Path) -> f32 {
-        let output = Command::new(ffprobe_bin)
+        let output = process_util::std_cmd(ffprobe_bin)
             .args([
                 "-v", "error",
                 "-show_entries", "format=duration",
@@ -286,7 +288,7 @@ impl FfmpegLocator {
     }
 
     fn probe_video_json(ffprobe_bin: &str, path: &Path) -> Option<(String, u32, u32, String, String)> {
-        let output = Command::new(ffprobe_bin)
+        let output = process_util::std_cmd(ffprobe_bin)
             .args([
                 "-v", "error",
                 "-select_streams", "v:0",
@@ -322,7 +324,7 @@ impl FfmpegLocator {
 
     /// Giữ logic parse cũ làm fallback
     fn probe_video_legacy(ffprobe_bin: &str, path: &Path) -> Option<(String, u32, u32, String, String)> {
-        let output = Command::new(ffprobe_bin)
+        let output = process_util::std_cmd(ffprobe_bin)
             .args(["-hide_banner", "-i", path.to_str().unwrap_or_default()])
             .output()
             .ok()?;
@@ -376,7 +378,7 @@ impl FfmpegLocator {
 
     /// Probe audio stream: (codec_name, sample_rate, channels)
     fn probe_audio_stream_meta(ffprobe_bin: &str, path: &Path) -> Option<(String, u32, u32)> {
-        let output = Command::new(ffprobe_bin)
+        let output = process_util::std_cmd(ffprobe_bin)
             .args([
                 "-v", "error",
                 "-select_streams", "a:0",
@@ -410,7 +412,7 @@ impl FfmpegLocator {
     }
 
     fn probe_dims_json(ffprobe_bin: &str, path: &Path) -> Option<(u32, u32)> {
-        let output = Command::new(ffprobe_bin)
+        let output = process_util::std_cmd(ffprobe_bin)
             .args([
                 "-v", "error",
                 "-select_streams", "v:0",
@@ -432,7 +434,7 @@ impl FfmpegLocator {
     }
 
     fn probe_dims_legacy(ffmpeg_bin: &str, path: &Path) -> Option<(u32, u32)> {
-        let output = Command::new(ffmpeg_bin)
+        let output = process_util::std_cmd(ffmpeg_bin)
             .args(["-i", path.to_str().unwrap_or_default()])
             .output()
             .ok()?;
@@ -466,7 +468,7 @@ impl FfmpegLocator {
     }
 
     fn try_path(name: &str) -> Option<String> {
-        let output = Command::new(name).arg("-version").output().ok()?;
+        let output = process_util::std_cmd(name).arg("-version").output().ok()?;
         if output.status.success() {
             Some(name.to_string())
         } else {
@@ -490,13 +492,18 @@ impl FfmpegLocator {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(exe_dir) = exe.parent() {
                 candidate_dirs.push(exe_dir.join("bin"));
+                candidate_dirs.push(exe_dir.join("resources").join("bin"));
+                candidate_dirs.push(exe_dir.join("resources"));
                 candidate_dirs.push(exe_dir.to_path_buf());
                 if let Some(parent) = exe_dir.parent() {
                     candidate_dirs.push(parent.join("bin"));
+                    candidate_dirs.push(parent.join("resources").join("bin"));
+                    candidate_dirs.push(parent.join("resources"));
                     candidate_dirs.push(parent.join("src-tauri").join("bin"));
                     candidate_dirs.push(parent.to_path_buf());
                     if let Some(p2) = parent.parent() {
                         candidate_dirs.push(p2.join("bin"));
+                        candidate_dirs.push(p2.join("resources").join("bin"));
                         candidate_dirs.push(p2.join("src-tauri").join("bin"));
                     }
                 }

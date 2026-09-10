@@ -128,14 +128,9 @@ pub fn is_pure_interjection_or_punctuation(text: &str) -> bool {
         .to_lowercase();
 
     const INTERJECTIONS: &[&str] = &[
-        "ư", "ứ", "ừ", "ự", "a", "á", "à", "ả", "ã", "ạ",
-        "ơ", "ớ", "ờ", "ở", "ỡ", "ợ", "ô", "ố", "ồ", "ổ", "ỗ", "ộ",
-        "hả", "hở", "hử", "hửm", "hừ", "hừm",
-        "haizz", "haiz", "haizzz",
-        "hộc", "hực", "hự", "hức", "khụ", "ặc", "ọc", "ọe",
-        "phì", "phù", "suýt", "chậc", "tặc", "úi", "ối", "ui", "ôi",
-        "á á", "a a", "oa", "oát", "hở hở", "hức hức", "khụ khụ",
-        "hộc hộc", "hộc...", "ư...", "haizz...", "à", "ừm", "um", "ê"
+        "ư", "ứ", "hộc", "hực", "hự", "hức", "khụ", "ặc", "ọc", "ọe",
+        "phì", "phù", "suýt", "haizz", "haiz", "haizzz",
+        "khụ khụ", "hộc hộc", "hộc...", "ư...", "haizz..."
     ];
 
     INTERJECTIONS.contains(&alpha_only.as_str())

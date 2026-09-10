@@ -351,6 +351,37 @@ export function usePipelineJobs({
       renderVideoJobIdRef.current = jobId;
       setActiveJobId(jobId);
       setActiveFrameRefreshJobId(jobId);
+
+      // Nếu chạy mới tạo lại từ Text (forceText: true), xóa ngay text hiển thị trên UI và draft bộ nhớ
+      if (options?.forceText) {
+        clearAllFrameDrafts();
+        const startIdx = options?.startFrameIndex ?? 0;
+        setFrames((current) =>
+          current.map((frame) => {
+            if (frame.index < startIdx) {
+              return frame;
+            }
+            return {
+              ...frame,
+              text: "",
+              pipeline_state: {
+                ...frame.pipeline_state,
+                status: "",
+                stage: "",
+                error: "",
+                caption: "",
+                retrieved_context_count: 0,
+                needs_review: false,
+                narration_text: "",
+                writer_confidence: null,
+                composition_mode: null,
+                tts: undefined,
+              },
+            };
+          }),
+        );
+      }
+
       setStatusText("Đã bắt đầu render.");
     } catch (reason) {
       renderVideoJobIdRef.current = null;
@@ -361,7 +392,7 @@ export function usePipelineJobs({
     } finally {
       setJobLaunchPending(false);
     }
-  }, [frames.length, generatorBusy, jobLaunchPending, setStatusText]);
+  }, [frames.length, generatorBusy, jobLaunchPending, setStatusText, clearAllFrameDrafts, setFrames]);
 
   const handleCancelActiveJob = useCallback(async () => {
     if (!activeJobId) {

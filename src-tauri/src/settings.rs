@@ -336,7 +336,22 @@ impl ProjectManager {
     }
 
     pub fn load_project(&self, path: &Path) -> Result<Project> {
-        let content = fs::read_to_string(path)?;
+        let mut content = fs::read_to_string(path).unwrap_or_default();
+        if content.trim().is_empty() {
+            let bak = path.with_extension("mk.bak");
+            if bak.exists() {
+                if let Ok(bak_content) = fs::read_to_string(&bak) {
+                    if !bak_content.trim().is_empty() {
+                        log::warn!("File dự án chính rỗng, tự động nạp từ file dự phòng: {:?}", bak);
+                        content = bak_content;
+                    }
+                }
+            }
+        }
+        if content.trim().is_empty() {
+            return Err(anyhow!("File dự án rỗng hoặc không đọc được dữ liệu"));
+        }
+
         let p: Project = match serde_json::from_str(&content) {
             Ok(p) => p,
             Err(_) => migrate_v1_project(&content).ok_or_else(|| {
@@ -404,7 +419,22 @@ impl ProjectManager {
             .as_secs();
 
         let json = serde_json::to_string_pretty(proj)?;
-        fs::write(&save_path, json)?;
+        
+        // Ghi an toàn (Atomic Write): ghi vào file .tmp trước
+        let tmp_path = save_path.with_extension("mk.tmp");
+        fs::write(&tmp_path, &json)?;
+
+        // Nếu file hiện tại có dữ liệu (>0 byte), giữ một bản backup .mk.bak
+        if save_path.exists() && fs::metadata(&save_path).map(|m| m.len() > 0).unwrap_or(false) {
+            let bak_path = save_path.with_extension("mk.bak");
+            let _ = fs::copy(&save_path, &bak_path);
+        }
+
+        // Đổi tên file tạm thành file chính (chống mất dữ liệu khi app bị ngắt)
+        if let Err(_) = fs::rename(&tmp_path, &save_path) {
+            let _ = fs::copy(&tmp_path, &save_path);
+            let _ = fs::remove_file(&tmp_path);
+        }
 
         *self.current_path.lock().unwrap() = Some(save_path.clone());
         *self.modified.lock().unwrap() = false;

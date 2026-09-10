@@ -21,6 +21,7 @@ pub mod system;
 pub mod tts;
 pub mod watermark_service;
 pub mod ai_vision_crop_service;
+pub mod process_util;
 
 use ai_client::{AiClientService, GeneratedScene, ScriptGenerationRequest};
 use events::EventHub;

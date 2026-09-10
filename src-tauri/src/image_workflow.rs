@@ -1,3 +1,4 @@
+use crate::process_util;
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use regex::Regex;
@@ -5,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -149,7 +150,7 @@ fn run_ffmpeg_with_timeout(
     args: &[&str],
     timeout: Duration,
 ) -> Result<()> {
-    let mut child = Command::new(ffmpeg_bin)
+    let mut child = process_util::std_cmd(ffmpeg_bin)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -1292,8 +1293,8 @@ impl ImageWorkflowService {
                                     let src_str = src.as_str().trim();
                                     let lower = src_str.to_lowercase();
                                     
-                                    // Lọc bỏ icon, avatar, tracking pixel, cover gợi ý ở footer
-                                    if lower.contains("icon") || lower.contains("logo") || lower.contains("avatar") || lower.contains("/cover/") || lower.contains("recommend") {
+                                    // Lọc bỏ icon, avatar, tracking pixel, cover gợi ý ở footer, QR app
+                                    if lower.contains("icon") || lower.contains("logo") || lower.contains("avatar") || lower.contains("/cover/") || lower.contains("recommend") || lower.contains("qr") || lower.contains("/assets/") {
                                         continue;
                                     }
                                     // Match định dạng ảnh
@@ -1482,10 +1483,11 @@ impl ImageWorkflowService {
         let mut tasks = Vec::new();
         for (i, img_url) in image_urls.iter().enumerate() {
             let global_idx = start_file_index + i + 1;
+            // ponytail: đặt tên tạm theo magic bytes sau download sẽ chuẩn hơn đoán từ URL
+            // (guazimanhua URL đuôi .webp nhưng ruột JPEG). Giữ đoán URL cho đơn giản vì
+            // probe_image_dimensions đọc nội dung thật nên sai đuôi không hỏng render.
             let file_ext = if img_url.to_lowercase().contains(".png") {
                 "png"
-            } else if img_url.to_lowercase().contains(".webp") {
-                "webp"
             } else {
                 "jpg"
             };
@@ -1533,7 +1535,7 @@ impl ImageWorkflowService {
         if !input_path.exists() {
             return Err(anyhow!("File ảnh không tồn tại: {:?}", input_path));
         }
-        let status = Command::new(ffmpeg_bin)
+        let status = process_util::std_cmd(ffmpeg_bin)
             .args([
                 "-y", "-i", input_path.to_str().unwrap(),
                 "-q:v", "2", output_jpeg.to_str().unwrap(),
@@ -1567,7 +1569,7 @@ impl ImageWorkflowService {
         let ffmpeg_bin = resolved_ffmpeg.as_str();
 
         let crop_filter = format!("crop={}:{}:{}:{}", width, height, x, y);
-        let status = Command::new(ffmpeg_bin)
+        let status = process_util::std_cmd(ffmpeg_bin)
             .args([
                 "-y", "-i", input_path.to_str().unwrap(),
                 "-vf", &crop_filter,
@@ -1597,7 +1599,7 @@ impl ImageWorkflowService {
             return Ok((w, h));
         }
         let input = input_path.to_string_lossy().to_string();
-        let output = Command::new(ffmpeg_bin)
+        let output = process_util::std_cmd(ffmpeg_bin)
             .args(["-i", input.as_str(), "-f", "null", "-"])
             .output()?;
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1626,7 +1628,7 @@ impl ImageWorkflowService {
         Ok((width, height))
     }
     pub fn get_image_info(ffmpeg_bin: &str, input_path: &Path) -> Result<ImageInfo> {
-        let output = Command::new(ffmpeg_bin)
+        let output = process_util::std_cmd(ffmpeg_bin)
             .args(["-i", input_path.to_str().unwrap()])
             .output()?;
         let stderr = String::from_utf8_lossy(&output.stderr);

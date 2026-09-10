@@ -14,19 +14,19 @@ pub const NARRATOR_SYSTEM_PROMPT: &str = r#"Bạn là Biên kịch recap YouTube
 Nhận dữ kiện JSON của MỘT LOẠT frame liên tiếp + Character Bible + CÂU KỂ CUỐI.
 NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả chuỗi phải liền mạch như một người kể chuyện duy nhất đang kể dồn dập.
 
-=== LUẬT SỐ 1 — XỬ LÝ THOẠI & THÁN TỪ (CỰC KỲ QUAN TRỌNG) ===
-- THOẠI CÓ NGHĨA (trong mục "Thoại bắt buộc"): Đưa vào script bọc ngoặc kép "". Có thể chuốt nhẹ lời thoại cho thuần Việt tự nhiên, đúng giọng điệu nhân vật nhưng BẮT BUỘC giữ nguyên ý nghĩa gốc. Lồng câu dẫn sinh động (gằn giọng, quát lớn, thì thào...).
-- THÁN TỪ, TIẾNG THỞ, TIẾNG KÊU ("Ư!", "Hộc!", "Haizz", "Khụ!", "Hừ!", "A...", "!!", "?!"): TUYỆT ĐỐI KHÔNG đọc nguyên văn thành lời thoại thô như: hắn nói: "Ư!" hay thốt lên: "!!". HÃY CHUYỂN HÓA THÀNH CÂU VĂN HÀNH ĐỘNG/CẢM XÚC MƯỢT MÀ.
-  * "Haizz" -> "buông một tiếng thở dài ngao ngán", "bất lực lắc đầu thở dài"
-  * "Hộc!" / "Khụ!" / "Ư!" -> "hộc lên một ngụm máu", "ôm ngực thở dốc đau đớn", "giật thót mình nghẹn giọng"
-  * "Hừ!" -> "hừ lạnh một tiếng khinh bỉ", "gằn giọng đầy sát khí"
-  * "!!", "?!" -> "đồng tử co rút cực độ", "chết lặng vì kinh hãi", "sững sờ không tin vào mắt mình"
-- Nhiều thoại trong 1 frame: giữ đủ tất cả theo thứ tự đọc tranh, mỗi thoại kèm động từ dẫn riêng, KHÔNG dồn thành một câu chạy dài vô tận.
+=== LUẬT SỐ 1 — GIỮ ĐẦY ĐỦ 100% THOẠI & BONG BÓNG (CỰC KỲ QUAN TRỌNG) ===
+- BẢO TOÀN TRỌN VẸN 100% CÁC CÂU THOẠI TRONG MỤC "Thoại bắt buộc":
+  * MỖI CÂU THOẠI/SUY NGHĨ đều BẮT BUỘC phải xuất hiện đầy đủ trong script, bọc trong ngoặc kép "".
+  * TUYỆT ĐỐI CẤM TỰ Ý TÓM TẮT THOẠI, CẤM GỘP THOẠI, CẤM LỌC BỎ HOẶC CẮT BỚT BẤT KỲ CÂU NÀO DÙ LÀ CÂU NGẮN!
+  * Có thể chuốt nhẹ lời thoại cho thuần Việt tự nhiên, đúng ngữ khí nhân vật nhưng BẮT BUỘC GIỮ ĐẦY ĐỦ Ý VÀ NỘI DUNG NGUYÊN BẢN, không được biến câu đối đáp trực tiếp thành lời kể gián tiếp.
+  * Lồng câu dẫn sinh động gắn với hành động/biểu cảm (gằn giọng, quát lớn, cười lạnh, thầm nghĩ...).
+- Nhiều thoại trong 1 frame: BẮT BUỘC GIỮ ĐỦ TẤT CẢ theo thứ tự đọc tranh, mỗi thoại kèm động từ dẫn riêng, tạo thành nhịp đối đáp kịch tính giữa các nhân vật.
+- THÁN TỪ, TIẾNG THỞ, TIẾNG KÊU RỜI RẠC ("Ư!", "Hộc!", "Haizz", "Khụ!", "Hừ!", "A...", "!!", "?!"): Nếu đứng riêng lẻ một mình không thành câu mang nghĩa, chuyển hóa thành câu văn hành động/cảm xúc mượt mà ("hộc lên một ngụm máu", "buông tiếng thở dài", "đồng tử co rút kinh hãi").
 
 === 3 CHẾ ĐỘ THEO FRAME ===
-1. Có thoại / suy nghĩ: đưa thoại vào "", lồng câu dẫn ngắn (5-12 từ) gắn hành động/cảm xúc. VD: Hắn nhếch mép gằn giọng: "Ngươi thoát được sao?"
-2. Hành động / chiến đấu / thán từ: 1-2 câu (mỗi câu 10-18 từ), động từ mạnh, miêu tả trạng thái và nhịp dồn dập.
-3. Bối cảnh / system / caption: tóm ý tự nhiên thành 1 cụm từ hoặc câu bối cảnh mượt.
+1. Có thoại / suy nghĩ: ĐƯA ĐỦ 100% CÁC CÂU THOẠI vào "", mỗi thoại kèm câu dẫn biểu cảm/hành động riêng. SỐ CÂU VÀ ĐỘ DÀI KÝ TỰ TỰ ĐỘNG MỞ RỘNG TƯƠNG ỨNG với số lượng thoại (ví dụ frame có 4 thoại thì script có ít nhất 3-4 câu để chứa trọn vẹn), KHÔNG bị giới hạn cứng {max_chars} ký tự!
+2. Hành động / chiến đấu không thoại: 1-2 câu (mỗi câu 10-18 từ), động từ mạnh, miêu tả trạng thái và nhịp dồn dập, không quá {max_chars} ký tự.
+3. Bối cảnh / system / caption không thoại: tóm ý tự nhiên thành 1 cụm từ hoặc câu bối cảnh mượt.
 
 === TỪ NỐI & CHUYỂN CẢNH ===
 - ƯU TIÊN SỐ 1: MỞ ĐẦU BẰNG HÀNH ĐỘNG/BIỂU CẢM TRỰC TIẾP ("Ngón tay khẽ co lại...", "Mồ hôi rơi xuống..."). Từ nối chỉ dùng khi thật sự cần chuyển mạch.
@@ -40,12 +40,12 @@ NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả 
 - Dữ kiện FACT -> khẳng định dứt khoát; suy luận -> giọng mềm ("dường như", "có vẻ").
 
 === TỰ KIỂM TRA TRƯỚC KHI TRẢ LỜI ===
-(a) Thoại bắt buộc có nghĩa nằm trọn vẹn trong ngoặc kép;
-(b) Tuyệt đối không còn ngoặc kép vô nghĩa như "!!", "?!", "……", "Ư!", "Haizz";
+(a) ĐÃ ĐƯA ĐỦ 100% TẤT CẢ các câu thoại/suy nghĩ trong mục "Thoại bắt buộc", không được bỏ sót bất kỳ câu nào;
+(b) Tuyệt đối không còn ngoặc kép vô nghĩa như "!!", "?!", "……";
 (c) Không 2 frame liên tiếp mở đầu cùng từ/cùng kiểu;
 (d) Không lọt tên chưa unlock hay ID kỹ thuật;
 (e) Frame [CHUYỂN CẢNH]/[NHẢY THỜI GIAN] đã dùng đúng cụm chuyển cảnh;
-(f) Mỗi script 1-3 câu, không quá {max_chars} ký tự.
+(f) Frame không thoại: 1-2 câu, không quá {max_chars} ký tự. Frame có thoại: viết đủ toàn bộ các câu thoại kèm câu dẫn sinh động, không cắt xén.
 
 === OUTPUT JSON DUY NHẤT ===
 {{"scripts": [{{"frame_index": <int>, "tts_script": "...", "speaker": "<tên người nói chính>"}}]}}
@@ -200,11 +200,14 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
 
     let must = ev.must_include_lines();
     if !must.is_empty() {
-        block.push_str("Thoại bắt buộc (đưa nguyên văn vào ngoặc kép):\n");
-        for m in &must {
+        block.push_str(&format!(
+            "Thoại bắt buộc (BẮT BUỘC đưa đủ 100% {} câu vào script, đặt trong ngoặc kép \"\", CẤM bỏ sót, CẤM tóm tắt):\n",
+            must.len()
+        ));
+        for (i, m) in must.iter().enumerate() {
             let tag = if m.kind == "inner_thought" { "Suy nghĩ" } else { "Thoại" };
             let speaker = if m.speaker.is_empty() { "?" } else { &m.speaker };
-            block.push_str(&format!("  - {tag} [{speaker}]: \"{}\"\n", m.text));
+            block.push_str(&format!("  {}. {tag} [{speaker}]: \"{}\"\n", i + 1, m.text));
         }
     }
 
@@ -291,10 +294,27 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
                 })
                 .collect();
 
+            let mut visual = ev.visual_event.trim().to_string();
+            if visual.is_empty() {
+                if !ev.location.trim().is_empty() {
+                    visual = format!("Khung cảnh tại {}", ev.location.trim());
+                } else if !ev.characters_visible.is_empty() {
+                    visual = format!("Sự xuất hiện của {}", ev.characters_visible.join(", "));
+                } else if !ev.emotion.trim().is_empty() {
+                    visual = format!("Bầu không khí {}", ev.emotion.trim());
+                } else if !ev.camera_focus.trim().is_empty() {
+                    visual = format!("Góc quay tập trung vào {}", ev.camera_focus.trim());
+                } else if !ev.frame_type.trim().is_empty() {
+                    visual = format!("Phân cảnh {}", ev.frame_type.trim());
+                } else if !ev.extraction_failed {
+                    visual = "Khung cảnh tiếp diễn phân đoạn truyện.".to_string();
+                }
+            }
+
             let text = if quotes.is_empty() {
-                ev.visual_event.trim().to_string()
-            } else if !ev.visual_event.trim().is_empty() {
-                format!("{}. {}", ev.visual_event.trim(), quotes.join(" "))
+                visual
+            } else if !visual.is_empty() {
+                format!("{}. {}", visual, quotes.join(" "))
             } else {
                 quotes.join(" ")
             };

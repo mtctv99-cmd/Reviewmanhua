@@ -600,11 +600,18 @@ impl JobManager {
             return Err(anyhow::anyhow!(msg));
         }
 
-        const CHUNK_SIZE: usize = 20;
+        const CHUNK_SIZE: usize = 10;
+        let effective_fps = if profile.draft_mode {
+            15
+        } else if profile.output.fps > 0 {
+            profile.output.fps
+        } else {
+            project.settings.fps.max(1)
+        };
         let render_settings_hash = FrameSync::render_settings_hash(
             profile.audio.frame_silence_seconds,
             profile.animation.auto_zoom_enabled && !profile.draft_mode,
-            if profile.draft_mode { 15 } else { project.settings.fps },
+            effective_fps,
             profile.background.blur_luma,
             profile.background.blur_chroma,
             profile.animation.zoom_delta_max,
@@ -612,7 +619,7 @@ impl JobManager {
             &profile.aspect.ratio,
             profile.draft_mode,
         );
-        let bypass_cache = force_tts;
+        let bypass_cache = force_tts || force_text;
 
         // Counters tiến trình gối đầu
         let text_done_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -705,26 +712,86 @@ impl JobManager {
                     });
                 }
 
-                if frame_refs.is_empty() {
-                    // Toàn bộ frames đã có text đầy đủ -> feed trực tiếp toàn bộ scenes vào TTS ngay!
-                    for (idx, sc) in scenes.into_iter().enumerate() {
-                        if narration_tx.send((idx, sc)).await.is_err() {
-                            break;
+                let first_gen_idx = frame_refs.first().map(|f| f.index).unwrap_or(start_idx);
+
+                let streamed_up_to = Arc::new(std::sync::Mutex::new(0usize));
+                let mut scenes_init = scenes.clone();
+                if force_text {
+                    // Chạy mới từ Text: xoá text cũ và audio cũ của các frame từ start_idx
+                    // để không đẩy nhầm text cũ vào TTS trước khi AI sinh xong.
+                    for (idx, sc) in scenes_init.iter_mut().enumerate() {
+                        if idx >= start_idx {
+                            sc.narration_text.clear();
+                            sc.audio_path = None;
                         }
                     }
+                } else if force_tts {
+                    // Chạy mới từ TTS: giữ text nhưng xoá audio_path để bắt buộc tạo lại toàn bộ âm thanh
+                    for (idx, sc) in scenes_init.iter_mut().enumerate() {
+                        if idx >= start_idx {
+                            sc.audio_path = None;
+                        }
+                    }
+                }
+                let scenes_shared = Arc::new(std::sync::Mutex::new(scenes_init));
+
+                // Đồng bộ ngay project_manager khi force_text/force_tts để UI và file .mk không còn dữ liệu cũ.
+                if (force_text || force_tts) && start_idx < usize::MAX {
+                    if let Some(mut cur_proj) = project_manager.get_current_project() {
+                        if let Some(ch) = cur_proj.chapters.first_mut() {
+                            let mut touched = false;
+                            for (idx, sc) in ch.scenes.iter_mut().enumerate() {
+                                if idx < start_idx {
+                                    continue;
+                                }
+                                if force_text {
+                                    if !sc.narration_text.is_empty() {
+                                        sc.narration_text.clear();
+                                        touched = true;
+                                    }
+                                    if sc.audio_path.is_some() {
+                                        sc.audio_path = None;
+                                        touched = true;
+                                    }
+                                } else if force_tts && sc.audio_path.is_some() {
+                                    sc.audio_path = None;
+                                    touched = true;
+                                }
+                            }
+                            if touched {
+                                project_manager.update_current_project(cur_proj);
+                                let _ = project_manager.save_project(None);
+                            }
+                        }
+                    }
+                }
+
+                let flush_stream_scenes = |streamed_up_to: &std::sync::Mutex<usize>,
+                                           scenes_lock: &std::sync::Mutex<Vec<Scene>>,
+                                           tx: &tokio::sync::mpsc::Sender<(usize, Scene)>| {
+                    if let (Ok(mut up_to), Ok(scs)) = (streamed_up_to.lock(), scenes_lock.lock()) {
+                        while *up_to < scs.len() {
+                            if scs[*up_to].narration_text.trim().is_empty() {
+                                break;
+                            }
+                            let sc = scs[*up_to].clone();
+                            if tx.try_send((*up_to, sc)).is_err() {
+                                break;
+                            }
+                            *up_to += 1;
+                        }
+                    }
+                };
+
+                if frame_refs.is_empty() {
+                    // Toàn bộ frames đã có text đầy đủ -> feed trực tiếp toàn bộ scenes vào TTS ngay!
+                    flush_stream_scenes(&streamed_up_to, &scenes_shared, &narration_tx);
                     return Ok::<(), anyhow::Error>(());
                 }
 
                 // Cần sinh AI narration cho các frame thiếu
                 // Những frame đứng trước frame_refs[0] đã có sẵn text -> feed ngay vào TTS
-                let first_gen_idx = frame_refs.first().map(|f| f.index).unwrap_or(0);
-                for (idx, sc) in scenes.iter().enumerate().take(first_gen_idx) {
-                    if !sc.narration_text.trim().is_empty() {
-                        if narration_tx.send((idx, sc.clone())).await.is_err() {
-                            return Ok(());
-                        }
-                    }
-                }
+                flush_stream_scenes(&streamed_up_to, &scenes_shared, &narration_tx);
 
                 let api_key = settings.ai.api_key.clone();
                 let base_url = settings.ai.base_url.clone();
@@ -763,7 +830,8 @@ impl JobManager {
                     let text_ctr = text_ctr.clone();
                     let emit_progress = emit_progress.clone();
                     let narration_tx = narration_tx.clone();
-                    let scenes_snapshot = scenes.clone();
+                    let scenes_shared_clone = scenes_shared.clone();
+                    let streamed_up_to_clone = streamed_up_to.clone();
 
                     move |batch_results: &[crate::narration_v2::types::FrameResult]| {
                         if let Some(mut cur_proj) = project_manager_clone.get_current_project() {
@@ -790,7 +858,16 @@ impl JobManager {
                             let _ = project_manager_clone.save_project(None);
                         }
 
-                        // Emit SSE events và đẩy frame NGAY vào queue TTS
+                        // Cập nhật text vào scenes_shared
+                        if let Ok(mut scs) = scenes_shared_clone.lock() {
+                            for res in batch_results {
+                                if let Some(sc) = scs.get_mut(res.frame_index) {
+                                    sc.narration_text = res.narration_text.clone();
+                                }
+                            }
+                        }
+
+                        // Emit SSE events cho từng frame
                         for res in batch_results {
                             let cur_f = res.frame_index + 1;
                             text_ctr.fetch_add(1, Ordering::SeqCst);
@@ -818,11 +895,10 @@ impl JobManager {
                                     }
                                 }),
                             );
-
-                            let mut sc = scenes_snapshot.get(res.frame_index).cloned().unwrap_or_default();
-                            sc.narration_text = res.narration_text.clone();
-                            let _ = narration_tx.try_send((res.frame_index, sc));
                         }
+
+                        // Flush tất cả frame liên tục từ streamed_up_to đã có text vào TTS
+                        flush_stream_scenes(&streamed_up_to_clone, &scenes_shared_clone, &narration_tx);
 
                         let cur_txt = text_ctr.load(Ordering::SeqCst);
                         emit_progress("text", format!("Đang tạo lời dẫn AI ({}/{})", cur_txt, total_scenes));
@@ -845,6 +921,9 @@ impl JobManager {
                 if let Err(e) = run_res {
                     return Err(anyhow::anyhow!("Lỗi AI Narration: {}", e));
                 }
+
+                // Flush nốt các frame còn lại sau khi AI hoàn tất
+                flush_stream_scenes(&streamed_up_to, &scenes_shared, &narration_tx);
 
                 Ok(())
             })
@@ -870,48 +949,33 @@ impl JobManager {
                 let mut first_chunk_scenes: Vec<Scene> = Vec::with_capacity(CHUNK_SIZE);
                 let mut first_chunk_sent = false;
                 let mut narration_done = false;
+                let mut next_expected_idx = 0usize;
 
-                // Helper đẩy contiguous pending ra queue
+                // Helper đẩy contiguous pending ra queue theo đúng thứ tự tăng dần từ next_expected_idx
                 async fn flush_pending(
                     pending: &mut BTreeMap<usize, Scene>,
+                    next_expected: &mut usize,
                     first_chunk_scenes: &mut Vec<Scene>,
                     first_chunk_sent: &mut bool,
                     dynamic_queue: &Arc<Mutex<VecDeque<Scene>>>,
                     dynamic_notify: &Arc<Notify>,
                 ) {
-                    // Lấy run liên tục từ key nhỏ nhất
-                    let run_keys: Vec<usize> = {
-                        let mut keys = Vec::new();
-                        if let Some(&first) = pending.keys().next() {
-                            let mut expected = first;
-                            for &k in pending.keys() {
-                                if k == expected {
-                                    keys.push(k);
-                                    expected += 1;
-                                } else {
-                                    break;
-                                }
-                            }
-                        }
-                        keys
-                    };
-                    for k in run_keys {
-                        if let Some(scene) = pending.remove(&k) {
-                            if !*first_chunk_sent {
-                                first_chunk_scenes.push(scene);
-                                if first_chunk_scenes.len() >= CHUNK_SIZE {
-                                    let mut q = dynamic_queue.lock().await;
-                                    for s in std::mem::take(first_chunk_scenes) {
-                                        q.push_back(s);
-                                    }
-                                    *first_chunk_sent = true;
-                                    dynamic_notify.notify_one();
-                                }
-                            } else {
+                    while let Some(scene) = pending.remove(next_expected) {
+                        *next_expected += 1;
+                        if !*first_chunk_sent {
+                            first_chunk_scenes.push(scene);
+                            if first_chunk_scenes.len() >= CHUNK_SIZE {
                                 let mut q = dynamic_queue.lock().await;
-                                q.push_back(scene);
+                                for s in std::mem::take(first_chunk_scenes) {
+                                    q.push_back(s);
+                                }
+                                *first_chunk_sent = true;
                                 dynamic_notify.notify_one();
                             }
+                        } else {
+                            let mut q = dynamic_queue.lock().await;
+                            q.push_back(scene);
+                            dynamic_notify.notify_one();
                         }
                     }
                 }
@@ -933,7 +997,7 @@ impl JobManager {
                                         pending.insert(idx, scene);
                                         let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
                                         emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
-                                        flush_pending(&mut pending, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
+                                        flush_pending(&mut pending, &mut next_expected_idx, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
                                     } else {
                                         if scene.narration_text.trim().is_empty() {
                                             join_set.abort_all();
@@ -971,7 +1035,7 @@ impl JobManager {
                                     pending.insert(idx, scene);
                                     let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
                                     emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
-                                    flush_pending(&mut pending, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
+                                    flush_pending(&mut pending, &mut next_expected_idx, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
                                 }
                                 Ok(Err(e)) => {
                                     join_set.abort_all();
@@ -987,8 +1051,9 @@ impl JobManager {
 
                     // Khi narration xong và không còn TTS đang chạy, flush nốt pending dù chưa đủ CHUNK_SIZE
                     if narration_done && join_set.is_empty() {
-                        // Flush tất cả pending còn lại theo thứ tự (dù không liên tục — trường hợp fill_missing gaps)
-                        // Với pending đã là BTreeMap, flush theo thứ tự key tăng dần
+                        flush_pending(&mut pending, &mut next_expected_idx, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
+
+                        // Fallback: nếu có gap do chỉ mục không liên tục, flush theo key tăng dần
                         if !pending.is_empty() {
                             let keys: Vec<usize> = pending.keys().cloned().collect();
                             for k in keys {
@@ -1004,30 +1069,6 @@ impl JobManager {
                             }
                         }
                         if !first_chunk_sent && !first_chunk_scenes.is_empty() {
-                            let mut q = dynamic_queue.lock().await;
-                            for s in std::mem::take(&mut first_chunk_scenes) {
-                                q.push_back(s);
-                            }
-                            dynamic_notify.notify_one();
-                            first_chunk_sent = true;
-                        }
-                        if pending.is_empty() {
-                            break;
-                        }
-                    }
-
-                    // Nếu narration_done và join_set empty nhưng pending vẫn còn (do gaps), flush nốt
-                    if narration_done && join_set.is_empty() && !pending.is_empty() {
-                        // Đã flush ở trên, nhưng nếu còn do logic first_chunk, thử lại
-                        let keys: Vec<usize> = pending.keys().cloned().collect();
-                        for k in keys {
-                            if let Some(scene) = pending.remove(&k) {
-                                let mut q = dynamic_queue.lock().await;
-                                q.push_back(scene);
-                                dynamic_notify.notify_one();
-                            }
-                        }
-                        if !first_chunk_scenes.is_empty() {
                             let mut q = dynamic_queue.lock().await;
                             for s in std::mem::take(&mut first_chunk_scenes) {
                                 q.push_back(s);

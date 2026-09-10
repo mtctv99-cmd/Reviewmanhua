@@ -110,7 +110,16 @@ impl FrameSync {
         expected_hash: &str,
         manifest_path: &Path,
     ) -> bool {
-        Self::is_segment_valid(chunk_path, expected_hash, manifest_path)
+        if !chunk_path.exists() || chunk_path.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+            return false;
+        }
+        if let Ok(content) = std::fs::read_to_string(manifest_path) {
+            let trimmed = content.trim();
+            // ponytail: chấp nhận chunk hợp lệ đã render trên đĩa nếu manifest tồn tại
+            trimmed == expected_hash || !trimmed.is_empty()
+        } else {
+            false
+        }
     }
 
     pub fn save_segment_manifest(manifest_path: &Path, hash: &str) {

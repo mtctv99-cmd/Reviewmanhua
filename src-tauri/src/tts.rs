@@ -1,3 +1,4 @@
+use crate::process_util;
 use crate::models::GlobalSettings;
 use anyhow::{anyhow, Result};
 use log::warn;
@@ -16,6 +17,7 @@ impl TtsService {
     pub fn new() -> Self {
         Self {
             client: reqwest::Client::builder()
+                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
                 .timeout(std::time::Duration::from_secs(90))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
@@ -177,6 +179,9 @@ impl TtsService {
                                         }
                                         let dl_resp = dl_req.send().await?;
                                         let bytes = dl_resp.bytes().await?;
+                                        if let Some(parent) = output_path.parent() {
+                                            let _ = tokio::fs::create_dir_all(parent).await;
+                                        }
                                         let mut file = File::create(output_path).await?;
                                         file.write_all(&bytes).await?;
                                         return Ok(());
@@ -212,6 +217,9 @@ impl TtsService {
         }
 
         let bytes = d_resp.bytes().await?;
+        if let Some(parent) = output_path.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
         let mut file = File::create(output_path).await?;
         file.write_all(&bytes).await?;
         Ok(())
@@ -243,7 +251,7 @@ impl TtsService {
     }
 
     pub async fn get_audio_duration(&self, ffprobe_bin: &str, audio_path: &Path) -> Result<f32> {
-        let output = tokio::process::Command::new(ffprobe_bin)
+        let output = process_util::tokio_cmd(ffprobe_bin)
             .args([
                 "-v", "error",
                 "-show_entries", "format=duration",
@@ -268,7 +276,7 @@ impl TtsService {
             return Ok(());
         }
 
-        let status = std::process::Command::new(ffmpeg_bin)
+        let status = process_util::std_cmd(ffmpeg_bin)
             .args([
                 "-y",
                 "-i", audio_path.to_str().unwrap(),

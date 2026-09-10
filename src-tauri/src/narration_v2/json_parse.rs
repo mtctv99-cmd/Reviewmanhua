@@ -8,22 +8,31 @@ pub fn parse_json_object(text: &str) -> Option<Value> {
         return None;
     }
 
+    // 0. Bỏ thẻ <think>...</think> của các model suy luận (DeepSeek-R1 / Gemini Thinking)
+    let clean_text = strip_think_tags(text);
+    let clean_text = clean_text.trim();
+
     // 1. Thử parse trực tiếp
-    if let Ok(val) = serde_json::from_str::<Value>(text) {
+    if let Ok(val) = serde_json::from_str::<Value>(clean_text) {
         if val.is_object() || val.is_array() {
             return Some(val);
         }
     }
 
-    // 2. Bóc markdown fences ```json ... ```
-    let stripped = strip_markdown_fences(text);
+    // 2. Trích xuất chính xác khối bên trong ```json ... ``` (bỏ qua mọi lời dẫn trước/sau fence)
+    if let Some(val) = extract_fenced_json(clean_text) {
+        return Some(val);
+    }
+
+    // 3. Bóc markdown fences
+    let stripped = strip_markdown_fences(clean_text);
     if let Ok(val) = serde_json::from_str::<Value>(&stripped) {
         if val.is_object() || val.is_array() {
             return Some(val);
         }
     }
 
-    // 3. Trích xuất block JSON cân bằng ngoặc với cơ chế tự động sửa lỗi dấu ngoặc kép bên trong chuỗi tiếng Việt (Port từ v1)
+    // 4. Trích xuất block JSON cân bằng ngoặc với cơ chế tự động sửa lỗi dấu ngoặc kép bên trong chuỗi tiếng Việt (Port từ v1)
     if let Some(pos) = stripped.find('{') {
         if let Some(repaired) = extract_balanced_object_with_repair(&stripped, pos) {
             if let Ok(val) = serde_json::from_str::<Value>(&repaired) {
@@ -41,16 +50,45 @@ pub fn parse_json_object(text: &str) -> Option<Value> {
         }
     }
 
-    // 4. Fallback: trích xuất theo vị trí { ... } hoặc [ ... ]
+    // 5. Fallback: trích xuất theo vị trí { ... } hoặc [ ... ]
     if let Some(val) = extract_json_from_text(&stripped) {
         return Some(val);
     }
 
-    // 5. Balanced brace repair
+    // 6. Balanced brace repair
     if let Some(val) = repair_json_braces(&stripped) {
         return Some(val);
     }
 
+    None
+}
+
+fn strip_think_tags(text: &str) -> String {
+    let re = Regex::new(r"(?s)<think>.*?</think>").unwrap();
+    re.replace_all(text, "").to_string()
+}
+
+fn extract_fenced_json(text: &str) -> Option<Value> {
+    let re = Regex::new(r"(?s)```(?:json)?\s*([\s\S]*?)\s*```").ok()?;
+    for cap in re.captures_iter(text) {
+        if let Some(m) = cap.get(1) {
+            let inner = m.as_str().trim();
+            if let Ok(val) = serde_json::from_str::<Value>(inner) {
+                if val.is_object() || val.is_array() {
+                    return Some(val);
+                }
+            }
+            if let Some(pos) = inner.find('{') {
+                if let Some(repaired) = extract_balanced_object_with_repair(inner, pos) {
+                    if let Ok(val) = serde_json::from_str::<Value>(&repaired) {
+                        if val.is_object() || val.is_array() {
+                            return Some(val);
+                        }
+                    }
+                }
+            }
+        }
+    }
     None
 }
 

@@ -964,12 +964,15 @@ async fn render_full(
         .unwrap_or_else(|| state.settings_manager.get_render_profile());
 
     // Xác định đường dẫn thư mục xuất video và file mp4
+    // Cách ly cache chunk/tts theo safe_title của từng project để tránh ghi đè lẫn nhau khi nhiều .mk chung 1 folder
     let (output_dir, final_mp4) = if let Some(p_path) = state.project_manager.get_current_path() {
         let p_dir = p_path.parent().unwrap_or(&p_path).to_path_buf();
-        let out_dir = p_dir.join("render");
+        let render_root = p_dir.join("render");
         let safe_title = proj.title.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
-        let mp4_name = format!("{}.mp4", if safe_title.trim().is_empty() { "render" } else { &safe_title });
-        (out_dir.clone(), out_dir.join(mp4_name))
+        let safe_title = if safe_title.trim().is_empty() { "render".to_string() } else { safe_title };
+        let final_mp4 = render_root.join(format!("{}.mp4", &safe_title));
+        let chunk_cache_dir = render_root.join(&safe_title);
+        (chunk_cache_dir, final_mp4)
     } else {
         let default_dir = std::env::temp_dir().join("mk_render");
         (default_dir.clone(), default_dir.join("render.mp4"))

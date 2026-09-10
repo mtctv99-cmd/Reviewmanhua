@@ -18,12 +18,12 @@ export function AnimationTab({ store }: TabProps) {
       </Field>
       <Field
         label="Mức zoom tối đa"
-        hint="Tỷ lệ phóng to tối đa trong suốt thời gian hiển thị khung (0% đến 100%)."
+        hint="Tỷ lệ phóng to tối đa trong suốt thời gian hiển thị khung (0% đến 25%). Khuyên dùng 8%."
       >
         <Slider
           value={animation.zoom_delta_max}
           min={0}
-          max={1.0}
+          max={1}
           step={0.01}
           disabled={!enabled}
           onChange={(next) => store.setAnimationField("zoom_delta_max", next)}

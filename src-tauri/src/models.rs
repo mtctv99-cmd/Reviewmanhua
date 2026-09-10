@@ -125,7 +125,7 @@ impl Default for RenderSettings {
         Self {
             out_w: 1280,
             out_h: 720,
-            fps: 25,
+            fps: 30,
             aspect_ratio: "16:9".to_string(),
             zoom_delta_max: 0.08,
             zoom_speed: 1.0,
@@ -419,7 +419,7 @@ pub struct NarrationEngineV2 {
 impl Default for NarrationEngineV2 {
     fn default() -> Self {
         Self {
-            batch_size: 5,
+            batch_size: 3,
             analyst_timeout_secs: 180,
             narrator_timeout_secs: 120,
             max_script_chars: 180,
@@ -781,7 +781,7 @@ impl Default for OutputProfile {
     fn default() -> Self {
         Self {
             resolution: "720p".to_string(),
-            fps: 25,
+            fps: 30,
             quality_preset: "balanced".to_string(),
         }
     }

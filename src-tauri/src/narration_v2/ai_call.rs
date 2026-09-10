@@ -165,27 +165,40 @@ pub async fn chat_single(
         "messages": messages.iter().map(|m| m.to_json()).collect::<Vec<_>>(),
         "temperature": 0.7,
         "stream": false,
+        "response_format": { "type": "json_object" },
     });
 
     if let Some(tokens) = max_tokens {
         body["max_tokens"] = serde_json::json!(tokens);
     }
 
-    let mut req_builder = client
-        .post(&url)
-        .timeout(timeout)
-        .json(&body);
+    let make_req = |b: &serde_json::Value| {
+        let mut req = client.post(&url).timeout(timeout).json(b);
+        if !api_key.trim().is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", api_key.trim()));
+        }
+        req
+    };
 
-    if !api_key.trim().is_empty() {
-        req_builder = req_builder.header("Authorization", format!("Bearer {}", api_key.trim()));
-    }
+    let mut resp = make_req(&body).send().await?;
 
-    let resp = req_builder.send().await?;
-
-    let status = resp.status();
+    let mut status = resp.status();
     if !status.is_success() {
         let err_text = resp.text().await.unwrap_or_default();
-        return Err(anyhow!("API error {}: {}", status, truncate_err(&err_text)));
+        // Fallback nếu provider cũ không hỗ trợ tham số response_format
+        if err_text.contains("response_format") || err_text.contains("json_object") {
+            if let Some(map) = body.as_object_mut() {
+                map.remove("response_format");
+            }
+            resp = make_req(&body).send().await?;
+            status = resp.status();
+            if !status.is_success() {
+                let err2 = resp.text().await.unwrap_or_default();
+                return Err(anyhow!("API error {}: {}", status, truncate_err(&err2)));
+            }
+        } else {
+            return Err(anyhow!("API error {}: {}", status, truncate_err(&err_text)));
+        }
     }
 
     let resp_bytes = resp

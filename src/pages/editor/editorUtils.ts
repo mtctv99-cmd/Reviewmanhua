@@ -72,7 +72,7 @@ export const EMPTY_AI_SETTINGS: AISettings = {
     crop_model: "",
   },
   narration_engine_v2: {
-    batch_size: 5,
+    batch_size: 3,
     analyst_timeout_secs: 180,
     narrator_timeout_secs: 120,
     max_script_chars: 180,

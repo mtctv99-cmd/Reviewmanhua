@@ -8,7 +8,8 @@ use super::context_pack::ContextPack;
 use super::json_parse::parse_json_object;
 use super::router::{chat_complete_tiered_with_validator, TierTarget};
 use super::types::{
-    scrub_foreign_script, AnalystOutput, ArcPlan, FrameEvidence, FrameRef, OcrItem,
+    has_foreign_script, scrub_foreign_script, AnalystOutput, ArcPlan, FrameEvidence, FrameRef,
+    OcrItem,
 };
 
 pub const ANALYST_SYSTEM_PROMPT: &str = r#"Bạn là Scene Analyst — mắt phân tích ảnh + kiến trúc sư phân cảnh cho video recap truyện tranh manhwa/webtoon phong cách YouTube triệu view.
@@ -24,14 +25,17 @@ NHIỆM VỤ DUY NHẤT: xuất JSON thuần gồm dữ kiện khách quan từn
    - importance, scene_tension, confidence: số thực 0.0-1.0
 3. characters: CHỈ con người/á nhân nhìn thấy. BẮT BUỘC đối chiếu kỹ ĐẶC ĐIỂM NHẬN DẠNG (tóc, trang phục, vũ khí, vết sẹo...) trong Character Bible để gán đúng tên.
    TUYỆT ĐỐI KHÔNG dùng person_A, person_B nếu đặc điểm khớp với nhân vật trong Bible.
-4. ocr: Trích ĐỦ 100% CHỮ HIỆN DIỆN TRÊN TRANG — mọi bong bóng thoại, suy nghĩ, caption,
-   bảng system, SFX. TUYỆT ĐỐI KHÔNG bỏ sót bất kỳ câu nào. Mỗi mục:
-   {text: NỘI DUNG GỐC giữ nguyên Trung/Anh/Việt,
+4. ocr: Trích xuất ĐẦY ĐỦ 100% MỌI BONG BÓNG THOẠI VÀ SUY NGHĨ trên trang tranh — TUYỆT ĐỐI KHÔNG ĐƯỢC BỎ SÓT BẤT KỲ BONG BÓNG NÀO, dù là câu ngắn, câu hỏi, lời đáp hay tiếng quát.
+   Quét kỹ toàn bộ ảnh từ trên xuống dưới theo thứ tự đọc tranh của từng ô. Mỗi mục:
+   {translated_vi: DỊCH THẲNG SANG TIẾNG VIỆT ĐẦY ĐỦ, CHUẨN XÁC, TỰ NHIÊN (KHÔNG cần chép lại chữ Hán/Trung để tối ưu tốc độ),
     type: dialogue|inner_thought|narration|system|sound_effect|irrelevant,
-    speaker_id: tên nhân vật Bible hoặc person_X hoặc narrator/system,
-    translated_vi: bản dịch tiếng Việt sát nghĩa, tự nhiên}
-   - dialogue + inner_thought: CHỈ dành cho câu thoại/suy nghĩ HOÀN CHỈNH mang nội dung ngữ nghĩa. Dịch chuẩn nghĩa, tự nhiên sang tiếng Việt và soi kỹ đuôi bóng thoại/suy nghĩ để xác định CHÍNH XÁC người nói (CẤM gán nhầm thoại của địch cho main hoặc giữa các nhân vật với nhau!).
-   - Tiếng kêu, tiếng thở, thán từ (hộc, hực, ư, á, haizz, hừ, khụ...), ký hiệu cảm thán (!, !!, ?!, ...), SFX, watermark -> BẮT BUỘC gán type: sound_effect hoặc irrelevant để Writer chuyển hóa thành hành động, CẤM gán dialogue.
+    speaker_id: tên nhân vật Bible hoặc person_X hoặc narrator/system}
+   - dialogue: GÁN CHO TẤT CẢ các bong bóng lời nói của nhân vật (kể cả câu ngắn 1-2 từ, lời quát, thầm thì, hỏi đáp, thốt lên). Dịch chuẩn nghĩa, đầy đủ câu chữ, soi kỹ đuôi bóng thoại để xác định CHÍNH XÁC người nói (CẤM gán nhầm thoại của địch cho main hoặc giữa các nhân vật với nhau!).
+   - inner_thought: GÁN CHO TẤT CẢ các bong bóng suy nghĩ/độc thoại nội tâm (hình đám mây hoặc viền nét đứt).
+   - narration/system: GÁN CHO ô chữ dẫn truyện, bảng hệ thống, khung trạng thái.
+   - sound_effect: CHỈ dành cho chữ tượng thanh vẽ tay ngoài trời/hiệu ứng đòn đánh (ầm, rầm, keng, vút...).
+   - irrelevant: CHỈ dành cho watermark, số trang, link web, tên nhóm dịch.
+   * NGUYÊN TẮC BẮT BUỘC: Đã là bong bóng chữ (speech bubble) thì 100% PHẢI LÀ dialogue hoặc inner_thought, TUYỆT ĐỐI CẤM gán sang sound_effect hay irrelevant làm mất thoại!
 5. scene_transition — liên kết khung để Writer chọn từ nối/chuyển cảnh:
    - "" : liền mạch cùng cảnh với frame trước
    - "scene_break": ĐỔI HẲN bối cảnh/nhóm nhân vật (cắt sang nơi khác, nhân vật khác)
@@ -48,7 +52,7 @@ Vết nứt trên mặt nạ/giáp/vũ khí là hư hại trang bị — KHÔNG 
      "emotion": "", "camera_focus": "", "importance": 0.5, "scene_tension": 0.5,
      "confidence": 0.8, "scene_transition": "",
      "characters": [{"id": "", "name": "", "confidence": 0.9}],
-     "ocr": [{"text": "", "type": "dialogue", "speaker_id": "", "translated_vi": ""}]}
+     "ocr": [{"translated_vi": "", "type": "dialogue", "speaker_id": ""}]}
   ],
   "arc": {"scene_goal": "", "narrative_hook": "", "climax_target": "", "foreshadowing": [""]}
 }
@@ -275,13 +279,31 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
                 continue;
             };
 
+            let translated_vi = obj
+                .get("translated_vi")
+                .or_else(|| obj.get("vi"))
+                .or_else(|| obj.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+
             let text = obj
                 .get("text")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            if text.is_empty() {
+
+            let (text, translated_vi) = if text.is_empty() && !translated_vi.is_empty() {
+                (translated_vi.clone(), translated_vi)
+            } else if translated_vi.is_empty() && !text.is_empty() {
+                (text.clone(), text)
+            } else {
+                (text, translated_vi)
+            };
+
+            if text.is_empty() && translated_vi.is_empty() {
                 continue;
             }
 
@@ -301,13 +323,7 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
                     .unwrap_or("unknown_speaker")
                     .trim()
                     .to_string(),
-                translated_vi: obj
-                    .get("translated_vi")
-                    .or_else(|| obj.get("vi"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string(),
+                translated_vi,
             });
         }
     }
@@ -339,13 +355,31 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
             visual_event = format!("Bầu không khí {emotion}");
         } else if !characters_visible.is_empty() {
             visual_event = format!("Sự xuất hiện của {}", characters_visible.join(", "));
+        } else {
+            let ocr_summary: Vec<String> = ocr_typed
+                .iter()
+                .filter(|o| !o.preferred_text().is_empty() && !has_foreign_script(o.preferred_text()))
+                .map(|o| o.preferred_text().to_string())
+                .collect();
+            if !ocr_summary.is_empty() {
+                visual_event = format!("Diễn biến: {}", ocr_summary.join("; "));
+            } else {
+                let camera = scrub_foreign_script(&str_field(&["camera_focus"]));
+                if !camera.is_empty() {
+                    visual_event = format!("Góc nhìn tập trung vào {camera}");
+                } else {
+                    let ftype = str_field(&["frame_type"]);
+                    if !ftype.is_empty() {
+                        visual_event = format!("Phân cảnh {ftype}");
+                    } else {
+                        visual_event = "Khung cảnh tiếp diễn phân đoạn truyện.".to_string();
+                    }
+                }
+            }
         }
     }
 
-    let extraction_failed = raw.is_null()
-        || (visual_event.is_empty()
-            && ocr_typed.iter().all(|o| !o.is_must_include())
-            && characters_visible.is_empty());
+    let extraction_failed = raw.is_null() || visual_event.is_empty();
 
     FrameEvidence {
         frame_index: raw

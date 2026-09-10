@@ -774,6 +774,7 @@ Return ONLY valid JSON.";
             let req_body = serde_json::json!({
                 "model": model_name,
                 "temperature": 0.05,
+                "stream": false,
                 "messages": [
                     {
                         "role": "system",

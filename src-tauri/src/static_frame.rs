@@ -123,7 +123,15 @@ pub fn render_static_frame(
     overlay(&mut bg_canvas, &fg_img, offset_x, offset_y);
 
     let rgb_img = bg_canvas.to_rgb8();
-    rgb_img.save_with_format(dst_path, image::ImageFormat::Jpeg)?;
+    let file = std::fs::File::create(dst_path)?;
+    let mut writer = std::io::BufWriter::new(file);
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 95);
+    encoder.encode(
+        rgb_img.as_raw(),
+        rgb_img.width(),
+        rgb_img.height(),
+        image::ExtendedColorType::Rgb8,
+    )?;
 
     Ok(())
 }

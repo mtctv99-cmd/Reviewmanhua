@@ -347,6 +347,8 @@ export function EditorWorkspacePage({
 
   async function handleToolAction(toolId: string) {
     console.log("EditorWorkspacePage: Tool clicked:", toolId);
+    // Khi mở công cụ khác, tự động thu nhỏ popup render xuống góc để người dùng thao tác thoải mái
+    window.dispatchEvent(new CustomEvent("mk-studio:minimize-render-modal"));
     if (toolId === "download-images") {
       onOpenDownload();
       return;

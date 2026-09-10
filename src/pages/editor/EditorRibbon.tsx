@@ -203,7 +203,19 @@ export const EditorRibbon = React.memo(function EditorRibbon({
           {pipelineProgress && (
             <>
               <div className="titlebar-divider" aria-hidden />
-              <span className="ribbon-agent-pill">
+              <span
+                className="ribbon-agent-pill"
+                onClick={() => window.dispatchEvent(new CustomEvent("mk-studio:expand-render-modal"))}
+                title="Bấm để mở bảng tiến trình chi tiết"
+                style={{ cursor: "pointer" }}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    window.dispatchEvent(new CustomEvent("mk-studio:expand-render-modal"));
+                  }
+                }}
+              >
                 <span className="ribbon-progress-label">{formatPipelineProgressPill(pipelineProgress)}</span>
                 {estimatedTimeRemaining && (
                   <span className="ribbon-progress-eta">{estimatedTimeRemaining}</span>

@@ -8,7 +8,7 @@
   border-bottom: 1px solid var(--border-default);
   box-shadow: var(--shadow-sm);
   flex-shrink: 0;
-  z-index: 100;
+  z-index: 1100;
   position: relative;
   overflow: visible;
 }
@@ -204,7 +204,7 @@
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-floating);
   padding: 6px;
-  z-index: var(--z-dropdown, 1000);
+  z-index: 1200;
 }
 
 .ribbon-tool-menu-item {
@@ -387,7 +387,7 @@
   border-bottom: 1px solid var(--border-default);
   box-shadow: var(--shadow-sm);
   flex-shrink: 0;
-  z-index: 100;
+  z-index: 1100;
   position: relative;
   overflow: visible;
 }
@@ -1551,6 +1551,111 @@
 .render-modal__tab-label {
   line-height: 1;
 }
+
+/* ==========================================================================
+   Render Video Non-blocking Overlay & Mini Widget
+   ========================================================================== */
+
+.render-video-progress-shell {
+  pointer-events: none !important;
+  background: rgba(0, 0, 0, 0.25) !important;
+  backdrop-filter: blur(0.5px);
+  z-index: 950 !important;
+}
+
+.render-video-progress-shell .render-video-progress-modal {
+  pointer-events: auto !important;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--border-subtle);
+}
+
+.render-mini-widget {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 9999;
+  background: var(--surface-modal, #18181c);
+  border: 1px solid var(--accent-primary, #6366f1);
+  border-radius: var(--radius-md, 8px);
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  user-select: none;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  color: var(--text-primary);
+}
+
+.render-mini-widget:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+  border-color: var(--accent-hover, #818cf8);
+}
+
+.render-mini-widget-pulse {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: render-mini-pulse 1.5s infinite ease-in-out;
+}
+
+@keyframes render-mini-pulse {
+  0% { transform: scale(0.95); opacity: 0.7; }
+  50% { transform: scale(1.1); opacity: 1; }
+  100% { transform: scale(0.95); opacity: 0.7; }
+}
+
+.render-mini-widget-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.render-mini-widget-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.render-mini-widget-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.render-mini-widget-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+}
+
+.render-mini-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 4px 6px;
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease;
+}
+
+.render-mini-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.render-mini-btn--danger:hover {
+  background: rgba(255, 60, 60, 0.2);
+  color: #ff4d4f;
+  border-color: #ff4d4f;
+}
+
 
 .render-tab-badge {
   font-size: var(--text-xs);

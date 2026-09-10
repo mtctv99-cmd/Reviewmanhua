@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { X } from "@phosphor-icons/react";
+import { X, Minus, ArrowsOutSimple, Stop } from "@phosphor-icons/react";
 
 import { Button, ConfirmModal, Modal, iconSize, iconWeight } from "../../components/ui";
 import { getBackendUrl } from "../../api/client";
@@ -228,6 +228,18 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
 
   const [renderChoiceStep, setRenderChoiceStep] = useState<"resume_or_fresh" | "fresh_step_choice" | null>(null);
   const [pendingProfile, setPendingProfile] = useState<any>(null);
+  const [isRenderMinimized, setIsRenderMinimized] = useState(false);
+
+  useEffect(() => {
+    const handleExpand = () => setIsRenderMinimized(false);
+    const handleMinimize = () => setIsRenderMinimized(true);
+    window.addEventListener("mk-studio:expand-render-modal", handleExpand);
+    window.addEventListener("mk-studio:minimize-render-modal", handleMinimize);
+    return () => {
+      window.removeEventListener("mk-studio:expand-render-modal", handleExpand);
+      window.removeEventListener("mk-studio:minimize-render-modal", handleMinimize);
+    };
+  }, []);
 
   // ETA tracking
   const renderStartedAtRef = useRef<number | null>(null);
@@ -237,9 +249,15 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     if (renderVideoJob === null) {
       renderStartedAtRef.current = null;
       prevPctRef.current = 0;
+      setIsRenderMinimized(false);
     } else if (renderStartedAtRef.current === null && (renderVideoJob.pct ?? 0) > 0) {
       renderStartedAtRef.current = Date.now();
       prevPctRef.current = renderVideoJob.pct;
+    }
+
+    // Tự động bung bảng tiến trình khi render hoàn tất hoặc lỗi
+    if (renderVideoJob?.pct === 100 || renderVideoJob?.error) {
+      setIsRenderMinimized(false);
     }
   }, [renderVideoJob]);
 
@@ -668,12 +686,15 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
 
       {/* Render Video Progress Modal */}
       <Modal
-        open={renderVideoJob !== null}
+        open={renderVideoJob !== null && !isRenderMinimized}
         onClose={() => {
           if (renderVideoJob?.pct === 100 || renderVideoJob?.error) {
             setRenderVideoJob(null);
+          } else {
+            setIsRenderMinimized(true);
           }
         }}
+        shellClassName="render-video-progress-shell"
         panelClassName="modern-popup render-video-progress-modal"
         ariaLabelledBy="render-progress-title"
       >
@@ -685,16 +706,34 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
               ? "🎉 Dựng video hoàn tất!"
               : "🎬 Tiến trình dựng Video"}
           </h2>
-          {(renderVideoJob?.pct === 100 || renderVideoJob?.error) && (
+          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            {renderVideoJob?.pct !== 100 && !renderVideoJob?.error && (
+              <button
+                type="button"
+                className="close-btn modal-close"
+                onClick={() => setIsRenderMinimized(true)}
+                title="Thu nhỏ xuống góc (Chạy ngầm để dùng công cụ khác)"
+                aria-label="Thu nhỏ"
+              >
+                <Minus size={16} weight="bold" />
+              </button>
+            )}
             <button
               type="button"
               className="close-btn modal-close"
-              onClick={() => setRenderVideoJob(null)}
-              aria-label="Đóng"
+              onClick={() => {
+                if (renderVideoJob?.pct === 100 || renderVideoJob?.error) {
+                  setRenderVideoJob(null);
+                } else {
+                  setIsRenderMinimized(true);
+                }
+              }}
+              title={renderVideoJob?.pct === 100 || renderVideoJob?.error ? "Đóng" : "Ẩn xuống góc (Tiếp tục chạy ngầm)"}
+              aria-label="Đóng hoặc ẩn"
             >
               <X size={16} weight="bold" />
             </button>
-          )}
+          </div>
         </div>
 
         <div className="modal-body render-video-progress-body" style={{ display: "flex", flexDirection: "column", gap: "12px", padding: 0 }}>
@@ -786,6 +825,62 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
           )}
         </div>
       </Modal>
+
+      {/* Floating Mini Widget khi render thu nhỏ */}
+      {renderVideoJob !== null && isRenderMinimized && (
+        <div
+          className="render-mini-widget"
+          onClick={() => setIsRenderMinimized(false)}
+          title="Bấm để mở rộng bảng tiến trình dựng video"
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              setIsRenderMinimized(false);
+            }
+          }}
+        >
+          <span className="render-mini-widget-pulse" style={{ fontSize: "16px" }}>🎬</span>
+          <div className="render-mini-widget-info">
+            <div className="render-mini-widget-title">
+              <span>Đang dựng: {Math.round(currentPct)}%</span>
+            </div>
+            <div className="render-mini-widget-sub">
+              {etaText ? `Còn ~${etaText}` : (frameInfoText || renderVideoJob?.message || "Đang xử lý...")}
+            </div>
+          </div>
+          <div
+            className="render-mini-widget-actions"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="render-mini-btn"
+              title="Mở rộng bảng tiến trình"
+              aria-label="Mở rộng bảng tiến trình"
+              onClick={() => setIsRenderMinimized(false)}
+            >
+              <ArrowsOutSimple size={14} weight="bold" />
+            </button>
+            <button
+              type="button"
+              className="render-mini-btn render-mini-btn--danger"
+              title="Dừng tác vụ render"
+              aria-label="Dừng tác vụ render"
+              disabled={stoppingJob}
+              onClick={async () => {
+                if (handleCancelActiveJob) {
+                  await handleCancelActiveJob();
+                }
+                setRenderVideoJob(null);
+                setIsRenderMinimized(false);
+              }}
+            >
+              <Stop size={14} weight="fill" />
+            </button>
+          </div>
+        </div>
+      )}
 
     </>
   );

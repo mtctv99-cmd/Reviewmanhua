@@ -43,7 +43,7 @@ export type EditorUnifiedSettingsModalProps = {
   onPatchAISettings: (patch: Partial<AISettings>) => void;
   // Studio Render props
   frames: Frame[];
-  onRenderStarted: (profile: RenderProfile) => void;
+  onRenderStarted: (profile: RenderProfile, options?: { exportCapcut?: boolean }) => void;
 };
 
 type RenderSubTabId =
@@ -467,6 +467,27 @@ export function EditorUnifiedSettingsModal({
       const saved = await saveRenderProfile(store.profile);
       store.hydrate(saved);
       onRenderStarted(saved);
+      onClose();
+    } catch (reason) {
+      showToast.error(
+        reason instanceof Error ? reason.message : "Không lưu được cấu hình render.",
+      );
+    } finally {
+      setRenderSaving(false);
+    }
+  }, [frames.length, onClose, onRenderStarted, renderSaving, store]);
+
+  const handleRenderCapCut = useCallback(async () => {
+    if (frames.length === 0) {
+      showToast.error("Chưa có frame để dựng CapCut.");
+      return;
+    }
+    if (renderSaving) return;
+    setRenderSaving(true);
+    try {
+      const saved = await saveRenderProfile(store.profile);
+      store.hydrate(saved);
+      onRenderStarted(saved, { exportCapcut: true });
       onClose();
     } catch (reason) {
       showToast.error(
@@ -1048,6 +1069,23 @@ export function EditorUnifiedSettingsModal({
               disabled={renderSaving || renderLoading}
             >
               {renderSaving ? "Đang lưu…" : "Lưu mặc định"}
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={handleRenderCapCut}
+              disabled={renderSaving || renderLoading || frames.length === 0}
+              style={{
+                borderColor: "#10b981",
+                color: "#10b981",
+                fontWeight: 600,
+              }}
+              title={
+                frames.length === 0
+                  ? "Chưa có frame nào"
+                  : "Tạo Text & TTS rồi tự động xuất sang CapCut để xem trước & dựng video"
+              }
+            >
+              🎬 Dựng bằng CapCut
             </Button>
             <Button
               variant="primary"

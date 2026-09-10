@@ -802,10 +802,9 @@ Return ONLY valid JSON.";
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 .json(&req_body);
 
+            // Chi gui Authorization khi co key — giu provider local chay no-key
             if !target.api_key.trim().is_empty() {
-                req_builder = req_builder.header("Authorization", format!("Bearer {}", target.api_key));
-            } else {
-                req_builder = req_builder.header("Authorization", "Bearer dummy");
+                req_builder = req_builder.header("Authorization", format!("Bearer {}", target.api_key.trim()));
             }
 
             match req_builder.send().await {

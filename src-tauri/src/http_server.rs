@@ -98,13 +98,20 @@ async fn request_logger(req: Request, next: Next) -> Response {
 }
 
 async fn origin_gate(req: Request, next: Next) -> Response {
-    if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        if !ALLOWED_ORIGINS.contains(&origin) {
-            log::warn!("Chặn request từ Origin không hợp lệ: {}", origin);
-            return (StatusCode::FORBIDDEN, "Origin không được phép").into_response();
+    // /auth/token la endpoint bootstrap: bat buoc co Origin allowlist, khong cho request thieu Origin
+    let path = req.uri().path().to_string();
+    let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    match origin {
+        Some(o) if ALLOWED_ORIGINS.contains(&o) => next.run(req).await,
+        Some(o) => {
+            log::warn!("Chặn request từ Origin không hợp lệ: {}", o);
+            (StatusCode::FORBIDDEN, "Origin không được phép").into_response()
         }
+        None if path == "/auth/token" => {
+            (StatusCode::FORBIDDEN, "Origin không được phép").into_response()
+        }
+        None => next.run(req).await,
     }
-    next.run(req).await
 }
 
 async fn token_gate(
@@ -226,6 +233,9 @@ pub async fn start_http_server(state: Arc<HttpState>, port: u16) {
         .route("/dialog/pick-file", post(http_pick_file))
         .route("/dialog/pick-files", post(http_pick_files))
         .route("/dialog/save-file", post(http_save_file))
+        .route("/capcut/export", post(http_export_capcut_draft))
+        .route("/capcut/open", post(http_open_capcut_app))
+        .route("/capcut/check", get(http_check_capcut_installed))
         .route("/assets/{*path}", get(serve_asset))
         .route("/assets/preview/{*path}", get(serve_asset))
         .route("/events/stream", get(events_stream))
@@ -339,11 +349,11 @@ async fn load_ai_models(Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
-        .danger_accept_invalid_certs(true)
         .build()
         .unwrap_or_default();
 
     let mut req = client.get(&models_url);
+    // Chi gui Authorization khi co key — giu provider local (Ollama/LM Studio) chay no-key
     if !api_key.is_empty() {
         req = req.header("Authorization", format!("Bearer {}", api_key));
     }
@@ -432,7 +442,6 @@ async fn save_vbee_settings(State(state): State<Arc<HttpState>>, Json(mut vbee):
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
-        .danger_accept_invalid_certs(true)
         .build()
         .unwrap_or_default();
 
@@ -952,6 +961,7 @@ async fn render_full(
 
     let force_text = body["force_text"].as_bool().unwrap_or(false);
     let force_tts = body["force_tts"].as_bool().unwrap_or(false);
+    let export_capcut = body["export_capcut"].as_bool().unwrap_or(false);
     // "Chạy mới từ Text" ≡ text + TTS đều mới → luôn ép TTS + dọn audio/segment cũ.
     let effective_force_tts = force_tts || force_text;
     let start_idx = body["start_frame_index"].as_u64().map(|v| v as usize);
@@ -1014,6 +1024,7 @@ async fn render_full(
                 force_text,
                 effective_force_tts,
                 start_idx,
+                export_capcut,
             )
             .await
         {
@@ -1124,6 +1135,10 @@ async fn serve_asset(
     let decoded = urlencoding::decode(&path)
         .unwrap_or(std::borrow::Cow::Borrowed(&path))
         .to_string();
+    // Chan path traversal: khong cho .., UNC, drive khac du an
+    if decoded.contains("..") || decoded.starts_with("\\\\") {
+        return (axum::http::StatusCode::FORBIDDEN, "Đường dẫn không được phép").into_response();
+    }
     let clean_path = decoded.trim_start_matches('/');
     let mut resolved_path = std::path::PathBuf::from(clean_path);
 
@@ -2033,7 +2048,11 @@ async fn download_workflow_chapter(
     let custom_save_dir = body["save_dir"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty());
     let download_dir = custom_save_dir
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("C:\\MK_Studio\\Downloads"));
+        .unwrap_or_else(|| {
+            dirs::download_dir()
+                .map(|p| p.join("MK_Studio"))
+                .unwrap_or_else(|| std::path::PathBuf::from("C:\\MK_Studio\\Downloads"))
+        });
     let auto_next = body["auto_next"].as_u64().unwrap_or(0) as usize;
     let total_chapters_to_download = auto_next + 1;
     // Cookie happymh / gate fallback tăng số link — trước đây FE gửi nhưng BE bỏ qua
@@ -2354,5 +2373,27 @@ async fn load_workflow_from_dir(
     }
 
     Json(ApiResponse::success(res))
+}
+
+async fn http_export_capcut_draft(
+    Json(req): Json<crate::capcut_bridge::CapCutExportRequest>,
+) -> (StatusCode, Json<ApiResponse<crate::capcut_bridge::CapCutExportResult>>) {
+    match tokio::task::spawn_blocking(move || crate::capcut_bridge::export_draft(&req)).await {
+        Ok(Ok(res)) => (StatusCode::OK, Json(ApiResponse::success(res))),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ApiResponse::error(&e))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ApiResponse::error(&format!("Task panic: {}", e)))),
+    }
+}
+
+async fn http_open_capcut_app() -> (StatusCode, Json<ApiResponse<bool>>) {
+    match tokio::task::spawn_blocking(crate::capcut_bridge::launch_capcut).await {
+        Ok(Ok(())) => (StatusCode::OK, Json(ApiResponse::success(true))),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ApiResponse::error(&e))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ApiResponse::error(&format!("Task panic: {}", e)))),
+    }
+}
+
+async fn http_check_capcut_installed() -> Json<ApiResponse<bool>> {
+    Json(ApiResponse::success(crate::capcut_bridge::find_capcut_exe().is_some()))
 }
 

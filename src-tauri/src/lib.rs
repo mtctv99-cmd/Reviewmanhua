@@ -22,6 +22,7 @@ pub mod tts;
 pub mod watermark_service;
 pub mod ai_vision_crop_service;
 pub mod process_util;
+pub mod capcut_bridge;
 
 use ai_client::{AiClientService, GeneratedScene, ScriptGenerationRequest};
 use events::EventHub;
@@ -523,6 +524,18 @@ async fn delete_memory(state: State<'_, AppState>, mem_id: String) -> Result<(),
 
 #[tauri::command]
 async fn open_in_explorer(path: String) -> Result<(), String> {
+    // Chan path traversal / UNC / device: chi mo path hop le ton tai
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.len() > 1024 {
+        return Err("Đường dẫn không hợp lệ".to_string());
+    }
+    if trimmed.starts_with("\\\\") || trimmed.contains("..") {
+        return Err("Đường dẫn không được phép".to_string());
+    }
+    let p = std::path::Path::new(trimmed);
+    if !p.exists() {
+        return Err("Đường dẫn không tồn tại".to_string());
+    }
     let p = std::path::Path::new(&path);
     #[cfg(target_os = "windows")]
     {
@@ -593,6 +606,11 @@ async fn notify_main_window(
     event: String,
     payload: serde_json::Value,
 ) -> Result<(), String> {
+    // Whitelist event noi bo — chan frontend inject event tuy y sang main
+    const ALLOWED: &[&str] = &["mk-studio://main-notify"];
+    if !ALLOWED.contains(&event.as_str()) {
+        return Err("Event không được phép".to_string());
+    }
     app_handle
         .emit_to("main", &event, payload)
         .map_err(|e| e.to_string())
@@ -679,6 +697,31 @@ async fn clear_memories(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 // ============================================================
+// CAPCUT BRIDGE
+// ============================================================
+
+#[tauri::command]
+async fn export_capcut_draft(
+    request: capcut_bridge::CapCutExportRequest,
+) -> Result<capcut_bridge::CapCutExportResult, String> {
+    tokio::task::spawn_blocking(move || capcut_bridge::export_draft(&request))
+        .await
+        .map_err(|e| format!("Lỗi task xuất CapCut: {}", e))?
+}
+
+#[tauri::command]
+async fn open_capcut_app() -> Result<(), String> {
+    tokio::task::spawn_blocking(capcut_bridge::launch_capcut)
+        .await
+        .map_err(|e| format!("Lỗi task mở CapCut: {}", e))?
+}
+
+#[tauri::command]
+async fn check_capcut_installed() -> Result<bool, String> {
+    Ok(capcut_bridge::find_capcut_exe().is_some())
+}
+
+// ============================================================
 // APP ENTRY
 // ============================================================
 
@@ -738,7 +781,13 @@ pub fn run() {
         scraper_tasks: scraper_tasks.clone(),
     });
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Runtime::new().unwrap();
+        let rt = match tokio::runtime::Runtime::new() {
+            Ok(rt) => rt,
+            Err(e) => {
+                log::error!("Không tạo được Tokio runtime cho HTTP server: {}", e);
+                return;
+            }
+        };
         rt.block_on(http_server::start_http_server(http_state, 8765));
     });
 
@@ -836,6 +885,9 @@ pub fn run() {
             open_download_tool_window,
             open_crop_tool_window,
             open_merge_tool_window,
+            export_capcut_draft,
+            open_capcut_app,
+            check_capcut_installed,
         ])
         .run(tauri::generate_context!())
         .expect("Lỗi khi khởi chạy ứng dụng MK Studio v2");

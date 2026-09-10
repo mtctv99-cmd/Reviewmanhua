@@ -7,10 +7,12 @@ use super::types::{has_foreign_script, scrub_foreign_script, FrameEvidence};
 
 /// Áp gate deterministic (0 LLM call) lên script của batch.
 /// Trả về (script đã sạch, danh sách cảnh báo).
+/// `max_chars` CHỈ áp cho lời dẫn thêm — thoại gốc trong "" không tính.
 pub fn apply_gate(
     scripts: &HashMap<usize, String>,
     frames: &[FrameEvidence],
     prev_script: &str,
+    max_chars: usize,
 ) -> (HashMap<usize, String>, Vec<String>) {
     let mut cleaned = HashMap::with_capacity(frames.len());
     let mut warnings = Vec::new();
@@ -40,6 +42,20 @@ pub fn apply_gate(
                 "frame {fid}: thiếu hoặc biến thể {} câu thoại ({})",
                 missing.len(),
                 missing.join("; ")
+            ));
+        }
+
+        // Quote cụt cho TTS: quote kết bằng dấu phẩy → warning (prompt yêu cầu câu hoàn chỉnh)
+        for q in incomplete_quotes(&text) {
+            warnings.push(format!("frame {fid}: quote cụt cho TTS ({q})"));
+        }
+
+        // max_chars CHỈ tính lời dẫn thêm — strip mọi nội dung trong "" (thoại gốc) rồi mới đo
+        let narration_only: String = quote_re().replace_all(&text, "").into_owned();
+        let narration_len = narration_only.chars().filter(|c| !c.is_whitespace()).count();
+        if max_chars > 0 && narration_len > max_chars {
+            warnings.push(format!(
+                "frame {fid}: lời dẫn thêm {narration_len} ký tự vượt {max_chars} (thoại gốc không tính)"
             ));
         }
 
@@ -207,6 +223,11 @@ fn tech_id_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\b(character_\d+|char_\d{2,3}|person_[A-Z])\b").unwrap())
 }
 
+fn quote_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#""[^"]*""#).unwrap())
+}
+
 fn uuid_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -223,6 +244,27 @@ fn collapse_whitespace(text: &str) -> String {
 
 fn opening_words(text: &str) -> Vec<String> {
     text.split_whitespace().take(3).map(|w| w.to_lowercase()).collect()
+}
+
+/// Quote kết bằng `,`/`;`/`:` → TTS ngắt hơi giữa câu (thoại cụt từ bong bóng tràn trang).
+fn incomplete_quotes(text: &str) -> Vec<String> {
+    static RE_QUOTES: OnceLock<Regex> = OnceLock::new();
+    let re = RE_QUOTES.get_or_init(|| Regex::new(r#""([^"]*)""#).unwrap());
+    re.captures_iter(text)
+        .filter_map(|caps| {
+            let inside = caps.get(1)?.as_str().trim().to_string();
+            match inside.chars().last() {
+                Some(',' | ';' | ':') => Some(
+                    if inside.chars().count() > 40 {
+                        format!("{}…", inside.chars().take(40).collect::<String>())
+                    } else {
+                        inside
+                    },
+                ),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -271,5 +313,32 @@ mod tests {
         ));
         assert!(!dialogue_present("Hắn im lặng bỏ đi", "Ngươi thoát được sao"));
         assert!(dialogue_present("", ""));
+    }
+
+    #[test]
+    fn test_incomplete_quotes_flags_comma_ending() {
+        let out = incomplete_quotes(r#"Gã thốt lên: "Chu Lão Ma," rồi im lặng"#);
+        assert_eq!(out.len(), 1);
+        let ok = incomplete_quotes(r#"Hắn quát: "Đứng lại!" rồi bỏ đi"#);
+        assert!(ok.is_empty());
+    }
+
+    #[test]
+    fn test_max_chars_ignores_quoted_dialogue() {
+        use std::collections::HashMap;
+        use super::super::types::FrameEvidence;
+        let ev = FrameEvidence {
+            frame_index: 0,
+            ..Default::default()
+        };
+        let mut scripts = HashMap::new();
+        // Thoại gốc dài trong "" + lời dẫn ngắn → không warning vượt giới hạn
+        scripts.insert(0, "Hắn gằn giọng: \"Ngươi thoát được sao, Chu Lão Ma, hôm nay ngươi phải chết ở đây!\"".to_string());
+        let (_, warnings) = apply_gate(&scripts, std::slice::from_ref(&ev), "", 10);
+        assert!(!warnings.iter().any(|w| w.contains("vượt")), "thoại gốc không tính vào max_chars: {warnings:?}");
+        // Lời dẫn dài ngoài quote → warning
+        scripts.insert(0, "Hắn gằn giọng với ánh mắt đầy căm phẫn và sát khí ngút trời: \"Đứng lại!\"".to_string());
+        let (_, warnings) = apply_gate(&scripts, std::slice::from_ref(&ev), "", 10);
+        assert!(warnings.iter().any(|w| w.contains("vượt")), "lời dẫn dài phải warning: {warnings:?}");
     }
 }

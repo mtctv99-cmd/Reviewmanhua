@@ -53,6 +53,7 @@ type QueueFullRenderOptions = {
   forceTts?: boolean;
   startFrameIndex?: number;
   profile?: RenderProfile;
+  exportCapcut?: boolean;
 };
 
 const TERMINAL_JOB_STATUSES = new Set(["completed", "failed", "cancelled"]);
@@ -325,7 +326,8 @@ export function usePipelineJobs({
       return;
     }
     setJobLaunchPending(true);
-    setRenderVideoJob({ pct: 0, message: "Đang chuẩn bị render…" });
+    const isCapcut = options?.exportCapcut ?? false;
+    setRenderVideoJob({ pct: 0, message: isCapcut ? "Đang chuẩn bị dựng CapCut…" : "Đang chuẩn bị render…" });
     renderVideoJobIdRef.current = "__pending__";
     setCurrentProcessingFrameIndex(frames.length > 0 ? (options?.startFrameIndex ?? 0) : null);
     setTotalProcessingFrames(frames.length);
@@ -335,7 +337,7 @@ export function usePipelineJobs({
     completedFramesRef.current = 0;
     completedFrameIndicesRef.current = new Set();
     setFocusedProcessingFrame(frames.length > 0 ? (options?.startFrameIndex ?? 0) : null);
-    setStatusText("Đang chuẩn bị render…");
+    setStatusText(isCapcut ? "Đang chuẩn bị dựng CapCut…" : "Đang chuẩn bị render…");
     try {
       const response = await fetchJson<ApiResponse<JobEvent>>("/pipeline/render-full", {
         method: "POST",
@@ -343,6 +345,7 @@ export function usePipelineJobs({
           force_text: options?.forceText ?? false,
           force_tts: options?.forceTts ?? false,
           start_frame_index: options?.startFrameIndex ?? 0,
+          export_capcut: isCapcut,
           ...(options?.profile ? { profile: options.profile } : {}),
         }),
         timeout: NO_TIMEOUT,

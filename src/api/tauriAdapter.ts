@@ -31,7 +31,7 @@ export function installDesktopBridge() {
           if (json.ok && json.data) return { ok: true, path: json.data };
           if (json.ok && !json.data) return { ok: false, error: "Hủy" };
         } catch {}
-        return { ok: true, path: "C:\\MK_Studio\\Downloads\\Chapter_01" };
+        return { ok: false, error: "Không mở được hộp thoại chọn thư mục" };
       }
     },
     browseFile: async (options: unknown) => {
@@ -68,14 +68,7 @@ export function installDesktopBridge() {
           const json = await res.json();
           if (json.ok && Array.isArray(json.data) && json.data.length > 0) return { ok: true, paths: json.data };
         } catch {}
-        return {
-          ok: true,
-          paths: [
-            "https://picsum.photos/seed/mk1/1280/720",
-            "https://picsum.photos/seed/mk2/1280/720",
-            "https://picsum.photos/seed/mk3/1280/720",
-          ],
-        };
+        return { ok: true, paths: [] };
       }
     },
     saveFile: async (options?: any) => {

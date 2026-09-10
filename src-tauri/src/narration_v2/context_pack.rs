@@ -39,12 +39,47 @@ pub struct ContextPack {
     pub chapter_index: usize,
     pub story_summary: String,
     pub bible_digest: String,
+    /// Giọng văn tổng thể của bộ truyện (DB stories.tone).
+    pub tone: String,
+    /// Hướng dẫn phong cách kể (DB stories.style_guide).
+    pub style_guide: String,
+    /// Ghi chú thế giới quan (Brain world_notes).
+    pub world_notes: String,
+    /// Lore bổ sung (DB lore_docs, đã cap theo priority).
+    pub lore_digest: String,
     pub summary_text: String,
     pub recent_narrations: Vec<String>,
     pub vision_history: Vec<String>,
     /// 3 từ đầu của các câu kể gần nhất — narrator cấm dùng lại.
     pub banned_openings: Vec<String>,
     pub max_script_chars: usize,
+}
+
+/// Đầu vào ngữ cảnh cấp story cho engine — gộp Brain (runtime) + DB (tone/style/lore).
+/// Caller (jobs.rs) nạp một lần rồi engine dùng cho mọi batch.
+#[derive(Debug, Clone, Default)]
+pub struct StoryPromptContext {
+    pub story_summary: String,
+    pub bible_digest: String,
+    pub tone: String,
+    pub style_guide: String,
+    pub world_notes: String,
+    pub lore_digest: String,
+}
+
+/// Cắt giữ tối đa `max` ký tự (theo char), tránh cắt giữa char boundary.
+pub fn cap_text(s: &str, max: usize) -> String {
+    let s = s.trim();
+    if s.is_empty() || s.chars().count() <= max {
+        return s.to_string();
+    }
+    let cut = s
+        .char_indices()
+        .map(|(i, _)| i)
+        .filter(|&i| s[i..].chars().count() <= max)
+        .next()
+        .unwrap_or(s.len());
+    s[..cut].trim().to_string()
 }
 
 impl ContextPack {
@@ -99,6 +134,26 @@ impl ContextPack {
     pub fn render_vision_history(&self, n: usize) -> String {
         let start = self.vision_history.len().saturating_sub(n);
         self.vision_history[start..].join("\n")
+    }
+
+    /// Giọng văn + phong cách kể (DB stories.tone/style_guide) — neo giọng narrator.
+    pub fn render_tone_style(&self) -> String {
+        let tone = self.tone.trim();
+        let style = self.style_guide.trim();
+        match (tone.is_empty(), style.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => format!("Giọng văn: {tone}"),
+            (true, false) => format!("Phong cách kể: {style}"),
+            (false, false) => format!("Giọng văn: {tone}\nPhong cách kể: {style}"),
+        }
+    }
+
+    pub fn render_world_notes(&self) -> String {
+        self.world_notes.trim().to_string()
+    }
+
+    pub fn render_lore(&self) -> String {
+        self.lore_digest.trim().to_string()
     }
 }
 

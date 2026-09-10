@@ -8,7 +8,7 @@ use reqwest::Client;
 use crate::models::{AiProvider, NarrationEngineV2};
 
 use super::analyst::SceneAnalyst;
-use super::context_pack::{compact_rolling_summary, extract_banned_opening, ContextPack};
+use super::context_pack::{compact_rolling_summary, extract_banned_opening, ContextPack, StoryPromptContext};
 use super::gate::apply_gate;
 use super::narrator::{fallback_scripts, BatchNarrator};
 use super::router::{resolve_tiers, TierTarget};
@@ -62,7 +62,8 @@ impl TwoCallNarrationEngine {
 
     /// Chạy narration toàn bộ frames.
     ///
-    /// `story_summary`: tóm tắt cốt truyện tổng thể (neo bối cảnh cố định).
+    /// `ctx`: ngữ cảnh cấp story (tóm tắt + bible + tone/style/world/lore) — caller
+    /// (jobs.rs) nạp một lần từ Brain + DB rồi dùng cho mọi batch.
     /// `seed_recent_narrations`: các câu kể có sẵn trước điểm bắt đầu (resume /
     /// fill-holes) — nối mạch ngữ cảnh mà không phải regenerate.
     /// `on_batch_done`: callback tuỳ chọn gọi ngay sau mỗi batch hoàn tất (hỗ trợ UI streaming realtime).
@@ -72,8 +73,7 @@ impl TwoCallNarrationEngine {
         frames: &[FrameRef],
         story_id: &str,
         chapter_index: usize,
-        story_summary: &str,
-        bible_digest: &str,
+        ctx: &StoryPromptContext,
         seed_recent_narrations: Vec<String>,
         cancel_check: Option<&(dyn Fn() -> bool + Send + Sync)>,
         on_batch_done: Option<&(dyn Fn(&[FrameResult]) + Send + Sync)>,
@@ -112,6 +112,9 @@ impl TwoCallNarrationEngine {
         let narrator = BatchNarrator::new(self.client.clone(), self.cfg.narrator_timeout_secs);
         let mut state = RollingState::from_seeds(seed_recent_narrations);
         let mut results = Vec::with_capacity(frames.len());
+        // Lookahead: preview visual của batch KẾ (đã có text sẵn từ resume/fill-holes
+        // hoặc từ batch trước trong cùng run) — chỉ cài mồi, narrator cấm kể tới.
+        let mut prev_batch_visual: Vec<String> = Vec::new();
 
         for chunk in chunks_of(frames, self.cfg.batch_size) {
             if is_cancelled(cancel_check) {
@@ -121,12 +124,30 @@ impl TwoCallNarrationEngine {
 
             match self
                 .process_batch(
-                    &analyst, &narrator, &analyst_targets, &narrator_targets, chunk, story_id,
-                    chapter_index, story_summary, bible_digest, &mut state,
+                    &analyst,
+                    &narrator,
+                    &analyst_targets,
+                    &narrator_targets,
+                    chunk,
+                    story_id,
+                    chapter_index,
+                    ctx,
+                    &prev_batch_visual,
+                    &mut state,
                 )
                 .await
             {
                 Ok(batch_results) => {
+                    prev_batch_visual = batch_results
+                        .iter()
+                        .map(|r| {
+                            if r.visual_event.trim().is_empty() {
+                                format!("F{}: {}", r.frame_index, r.narration_text.chars().take(80).collect::<String>())
+                            } else {
+                                format!("F{}: {}", r.frame_index, r.visual_event)
+                            }
+                        })
+                        .collect();
                     if let Some(cb) = on_batch_done {
                         cb(&batch_results);
                     }
@@ -167,11 +188,11 @@ impl TwoCallNarrationEngine {
         batch: &[FrameRef],
         story_id: &str,
         chapter_index: usize,
-        story_summary: &str,
-        bible_digest: &str,
+        ctx: &StoryPromptContext,
+        lookahead_events: &[String],
         state: &mut RollingState,
     ) -> Result<Vec<FrameResult>> {
-        let pack = self.build_pack(story_id, chapter_index, story_summary, bible_digest, state);
+        let pack = self.build_pack(story_id, chapter_index, ctx, state);
 
         // ── CALL 1: Analyst ──
         let first_fid = batch[0].index as i32;
@@ -191,7 +212,7 @@ impl TwoCallNarrationEngine {
         // ── CALL 2: Narrator ──
         let scripts = match self
             .call_with_retry("narrator", first_fid, || {
-                narrator.write_batch(narrator_targets, &facts, &pack, &arc_guidance, &[])
+                narrator.write_batch(narrator_targets, &facts, &pack, &arc_guidance, lookahead_events)
             })
             .await
         {
@@ -230,7 +251,8 @@ impl TwoCallNarrationEngine {
 
         // ── Gate deterministic ──
         let prev_script = state.narrations.last().cloned().unwrap_or_default();
-        let (final_scripts, warnings) = apply_gate(&scripts, &facts, &prev_script);
+        let (final_scripts, warnings) =
+            apply_gate(&scripts, &facts, &prev_script, self.cfg.max_script_chars);
         for w in &warnings {
             info!("v2.gate {w}");
         }
@@ -285,15 +307,18 @@ impl TwoCallNarrationEngine {
         &self,
         story_id: &str,
         chapter_index: usize,
-        story_summary: &str,
-        bible_digest: &str,
+        ctx: &StoryPromptContext,
         state: &RollingState,
     ) -> ContextPack {
         ContextPack {
             story_id: story_id.to_string(),
             chapter_index,
-            story_summary: story_summary.to_string(),
-            bible_digest: bible_digest.to_string(),
+            story_summary: ctx.story_summary.clone(),
+            bible_digest: ctx.bible_digest.clone(),
+            tone: ctx.tone.clone(),
+            style_guide: ctx.style_guide.clone(),
+            world_notes: ctx.world_notes.clone(),
+            lore_digest: ctx.lore_digest.clone(),
             summary_text: state.summary.clone(),
             recent_narrations: state.narrations.clone(),
             vision_history: state.vision_history.clone(),

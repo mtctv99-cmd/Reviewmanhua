@@ -32,8 +32,9 @@ async fn test_real_project_narration_e2e() {
         providers,
     );
 
-    let proj_path = "G:/My Drive/1.Manhua/5.Nghịch Đồ Này Mới Không Phải Là Thánh Tử!/project/Nghịch Đồ Này Mới Không Phải Là Thánh Tử!1-50.mk";
-    if !Path::new(proj_path).exists() {
+    let proj_path = std::env::var("MK_STUDIO_TEST_PROJECT")
+        .unwrap_or_else(|_| "G:/My Drive/1.Manhua/5.Nghịch Đồ Này Mới Không Phải Là Thánh Tử!/project/Nghịch Đồ Này Mới Không Phải Là Thánh Tử!1-50.mk".to_string());
+    if !Path::new(&proj_path).exists() {
         println!("Project file not found, skipping");
         return;
     }

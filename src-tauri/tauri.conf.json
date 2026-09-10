@@ -18,10 +18,10 @@
       }
     ],
     "security": {
-      "csp": null,
+      "csp": "default-src 'self'; script-src 'self' http://localhost:1420 http://127.0.0.1:1420; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:8765; media-src 'self' blob: data: http://127.0.0.1:8765; connect-src 'self' http://127.0.0.1:8765 ws://localhost:1420 ws://127.0.0.1:1420 http://localhost:1420 http://127.0.0.1:1420; font-src 'self' data:",
       "assetProtocol": {
         "enable": true,
-        "scope": ["**"]
+        "scope": ["$APPDATA/**"]
       }
     }
   },

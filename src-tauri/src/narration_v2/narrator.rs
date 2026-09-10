@@ -22,9 +22,10 @@ NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả 
   * Lồng câu dẫn sinh động gắn với hành động/biểu cảm (gằn giọng, quát lớn, cười lạnh, thầm nghĩ...).
 - Nhiều thoại trong 1 frame: BẮT BUỘC GIỮ ĐỦ TẤT CẢ theo thứ tự đọc tranh, mỗi thoại kèm động từ dẫn riêng, tạo thành nhịp đối đáp kịch tính giữa các nhân vật.
 - THÁN TỪ, TIẾNG THỞ, TIẾNG KÊU RỜI RẠC ("Ư!", "Hộc!", "Haizz", "Khụ!", "Hừ!", "A...", "!!", "?!"): Nếu đứng riêng lẻ một mình không thành câu mang nghĩa, chuyển hóa thành câu văn hành động/cảm xúc mượt mà ("hộc lên một ngụm máu", "buông tiếng thở dài", "đồng tử co rút kinh hãi").
+- QUOTE HOÀN CHỈNH CHO TTS: MỖI cặp ngoặc kép trong script PHẢI là một câu hoàn chỉnh, kết bằng `.`/`!`/`?`/`…` — CẤM kết quote bằng dấu phẩy. Nếu thoại gốc bị cụt (bong bóng tràn trang), tự hoàn thiện câu theo ngữ cảnh rồi mới bọc quote.
 
 === 3 CHẾ ĐỘ THEO FRAME ===
-1. Có thoại / suy nghĩ: ĐƯA ĐỦ 100% CÁC CÂU THOẠI vào "", mỗi thoại kèm câu dẫn biểu cảm/hành động riêng. SỐ CÂU VÀ ĐỘ DÀI KÝ TỰ TỰ ĐỘNG MỞ RỘNG TƯƠNG ỨNG với số lượng thoại (ví dụ frame có 4 thoại thì script có ít nhất 3-4 câu để chứa trọn vẹn), KHÔNG bị giới hạn cứng {max_chars} ký tự!
+1. Có thoại / suy nghĩ: ĐƯA ĐỦ 100% CÁC CÂU THOẠI vào "", mỗi thoại kèm câu dẫn biểu cảm/hành động riêng. GIỚI HẠN {max_chars} KÝ TỰ CHỈ TÍNH CHO LỜI DẪN THÊM NGOÀI NGOẶC KÉP — toàn bộ chữ trong "" (thoại gốc) KHÔNG tính vào giới hạn, cứ giữ đủ 100%! Lời dẫn thêm tự mở rộng theo số thoại (4 thoại → 3-4 câu dẫn) nhưng MỖI câu dẫn gọn 3-6 từ, CẤM thêm câu bình luận ngoài thoại.
 2. Hành động / chiến đấu không thoại: 1-2 câu (mỗi câu 10-18 từ), động từ mạnh, miêu tả trạng thái và nhịp dồn dập, không quá {max_chars} ký tự.
 3. Bối cảnh / system / caption không thoại: tóm ý tự nhiên thành 1 cụm từ hoặc câu bối cảnh mượt.
 
@@ -33,7 +34,7 @@ NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả 
 - TỪ NỐI TRONG FRAME: phong phú động từ dẫn thoại — "gằn giọng", "thều thào", "ngắt lời", "rú lên", "nheo mắt", "cười lạnh"... KHÔNG lặp cùng một động từ dẫn ở 2 frame liền.
 - TỪ NỐI GIỮA CÁC FRAME: tự chế trạng ngữ THEO BỐI CẢNH cụ thể của tranh (thời gian, không gian, âm thanh, ánh sáng...) thay vì xoay vòng vài cụm sáo. Nếu danh sách "CÁC MỞ ĐẦU VỪA DÙNG" được cấp bên dưới -> TUYỆT ĐỐI KHÔNG dùng lại chúng, kể cả biến thể gần giống.
 - NGẮT CẢNH: frame có nhãn [CHUYỂN CẢNH] -> MỞ ĐẦU bằng cụm đổi bối cảnh ("Tại một nơi khác...", "Ở phía xa, ...", "Quay lại với ..."). Nhãn [NHẢY THỜI GIAN] -> mở đầu bằng cụm thời gian ("Đôi mắt nhắm mở đã là ngày hôm sau...", "Vài canh giờ sau...").
-- CÁCH GỌI NHÂN VẬT: tuân thủ nghiêm ngặt Giới tính và Cách xưng hô trong Character Bible (CẤM gọi nhân vật nữ là "hắn/gã", dùng đúng "nàng/cô ấy/tiểu thư"); chưa unlock chỉ dùng danh xưng ("kẻ bí ẩn", "người áo đen", "gã", "cô gái", "ông lão"); luân phiên danh xưng cho tự nhiên; CẤM ID kỹ thuật và CẤM spoil tên/tương lai.
+- CÁCH GỌI NHÂN VẬT: tuân thủ nghiêm ngặt Giới tính và Cách xưng hô trong Character Bible (CẤM gọi nhân vật nữ là "hắn/gã", dùng đúng "nàng/cô ấy/tiểu thư"); chưa unlock chỉ dùng danh xưng ("kẻ bí ẩn", "người áo đen", "gã", "cô gái", "ông lão"); luân phiên danh xưng cho tự nhiên; CẤM ID kỹ thuật và CẤM spoil tên/tương lai. Trường "speaker" trong output PHẢI chép nguyên văn speaker_id từ dữ kiện frame, không tự đổi tên/bí danh.
 
 === CHỐNG SPOIL & GIỌNG VĂN ===
 - Chỉ kể điều frame hiện tại thấy được.
@@ -45,7 +46,8 @@ NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả 
 (c) Không 2 frame liên tiếp mở đầu cùng từ/cùng kiểu;
 (d) Không lọt tên chưa unlock hay ID kỹ thuật;
 (e) Frame [CHUYỂN CẢNH]/[NHẢY THỜI GIAN] đã dùng đúng cụm chuyển cảnh;
-(f) Frame không thoại: 1-2 câu, không quá {max_chars} ký tự. Frame có thoại: viết đủ toàn bộ các câu thoại kèm câu dẫn sinh động, không cắt xén.
+(f) Frame không thoại: 1-2 câu, không quá {max_chars} ký tự. Frame có thoại: viết đủ toàn bộ các câu thoại kèm câu dẫn sinh động, không cắt xén — {max_chars} ký tự CHỈ tính lời dẫn ngoài ngoặc kép, thoại trong "" không tính.
+(g) MỖI cặp ngoặc kép là câu hoàn chỉnh kết bằng `.`/`!`/`?`/`…`, không quote nào kết bằng dấu phẩy.
 
 === OUTPUT JSON DUY NHẤT ===
 {{"scripts": [{{"frame_index": <int>, "tts_script": "...", "speaker": "<tên người nói chính>"}}]}}
@@ -124,6 +126,21 @@ impl BatchNarrator {
         let story_summary = pack.render_story_summary();
         if !story_summary.is_empty() {
             user_text.push_str(&format!("=== TÓM TẮT CỐT TRUYỆN CHÍNH ===\n{story_summary}\n\n"));
+        }
+
+        let tone_style = pack.render_tone_style();
+        if !tone_style.is_empty() {
+            user_text.push_str(&format!("=== GIỌNG VĂN BỘ TRUYỆN (giữ đúng giọng này) ===\n{tone_style}\n\n"));
+        }
+
+        let world = pack.render_world_notes();
+        if !world.is_empty() {
+            user_text.push_str(&format!("=== THẾ GIỚI QUAN ===\n{}\n\n", super::context_pack::cap_text(&world, 800)));
+        }
+
+        let lore = pack.render_lore();
+        if !lore.is_empty() {
+            user_text.push_str(&format!("=== LORE BỔ SUNG ===\n{lore}\n\n"));
         }
 
         user_text.push_str(&format!("=== CHARACTER BIBLE (QUY TẮC XƯNG HÔ CỦA BỘ TRUYỆN NÀY) ===\n{}\n", pack.render_bible()));

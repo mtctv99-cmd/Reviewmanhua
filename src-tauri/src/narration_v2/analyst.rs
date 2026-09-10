@@ -162,6 +162,21 @@ impl SceneAnalyst {
             user_text.push_str(&format!("\n=== TÓM TẮT CỐT TRUYỆN CHÍNH ===\n{story_summary}\n"));
         }
 
+        let tone_style = pack.render_tone_style();
+        if !tone_style.is_empty() {
+            user_text.push_str(&format!("\n=== GIỌNG VĂN BỘ TRUYỆN ===\n{tone_style}\n"));
+        }
+
+        let world = pack.render_world_notes();
+        if !world.is_empty() {
+            user_text.push_str(&format!("\n=== THẾ GIỚI QUAN ===\n{}\n", super::context_pack::cap_text(&world, 800)));
+        }
+
+        let lore = pack.render_lore();
+        if !lore.is_empty() {
+            user_text.push_str(&format!("\n=== LORE BỔ SUNG ===\n{lore}\n"));
+        }
+
         user_text.push_str(&format!("\n=== CHARACTER BIBLE (BỘ TRUYỆN NÀY) ===\n{}\n", pack.render_bible()));
 
         let summary = pack.render_summary_tail(1200);

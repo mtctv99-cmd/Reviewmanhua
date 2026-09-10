@@ -294,8 +294,12 @@ pub fn default_session(id: &str, launch_origin: Option<&str>) -> DownloadCropSes
         series_id: None,
         has_open_project: true,
         project_path: None,
-        download_dir: "C:\\MK_Studio\\Downloads".to_string(),
-        cropped_dir: "C:\\MK_Studio\\Cropped".to_string(),
+        download_dir: dirs::download_dir()
+            .map(|p| p.join("MK_Studio").to_string_lossy().to_string())
+            .unwrap_or_else(|| "C:\\MK_Studio\\Downloads".to_string()),
+        cropped_dir: dirs::download_dir()
+            .map(|p| p.join("MK_Studio").join("Cropped").to_string_lossy().to_string())
+            .unwrap_or_else(|| "C:\\MK_Studio\\Cropped".to_string()),
         downloaded_files: Vec::new(),
         cropped_files: Vec::new(),
         downloaded_count: 0,

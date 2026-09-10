@@ -129,11 +129,26 @@ pub fn is_pure_interjection_or_punctuation(text: &str) -> bool {
 
     const INTERJECTIONS: &[&str] = &[
         "ư", "ứ", "hộc", "hực", "hự", "hức", "khụ", "ặc", "ọc", "ọe",
-        "phì", "phù", "suýt", "haizz", "haiz", "haizzz",
-        "khụ khụ", "hộc hộc", "hộc...", "ư...", "haizz..."
+        "phì", "phù", "suýt", "haizz", "haiz", "haizzz", "hừ", "hừm",
+        "ha", "haha", "á", "a", "ơ", "ồ", "ối", "chậc",
+        "khụ khụ", "hộc hộc", "hộc...", "ư...", "haizz...", "ha ha ha",
     ];
 
-    INTERJECTIONS.contains(&alpha_only.as_str())
+    if INTERJECTIONS.contains(&alpha_only.as_str()) {
+        return true;
+    }
+
+    // Biến thể ghép ("Khụ khụ... hừ", "Ha ha ha..."): mọi từ đều là thán từ/dấu câu
+    let words: Vec<&str> = alpha_only.split_whitespace().collect();
+    !words.is_empty()
+        && words.iter().all(|w| {
+            const SHORT: &[&str] = &[
+                "ư", "ứ", "hộc", "hực", "hự", "hức", "khụ", "ặc", "ọc", "ọe",
+                "phì", "phù", "suýt", "haizz", "haiz", "haizzz", "hừ", "hừm",
+                "ha", "haha", "á", "a", "ơ", "ồ", "ối", "chậc",
+            ];
+            SHORT.contains(w)
+        })
 }
 
 /// Ý đồ phân cảnh của cả đoạn (hook → đẩy căng → cao trào → phục bút).

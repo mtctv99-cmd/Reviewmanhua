@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { X, Minus, ArrowsOutSimple, Stop } from "@phosphor-icons/react";
 
 import { Button, ConfirmModal, Modal, iconSize, iconWeight } from "../../components/ui";
@@ -85,7 +85,7 @@ type EditorWorkspaceModalsProps = {
     force?: boolean;
     startFrameIndex?: number;
   }) => Promise<void>;
-  queueFullRender: (options?: { forceText?: boolean; forceTts?: boolean; startFrameIndex?: number; profile?: import("../../features/render/RenderProfileTypes").RenderProfile }) => Promise<void>;
+  queueFullRender: (options?: { forceText?: boolean; forceTts?: boolean; startFrameIndex?: number; profile?: import("../../features/render/RenderProfileTypes").RenderProfile; exportCapcut?: boolean }) => Promise<void>;
   handleCancelActiveJob?: () => Promise<void>;
   stoppingJob?: boolean;
 };
@@ -228,7 +228,16 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
 
   const [renderChoiceStep, setRenderChoiceStep] = useState<"resume_or_fresh" | "fresh_step_choice" | null>(null);
   const [pendingProfile, setPendingProfile] = useState<any>(null);
+  const [pendingExportCapCut, setPendingExportCapCut] = useState(false);
   const [isRenderMinimized, setIsRenderMinimized] = useState(false);
+
+  const hasAllFramesTextAndAudio = useMemo(() => {
+    return frames.length > 0 && frames.every((f) => {
+      const hasText = (f.text ?? "").trim().length > 0;
+      const hasAudio = Boolean(f.pipeline_state?.tts?.audio_path || f.sync_status?.audio_path);
+      return hasText && hasAudio;
+    });
+  }, [frames]);
 
   useEffect(() => {
     const handleExpand = () => setIsRenderMinimized(false);
@@ -268,6 +277,18 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
       forceTts: false,
       startFrameIndex: continueReviewStartIndex ?? 0,
       profile: pendingProfile ?? undefined,
+      exportCapcut: pendingExportCapCut,
+    });
+  };
+
+  const handleInstantCapCut = () => {
+    setRenderChoiceStep(null);
+    void queueFullRender({
+      forceText: false,
+      forceTts: false,
+      startFrameIndex: 0,
+      profile: pendingProfile ?? undefined,
+      exportCapcut: true,
     });
   };
 
@@ -282,6 +303,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
       forceTts: true,
       startFrameIndex: 0,
       profile: pendingProfile ?? undefined,
+      exportCapcut: pendingExportCapCut,
     });
   };
 
@@ -292,6 +314,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
       forceTts: true,
       startFrameIndex: 0,
       profile: pendingProfile ?? undefined,
+      exportCapcut: pendingExportCapCut,
     });
   };
 
@@ -423,9 +446,11 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         onSaveAll={handleSaveAll}
         onPatchAISettings={handlePatchAISettings}
         frames={frames}
-        onRenderStarted={(profile: RenderProfile) => {
+        onRenderStarted={(profile: RenderProfile, options?: { exportCapcut?: boolean }) => {
           setShowRenderSettingsModal(false);
           closeAISettingsModal();
+          const isCapcut = options?.exportCapcut ?? false;
+          setPendingExportCapCut(isCapcut);
           if (!hasAnyFrameText) {
             setPendingProfile(null);
             setRenderChoiceStep(null);
@@ -434,6 +459,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
               forceTts: true,
               startFrameIndex: 0,
               profile,
+              exportCapcut: isCapcut,
             });
             return;
           }
@@ -549,13 +575,14 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
             }}
           >
             <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-primary)" }}>
-              🎥 Dựng Video Hoàn Chỉnh
+              🎥 Dựng Video Hoàn Chỉnh (Native)
             </span>
             <Button
               variant="primary"
               size="sm"
               onClick={() => {
                 setShowBatchRunChoiceModal(false);
+                setPendingExportCapCut(false);
                 if (!hasAnyFrameText) {
                   setPendingProfile(null);
                   setRenderChoiceStep(null);
@@ -563,6 +590,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
                     forceText: true,
                     forceTts: true,
                     startFrameIndex: 0,
+                    exportCapcut: false,
                   });
                   return;
                 }
@@ -571,6 +599,53 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
               }}
             >
               Dựng video ngay
+            </Button>
+          </div>
+
+          {/* Lựa chọn 3: Dựng bằng CapCut */}
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: "var(--radius-md)",
+              background: "var(--bg-elevated)",
+              border: "1px solid #10b98155",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "10px",
+            }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+              <span style={{ fontSize: "13px", fontWeight: 600, color: "#10b981" }}>
+                🎬 Dựng bằng CapCut
+              </span>
+              <span style={{ fontSize: "11px", color: "var(--text-secondary)" }}>
+                Tạo Text + TTS rồi mở project trong CapCut để preview & render
+              </span>
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              style={{ borderColor: "#10b981", color: "#10b981", fontWeight: 600 }}
+              onClick={() => {
+                setShowBatchRunChoiceModal(false);
+                setPendingExportCapCut(true);
+                if (!hasAnyFrameText) {
+                  setPendingProfile(null);
+                  setRenderChoiceStep(null);
+                  void queueFullRender({
+                    forceText: true,
+                    forceTts: true,
+                    startFrameIndex: 0,
+                    exportCapcut: true,
+                  });
+                  return;
+                }
+                setPendingProfile(null);
+                setRenderChoiceStep("resume_or_fresh");
+              }}
+            >
+              Dựng CapCut
             </Button>
           </div>
         </div>
@@ -591,7 +666,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
       >
         <div className="modal-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "10px", borderBottom: "1px solid var(--border-subtle)" }}>
           <h2 id="render-choice-title-step1" style={{ margin: 0, fontSize: "16px", fontWeight: 600 }}>
-            Lựa chọn chế độ dựng Video
+            {pendingExportCapCut ? "Lựa chọn chế độ dựng CapCut" : "Lựa chọn chế độ dựng Video"}
           </h2>
           <button
             type="button"
@@ -606,23 +681,36 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
           <p style={{ margin: 0, fontSize: "13px", color: "var(--text-secondary)" }}>
             Dự án này đã có một số dữ liệu kịch bản (Text) hoặc âm thanh (TTS).
             <br />
-            Bạn muốn <strong>Chạy tiếp (Resume)</strong> phần còn thiếu hay <strong>Chạy mới hoàn toàn (Fresh Run)</strong> từ đầu?
+            {pendingExportCapCut ? (
+              <>Bạn muốn <strong>Chạy tiếp</strong> phần còn thiếu rồi đóng gói CapCut, hay <strong>Chạy mới hoàn toàn</strong> từ đầu?</>
+            ) : (
+              <>Bạn muốn <strong>Chạy tiếp (Resume)</strong> phần còn thiếu hay <strong>Chạy mới hoàn toàn (Fresh Run)</strong> từ đầu?</>
+            )}
           </p>
         </div>
         <div className="modal-footer" style={{ display: "flex", flexDirection: "column", gap: "8px", width: "100%", borderTop: "1px solid var(--border-subtle)", paddingTop: "12px" }}>
+          {pendingExportCapCut && hasAllFramesTextAndAudio && (
+            <Button
+              variant="primary"
+              onClick={handleInstantCapCut}
+              style={{ width: "100%", justifyContent: "center", background: "#10b981", borderColor: "#10b981" }}
+            >
+              ⚡ Xuất ngay sang CapCut (Đã có đủ Text & TTS)
+            </Button>
+          )}
           <Button
-            variant="primary"
+            variant={pendingExportCapCut && hasAllFramesTextAndAudio ? "secondary" : "primary"}
             onClick={handleResumeChoice}
             style={{ width: "100%", justifyContent: "center" }}
           >
-            Chạy tiếp (Bỏ qua frame đã xong TTS)
+            {pendingExportCapCut ? "Chạy tiếp (Bỏ qua frame đã xong TTS rồi xuất CapCut)" : "Chạy tiếp (Bỏ qua frame đã xong TTS)"}
           </Button>
           <Button
             variant="secondary"
             onClick={handleFreshChoice}
             style={{ width: "100%", justifyContent: "center" }}
           >
-            Chạy mới hoàn toàn (Fresh Run)
+            {pendingExportCapCut ? "Chạy mới hoàn toàn (Tạo lại rồi xuất CapCut)" : "Chạy mới hoàn toàn (Fresh Run)"}
           </Button>
           <Button
             variant="ghost"
@@ -701,10 +789,10 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         <div className="modal-header render-video-progress-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px", paddingBottom: "8px", borderBottom: "1px solid var(--border-subtle)" }}>
           <h2 id="render-progress-title" className="render-video-progress-title" style={{ margin: 0, fontSize: "15px", fontWeight: 600, color: "var(--text-primary)" }}>
             {renderVideoJob?.error
-              ? "❌ Render thất bại"
+              ? (pendingExportCapCut ? "❌ Dựng CapCut thất bại" : "❌ Render thất bại")
               : renderVideoJob?.pct === 100
-              ? "🎉 Dựng video hoàn tất!"
-              : "🎬 Tiến trình dựng Video"}
+              ? (pendingExportCapCut || (renderVideoJob.detail as any)?.capcut_exported ? "🎬 Dự án CapCut đã sẵn sàng!" : "🎉 Dựng video hoàn tất!")
+              : (pendingExportCapCut ? "🎬 Tiến trình dựng CapCut" : "🎬 Tiến trình dựng Video")}
           </h2>
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
             {renderVideoJob?.pct !== 100 && !renderVideoJob?.error && (
@@ -746,10 +834,20 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
           ) : (
             <>
               <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                {!isResume && <PhaseBar label="1. Lời dẫn AI (Narration)" pct={textPct} />}
-                <PhaseBar label={!isResume ? "2. Giọng đọc (TTS)" : "1. Giọng đọc (TTS)"} pct={ttsPct} />
-                <PhaseBar label={!isResume ? "3. Dựng phân đoạn (Ken Burns)" : "2. Dựng phân đoạn (Ken Burns)"} pct={videoPct} />
-                <PhaseBar label={!isResume ? "4. Ghép nối & Hậu kỳ (Concat/BGM)" : "3. Ghép nối & Hậu kỳ (Concat/BGM)"} pct={concatPct} />
+                {pendingExportCapCut ? (
+                  <>
+                    {!isResume && <PhaseBar label="1. Lời dẫn AI (Narration)" pct={textPct} />}
+                    <PhaseBar label={!isResume ? "2. Giọng đọc (TTS)" : "1. Giọng đọc (TTS)"} pct={ttsPct} />
+                    <PhaseBar label={!isResume ? "3. Đóng gói dự án CapCut" : "2. Đóng gói dự án CapCut"} pct={renderVideoJob?.pct === 100 ? 100 : (ttsPct >= 100 ? 60 : 0)} />
+                  </>
+                ) : (
+                  <>
+                    {!isResume && <PhaseBar label="1. Lời dẫn AI (Narration)" pct={textPct} />}
+                    <PhaseBar label={!isResume ? "2. Giọng đọc (TTS)" : "1. Giọng đọc (TTS)"} pct={ttsPct} />
+                    <PhaseBar label={!isResume ? "3. Dựng phân đoạn (Ken Burns)" : "2. Dựng phân đoạn (Ken Burns)"} pct={videoPct} />
+                    <PhaseBar label={!isResume ? "4. Ghép nối & Hậu kỳ (Concat/BGM)" : "3. Ghép nối & Hậu kỳ (Concat/BGM)"} pct={concatPct} />
+                  </>
+                )}
               </div>
 
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "12px", color: "var(--text-secondary)", marginTop: "4px" }}>
@@ -779,36 +877,96 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
 
           {renderVideoJob?.pct === 100 && (
             <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "8px", padding: "10px 12px", background: "var(--bg-elevated)", border: "1px solid var(--border-default)", borderRadius: "var(--radius-md)" }}>
-              <span style={{ fontSize: "13px", color: "var(--text-primary)" }}>
-                Video đã xuất thành công vào thư mục <strong>render/</strong> của dự án.
-              </span>
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "4px" }}>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={async () => {
-                    const result = renderVideoJob.detail as any;
-                    const path = result?.output_path || result?.absolute_path;
-                    if (path) {
-                      try {
-                        const { invoke } = await import("@tauri-apps/api/core");
-                        await invoke("open_in_explorer", { path });
-                      } catch (e) {
-                        console.error(e);
-                      }
-                    }
-                  }}
-                >
-                  Mở thư mục video
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => setRenderVideoJob(null)}
-                >
-                  Đồng ý (OK)
-                </Button>
-              </div>
+              {(renderVideoJob.detail as any)?.capcut_exported ? (
+                <>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <span style={{ fontSize: "18px" }}>🎬</span>
+                    <span style={{ fontSize: "13px", fontWeight: 600, color: "#10b981" }}>
+                      Đã tạo xong dự án CapCut: {(renderVideoJob.detail as any)?.capcut_result?.draft_name || "Dự án mới"}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: "12px", color: "var(--text-secondary)", lineHeight: 1.5 }}>
+                    Dự án đã sẵn sàng với <strong>{(renderVideoJob.detail as any)?.capcut_result?.total_scenes || frames.length} phân cảnh</strong> (hình ảnh, âm thanh TTS, phụ đề) và thời lượng <strong>{Math.round((renderVideoJob.detail as any)?.capcut_result?.total_duration_sec || 0)}s</strong>.
+                    <br />
+                    Bạn có muốn mở CapCut để xem trước, biên tập và render không?
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "6px" }}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={async () => {
+                        const folder = (renderVideoJob.detail as any)?.capcut_result?.draft_folder;
+                        if (folder) {
+                          try {
+                            const { invoke } = await import("@tauri-apps/api/core");
+                            await invoke("open_in_explorer", { path: folder });
+                          } catch (e) {
+                            console.error(e);
+                          }
+                        }
+                      }}
+                    >
+                      Mở thư mục Draft
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      style={{ background: "#10b981", borderColor: "#10b981", color: "#fff", fontWeight: 600 }}
+                      onClick={async () => {
+                        try {
+                          const { invoke } = await import("@tauri-apps/api/core");
+                          await invoke("open_capcut_app");
+                        } catch (e) {
+                          console.error("Không mở được CapCut:", e);
+                        }
+                        setRenderVideoJob(null);
+                      }}
+                    >
+                      Mở CapCut ngay
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setRenderVideoJob(null)}
+                    >
+                      Để sau
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span style={{ fontSize: "13px", color: "var(--text-primary)" }}>
+                    Video đã xuất thành công vào thư mục <strong>render/</strong> của dự án.
+                  </span>
+                  <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "4px" }}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={async () => {
+                        const result = renderVideoJob.detail as any;
+                        const path = result?.output_path || result?.absolute_path;
+                        if (path) {
+                          try {
+                            const { invoke } = await import("@tauri-apps/api/core");
+                            await invoke("open_in_explorer", { path });
+                          } catch (e) {
+                            console.error(e);
+                          }
+                        }
+                      }}
+                    >
+                      Mở thư mục video
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setRenderVideoJob(null)}
+                    >
+                      Đồng ý (OK)
+                    </Button>
+                  </div>
+                </>
+              )}
             </div>
           )}
 

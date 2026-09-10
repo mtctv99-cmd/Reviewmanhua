@@ -73,14 +73,12 @@ impl AiClientService {
             "temperature": 0.7
         });
 
-        let resp = self
-            .client
-            .post(&url)
-            // Authorization header
-            .header("Authorization", if api_key.is_empty() { "Bearer none".to_string() } else { format!("Bearer {}", api_key) })
-            .json(&body)
-            .send()
-            .await?;
+        // Chi gui Authorization khi co key — giu provider local (Ollama/LM Studio) chay no-key
+        let mut req_builder = self.client.post(&url).json(&body);
+        if !api_key.trim().is_empty() {
+            req_builder = req_builder.header("Authorization", format!("Bearer {}", api_key.trim()));
+        }
+        let resp = req_builder.send().await?;
 
         if !resp.status().is_success() {
             let status = resp.status();

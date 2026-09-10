@@ -4,6 +4,7 @@ use crate::models::{Job, Project, RenderProfile, Scene};
 use crate::render_engine::RenderEngine;
 use crate::settings::{ProjectManager, SettingsManager};
 use crate::story_brain::StoryBrainService;
+use crate::story_db::StoryDb;
 use crate::tts::TtsService;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,7 @@ pub struct JobManager {
     render_engine: Arc<RenderEngine>,
     tts_service: Arc<TtsService>,
     story_brain: Arc<StoryBrainService>,
+    story_db: Option<Arc<StoryDb>>,
     settings_manager: Arc<SettingsManager>,
     project_manager: Arc<ProjectManager>,
     event_hub: Arc<EventHub>,
@@ -48,12 +50,20 @@ impl JobManager {
             render_engine,
             tts_service,
             story_brain,
+            story_db: None,
             settings_manager,
             project_manager,
             event_hub,
             active_jobs: Mutex::new(Vec::new()),
             cancel_flags: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Gắn StoryDb (tone/style/lore) cho narration — gọi ngay sau `new`.
+    /// Tách setter thay vì đổi signature để không vỡ caller cũ (bin/run_full_render).
+    pub fn with_story_db(mut self, db: Arc<StoryDb>) -> Self {
+        self.story_db = Some(db);
+        self
     }
 
     pub fn get_project_manager(&self) -> Arc<ProjectManager> {
@@ -247,6 +257,12 @@ impl JobManager {
 
         let bible_digest = crate::narration_v2::context_pack::format_character_bible(&story_ctx.characters);
         let story_summary = story_ctx.summary_so_far.clone();
+        let prompt_ctx = crate::narration_v2::context_pack::StoryPromptContext {
+            story_summary,
+            bible_digest,
+            world_notes: story_ctx.world_notes.clone(),
+            ..Default::default()
+        };
 
         if let Some(chapter) = project.chapters.first_mut() {
             let total_frames = chapter.scenes.len();
@@ -394,8 +410,7 @@ impl JobManager {
                         &frame_refs,
                         story_id_str,
                         0,
-                        &story_summary,
-                        &bible_digest,
+                        &prompt_ctx,
                         seed_recent,
                         Some(&cancel_fn),
                         Some(&on_batch_cb),
@@ -504,6 +519,7 @@ impl JobManager {
             false,
             force_tts,
             None,
+            false,
         )
         .await
     }
@@ -519,6 +535,7 @@ impl JobManager {
         force_text: bool,
         force_tts: bool,
         start_frame_index: Option<usize>,
+        export_capcut: bool,
     ) -> Result<String> {
         let settings = self.settings_manager.get_settings();
 
@@ -643,10 +660,17 @@ impl JobManager {
                 let txt = text_ctr.load(Ordering::SeqCst);
                 let tts = tts_ctr.load(Ordering::SeqCst);
                 let rnd = rnd_ctr.load(Ordering::SeqCst);
-                let overall_pct = ((txt as f32 / total_scenes as f32) * 15.0
-                    + (tts as f32 / total_scenes as f32) * 35.0
-                    + (rnd as f32 / total_scenes as f32) * 40.0)
-                    .min(90.0);
+                let overall_pct = if export_capcut {
+                    ((txt as f32 / total_scenes as f32) * 40.0
+                        + (tts as f32 / total_scenes as f32) * 55.0)
+                        .min(95.0)
+                } else {
+                    ((txt as f32 / total_scenes as f32) * 15.0
+                        + (tts as f32 / total_scenes as f32) * 35.0
+                        + (rnd as f32 / total_scenes as f32) * 40.0)
+                        .min(90.0)
+                };
+                let current_completed = if export_capcut { tts.max(txt) } else { rnd };
 
                 event_hub.emit(
                     "job.updated",
@@ -661,7 +685,7 @@ impl JobManager {
                             "current": rnd.max(tts).max(txt),
                             "current_frame": rnd.max(tts).max(txt),
                             "total_frames": total_scenes,
-                            "completed": rnd,
+                            "completed": current_completed,
                             "text_completed": txt,
                             "tts_completed": tts,
                             "render_completed": rnd,
@@ -671,6 +695,10 @@ impl JobManager {
                 );
             }
         };
+
+        let final_scenes_shared = Arc::new(std::sync::Mutex::new(raw_scenes.clone()));
+        let final_scenes_for_narration = final_scenes_shared.clone();
+        let final_scenes_for_tts = final_scenes_shared.clone();
 
         // Kênh streaming giữa Narration -> TTS
         // Dữ liệu: (frame_idx, Scene)
@@ -695,6 +723,7 @@ impl JobManager {
             let emit_progress = emit_pipeline_progress.clone();
             let scenes = raw_scenes.clone();
             let start_idx = start_frame_index.unwrap_or(0);
+            let final_scenes_for_narration = final_scenes_for_narration.clone();
 
             tokio::spawn(async move {
                 let fill_missing = !force_text;
@@ -801,6 +830,12 @@ impl JobManager {
                 let v2_config = settings.ai.narration_engine_v2.clone();
                 let bible_digest = crate::narration_v2::context_pack::format_character_bible(&story_ctx.characters);
                 let story_summary = story_ctx.summary_so_far.clone();
+                let prompt_ctx = crate::narration_v2::context_pack::StoryPromptContext {
+                    story_summary,
+                    bible_digest,
+                    world_notes: story_ctx.world_notes.clone(),
+                    ..Default::default()
+                };
 
                 let seed_recent: Vec<String> = scenes
                     .iter()
@@ -831,6 +866,7 @@ impl JobManager {
                     let emit_progress = emit_progress.clone();
                     let narration_tx = narration_tx.clone();
                     let scenes_shared_clone = scenes_shared.clone();
+                    let final_scenes_shared_clone = final_scenes_for_narration.clone();
                     let streamed_up_to_clone = streamed_up_to.clone();
 
                     move |batch_results: &[crate::narration_v2::types::FrameResult]| {
@@ -860,6 +896,13 @@ impl JobManager {
 
                         // Cập nhật text vào scenes_shared
                         if let Ok(mut scs) = scenes_shared_clone.lock() {
+                            for res in batch_results {
+                                if let Some(sc) = scs.get_mut(res.frame_index) {
+                                    sc.narration_text = res.narration_text.clone();
+                                }
+                            }
+                        }
+                        if let Ok(mut scs) = final_scenes_shared_clone.lock() {
                             for res in batch_results {
                                 if let Some(sc) = scs.get_mut(res.frame_index) {
                                     sc.narration_text = res.narration_text.clone();
@@ -910,8 +953,7 @@ impl JobManager {
                         &frame_refs,
                         "render_project",
                         0,
-                        &story_summary,
-                        &bible_digest,
+                        &prompt_ctx,
                         seed_recent,
                         Some(&cancel_fn),
                         Some(&on_batch_cb),
@@ -941,6 +983,7 @@ impl JobManager {
             let dynamic_queue = dynamic_queue.clone();
             let dynamic_notify = dynamic_notify.clone();
             let tts_done_signal = tts_done_signal.clone();
+            let final_scenes_for_tts = final_scenes_for_tts.clone();
 
             tokio::spawn(async move {
                 let semaphore = Arc::new(Semaphore::new(4));
@@ -994,6 +1037,11 @@ impl JobManager {
                                         || scene.audio_path.as_ref().map(|p| p.is_empty()).unwrap_or(true);
                                     if !needs_tts {
                                         // Không cần TTS -> đưa thẳng vào pending để flush theo thứ tự
+                                        if let Ok(mut scs) = final_scenes_for_tts.lock() {
+                                            if let Some(s) = scs.get_mut(idx) {
+                                                *s = scene.clone();
+                                            }
+                                        }
                                         pending.insert(idx, scene);
                                         let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
                                         emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
@@ -1032,6 +1080,11 @@ impl JobManager {
                         res = join_set.join_next(), if !join_set.is_empty() => {
                             match res.unwrap() {
                                 Ok(Ok((idx, scene))) => {
+                                    if let Ok(mut scs) = final_scenes_for_tts.lock() {
+                                        if let Some(s) = scs.get_mut(idx) {
+                                            *s = scene.clone();
+                                        }
+                                    }
                                     pending.insert(idx, scene);
                                     let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
                                     emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
@@ -1084,6 +1137,102 @@ impl JobManager {
                 Ok(())
             })
         };
+
+        if export_capcut {
+            // Chờ Narration và TTS hoàn thành
+            let _ = narration_task.await;
+            let _ = tts_task.await;
+
+            if cancel_flag.load(Ordering::SeqCst) {
+                self.mark_job_cancelled(&job_id, "render.full").await;
+                return Ok(job_id);
+            }
+
+            let valid_scenes: Vec<Scene> = {
+                let scs = final_scenes_shared.lock().unwrap();
+                scs.clone()
+            };
+
+            // Lưu trạng thái text và audio_path mới vào project_manager
+            if let Some(mut cur_proj) = self.project_manager.get_current_project() {
+                if let Some(ch) = cur_proj.chapters.first_mut() {
+                    ch.scenes = valid_scenes.clone();
+                }
+                self.project_manager.update_current_project(cur_proj);
+                let _ = self.project_manager.save_project(None);
+            }
+
+            let (w, h) = if profile.aspect.ratio == "9:16" {
+                (1080u32, 1920u32)
+            } else {
+                (1920u32, 1080u32)
+            };
+
+            let capcut_scenes: Vec<crate::capcut_bridge::CapCutSceneInput> = valid_scenes
+                .into_iter()
+                .map(|sc| crate::capcut_bridge::CapCutSceneInput {
+                    image_path: sc.image_path,
+                    audio_path: sc.audio_path,
+                    narration_text: sc.narration_text,
+                    duration_sec: sc.duration_sec,
+                })
+                .collect();
+
+            let capcut_req = crate::capcut_bridge::CapCutExportRequest {
+                project_name: project.title.clone(),
+                scenes: capcut_scenes,
+                width: w,
+                height: h,
+                fps: if profile.output.fps > 0 { profile.output.fps as f32 } else { 30.0 },
+            };
+
+            match crate::capcut_bridge::export_draft(&capcut_req) {
+                Ok(capcut_res) => {
+                    {
+                        let mut jobs = self.active_jobs.lock().await;
+                        if let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) {
+                            job.status = "completed".to_string();
+                            job.progress = 100.0;
+                            job.completed_at = Some(
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap()
+                                    .as_secs(),
+                            );
+                        }
+                    }
+
+                    self.event_hub.emit(
+                        "job.updated",
+                        serde_json::json!({
+                            "id": job_id.clone(),
+                            "type": "render.full",
+                            "status": "completed",
+                            "progress": 1.0,
+                            "message": "Đã xuất xong dự án CapCut!",
+                            "progress_detail": {
+                                "phase": "completed",
+                                "current": total_scenes,
+                                "current_frame": total_scenes,
+                                "total_frames": total_scenes,
+                                "completed": total_scenes,
+                                "capcut_exported": true,
+                                "capcut_result": capcut_res,
+                            }
+                        }),
+                    );
+
+                    log::info!("Xuất dự án CapCut thành công: {:?}", capcut_res.draft_folder);
+                    return Ok(job_id);
+                }
+                Err(e) => {
+                    let msg = format!("Xuất dự án CapCut thất bại: {}", e);
+                    log::error!("{}", msg);
+                    self.fail_job(&job_id, "render.full", &msg).await;
+                    return Err(anyhow::anyhow!(msg));
+                }
+            }
+        }
 
         // TASK 3: WORKER CHUNK RENDERER (Dynamic Single-pass Ken Burns qua FFmpeg)
         let render_chunks_task = {

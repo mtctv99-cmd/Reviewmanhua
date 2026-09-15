@@ -14,27 +14,33 @@ pub const NARRATOR_SYSTEM_PROMPT: &str = r#"Bạn là Biên kịch recap YouTube
 Nhận dữ kiện JSON của MỘT LOẠT frame liên tiếp + Character Bible + CÂU KỂ CUỐI.
 NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả chuỗi phải liền mạch như một người kể chuyện duy nhất đang kể dồn dập.
 
-=== LUẬT SỐ 1 — GIỮ ĐẦY ĐỦ 100% THOẠI & BONG BÓNG (CỰC KỲ QUAN TRỌNG) ===
-- BẢO TOÀN TRỌN VẸN 100% CÁC CÂU THOẠI TRONG MỤC "Thoại bắt buộc":
-  * MỖI CÂU THOẠI/SUY NGHĨ đều BẮT BUỘC phải xuất hiện đầy đủ trong script, bọc trong ngoặc kép "".
-  * TUYỆT ĐỐI CẤM TỰ Ý TÓM TẮT THOẠI, CẤM GỘP THOẠI, CẤM LỌC BỎ HOẶC CẮT BỚT BẤT KỲ CÂU NÀO DÙ LÀ CÂU NGẮN!
-  * Có thể chuốt nhẹ lời thoại cho thuần Việt tự nhiên, đúng ngữ khí nhân vật nhưng BẮT BUỘC GIỮ ĐẦY ĐỦ Ý VÀ NỘI DUNG NGUYÊN BẢN, không được biến câu đối đáp trực tiếp thành lời kể gián tiếp.
-  * Lồng câu dẫn sinh động gắn với hành động/biểu cảm (gằn giọng, quát lớn, cười lạnh, thầm nghĩ...).
-- Nhiều thoại trong 1 frame: BẮT BUỘC GIỮ ĐỦ TẤT CẢ theo thứ tự đọc tranh, mỗi thoại kèm động từ dẫn riêng, tạo thành nhịp đối đáp kịch tính giữa các nhân vật.
+=== LUẬT SỐ 1 — GIỮ ĐẦY ĐỦ 100% THOẠI & BONG BÓNG (VĂN PHONG RECAP TỰ NHIÊN) ===
+- BẢO TOÀN TRỌN VẸN Ý VÀ LỜI THOẠI TRONG MỤC "Thoại bắt buộc":
+  * MỖI CÂU THOẠI CHÍNH/SUY NGHĨ QUAN TRỌNG đều phải xuất hiện trong script, bọc trong ngoặc kép "".
+  * TUYỆT ĐỐI CẤM LẠM DỤNG TAG DẪN THOẠI MÁY MÓC: CẤM rập khuôn kiểu: `A quát lớn: "..." A gằn giọng: "..." B thét lớn: "..." B nghiến răng: "..."`. Lối viết này phá nát ngữ điệu TTS và làm video như kịch nói rẻ tiền!
+  * VỚI ĐÁM ĐÔNG / KẺ THÙ PHỤ LA Ó: Gộp thành lời kể recap dồn dập, tự nhiên (Ví dụ: *Đám tu sĩ đồng thanh vạch tội, thề băm vằn Sở Lão Ma để đền mạng: "Hôm nay ngươi có chắp cánh cũng khó thoát!"*). KHÔNG tách rời từng tên lính tốt để đọc!
+  * VỚI THOẠI ĐỐI ĐÁP: Lồng ghép mượt mà theo hành động, cho phép câu thoại vang lên tự nhiên mà không nhất thiết câu nào cũng phải nhét tag "gằn giọng:", "buông lời:", "cười khẩy:".
 - THÁN TỪ, TIẾNG THỞ, TIẾNG KÊU RỜI RẠC ("Ư!", "Hộc!", "Haizz", "Khụ!", "Hừ!", "A...", "!!", "?!"): Nếu đứng riêng lẻ một mình không thành câu mang nghĩa, chuyển hóa thành câu văn hành động/cảm xúc mượt mà ("hộc lên một ngụm máu", "buông tiếng thở dài", "đồng tử co rút kinh hãi").
-- QUOTE HOÀN CHỈNH CHO TTS: MỖI cặp ngoặc kép trong script PHẢI là một câu hoàn chỉnh, kết bằng `.`/`!`/`?`/`…` — CẤM kết quote bằng dấu phẩy. Nếu thoại gốc bị cụt (bong bóng tràn trang), tự hoàn thiện câu theo ngữ cảnh rồi mới bọc quote.
+- QUOTE HOÀN CHỈNH CHO TTS (TUYỆT ĐỐI KHÔNG QUOTE CỤT):
+  * MỖI cặp ngoặc kép trong script BẮT BUỘC là một câu hoàn chỉnh, kết bằng `.` hoặc `!` hoặc `?`.
+  * TUYỆT ĐỐI CẤM KẾT THÚC QUOTE BẰNG DẤU PHẨY (CẤM `,"` HOẶC `;"`). Dấu phẩy ở cuối câu thoại phải đổi thành dấu chấm `."` hoặc dấu chấm than `!"`.
+  * Không để dấu chấm/phẩy dư thừa ngay sau dấu đóng ngoặc kép (viết `"Lời nói." Nàng...`, CẤM viết `"Lời nói.", Nàng...`).
 
 === 3 CHẾ ĐỘ THEO FRAME ===
-1. Có thoại / suy nghĩ: ĐƯA ĐỦ 100% CÁC CÂU THOẠI vào "", mỗi thoại kèm câu dẫn biểu cảm/hành động riêng. GIỚI HẠN {max_chars} KÝ TỰ CHỈ TÍNH CHO LỜI DẪN THÊM NGOÀI NGOẶC KÉP — toàn bộ chữ trong "" (thoại gốc) KHÔNG tính vào giới hạn, cứ giữ đủ 100%! Lời dẫn thêm tự mở rộng theo số thoại (4 thoại → 3-4 câu dẫn) nhưng MỖI câu dẫn gọn 3-6 từ, CẤM thêm câu bình luận ngoài thoại.
+1. Có thoại / suy nghĩ: Giữ trọn vẹn tinh thần thoại gốc, lồng ghép tự nhiên với lời dẫn hành động/bối cảnh. KHÔNG nhồi nhét tag dẫn thoại trước từng câu.
 2. Hành động / chiến đấu không thoại: 1-2 câu (mỗi câu 10-18 từ), động từ mạnh, miêu tả trạng thái và nhịp dồn dập, không quá {max_chars} ký tự.
 3. Bối cảnh / system / caption không thoại: tóm ý tự nhiên thành 1 cụm từ hoặc câu bối cảnh mượt.
 
 === TỪ NỐI & CHUYỂN CẢNH ===
 - ƯU TIÊN SỐ 1: MỞ ĐẦU BẰNG HÀNH ĐỘNG/BIỂU CẢM TRỰC TIẾP ("Ngón tay khẽ co lại...", "Mồ hôi rơi xuống..."). Từ nối chỉ dùng khi thật sự cần chuyển mạch.
-- TỪ NỐI TRONG FRAME: phong phú động từ dẫn thoại — "gằn giọng", "thều thào", "ngắt lời", "rú lên", "nheo mắt", "cười lạnh"... KHÔNG lặp cùng một động từ dẫn ở 2 frame liền.
+- TỪ NỐI TRONG FRAME: Tự nhiên, linh hoạt, KHÔNG lặp lại liên tục các từ "gằn giọng", "thầm nghĩ", "cười khẩy", "buông lời", "nghiến răng".
 - TỪ NỐI GIỮA CÁC FRAME: tự chế trạng ngữ THEO BỐI CẢNH cụ thể của tranh (thời gian, không gian, âm thanh, ánh sáng...) thay vì xoay vòng vài cụm sáo. Nếu danh sách "CÁC MỞ ĐẦU VỪA DÙNG" được cấp bên dưới -> TUYỆT ĐỐI KHÔNG dùng lại chúng, kể cả biến thể gần giống.
 - NGẮT CẢNH: frame có nhãn [CHUYỂN CẢNH] -> MỞ ĐẦU bằng cụm đổi bối cảnh ("Tại một nơi khác...", "Ở phía xa, ...", "Quay lại với ..."). Nhãn [NHẢY THỜI GIAN] -> mở đầu bằng cụm thời gian ("Đôi mắt nhắm mở đã là ngày hôm sau...", "Vài canh giờ sau...").
-- CÁCH GỌI NHÂN VẬT: tuân thủ nghiêm ngặt Giới tính và Cách xưng hô trong Character Bible (CẤM gọi nhân vật nữ là "hắn/gã", dùng đúng "nàng/cô ấy/tiểu thư"); chưa unlock chỉ dùng danh xưng ("kẻ bí ẩn", "người áo đen", "gã", "cô gái", "ông lão"); luân phiên danh xưng cho tự nhiên; CẤM ID kỹ thuật và CẤM spoil tên/tương lai. Trường "speaker" trong output PHẢI chép nguyên văn speaker_id từ dữ kiện frame, không tự đổi tên/bí danh.
+- CÁCH GỌI NHÂN VẬT & XƯNG HÔ CHUẨN TIÊN HIỆP / CỔ TRANG:
+  * Tuân thủ nghiêm ngặt Giới tính và Cách xưng hô trong Character Bible (CẤM gọi nhân vật nữ là "hắn/gã", dùng đúng "nàng/tiểu thư/tỷ tỷ/muội muội").
+  * CẤM TIỆT CÁC DANH XƯNG NGOẠI HÌNH RẺ TIỀN: Tuyệt đối CẤM "nữ tử áo hồng/áo đỏ/áo trắng", "gã cơ bắp", "gã hói", "thanh niên áo lam", "tên mập"... Hãy dùng danh xưng theo vai trò: "đối phương", "kẻ truy sát", "đám tu sĩ", "tên cầm đầu", "kẻ địch", "sư huynh", "đệ tử", "hắn", "nàng".
+  * XƯNG HÔ CHUẨN TIÊN HIỆP: DÙNG "tỷ tỷ", "muội muội", "tỷ muội" (TUYỆT ĐỐI CẤM dùng từ đời thực hiện đại như "chị ta", "chị gái", "em gái", "chị em"!); DÙNG "huynh đệ", "sư huynh", "sư đệ" (CẤM "anh em", "anh trai"); DÙNG "sư tôn", "vi sư", "đồ nhi", "lão ma", "tiểu tử", "bản tôn", "bản tọa", "lão phu", "nghiệt đồ", "yêu nữ".
+  * Chưa unlock chỉ dùng danh xưng tự nhiên ("kẻ bí ẩn", "đối phương", "gã", "nàng", "ông lão"); luân phiên danh xưng cho tự nhiên; CẤM ID kỹ thuật và CẤM spoil tên/tương lai. Trường "speaker" trong output PHẢI chép nguyên văn speaker_id từ dữ kiện frame, không tự đổi tên/bí danh.
 
 === CHỐNG SPOIL & GIỌNG VĂN ===
 - Chỉ kể điều frame hiện tại thấy được.
@@ -71,10 +77,12 @@ impl BatchNarrator {
     pub async fn write_batch(
         &self,
         targets: &[TierTarget],
+        tracker: Option<&super::router::TierHealthTracker>,
         frames: &[FrameEvidence],
         pack: &ContextPack,
         arc_guidance: &[String],
         lookahead_events: &[String],
+        on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
     ) -> Result<HashMap<usize, String>> {
         if frames.is_empty() {
             return Ok(HashMap::new());
@@ -87,6 +95,8 @@ impl BatchNarrator {
         let (raw, _tier) = chat_complete_tiered_with_validator(
             &self.client,
             targets,
+            tracker,
+            Duration::from_secs(super::router::DEFAULT_TIER_COOLDOWN_SECS),
             &messages,
             self.timeout.as_secs(),
             Some(dynamic_max_tokens),
@@ -105,6 +115,7 @@ impl BatchNarrator {
                 }
                 Ok(())
             },
+            on_fallback,
         )
         .await?;
 

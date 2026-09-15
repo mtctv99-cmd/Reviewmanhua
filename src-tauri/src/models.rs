@@ -701,6 +701,8 @@ pub struct AnimationProfile {
     pub auto_zoom_enabled: bool,
     pub zoom_delta_max: f32,
     pub zoom_speed: f32,
+    #[serde(default)]
+    pub flip_horizontal: bool,
 }
 
 impl Default for AnimationProfile {
@@ -709,6 +711,7 @@ impl Default for AnimationProfile {
             auto_zoom_enabled: true,
             zoom_delta_max: 0.08,
             zoom_speed: 1.0,
+            flip_horizontal: false,
         }
     }
 }

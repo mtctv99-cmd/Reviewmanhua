@@ -81,7 +81,8 @@ async fn request_logger(req: Request, next: Next) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
 
-    let is_verbose = path != "/events/stream" && !path.starts_with("/assets/");
+    let is_polling = path.starts_with("/jobs/") || path == "/projects/current" || path == "/projects/current/frames" || path == "/pipeline/error-frames" || path == "/tools";
+    let is_verbose = path != "/events/stream" && !path.starts_with("/assets/") && !is_polling;
     if is_verbose {
         println!("[MK STUDIO HTTP] 👉 {} {}", method, path);
         let _ = std::io::stdout().flush();
@@ -1359,7 +1360,7 @@ async fn suggest_workflow_crop(
         "notes": "Phân tích theo ranh giới và chiều cao khung tranh",
         "stitched_height": session.stitched_height,
         "meta": {
-            "min_section_px": 140,
+            "min_section_px": 600,
             "max_section_px": 1200,
             "section_count": sec_count,
             "tier": "balanced"
@@ -1426,8 +1427,16 @@ async fn suggest_ai_workflow_crop(
     AxPath(id): AxPath<String>,
 ) -> Json<ApiResponse<Value>> {
     let session = state.image_service.get_or_create_session(&id, None).await;
-    let files = session.downloaded_files.clone();
-    let stitched_height = session.stitched_height;
+    let mut files = session.downloaded_files.clone();
+    let mut real_stitched_height = 0u32;
+    for f in &mut files {
+        if let Some((w, h)) = crate::image_workflow::probe_image_dimensions(std::path::Path::new(&f.path)) {
+            f.width = w;
+            f.height = h;
+        }
+        real_stitched_height += f.height;
+    }
+    let stitched_height = if real_stitched_height > 0 { real_stitched_height } else { session.stitched_height };
     let settings = state.settings_manager.get_settings();
     // 1. Phân giải chuỗi các tầng AI Vision (Multimodal) từ Cài đặt AI & Registry Provider
     let fallback_model = settings.ai.models.get_fallback_model();
@@ -1461,7 +1470,7 @@ async fn suggest_ai_workflow_crop(
     {
         Ok((cuts, confidences, reasons, excluded_ranges)) => {
             let sec_count = cuts.len() + 1;
-            let excluded_sections = compute_excluded_sections(&cuts, &excluded_ranges, session.stitched_height);
+            let excluded_sections = compute_excluded_sections(&cuts, &excluded_ranges, stitched_height);
             let result = serde_json::json!({
                 "session_id": id,
                 "cuts": cuts,
@@ -1472,7 +1481,7 @@ async fn suggest_ai_workflow_crop(
                 "unsure_indices": [],
                 "source": "ai_vision",
                 "notes": "Phân tích tự động bằng AI Vision (Multimodal)",
-                "stitched_height": session.stitched_height,
+                "stitched_height": stitched_height,
                 "meta": {
                     "section_count": sec_count,
                     "tier": "ai_vision"
@@ -1707,9 +1716,28 @@ async fn save_workflow_crop(
     });
 
     // ffmpeg batch + stitching — đẩy sang blocking thread pool, báo callback từng frame vừa lưu xong
+    let hub_slice = state.event_hub.clone();
+    let sid_slice = id.clone();
+    let total_slice = estimated_total_frames;
     let crop_result = tokio::task::spawn_blocking(move || {
-        let cb = |idx: usize, path: &std::path::Path| {
+        let cb = move |idx: usize, path: &std::path::Path| {
             let _ = tx.blocking_send((idx, path.to_path_buf()));
+            let current = idx + 1;
+            let pct = if total_slice > 0 {
+                ((current as f32 / total_slice as f32) * 100.0).round().min(100.0) as u32
+            } else {
+                0
+            };
+            hub_slice.emit(
+                "crop:slice_progress",
+                serde_json::json!({
+                    "session_id": sid_slice,
+                    "current": current,
+                    "total": total_slice,
+                    "percent": pct,
+                    "message": format!("Đang trích xuất khung ảnh: {}/{} ({}%)", current, total_slice, pct),
+                }),
+            );
         };
         ImageWorkflowService::execute_crop_slices_with_callback(&ffmpeg_bin, &files, &cuts, &excluded, &out_dir, Some(&cb))
     })
@@ -1821,6 +1849,7 @@ async fn finalize_workflow(
                     if src_path != dst_path {
                         std::fs::copy(src_path, &dst_path)
                             .map_err(|e| format!("Không copy được {}: {}", src, e))?;
+                        let _ = std::fs::remove_file(src_path);
                     }
                     copied += 1;
                 }
@@ -1832,6 +1861,10 @@ async fn finalize_workflow(
             Ok(Ok(count)) => {
                 state.image_service.update_session(&id, |s| {
                     s.status = "finalized".to_string();
+                    s.downloaded_files.clear();
+                    s.downloaded_count = 0;
+                    s.stitched_height = 0;
+                    s.stitched_width = 0;
                     s.error = None;
                 }).await;
                 return Json(ApiResponse::success(serde_json::json!({
@@ -1975,6 +2008,10 @@ async fn finalize_workflow(
 
     state.image_service.update_session(&id, |s| {
         s.status = "finalized".to_string();
+        s.downloaded_files.clear();
+        s.downloaded_count = 0;
+        s.stitched_height = 0;
+        s.stitched_width = 0;
         s.error = None;
     }).await;
 
@@ -2084,14 +2121,34 @@ async fn download_workflow_chapter(
 
     // Lấy thông tin session hiện có để tiếp tục đánh số và append danh sách file nếu tải tiếp
     let existing_session = state.image_service.get_session(&id).await;
-    let mut downloaded_files = existing_session
+    let is_finalized = existing_session
         .as_ref()
-        .map(|s| s.downloaded_files.clone())
-        .unwrap_or_default();
-    let mut stitched_height = existing_session.as_ref().map(|s| s.stitched_height).unwrap_or(0);
-    let mut stitched_width = existing_session.as_ref().map(|s| s.stitched_width).unwrap_or(0);
+        .map(|s| s.status.as_str() == "finalized")
+        .unwrap_or(false);
+    let mut downloaded_files = if is_finalized {
+        Vec::new()
+    } else {
+        existing_session
+            .as_ref()
+            .map(|s| s.downloaded_files.clone())
+            .unwrap_or_default()
+    };
+    let mut stitched_height = if is_finalized {
+        0
+    } else {
+        existing_session.as_ref().map(|s| s.stitched_height).unwrap_or(0)
+    };
+    let mut stitched_width = if is_finalized {
+        0
+    } else {
+        existing_session.as_ref().map(|s| s.stitched_width).unwrap_or(0)
+    };
     let mut current_url = source_url.to_string();
-    let mut downloaded_chapter_count = existing_session.as_ref().map(|s| s.downloaded_count).unwrap_or(0);
+    let mut downloaded_chapter_count = if is_finalized {
+        0
+    } else {
+        existing_session.as_ref().map(|s| s.downloaded_count).unwrap_or(0)
+    };
     let mut final_next_url = None;
 
     for ch_idx in 0..total_chapters_to_download {
@@ -2161,6 +2218,8 @@ async fn download_workflow_chapter(
 
             if let Some(next) = next_opt {
                 current_url = next;
+                // Nghỉ 2.5s tránh kích hoạt nginx rate-limit (HTTP 429) của web comic
+                tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
             } else {
                 break;
             }
@@ -2257,7 +2316,14 @@ async fn load_workflow_from_dir(
                 ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp"
             })
             .collect();
-        paths.sort();
+        paths.sort_by(|a, b| {
+            let num_a = a.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u64>().ok());
+            let num_b = b.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u64>().ok());
+            match (num_a, num_b) {
+                (Some(na), Some(nb)) => na.cmp(&nb),
+                _ => a.cmp(b),
+            }
+        });
         if paths.is_empty() {
             return Err(format!(
                 "Thư mục không có file ảnh nào (jpg, jpeg, png, webp): {}",
@@ -2371,6 +2437,15 @@ async fn load_workflow_from_dir(
     if let Some(obj) = res.as_object_mut() {
         obj.insert("file_size_bytes".to_string(), serde_json::json!(count * 350000));
     }
+
+    state.event_hub.emit(
+        "crop:load_completed",
+        serde_json::json!({
+            "session_id": id,
+            "total": count,
+            "message": format!("Đã nạp xong {} ảnh từ thư mục", count),
+        }),
+    );
 
     Json(ApiResponse::success(res))
 }

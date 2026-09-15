@@ -133,6 +133,17 @@ export function useEventStream() {
       }
     });
 
+    source.addEventListener("crop:slice_progress", (event) => {
+      try {
+        const payload = JSON.parse((event as MessageEvent).data);
+        window.dispatchEvent(
+          new CustomEvent("mkstudio.crop.slice_progress", { detail: payload }),
+        );
+      } catch (error) {
+        logger.error("Crop slice progress event parse failed", error);
+      }
+    });
+
     source.addEventListener("crop:load_progress", (event) => {
       try {
         const payload = JSON.parse((event as MessageEvent).data);
@@ -141,6 +152,17 @@ export function useEventStream() {
         );
       } catch (error) {
         logger.error("Crop load progress event parse failed", error);
+      }
+    });
+
+    source.addEventListener("crop:load_completed", (event) => {
+      try {
+        const payload = JSON.parse((event as MessageEvent).data);
+        window.dispatchEvent(
+          new CustomEvent("mkstudio.crop.load_completed", { detail: payload }),
+        );
+      } catch (error) {
+        logger.error("Crop load completed event parse failed", error);
       }
     });
 

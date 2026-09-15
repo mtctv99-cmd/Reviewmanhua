@@ -503,6 +503,20 @@ export const tauriApi = {
     invoke<number>("probe_audio_duration", { ffprobeBin, audioPath }),
   probeImageDimensions: (ffmpegBin: string, imagePath: string) =>
     invoke<[number, number] | null>("probe_image_dimensions", { ffmpegBin, imagePath }),
+  ensureStaticDraftFrame: (
+    imagePath: string,
+    projectRoot: string,
+    aspectRatio?: string,
+    draftMode?: boolean,
+    flipHorizontal?: boolean,
+  ) =>
+    invoke<string>("ensure_static_draft_frame", {
+      imagePath,
+      projectRoot,
+      aspectRatio,
+      draftMode,
+      flipHorizontal,
+    }),
 
   // System
   openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
@@ -527,6 +541,7 @@ export interface CapCutExportRequest {
   width?: number;
   height?: number;
   fps?: number;
+  flip_horizontal?: boolean;
 }
 
 export interface CapCutExportResult {

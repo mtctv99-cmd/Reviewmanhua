@@ -35,6 +35,7 @@ pub struct TwoCallNarrationEngine {
     model: String,
     cfg: NarrationEngineV2,
     providers: Vec<AiProvider>,
+    health_tracker: super::router::TierHealthTracker,
 }
 
 impl TwoCallNarrationEngine {
@@ -57,6 +58,7 @@ impl TwoCallNarrationEngine {
             model,
             cfg,
             providers,
+            health_tracker: super::router::TierHealthTracker::new(),
         }
     }
 
@@ -77,6 +79,8 @@ impl TwoCallNarrationEngine {
         seed_recent_narrations: Vec<String>,
         cancel_check: Option<&(dyn Fn() -> bool + Send + Sync)>,
         on_batch_done: Option<&(dyn Fn(&[FrameResult]) + Send + Sync)>,
+        on_step: Option<&(dyn Fn(&str, usize, usize) + Send + Sync)>,
+        on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
     ) -> Result<Vec<FrameResult>> {
         if frames.is_empty() {
             return Ok(vec![]);
@@ -134,6 +138,8 @@ impl TwoCallNarrationEngine {
                     ctx,
                     &prev_batch_visual,
                     &mut state,
+                    on_step,
+                    on_fallback,
                 )
                 .await
             {
@@ -191,14 +197,24 @@ impl TwoCallNarrationEngine {
         ctx: &StoryPromptContext,
         lookahead_events: &[String],
         state: &mut RollingState,
+        on_step: Option<&(dyn Fn(&str, usize, usize) + Send + Sync)>,
+        on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
     ) -> Result<Vec<FrameResult>> {
         let pack = self.build_pack(story_id, chapter_index, ctx, state);
 
+        let first_fid = batch[0].index;
+        let last_fid = batch.last().map(|f| f.index).unwrap_or(first_fid);
+
+        if let Some(cb) = on_step {
+            cb("analyst", first_fid, last_fid);
+        }
+
         // ── CALL 1: Analyst ──
-        let first_fid = batch[0].index as i32;
+        let first_fid_i32 = first_fid as i32;
+        let tracker_ref = &self.health_tracker;
         let analyst_out = self
-            .call_with_retry("analyst", first_fid, || {
-                analyst.analyze(analyst_targets, batch, &pack)
+            .call_with_retry("analyst", first_fid as i32, || {
+                analyst.analyze(analyst_targets, Some(tracker_ref), batch, &pack, on_fallback)
             })
             .await?;
 
@@ -209,10 +225,15 @@ impl TwoCallNarrationEngine {
         };
         let arc_guidance = analyst_out.arc.to_guidance_lines();
 
+        if let Some(cb) = on_step {
+            cb("narrator", first_fid, last_fid);
+        }
+
         // ── CALL 2: Narrator ──
+        let tracker_ref = &self.health_tracker;
         let scripts = match self
-            .call_with_retry("narrator", first_fid, || {
-                narrator.write_batch(narrator_targets, &facts, &pack, &arc_guidance, lookahead_events)
+            .call_with_retry("narrator", first_fid_i32, || {
+                narrator.write_batch(narrator_targets, Some(tracker_ref), &facts, &pack, &arc_guidance, lookahead_events, on_fallback)
             })
             .await
         {

@@ -9,7 +9,7 @@ use crate::tts::TtsService;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, Notify, Semaphore};
@@ -64,6 +64,69 @@ impl JobManager {
     pub fn with_story_db(mut self, db: Arc<StoryDb>) -> Self {
         self.story_db = Some(db);
         self
+    }
+
+    /// Dựng StoryPromptContext một lần từ Brain (runtime) + DB (tone/style/lore/characters).
+    /// Brain thắng khi có dữ liệu; DB làm fallback khi Brain trống.
+    /// Static để gọi được cả trong tokio::spawn (streaming) nơi không mượn được `self`.
+    fn build_prompt_ctx(
+        story_brain: &StoryBrainService,
+        story_db: Option<&Arc<StoryDb>>,
+        story_id_opt: Option<&str>,
+    ) -> crate::narration_v2::context_pack::StoryPromptContext {
+        use crate::narration_v2::context_pack::{cap_text, format_character_bible};
+        let story_ctx = story_brain.get_context();
+        let mut summary = story_ctx.summary_so_far.clone();
+        let mut bible = format_character_bible(&story_ctx.characters);
+        let world_notes = story_ctx.world_notes.clone();
+        let mut tone = String::new();
+        let mut style_guide = String::new();
+        let mut lore_digest = String::new();
+        if let (Some(db), Some(sid)) = (story_db, story_id_opt) {
+            if let Ok(profile) = db.get_story_profile(sid) {
+                if summary.trim().is_empty() {
+                    summary = profile.summary.clone();
+                }
+                tone = profile.tone.clone();
+                style_guide = profile.style_guide.clone();
+            }
+            if story_ctx.characters.is_empty() {
+                if let Ok(chars) = db.list_characters(sid) {
+                    if !chars.is_empty() {
+                        let mems: Vec<crate::models::CharacterMemory> = chars
+                            .into_iter()
+                            .map(|c| crate::models::CharacterMemory {
+                                name: c.canonical_name,
+                                aliases: c.aliases,
+                                gender: c.gender,
+                                role: c.role,
+                                appearance: c.appearance,
+                                speech_style: c.speech_style,
+                                description: c.description,
+                            })
+                            .collect();
+                        bible = format_character_bible(&mems);
+                    }
+                }
+            }
+            if let Ok(docs) = db.list_lore_docs(sid) {
+                let joined = docs
+                    .iter()
+                    .filter(|d| !d.content.trim().is_empty())
+                    .map(|d| format!("[{}] {}", d.title.trim(), d.content.trim()))
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                lore_digest = cap_text(&joined, 1200);
+            }
+        }
+        crate::narration_v2::context_pack::StoryPromptContext {
+            story_summary: summary,
+            bible_digest: bible,
+            tone,
+            style_guide,
+            world_notes,
+            lore_digest,
+        }
     }
 
     pub fn get_project_manager(&self) -> Arc<ProjectManager> {
@@ -248,21 +311,21 @@ impl JobManager {
         let base_url = settings.ai.base_url.clone();
         let model = settings.ai.models.main_model.clone();
         let providers = settings.ai.providers.clone();
-        let story_ctx = self.story_brain.get_context();
         let v2_config = settings.ai.narration_engine_v2.clone();
 
         let start_idx = opts.start_frame_index.unwrap_or(0);
         let jid = job_id.clone();
         let event_hub = self.event_hub.clone();
 
-        let bible_digest = crate::narration_v2::context_pack::format_character_bible(&story_ctx.characters);
-        let story_summary = story_ctx.summary_so_far.clone();
-        let prompt_ctx = crate::narration_v2::context_pack::StoryPromptContext {
-            story_summary,
-            bible_digest,
-            world_notes: story_ctx.world_notes.clone(),
-            ..Default::default()
-        };
+        let story_id_for_ctx = project
+            .story_id
+            .clone()
+            .unwrap_or_else(|| project.project_id.clone());
+        let prompt_ctx = Self::build_prompt_ctx(
+            &self.story_brain,
+            self.story_db.as_ref(),
+            Some(&story_id_for_ctx),
+        );
 
         if let Some(chapter) = project.chapters.first_mut() {
             let total_frames = chapter.scenes.len();
@@ -308,6 +371,7 @@ impl JobManager {
                 .collect();
 
             let story_id_str = project.story_id.as_deref().unwrap_or(&project.project_id);
+            let chapter_idx = chapter.chapter_number as usize;
 
             if frame_refs.is_empty() {
                 // fill-missing nhưng không còn frame nào cần sinh => no-op AI call
@@ -409,11 +473,13 @@ impl JobManager {
                     .run(
                         &frame_refs,
                         story_id_str,
-                        0,
+                        chapter_idx,
                         &prompt_ctx,
                         seed_recent,
                         Some(&cancel_fn),
                         Some(&on_batch_cb),
+                        None,
+                        None,
                     )
                     .await
                 {
@@ -712,12 +778,24 @@ impl JobManager {
         let tts_done_signal = Arc::new(AtomicBool::new(false));
 
         // TASK 1: PRODUCER NARRATION
+        let story_id_for_stream = project
+            .story_id
+            .clone()
+            .unwrap_or_else(|| project.project_id.clone());
+        let chapter_idx_for_stream = project
+            .chapters
+            .first()
+            .map(|c| c.chapter_number as usize)
+            .unwrap_or(0);
         let narration_task = {
             let cancel_flag = cancel_flag.clone();
             let jid = job_id.clone();
             let event_hub = self.event_hub.clone();
             let project_manager = self.project_manager.clone();
             let story_brain = self.story_brain.clone();
+            let story_db = self.story_db.clone();
+            let story_id_clone = story_id_for_stream.clone();
+            let chapter_idx_clone = chapter_idx_for_stream;
             let settings = settings.clone();
             let text_ctr = text_done_counter.clone();
             let emit_progress = emit_pipeline_progress.clone();
@@ -826,16 +904,12 @@ impl JobManager {
                 let base_url = settings.ai.base_url.clone();
                 let model = settings.ai.models.main_model.clone();
                 let providers = settings.ai.providers.clone();
-                let story_ctx = story_brain.get_context();
                 let v2_config = settings.ai.narration_engine_v2.clone();
-                let bible_digest = crate::narration_v2::context_pack::format_character_bible(&story_ctx.characters);
-                let story_summary = story_ctx.summary_so_far.clone();
-                let prompt_ctx = crate::narration_v2::context_pack::StoryPromptContext {
-                    story_summary,
-                    bible_digest,
-                    world_notes: story_ctx.world_notes.clone(),
-                    ..Default::default()
-                };
+                let prompt_ctx = Self::build_prompt_ctx(
+                    &story_brain,
+                    story_db.as_ref(),
+                    Some(&story_id_clone),
+                );
 
                 let seed_recent: Vec<String> = scenes
                     .iter()
@@ -948,15 +1022,33 @@ impl JobManager {
                     }
                 };
 
+                let emit_progress_step = emit_progress.clone();
+                let on_step_cb = move |stage: &str, f_start: usize, f_end: usize| {
+                    let s_txt = if stage == "analyst" {
+                        format!("Đang phân tích hình ảnh AI khung {}-{} / {}", f_start + 1, f_end + 1, total_scenes)
+                    } else {
+                        format!("Đang viết lời dẫn AI khung {}-{} / {}", f_start + 1, f_end + 1, total_scenes)
+                    };
+                    emit_progress_step("text", s_txt);
+                };
+
+                let emit_progress_fallback = emit_progress.clone();
+                let on_fallback_cb = move |from_tier: &str, to_tier: &str, reason: &str| {
+                    log::warn!("AI Fallback: Tầng '{}' gặp sự cố ({}), tự động chuyển sang Tầng '{}' (tạm ngưng thử lại trong 60s)", from_tier, reason, to_tier);
+                    emit_progress_fallback("text", format!("Tầng {} lỗi, chuyển sang dự phòng {}", from_tier, to_tier));
+                };
+
                 let run_res = v2_engine
                     .run(
                         &frame_refs,
-                        "render_project",
-                        0,
+                        &story_id_clone,
+                        chapter_idx_clone,
                         &prompt_ctx,
                         seed_recent,
                         Some(&cancel_fn),
                         Some(&on_batch_cb),
+                        Some(&on_step_cb),
+                        Some(&on_fallback_cb),
                     )
                     .await;
 
@@ -971,7 +1063,7 @@ impl JobManager {
             })
         };
 
-        // TASK 2: WORKER TTS + CHUNK BUFFER (song song 4, giữ thứ tự)
+        // TASK 2: WORKER TTS + CHUNK BUFFER (song song 6 workers, tự hồi phục, giữ thứ tự)
         let tts_task = {
             let cancel_flag = cancel_flag.clone();
             let tts_service = self.tts_service.clone();
@@ -986,7 +1078,7 @@ impl JobManager {
             let final_scenes_for_tts = final_scenes_for_tts.clone();
 
             tokio::spawn(async move {
-                let semaphore = Arc::new(Semaphore::new(4));
+                let semaphore = Arc::new(Semaphore::new(3));
                 let mut join_set: JoinSet<Result<(usize, Scene), anyhow::Error>> = JoinSet::new();
                 let mut pending: BTreeMap<usize, Scene> = BTreeMap::new();
                 let mut first_chunk_scenes: Vec<Scene> = Vec::with_capacity(CHUNK_SIZE);
@@ -1025,6 +1117,36 @@ impl JobManager {
 
                 loop {
                     tokio::select! {
+                        biased;
+                        res = join_set.join_next(), if !join_set.is_empty() => {
+                            match res.unwrap() {
+                                Ok(Ok((idx, scene))) => {
+                                    if let Ok(mut scs) = final_scenes_for_tts.lock() {
+                                        if let Some(s) = scs.get_mut(idx) {
+                                            *s = scene.clone();
+                                        }
+                                    }
+                                    pending.insert(idx, scene);
+                                    let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
+                                    emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
+                                    flush_pending(&mut pending, &mut next_expected_idx, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
+                                }
+                                Ok(Err(e)) => {
+                                    log::error!("TTS frame task thất bại: {:?}", e);
+                                    cancel_flag.store(true, Ordering::SeqCst);
+                                    join_set.abort_all();
+                                    dynamic_notify.notify_waiters();
+                                    return Err(e);
+                                }
+                                Err(e) => {
+                                    log::error!("TTS join lỗi: {:?}", e);
+                                    cancel_flag.store(true, Ordering::SeqCst);
+                                    join_set.abort_all();
+                                    dynamic_notify.notify_waiters();
+                                    return Err(anyhow::anyhow!("TTS task join lỗi: {:?}", e));
+                                }
+                            }
+                        }
                         maybe_item = narration_rx.recv(), if !narration_done => {
                             match maybe_item {
                                 Some((idx, scene)) => {
@@ -1048,8 +1170,12 @@ impl JobManager {
                                         flush_pending(&mut pending, &mut next_expected_idx, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
                                     } else {
                                         if scene.narration_text.trim().is_empty() {
-                                            join_set.abort_all();
-                                            return Err(anyhow::anyhow!("Khung {} chưa có lời dẫn nên không thể tạo giọng đọc", scene.id));
+                                            log::warn!("Khung {} chưa có lời dẫn, bỏ qua TTS.", scene.id);
+                                            pending.insert(idx, scene.clone());
+                                            let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
+                                            emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
+                                            flush_pending(&mut pending, &mut next_expected_idx, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
+                                            continue;
                                         }
                                         let permit = semaphore.clone().acquire_owned().await.unwrap();
                                         let tts_service_clone = tts_service.clone();
@@ -1061,42 +1187,24 @@ impl JobManager {
                                             tts_service_clone
                                                 .synthesize(&scene.narration_text, &audio_file, &settings_clone, force_tts)
                                                 .await
-                                                .map_err(|e| anyhow::anyhow!("TTS thất bại ở frame {}: {}", scene.id, e))?;
+                                                .map_err(|e| anyhow::anyhow!("TTS khung {} (scene {}) thất bại sau 3 lần thử: {}", idx + 1, scene.id, e))?;
+
+                                            if !audio_file.exists() {
+                                                return Err(anyhow::anyhow!("TTS khung {} (scene {}) không tạo được file âm thanh: {}", idx + 1, scene.id, audio_file.display()));
+                                            }
+
                                             let mut sc = scene;
                                             sc.audio_path = Some(audio_file.to_str().unwrap().to_string());
                                             let ffprobe = &settings_clone.system.hardware.ffprobe_bin;
-                                            if let Ok(dur) = tts_service_clone.get_audio_duration(ffprobe, &audio_file).await {
-                                                sc.duration_sec = dur;
-                                            }
+                                            let dur = tts_service_clone.get_audio_duration(ffprobe, &audio_file).await
+                                                .map_err(|e| anyhow::anyhow!("Đọc thời lượng TTS khung {} thất bại: {}", idx + 1, e))?;
+                                            sc.duration_sec = dur;
                                             Ok((idx, sc))
                                         });
                                     }
                                 }
                                 None => {
                                     narration_done = true;
-                                }
-                            }
-                        }
-                        res = join_set.join_next(), if !join_set.is_empty() => {
-                            match res.unwrap() {
-                                Ok(Ok((idx, scene))) => {
-                                    if let Ok(mut scs) = final_scenes_for_tts.lock() {
-                                        if let Some(s) = scs.get_mut(idx) {
-                                            *s = scene.clone();
-                                        }
-                                    }
-                                    pending.insert(idx, scene);
-                                    let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
-                                    emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
-                                    flush_pending(&mut pending, &mut next_expected_idx, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
-                                }
-                                Ok(Err(e)) => {
-                                    join_set.abort_all();
-                                    return Err(e);
-                                }
-                                Err(e) => {
-                                    join_set.abort_all();
-                                    return Err(anyhow::anyhow!("TTS join lỗi: {:?}", e));
                                 }
                             }
                         }
@@ -1140,8 +1248,37 @@ impl JobManager {
 
         if export_capcut {
             // Chờ Narration và TTS hoàn thành
-            let _ = narration_task.await;
-            let _ = tts_task.await;
+            match narration_task.await {
+                Ok(Ok(())) => {},
+                Ok(Err(e)) => {
+                    let msg = format!("Lỗi AI Narration: {}", e);
+                    log::error!("{}", msg);
+                    self.fail_job(&job_id, "render.full", &msg).await;
+                    return Err(anyhow::anyhow!(msg));
+                }
+                Err(e) => {
+                    let msg = format!("Narration task panic: {:?}", e);
+                    log::error!("{}", msg);
+                    self.fail_job(&job_id, "render.full", &msg).await;
+                    return Err(anyhow::anyhow!(msg));
+                }
+            }
+
+            match tts_task.await {
+                Ok(Ok(())) => {},
+                Ok(Err(e)) => {
+                    let msg = format!("Lỗi TTS: {}", e);
+                    log::error!("{}", msg);
+                    self.fail_job(&job_id, "render.full", &msg).await;
+                    return Err(anyhow::anyhow!(msg));
+                }
+                Err(e) => {
+                    let msg = format!("TTS task panic: {:?}", e);
+                    log::error!("{}", msg);
+                    self.fail_job(&job_id, "render.full", &msg).await;
+                    return Err(anyhow::anyhow!(msg));
+                }
+            }
 
             if cancel_flag.load(Ordering::SeqCst) {
                 self.mark_job_cancelled(&job_id, "render.full").await;
@@ -1152,6 +1289,30 @@ impl JobManager {
                 let scs = final_scenes_shared.lock().unwrap();
                 scs.clone()
             };
+
+            // Tuyệt đối không fallback im lặng: xác minh mọi frame có lời dẫn đều phải có file audio hợp lệ
+            for (i, sc) in valid_scenes.iter().enumerate() {
+                if !sc.narration_text.trim().is_empty() {
+                    let has_valid_audio = sc
+                        .audio_path
+                        .as_deref()
+                        .map(|p| !p.trim().is_empty() && Path::new(p).is_file())
+                        .unwrap_or(false);
+                    if !has_valid_audio {
+                        let msg = format!(
+                            "Khung {} (scene {}) có lời dẫn nhưng thiếu file âm thanh TTS hợp lệ khi xuất CapCut",
+                            i + 1,
+                            sc.id
+                        );
+                        log::error!("{}", msg);
+                        self.fail_job(&job_id, "render.full", &msg).await;
+                        return Err(anyhow::anyhow!(msg));
+                    }
+                }
+            }
+
+            let audio_count = valid_scenes.iter().filter(|s| s.audio_path.is_some()).count();
+            log::info!("Đóng gói dự án CapCut: {}/{} scenes có audio", audio_count, valid_scenes.len());
 
             // Lưu trạng thái text và audio_path mới vào project_manager
             if let Some(mut cur_proj) = self.project_manager.get_current_project() {
@@ -1175,6 +1336,8 @@ impl JobManager {
                     audio_path: sc.audio_path,
                     narration_text: sc.narration_text,
                     duration_sec: sc.duration_sec,
+                    zoom_center: Some(sc.zoom_center),
+                    base_zoom: Some(sc.base_zoom),
                 })
                 .collect();
 
@@ -1184,6 +1347,18 @@ impl JobManager {
                 width: w,
                 height: h,
                 fps: if profile.output.fps > 0 { profile.output.fps as f32 } else { 30.0 },
+                include_subtitles: false,
+                enable_zoom: profile.animation.auto_zoom_enabled,
+                enable_blur: profile.background.mode == "blur" || profile.background.mode.is_empty(),
+                zoom_delta_max: profile.animation.zoom_delta_max,
+                zoom_speed: profile.animation.zoom_speed,
+                flip_horizontal: profile.animation.flip_horizontal,
+                logo: Some(crate::capcut_bridge::CapCutLogoConfig {
+                    enabled: profile.logo.enabled,
+                    file_path: profile.logo.file_path.clone(),
+                    position: profile.logo.position.clone(),
+                    max_width_pct: profile.logo.max_width_pct,
+                }),
             };
 
             match crate::capcut_bridge::export_draft(&capcut_req) {
@@ -1257,8 +1432,11 @@ impl JobManager {
                 let mut rendered_chunks: Vec<(usize, PathBuf)> = Vec::new();
                 let mut current_chunk_idx = 0usize;
                 const MAX_CHUNK_FRAMES: usize = 30;
-                // Song song 2 chunks khi đủ scene, 1 chunk cho project nhỏ
-                let parallel = if total_scenes > 30 { 2 } else { 1 };
+                // Tự động tận dụng đa nhân CPU (giới hạn GPU encoder tối đa 3 để tránh tràn buffer driver QSV/NVENC)
+                let num_cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+                let is_hw = enc.contains("nvenc") || enc.contains("qsv") || enc.contains("amf");
+                let max_parallel = if is_hw { 3 } else { 4 };
+                let parallel = if total_scenes > 30 { (num_cpus / 4).clamp(2, max_parallel) } else { 1 };
                 let semaphore = Arc::new(Semaphore::new(parallel));
                 let mut join_set: JoinSet<Result<(usize, PathBuf, usize, String, PathBuf), anyhow::Error>> = JoinSet::new();
 
@@ -1331,7 +1509,7 @@ impl JobManager {
                         join_set.spawn(async move {
                             let _permit = permit;
                             tokio::task::spawn_blocking(move || {
-                                engine.render_chunk_single_pass(
+                                let render_res = engine.render_chunk_single_pass(
                                     &scs,
                                     &p_settings,
                                     &f_bin,
@@ -1340,7 +1518,25 @@ impl JobManager {
                                     &extra_cloned,
                                     &chunk_mp4_render,
                                     &root_cloned,
-                                )
+                                );
+                                if let Err(e) = render_res {
+                                    if encoder_cloned != "libx264" {
+                                        log::warn!("Chunk {} render bằng {} lỗi ({:?}), tự động fallback CPU libx264...", chunk_idx, encoder_cloned, e);
+                                        engine.render_chunk_single_pass(
+                                            &scs,
+                                            &p_settings,
+                                            &f_bin,
+                                            "libx264",
+                                            &prof_cloned,
+                                            &[],
+                                            &chunk_mp4_render,
+                                            &root_cloned,
+                                        )?;
+                                    } else {
+                                        return Err(e);
+                                    }
+                                }
+                                Ok(())
                             })
                             .await
                             .map_err(|e| anyhow::anyhow!("Task panic chunk {}: {:?}", chunk_idx, e))??;

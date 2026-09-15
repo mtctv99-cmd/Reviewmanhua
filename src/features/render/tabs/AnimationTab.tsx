@@ -43,6 +43,17 @@ export function AnimationTab({ store }: TabProps) {
           ariaLabel="Tốc độ zoom"
         />
       </Field>
+      <Field
+        label="Lật ảnh ngang (Mirror)"
+        hint="Lật ngược ảnh theo chiều ngang khi tạo frame tĩnh và dựng video (hỗ trợ kháng bản quyền)."
+      >
+        <ToggleSwitch
+          checked={animation.flip_horizontal}
+          onChange={(next) => store.setAnimationField("flip_horizontal", next)}
+          label={animation.flip_horizontal ? "Đang bật" : "Đang tắt"}
+          title="Bật/tắt lật ảnh ngang"
+        />
+      </Field>
     </div>
   );
 }

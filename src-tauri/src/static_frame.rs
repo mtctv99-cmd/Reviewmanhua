@@ -7,8 +7,8 @@ pub const DEFAULT_OUT_W: u32 = 1280;
 pub const DEFAULT_OUT_H: u32 = 720;
 pub const ZOOM_HEADROOM: f32 = 1.15;
 
-/// Version tang len 4: bo crop 1600px, giu nguyen 100% trang truyen goc cho frame tinh
-pub const STATIC_FRAME_VERSION: u32 = 4;
+/// Version tang len 5: tich hop bo loc mau (Saturation +14%, Contrast +5%) va unsharp mask tang do chi tiet de tranh Content ID
+pub const STATIC_FRAME_VERSION: u32 = 5;
 
 /// Tinh toan kich thuoc output theo ty le va headroom
 pub fn calculate_dimensions(aspect_ratio: &str, draft_mode: bool, headroom: f32) -> (u32, u32) {
@@ -30,7 +30,7 @@ pub fn calculate_dimensions(aspect_ratio: &str, draft_mode: bool, headroom: f32)
 }
 
 /// Tinh duong dan cache frame tinh trong draft_frames/
-pub fn get_static_frame_path(image_path: &Path, project_root: &Path, headroom: f32) -> PathBuf {
+pub fn get_static_frame_path(image_path: &Path, project_root: &Path, headroom: f32, flip_h: bool) -> PathBuf {
     let resolved_str = image_path.to_string_lossy();
     let mtime = match std::fs::metadata(image_path) {
         Ok(meta) => meta
@@ -42,7 +42,7 @@ pub fn get_static_frame_path(image_path: &Path, project_root: &Path, headroom: f
         Err(_) => 0,
     };
 
-    let hash_input = format!("{}|{}|{:.2}|v{}", resolved_str, mtime, headroom, STATIC_FRAME_VERSION);
+    let hash_input = format!("{}|{}|{:.2}|flip_{}|v{}", resolved_str, mtime, headroom, flip_h, STATIC_FRAME_VERSION);
     let hash = format!("{:x}", md5_digest(hash_input.as_bytes()));
     let hash_id = &hash[..10.min(hash.len())];
 
@@ -74,6 +74,7 @@ pub fn render_static_frame(
     target_w: u32,
     target_h: u32,
     blur_radius: u32,
+    flip_h: bool,
 ) -> Result<()> {
     if let Some(parent) = dst_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -86,8 +87,9 @@ pub fn render_static_frame(
         return Ok(());
     }
 
-    let img = image::open(src_path)
+    let raw_img = image::open(src_path)
         .with_context(|| format!("Khong mo duoc anh: {}", src_path.display()))?;
+    let img = if flip_h { raw_img.fliph() } else { raw_img };
 
     let (cur_w, cur_h) = img.dimensions();
 
@@ -122,7 +124,9 @@ pub fn render_static_frame(
 
     overlay(&mut bg_canvas, &fg_img, offset_x, offset_y);
 
-    let rgb_img = bg_canvas.to_rgb8();
+    let mut rgb_img = bg_canvas.to_rgb8();
+    enhance_color_and_details(&mut rgb_img);
+
     let file = std::fs::File::create(dst_path)?;
     let mut writer = std::io::BufWriter::new(file);
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 95);
@@ -136,15 +140,49 @@ pub fn render_static_frame(
     Ok(())
 }
 
+/// Tang cuong do ruc ro (Saturation +14%), tuong phan (Contrast +5%) va lam net nhe (Unsharpen)
+/// giup hinh anh song dong va pha vo hash goc de tranh Content ID / ban quyen.
+/// ponytail: bo loc mau co dinh tren toan frame; nang cap len slider dieu chinh khi can.
+pub fn enhance_color_and_details(img: &mut ImageBuffer<Rgb<u8>, Vec<u8>>) {
+    use rayon::prelude::*;
+    img.par_chunks_exact_mut(3).for_each(|pixel| {
+        let r = pixel[0] as f32;
+        let g = pixel[1] as f32;
+        let b = pixel[2] as f32;
+
+        // Rec. 709 luma
+        let gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+        // Saturation 1.14 (+14% do ruc ro)
+        let mut nr = gray + (r - gray) * 1.14;
+        let mut ng = gray + (g - gray) * 1.14;
+        let mut nb = gray + (b - gray) * 1.14;
+
+        // Contrast 1.05 (+5% do tuong phan)
+        nr = (nr - 128.0) * 1.05 + 128.0;
+        ng = (ng - 128.0) * 1.05 + 128.0;
+        nb = (nb - 128.0) * 1.05 + 128.0;
+
+        pixel[0] = nr.clamp(0.0, 255.0) as u8;
+        pixel[1] = ng.clamp(0.0, 255.0) as u8;
+        pixel[2] = nb.clamp(0.0, 255.0) as u8;
+    });
+
+    // Unsharp mask lam sac net cac duong net ve tranh manhua (sigma=1.0, threshold=2)
+    let sharpened = image::imageops::unsharpen(img, 1.0, 2);
+    *img = sharpened;
+}
+
 /// Dam bao static frame ton tai, neu chua co thi render on-demand
 pub fn ensure_static_frame(
     src_path: &Path,
     project_root: &Path,
     aspect_ratio: &str,
     draft_mode: bool,
+    flip_h: bool,
 ) -> Result<PathBuf> {
     let (target_w, target_h) = calculate_dimensions(aspect_ratio, draft_mode, ZOOM_HEADROOM);
-    let dst_path = get_static_frame_path(src_path, project_root, ZOOM_HEADROOM);
+    let dst_path = get_static_frame_path(src_path, project_root, ZOOM_HEADROOM, flip_h);
 
     if dst_path.exists() {
         if let (Ok(meta_src), Ok(meta_dst)) = (src_path.metadata(), dst_path.metadata()) {
@@ -156,7 +194,7 @@ pub fn ensure_static_frame(
         }
     }
 
-    render_static_frame(src_path, &dst_path, target_w, target_h, 20)?;
+    render_static_frame(src_path, &dst_path, target_w, target_h, 20, flip_h)?;
     Ok(dst_path)
 }
 
@@ -179,8 +217,19 @@ mod tests {
     fn test_get_static_frame_path() {
         let p = Path::new("C:/test/sample.jpg");
         let root = Path::new("C:/test/proj");
-        let path = get_static_frame_path(p, root, 1.15);
-        assert!(path.to_string_lossy().contains("draft_frames"));
-        assert!(path.to_string_lossy().contains("static_sample_"));
+        let path_normal = get_static_frame_path(p, root, 1.15, false);
+        let path_flipped = get_static_frame_path(p, root, 1.15, true);
+        assert!(path_normal.to_string_lossy().contains("draft_frames"));
+        assert!(path_normal.to_string_lossy().contains("static_sample_"));
+        assert_ne!(path_normal, path_flipped, "Flip true va false phai cho ra 2 path cache khac nhau");
+    }
+
+    #[test]
+    fn test_enhance_color_and_details() {
+        let mut img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(64, 64, Rgb([180, 50, 50]));
+        enhance_color_and_details(&mut img);
+        let p = img.get_pixel(32, 32);
+        // Mau do duoc tang saturation + contrast se ruc ro hon (> 180)
+        assert!(p[0] >= 180, "Red channel phai tang ruc ro");
     }
 }

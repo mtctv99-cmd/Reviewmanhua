@@ -288,14 +288,17 @@ async fn ensure_static_draft_frame(
     project_root: String,
     aspect_ratio: Option<String>,
     draft_mode: Option<bool>,
+    flip_horizontal: Option<bool>,
 ) -> Result<String, String> {
     let ratio = aspect_ratio.unwrap_or_else(|| "16:9".to_string());
     let draft = draft_mode.unwrap_or(false);
+    let flip_h = flip_horizontal.unwrap_or(false);
     static_frame::ensure_static_frame(
         &PathBuf::from(image_path),
         &PathBuf::from(project_root),
         &ratio,
         draft,
+        flip_h,
     )
     .map(|p| p.to_string_lossy().to_string())
     .map_err(|e| e.to_string())
@@ -754,17 +757,19 @@ pub fn run() {
     let ai_service = Arc::new(AiClientService::new());
     let story_brain = Arc::new(StoryBrainService::new());
     let event_hub = Arc::new(EventHub::new(256));
-    let job_manager = Arc::new(JobManager::new(
-        render_engine,
-        tts_service,
-        story_brain.clone(),
-        settings_manager.clone(),
-        project_manager.clone(),
-        event_hub.clone(),
-    ));
-
     let db_path = app_dir.join("story_context.db");
     let story_db = Arc::new(StoryDb::new(&db_path).expect("Failed to open story DB"));
+    let job_manager = Arc::new(
+        JobManager::new(
+            render_engine,
+            tts_service,
+            story_brain.clone(),
+            settings_manager.clone(),
+            project_manager.clone(),
+            event_hub.clone(),
+        )
+        .with_story_db(story_db.clone()),
+    );
 
     // Spawn background HTTP server on port 8765 for standalone browser debugging
     let api_token = Arc::new(uuid::Uuid::new_v4().to_string());

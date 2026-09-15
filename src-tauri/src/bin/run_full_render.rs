@@ -39,14 +39,22 @@ async fn main() -> anyhow::Result<()> {
     let render_engine = Arc::new(mk_studio_lib::render_engine::RenderEngine::new());
     let story_brain = Arc::new(mk_studio_lib::story_brain::StoryBrainService::new());
 
-    let job_mgr = Arc::new(mk_studio_lib::jobs::JobManager::new(
-        render_engine.clone(),
-        tts_service.clone(),
-        story_brain.clone(),
-        settings_mgr.clone(),
-        project_mgr.clone(),
-        event_hub.clone(),
-    ));
+    let story_db = Arc::new(
+        mk_studio_lib::story_db::StoryDb::new(&settings_dir.join("story_context.db"))
+            .expect("Failed to open story DB"),
+    );
+
+    let job_mgr = Arc::new(
+        mk_studio_lib::jobs::JobManager::new(
+            render_engine.clone(),
+            tts_service.clone(),
+            story_brain.clone(),
+            settings_mgr.clone(),
+            project_mgr.clone(),
+            event_hub.clone(),
+        )
+        .with_story_db(story_db),
+    );
 
     // Lắng nghe tiến độ realtime
     let mut rx = event_hub.subscribe();

@@ -25,6 +25,7 @@ export type RenderProfileAnimation = {
   auto_zoom_enabled: boolean;
   zoom_delta_max: number;
   zoom_speed: number;
+  flip_horizontal: boolean;
 };
 
 export type RenderProfileBackground = {
@@ -119,6 +120,7 @@ export function createDefaultRenderProfile(): RenderProfile {
       auto_zoom_enabled: true,
       zoom_delta_max: 0.08,
       zoom_speed: 1,
+      flip_horizontal: false,
     },
     background: {
       mode: "blur",

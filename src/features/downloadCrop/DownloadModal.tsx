@@ -73,6 +73,7 @@ export function DownloadModal({
   const [session, setSession] = useState<DownloadCropSession | null>(null);
   const [busyState, setBusyState] = useState<"idle" | "session" | "download" | "finalize">("session");
   const [error, setError] = useState("");
+  const [saveDir, setSaveDir] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
   const [chapterCount, setChapterCount] = useState(1);
   // headless đã bỏ — backend không bao giờ đọc field này
@@ -87,7 +88,6 @@ export function DownloadModal({
   >("idle");
   const [showCreateSeries, setShowCreateSeries] = useState(false);
   const [newSeriesName, setNewSeriesName] = useState("");
-  const [newSeriesSaveDir, setNewSeriesSaveDir] = useState("");
   const [linkEditMode, setLinkEditMode] = useState(false);
   const [seriesLoadError, setSeriesLoadError] = useState("");
   const [confirmDeleteSeries, setConfirmDeleteSeries] = useState<DownloadSeries | null>(null);
@@ -142,15 +142,15 @@ export function DownloadModal({
     containerRef: dialogPanelRef,
     canClose: canCloseViaEscape,
   });
+  const createFreshSession = useCallback(async () => {
+    const response = await fetchJson<ApiResponse<DownloadCropSession>>("/workflows/download-crop/session", {
+      method: "POST",
+      body: JSON.stringify({ launch_origin: launchOrigin }),
+    });
+    return response.data;
+  }, [launchOrigin]);
   useEffect(() => {
     let disposed = false;
-    async function createFreshSession() {
-      const response = await fetchJson<ApiResponse<DownloadCropSession>>("/workflows/download-crop/session", {
-        method: "POST",
-        body: JSON.stringify({ launch_origin: launchOrigin }),
-      });
-      return response.data;
-    }
     async function bootstrapSession() {
       try {
         const data = sessionId
@@ -201,7 +201,7 @@ export function DownloadModal({
     return () => {
       disposed = true;
     };
-  }, [applySessionSnapshot, launchOrigin, sessionId]);
+  }, [applySessionSnapshot, createFreshSession, sessionId]);
   useEffect(() => {
     try {
       const saved = localStorage.getItem(HAPPYMH_COOKIE_STORAGE_KEY);
@@ -352,7 +352,6 @@ export function DownloadModal({
       setSelectedSeriesId(created.id);
       await refreshSeriesList(created.id);
       await refreshSelectedSeries(created.id);
-      // newSeriesSaveDir cố tình không reset ở đây — handleStartDownload còn dùng để lock save_dir.
       return created;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Không tạo được truyện mới.");
@@ -461,6 +460,22 @@ export function DownloadModal({
       setError("Chưa có link chương hợp lệ để bắt đầu tải.");
       return;
     }
+
+    // Hỏi ngay vị trí lưu thư mục khi nhấn tải và tải trực tiếp vào đó
+    let chosenSaveDir = saveDir;
+    try {
+      const desktop = requireDesktopBridge("Chọn thư mục lưu ảnh");
+      const result = await desktop.browseDirectory();
+      if (!result.ok || !result.path) {
+        return; // Người dùng hủy chọn thư mục -> dừng an toàn
+      }
+      chosenSaveDir = result.path;
+      setSaveDir(chosenSaveDir);
+    } catch {
+      setError("Không mở được hộp thoại chọn thư mục lưu.");
+      return;
+    }
+
     try {
       completedDownloadSessionRef.current = null;
       setLiveDownloadProgress({
@@ -475,7 +490,7 @@ export function DownloadModal({
         {
           method: "POST",
           body: JSON.stringify({
-            save_dir: newSeriesSaveDir.trim() || null,
+            save_dir: chosenSaveDir,
             source_url: resolvedSourceUrl,
             series_id: activeSeries?.id ?? null,
             auto_next: Math.max(0, chapterCount - 1),
@@ -485,26 +500,9 @@ export function DownloadModal({
           timeout: NO_TIMEOUT,
         },
       );
-      const pendingSaveDir = newSeriesSaveDir.trim();
-      let snapshot = response.data;
-      if (pendingSaveDir && snapshot.status === "downloaded" && snapshot.downloaded_count > 0) {
-        try {
-          const lockResponse = await fetchJson<ApiResponse<DownloadCropSession>>(
-            `/workflows/download-crop/${session.session_id}/crop/save-dir`,
-            {
-              method: "POST",
-              body: JSON.stringify({ save_dir: pendingSaveDir }),
-            },
-          );
-          snapshot = lockResponse.data;
-        } catch {
-          /* save-dir lock is best-effort; user can still pick later */
-        }
-        setNewSeriesSaveDir("");
-      }
-      applySessionSnapshot(snapshot);
+      applySessionSnapshot(response.data);
       showToast.success(
-        `Đã tải xong ${snapshot.downloaded_count ?? 0} chap.`,
+        `Đã tải xong ${response.data.downloaded_count ?? 0} chap vào: ${formatPath(chosenSaveDir)}`,
       );
       if (activeSeries?.id) {
         await refreshSeriesList(activeSeries.id);
@@ -514,43 +512,6 @@ export function DownloadModal({
       setError(reason instanceof Error ? reason.message : "Tải xuống thất bại.");
     } finally {
       setLiveDownloadProgress(null);
-      setBusyState("idle");
-    }
-  }
-  async function handleSaveDownloadsOnly() {
-    if (!session) {
-      return;
-    }
-    try {
-      let targetDir = session.crop_draft?.save_dir?.trim() || "";
-      if (!targetDir) {
-        const desktop = requireDesktopBridge("Chọn thư mục lưu");
-        const result = await desktop.browseDirectory();
-        if (!result.ok || !result.path) {
-          return;
-        }
-        targetDir = result.path;
-      }
-      setBusyState("finalize");
-      setError("");
-      await fetchJson<ApiResponse<{ saved_dir?: string }>>(
-        `/workflows/download-crop/${session.session_id}/finalize`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            target_mode: "save_downloads_only",
-            save_dir: targetDir,
-            project_name: null,
-            project_path: null,
-          }),
-          timeout: 10 * 60 * 1000,
-        },
-      );
-      showToast.success(`Đã lưu ảnh gốc vào thư mục: ${formatPath(targetDir)}`);
-      onSavedDownloadsOnly?.();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Không lưu được ảnh.");
-    } finally {
       setBusyState("idle");
     }
   }
@@ -581,7 +542,6 @@ export function DownloadModal({
     setLinkEditMode(false);
     setSourceUrl("");
     setNewSeriesName("");
-    setNewSeriesSaveDir("");
     setChapterCount(1);
     setError("");
   }
@@ -786,34 +746,6 @@ export function DownloadModal({
                         </div>
                       </div>
                     </div>
-                    <div className="input-group-modern">
-                      <label htmlFor="download-series-save-dir">Vị trí lưu ảnh</label>
-                      <div className="download-tool-v2-browse-row">
-                        <input
-                          id="download-series-save-dir"
-                          type="text"
-                          placeholder="Chọn thư mục lưu…"
-                          value={newSeriesSaveDir}
-                          readOnly
-                        />
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          onClick={async () => {
-                            try {
-                              const desktop = requireDesktopBridge("Chọn thư mục lưu");
-                              const result = await desktop.browseDirectory();
-                              if (result.ok && result.path) {
-                                setNewSeriesSaveDir(result.path);
-                              }
-                            } catch { /* ignore */ }
-                          }}
-                          disabled={controlsDisabled}
-                        >
-                          Chọn…
-                        </Button>
-                      </div>
-                    </div>
                   </div>
                 </div>
               ) : selectedSeries ? (
@@ -987,26 +919,15 @@ export function DownloadModal({
                   {!showCreateSeries &&
                   session?.status === "downloaded" &&
                   (session.downloaded_count ?? 0) > 0 ? (
-                    <>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        onClick={() => void handleSaveDownloadsOnly()}
-                        disabled={controlsDisabled}
-                        title="Copy ảnh gốc (chưa cắt) ra thư mục khác"
-                      >
-                        Lưu ảnh thô
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={() => onChooseCrop(session.session_id)}
-                        disabled={controlsDisabled}
-                        title="Mở công cụ cắt ảnh ghép cho phiên này"
-                      >
-                        Cắt ảnh ghép
-                      </Button>
-                    </>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => onChooseCrop(session.session_id)}
+                      disabled={controlsDisabled}
+                      title="Mở công cụ cắt ảnh ghép cho phiên này"
+                    >
+                      Cắt ảnh ghép
+                    </Button>
                   ) : null}
                   <Button
                     type="button"

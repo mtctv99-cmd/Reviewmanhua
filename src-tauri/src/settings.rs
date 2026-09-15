@@ -376,6 +376,7 @@ impl ProjectManager {
             let root = project_root.to_path_buf();
             let aspect = self.settings_manager.get_render_profile().aspect.ratio;
             let draft_mode = self.settings_manager.get_render_profile().draft_mode;
+            let flip_h = self.settings_manager.get_render_profile().animation.flip_horizontal;
             let img_paths: Vec<PathBuf> = p
                 .chapters
                 .iter()
@@ -390,6 +391,7 @@ impl ProjectManager {
                             &root,
                             &aspect,
                             draft_mode,
+                            flip_h,
                         );
                     }
                 }

@@ -9,6 +9,7 @@ describe("createDefaultRenderProfile", () => {
     expect(p.audio.frame_silence_seconds).toBe(0.35);
     expect(p.audio.master_volume).toBe(1);
     expect(p.animation.auto_zoom_enabled).toBe(true);
+    expect(p.animation.flip_horizontal).toBe(false);
     expect(p.background.mode).toBe("blur");
     expect(p.transition.type).toBe("fade");
     expect(p.logo.enabled).toBe(false);

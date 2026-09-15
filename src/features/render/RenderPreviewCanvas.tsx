@@ -29,20 +29,22 @@ export function RenderPreviewCanvas({ profile, frameImageUrl }: RenderPreviewCan
     }
     if (frameImageUrl) {
       const blurStrength = Math.max(profile.background.blur_luma, profile.background.blur_chroma);
+      const bgFlip = profile.animation.flip_horizontal ? " scaleX(-1)" : "";
       return {
         backgroundImage: `url("${frameImageUrl}")`,
         backgroundSize: "cover",
         backgroundPosition: "center",
         filter: `blur(${blurStrength / 2}px)`,
-        transform: "scale(1.1)",
+        transform: `scale(1.1)${bgFlip}`,
       };
     }
     return { background: "#000" };
-  }, [profile.background, frameImageUrl]);
+  }, [profile.background, profile.animation.flip_horizontal, frameImageUrl]);
 
   const mainScale = profile.animation.auto_zoom_enabled
     ? 1 + profile.animation.zoom_delta_max
     : 1;
+  const mainTransform = `scale(${mainScale})${profile.animation.flip_horizontal ? " scaleX(-1)" : ""}`;
 
   const logoStyle = useMemo<CSSProperties>(() => {
     const m = profile.logo.margin_px;
@@ -79,7 +81,7 @@ export function RenderPreviewCanvas({ profile, frameImageUrl }: RenderPreviewCan
           className="render-preview__main"
           src={frameImageUrl}
           alt="preview"
-          style={{ transform: `scale(${mainScale})` }}
+          style={{ transform: mainTransform }}
         />
       ) : (
         <div className="render-preview__empty">Chưa có frame để xem trước</div>

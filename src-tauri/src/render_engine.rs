@@ -144,6 +144,7 @@ impl RenderEngine {
             project_root,
             &profile.aspect.ratio,
             profile.draft_mode,
+            profile.animation.flip_horizontal,
         )?;
 
         // Kiểm tra xem scene này có cần zoom không
@@ -167,7 +168,8 @@ impl RenderEngine {
             )?;
         } else {
             // === SUBPIXEL KEN BURNS STREAM PATH (Float32 Math -> Stdin Pipe FFmpeg) ===
-            let cx = scene.zoom_center[0].clamp(0.0, 1.0);
+            let raw_cx = scene.zoom_center[0].clamp(0.0, 1.0);
+            let cx = if profile.animation.flip_horizontal { 1.0 - raw_cx } else { raw_cx };
             let cy = scene.zoom_center[1].clamp(0.0, 1.0);
             let base_zoom = scene.base_zoom.max(1.0);
             let z_max = profile.animation.zoom_delta_max.clamp(0.0, 1.0);
@@ -562,7 +564,19 @@ impl RenderEngine {
             let dur_f = if sc.duration_sec <= 0.0 { 3.0 } else { sc.duration_sec };
             let total_dur = dur_f + silence_f;
 
-            if let Some(audio_p) = sc.audio_path.as_deref().filter(|p| !p.trim().is_empty() && Path::new(p).exists()) {
+            let has_text = !sc.narration_text.trim().is_empty();
+            let valid_audio = sc.audio_path.as_deref().filter(|p| !p.trim().is_empty() && Path::new(p).exists());
+
+            if has_text && valid_audio.is_none() {
+                return Err(anyhow!(
+                    "Khung {} (scene {}) có lời dẫn nhưng thiếu file âm thanh TTS hợp lệ: {:?}",
+                    i + 1,
+                    sc.id,
+                    sc.audio_path
+                ));
+            }
+
+            if let Some(audio_p) = valid_audio {
                 audio_input_count += 1;
                 cmd.args(["-i", audio_p]);
                 let in_idx = audio_input_count; // Input 0 là video stdin, audio bắt đầu từ 1
@@ -601,11 +615,14 @@ impl RenderEngine {
 
         let enc_args = Self::build_encoder_args(encoder, profile, extra_args);
         cmd.args(&enc_args);
+        let out_pix_fmt = if encoder == "h264_qsv" { "nv12" } else { "yuv420p" };
         cmd.args([
             "-pix_fmt",
-            "yuv420p",
+            out_pix_fmt,
             "-r",
             &fps.to_string(),
+            "-fps_mode",
+            "cfr",
             "-c:a",
             "aac",
             "-b:a",
@@ -640,6 +657,19 @@ impl RenderEngine {
             })
         });
 
+        // Double-buffering: tách luồng tính toán frame và luồng ghi FFmpeg stdin qua sync_channel (8 frames đệm)
+        // để Rayon/GPU tính frame liên tục không bị block chờ I/O của FFmpeg.
+        let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(8);
+        let writer_handle = std::thread::spawn(move || {
+            for frame in frame_rx {
+                if let Err(e) = stdin.write_all(&frame) {
+                    log::warn!("Lỗi ghi frame buffer chunk vào FFmpeg stdin: {:?}", e);
+                    break;
+                }
+            }
+            drop(stdin);
+        });
+
         let mut frame_buffer = vec![0u8; (out_w * out_h * 3) as usize];
         let mut lut_x = Vec::with_capacity(out_w as usize);
         let mut lut_y = Vec::with_capacity(out_h as usize);
@@ -657,6 +687,7 @@ impl RenderEngine {
                 project_root,
                 &profile.aspect.ratio,
                 profile.draft_mode,
+                profile.animation.flip_horizontal,
             )?;
 
             // Dùng cache nếu đã decode static_frame này trong chunk
@@ -757,14 +788,14 @@ impl RenderEngine {
                     });
 
                 for _ in 0..total_frames {
-                    if let Err(e) = stdin.write_all(&frame_buffer) {
-                        log::warn!("Lỗi ghi static frame chunk vào FFmpeg stdin: {:?}", e);
+                    if frame_tx.send(frame_buffer.clone()).is_err() {
                         break;
                     }
                 }
             } else {
                 // Ken Burns — GPU nếu có, fallback CPU
-                let cx = sc.zoom_center[0].clamp(0.0, 1.0);
+                let raw_cx = sc.zoom_center[0].clamp(0.0, 1.0);
+                let cx = if profile.animation.flip_horizontal { 1.0 - raw_cx } else { raw_cx };
                 let cy = sc.zoom_center[1].clamp(0.0, 1.0);
                 let base_zoom = sc.base_zoom.max(1.0);
                 let z_max = profile.animation.zoom_delta_max.clamp(0.0, 1.0);
@@ -888,15 +919,15 @@ impl RenderEngine {
                             });
                     }
 
-                    if let Err(e) = stdin.write_all(&frame_buffer) {
-                        log::warn!("Lỗi ghi frame buffer chunk vào FFmpeg stdin: {:?}", e);
+                    if frame_tx.send(frame_buffer.clone()).is_err() {
                         break;
                     }
                 }
             }
         }
 
-        drop(stdin);
+        drop(frame_tx);
+        let _ = writer_handle.join();
         let status = child.wait()?;
         let stderr_msg = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
         if !status.success() {

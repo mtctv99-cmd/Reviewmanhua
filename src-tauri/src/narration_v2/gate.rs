@@ -75,6 +75,46 @@ pub fn apply_gate(
     (cleaned, warnings)
 }
 
+
+/// Chuẩn hoá xưng hô đời thường sang phong cách tiên hiệp / cổ trang / manhua chuẩn mực.
+pub fn normalize_xianxia_kinship(text: &str) -> String {
+    static KINSHIP_PATTERNS: &[(&str, &str)] = &[
+        (r"\bchị ta\b", "tỷ ấy"),
+        (r"\bChị ta\b", "Tỷ ấy"),
+        (r"\bchị gái\b", "tỷ tỷ"),
+        (r"\bChị gái\b", "Tỷ tỷ"),
+        (r"\bchị em\b", "tỷ muội"),
+        (r"\bChị em\b", "Tỷ muội"),
+        (r"\bem gái\b", "muội muội"),
+        (r"\bEm gái\b", "Muội muội"),
+        (r"\banh trai\b", "huynh trưởng"),
+        (r"\bAnh trai\b", "Huynh trưởng"),
+        (r"\banh em\b", "huynh đệ"),
+        (r"\bAnh em\b", "Huynh đệ"),
+    ];
+
+    let mut result = text.to_string();
+    for (pat, repl) in KINSHIP_PATTERNS {
+        let re = Regex::new(pat).unwrap();
+        result = re.replace_all(&result, *repl).into_owned();
+    }
+    result
+}
+
+/// Tự động sửa dấu câu cho quote để TTS không bị ngắt cụt câu giữa chừng:
+/// - Đổi quote kết thúc bằng dấu phẩy hoặc chấm phẩy (,") thành (\.")
+/// - Dọn dấu chấm dư thừa ngay sau dấu ngoặc kép (\."\.) thành (\.")
+pub fn auto_fix_quote_punctuation(text: &str) -> String {
+    static RE_COMMA_QUOTE: OnceLock<Regex> = OnceLock::new();
+    let re_cq = RE_COMMA_QUOTE.get_or_init(|| Regex::new(r#"[,;]\s*""#).unwrap());
+    let mut out = re_cq.replace_all(text, ".\"").into_owned();
+
+    static RE_EXTRA_DOT: OnceLock<Regex> = OnceLock::new();
+    let re_ed = RE_EXTRA_DOT.get_or_init(|| Regex::new(r#"([.!?]")\s*\."#).unwrap());
+    out = re_ed.replace_all(&out, "$1").into_owned();
+    out
+}
+
 /// Sanitizer deterministic nhiều lớp cho một script.
 pub fn sanitize(text: &str) -> String {
     if text.is_empty() {
@@ -105,6 +145,12 @@ pub fn sanitize(text: &str) -> String {
 
     // Lớp 6: Xóa bỏ các ngoặc kép vô nghĩa (chỉ chứa !!, ?!, ..., thán từ âm thanh cụt)
     result = strip_garbage_quotes(&result);
+
+    // Lớp 8: Chuẩn hoá xưng hô sang phong cách tiên hiệp / cổ trang (tỷ muội, huynh đệ...)
+    result = normalize_xianxia_kinship(&result);
+
+    // Lớp 9: Tự động sửa quote cụt kết bằng dấu phẩy cho TTS
+    result = auto_fix_quote_punctuation(&result);
 
     // Lớp 7: gọn whitespace
     collapse_whitespace(&result)
@@ -270,6 +316,18 @@ fn incomplete_quotes(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_auto_fix_quote_punctuation_and_xianxia_kinship() {
+        let input = r#"Nàng quát: "Ngươi lừa gạt thân xác chị ta, khiến chị ta hương tiêu ngọc nát,". Rồi quay sang chị em nói: "Giết hắn!""#;
+        let out = sanitize(input);
+        assert!(!out.contains("chị ta"), "Phải đổi 'chị ta' thành 'tỷ ấy'");
+        assert!(out.contains("tỷ ấy"), "Phải có 'tỷ ấy'");
+        assert!(!out.contains("chị em"), "Phải đổi 'chị em' thành 'tỷ muội'");
+        assert!(out.contains("tỷ muội"), "Phải có 'tỷ muội'");
+        assert!(!out.contains(r#",""#), "Không được có quote kết thúc bằng dấu phẩy");
+        assert!(out.contains(r#"nát.""#), "Dấu phẩy trong quote phải chuyển thành dấu chấm");
+    }
 
     #[test]
     fn test_sanitize_strips_cjk_keeps_vietnamese() {

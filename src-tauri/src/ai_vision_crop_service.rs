@@ -7,7 +7,7 @@ use image::{ImageBuffer, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn default_confidence() -> f64 {
@@ -102,9 +102,22 @@ impl AiVisionCropService {
         event_hub: Option<&EventHub>,
         session_id: &str,
     ) -> Result<(Vec<f64>, Vec<f64>, Vec<String>, Vec<Value>)> {
-        if files.is_empty() || stitched_height == 0 {
+        if files.is_empty() {
             return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
         }
+
+        // 0. Chuẩn hóa kích thước ảnh thật từ header file disk (chống trôi lệch tọa độ Y do cache/session cũ)
+        let mut normalized_files = files.to_vec();
+        let mut real_stitched_height = 0u32;
+        for f in &mut normalized_files {
+            if let Some((w, h)) = crate::image_workflow::probe_image_dimensions(Path::new(&f.path)) {
+                f.width = w;
+                f.height = h;
+            }
+            real_stitched_height += f.height;
+        }
+        let stitched_height = if real_stitched_height > 0 { real_stitched_height } else { stitched_height };
+        let files = &normalized_files;
 
         let target_chunk_max_h = 3200u32;
         let overlap_target_h = 400u32;
@@ -238,6 +251,24 @@ impl AiVisionCropService {
                         // 1. Quy đổi cuts % thành tọa độ Y toàn cục kèm confidence
                         for cut in cuts_list {
                             if cut.pct > 0.5 && cut.pct < 99.5 {
+                                let reason_lower = cut.reason.to_lowercase();
+                                let risk_lower = cut.risk.to_lowercase();
+
+                                // Lọc bỏ đường cắt nguy hiểm: cắt ngang đầu/thân nhân vật hoặc tách bóng thoại khỏi nhân vật
+                                let is_forbidden = risk_lower == "high" 
+                                    || (risk_lower == "medium" && (
+                                        reason_lower.contains("balloon and character") 
+                                        || reason_lower.contains("bubble and character")
+                                        || reason_lower.contains("head across")
+                                        || reason_lower.contains("character head")
+                                        || reason_lower.contains("dialogue and character")
+                                        || reason_lower.contains("across energy")
+                                    ));
+                                if is_forbidden {
+                                    log::info!("[AiVisionCrop] Bỏ qua đường cắt vi phạm toàn vẹn nhân vật/thoại: pct={:.1}%, reason='{}'", cut.pct, cut.reason);
+                                    continue;
+                                }
+
                                 let global_y = chunk_start_y + (chunk_h * cut.pct / 100.0);
                                 if global_y > 10.0 && global_y < (stitched_height as f64 - 10.0) {
                                     let conf = if cut.confidence > 0.0 { cut.confidence } else { 0.85 };
@@ -302,7 +333,7 @@ impl AiVisionCropService {
                 } else {
                     current_cluster.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
                     let best = &current_cluster[0];
-                    let snapped_y = Self::snap_cut_to_geometric_gutter(best.y, files, stitched_height);
+                    let snapped_y = Self::snap_cut_to_geometric_gutter(best.y, files, stitched_height, 30);
 
                     deduplicated_candidates.push(CandidateCut {
                         y: snapped_y.round(),
@@ -319,7 +350,7 @@ impl AiVisionCropService {
         if !current_cluster.is_empty() {
             current_cluster.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
             let best = &current_cluster[0];
-            let snapped_y = Self::snap_cut_to_geometric_gutter(best.y, files, stitched_height);
+            let snapped_y = Self::snap_cut_to_geometric_gutter(best.y, files, stitched_height, 30);
 
             deduplicated_candidates.push(CandidateCut {
                 y: snapped_y.round(),
@@ -329,7 +360,7 @@ impl AiVisionCropService {
         }
 
         // 4. Content Density Profiling (Dead Space & Whisker Trimming)
-        let dead_spaces = Self::detect_dead_spaces_and_whiskers(files, stitched_height);
+        let (dead_spaces, is_dead_row) = Self::detect_dead_spaces_and_whiskers(files, stitched_height);
         log::info!(
             "[AiVisionCrop] Đã phát hiện {} khoảng trống chết / viền thừa >= 45px",
             dead_spaces.len()
@@ -355,20 +386,79 @@ impl AiVisionCropService {
             final_reasons.push(cand.reason);
         }
 
-        // 6. Gộp các vùng loại liền kề
-        let merged_excl = crate::image_workflow::ImageWorkflowService::merge_excluded_ranges(all_excluded_ranges, 8);
+        // Bổ sung các đoạn chết vào excluded_ranges với kiểm tra Content-Aware
+        let min_excluded_section_px = 600usize;
+        let mut points = vec![0usize];
+        for &c in &final_cuts {
+            points.push(c as usize);
+        }
+        points.push(stitched_height as usize);
+        points.sort();
+        points.dedup();
+
+        let mut all_excl = all_excluded_ranges;
+        for i in 0..points.len() - 1 {
+            let s_y = points[i];
+            let e_y = points[i + 1];
+            let section_h = e_y.saturating_sub(s_y);
+            if section_h == 0 {
+                continue;
+            }
+
+            let total_rows = section_h;
+            let active_rows = (s_y..e_y)
+                .filter(|&y| y < is_dead_row.len() && !is_dead_row[y])
+                .count();
+            let content_ratio = active_rows as f64 / total_rows as f64;
+
+            // 1. Khoảng quá ngắn (< 200px không đủ tỷ lệ làm video storyboard) hoặc khoảng trắng/đen chết (< 8% nội dung): BỎ!
+            if section_h < 200 || content_ratio < 0.08 {
+                if !all_excl.contains(&(s_y, e_y)) {
+                    all_excl.push((s_y, e_y));
+                }
+            }
+            // 2. Đoạn ngắn < 600px:
+            // CHỈ BỎ nếu là khoảng đệm / viền rác / ít nội dung (content_ratio < 0.25).
+            // NẾU CÓ TRANH THẬT, NHÂN VẬT, BÓNG THOẠI (content_ratio >= 0.25) -> TUYỆT ĐỐI GIỮ LẠI!
+            else if section_h < min_excluded_section_px && content_ratio < 0.25 {
+                if !all_excl.contains(&(s_y, e_y)) {
+                    all_excl.push((s_y, e_y));
+                }
+            }
+        }
+
+        // 6. Gộp các vùng loại kề/gần nhau (khoảng cách <= 30px)
+        let merged_excl = crate::image_workflow::ImageWorkflowService::merge_excluded_ranges(all_excl, 30);
+        let kept_indices: Vec<usize> = final_cuts
+            .iter()
+            .enumerate()
+            .filter(|(_, &cut)| {
+                let cut_u = cut as usize;
+                // Không lọc bỏ đường cắt nếu nó nằm sát mép (<= 5px) của vùng loại
+                !merged_excl.iter().any(|&(s, e)| cut_u > (s + 5) && cut_u < e.saturating_sub(5))
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+
+        let filtered_cuts: Vec<f64> = kept_indices.iter().map(|&idx| final_cuts[idx]).collect();
+        let filtered_confs: Vec<f64> = kept_indices.iter().map(|&idx| final_confs[idx]).collect();
+        let filtered_reasons: Vec<String> = kept_indices.iter().map(|&idx| final_reasons[idx].clone()).collect();
+
         let resp_excl: Vec<Value> = merged_excl
             .into_iter()
             .map(|(s, e)| serde_json::json!({ "start": s, "end": e }))
             .collect();
 
-        Ok((final_cuts, final_confs, final_reasons, resp_excl))
+        Ok((filtered_cuts, filtered_confs, filtered_reasons, resp_excl))
     }
 
     /// Quét mật độ nội dung theo từng dòng (Content Density Profiling) để phát hiện khoảng trắng / đen chết và viền thừa (whiskers)
-    fn detect_dead_spaces_and_whiskers(files: &[DownloadCropFile], stitched_height: u32) -> Vec<(usize, usize)> {
+    pub fn detect_dead_spaces_and_whiskers(
+        files: &[DownloadCropFile],
+        stitched_height: u32,
+    ) -> (Vec<(usize, usize)>, Vec<bool>) {
         if files.is_empty() || stitched_height == 0 {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
 
         let mut is_dead_row = vec![false; stitched_height as usize];
@@ -376,7 +466,6 @@ impl AiVisionCropService {
 
         for f in files {
             let fh = f.height as usize;
-            let _fw = f.width as usize;
             let path = PathBuf::from(&f.path);
 
             if let Ok(img) = image::open(&path) {
@@ -390,7 +479,8 @@ impl AiVisionCropService {
                         break;
                     }
 
-                    let mut bg_count = 0usize;
+                    let mut white_count = 0usize;
+                    let mut black_count = 0usize;
                     let mut total_samples = 0usize;
 
                     for x in (0..w).step_by(sample_step) {
@@ -399,25 +489,29 @@ impl AiVisionCropService {
                         let g = p[1];
                         let b = p[2];
 
-                        let is_white = r > 235 && g > 235 && b > 235;
-                        let is_black = r < 25 && g < 25 && b < 25;
-
-                        if is_white || is_black {
-                            bg_count += 1;
+                        if r > 235 && g > 235 && b > 235 {
+                            white_count += 1;
+                        } else if r < 25 && g < 25 && b < 25 {
+                            black_count += 1;
                         }
                         total_samples += 1;
                     }
 
                     if total_samples > 0 {
-                        let content_ratio = 1.0 - (bg_count as f64 / total_samples as f64);
-                        // Ngưỡng whisker: < 5% pixel nội dung được coi là khoảng trống chết
-                        if content_ratio < 0.05 {
+                        let white_ratio = white_count as f64 / total_samples as f64;
+                        let black_ratio = black_count as f64 / total_samples as f64;
+                        // Hàng chỉ là khoảng trống chết nếu ĐỒNG NHẤT gần như toàn bộ là trắng (> 92%)
+                        // HOẶC ĐỒNG NHẤT gần như toàn bộ là đen (> 92%).
+                        // Tuyệt đối không cộng gộp trắng + đen (vì tranh vẽ bóng cây/nét đen trên nền trắng sẽ bị cắt xén!).
+                        if white_ratio > 0.92 || black_ratio > 0.92 {
                             is_dead_row[global_y] = true;
                         }
                     }
                 }
+                current_y += h as usize;
+            } else {
+                current_y += fh;
             }
-            current_y += fh;
         }
 
         // Nhóm các hàng trống liên tiếp
@@ -448,11 +542,11 @@ impl AiVisionCropService {
             }
         }
 
-        // Nối các khoảng trống chết gần nhau (khoảng cách <= 35px là nét vẽ thừa / whisker island)
+        // Nối các khoảng trống chết gần nhau (khoảng cách <= 65px là nét vẽ thừa / whisker island / gạch ngang)
         let mut merged_dead_zones: Vec<(usize, usize)> = Vec::new();
         for dz in raw_dead_zones {
             if let Some(last) = merged_dead_zones.last_mut() {
-                if dz.0 <= last.1 + 35 {
+                if dz.0 <= last.1 + 65 {
                     last.1 = dz.1.max(last.1);
                 } else {
                     merged_dead_zones.push(dz);
@@ -462,7 +556,7 @@ impl AiVisionCropService {
             }
         }
 
-        merged_dead_zones
+        (merged_dead_zones, is_dead_row)
     }
 
     /// Giải quyết đường cắt kép (Dual-Cut Boundary Resolution) cho các đường cắt rơi vào khoảng trống chết
@@ -554,12 +648,12 @@ impl AiVisionCropService {
         (final_deduped, dead_exclusions)
     }
 
-    /// Quét ma trận pixel lân cận ±30px xung quanh tọa độ Y do AI gợi ý để hút (snap) vào khe lề trắng / đơn sắc chuẩn xác từng pixel
-    fn snap_cut_to_geometric_gutter(candidate_y: f64, files: &[DownloadCropFile], stitched_height: u32) -> f64 {
+    /// Quét ma trận pixel lân cận xung quanh tọa độ Y do AI gợi ý để hút (snap) vào khe lề trắng / đơn sắc chuẩn xác từng pixel
+    fn snap_cut_to_geometric_gutter(candidate_y: f64, files: &[DownloadCropFile], stitched_height: u32, radius: i32) -> f64 {
         let cy = candidate_y.round() as i32;
-        let radius = 30i32;
-        let min_y = (cy - radius).max(10);
-        let max_y = (cy + radius).min(stitched_height as i32 - 10);
+        let r = radius.max(10);
+        let min_y = (cy - r).max(10);
+        let max_y = (cy + r).min(stitched_height as i32 - 10);
 
         if min_y >= max_y {
             return candidate_y;
@@ -572,52 +666,63 @@ impl AiVisionCropService {
             current_y += f.height;
         }
 
+        // Cache các ảnh nằm trong khoảng [min_y, max_y] — chỉ decode MỘT LẦN duy nhất
+        let mut loaded_images: Vec<(u32, u32, RgbImage)> = Vec::new();
+        for (s, e, path) in &file_spans {
+            if (*e as i32) >= min_y && (*s as i32) <= max_y {
+                if let Ok(img) = image::open(path) {
+                    loaded_images.push((*s, *e, img.to_rgb8()));
+                }
+            }
+        }
+
+        if loaded_images.is_empty() {
+            return candidate_y;
+        }
+
         let mut best_y = candidate_y;
         let mut best_score = f64::MAX;
 
         for check_y in min_y..=max_y {
             let uy = check_y as u32;
-            if let Some((start_y, _end_y, path)) = file_spans.iter().find(|(s, e, _)| uy >= *s && uy < *e) {
+            if let Some((start_y, _end_y, rgb)) = loaded_images.iter().find(|(s, e, _)| uy >= *s && uy < *e) {
                 let local_y = uy - start_y;
-                if let Ok(img) = image::open(path) {
-                    let rgb = img.to_rgb8();
-                    let (w, h) = rgb.dimensions();
-                    if local_y < h && w > 0 {
-                        let mut sum_r = 0f64;
-                        let mut sum_g = 0f64;
-                        let mut sum_b = 0f64;
-                        let step = (w / 100).max(1);
-                        let mut count = 0f64;
+                let (w, h) = rgb.dimensions();
+                if local_y < h && w > 0 {
+                    let mut sum_r = 0f64;
+                    let mut sum_g = 0f64;
+                    let mut sum_b = 0f64;
+                    let step = (w / 100).max(1);
+                    let mut count = 0f64;
 
-                        for x in (0..w).step_by(step as usize) {
-                            let px = rgb.get_pixel(x, local_y);
-                            sum_r += px[0] as f64;
-                            sum_g += px[1] as f64;
-                            sum_b += px[2] as f64;
-                            count += 1.0;
-                        }
+                    for x in (0..w).step_by(step as usize) {
+                        let px = rgb.get_pixel(x, local_y);
+                        sum_r += px[0] as f64;
+                        sum_g += px[1] as f64;
+                        sum_b += px[2] as f64;
+                        count += 1.0;
+                    }
 
-                        let avg_r = sum_r / count;
-                        let avg_g = sum_g / count;
-                        let avg_b = sum_b / count;
+                    let avg_r = sum_r / count;
+                    let avg_g = sum_g / count;
+                    let avg_b = sum_b / count;
 
-                        let mut var_sum = 0f64;
-                        for x in (0..w).step_by(step as usize) {
-                            let px = rgb.get_pixel(x, local_y);
-                            let dr = px[0] as f64 - avg_r;
-                            let dg = px[1] as f64 - avg_g;
-                            let db = px[2] as f64 - avg_b;
-                            var_sum += dr * dr + dg * dg + db * db;
-                        }
-                        let variance = var_sum / count;
-                        let whiteness = (avg_r + avg_g + avg_b) / 3.0;
-                        let dist_penalty = ((check_y as f64 - candidate_y).abs()) * 1.5;
+                    let mut var_sum = 0f64;
+                    for x in (0..w).step_by(step as usize) {
+                        let px = rgb.get_pixel(x, local_y);
+                        let dr = px[0] as f64 - avg_r;
+                        let dg = px[1] as f64 - avg_g;
+                        let db = px[2] as f64 - avg_b;
+                        var_sum += dr * dr + dg * dg + db * db;
+                    }
+                    let variance = var_sum / count;
+                    let whiteness = (avg_r + avg_g + avg_b) / 3.0;
+                    let dist_penalty = ((check_y as f64 - candidate_y).abs()) * 1.5;
 
-                        let score = variance - (whiteness * 0.2) + dist_penalty;
-                        if score < best_score {
-                            best_score = score;
-                            best_y = check_y as f64;
-                        }
+                    let score = variance - (whiteness * 0.2) + dist_penalty;
+                    if score < best_score {
+                        best_score = score;
+                        best_y = check_y as f64;
                     }
                 }
             }
@@ -650,8 +755,11 @@ impl AiVisionCropService {
         for (path, fw, fh) in files {
             if let Ok(img) = image::open(path) {
                 let rgb = img.to_rgb8();
-                for y in 0..*fh {
-                    for x in 0..*fw {
+                let (actual_w, actual_h) = rgb.dimensions();
+                let limit_w = (*fw).min(actual_w);
+                let limit_h = (*fh).min(actual_h);
+                for y in 0..limit_h {
+                    for x in 0..limit_w {
                         let px = rgb.get_pixel(x, y);
                         let dest_x = ruler_w + x;
                         let dest_y = curr_y + y;
@@ -696,59 +804,45 @@ impl AiVisionCropService {
 
         let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes);
 
-        // System Prompt & User Prompt theo kiến trúc Layout Representation & Text Ownership
-        let system_prompt = "You are an expert comic/webtoon layout analyzer.\n\
-Analyze the provided long comic image chunk and reconstruct its logical visual structure.\n\
-Your task is NOT simply to find blank spaces or output crop coordinates.\n\n\
-First identify:\n\
-1. Comic panels / scene regions\n\
-2. Speech bubbles and dialogue\n\
-3. Narration / captions\n\
-4. Comic SFX\n\
-5. Non-comic website content, translator ads, credit banners, or logos\n\
-6. Excessive dead spaces (long blank white/black gaps >= 8% of chunk height)\n\
-7. Source-image fragment seams\n\n\
-Then determine which text/SFX belongs to which panel.\n\n\
-IMPORTANT:\n\
-- A downloaded web comic may have been fragmented at incorrect positions and later stitched together.\n\
-- A source-image seam is NOT necessarily a comic boundary.\n\
-- Do not trust source seams unless the artwork also shows a real boundary.\n\
-- Excessive blank dead spaces between scenes or between panels MUST be marked in `excluded_regions` with confidence.\n\
-- Non-comic content (credit cards, translator recruiting notices, ads, scanner logos) MUST be marked in `excluded_regions`.\n\
-- Empty space inside the comic that is intentional composition (composition_space) should be kept.\n\
-- Prefer KEEP over REMOVE only when uncertain.\n\n\
-CUTTING:\n\
-Choose candidate page boundaries only after understanding panel structure.\n\n\
-Prefer:\n\
-- real panel boundaries\n\
-- gutters\n\
-- natural scene transitions\n\
-- safe visual separation flush against active panel art\n\n\
-Avoid cutting through:\n\
-- speech bubbles\n\
-- dialogue\n\
-- narration\n\
-- SFX\n\
-- important characters\n\
-- faces\n\n\
-However, if a legitimate comic panel boundary crosses a character or object, the real panel boundary takes priority.\n\n\
-TEXT OWNERSHIP:\n\
-For each text element, identify the panel/scene it logically belongs to using:\n\
-- bubble position\n\
-- bubble tail\n\
-- nearby character\n\
-- enclosing panel\n\
-- visual composition\n\
-- scene continuity\n\n\
+        // System Prompt & User Prompt theo kiến trúc Layout Representation & Video Storyboard Splitting
+        let system_prompt = "You are an expert comic/webtoon layout analyzer and video storyboard editor.\n\
+Your task is to analyze long webtoon/manhua image chunks and segment them into optimal storyboard frames for video animation (Ken Burns pan/zoom, 16:9 MP4).\n\n\
+FRAME SIZING CONSTRAINTS:\n\
+- Target optimal frame height: 800px - 1800px (~25% to 55% of this ~3200px chunk).\n\
+- Maximum continuous frame height: ~2400px.\n\
+- Continuous tall action panels should be preserved or trimmed to focus on key action, NEVER sliced in two.\n\n\
+STEP 1 - IDENTIFY ELEMENTS:\n\
+1. Comic panels / active scene boundaries.\n\
+2. Speech bubbles, dialogue balloons, narration caption boxes.\n\
+3. Prominent sound effects (SFX).\n\
+4. Non-comic content (translator recruitment ads, credit cards, website watermarks, sponsor banners).\n\
+5. Excessive dead space (empty sky, solid black background, or blank gutters >= 10% chunk height).\n\n\
+STEP 2 - WHAT TO EXCLUDE (TRIM / CẮT BỚT LẤY TRỌNG TÂM):\n\
+Mark in `excluded_regions`:\n\
+- All non-comic ad banners, credit cards, and translator logos.\n\
+- Excessive vertical dead space: In webtoons, authors often draw 400px - 1000px of pure empty background or gradient between scenes for phone scrolling. In video, this is boring dead air. Mark the excess middle part in `excluded_regions` to trim it out, keeping only ~80px-120px margin around active art.\n\
+- OVERLY TALL ACTION SCENES (TRIM TO FOCAL POINT): If a single continuous action panel (such as a vertical energy blast, falling strike, or magic beam) is drawn excessively tall (> 2000px) for phone scrolling, DO NOT split it in two across the beam! Instead, identify the key focal point (trọng tâm - e.g. the impact crater with the character, or the attacking figure) and trim the excess stretched beam/trail into `excluded_regions`, keeping the key focal action (800px - 1600px). If the entire splash art is dramatic and cannot be trimmed without losing continuity, DO NOT add a cut line; leave it intact as a single frame for vertical camera pan.\n\n\
+STEP 3 - WHERE TO CUT (`candidate_cuts`):\n\
+1. Primary cut lines: True panel borders, gutters, and natural scene transitions.\n\
+2. Natural transitions between distinct scenes or dialogue beats:\n\
+   - Dialogue pause: Between two speech bubbles/dialogue turns through neutral background.\n\
+   - Neutral visual zone: Through open sky, ground, floor, wall, or speedlines where no character face/chest exists.\n\
+   - Camera shift / beat change: Between action cause and character reaction.\n\
+   - Full-body character: Cut below the waist or below the feet at the ground line, NEVER across face, head, or torso.\n\n\
+ABSOLUTE RULES (WHAT NEVER TO CUT):\n\
+- NEVER cut horizontally across an active continuous action illustration, energy beam, blast, laser, magical strike, explosion, or impact crater!\n\
+- NEVER split a single continuous tall action panel in two! Slicing through an action blast creates broken, meaningless fragments.\n\
+- NEVER cut horizontally through speech bubbles, text boxes, or dialogue.\n\
+- NEVER cut horizontally through character faces, heads, or eyes.\n\
+- NEVER cut through the focal chest/torso of an active character unless it is a natural panel frame border.\n\
+- If a cut must be made near a character, choose the empty background space above their head or below their feet.\n\n\
 COORDINATES:\n\
-Use the visual ruler on the left.\n\
-0% = top of this chunk.\n\
-100% = bottom of this chunk.\n\n\
+Use the visual ruler on the left:\n\
+- 0% = top of this chunk.\n\
+- 100% = bottom of this chunk.\n\n\
 Return ONLY valid JSON matching this schema:\n\
 {\n  \"panels\": [\n    { \"id\": \"panel_1\", \"top_pct\": float, \"bottom_pct\": float, \"confidence\": float }\n  ],\n  \"text_elements\": [\n    { \"id\": \"text_1\", \"top_pct\": float, \"bottom_pct\": float, \"type\": \"speech_bubble\", \"belongs_to_panel\": \"panel_1\", \"confidence\": float }\n  ],\n  \"excluded_regions\": [\n    { \"start_pct\": float, \"end_pct\": float, \"confidence\": float, \"reason\": string }\n  ],\n  \"candidate_cuts\": [\n    { \"pct\": float, \"confidence\": float, \"risk\": \"low|medium|high\", \"reason\": string }\n  ]\n}\n\n\
-Do not transcribe dialogue.\n\
-Do not invent boundaries when evidence is weak.\n\
-If uncertain, return a lower confidence instead.\n\
+Do not transcribe dialogue text.\n\
 Return ONLY valid JSON.";
 
         let user_prompt = format!(

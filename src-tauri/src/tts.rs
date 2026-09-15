@@ -36,6 +36,13 @@ impl TtsService {
         if !audio_path.exists() || !meta_path.exists() {
             return false;
         }
+        // File audio phải lớn hơn 256 bytes (tránh file lỗi HTML / error 502 lưu nhầm)
+        let file_size = fs::metadata(audio_path).map(|m| m.len()).unwrap_or(0);
+        if file_size < 256 {
+            let _ = fs::remove_file(audio_path);
+            let _ = fs::remove_file(meta_path);
+            return false;
+        }
         if let Ok(meta) = fs::read_to_string(meta_path) {
             meta.trim() == expected_hash
         } else {
@@ -50,14 +57,14 @@ impl TtsService {
         settings: &GlobalSettings,
         force: bool,
     ) -> Result<()> {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
+        let cleaned = Self::preprocess_text_for_tts(text);
+        if cleaned.is_empty() {
             return Err(anyhow!("Text rỗng không thể tạo TTS"));
         }
 
         let engine = &settings.render_profile.tts.engine;
         let voice_id = &settings.render_profile.tts.voice_id;
-        let hash = Self::calculate_hash(trimmed, engine, voice_id);
+        let hash = Self::calculate_hash(&cleaned, engine, voice_id);
         let meta_path = output_path.with_extension("meta");
 
         // `force` (force_tts) bỏ qua cache để tạo lại giọng đọc.
@@ -70,12 +77,17 @@ impl TtsService {
         }
 
         let result = match engine.as_str() {
-            "vbee" | "omnivoice" => self.synthesize_vbee_retry(trimmed, output_path, settings).await,
-            "edge" => self.synthesize_edge_retry(trimmed, output_path, voice_id).await,
-            _ => self.synthesize_mock(trimmed, output_path).await,
+            "vbee" | "omnivoice" => self.synthesize_vbee_retry(&cleaned, output_path, settings).await,
+            "edge" => self.synthesize_edge_retry(&cleaned, output_path, voice_id).await,
+            _ => Err(anyhow!("Engine TTS '{}' không được hỗ trợ", engine)),
         };
 
-        result?;
+        if let Err(e) = result {
+            let _ = fs::remove_file(output_path);
+            let _ = fs::remove_file(&meta_path);
+            return Err(e);
+        }
+
         let _ = fs::write(meta_path, hash);
         Ok(())
     }
@@ -96,7 +108,7 @@ impl TtsService {
                     warn!("Vbee/OmniVoice TTS attempt {} thất bại: {:?}", attempt + 1, e);
                     last_err = e.to_string();
                     if attempt < max_retries - 1 {
-                        let delay = 1000 * (attempt as u64 + 1);
+                        let delay = 2000 * (attempt as u64 + 1);
                         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                     }
                 }
@@ -178,7 +190,17 @@ impl TtsService {
                                             dl_req = dl_req.header("X-API-Key", api_key).header("Authorization", format!("Bearer {}", api_key));
                                         }
                                         let dl_resp = dl_req.send().await?;
+                                        if !dl_resp.status().is_success() {
+                                            return Err(anyhow!("Tải audio TTS thất bại: HTTP {}", dl_resp.status()));
+                                        }
                                         let bytes = dl_resp.bytes().await?;
+                                        if bytes.len() < 256 {
+                                            return Err(anyhow!(
+                                                "Audio TTS tải về không hợp lệ ({} bytes): {}",
+                                                bytes.len(),
+                                                String::from_utf8_lossy(&bytes)
+                                            ));
+                                        }
                                         if let Some(parent) = output_path.parent() {
                                             let _ = tokio::fs::create_dir_all(parent).await;
                                         }
@@ -194,7 +216,13 @@ impl TtsService {
                         return Err(anyhow!("OmniVoice job {} timeout sau 120s", job_id));
                     }
                 }
+            } else if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                // Chỉ khi endpoint /api/tts/generate không tồn tại mới thử fallback /v1/tts
+            } else {
+                return Err(anyhow!("OmniVoice API lỗi: HTTP {}", resp.status()));
             }
+        } else if let Err(e) = resp_res {
+            return Err(anyhow!("Kết nối TTS API thất bại: {:?}", e));
         }
 
         // 2. Fallback: Direct endpoint /v1/tts hoặc /api/tts
@@ -217,6 +245,13 @@ impl TtsService {
         }
 
         let bytes = d_resp.bytes().await?;
+        if bytes.len() < 256 {
+            return Err(anyhow!(
+                "Audio TTS tải về quá nhỏ hoặc chứa mã lỗi ({} bytes): {}",
+                bytes.len(),
+                String::from_utf8_lossy(&bytes)
+            ));
+        }
         if let Some(parent) = output_path.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
@@ -239,14 +274,15 @@ impl TtsService {
         }
 
         let bytes = resp.bytes().await?;
+        if bytes.len() < 256 {
+            return Err(anyhow!(
+                "Edge TTS audio tải về quá nhỏ hoặc chứa mã lỗi ({} bytes): {}",
+                bytes.len(),
+                String::from_utf8_lossy(&bytes)
+            ));
+        }
         let mut file = File::create(output_path).await?;
         file.write_all(&bytes).await?;
-        Ok(())
-    }
-
-    async fn synthesize_mock(&self, _text: &str, output_path: &Path) -> Result<()> {
-        let mut file = File::create(output_path).await?;
-        file.write_all(b"MOCK_AUDIO_DATA_WITH_SILENCE").await?;
         Ok(())
     }
 
@@ -264,10 +300,12 @@ impl TtsService {
         if output.status.success() {
             let text = String::from_utf8_lossy(&output.stdout);
             if let Ok(dur) = text.trim().parse::<f32>() {
-                return Ok(dur);
+                if dur > 0.0 {
+                    return Ok(dur);
+                }
             }
         }
-        Ok(3.0)
+        Err(anyhow!("Không thể xác định thời lượng file audio TTS: {}", audio_path.display()))
     }
 
     pub fn add_silence_padding(audio_path: &Path, silence_sec: f32, ffmpeg_bin: &str, output_path: &Path) -> Result<()> {
@@ -294,12 +332,59 @@ impl TtsService {
 
     pub fn preprocess_text_for_tts(text: &str) -> String {
         let mut result = text.trim().to_string();
-        result = result.replace("**", "");
-        result = result.replace("__", "");
-        result = result.replace(">>", "");
-        result = result.replace("<<", "");
-        result = result.split_whitespace().collect::<Vec<&str>>().join(" ");
-        result
+        // Bỏ markdown còn sót từ AI
+        for pat in ["**", "__", ">>", "<<", "##", "~~"] {
+            result = result.replace(pat, "");
+        }
+        // Chuẩn hoá dấu ba chấm / ellipsis: TTS đọc "chấm chấm chấm" rất dở
+        for pat in ["...", "…", "···", ". . ."] {
+            result = result.replace(pat, ",");
+        }
+        // Bỏ quote rác bao quanh, giữ thoại bên trong
+        result = result
+            .split_whitespace()
+            .map(|w| {
+                let t = w.trim_matches(|c| matches!(c, '"' | '`' | '\'' | '“' | '”' | '‘' | '’'));
+                // Từ chỉ còn dấu câu lẻ -> bỏ
+                if t.chars().all(|c| matches!(c, '"' | '`' | '\'' | '“' | '”' | '‘' | '’' | '*' | '#' | '~' | '_' | '>' | '<')) {
+                    String::new()
+                } else {
+                    t.to_string()
+                }
+            })
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        // Gộp dấu câu lặp: ",," -> ",", ".." -> ".", "!!" -> "!"
+        let mut out = String::with_capacity(result.len());
+        let mut prev: Option<char> = None;
+        for c in result.chars() {
+            let norm = match c {
+                '“' | '”' => '"',
+                '‘' | '’' => '\'',
+                _ => c,
+            };
+            let is_punct = matches!(norm, ',' | '.' | '!' | '?' | ':' | ';' | '"' | '\'' | '-');
+            if is_punct && Some(norm) == prev {
+                continue;
+            }
+            out.push(norm);
+            prev = Some(norm);
+        }
+        // Xoá space trước dấu câu: "word ," -> "word,"
+        let mut fixed = String::with_capacity(out.len());
+        let chars: Vec<char> = out.chars().collect();
+        for (i, &c) in chars.iter().enumerate() {
+            if c == ' ' {
+                if let Some(&next) = chars.get(i + 1) {
+                    if matches!(next, ',' | '.' | '!' | '?' | ':' | ';') {
+                        continue;
+                    }
+                }
+            }
+            fixed.push(c);
+        }
+        fixed.split_whitespace().collect::<Vec<&str>>().join(" ")
     }
 
     pub fn get_voices(engine: &str) -> Vec<(String, String)> {
@@ -316,5 +401,20 @@ impl TtsService {
             ],
             _ => vec![],
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_preprocess_text_for_tts() {
+        let input = "**Lời dẫn:** Hắn bước vào ... và nói: \"Đi thôi!\"";
+        let cleaned = TtsService::preprocess_text_for_tts(input);
+        assert!(!cleaned.contains("**"));
+        assert!(!cleaned.contains("..."));
+        assert!(cleaned.contains(","));
     }
 }

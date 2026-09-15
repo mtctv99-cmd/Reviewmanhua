@@ -23,8 +23,13 @@ NHIỆM VỤ DUY NHẤT: xuất JSON thuần gồm dữ kiện khách quan từn
    - visual_event: mô tả ngắn hành động/sự kiện vật lý chính (TIẾNG VIỆT, <=150 ký tự)
    - location, emotion, camera_focus: tiếng Việt, ngắn gọn
    - importance, scene_tension, confidence: số thực 0.0-1.0
-3. characters: CHỈ con người/á nhân nhìn thấy. BẮT BUỘC đối chiếu kỹ ĐẶC ĐIỂM NHẬN DẠNG (tóc, trang phục, vũ khí, vết sẹo...) trong Character Bible để gán đúng tên.
+3. characters & speaker_id: CHỈ con người/á nhân nhìn thấy. BẮT BUỘC đối chiếu kỹ ĐẶC ĐIỂM NHẬN DẠNG trong Character Bible để gán đúng tên.
    TUYỆT ĐỐI KHÔNG dùng person_A, person_B nếu đặc điểm khớp với nhân vật trong Bible.
+   * CẤM TIỆT GÁN DANH XƯNG BẰNG MÀU ÁO / CƠ THỂ: Tuyệt đối CẤM các danh xưng camera an ninh thô kệch như "nữ tử áo hồng/áo đỏ/áo trắng", "gã cơ bắp", "gã hói", "thanh niên áo lam", "tên mập", "lão giả râu dài"...
+   * BẮT BUỘC DÙNG DANH XƯNG THEO VAI TRÒ / BỐI CẢNH TRANH:
+     - Kẻ địch / vây hãm: "đối phương", "kẻ truy sát", "đám tu sĩ", "tên cầm đầu", "kẻ địch", "đám người".
+     - Tông môn / giao tiếp: "sư huynh", "sư đệ", "đệ tử", "trưởng lão", "đồng môn".
+     - Cá nhân chưa rõ tên: "hắn", "nàng", "kẻ kia", "vị tiền bối".
 4. ocr: Trích xuất ĐẦY ĐỦ 100% MỌI BONG BÓNG THOẠI VÀ SUY NGHĨ trên trang tranh — TUYỆT ĐỐI KHÔNG ĐƯỢC BỎ SÓT BẤT KỲ BONG BÓNG NÀO, dù là câu ngắn, câu hỏi, lời đáp hay tiếng quát.
    Quét kỹ toàn bộ ảnh từ trên xuống dưới theo thứ tự đọc tranh của từng ô. Mỗi mục:
    {translated_vi: DỊCH THẲNG SANG TIẾNG VIỆT ĐẦY ĐỦ, CHUẨN XÁC, TỰ NHIÊN (KHÔNG cần chép lại chữ Hán/Trung để tối ưu tốc độ),
@@ -36,6 +41,10 @@ NHIỆM VỤ DUY NHẤT: xuất JSON thuần gồm dữ kiện khách quan từn
    - sound_effect: CHỈ dành cho chữ tượng thanh vẽ tay ngoài trời/hiệu ứng đòn đánh (ầm, rầm, keng, vút...).
    - irrelevant: CHỈ dành cho watermark, số trang, link web, tên nhóm dịch.
    * NGUYÊN TẮC BẮT BUỘC: Đã là bong bóng chữ (speech bubble) thì 100% PHẢI LÀ dialogue hoặc inner_thought, TUYỆT ĐỐI CẤM gán sang sound_effect hay irrelevant làm mất thoại!
+   * QUY TẮC DỊCH THUẬT & XƯNG HÔ CHUẨN TIÊN HIỆP / CỔ TRANG / MANHUA:
+     - Xưng hô nữ giới: DÙNG "tỷ tỷ", "muội muội", "tỷ muội" (TUYỆT ĐỐI CẤM dùng từ đời thực hiện đại như "chị ta", "chị gái", "em gái", "chị em"!).
+     - Xưng hô nam giới: DÙNG "huynh đệ", "sư huynh", "sư đệ", "đại ca" (TUYỆT ĐỐI CẤM dùng "anh em", "anh trai", "em trai"!).
+     - Xưng hô môn phái / chiến đấu: DÙNG "sư tôn", "sư phụ", "đồ nhi", "vi sư", "lão ma", "tiểu tử", "bản tôn", "bản tọa", "lão phu", "nghiệt đồ", "yêu nữ", "ngươi", "hắn", "nàng".
 5. scene_transition — liên kết khung để Writer chọn từ nối/chuyển cảnh:
    - "" : liền mạch cùng cảnh với frame trước
    - "scene_break": ĐỔI HẲN bối cảnh/nhóm nhân vật (cắt sang nơi khác, nhân vật khác)
@@ -96,8 +105,10 @@ impl SceneAnalyst {
     pub async fn analyze(
         &self,
         targets: &[TierTarget],
+        tracker: Option<&super::router::TierHealthTracker>,
         frames: &[FrameRef],
         pack: &ContextPack,
+        on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
     ) -> Result<AnalystOutput> {
         if frames.is_empty() {
             return Ok(AnalystOutput::default());
@@ -110,6 +121,8 @@ impl SceneAnalyst {
         let (raw_text, _tier) = chat_complete_tiered_with_validator(
             &self.client,
             targets,
+            tracker,
+            Duration::from_secs(super::router::DEFAULT_TIER_COOLDOWN_SECS),
             &messages,
             self.timeout.as_secs(),
             Some(dynamic_max_tokens),
@@ -142,6 +155,7 @@ impl SceneAnalyst {
                 }
                 Ok(())
             },
+            on_fallback,
         )
         .await?;
 

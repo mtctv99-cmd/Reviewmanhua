@@ -1,11 +1,83 @@
 use anyhow::{anyhow, Result};
 use log::{info, warn};
 use reqwest::Client;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::models::{AiProvider, NarrationTier};
 
 const RETRY_DELAY_SECS: u64 = 3;
+
+
+/// Thời gian tạm ngưng (cooldown) mặc định khi một tầng bị lỗi (60 giây).
+pub const DEFAULT_TIER_COOLDOWN_SECS: u64 = 60;
+
+/// Quản lý trạng thái sức khỏe của từng tầng AI (Circuit Breaker):
+/// - Khi một tầng bị lỗi, đánh dấu thời điểm lỗi và bắt đầu thời gian cooldown.
+/// - Trong thời gian cooldown, các lệnh gọi tiếp theo sẽ tự động bỏ qua tầng lỗi và dùng thẳng tầng fallback.
+/// - Sau khi hết cooldown, tầng đó tự động được hồi sinh để thử lại kết nối ("vẫn gọi lại được").
+#[derive(Debug, Clone, Default)]
+pub struct TierHealthTracker {
+    failed_at: Arc<Mutex<HashMap<String, Instant>>>,
+}
+
+impl TierHealthTracker {
+    pub fn new() -> Self {
+        Self {
+            failed_at: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Đánh dấu một tầng bị lỗi (bắt đầu cooldown).
+    pub fn mark_failed(&self, label: &str) {
+        if let Ok(mut map) = self.failed_at.lock() {
+            map.insert(label.to_string(), Instant::now());
+        }
+    }
+
+    /// Đánh dấu một tầng thành công (xóa khỏi danh sách lỗi, hồi sinh hoàn toàn).
+    pub fn mark_success(&self, label: &str) {
+        if let Ok(mut map) = self.failed_at.lock() {
+            map.remove(label);
+        }
+    }
+
+    /// Kiểm tra xem tầng có đang trong thời gian cooldown hay không.
+    pub fn is_in_cooldown(&self, label: &str, cooldown: Duration) -> bool {
+        if let Ok(map) = self.failed_at.lock() {
+            if let Some(&failed_time) = map.get(label) {
+                if failed_time.elapsed() < cooldown {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Sắp xếp danh sách tầng gọi:
+    /// - Tầng khỏe mạnh / hết cooldown lên trước.
+    /// - Tầng đang cooldown tạm lùi ra sau làm dự phòng (tránh gọi lại liên tục khi đang lỗi).
+    pub fn prioritize_targets<'a>(&self, targets: &'a [TierTarget], cooldown: Duration) -> Vec<&'a TierTarget> {
+        let mut ready = Vec::new();
+        let mut in_cooldown = Vec::new();
+
+        for target in targets {
+            if self.is_in_cooldown(&target.label, cooldown) {
+                in_cooldown.push(target);
+            } else {
+                ready.push(target);
+            }
+        }
+
+        if ready.is_empty() {
+            targets.iter().collect()
+        } else {
+            ready.extend(in_cooldown);
+            ready
+        }
+    }
+}
 
 /// Một đích gọi AI đã resolve xong (provider + model) — 1 tầng fallback.
 #[derive(Debug, Clone, PartialEq)]
@@ -126,18 +198,22 @@ pub async fn chat_complete_tiered(
     timeout_secs: u64,
     max_tokens: Option<u32>,
 ) -> Result<(String, String)> {
-    chat_complete_tiered_with_validator(client, targets, messages, timeout_secs, max_tokens, |_| Ok(())).await
+    chat_complete_tiered_with_validator(client, targets, None, Duration::from_secs(DEFAULT_TIER_COOLDOWN_SECS), messages, timeout_secs, max_tokens, |_| Ok(()), None).await
 }
 
 /// Gọi API lần lượt qua các tầng kèm hàm validator kiểm tra chất lượng kết quả trả về.
-/// Nếu validator báo lỗi (ví dụ: JSON bị cụt/hỏng), xem như tầng đó thất bại để retry hoặc chuyển sang tầng kế tiếp.
+/// Hỗ trợ TierHealthTracker để tránh gọi lại tầng đang lỗi trong thời gian cooldown,
+/// nhưng tự động thử lại sau khi hết cooldown ("vẫn gọi lại được").
 pub async fn chat_complete_tiered_with_validator<V>(
     client: &Client,
     targets: &[TierTarget],
+    tracker: Option<&TierHealthTracker>,
+    cooldown: Duration,
     messages: &[super::ai_call::ChatMessage],
     timeout_secs: u64,
     max_tokens: Option<u32>,
     validator: V,
+    on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
 ) -> Result<(String, String)>
 where
     V: Fn(&str) -> Result<()>,
@@ -147,7 +223,12 @@ where
     let timeout = Duration::from_secs(timeout_secs);
     let mut last_err = String::new();
 
-    for (idx, target) in targets.iter().enumerate() {
+    let ordered_targets: Vec<&TierTarget> = match tracker {
+        Some(t) => t.prioritize_targets(targets, cooldown),
+        None => targets.iter().collect(),
+    };
+
+    for (idx, target) in ordered_targets.iter().enumerate() {
         for attempt in 0..=1u32 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(RETRY_DELAY_SECS)).await;
@@ -167,14 +248,17 @@ where
                 Ok(content) => {
                     match validator(&content) {
                         Ok(()) => {
-                            info!("v2.router ok tier={}/{} ({})", idx + 1, targets.len(), target.label);
+                            if let Some(t) = tracker {
+                                t.mark_success(&target.label);
+                            }
+                            info!("v2.router ok tier={}/{} ({})", idx + 1, ordered_targets.len(), target.label);
                             return Ok((content, target.label.clone()));
                         }
                         Err(val_err) => {
                             warn!(
                                 "v2.router validation_fail tier={}/{} ({}) attempt={} err={}",
                                 idx + 1,
-                                targets.len(),
+                                ordered_targets.len(),
                                 target.label,
                                 attempt + 1,
                                 val_err
@@ -187,7 +271,7 @@ where
                     warn!(
                         "v2.router fail tier={}/{} ({}) attempt={} err={}",
                         idx + 1,
-                        targets.len(),
+                        ordered_targets.len(),
                         target.label,
                         attempt + 1,
                         e
@@ -196,11 +280,24 @@ where
                 }
             }
         }
+
+        // Tầng này thất bại cả 2 attempt -> đánh dấu vào tracker để tránh gọi lại trong cooldown
+        if let Some(t) = tracker {
+            t.mark_failed(&target.label);
+        }
+
+        // Nếu còn tầng tiếp theo -> gọi callback thông báo chuyển tầng fallback
+        if idx + 1 < ordered_targets.len() {
+            let next_target = ordered_targets[idx + 1];
+            if let Some(cb) = on_fallback {
+                cb(&target.label, &next_target.label, &last_err);
+            }
+        }
     }
 
     Err(anyhow!(
         "Tất cả {} tầng AI đều thất bại. Lỗi cuối: {}",
-        targets.len(),
+        ordered_targets.len(),
         last_err
     ))
 }
@@ -245,6 +342,36 @@ mod tests {
         let out = resolve_tiers(&tiers, &[p], "http://a", "k1", "gpt-main");
         assert_eq!(out[0].base_url, "http://a");
         assert_eq!(out[0].model, "gpt-main"); // model rỗng → model chính
+    }
+
+    #[test]
+    fn test_tier_health_tracker_cooldown_and_recovery() {
+        let tracker = TierHealthTracker::new();
+        let targets = vec![
+            TierTarget { label: "tier1".into(), base_url: "".into(), api_key: "".into(), model: "m1".into() },
+            TierTarget { label: "tier2".into(), base_url: "".into(), api_key: "".into(), model: "m2".into() },
+        ];
+
+        // 1. Ban đầu: tier1 đứng đầu
+        let ordered1 = tracker.prioritize_targets(&targets, Duration::from_secs(60));
+        assert_eq!(ordered1[0].label, "tier1");
+
+        // 2. Gặp sự cố ở tier1 -> đánh dấu lỗi
+        tracker.mark_failed("tier1");
+        assert!(tracker.is_in_cooldown("tier1", Duration::from_secs(60)));
+
+        // 3. Trong cooldown: tier2 tự động lên đầu, tránh gọi lại tier1
+        let ordered2 = tracker.prioritize_targets(&targets, Duration::from_secs(60));
+        assert_eq!(ordered2[0].label, "tier2");
+        assert_eq!(ordered2[1].label, "tier1");
+
+        // 4. Khi hết cooldown: tier1 tự động hồi sinh lên đầu lại ("vẫn gọi lại được")
+        let ordered3 = tracker.prioritize_targets(&targets, Duration::from_secs(0));
+        assert_eq!(ordered3[0].label, "tier1");
+
+        // 5. Sau khi tier1 thành công -> xoá lỗi, hồi sinh hoàn toàn
+        tracker.mark_success("tier1");
+        assert!(!tracker.is_in_cooldown("tier1", Duration::from_secs(60)));
     }
 
     #[test]

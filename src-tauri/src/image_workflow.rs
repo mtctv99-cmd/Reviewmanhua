@@ -197,7 +197,7 @@ pub struct CroppedFrame {
     pub height: u32,
 }
 
-/// Kiểm tra nhanh magic bytes: chỉ chấp nhận JPEG / PNG / WebP.
+/// Kiểm tra nhanh magic bytes: chỉ chấp nhận JPEG / PNG / WebP / GIF / AVIF.
 /// Lọc bỏ trang HTML lỗi (403, hotlink protection) trước đây bị lưu thành .jpg hỏng.
 fn is_supported_image_bytes(bytes: &[u8]) -> bool {
     if bytes.len() < 12 {
@@ -213,6 +213,14 @@ fn is_supported_image_bytes(bytes: &[u8]) -> bool {
     }
     // WebP: "RIFF"...."WEBP"
     if bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return true;
+    }
+    // GIF: GIF87a / GIF89a
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return true;
+    }
+    // AVIF: ....ftypavif / avis / mif1
+    if bytes.len() >= 16 && &bytes[4..8] == b"ftyp" && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis" || &bytes[8..12] == b"mif1") {
         return true;
     }
     false
@@ -684,7 +692,7 @@ impl ImageWorkflowService {
                 for i in 0..points.len() - 1 {
                     let s_y = points[i];
                     let e_y = points[i + 1];
-                    if s_y > 0 && e_y < height && (e_y - s_y) < 140 {
+                    if (e_y - s_y) < 600 {
                         if !excluded_light.contains(&(s_y, e_y)) {
                             excluded_light.push((s_y, e_y));
                         }
@@ -753,7 +761,7 @@ impl ImageWorkflowService {
             for i in 0..points_dark.len() - 1 {
                 let s_y = points_dark[i];
                 let e_y = points_dark[i + 1];
-                if s_y > 0 && e_y < height && (e_y - s_y) < 140 {
+                if (e_y - s_y) < 600 {
                     if !excluded_dark.contains(&(s_y, e_y)) {
                         excluded_dark.push((s_y, e_y));
                     }
@@ -813,8 +821,8 @@ impl ImageWorkflowService {
         let total_h = all_row_means.len();
         let (cuts, excluded) = Self::find_whitespace_cut_ys(&all_row_means, total_h);
 
-        // Bổ sung các đoạn ngắn < 45px vào excluded_ranges giống hệt v1 (_ranges_for_short_sections)
-        let min_excluded_section_px = 45usize;
+        // Bổ sung các đoạn ngắn < 600px vào excluded_ranges (các khúc dưới 600px là bỏ)
+        let min_excluded_section_px = 600usize;
         let mut points = vec![0usize];
         points.extend(&cuts);
         points.push(total_h);
@@ -830,11 +838,10 @@ impl ImageWorkflowService {
             }
         }
 
-        // Gộp các vùng loại kề/gần nhau (hở <= 6px): hai dải trắng chỉ cách nhau bởi
-        // một khúc nội dung quá ngắn sẽ thành MỘT vùng duy nhất, đồng thời bỏ các dao
-        // nằm chốt bên trong vùng đã gộp — tránh giữ dao vô nghĩa cắt đôi vùng loại.
+        // Gộp các vùng loại kề/gần nhau (khoảng cách <= 30px): các vùng loại liền kề hoặc gần nhau
+        // sẽ tự động gộp thành một vùng duy nhất, đồng thời loại bỏ các dao cắt nằm lọt vào bên trong.
         let raw_excl_count = all_excl.len();
-        let merged_excl = Self::merge_excluded_ranges(all_excl, 6);
+        let merged_excl = Self::merge_excluded_ranges(all_excl, 30);
         if merged_excl.len() < raw_excl_count {
             log::info!(
                 "[Heuristic] Gộp {} vùng loại gần nhau → còn {} vùng",
@@ -1186,6 +1193,30 @@ impl ImageWorkflowService {
 
         Ok(output_frames)
     }
+    pub fn build_http_client() -> reqwest::Client {
+        let mut builder = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+            .pool_max_idle_per_host(64)
+            .tcp_nodelay(true);
+
+        // Tự động sử dụng SOCKS5 proxy của Cloudflare WARP nếu đang bật chế độ proxy (127.0.0.1:40000)
+        // hoặc biến môi trường ALL_PROXY / HTTPS_PROXY
+        if let Ok(proxy_env) = std::env::var("ALL_PROXY").or_else(|_| std::env::var("HTTPS_PROXY")) {
+            if let Ok(p) = reqwest::Proxy::all(&proxy_env) {
+                builder = builder.proxy(p);
+            }
+        } else if let Ok(addr) = "127.0.0.1:40000".parse::<std::net::SocketAddr>() {
+            if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(40)).is_ok() {
+                if let Ok(p) = reqwest::Proxy::all("socks5://127.0.0.1:40000") {
+                    log::info!("[ImageWorkflow] Tự động kích hoạt Cloudflare WARP proxy tại 127.0.0.1:40000");
+                    builder = builder.proxy(p);
+                }
+            }
+        }
+
+        builder.build().unwrap_or_else(|_| reqwest::Client::new())
+    }
+
     pub async fn fetch_chapter_images(
         &self,
         url: &str,
@@ -1200,17 +1231,16 @@ impl ImageWorkflowService {
         let mut next_url = None;
 
         if !is_spa_site {
-            let client = reqwest::Client::builder()
-                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                .pool_max_idle_per_host(64)
-                .tcp_nodelay(true)
-                .build()?;
+            let client = Self::build_http_client();
             // Gửi kèm Cookie nếu có (site cần đăng nhập như happymh)
             let mut page_req = client.get(url).header("Referer", url);
             if let Some(cookie) = cookie_header {
                 page_req = page_req.header("Cookie", cookie);
             }
             if let Ok(resp) = page_req.send().await {
+                if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    return Err(anyhow!("Trang web trả về HTTP 429 (Too Many Requests) do IP bị rate-limit tạm thời. Vui lòng đợi 2-5 phút hoặc bật VPN/đổi mạng để tiếp tục."));
+                }
                 if resp.status().is_success() {
                     if let Ok(html) = resp.text().await {
                         // 1. Parser chuyên biệt cho Manwame / 51manga (dữ liệu mã hóa AES-128-CBC trong biến params)
@@ -1290,31 +1320,69 @@ impl ImageWorkflowService {
                         }
 
                         // 2. Parser HTML thông thường (<img> / <amp-img>)
+                        // Quét theo thứ tự ưu tiên thuộc tính thật: data-original, data-src, data-url... bỏ qua placeholder base64
                         if image_urls.is_empty() {
-                            let img_tag_regex = Regex::new(r#"(?i)<(?:amp-)?img[^>]+(?:data-src|data-original|data-lazy-src|src)=["']([^"']+)["']"#)?;
-                            for cap in img_tag_regex.captures_iter(&html) {
-                                if let Some(src) = cap.get(1) {
-                                    let src_str = src.as_str().trim();
-                                    let lower = src_str.to_lowercase();
-                                    
-                                    // Lọc bỏ icon, avatar, tracking pixel, cover gợi ý ở footer, QR app
-                                    if lower.contains("icon") || lower.contains("logo") || lower.contains("avatar") || lower.contains("/cover/") || lower.contains("recommend") || lower.contains("qr") || lower.contains("/assets/") {
-                                        continue;
-                                    }
-                                    // Match định dạng ảnh
-                                    if lower.ends_with(".jpg") || lower.ends_with(".png") || lower.ends_with(".webp") || lower.ends_with(".jpeg") || lower.contains(".jpg?") || lower.contains(".webp?") || lower.contains(".png?") {
-                                        let full_img_url = if src_str.starts_with("http") {
-                                            src_str.to_string()
-                                        } else if src_str.starts_with("//") {
-                                            format!("https:{}", src_str)
-                                        } else if src_str.starts_with('/') {
-                                            let parsed = reqwest::Url::parse(url)?;
-                                            format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), src_str)
-                                        } else {
-                                            src_str.to_string()
-                                        };
-                                        if !image_urls.contains(&full_img_url) {
-                                            image_urls.push(full_img_url);
+                            let mut seen_filenames = std::collections::HashSet::new();
+                            let tag_regex = Regex::new(r#"(?i)<(?:amp-)?img\b([^>]*)>"#)?;
+                            let attr_regexes = [
+                                Regex::new(r#"(?i)\bdata-original\s*=\s*['"]([^'"]+)['"]"#)?,
+                                Regex::new(r#"(?i)\bdata-src\s*=\s*['"]([^'"]+)['"]"#)?,
+                                Regex::new(r#"(?i)\bdata-url\s*=\s*['"]([^'"]+)['"]"#)?,
+                                Regex::new(r#"(?i)\bdata-lazy-src\s*=\s*['"]([^'"]+)['"]"#)?,
+                                Regex::new(r#"(?i)\bdata-echo\s*=\s*['"]([^'"]+)['"]"#)?,
+                                Regex::new(r#"(?i)\bsrc\s*=\s*['"]([^'"]+)['"]"#)?,
+                            ];
+
+                            for tag_cap in tag_regex.captures_iter(&html) {
+                                if let Some(tag_body) = tag_cap.get(1) {
+                                    let body_str = tag_body.as_str();
+                                    for attr_re in &attr_regexes {
+                                        if let Some(attr_cap) = attr_re.captures(body_str) {
+                                            if let Some(src) = attr_cap.get(1) {
+                                                let src_str = src.as_str().trim();
+                                                if src_str.starts_with("data:") || src_str.starts_with("blob:") {
+                                                    continue;
+                                                }
+                                                let lower = src_str.to_lowercase();
+                                                
+                                                // Lọc bỏ icon, avatar, tracking pixel, cover gợi ý ở footer, QR app
+                                                if lower.contains("icon") || lower.contains("logo") || lower.contains("avatar") || lower.contains("/cover/") || lower.contains("recommend") || lower.contains("qr") || lower.contains("/assets/") {
+                                                    continue;
+                                                }
+                                                // Match định dạng ảnh (kể cả có query string phía sau)
+                                                if lower.ends_with(".jpg") || lower.ends_with(".png") || lower.ends_with(".webp") || lower.ends_with(".jpeg") || lower.ends_with(".gif") || lower.ends_with(".avif")
+                                                    || lower.contains(".jpg?") || lower.contains(".webp?") || lower.contains(".png?") || lower.contains(".jpeg?") || lower.contains(".avif?")
+                                                {
+                                                    let clean_url = src_str.split('?').next().unwrap_or(src_str);
+                                                    let filename = std::path::Path::new(clean_url)
+                                                        .file_name()
+                                                        .unwrap_or_default()
+                                                        .to_string_lossy()
+                                                        .to_string();
+                                                    // Web manhua thường bị lỗi nhân bản ảnh (nhiều folder date khác nhau chứa cùng file name, e.g. 241_1.webp lặp 7 lần)
+                                                    if !filename.is_empty() && seen_filenames.contains(&filename) {
+                                                        break;
+                                                    }
+                                                    if !filename.is_empty() {
+                                                        seen_filenames.insert(filename);
+                                                    }
+
+                                                    let full_img_url = if src_str.starts_with("http") {
+                                                        src_str.to_string()
+                                                    } else if src_str.starts_with("//") {
+                                                        format!("https:{}", src_str)
+                                                    } else if src_str.starts_with('/') {
+                                                        let parsed = reqwest::Url::parse(url)?;
+                                                        format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), src_str)
+                                                    } else {
+                                                        src_str.to_string()
+                                                    };
+                                                    if !image_urls.contains(&full_img_url) {
+                                                        image_urls.push(full_img_url);
+                                                    }
+                                                    break; // Đã chốt link ảnh thật cho thẻ img này
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1322,7 +1390,7 @@ impl ImageWorkflowService {
                         }
 
                         // Tìm next_url
-                        let next_id_regex = Regex::new(r#"(?i)<a[^>]+(?:id=["']next-chapter["'][^>]+href=["']([^"']+)["']|href=["']([^"']+)["'][^>]+id=["']next-chapter["'])"#)?;
+                        let next_id_regex = Regex::new(r#"(?i)<a[^>]+(?:id=["']next-chapter["']|data-reader-next)[^>]+href=["']([^"']+)["']|href=["']([^"']+)["'][^>]+(?:id=["']next-chapter["']|data-reader-next)"#)?;
                         if let Some(cap) = next_id_regex.captures(&html) {
                             let matched = cap.get(1).or_else(|| cap.get(2));
                             if let Some(href) = matched {
@@ -1471,19 +1539,15 @@ impl ImageWorkflowService {
             }
         }
 
-        // TẢI SONG SONG (CONCURRENT DOWNLOAD) VỚI SEMAPHORE GIỚI HẠN 8 LUỒNG
+        // TẢI AN TOÀN VỚI SEMAPHORE GIỚI HẠN 2 LUỒNG TRÁNH NGHẼN VÀ RATE-LIMIT CDN
         tokio::fs::create_dir_all(output_dir).await?;
-        let client_download = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .pool_max_idle_per_host(64)
-            .tcp_nodelay(true)
-            .build()?;
+        let client_download = Self::build_http_client();
         let client_arc = Arc::new(client_download);
         let referer = url.to_string();
         let cookie_arc: Arc<Option<String>> =
             Arc::new(cookie_header.map(|s| s.to_string()));
-        // Trước đây spawn không giới hạn → hàng trăm connection cùng lúc
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(8));
+        // Giữ 2 luồng tải song song nhẹ nhàng giống tốc độ đọc người dùng
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(2));
         let mut tasks = Vec::new();
         for (i, img_url) in image_urls.iter().enumerate() {
             let global_idx = start_file_index + i + 1;
@@ -1504,24 +1568,31 @@ impl ImageWorkflowService {
             let sem = Arc::clone(&semaphore);
             tasks.push(tokio::spawn(async move {
                 let _permit = sem.acquire_owned().await.ok()?;
-                let mut req = c.get(&u).header("Referer", ref_hdr);
-                if let Some(cookie) = cookie_hdr.as_deref() {
-                    req = req.header("Cookie", cookie);
-                }
-                if let Ok(img_resp) = req.send().await {
-                    if img_resp.status().is_success() {
-                        if let Ok(bytes) = img_resp.bytes().await {
-                            // Chỉ lưu bytes là ảnh thật (JPEG/PNG/WebP) — bỏ trang HTML
-                            // lỗi 403/hotlink mà trước đây bị lưu thành .jpg hỏng
-                            if !bytes.is_empty()
-                                && is_supported_image_bytes(&bytes)
-                                && tokio::fs::write(&file_path, &bytes).await.is_ok()
-                            {
-                                return Some((global_idx, file_path.to_string_lossy().to_string()));
+                // Tự động thử lại tối đa 3 lần nếu gặp sự cố mạng/CDN, đảm bảo không rớt ảnh
+                for attempt in 0..3 {
+                    if attempt > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt))).await;
+                    } else {
+                        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                    }
+                    let mut req = c.get(&u).header("Referer", &ref_hdr);
+                    if let Some(cookie) = cookie_hdr.as_deref() {
+                        req = req.header("Cookie", cookie);
+                    }
+                    if let Ok(img_resp) = req.send().await {
+                        if img_resp.status().is_success() {
+                            if let Ok(bytes) = img_resp.bytes().await {
+                                if !bytes.is_empty()
+                                    && is_supported_image_bytes(&bytes)
+                                    && tokio::fs::write(&file_path, &bytes).await.is_ok()
+                                {
+                                    return Some((global_idx, file_path.to_string_lossy().to_string()));
+                                }
                             }
                         }
                     }
                 }
+                log::warn!("[ImageWorkflow] Tải ảnh thất bại sau 3 lần thử: {}", u);
                 None
             }));
         }
@@ -1586,9 +1657,7 @@ impl ImageWorkflowService {
         Ok(())
     }
     pub async fn download_image(&self, url: &str, output_path: &Path) -> Result<()> {
-        let client = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-            .build()?;
+        let client = Self::build_http_client();
         let resp = client.get(url).send().await?;
         if !resp.status().is_success() {
             return Err(anyhow!("Tải ảnh thất bại HTTP {}", resp.status()));

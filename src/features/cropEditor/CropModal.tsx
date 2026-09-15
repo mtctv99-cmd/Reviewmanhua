@@ -29,9 +29,10 @@ import {
   Sparkle,
   Robot,
   Broom,
+  Funnel,
   X,
   XCircle,
-
+  PlusCircle,
   Plus,
 
   Minus,
@@ -50,7 +51,9 @@ import { fetchJson, getBackendUrl, maximizeDesktopWindow, requireDesktopBridge, 
 
 import { getLocalApiToken, localApiTokenQuery } from "../../api/localApiAuth";
 
-import { iconSize, iconWeight, showToast, Spinner, Button } from "../../components/ui";
+import { iconSize, iconWeight, showToast, Spinner, Button, Modal } from "../../components/ui";
+
+import { tauriApi } from "../../api/tauriClient";
 
 import { useDialogA11y } from "../../hooks/useDialogA11y";
 
@@ -247,6 +250,19 @@ export function CropModal({
     completed: number;
     total: number;
     percent: number;
+  } | null>(null);
+
+  const [sliceProgress, setSliceProgress] = useState<{
+    current: number;
+    total: number;
+    percent: number;
+    message?: string;
+  } | null>(null);
+
+  const [exportSuccess, setExportSuccess] = useState<{
+    open: boolean;
+    dir: string;
+    count: number;
   } | null>(null);
 
   const [busyState, setBusyState] = useState<"idle" | "session" | "crop" | "finalize" | "suggest">(
@@ -516,8 +532,8 @@ export function CropModal({
         let attempts = 0;
         let data: DownloadCropSession | null = null;
 
-        // Nếu session mới tạo và backend đang nạp ảnh từ thư mục, poll định kỳ
-        while (!disposed && attempts < 60) {
+        // Nếu session mới tạo và backend đang nạp ảnh từ thư mục, poll định kỳ (tối đa 300 lần = 150s cho thư mục lớn)
+        while (!disposed && attempts < 300) {
           const response = await fetchJson<ApiResponse<DownloadCropSession>>(
             `/workflows/download-crop/${sessionId}`,
           );
@@ -854,6 +870,35 @@ export function CropModal({
       }
     };
 
+    const reloadSessionData = async (targetSid?: string) => {
+      const activeSid = targetSid || session?.session_id || sessionId;
+      if (!activeSid) return;
+      try {
+        const res = await fetchJson<ApiResponse<DownloadCropSession>>(`/workflows/download-crop/${activeSid}`);
+        if (res.data && res.data.downloaded_files && res.data.downloaded_files.length > 0) {
+          const localSession = SessionManager.loadSession(res.data.session_id);
+          if (!res.data.crop_draft && localSession?.crop_draft) {
+            res.data.crop_draft = localSession.crop_draft;
+          }
+          setSession(res.data);
+          SessionManager.saveSession(res.data);
+          setLoadError("");
+          setLoadProgress(null);
+          setBusyState("idle");
+        }
+      } catch (err) {
+        console.warn("Reload session data failed", err);
+      }
+    };
+
+    const handleLoadCompleted = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (detail && (!session?.session_id || detail.session_id === session?.session_id || detail.session_id === sessionId)) {
+        setLoadProgress(null);
+        void reloadSessionData(detail.session_id);
+      }
+    };
+
     const handleLoadProgress = (e: Event) => {
       const detail = (e as CustomEvent<any>).detail;
       if (detail && (!session?.session_id || detail.session_id === session?.session_id || detail.session_id === sessionId)) {
@@ -863,6 +908,24 @@ export function CropModal({
           percent: detail.percent,
           message: detail.message || "Đang nạp ảnh...",
         });
+        // Nếu đã quét xong 100% mà session chưa có ảnh, tự động nạp lại session
+        if (detail.percent >= 100 || (detail.total > 0 && detail.current >= detail.total)) {
+          if (!session || !session.downloaded_files || session.downloaded_files.length === 0) {
+            void reloadSessionData(detail.session_id);
+          }
+        }
+      }
+    };
+
+    const handleSliceProgress = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (detail && (!session?.session_id || detail.session_id === session?.session_id || detail.session_id === sessionId)) {
+        setSliceProgress({
+          current: detail.current,
+          total: detail.total,
+          percent: detail.percent,
+          message: detail.message,
+        });
       }
     };
 
@@ -870,15 +933,19 @@ export function CropModal({
     window.addEventListener("mkstudio.crop.heuristic_suggested", handleHeuristicSuggested);
     window.addEventListener("mkstudio.crop.watermark_progress", handleWatermarkProgress);
     window.addEventListener("mkstudio.crop.load_progress", handleLoadProgress);
+    window.addEventListener("mkstudio.crop.load_completed", handleLoadCompleted);
+    window.addEventListener("mkstudio.crop.slice_progress", handleSliceProgress);
 
     return () => {
       window.removeEventListener("mkstudio.crop.suggest_progress", handleSuggestProgress);
       window.removeEventListener("mkstudio.crop.heuristic_suggested", handleHeuristicSuggested);
       window.removeEventListener("mkstudio.crop.watermark_progress", handleWatermarkProgress);
       window.removeEventListener("mkstudio.crop.load_progress", handleLoadProgress);
+      window.removeEventListener("mkstudio.crop.load_completed", handleLoadCompleted);
+      window.removeEventListener("mkstudio.crop.slice_progress", handleSliceProgress);
     };
 
-  }, [session?.session_id, session?.stitched_height]);
+  }, [session?.session_id, session?.stitched_height, sessionId]);
 
 
 
@@ -1639,7 +1706,50 @@ export function CropModal({
     }
   }
 
-  async function handleSaveCrop(promptForNewDir = false) {
+  const handleAutoExcludeShortSections = useCallback(() => {
+    if (!session?.stitched_height) return;
+    saveToHistory();
+
+    const h = session.stitched_height;
+    const sortedCuts = [...normalizedCuts];
+    const points = [0, ...sortedCuts, h];
+
+    const newRanges: { start: number; end: number }[] = [...excludedRanges];
+    for (let i = 0; i < points.length - 1; i++) {
+      const s = points[i];
+      const e = points[i + 1];
+      if (e - s < 600) {
+        if (!newRanges.some((r) => r.start <= s + 5 && r.end >= e - 5)) {
+          newRanges.push({ start: s, end: e });
+        }
+      }
+    }
+
+    newRanges.sort((a, b) => a.start - b.start);
+    const merged: { start: number; end: number }[] = [];
+    for (const r of newRanges) {
+      if (merged.length === 0) {
+        merged.push({ ...r });
+      } else {
+        const last = merged[merged.length - 1];
+        if (r.start <= last.end + 30) {
+          last.end = Math.max(last.end, r.end);
+        } else {
+          merged.push({ ...r });
+        }
+      }
+    }
+
+    const cleanedCuts = sortedCuts.filter((cut) => {
+      return !merged.some((r) => cut > r.start && cut < r.end);
+    });
+
+    setCuts(cleanedCuts);
+    setExcludedRanges(merged);
+    showToast.success("Đã tự động loại bỏ các khúc < 600px và gộp vùng loại!");
+  }, [session?.stitched_height, normalizedCuts, excludedRanges, saveToHistory]);
+
+  async function handleSaveCrop(promptForNewDir = true) {
     if (!session) {
       return;
     }
@@ -1647,19 +1757,18 @@ export function CropModal({
     let targetSaveDir = saveDir;
     const isEditorAppend = launchOrigin === "editor" && session.has_open_project;
 
-    // Nếu người dùng chủ động chọn đổi thư mục HOẶC (không phải append vào editor và chưa có thư mục lưu hợp lệ)
-    if (!isEditorAppend && (promptForNewDir || !targetSaveDir || targetSaveDir.trim() === "C:\\MK_Studio\\Cropped")) {
-      try {
-        const result = await requireDesktopBridge("Chọn thư mục lưu ảnh đã cắt").browseDirectory();
-        if (!result.ok || !result.path) {
-          return;
-        }
-        targetSaveDir = result.path;
-        setSaveDir(targetSaveDir);
-      } catch {
-        setError("Không mở được hộp thoại chọn thư mục lưu.");
-        return;
+    // Luôn mở hộp thoại hỏi vị trí lưu khi bấm Lưu & xuất để người dùng chủ động chọn thư mục
+    try {
+      const desktop = requireDesktopBridge("Chọn thư mục lưu ảnh đã cắt");
+      const result = await desktop.browseDirectory();
+      if (!result.ok || !result.path) {
+        return; // Người dùng hủy chọn thư mục -> dừng an toàn, không lưu ngầm
       }
+      targetSaveDir = result.path;
+      setSaveDir(targetSaveDir);
+    } catch {
+      setError("Không mở được hộp thoại chọn thư mục lưu.");
+      return;
     }
 
     const requestId = saveCropRequestIdRef.current + 1;
@@ -1672,6 +1781,7 @@ export function CropModal({
     try {
       setBusyState("crop");
       setWatermarkProgress(null);
+      setSliceProgress(null);
       setError("");
       setSuccessMessage("");
 
@@ -1702,10 +1812,9 @@ export function CropModal({
 
       if (isEditorAppend) {
         await handleFinalize("append_current_project", nextSession);
-        return;
       }
 
-      // Tự động xuất thẳng ra thư mục và hoàn tất, không hiện màn hình finish trung gian
+      // Xuất thẳng ra thư mục đã chọn và hiển thị hộp thoại hoàn tất với 3 lựa chọn
       const finalizeRes = await fetchJson<ApiResponse<{ saved_dir?: string }>>(
         `/workflows/download-crop/${currentSessionId}/finalize`,
         {
@@ -1719,9 +1828,15 @@ export function CropModal({
       );
 
       const finalPath = finalizeRes.data?.saved_dir ?? targetSaveDir;
-      showToast.success(`Đã lưu ${nextSession.cropped_count || nextSession.cropped_files?.length || ""} ảnh đã cắt vào: ${formatPath(finalPath)}`);
-      onWorkflowFinished?.();
-      onClose();
+      const count = nextSession.cropped_count || nextSession.cropped_files?.length || 0;
+      showToast.success(`Đã lưu ${count} ảnh đã cắt vào: ${formatPath(finalPath)}`);
+
+      // Hiển thị hộp thoại 3 nút: Mở thư mục / Phiên mới / Tắt tool
+      setExportSuccess({
+        open: true,
+        dir: finalPath,
+        count,
+      });
     } catch (reason) {
       if (saveCropRequestIdRef.current !== requestId) {
         return;
@@ -1730,11 +1845,48 @@ export function CropModal({
     } finally {
       if (saveCropRequestIdRef.current === requestId) {
         setBusyState("idle");
+        setSliceProgress(null);
       }
     }
   }
 
+  const handleStartNewSession = async () => {
+    try {
+      const desktop = requireDesktopBridge("Chọn thư mục ảnh cho phiên mới");
+      const pick = await desktop.browseDirectory();
+      if (!pick.ok || !pick.path) return;
 
+      setExportSuccess(null);
+      setBusyState("session");
+      setLoadProgress({ current: 0, total: 0, percent: 0, message: "Đang tạo phiên mới..." });
+      setError("");
+
+      const created = await fetchJson<ApiResponse<DownloadCropSession>>("/workflows/download-crop/session", {
+        method: "POST",
+        body: JSON.stringify({ launch_origin: launchOrigin }),
+      });
+      const newSid = created.data.session_id;
+      setSession(created.data);
+      setCuts([]);
+      setExcludedRanges([]);
+      onSessionRegistered?.(newSid);
+
+      // Bắt đầu nạp ảnh từ thư mục mới
+      void fetchJson<ApiResponse<DownloadCropSession>>(
+        `/workflows/download-crop/${newSid}/load-from-dir`,
+        {
+          method: "POST",
+          body: JSON.stringify({ source_dir: pick.path }),
+        },
+      ).catch((e) => {
+        setError(e instanceof Error ? e.message : "Không nhập được ảnh từ thư mục");
+        setBusyState("idle");
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Không khởi tạo được phiên mới");
+      setBusyState("idle");
+    }
+  };
 
   async function handleCancelCropOperation() {
     const sid = session?.session_id;
@@ -2318,9 +2470,16 @@ export function CropModal({
                   {busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Robot weight={iconWeight.fill} size={18} />}
                 </button>
 
-
-
-                
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={handleAutoExcludeShortSections}
+                  disabled={busyState !== 'idle' || !session}
+                  title="Tự động loại bỏ các khúc < 600px và gộp vùng loại"
+                  aria-label="Lọc bỏ khúc < 600px"
+                >
+                  <Funnel weight={iconWeight.regular} size={18} />
+                </button>
 
                 <button
                   type="button"
@@ -2604,6 +2763,18 @@ export function CropModal({
                   </div>
                 )}
 
+                {sliceProgress && busyState === "crop" && (
+                  <div className="crop-suggest-progress-bar" style={{ padding: "8px 12px", borderBottom: "1px solid var(--color-border)", display: "flex", flexDirection: "column", gap: "6px", background: "rgba(249, 115, 22, 0.08)" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "var(--accent, #f97316)" }}>
+                      <span>{sliceProgress.message || `Đang trích xuất: ${sliceProgress.current}/${sliceProgress.total}`}</span>
+                      <span>{sliceProgress.percent}%</span>
+                    </div>
+                    <div style={{ width: "100%", height: "6px", background: "var(--color-border)", borderRadius: "3px", overflow: "hidden" }}>
+                      <div style={{ width: `${sliceProgress.percent}%`, height: "100%", background: "var(--accent, #f97316)", transition: "width 0.2s ease" }} />
+                    </div>
+                  </div>
+                )}
+
                 <CropSectionSidebar
                   sections={sections}
                   excludedSections={excludedSections}
@@ -2686,19 +2857,29 @@ export function CropModal({
             <Spinner size={32} />
           </div>
           <h3 style={{ margin: "0 0 8px", fontSize: "18px", color: "#f4f4f5", fontWeight: "600" }}>
-            {busyState === "suggest" ? (suggestProgress?.message || "Đang phân tích gợi ý...") : watermarkProgress ? "Đang quét & xóa logo AI" : "Đang cắt khung tranh..."}
+            {busyState === "suggest"
+              ? (suggestProgress?.message || "Đang phân tích gợi ý...")
+              : watermarkProgress
+                ? "Đang quét & xóa logo AI"
+                : sliceProgress
+                  ? `Đang cắt khung tranh: ${sliceProgress.current}/${sliceProgress.total} (${sliceProgress.percent}%)`
+                  : "Đang cắt khung tranh..."}
           </h3>
           <p style={{ margin: "0 0 20px", fontSize: "13px", color: "#a1a1aa" }}>
             {busyState === "suggest"
               ? `Đang phân tích khung hình ${suggestProgress?.current || 0}/${suggestProgress?.total || 0}...`
               : watermarkProgress 
                 ? `Đang xử lý ${watermarkProgress.completed}/${watermarkProgress.total} frame (${watermarkProgress.percent}%)`
-                : "Hệ thống đang trích xuất các khung ảnh và áp dụng thuật toán..."}
+                : sliceProgress
+                  ? (sliceProgress.message || `Đang xử lý khung ${sliceProgress.current}/${sliceProgress.total} (${sliceProgress.percent}%)`)
+                  : "Hệ thống đang trích xuất các khung ảnh và áp dụng thuật toán..."}
           </p>
 
           <div style={{ width: "100%", height: "8px", background: "#27272a", borderRadius: "4px", overflow: "hidden", position: "relative", marginBottom: "20px" }}>
             {watermarkProgress ? (
               <div style={{ width: `${watermarkProgress.percent}%`, height: "100%", background: "var(--accent-primary)", transition: "width 0.3s ease" }} />
+            ) : sliceProgress ? (
+              <div style={{ width: `${sliceProgress.percent}%`, height: "100%", background: "var(--accent, #f97316)", transition: "width 0.2s ease" }} />
             ) : (
               <div style={{ width: "100%", height: "100%", background: "var(--accent-primary)", opacity: 0.75, animation: "pulse 1.5s infinite" }} />
             )}
@@ -2713,6 +2894,80 @@ export function CropModal({
           >
             <XCircle size={16} weight="bold" /> Hủy / Dừng thao tác
           </Button>
+        </div>
+      </div>
+    ) : null}
+
+    {exportSuccess && exportSuccess.open ? (
+      <div className="modal-overlay" style={{ zIndex: 9999, background: "rgba(0, 0, 0, 0.75)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <div className="modal-content" style={{ maxWidth: "480px", width: "90%", padding: "24px", borderRadius: "var(--radius-lg)", background: "var(--bg-panel, #18181b)", border: "1px solid var(--border-default, #27272a)", boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.5)" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "16px" }}>
+            <div style={{ display: "inline-flex", padding: "10px", borderRadius: "50%", background: "rgba(34, 197, 94, 0.15)", color: "#22c55e" }}>
+              <Check size={24} weight="bold" />
+            </div>
+            <div>
+              <h3 style={{ margin: 0, fontSize: "16px", color: "var(--text-primary, #f4f4f5)", fontWeight: "600" }}>
+                Xuất ảnh thành công!
+              </h3>
+              <p style={{ margin: "2px 0 0", fontSize: "13px", color: "var(--text-secondary, #a1a1aa)" }}>
+                Đã cắt và lưu {exportSuccess.count} khung ảnh.
+              </p>
+            </div>
+          </div>
+
+          <div style={{
+            background: "var(--bg-card, #09090b)",
+            border: "1px solid var(--border-default, #27272a)",
+            borderRadius: "var(--radius-sm, 6px)",
+            padding: "10px 12px",
+            marginBottom: "20px",
+            wordBreak: "break-all",
+            fontSize: "12px",
+            color: "var(--text-primary, #e4e4e7)"
+          }}>
+            <span style={{ fontSize: "11px", color: "var(--text-muted, #71717a)", display: "block", marginBottom: "4px" }}>
+              Thư mục lưu:
+            </span>
+            {exportSuccess.dir}
+          </div>
+
+          <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                if (exportSuccess.dir) {
+                  void tauriApi.openInExplorer(exportSuccess.dir);
+                }
+              }}
+              title="Mở thư mục chứa ảnh trên File Explorer"
+            >
+              <FolderOpen size={16} /> Mở thư mục
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setExportSuccess(null);
+                void handleStartNewSession();
+              }}
+              title="Chọn thư mục mới và bắt đầu phiên cắt mới"
+            >
+              <PlusCircle size={16} /> Phiên mới
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              onClick={() => {
+                setExportSuccess(null);
+                onWorkflowFinished?.();
+                onClose();
+              }}
+              title="Đóng công cụ cắt ảnh"
+            >
+              <XCircle size={16} /> Tắt tool
+            </Button>
+          </div>
         </div>
       </div>
     ) : null}

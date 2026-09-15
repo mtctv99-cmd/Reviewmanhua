@@ -412,7 +412,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     const cur = detail.current ?? (typeof detail.frame_index === "number" ? detail.frame_index + 1 : null);
     const total = detail.total_frames ?? totalFrames;
     const imgName = detail.image_name ? ` — ${detail.image_name}` : "";
-    if (cur && total) return `Frame ${cur}/${total}${imgName}`;
+    if (typeof cur === "number" && total) return `Khung ${cur}/${total}${imgName}`;
     return "";
   })();
 
@@ -851,7 +851,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
               </div>
 
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "12px", color: "var(--text-secondary)", marginTop: "4px" }}>
-                <span>{frameInfoText || renderVideoJob?.message || "Đang xử lý..."}</span>
+                <span>{renderVideoJob?.message ? (frameInfoText ? `${frameInfoText} • ${renderVideoJob.message}` : renderVideoJob.message) : (frameInfoText || "Đang xử lý...")}</span>
                 {etaText && <span style={{ color: "var(--accent-primary)", fontWeight: 600 }}>{etaText}</span>}
               </div>
 

@@ -75,8 +75,8 @@ impl FfmpegLocator {
             return preferred.to_string();
         }
 
-        // Ưu tiên NVENC (GPU rời) -> libx264 (CPU CRF20 cực nét, 17.8x speed) -> QSV/AMF
-        let fallback_order = ["h264_nvenc", "libx264", "h264_qsv", "h264_amf"];
+        // Ưu tiên NVENC (GPU rời) -> QSV (Intel Quick Sync iGPU/Arc) -> libx264 (CPU) -> AMF (AMD)
+        let fallback_order = ["h264_nvenc", "h264_qsv", "libx264", "h264_amf"];
         for enc in &fallback_order {
             if Self::encoder_available(ffmpeg_bin, enc) {
                 return enc.to_string();

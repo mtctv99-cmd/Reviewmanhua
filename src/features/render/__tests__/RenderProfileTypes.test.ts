@@ -15,6 +15,8 @@ describe("createDefaultRenderProfile", () => {
     expect(p.logo.enabled).toBe(false);
     expect(p.output.resolution).toBe("720p");
     expect(p.aspect.ratio).toBe("16:9");
+    expect(p.anti_copyright.enabled).toBe(false);
+    expect(p.anti_copyright.grain_strength).toBe(8);
   });
 
   it("instances doc lap (deep clone)", () => {

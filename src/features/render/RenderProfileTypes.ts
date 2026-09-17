@@ -88,6 +88,14 @@ export type RenderProfilePlayback = {
   speed: number;
 };
 
+export type RenderProfileAntiCopyright = {
+  enabled: boolean;
+  grain_strength: number;
+  color_shift: boolean;
+  vignette: boolean;
+  micro_crop: boolean;
+};
+
 export type RenderProfile = {
   tts: RenderProfileTts;
   audio: RenderProfileAudio;
@@ -103,6 +111,7 @@ export type RenderProfile = {
   midroll: RenderProfileMidrollEntry[];
   playback: RenderProfilePlayback;
   draft_mode: boolean;
+  anti_copyright: RenderProfileAntiCopyright;
 };
 
 export function createDefaultRenderProfile(): RenderProfile {
@@ -152,5 +161,12 @@ export function createDefaultRenderProfile(): RenderProfile {
     midroll: [],
     playback: { speed: 1.0 },
     draft_mode: false,
+    anti_copyright: {
+      enabled: false,
+      grain_strength: 8,
+      color_shift: true,
+      vignette: false,
+      micro_crop: false,
+    },
   };
 }

@@ -23,6 +23,7 @@ import { SubtitleTab } from "../../features/render/tabs/SubtitleTab";
 import { TabBadge } from "../../features/render/tabs/TabBadge";
 import { TransitionTab } from "../../features/render/tabs/TransitionTab";
 import { TtsTab } from "../../features/render/tabs/TtsTab";
+import { AntiCopyrightTab } from "../../features/render/tabs/AntiCopyrightTab";
 
 export type EditorUnifiedSettingsModalProps = {
   open: boolean;
@@ -59,6 +60,7 @@ type RenderSubTabId =
   | "aspect"
   | "intro_outro"
   | "bgm"
+  | "anti_copyright"
   ;
 
 type RenderTabSpec = {
@@ -78,9 +80,8 @@ const RENDER_TABS: RenderTabSpec[] = [
   { id: "output", label: "Xuất", description: "Độ phân giải, FPS, chất lượng", phase: 1 },
   { id: "playback", label: "Tốc độ", description: "Tốc độ phát video final", phase: 1 },
   { id: "intro_outro", label: "Intro/Outro", description: "Ghép video Intro và Outro", phase: 1 },
-  
-  
   { id: "bgm", label: "Nhạc nền", description: "Nhạc nền: chọn file, âm lượng", phase: 1 },
+  { id: "anti_copyright", label: "Kháng bản quyền", description: "Nhiễu hạt, lệch màu, vignette", phase: 1 },
 ];
 
 type V2Site = "analyst" | "narrator" | "crop_vision";
@@ -1040,6 +1041,7 @@ export function EditorUnifiedSettingsModal({
                 {activeRenderSubTab === "aspect" && <AspectTab store={store} />}
                 {activeRenderSubTab === "intro_outro" && <IntroOutroTab store={store} />}
                 {activeRenderSubTab === "bgm" && <BgmTab store={store} />}
+                {activeRenderSubTab === "anti_copyright" && <AntiCopyrightTab store={store} />}
                 
               </>
             )}

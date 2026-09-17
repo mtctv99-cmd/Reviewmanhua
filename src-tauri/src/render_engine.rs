@@ -1083,15 +1083,16 @@ impl RenderEngine {
         let has_speed = (profile.playback.speed - 1.0).abs() > 0.01;
         let has_volume = (profile.audio.master_volume - 1.0).abs() > 0.005;
         let has_subtitle = profile.subtitle.enabled && !profile.subtitle.font.is_empty();
+        let has_ac = profile.anti_copyright.enabled;
 
         // Không có gì để làm -> copy
-        if !has_logo && !has_bgm && !has_speed && !has_volume && !has_subtitle {
+        if !has_logo && !has_bgm && !has_speed && !has_volume && !has_subtitle && !has_ac {
             std::fs::copy(input, output)?;
             return Ok(());
         }
 
-        // Chỉ BGM thuần túy (không logo/speed/volume/subtitle) -> dùng copy video (nhanh nhất)
-        if has_bgm && !has_logo && !has_speed && !has_volume && !has_subtitle {
+        // Chỉ BGM thuần túy (không logo/speed/volume/subtitle/anti_copyright) -> dùng copy video (nhanh nhất)
+        if has_bgm && !has_logo && !has_speed && !has_volume && !has_subtitle && !has_ac {
             return self.add_bgm(ffmpeg_bin, input, Path::new(&profile.bgm.file_path), profile.bgm.volume, profile.bgm.ducking, output);
         }
 
@@ -1114,7 +1115,7 @@ impl RenderEngine {
         }
 
         // Subtitle (dùng filter video riêng, không qua filter_complex nếu chỉ có subtitle)
-        if has_subtitle && !has_logo && !has_bgm && !has_speed && !has_volume {
+        if has_subtitle && !has_logo && !has_bgm && !has_speed && !has_volume && !has_ac {
             // Subtitle qua -vf đơn giản
             let style = format!(
                 "FontName={},FontSize={},PrimaryColour=&H{},OutlineColour=&H00000000,Outline={}",
@@ -1136,8 +1137,6 @@ impl RenderEngine {
             return Ok(());
         }
         if has_subtitle {
-            // Subtitle kèm các filter khác — dùng filter_complex subtitles filter (cần re-encode video)
-            // Đơn giản: thêm subtitles vào video chain
             let style = format!(
                 "FontName={},FontSize={},PrimaryColour=&H{},OutlineColour=&H00000000,Outline={}",
                 profile.subtitle.font,
@@ -1146,12 +1145,35 @@ impl RenderEngine {
                 if profile.subtitle.stroke { 2 } else { 0 }
             );
             if has_logo {
-                // đã có [vout], thêm subtitles
                 filter_parts.push(format!("[vout]subtitles='':force_style='{}'[vsub]", style));
                 video_label = "vsub".to_string();
             } else {
                 filter_parts.push(format!("[0:v]subtitles='':force_style='{}'[vsub]", style));
                 video_label = "vsub".to_string();
+            }
+        }
+
+        // Anti-copyright video filters
+        if has_ac {
+            let ac = &profile.anti_copyright;
+            let mut vf_parts: Vec<String> = Vec::new();
+            if ac.micro_crop {
+                vf_parts.push("crop=iw*0.96:ih*0.96:iw*0.02:ih*0.02,scale=iw/0.96:ih/0.96".to_string());
+            }
+            if ac.grain_strength > 0 {
+                vf_parts.push(format!("noise=alls={}:allf=t+u", ac.grain_strength));
+            }
+            if ac.color_shift {
+                vf_parts.push("eq=contrast=1.05:brightness=0.01:saturation=1.08".to_string());
+            }
+            if ac.vignette {
+                vf_parts.push("vignette=PI/4".to_string());
+            }
+            if !vf_parts.is_empty() {
+                let chain = vf_parts.join(",");
+                let ac_label = "vac";
+                filter_parts.push(format!("[{video_label}]{chain}[{ac_label}]"));
+                video_label = ac_label.to_string();
             }
         }
 
@@ -1198,19 +1220,15 @@ impl RenderEngine {
 
         if !filter_parts.is_empty() {
             let fc = filter_parts.join(";");
-            // Map video: nếu có logo/subtitle thì map [vout]/[vsub], không thì 0:v
-            let vmap = if has_logo || has_subtitle { format!("[{}]", video_label) } else { "0:v".to_string() };
+            let has_video_filter = has_logo || has_subtitle || has_ac;
+            let vmap = if has_video_filter { format!("[{}]", video_label) } else { "0:v".to_string() };
             let amap = format!("[{}]", final_audio_label);
-            // Nếu video không filter nhưng audio có filter, vẫn cần -filter_complex cho audio
-            // Trường hợp chỉ audio filter, video map là 0:v (không qua filter)
-            if has_logo || has_subtitle {
+            if has_video_filter {
                 cmd.args(["-filter_complex", &fc, "-map", &vmap, "-map", &amap]);
             } else {
-                // Video copy, audio qua filter
                 if has_bgm || !audio_filters.is_empty() {
                     cmd.args(["-filter_complex", &fc, "-map", "0:v", "-map", &amap]);
                 } else {
-                    // Không có filter nào thực sự — đã return ở trên, nhưng fallback
                     cmd.args(["-map", "0:v", "-map", "0:a?"]);
                 }
             }

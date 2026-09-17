@@ -14,6 +14,7 @@ import {
   RenderProfileTts,
   RenderProfileBgm,
   RenderProfileIntroOutro,
+  RenderProfileAntiCopyright,
   createDefaultRenderProfile,
 } from "./RenderProfileTypes";
 
@@ -32,7 +33,8 @@ type Action =
   | { type: "patchPlayback"; key: keyof RenderProfilePlayback; value: number }
   | { type: "patchBgm"; key: keyof RenderProfileBgm; value: any }
   | { type: "patchIntroOutro"; key: keyof RenderProfileIntroOutro; value: any }
-  | { type: "patchDraftMode"; value: boolean };
+  | { type: "patchDraftMode"; value: boolean }
+  | { type: "patchAntiCopyright"; key: keyof RenderProfileAntiCopyright; value: any };
 
 function reducer(state: RenderProfile, action: Action): RenderProfile {
   switch (action.type) {
@@ -78,6 +80,11 @@ function reducer(state: RenderProfile, action: Action): RenderProfile {
       };
     case "patchDraftMode":
       return { ...state, draft_mode: action.value };
+    case "patchAntiCopyright":
+      return {
+        ...state,
+        anti_copyright: { ...state.anti_copyright, [action.key]: action.value },
+      };
     default:
       return state;
   }
@@ -124,6 +131,7 @@ export type RenderProfileStore = {
   setBgmField: <K extends keyof RenderProfileBgm>(key: K, value: RenderProfileBgm[K]) => void;
   setIntroOutroField: <K extends keyof RenderProfileIntroOutro>(key: K, value: RenderProfileIntroOutro[K]) => void;
   setDraftMode: (value: boolean) => void;
+  setAntiCopyrightField: <K extends keyof RenderProfileAntiCopyright>(key: K, value: RenderProfileAntiCopyright[K]) => void;
 };
 
 export function useRenderProfileStore(): RenderProfileStore {
@@ -158,6 +166,8 @@ export function useRenderProfileStore(): RenderProfileStore {
       setIntroOutroField: (key: keyof RenderProfileIntroOutro, value: unknown) =>
         dispatch({ type: "patchIntroOutro", key, value }),
       setDraftMode: (value: boolean) => dispatch({ type: "patchDraftMode", value }),
+      setAntiCopyrightField: (key: keyof RenderProfileAntiCopyright, value: unknown) =>
+        dispatch({ type: "patchAntiCopyright", key, value }),
     }),
     [],
   );

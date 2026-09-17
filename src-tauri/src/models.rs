@@ -635,6 +635,8 @@ pub struct RenderProfile {
     pub midroll: Vec<serde_json::Value>,
     pub playback: PlaybackProfile,
     pub draft_mode: bool,
+    #[serde(default)]
+    pub anti_copyright: AntiCopyrightProfile,
 }
 
 impl Default for RenderProfile {
@@ -654,6 +656,7 @@ impl Default for RenderProfile {
             midroll: Vec::new(),
             playback: PlaybackProfile::default(),
             draft_mode: false,
+            anti_copyright: AntiCopyrightProfile::default(),
         }
     }
 }
@@ -866,6 +869,34 @@ pub struct PlaybackProfile {
 impl Default for PlaybackProfile {
     fn default() -> Self {
         Self { speed: 1.0 }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AntiCopyrightProfile {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_grain_strength")]
+    pub grain_strength: u32,
+    #[serde(default)]
+    pub color_shift: bool,
+    #[serde(default)]
+    pub vignette: bool,
+    #[serde(default)]
+    pub micro_crop: bool,
+}
+
+fn default_grain_strength() -> u32 { 8 }
+
+impl Default for AntiCopyrightProfile {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            grain_strength: 8,
+            color_shift: true,
+            vignette: false,
+            micro_crop: false,
+        }
     }
 }
 

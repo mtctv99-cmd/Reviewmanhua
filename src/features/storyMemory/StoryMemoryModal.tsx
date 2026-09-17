@@ -97,16 +97,19 @@ export function StoryMemoryModal({
 
   // Characters tab state
   const [characters, setCharacters] = useState<Array<{
-    character_id: string;
+    id?: string;
+    character_id?: string;
     canonical_name: string;
     aliases: string[];
     role: string;
-    gender_hint: string;
+    gender?: string;
+    gender_hint?: string;
   }>>([]);
   const [charactersLoaded, setCharactersLoaded] = useState(false);
   const [charactersLoadedStoryId, setCharactersLoadedStoryId] = useState("");
   const [newCharName, setNewCharName] = useState("");
   const [newCharRole, setNewCharRole] = useState("");
+  const [newCharGender, setNewCharGender] = useState("Nam");
   const [charSaving, setCharSaving] = useState(false);
 
   // Lore docs tab state
@@ -330,11 +333,16 @@ export function StoryMemoryModal({
     try {
       const res = await fetchJson<ApiResponse<any>>(`/story/stories/${activeStoryId}/characters`, {
         method: "POST",
-        body: JSON.stringify({ canonical_name: newCharName.trim(), role: newCharRole.trim() }),
+        body: JSON.stringify({
+          canonical_name: newCharName.trim(),
+          role: newCharRole.trim(),
+          gender: newCharGender.trim(),
+        }),
       });
       if (!res.ok) throw new Error(res.error || "Lỗi thêm nhân vật");
       setNewCharName("");
       setNewCharRole("");
+      setNewCharGender("Nam");
       setCharactersLoaded(false);
       await loadCharacters(true);
       showToast.success("Đã thêm nhân vật.");
@@ -346,13 +354,14 @@ export function StoryMemoryModal({
   }
 
   async function handleDeleteCharacter(characterId: string) {
+    if (!characterId) return;
     if (!await askConfirm("Xóa nhân vật", "Xóa nhân vật này?")) return;
     try {
       const res = await fetchJson<ApiResponse<any>>(`/story/stories/${activeStoryId}/characters/${characterId}`, {
         method: "DELETE",
       });
       if (!res.ok) throw new Error(res.error || "Lỗi xóa");
-      setCharacters((prev) => prev.filter((c) => c.character_id !== characterId));
+      setCharacters((prev) => prev.filter((c) => (c.id || c.character_id) !== characterId));
       showToast.success("Đã xóa nhân vật.");
     } catch (_err) {
       showToast.error("Xóa nhân vật thất bại.");
@@ -1015,22 +1024,61 @@ export function StoryMemoryModal({
                   {characters.length === 0 ? (
                     <EmptyState title="Chưa có nhân vật" description="Thêm nhân vật bên dưới." />
                   ) : (
-                    characters.map((c) => (
-                      <div key={c.character_id} className="ui-surface-row memory-char-item">
-                        <div>
-                          <strong>{c.canonical_name}</strong>
-                          {c.role && <span className="memory-char-role"> · {c.role}</span>}
-                          {c.gender_hint && c.gender_hint !== "unknown" && <span className="memory-char-gender"> ({c.gender_hint})</span>}
-                          {c.aliases.length > 0 && <div className="memory-char-aliases">Alias: {c.aliases.join(", ")}</div>}
+                    characters.map((c) => {
+                      const cid = c.id || c.character_id || "";
+                      const g = c.gender || c.gender_hint || "";
+                      const isMale = g.toLowerCase() === "nam" || g.toLowerCase() === "male";
+                      return (
+                        <div key={cid || c.canonical_name} className="ui-surface-row memory-char-item">
+                          <div>
+                            <strong>{c.canonical_name}</strong>
+                            {c.role && <span className="memory-char-role"> · {c.role}</span>}
+                            {g && g !== "unknown" && (
+                              <span
+                                className="memory-char-gender"
+                                style={{
+                                  color: isMale ? "#4dabf7" : "#ff8787",
+                                  fontWeight: 600,
+                                  marginLeft: "6px",
+                                }}
+                              >
+                                ({g})
+                              </span>
+                            )}
+                            {c.aliases && c.aliases.length > 0 && <div className="memory-char-aliases">Alias: {c.aliases.join(", ")}</div>}
+                          </div>
+                          <Button variant="ghost" size="sm" onClick={() => void handleDeleteCharacter(cid)}>Xóa</Button>
                         </div>
-                        <Button variant="ghost" size="sm" onClick={() => void handleDeleteCharacter(c.character_id)}>Xóa</Button>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
-                <div className="memory-char-add">
-                  <input className="modern-input" placeholder="Tên chuẩn *" value={newCharName} onChange={(e) => setNewCharName(e.target.value)} />
-                  <input className="modern-input" placeholder="Vai trò" value={newCharRole} onChange={(e) => setNewCharRole(e.target.value)} />
+                <div className="memory-char-add" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                  <input
+                    className="modern-input"
+                    style={{ flex: "1 1 140px" }}
+                    placeholder="Tên chuẩn (vd: Cố Trường Ca) *"
+                    value={newCharName}
+                    onChange={(e) => setNewCharName(e.target.value)}
+                  />
+                  <select
+                    className="modern-select"
+                    style={{ width: "95px" }}
+                    value={newCharGender}
+                    onChange={(e) => setNewCharGender(e.target.value)}
+                    title="Giới tính"
+                  >
+                    <option value="Nam">Nam</option>
+                    <option value="Nữ">Nữ</option>
+                    <option value="Khác">Khác</option>
+                  </select>
+                  <input
+                    className="modern-input"
+                    style={{ flex: "1 1 140px" }}
+                    placeholder="Vai trò (vd: Nhân vật chính)"
+                    value={newCharRole}
+                    onChange={(e) => setNewCharRole(e.target.value)}
+                  />
                   <Button variant="primary" size="sm" loading={charSaving} onClick={() => void handleAddCharacter()}>Thêm nhân vật</Button>
                 </div>
               </>

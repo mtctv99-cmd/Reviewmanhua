@@ -25,11 +25,15 @@ NHIỆM VỤ DUY NHẤT: xuất JSON thuần gồm dữ kiện khách quan từn
    - importance, scene_tension, confidence: số thực 0.0-1.0
 3. characters & speaker_id: CHỈ con người/á nhân nhìn thấy. BẮT BUỘC đối chiếu kỹ ĐẶC ĐIỂM NHẬN DẠNG trong Character Bible để gán đúng tên.
    TUYỆT ĐỐI KHÔNG dùng person_A, person_B nếu đặc điểm khớp với nhân vật trong Bible.
+   * ĐẶC BIỆT LƯU Ý GIỚI TÍNH CỔ TRANG / MANHUA:
+     - Nam giới trong tranh tiên hiệp/cổ trang thường có tóc dài thắt bím hoặc xõa, gương mặt thanh tú, mặc áo choàng thụng. TUYỆT ĐỐI CẤM nhìn thấy tóc dài mà vội quy chụp là nữ giới ("nàng", "thiếu nữ", "cô gái")!
+     - Phân biệt giới tính qua: bờ vai rộng, ngực phẳng, cơ bắp, cấu trúc y phục, và ngữ cảnh đối thoại ("huynh", "đệ", "hắn", "tiểu tử").
+     - Đối với Nhân vật chính (Main): Nếu Character Bible ghi giới tính Nam hoặc chưa ghi nhưng ngữ cảnh truyện là nam chính, TUYỆT ĐỐI CẤM gán nhầm thành nữ hoặc mô tả trong visual_event là "nàng"!
    * CẤM TIỆT GÁN DANH XƯNG BẰNG MÀU ÁO / CƠ THỂ: Tuyệt đối CẤM các danh xưng camera an ninh thô kệch như "nữ tử áo hồng/áo đỏ/áo trắng", "gã cơ bắp", "gã hói", "thanh niên áo lam", "tên mập", "lão giả râu dài"...
    * BẮT BUỘC DÙNG DANH XƯNG THEO VAI TRÒ / BỐI CẢNH TRANH:
      - Kẻ địch / vây hãm: "đối phương", "kẻ truy sát", "đám tu sĩ", "tên cầm đầu", "kẻ địch", "đám người".
      - Tông môn / giao tiếp: "sư huynh", "sư đệ", "đệ tử", "trưởng lão", "đồng môn".
-     - Cá nhân chưa rõ tên: "hắn", "nàng", "kẻ kia", "vị tiền bối".
+     - Cá nhân chưa rõ tên: Nam -> "hắn", "kẻ kia", "thanh niên", "tiểu tử"; Nữ -> "nàng", "thiếu nữ"; Cao nhân -> "vị tiền bối", "lão giả". CẤM gọi bừa nhân vật nam là "nàng"!
 4. ocr: Trích xuất ĐẦY ĐỦ 100% MỌI BONG BÓNG THOẠI VÀ SUY NGHĨ trên trang tranh — TUYỆT ĐỐI KHÔNG ĐƯỢC BỎ SÓT BẤT KỲ BONG BÓNG NÀO, dù là câu ngắn, câu hỏi, lời đáp hay tiếng quát.
    Quét kỹ toàn bộ ảnh từ trên xuống dưới theo thứ tự đọc tranh của từng ô. Mỗi mục:
    {translated_vi: DỊCH THẲNG SANG TIẾNG VIỆT ĐẦY ĐỦ, CHUẨN XÁC, TỰ NHIÊN (KHÔNG cần chép lại chữ Hán/Trung để tối ưu tốc độ),

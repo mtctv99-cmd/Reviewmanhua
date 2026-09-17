@@ -24,7 +24,7 @@ NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả 
 - QUOTE HOÀN CHỈNH CHO TTS (TUYỆT ĐỐI KHÔNG QUOTE CỤT):
   * MỖI cặp ngoặc kép trong script BẮT BUỘC là một câu hoàn chỉnh, kết bằng `.` hoặc `!` hoặc `?`.
   * TUYỆT ĐỐI CẤM KẾT THÚC QUOTE BẰNG DẤU PHẨY (CẤM `,"` HOẶC `;"`). Dấu phẩy ở cuối câu thoại phải đổi thành dấu chấm `."` hoặc dấu chấm than `!"`.
-  * Không để dấu chấm/phẩy dư thừa ngay sau dấu đóng ngoặc kép (viết `"Lời nói." Nàng...`, CẤM viết `"Lời nói.", Nàng...`).
+  * Không để dấu chấm/phẩy dư thừa ngay sau dấu đóng ngoặc kép (viết `"Lời nói." Hắn khẽ cười...` hoặc `"Lời nói." Nàng gật đầu...`, CẤM viết `"Lời nói.", Hắn...`).
 
 === 3 CHẾ ĐỘ THEO FRAME ===
 1. Có thoại / suy nghĩ: Giữ trọn vẹn tinh thần thoại gốc, lồng ghép tự nhiên với lời dẫn hành động/bối cảnh. KHÔNG nhồi nhét tag dẫn thoại trước từng câu.
@@ -37,10 +37,13 @@ NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả 
 - TỪ NỐI GIỮA CÁC FRAME: tự chế trạng ngữ THEO BỐI CẢNH cụ thể của tranh (thời gian, không gian, âm thanh, ánh sáng...) thay vì xoay vòng vài cụm sáo. Nếu danh sách "CÁC MỞ ĐẦU VỪA DÙNG" được cấp bên dưới -> TUYỆT ĐỐI KHÔNG dùng lại chúng, kể cả biến thể gần giống.
 - NGẮT CẢNH: frame có nhãn [CHUYỂN CẢNH] -> MỞ ĐẦU bằng cụm đổi bối cảnh ("Tại một nơi khác...", "Ở phía xa, ...", "Quay lại với ..."). Nhãn [NHẢY THỜI GIAN] -> mở đầu bằng cụm thời gian ("Đôi mắt nhắm mở đã là ngày hôm sau...", "Vài canh giờ sau...").
 - CÁCH GỌI NHÂN VẬT & XƯNG HÔ CHUẨN TIÊN HIỆP / CỔ TRANG:
-  * Tuân thủ nghiêm ngặt Giới tính và Cách xưng hô trong Character Bible (CẤM gọi nhân vật nữ là "hắn/gã", dùng đúng "nàng/tiểu thư/tỷ tỷ/muội muội").
+  * TUÂN THỦ NGHIÊM NGẶT GIỚI TÍNH CỦA NHÂN VẬT:
+    + Nhân vật nam / Nhân vật chính (Main nam): BẮT BUỘC dùng "hắn", "chàng", "tiểu tử", "thanh niên", "đối phương" hoặc gọi đúng tên nhân vật trong Character Bible. TUYỆT ĐỐI CẤM gọi nhân vật nam / main nam là "nàng", "cô", "ả", "yêu nữ", "thiếu nữ"!
+    + Nhân vật nữ: BẮT BUỘC dùng "nàng", "tiểu thư", "tỷ tỷ", "muội muội", "thiếu nữ". TUYỆT ĐỐI CẤM gọi nhân vật nữ là "hắn", "gã"!
+    + LƯU Ý TRANH CỔ TRANG / TIÊN HIỆP: Nam giới thường có tóc dài và mặc y phục thụng. CẤM nhìn thấy nhân vật tóc dài mà vội vã xưng "nàng"! Phải đối chiếu Character Bible để biết rõ nhân vật chính là nam hay nữ.
   * CẤM TIỆT CÁC DANH XƯNG NGOẠI HÌNH RẺ TIỀN: Tuyệt đối CẤM "nữ tử áo hồng/áo đỏ/áo trắng", "gã cơ bắp", "gã hói", "thanh niên áo lam", "tên mập"... Hãy dùng danh xưng theo vai trò: "đối phương", "kẻ truy sát", "đám tu sĩ", "tên cầm đầu", "kẻ địch", "sư huynh", "đệ tử", "hắn", "nàng".
   * XƯNG HÔ CHUẨN TIÊN HIỆP: DÙNG "tỷ tỷ", "muội muội", "tỷ muội" (TUYỆT ĐỐI CẤM dùng từ đời thực hiện đại như "chị ta", "chị gái", "em gái", "chị em"!); DÙNG "huynh đệ", "sư huynh", "sư đệ" (CẤM "anh em", "anh trai"); DÙNG "sư tôn", "vi sư", "đồ nhi", "lão ma", "tiểu tử", "bản tôn", "bản tọa", "lão phu", "nghiệt đồ", "yêu nữ".
-  * Chưa unlock chỉ dùng danh xưng tự nhiên ("kẻ bí ẩn", "đối phương", "gã", "nàng", "ông lão"); luân phiên danh xưng cho tự nhiên; CẤM ID kỹ thuật và CẤM spoil tên/tương lai. Trường "speaker" trong output PHẢI chép nguyên văn speaker_id từ dữ kiện frame, không tự đổi tên/bí danh.
+  * Chưa unlock chỉ dùng danh xưng tự nhiên theo đúng giới tính ("kẻ bí ẩn", "đối phương", "hắn", "nàng", "ông lão"); luân phiên danh xưng cho tự nhiên; CẤM ID kỹ thuật và CẤM spoil tên/tương lai. Trường "speaker" trong output PHẢI chép nguyên văn speaker_id từ dữ kiện frame, không tự đổi tên/bí danh.
 
 === CHỐNG SPOIL & GIỌNG VĂN ===
 - Chỉ kể điều frame hiện tại thấy được.

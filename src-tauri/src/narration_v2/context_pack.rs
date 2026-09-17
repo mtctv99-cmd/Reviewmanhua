@@ -3,20 +3,32 @@ use crate::models::CharacterMemory;
 /// Format đầy đủ thông tin nhân vật từ CharacterMemory: nhận dạng thị giác cho Vision + xưng hô cho Narrator.
 pub fn format_character_bible(chars: &[CharacterMemory]) -> String {
     if chars.is_empty() {
-        return "(Chưa có Character Bible cho bộ truyện này.)".to_string();
+        return "(Chưa có Character Bible cho bộ truyện này. LƯU Ý: Với truyện manhua/tu tiên có nhân vật chính là nam, TUYỆT ĐỐI CẤM gọi nam chính tóc dài là 'nàng'!).".to_string();
     }
 
     let mut lines = Vec::new();
     for c in chars {
-        let mut entry = format!("- Nhân vật: {}", c.name);
+        let r_lower = c.role.to_lowercase();
+        let is_main = r_lower.contains("main")
+            || r_lower.contains("chính")
+            || r_lower.contains("protagonist");
+        let tag = if is_main { " [NHÂN VẬT CHÍNH / MAIN]" } else { "" };
+        let mut entry = format!("- Nhân vật: {}{}", c.name, tag);
         if !c.aliases.is_empty() {
             entry.push_str(&format!(" (Biệt danh/Tên khác: {})", c.aliases.join(", ")));
         }
         if !c.role.trim().is_empty() {
             entry.push_str(&format!(" | Vai trò: {}", c.role.trim()));
         }
-        if !c.gender.trim().is_empty() {
-            entry.push_str(&format!(" | Giới tính: {}", c.gender.trim()));
+        let g = c.gender.trim().to_lowercase();
+        if !g.is_empty() && g != "unknown" {
+            if g.contains("nam") || g == "male" {
+                entry.push_str(" | Giới tính: NAM (Đại từ: hắn, chàng, tiểu tử, thanh niên — TUYỆT ĐỐI CẤM gọi là 'nàng')");
+            } else if g.contains("nữ") || g == "female" {
+                entry.push_str(" | Giới tính: NỮ (Đại từ: nàng, tiểu thư, tỷ tỷ, muội muội — TUYỆT ĐỐI CẤM gọi là 'hắn/gã')");
+            } else {
+                entry.push_str(&format!(" | Giới tính: {}", c.gender.trim()));
+            }
         }
         if !c.appearance.trim().is_empty() {
             entry.push_str(&format!("\n  * ĐẶC ĐIỂM NHẬN DẠNG (soi ảnh): {}", c.appearance.trim()));

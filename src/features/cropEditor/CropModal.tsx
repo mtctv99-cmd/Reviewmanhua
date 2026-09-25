@@ -695,7 +695,7 @@ export function CropModal({
         end: points[idx + 1],
       })).filter(r => r.start !== undefined && r.end !== undefined);
 
-      if (shortSectionThreshold > 0 && h > 0) {
+      if (draft.excluded_sections === undefined && shortSectionThreshold > 0 && h > 0) {
         const filtered = autoExcludeShortSections(draft.cuts || [], ranges, h, shortSectionThreshold);
         ranges = filtered.ranges;
       }
@@ -1942,15 +1942,7 @@ export function CropModal({
 
     lastEditedYRef.current = y;
 
-    setCuts((current) => {
-      const newCuts = normalizeCuts([...current, y], session.stitched_height);
-      // Auto-exclude khúc ngắn ngay lập tức sau khi thêm dao cắt
-      if (shortSectionThreshold > 0 && session.stitched_height > 0) {
-        const filtered = autoExcludeShortSections(newCuts, excludedRangesRef.current, session.stitched_height, shortSectionThreshold);
-        setExcludedRanges(filtered.ranges);
-      }
-      return newCuts;
-    });
+    setCuts((current) => normalizeCuts([...current, y], session.stitched_height));
 
   }
 
@@ -1962,15 +1954,7 @@ export function CropModal({
 
     lastEditedYRef.current = cut;
 
-    setCuts((prev) => {
-      const newCuts = prev.filter((value) => Math.round(value) !== cut);
-      // Auto-exclude khúc ngắn ngay lập tức sau khi xóa dao cắt
-      if (shortSectionThreshold > 0 && session?.stitched_height) {
-        const filtered = autoExcludeShortSections(newCuts, excludedRangesRef.current, session.stitched_height, shortSectionThreshold);
-        setExcludedRanges(filtered.ranges);
-      }
-      return newCuts;
-    });
+    setCuts((prev) => prev.filter((value) => Math.round(value) !== cut));
 
   }
 

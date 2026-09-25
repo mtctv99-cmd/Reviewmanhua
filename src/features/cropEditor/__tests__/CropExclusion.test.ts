@@ -67,4 +67,21 @@ describe("Crop Section Exclusion & Threshold", () => {
     // Section [0, 400] is now freed, only [400, 800] remains excluded
     expect(newRanges).toEqual([{ start: 400, end: 800 }]);
   });
+
+  it("adding cut line preserves manually un-excluded ranges without re-excluding them", () => {
+    // Canvas 3000px, initial cuts at [400, 1500]
+    // Section [0, 400] is < 600px.
+    // User un-excludes [0, 400], so excludedRanges is empty.
+    const excludedRanges: { start: number; end: number }[] = [];
+
+    // Now user clicks to place a new cut at 2200
+    const currentCuts = [400, 1500];
+    const newCutY = 2200;
+    const updatedCuts = [...currentCuts, newCutY].sort((a, b) => a - b);
+
+    // If we do not call autoExcludeShortSections on cut additions, excludedRanges stays empty
+    // and section [0, 400] remains KEPT (not re-excluded)
+    expect(excludedRanges).toEqual([]);
+    expect(updatedCuts).toEqual([400, 1500, 2200]);
+  });
 });

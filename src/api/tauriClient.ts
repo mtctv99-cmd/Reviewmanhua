@@ -520,36 +520,4 @@ export const tauriApi = {
 
   // System
   openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
-
-  // CapCut Bridge
-  exportCapCutDraft: (request: CapCutExportRequest) =>
-    invoke<CapCutExportResult>("export_capcut_draft", { request }),
-  openCapCutApp: () => invoke<void>("open_capcut_app"),
-  checkCapCutInstalled: () => invoke<boolean>("check_capcut_installed"),
 };
-
-export interface CapCutSceneInput {
-  image_path: string;
-  audio_path?: string;
-  narration_text?: string;
-  duration_sec?: number;
-}
-
-export interface CapCutExportRequest {
-  project_name: string;
-  scenes: CapCutSceneInput[];
-  width?: number;
-  height?: number;
-  fps?: number;
-  flip_horizontal?: boolean;
-}
-
-export interface CapCutExportResult {
-  draft_id: string;
-  draft_name: string;
-  draft_folder: string;
-  total_scenes: number;
-  total_duration_sec: number;
-  capcut_installed: boolean;
-  capcut_exe_path?: string;
-}

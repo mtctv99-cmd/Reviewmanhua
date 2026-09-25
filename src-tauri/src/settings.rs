@@ -151,8 +151,20 @@ impl SettingsManager {
     pub fn new(app_dir: &Path) -> Result<Self> {
         let settings_path = app_dir.join(SETTINGS_FILE);
         let mut settings: GlobalSettings = if settings_path.exists() {
-            let content = fs::read_to_string(&settings_path)?;
-            serde_json::from_str(&content)?
+            match fs::read_to_string(&settings_path) {
+                Ok(content) => match serde_json::from_str::<GlobalSettings>(&content) {
+                    // ponytail: thiếu trường mới→serde(default), thêm migration thật sau.
+                    Ok(parsed) => parsed,
+                    Err(e) => {
+                        log::warn!("settings.json hỏng, dùng Default: {}", e);
+                        GlobalSettings::default()
+                    }
+                },
+                Err(e) => {
+                    log::warn!("Không đọc được settings.json, dùng Default: {}", e);
+                    GlobalSettings::default()
+                }
+            }
         } else {
             GlobalSettings::default()
         };
@@ -371,12 +383,10 @@ impl ProjectManager {
             path.to_str().unwrap_or_default(),
         );
 
-        // Kích hoạt Background Pre-render Static Frames cho toàn bộ scenes
+        // Kích hoạt Background Pre-render Static Frames cho toàn bộ scenes (bake sẵn màu sắc/lách bản quyền)
         if let Some(project_root) = path.parent() {
             let root = project_root.to_path_buf();
-            let aspect = self.settings_manager.get_render_profile().aspect.ratio;
-            let draft_mode = self.settings_manager.get_render_profile().draft_mode;
-            let flip_h = self.settings_manager.get_render_profile().animation.flip_horizontal;
+            let profile = self.settings_manager.get_render_profile();
             let img_paths: Vec<PathBuf> = p
                 .chapters
                 .iter()
@@ -385,13 +395,23 @@ impl ProjectManager {
 
             tokio::spawn(async move {
                 for img_path in img_paths {
-                    if img_path.exists() {
-                        let _ = crate::static_frame::ensure_static_frame(
-                            &img_path,
+                    let full_path = if img_path.is_absolute() && img_path.exists() {
+                        Some(img_path)
+                    } else if root.join(&img_path).exists() {
+                        Some(root.join(&img_path))
+                    } else {
+                        crate::media_path::MediaPathResolver::resolve(
+                            img_path.to_str().unwrap_or_default(),
+                            Some(&root),
+                            None,
+                            &[],
+                        )
+                    };
+                    if let Some(ref p) = full_path {
+                        let _ = crate::static_frame::ensure_static_frame_from_profile(
+                            p,
                             &root,
-                            &aspect,
-                            draft_mode,
-                            flip_h,
+                            &profile,
                         );
                     }
                 }
@@ -506,6 +526,58 @@ impl ProjectManager {
         if chapter_idx < proj.chapters.len() {
             proj.chapters[chapter_idx].scenes.push(scene);
             Ok(proj.clone())
+        } else {
+            Err(anyhow!("Chapter index không hợp lệ"))
+        }
+    }
+
+    pub fn add_scenes(&self, chapter_idx: usize, new_scenes: Vec<Scene>) -> Result<Project> {
+        if new_scenes.is_empty() {
+            return self.get_current_project().ok_or_else(|| anyhow!("Chưa mở dự án"));
+        }
+        self.record_snapshot();
+        let mut guard = self.current_project.lock().unwrap();
+        let proj = guard
+            .as_mut()
+            .ok_or_else(|| anyhow!("Chưa mở dự án"))?;
+
+        if chapter_idx < proj.chapters.len() {
+            proj.chapters[chapter_idx].scenes.extend(new_scenes.clone());
+            let res = proj.clone();
+
+            if let Some(path) = self.current_path.lock().unwrap().as_ref() {
+                if let Some(project_root) = path.parent() {
+                    let root = project_root.to_path_buf();
+                    let profile = self.settings_manager.get_render_profile();
+                    let img_paths: Vec<PathBuf> = new_scenes.iter().map(|s| PathBuf::from(&s.image_path)).collect();
+
+                    tokio::spawn(async move {
+                        for img_path in img_paths {
+                            let full_path = if img_path.is_absolute() && img_path.exists() {
+                                Some(img_path)
+                            } else if root.join(&img_path).exists() {
+                                Some(root.join(&img_path))
+                            } else {
+                                crate::media_path::MediaPathResolver::resolve(
+                                    img_path.to_str().unwrap_or_default(),
+                                    Some(&root),
+                                    None,
+                                    &[],
+                                )
+                            };
+                            if let Some(ref p) = full_path {
+                                let _ = crate::static_frame::ensure_static_frame_from_profile(
+                                    p,
+                                    &root,
+                                    &profile,
+                                );
+                            }
+                        }
+                    });
+                }
+            }
+
+            Ok(res)
         } else {
             Err(anyhow!("Chapter index không hợp lệ"))
         }

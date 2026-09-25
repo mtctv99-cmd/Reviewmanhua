@@ -5,6 +5,7 @@ use crate::image_workflow::{
 };
 use crate::models::*;
 use crate::settings::{ProjectManager, SettingsManager};
+use crate::system::SystemProbe;
 use crate::story_brain::StoryBrainService;
 use crate::story_db::{CharacterProfile, LoreDoc, MemoryNote, StoryDb, StoryProfile, StorySummary};
 use axum::{
@@ -42,7 +43,7 @@ pub struct HttpState {
     pub event_hub: Arc<EventHub>,
     pub image_service: Arc<ImageWorkflowService>,
     pub job_manager: Arc<crate::jobs::JobManager>,
-    /// Token sinh mỗi lần chạy app — client phải gửi qua header X-MK-Token hoặc ?token=
+    /// Token sinh mỗi lần chạy app — client phải gửi qua header X-MK-Token
     pub api_token: Arc<String>,
     /// Kênh giao tiếp đồng bộ cho các task cào dữ liệu qua Webview ẩn
     pub scraper_tasks: Arc<tokio::sync::Mutex<std::collections::HashMap<String, oneshot::Sender<ScraperCallbackPayload>>>>,
@@ -61,6 +62,8 @@ const ALLOWED_ORIGINS: &[&str] = &[
 ];
 
 fn extract_request_token(req: &Request) -> Option<String> {
+    // Ưu tiên header X-MK-Token (không lọt vào log); query ?token= chỉ giữ cho
+    // <img>/EventSource không gắn header được. request_logger chỉ log path nên query không bị log.
     if let Some(v) = req.headers().get("x-mk-token").and_then(|v| v.to_str().ok()) {
         return Some(v.to_string());
     }
@@ -99,7 +102,6 @@ async fn request_logger(req: Request, next: Next) -> Response {
 }
 
 async fn origin_gate(req: Request, next: Next) -> Response {
-    // /auth/token la endpoint bootstrap: bat buoc co Origin allowlist, khong cho request thieu Origin
     let path = req.uri().path().to_string();
     let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok());
     match origin {
@@ -221,11 +223,11 @@ pub async fn start_http_server(state: Arc<HttpState>, port: u16) {
         .route("/workflows/download-crop/{id}/suggest-ai", post(suggest_ai_workflow_crop))
         .route("/workflows/download-crop/{id}/clean-watermarks", post(clean_watermarks_workflow_crop))
         .route("/workflows/download-crop/{id}/cancel", post(cancel_workflow_session))
-        .route("/workflows/download-crop/{id}/project-link", post(get_workflow_session))
+        .route("/workflows/download-crop/{id}/project-link", post(link_workflow_project))
         .route("/workflows/download-crop/series/{id}", get(get_workflow_single_series).delete(delete_workflow_series))
         .route("/workflows/download-crop/series/{id}/chapters", get(list_workflow_series_chapters))
-        .route("/workflows/download-crop/series/{id}/link", post(get_workflow_single_series))
-        .route("/workflows/download-crop/series/{id}/touch", post(get_workflow_single_series))
+        .route("/workflows/download-crop/series/{id}/link", post(update_workflow_series_link))
+        .route("/workflows/download-crop/series/{id}/touch", post(touch_workflow_series))
         .route(
             "/workflows/download-crop/{id}",
             get(get_workflow_session).delete(delete_workflow_session),
@@ -234,9 +236,6 @@ pub async fn start_http_server(state: Arc<HttpState>, port: u16) {
         .route("/dialog/pick-file", post(http_pick_file))
         .route("/dialog/pick-files", post(http_pick_files))
         .route("/dialog/save-file", post(http_save_file))
-        .route("/capcut/export", post(http_export_capcut_draft))
-        .route("/capcut/open", post(http_open_capcut_app))
-        .route("/capcut/check", get(http_check_capcut_installed))
         .route("/assets/{*path}", get(serve_asset))
         .route("/assets/preview/{*path}", get(serve_asset))
         .route("/events/stream", get(events_stream))
@@ -313,14 +312,10 @@ async fn http_pick_files(Json(_body): Json<Value>) -> Json<ApiResponse<Vec<Strin
     Json(ApiResponse::success(paths))
 }
 
-async fn get_system_capabilities() -> Json<ApiResponse<Value>> {
-    Json(ApiResponse::success(serde_json::json!({
-        "cpu_logical_cores": 8,
-        "ram_gb": 16.0,
-        "available_encoders": ["libx264", "h264_nvenc"],
-        "ffmpeg_found": true,
-        "ffmpeg_version": "6.0"
-    })))
+async fn get_system_capabilities(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<Value>> {
+    let ffmpeg_bin = state.settings_manager.get_settings().system.hardware.ffmpeg_bin.clone();
+    // Trả số thật qua SystemProbe; ponytail: profile chi tiết sau.
+    Json(ApiResponse::success(serde_json::json!(SystemProbe::probe_system(&ffmpeg_bin))))
 }
 
 async fn get_ai_settings(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<AiSettings>> {
@@ -590,7 +585,7 @@ async fn open_project(State(state): State<Arc<HttpState>>, Json(body): Json<Valu
 async fn save_project(State(state): State<Arc<HttpState>>, Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
     let path = body["path"].as_str().map(std::path::Path::new);
     match state.project_manager.save_project(path) {
-        Ok(p) => Json(ApiResponse::success(serde_json::json!({ "path": p.to_str().unwrap() }))),
+        Ok(p) => Json(ApiResponse::success(serde_json::json!({ "path": p.to_string_lossy() }))),
         Err(e) => Json(ApiResponse::error(&e.to_string())),
     }
 }
@@ -962,7 +957,6 @@ async fn render_full(
 
     let force_text = body["force_text"].as_bool().unwrap_or(false);
     let force_tts = body["force_tts"].as_bool().unwrap_or(false);
-    let export_capcut = body["export_capcut"].as_bool().unwrap_or(false);
     // "Chạy mới từ Text" ≡ text + TTS đều mới → luôn ép TTS + dọn audio/segment cũ.
     let effective_force_tts = force_tts || force_text;
     let start_idx = body["start_frame_index"].as_u64().map(|v| v as usize);
@@ -997,20 +991,12 @@ async fn render_full(
     tokio::spawn(async move {
         // Đăng ký job render.full NGAY từ đầu để poll `/jobs/{id}` tìm thấy
         // và cancel/fail hoạt động đúng trong suốt cả bước narration + render.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
         job_mgr
-            .register_job_if_absent(crate::models::Job {
-                id: jid.clone(),
-                job_type: "render.full".to_string(),
-                status: "running".to_string(),
-                progress: 0.0,
-                message: "Đang chuẩn bị (narration & render)...".to_string(),
-                created_at: now,
-                completed_at: None,
-            })
+            .register_job_if_absent(crate::models::Job::new(
+                jid.clone(),
+                "render.full".to_string(),
+                "Đang chuẩn bị (narration & render)...".to_string(),
+            ))
             .await;
         let _cancel_flag = job_mgr.get_or_create_cancel_flag(&jid).await;
 
@@ -1025,7 +1011,6 @@ async fn render_full(
                 force_text,
                 effective_force_tts,
                 start_idx,
-                export_capcut,
             )
             .await
         {
@@ -1071,20 +1056,12 @@ async fn run_merge_videos(
 
     let job_id = format!("job_merge_{}", uuid::Uuid::new_v4().simple());
     let jid = job_id.clone();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-
-    let job = crate::models::Job {
-        id: jid.clone(),
-        job_type: "tools.merge_videos".to_string(),
-        status: "running".to_string(),
-        progress: 10.0,
-        message: "Đang chuẩn bị ghép nối các video...".to_string(),
-        created_at: now,
-        completed_at: None,
-    };
+    let mut job = crate::models::Job::new(
+        jid.clone(),
+        "tools.merge_videos".to_string(),
+        "Đang chuẩn bị ghép nối các video...".to_string(),
+    );
+    job.progress = 10.0;
 
     state.job_manager.register_job_if_absent(job).await;
 
@@ -1136,7 +1113,7 @@ async fn serve_asset(
     let decoded = urlencoding::decode(&path)
         .unwrap_or(std::borrow::Cow::Borrowed(&path))
         .to_string();
-    // Chan path traversal: khong cho .., UNC, drive khac du an
+    // Chặn path traversal và UNC
     if decoded.contains("..") || decoded.starts_with("\\\\") {
         return (axum::http::StatusCode::FORBIDDEN, "Đường dẫn không được phép").into_response();
     }
@@ -1165,7 +1142,13 @@ async fn serve_asset(
     if resolved_path.exists() && resolved_path.is_file() {
         if let Ok(bytes) = tokio::fs::read(&resolved_path).await {
             let path_str = resolved_path.to_string_lossy().to_lowercase();
-            let mime = if path_str.ends_with(".png") {
+            let mime = if bytes.starts_with(b"\xff\xd8\xff") {
+                "image/jpeg"
+            } else if bytes.starts_with(b"\x89PNG") {
+                "image/png"
+            } else if bytes.starts_with(b"RIFF") && bytes.len() >= 12 && &bytes[8..12] == b"WEBP" {
+                "image/webp"
+            } else if path_str.ends_with(".png") {
                 "image/png"
             } else if path_str.ends_with(".jpg") || path_str.ends_with(".jpeg") {
                 "image/jpeg"
@@ -1254,6 +1237,25 @@ async fn set_workflow_save_dir(
     }
 }
 
+async fn link_workflow_project(
+    State(state): State<Arc<HttpState>>,
+    AxPath(id): AxPath<String>,
+    Json(body): Json<Value>,
+) -> Json<ApiResponse<Value>> {
+    let save_dir = body["save_dir"].as_str().map(|s| s.to_string());
+    let updated = state.image_service.update_session(&id, |s| {
+        if let Some(dir) = save_dir {
+            if !dir.is_empty() {
+                s.cropped_dir = dir;
+            }
+        }
+    }).await;
+    match updated {
+        Some(s) => Json(ApiResponse::success(serde_json::to_value(s).unwrap_or_default())),
+        None => Json(ApiResponse::error("Session không tồn tại")),
+    }
+}
+
 async fn save_workflow_draft(
     State(state): State<Arc<HttpState>>,
     AxPath(id): AxPath<String>,
@@ -1285,6 +1287,8 @@ async fn save_workflow_draft(
             save_dir,
             project_name,
             project_path,
+            last_edited_y: body["last_edited_y"].as_f64(),
+            scroll_top: body["scroll_top"].as_f64(),
             updated_at: Some(chrono_like_now()),
         });
     }).await;
@@ -1991,18 +1995,20 @@ async fn finalize_workflow(
             let p_name = body["project_name"].as_str().unwrap_or("Truyện mới");
             let _ = state.project_manager.new_project(p_name, None, None);
         }
-        for (idx, p_str) in cropped_paths.iter().enumerate() {
-            let scene = Scene {
+        let new_scenes: Vec<Scene> = cropped_paths
+            .iter()
+            .enumerate()
+            .map(|(idx, p_str)| Scene {
                 id: format!("scene_{}_{}", id, idx),
                 image_path: p_str.clone(),
                 duration_sec: 3.0,
                 zoom_center: [0.5, 0.5],
                 base_zoom: 1.0,
                 ..Default::default()
-            };
-            if let Err(e) = state.project_manager.add_scene(0, scene) {
-                log::warn!("Không thêm được scene {}: {}", idx, e);
-            }
+            })
+            .collect();
+        if let Err(e) = state.project_manager.add_scenes(0, new_scenes) {
+            log::warn!("Không thêm được danh sách scenes vào project: {}", e);
         }
     }
 
@@ -2023,6 +2029,32 @@ async fn finalize_workflow(
     })))
 }
 async fn get_workflow_single_series(State(state): State<Arc<HttpState>>, AxPath(id): AxPath<String>) -> Json<ApiResponse<Value>> {
+    match state.story_db.get_download_series(&id) {
+        Ok(s) => Json(ApiResponse::success(s)),
+        Err(e) => Json(ApiResponse::error(&e.to_string())),
+    }
+}
+
+async fn update_workflow_series_link(
+    State(state): State<Arc<HttpState>>,
+    AxPath(id): AxPath<String>,
+    Json(body): Json<Value>,
+) -> Json<ApiResponse<Value>> {
+    let source_url = body["source_url"].as_str().unwrap_or("").trim().to_string();
+    if source_url.is_empty() {
+        return Json(ApiResponse::error("Link truyện không được để trống"));
+    }
+    match state.story_db.update_download_series_link(&id, &source_url) {
+        Ok(s) => Json(ApiResponse::success(s)),
+        Err(e) => Json(ApiResponse::error(&e.to_string())),
+    }
+}
+
+async fn touch_workflow_series(
+    State(state): State<Arc<HttpState>>,
+    AxPath(id): AxPath<String>,
+) -> Json<ApiResponse<Value>> {
+    let _ = state.story_db.touch_download_series(&id);
     match state.story_db.get_download_series(&id) {
         Ok(s) => Json(ApiResponse::success(s)),
         Err(e) => Json(ApiResponse::error(&e.to_string())),
@@ -2150,6 +2182,7 @@ async fn download_workflow_chapter(
         existing_session.as_ref().map(|s| s.downloaded_count).unwrap_or(0)
     };
     let mut final_next_url = None;
+    let mut last_error_msg: Option<String> = None;
 
     for ch_idx in 0..total_chapters_to_download {
         if current_url.is_empty() {
@@ -2172,7 +2205,7 @@ async fn download_workflow_chapter(
 
         let start_file_idx = downloaded_files.len();
 
-        if let Ok((paths, next_opt)) = state
+        match state
             .image_service
             .fetch_chapter_images(
                 &current_url,
@@ -2184,47 +2217,52 @@ async fn download_workflow_chapter(
             )
             .await
         {
-            let ch_file_count = paths.len();
-            // Đọc kích thước thật của từng ảnh — hết thời fake 800×1200
-            let dims = probe_dims_many(&paths).await;
-            for (i, path_str) in paths.iter().enumerate() {
-                let (width, height) =
-                    dims.get(i).copied().unwrap_or((FALLBACK_IMAGE_WIDTH, FALLBACK_IMAGE_HEIGHT));
-                let filename = std::path::Path::new(path_str)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                let asset_url = format!("/assets/{}", urlencoding::encode(path_str));
-                stitched_width = stitched_width.max(width);
-                downloaded_files.push(DownloadCropFile {
-                    index: downloaded_files.len(),
-                    name: filename,
-                    path: path_str.clone(),
-                    asset_url,
-                    width,
-                    height,
-                });
-                stitched_height += height;
+            Ok((paths, next_opt)) => {
+                let ch_file_count = paths.len();
+                // Đọc kích thước thật của từng ảnh — hết thời fake 800×1200
+                let dims = probe_dims_many(&paths).await;
+                for (i, path_str) in paths.iter().enumerate() {
+                    let (width, height) =
+                        dims.get(i).copied().unwrap_or((FALLBACK_IMAGE_WIDTH, FALLBACK_IMAGE_HEIGHT));
+                    let filename = std::path::Path::new(path_str)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    let asset_url = format!("/assets/{}", urlencoding::encode(path_str));
+                    stitched_width = stitched_width.max(width);
+                    downloaded_files.push(DownloadCropFile {
+                        index: downloaded_files.len(),
+                        name: filename,
+                        path: path_str.clone(),
+                        asset_url,
+                        width,
+                        height,
+                    });
+                    stitched_height += height;
+                }
+
+                downloaded_chapter_count += 1;
+                final_next_url = next_opt.clone();
+
+                if let Some(s_id) = body["series_id"].as_str() {
+                    let ch_label = format!("Chap {}", ch_idx + 1);
+                    let _ = state.story_db.add_download_chapter(s_id, &ch_label, &current_url, next_opt.as_deref(), ch_file_count);
+                }
+
+                if let Some(next) = next_opt {
+                    current_url = next;
+                    // Nghỉ 2.5s tránh kích hoạt nginx rate-limit (HTTP 429) của web comic
+                    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                } else {
+                    break;
+                }
             }
-
-            downloaded_chapter_count += 1;
-            final_next_url = next_opt.clone();
-
-            if let Some(s_id) = body["series_id"].as_str() {
-                let ch_label = format!("Chap {}", ch_idx + 1);
-                let _ = state.story_db.add_download_chapter(s_id, &ch_label, &current_url, next_opt.as_deref(), ch_file_count);
-            }
-
-            if let Some(next) = next_opt {
-                current_url = next;
-                // Nghỉ 2.5s tránh kích hoạt nginx rate-limit (HTTP 429) của web comic
-                tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
-            } else {
+            Err(e) => {
+                log::warn!("Tải chap {cur_ch_num} thất bại từ {current_url}: {e}");
+                last_error_msg = Some(e.to_string());
                 break;
             }
-        } else {
-            break;
         }
     }
 
@@ -2232,9 +2270,10 @@ async fn download_workflow_chapter(
     // Trước đây: tải 0 ảnh vẫn set "downloaded" + trả success → FE báo
     // "Đã tải xong 0 chap". Giờ báo lỗi rõ ràng.
     if count == 0 {
+        let detail = last_error_msg.unwrap_or_else(|| "Không tìm thấy ảnh nào từ trang hoặc trang chặn truy cập.".to_string());
         let msg = format!(
-            "Không tải được ảnh nào từ {}. Trang có thể chặn truy cập (thử thêm Cookie happymh) hoặc link không hợp lệ.",
-            source_url
+            "Không tải được ảnh nào từ {}. Lỗi: {}. (Gợi ý: Thử thêm Cookie happymh nếu trang yêu cầu đăng nhập, hoặc kiểm tra lại đường link).",
+            source_url, detail
         );
         state.image_service.update_session(&id, |s| {
             s.status = prev_status.clone();
@@ -2450,25 +2489,4 @@ async fn load_workflow_from_dir(
     Json(ApiResponse::success(res))
 }
 
-async fn http_export_capcut_draft(
-    Json(req): Json<crate::capcut_bridge::CapCutExportRequest>,
-) -> (StatusCode, Json<ApiResponse<crate::capcut_bridge::CapCutExportResult>>) {
-    match tokio::task::spawn_blocking(move || crate::capcut_bridge::export_draft(&req)).await {
-        Ok(Ok(res)) => (StatusCode::OK, Json(ApiResponse::success(res))),
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ApiResponse::error(&e))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ApiResponse::error(&format!("Task panic: {}", e)))),
-    }
-}
-
-async fn http_open_capcut_app() -> (StatusCode, Json<ApiResponse<bool>>) {
-    match tokio::task::spawn_blocking(crate::capcut_bridge::launch_capcut).await {
-        Ok(Ok(())) => (StatusCode::OK, Json(ApiResponse::success(true))),
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ApiResponse::error(&e))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ApiResponse::error(&format!("Task panic: {}", e)))),
-    }
-}
-
-async fn http_check_capcut_installed() -> Json<ApiResponse<bool>> {
-    Json(ApiResponse::success(crate::capcut_bridge::find_capcut_exe().is_some()))
-}
 

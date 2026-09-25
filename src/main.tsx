@@ -22,10 +22,10 @@ import "./styles/06-forms-settings.css";
 import "./styles/07-editor.css";
 import "./styles/08-misc.css";
 import "./styles/pixel-game-ui.css";
-import "./styles/pixel-theme.css";
 import "./styles/layout-fixes.css";
 import "./styles/theme-claude-overrides.css";
 import "./styles/index.css";
+import "./styles/pixel-theme.css";
 
 initTauriAdapter();
 

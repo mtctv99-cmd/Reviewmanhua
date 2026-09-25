@@ -90,10 +90,25 @@ export type RenderProfilePlayback = {
 
 export type RenderProfileAntiCopyright = {
   enabled: boolean;
+  preset: "gentle" | "medium" | "aggressive";
   grain_strength: number;
+  crop_percent: number;
   color_shift: boolean;
+  hue_shift: boolean;
   vignette: boolean;
   micro_crop: boolean;
+  flip_horizontal: boolean;
+  running_text: string;
+  running_watermark: boolean;
+  running_opacity: number;
+  watermark_motion: "jump" | "orbit";
+  overlay_border: boolean;
+  border_style: string;
+  overlay_video: boolean;
+  overlay_video_path: string;
+  overlay_video_speed: number;
+  overlay_video_chromakey: string;
+  overlay_video_opacity: number;
 };
 
 export type RenderProfile = {
@@ -140,8 +155,8 @@ export function createDefaultRenderProfile(): RenderProfile {
     },
     transition: { type: "fade", duration: 0.45 },
     logo: {
-      enabled: false,
-      file_path: "",
+      enabled: true,
+      file_path: "builtin:isekai",
       position: "br",
       margin_px: 16,
       max_width_pct: 12,
@@ -162,11 +177,26 @@ export function createDefaultRenderProfile(): RenderProfile {
     playback: { speed: 1.0 },
     draft_mode: false,
     anti_copyright: {
-      enabled: false,
-      grain_strength: 8,
+      enabled: true,
+      preset: "aggressive",
+      grain_strength: 18,
+      crop_percent: 8,
       color_shift: true,
-      vignette: false,
-      micro_crop: false,
+      hue_shift: true,
+      vignette: true,
+      micro_crop: true,
+      flip_horizontal: true,
+      running_text: "@maikastudio",
+      running_watermark: true,
+      running_opacity: 30,
+      watermark_motion: "jump",
+      overlay_border: true,
+      border_style: "neon_flush",
+      overlay_video: true,
+      overlay_video_path: "builtin:bubbles",
+      overlay_video_speed: 1.2,
+      overlay_video_chromakey: "#2BBF80",
+      overlay_video_opacity: 100,
     },
   };
 }

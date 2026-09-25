@@ -326,6 +326,8 @@ html.crop-tool-window #root {
 }
 
 .download-crop-modal .download-crop-header--toolbar button,
+.download-crop-modal .download-crop-header--toolbar input,
+.download-crop-modal .download-crop-header--toolbar .no-drag,
 .download-crop-modal .download-crop-header--toolbar .close-btn {
   -webkit-app-region: no-drag;
 }

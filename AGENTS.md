@@ -8,7 +8,7 @@ Desktop app for making comic-story videos: import/storyboard frames, AI narratio
 - Backend: Rust, Tauri 2, wgpu render engine, ffmpeg via `ffmpeg_locator`, SQLite (`rusqlite`) for story DB.
 - Dev: `npm run tauri dev` (full app). `npm run dev` runs Vite alone on port 1420 (`strictPort`).
 - Typecheck: `npx tsc --noEmit`. Build: `npm run build` (Vite frontend only) and `cargo build` inside `src-tauri/`.
-- Tests: `cargo test` in `src-tauri/` (note: `tests/test_e2e_render.rs` hardcodes machine-specific paths under `G:/My Drive/MK Studio v1 - Copy/...` and needs ffmpeg there — will fail elsewhere). Frontend tests use `vitest` but it is **not in package.json deps**; install before relying on them.
+- Tests: `cargo test` in `src-tauri/`. Frontend tests use `vitest` from `devDependencies`; run with `npm test` (`vitest run`).
 - Persisted data lives in the OS config dir under `mk-studio-v2/` (settings + `story_context.db`), not in the repo.
 
 ## Architecture & layer rules
@@ -26,6 +26,6 @@ Desktop app for making comic-story videos: import/storyboard frames, AI narratio
 - Styling: pixel game theme. `src/styles/tokens.css` owns semantic values; `pixel-theme.css` is the final skin layer and **must stay imported last in `main.tsx`**; it uses `!important` deliberately — never wrap in `@layer` (reverses `!important` precedence) and don't blur/round corners.
 - Fonts: Handjet (display) + IBM Plex Sans (body; required for Vietnamese diacritics). Don't disable text smoothing globally.
 - API calls: `fetchJson` has 30s default timeout; pass `NO_TIMEOUT` for long jobs (e.g. chapter downloads).
-- `tauri.conf.json` `devUrl` points to `localhost:5173` but Vite runs on `1420` — if `npm run tauri dev` shows a blank window, fix the port mismatch.
+- `tauri.conf.json` `devUrl` points to `localhost:1420`, matching Vite's port and `strictPort` configuration.
 - Render settings data model is the `RenderProfile` shape in `src/features/render/RenderProfileTypes.ts`; keep `createDefaultRenderProfile()` and `src/features/render/__tests__/RenderProfileTypes.test.ts` in sync.
 - Cross-window comms: tool windows (crop/download/merge) notify the main window via `notifyMainWindow()` → Tauri command `notify_main_window` (`emit_to("main", "mk-studio://main-notify", …)`); `useDownloadCropWorkflow` re-dispatches those as window CustomEvents.

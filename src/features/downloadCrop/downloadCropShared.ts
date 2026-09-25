@@ -52,6 +52,8 @@ export type DownloadCropDraft = {
   save_dir: string | null;
   project_name: string | null;
   project_path: string | null;
+  last_edited_y?: number | null;
+  scroll_top?: number | null;
   updated_at?: string;
 };
 
@@ -214,14 +216,65 @@ export function splitHorizontalBandsForYRange(
   return bands;
 }
 
-export function formatPath(path: string | null) {
-  if (!path) {
+export function formatPath(path?: string | null) {
+  if (!path || typeof path !== "string") {
     return "";
   }
   if (path.length <= 72) {
     return path;
   }
   return `${path.slice(0, 28)}...${path.slice(-36)}`;
+}
+
+/** Tự động loại bỏ các khúc có chiều cao < minHeight (mặc định 600px) và gộp các vùng loại trừ liền kề. */
+export function autoExcludeShortSections(
+  cutsList: number[] = [],
+  existingRanges: { start: number; end: number }[] = [],
+  stitchedHeight = 0,
+  minHeight = 600,
+): { cuts: number[]; ranges: { start: number; end: number }[] } {
+  if (!stitchedHeight || stitchedHeight <= 0) {
+    return { cuts: cutsList || [], ranges: existingRanges || [] };
+  }
+
+  const sortedCuts = normalizeCuts(cutsList || [], stitchedHeight);
+  const points = [0, ...sortedCuts, stitchedHeight];
+
+  // Giữ lại các range loại trừ do người dùng chủ động loại trừ banner/quảng cáo lớn (>= minHeight)
+  const preservedRanges = (existingRanges || []).filter((r) => {
+    return (r.end - r.start) >= Math.max(minHeight, 100);
+  });
+  const newRanges: { start: number; end: number }[] = [...preservedRanges];
+
+  if (minHeight > 0) {
+    for (let i = 0; i < points.length - 1; i++) {
+      const s = points[i];
+      const e = points[i + 1];
+      if (e - s < minHeight) {
+        if (!newRanges.some((r) => r.start <= s + 5 && r.end >= e - 5)) {
+          newRanges.push({ start: s, end: e });
+        }
+      }
+    }
+  }
+
+  newRanges.sort((a, b) => a.start - b.start);
+  const merged: { start: number; end: number }[] = [];
+  for (const r of newRanges) {
+    if (merged.length === 0) {
+      merged.push({ ...r });
+    } else {
+      const last = merged[merged.length - 1];
+      if (r.start <= last.end + 5) {
+        last.end = Math.max(last.end, r.end);
+      } else {
+        merged.push({ ...r });
+      }
+    }
+  }
+
+  // Giữ nguyên các đường cuts ban đầu để người dùng vẫn có thể chuột phải mở từng khung nhỏ
+  return { cuts: sortedCuts, ranges: merged };
 }
 
 export type DownloadSeries = {

@@ -22,7 +22,7 @@ pub mod tts;
 pub mod watermark_service;
 pub mod ai_vision_crop_service;
 pub mod process_util;
-pub mod capcut_bridge;
+
 
 use ai_client::{AiClientService, GeneratedScene, ScriptGenerationRequest};
 use events::EventHub;
@@ -38,7 +38,7 @@ use tts::TtsService;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 struct AppState {
     settings_manager: Arc<SettingsManager>,
@@ -124,7 +124,7 @@ async fn load_project(state: State<'_, AppState>, path: String) -> Result<Projec
 #[tauri::command]
 async fn save_project(state: State<'_, AppState>, path_override: Option<String>) -> Result<String, String> {
     let p = path_override.map(PathBuf::from);
-    state.project_manager.save_project(p.as_deref()).map(|path| path.to_str().unwrap().to_string()).map_err(|e| e.to_string())
+    state.project_manager.save_project(p.as_deref()).map(|path| path.to_string_lossy().into_owned()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -539,17 +539,17 @@ async fn open_in_explorer(path: String) -> Result<(), String> {
     if !p.exists() {
         return Err("Đường dẫn không tồn tại".to_string());
     }
-    let p = std::path::Path::new(&path);
+    let p = std::path::Path::new(trimmed);
     #[cfg(target_os = "windows")]
     {
         if p.is_file() {
             std::process::Command::new("explorer")
-                .args(["/select,", &path])
+                .args(["/select,", trimmed])
                 .spawn()
                 .map_err(|e| e.to_string())?;
         } else {
             std::process::Command::new("explorer")
-                .arg(&path)
+                .arg(trimmed)
                 .spawn()
                 .map_err(|e| e.to_string())?;
         }
@@ -558,12 +558,12 @@ async fn open_in_explorer(path: String) -> Result<(), String> {
     {
         if p.is_file() {
             std::process::Command::new("open")
-                .args(["-R", &path])
+                .args(["-R", trimmed])
                 .spawn()
                 .map_err(|e| e.to_string())?;
         } else {
             std::process::Command::new("open")
-                .arg(&path)
+                .arg(trimmed)
                 .spawn()
                 .map_err(|e| e.to_string())?;
         }
@@ -571,9 +571,9 @@ async fn open_in_explorer(path: String) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         let target = if p.is_file() {
-            p.parent().unwrap_or(p).to_str().unwrap_or(&path)
+            p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|| trimmed.to_owned())
         } else {
-            &path
+            trimmed
         };
         std::process::Command::new("xdg-open")
             .arg(target)
@@ -699,30 +699,6 @@ async fn clear_memories(state: State<'_, AppState>) -> Result<(), String> {
     state.story_db.clear_memories().map_err(|e| e.to_string())
 }
 
-// ============================================================
-// CAPCUT BRIDGE
-// ============================================================
-
-#[tauri::command]
-async fn export_capcut_draft(
-    request: capcut_bridge::CapCutExportRequest,
-) -> Result<capcut_bridge::CapCutExportResult, String> {
-    tokio::task::spawn_blocking(move || capcut_bridge::export_draft(&request))
-        .await
-        .map_err(|e| format!("Lỗi task xuất CapCut: {}", e))?
-}
-
-#[tauri::command]
-async fn open_capcut_app() -> Result<(), String> {
-    tokio::task::spawn_blocking(capcut_bridge::launch_capcut)
-        .await
-        .map_err(|e| format!("Lỗi task mở CapCut: {}", e))?
-}
-
-#[tauri::command]
-async fn check_capcut_installed() -> Result<bool, String> {
-    Ok(capcut_bridge::find_capcut_exe().is_some())
-}
 
 // ============================================================
 // APP ENTRY
@@ -741,15 +717,24 @@ pub fn run() {
         .parse_default_env()
         .try_init();
 
-    let app_dir = dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("mk-studio-v2");
+    let Some(config_dir) = dirs::config_dir() else {
+        log::error!("Không xác định được thư mục cấu hình hệ thống; dừng khởi động an toàn");
+        return;
+    };
+    let app_dir = config_dir.join("mk-studio-v2");
 
-    if !app_dir.exists() {
-        let _ = std::fs::create_dir_all(&app_dir);
+    if let Err(e) = std::fs::create_dir_all(&app_dir) {
+        log::error!("Không tạo được thư mục dữ liệu {:?}: {}; dừng khởi động", app_dir, e);
+        return;
     }
 
-    let settings_manager = Arc::new(SettingsManager::new(&app_dir).expect("Failed to load settings"));
+    let settings_manager = match SettingsManager::new(&app_dir) {
+        Ok(manager) => Arc::new(manager),
+        Err(e) => {
+            log::error!("Không khởi tạo được settings: {}; dừng khởi động an toàn", e);
+            return;
+        }
+    };
     let project_manager = Arc::new(ProjectManager::new(settings_manager.clone()));
     let render_engine = Arc::new(RenderEngine::new());
     let tts_service = Arc::new(TtsService::new());
@@ -810,6 +795,15 @@ pub fn run() {
             Ok(())
         })
         .plugin(tauri_plugin_opener::init())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                let app_state = window.state::<AppState>();
+                let jm = app_state.job_manager.clone();
+                tauri::async_runtime::block_on(async move {
+                    jm.cancel_all_jobs().await;
+                });
+            }
+        })
         .manage(AppState {
             settings_manager,
             project_manager,
@@ -890,9 +884,6 @@ pub fn run() {
             open_download_tool_window,
             open_crop_tool_window,
             open_merge_tool_window,
-            export_capcut_draft,
-            open_capcut_app,
-            check_capcut_installed,
         ])
         .run(tauri::generate_context!())
         .expect("Lỗi khi khởi chạy ứng dụng MK Studio v2");

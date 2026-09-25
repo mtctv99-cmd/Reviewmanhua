@@ -1,10 +1,13 @@
-﻿import { useEffect, useState } from "react";
+﻿import { useEffect, useState, lazy, Suspense } from "react";
 import { Plus, FolderOpen, CalendarBlank, Gear, Toolbox, X, DownloadSimple, Crop, BookOpen, VideoCamera, Sparkle, SpeakerHigh } from "@phosphor-icons/react";
 
 import { fetchJson, getDesktopBridge, maximizeDesktopWindow } from "../../api/client";
 import type { ApiResponse } from "../../api/types";
 import { Button, Input, Modal, Skeleton, EmptyState, showToast, ThemeToggle, Spinner } from "../../components/ui";
-import { StoryMemoryModal } from "../../features/storyMemory/StoryMemoryModal";
+
+const StoryMemoryModal = lazy(() =>
+  import("../../features/storyMemory/StoryMemoryModal").then((m) => ({ default: m.StoryMemoryModal }))
+);
 
 type RecentProject = {
   id?: string;
@@ -105,7 +108,11 @@ function validateProjectName(name: string) {
   return "";
 }
 
-function formatProjectPath(path: string) {
+function formatProjectPath(path?: string) {
+  if (!path || typeof path !== "string") {
+    return "";
+  }
+
   if (path.length <= 58) {
     return path;
   }
@@ -187,7 +194,20 @@ export function StartScreenPage({
       "/projects/recent",
       [],
       (value) => {
-        setRecentProjects(value);
+        const rawList = Array.isArray(value) ? value : [];
+        const normalized: RecentProject[] = rawList.map((item: any) => {
+          if (typeof item === "string") {
+            const name = item.split(/[/\\]/).pop() || item;
+            return { id: item, name, path: item, last_modified: "" };
+          }
+          return {
+            id: item?.id || item?.path || "",
+            name: item?.name || item?.path?.split(/[/\\]/).pop() || "Dự án",
+            path: item?.path || "",
+            last_modified: item?.last_modified || "",
+          };
+        });
+        setRecentProjects(normalized);
         recentDone = true;
         setRecentLoading(false);
         setBootstrapProgress(toolsDone ? { step: "Sẵn sàng", pct: 100 } : { step: "Đã tải dự án", pct: 50 });
@@ -723,11 +743,15 @@ export function StartScreenPage({
           </div>
         </Modal>
 
-        <StoryMemoryModal
-          open={showMemoryModal}
-          onClose={() => setShowMemoryModal(false)}
-          availableProjects={recentProjects}
-        />
+        {showMemoryModal ? (
+          <Suspense fallback={null}>
+            <StoryMemoryModal
+              open={showMemoryModal}
+              onClose={() => setShowMemoryModal(false)}
+              availableProjects={recentProjects}
+            />
+          </Suspense>
+        ) : null}
       </div>
     </section>
   );

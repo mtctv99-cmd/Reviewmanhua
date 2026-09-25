@@ -391,7 +391,7 @@ mod tests {
         };
         let mut scripts = HashMap::new();
         // Thoại gốc dài trong "" + lời dẫn ngắn → không warning vượt giới hạn
-        scripts.insert(0, "Hắn gằn giọng: \"Ngươi thoát được sao, Chu Lão Ma, hôm nay ngươi phải chết ở đây!\"".to_string());
+        scripts.insert(0, "Hắn quát: \"Ngươi thoát được sao, Chu Lão Ma, hôm nay ngươi phải chết ở đây!\"".to_string());
         let (_, warnings) = apply_gate(&scripts, std::slice::from_ref(&ev), "", 10);
         assert!(!warnings.iter().any(|w| w.contains("vượt")), "thoại gốc không tính vào max_chars: {warnings:?}");
         // Lời dẫn dài ngoài quote → warning

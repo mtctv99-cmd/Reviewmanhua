@@ -35,7 +35,31 @@ const DEFAULT_TTS_OPTIONS: TtsOptions = {
 };
 
 function mergeProfile(partial: Partial<RenderProfile> | null | undefined): RenderProfile {
-  return { ...createDefaultRenderProfile(), ...(partial ?? {}) } as RenderProfile;
+  const defaults = createDefaultRenderProfile();
+  if (!partial || typeof partial !== "object" || Array.isArray(partial)) {
+    return defaults;
+  }
+
+  return {
+    ...defaults,
+    ...partial,
+    tts: { ...defaults.tts, ...(partial.tts ?? {}) },
+    audio: { ...defaults.audio, ...(partial.audio ?? {}) },
+    animation: { ...defaults.animation, ...(partial.animation ?? {}) },
+    background: { ...defaults.background, ...(partial.background ?? {}) },
+    transition: { ...defaults.transition, ...(partial.transition ?? {}) },
+    logo: { ...defaults.logo, ...(partial.logo ?? {}) },
+    output: { ...defaults.output, ...(partial.output ?? {}) },
+    subtitle: { ...defaults.subtitle, ...(partial.subtitle ?? {}) },
+    aspect: { ...defaults.aspect, ...(partial.aspect ?? {}) },
+    intro_outro: { ...defaults.intro_outro, ...(partial.intro_outro ?? {}) },
+    bgm: { ...defaults.bgm, ...(partial.bgm ?? {}) },
+    playback: { ...defaults.playback, ...(partial.playback ?? {}) },
+    anti_copyright: {
+      ...defaults.anti_copyright,
+      ...(partial.anti_copyright ?? {}),
+    },
+  };
 }
 
 let cachedPayload: RenderProfilePayload | null = null;
@@ -69,22 +93,17 @@ export async function getRenderProfile(forceRefresh = false): Promise<RenderProf
 }
 
 export async function saveRenderProfile(profile: RenderProfile): Promise<RenderProfile> {
-  try {
-    const resp = await fetchJson<{ ok: boolean; data: RenderProfile }>("/render/profile", {
-      method: "POST",
-      body: JSON.stringify(profile),
-    });
-    const saved = resp.data || (resp as any) || profile;
-    cachedPayload = {
-      profile: mergeProfile(saved),
-      options: DEFAULT_TTS_OPTIONS,
-    };
-    return cachedPayload.profile;
-  } catch (e) {
-    cachedPayload = {
-      profile: mergeProfile(profile),
-      options: DEFAULT_TTS_OPTIONS,
-    };
-    return cachedPayload.profile;
+  const resp = await fetchJson<{ ok: boolean; data: RenderProfile }>("/render/profile", {
+    method: "POST",
+    body: JSON.stringify(profile),
+  });
+  const saved = resp?.data;
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
+    throw new Error("Backend không trả lại cấu hình render vừa lưu.");
   }
+  cachedPayload = {
+    profile: mergeProfile(saved),
+    options: DEFAULT_TTS_OPTIONS,
+  };
+  return cachedPayload.profile;
 }

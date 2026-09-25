@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, lazy, Suspense } from "react";
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 
@@ -7,9 +7,15 @@ import { showToast } from "../../components/ui";
 import { createLogger } from "../../lib/logger";
 import { SessionManager } from "../../services/SessionManager";
 import { CropImportFolderModal } from "../cropEditor/CropImportFolderModal";
-import { CropModal } from "../cropEditor/CropModal";
 import { CropResumeChoiceModal } from "../cropEditor/CropResumeChoiceModal";
-import { DownloadModal } from "./DownloadModal";
+
+const DownloadModal = lazy(() =>
+  import("./DownloadModal").then((m) => ({ default: m.DownloadModal }))
+);
+
+const CropModal = lazy(() =>
+  import("../cropEditor/CropModal").then((m) => ({ default: m.CropModal }))
+);
 import type {
   CropSessionSummary,
   DownloadCropLaunchOrigin,
@@ -400,31 +406,35 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
           />
         ) : null}
         {toolModal.kind === "download" && !hasDownloadToolWindowApi() ? (
-          <DownloadModal
-            launchOrigin={toolOrigin}
-            onClose={closeToolModal}
-            onDownloadComplete={handleDownloadComplete}
-            onChooseCrop={(sessionId) => {
-              void handleChooseCropFromDownload(sessionId);
-            }}
-            onSavedDownloadsOnly={clearWorkflowSession}
-          />
+          <Suspense fallback={null}>
+            <DownloadModal
+              launchOrigin={toolOrigin}
+              onClose={closeToolModal}
+              onDownloadComplete={handleDownloadComplete}
+              onChooseCrop={(sessionId) => {
+                void handleChooseCropFromDownload(sessionId);
+              }}
+              onSavedDownloadsOnly={clearWorkflowSession}
+            />
+          </Suspense>
         ) : null}
         {toolModal.kind === "crop" && !hasCropToolWindowApi() ? (
-          <CropModal
-            sessionId={toolModal.sessionId}
-            launchOrigin={toolOrigin}
-            onClose={closeToolModal}
-            onOpenEditor={onOpenEditor}
-            onProjectChanged={onProjectChanged}
-            onWorkflowFinished={clearWorkflowSession}
-            onSessionRegistered={(sessionId) => {
-              setLastDownloadSessionId(sessionId);
-              setToolModal((prev) =>
-                prev?.kind === "crop" ? { kind: "crop", sessionId } : prev,
-              );
-            }}
-          />
+          <Suspense fallback={null}>
+            <CropModal
+              sessionId={toolModal.sessionId}
+              launchOrigin={toolOrigin}
+              onClose={closeToolModal}
+              onOpenEditor={onOpenEditor}
+              onProjectChanged={onProjectChanged}
+              onWorkflowFinished={clearWorkflowSession}
+              onSessionRegistered={(sessionId) => {
+                setLastDownloadSessionId(sessionId);
+                setToolModal((prev) =>
+                  prev?.kind === "crop" ? { kind: "crop", sessionId } : prev,
+                );
+              }}
+            />
+          </Suspense>
         ) : null}
       </>,
       modalPortalHost,

@@ -7,8 +7,55 @@ pub const DEFAULT_OUT_W: u32 = 1280;
 pub const DEFAULT_OUT_H: u32 = 720;
 pub const ZOOM_HEADROOM: f32 = 1.15;
 
-/// Version tang len 5: tich hop bo loc mau (Saturation +14%, Contrast +5%) va unsharp mask tang do chi tiet de tranh Content ID
-pub const STATIC_FRAME_VERSION: u32 = 5;
+/// Version tăng lên 6: bake toàn bộ color_shift, hue_shift, micro_crop, vignette và flip vào static frame
+pub const STATIC_FRAME_VERSION: u32 = 6;
+
+#[derive(Debug, Clone)]
+pub struct StaticFrameOptions {
+    pub aspect_ratio: String,
+    pub draft_mode: bool,
+    pub flip_h: bool,
+    pub micro_crop: bool,
+    pub crop_percent: u32,
+    pub color_shift: bool,
+    pub hue_shift: bool,
+    pub vignette: bool,
+    pub preset: String,
+}
+
+impl Default for StaticFrameOptions {
+    fn default() -> Self {
+        Self {
+            aspect_ratio: "16:9".to_string(),
+            draft_mode: false,
+            flip_h: false,
+            micro_crop: false,
+            crop_percent: 8,
+            color_shift: false,
+            hue_shift: false,
+            vignette: false,
+            preset: "aggressive".to_string(),
+        }
+    }
+}
+
+impl StaticFrameOptions {
+    pub fn from_profile(profile: &crate::models::RenderProfile) -> Self {
+        let ac = &profile.anti_copyright;
+        let ac_on = ac.enabled;
+        Self {
+            aspect_ratio: profile.aspect.ratio.clone(),
+            draft_mode: profile.draft_mode,
+            flip_h: (ac_on && ac.flip_horizontal) || profile.animation.flip_horizontal,
+            micro_crop: ac_on && ac.micro_crop,
+            crop_percent: ac.crop_percent,
+            color_shift: ac_on && ac.color_shift,
+            hue_shift: ac_on && ac.hue_shift,
+            vignette: ac_on && ac.vignette,
+            preset: ac.preset.clone(),
+        }
+    }
+}
 
 /// Tinh toan kich thuoc output theo ty le va headroom
 pub fn calculate_dimensions(aspect_ratio: &str, draft_mode: bool, headroom: f32) -> (u32, u32) {
@@ -30,7 +77,12 @@ pub fn calculate_dimensions(aspect_ratio: &str, draft_mode: bool, headroom: f32)
 }
 
 /// Tinh duong dan cache frame tinh trong draft_frames/
-pub fn get_static_frame_path(image_path: &Path, project_root: &Path, headroom: f32, flip_h: bool) -> PathBuf {
+pub fn get_static_frame_path(
+    image_path: &Path,
+    project_root: &Path,
+    headroom: f32,
+    opts: &StaticFrameOptions,
+) -> PathBuf {
     let resolved_str = image_path.to_string_lossy();
     let mtime = match std::fs::metadata(image_path) {
         Ok(meta) => meta
@@ -42,7 +94,20 @@ pub fn get_static_frame_path(image_path: &Path, project_root: &Path, headroom: f
         Err(_) => 0,
     };
 
-    let hash_input = format!("{}|{}|{:.2}|flip_{}|v{}", resolved_str, mtime, headroom, flip_h, STATIC_FRAME_VERSION);
+    let hash_input = format!(
+        "{}|{}|{:.2}|flip_{}|mc_{}_{}|cs_{}|hs_{}|vg_{}|ps_{}|v{}",
+        resolved_str,
+        mtime,
+        headroom,
+        opts.flip_h,
+        opts.micro_crop,
+        opts.crop_percent,
+        opts.color_shift,
+        opts.hue_shift,
+        opts.vignette,
+        opts.preset,
+        STATIC_FRAME_VERSION
+    );
     let hash = format!("{:x}", md5_digest(hash_input.as_bytes()));
     let hash_id = &hash[..10.min(hash.len())];
 
@@ -65,16 +130,17 @@ fn md5_digest(data: &[u8]) -> u128 {
     h
 }
 
-/// Tao static frame chuan: BLUR BACKGROUND + CONTAIN FOREGROUND
+/// Tao static frame chuan: BLUR BACKGROUND + CONTAIN FOREGROUND + BAKED ANTI-COPYRIGHT
 /// - Nen: anh goc zoom to phu kin target + Gaussian blur.
-/// - Truoc: anh goc scale vua khit khung target (contain) dat ngay giua, khong bi crop mat goc.
+/// - Truoc: anh goc micro-crop & scale vua khit khung target (contain) dat ngay giua.
+/// - Baked: Contrast + Saturation + Hue Shift + Vignette + Unsharp Mask (0ms lúc render).
 pub fn render_static_frame(
     src_path: &Path,
     dst_path: &Path,
     target_w: u32,
     target_h: u32,
     blur_radius: u32,
-    flip_h: bool,
+    opts: &StaticFrameOptions,
 ) -> Result<()> {
     if let Some(parent) = dst_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -89,26 +155,39 @@ pub fn render_static_frame(
 
     let raw_img = image::open(src_path)
         .with_context(|| format!("Khong mo duoc anh: {}", src_path.display()))?;
-    let img = if flip_h { raw_img.fliph() } else { raw_img };
+    let img = if opts.flip_h { raw_img.fliph() } else { raw_img };
 
+    let (cur_w, cur_h) = img.dimensions();
+
+    // 0. MICRO-CROP (xén nhẹ viền nếu bật)
+    let img = if opts.micro_crop && opts.crop_percent > 0 {
+        let crop_pct = (opts.crop_percent.clamp(1, 20) as f32 / 100.0) / 2.0;
+        let cut_x = ((cur_w as f32 * crop_pct).round() as u32).min(cur_w / 4);
+        let cut_y = ((cur_h as f32 * crop_pct).round() as u32).min(cur_h / 4);
+        let crop_w = (cur_w.saturating_sub(cut_x * 2)).max(1);
+        let crop_h = (cur_h.saturating_sub(cut_y * 2)).max(1);
+        img.crop_imm(cut_x, cut_y, crop_w, crop_h)
+    } else {
+        img
+    };
     let (cur_w, cur_h) = img.dimensions();
 
     // 1. NEN (BACKGROUND): COVER + FAST BLUR
     let scale_bg = (target_w as f32 / cur_w as f32).max(target_h as f32 / cur_h as f32);
     let _bg_w = ((cur_w as f32 * scale_bg).round() as u32).max(1);
     let _bg_h = ((cur_h as f32 * scale_bg).round() as u32).max(1);
-    
+
     // Scale nho de blur nhanh roi scale len
     let small_w = (target_w / 8).max(1);
     let small_h = (target_h / 8).max(1);
     let small_bg_w = ((cur_w as f32 * (small_w as f32 / cur_w as f32).max(small_h as f32 / cur_h as f32)).round() as u32).max(1);
     let small_bg_h = ((cur_h as f32 * (small_w as f32 / cur_w as f32).max(small_h as f32 / cur_h as f32)).round() as u32).max(1);
-    
+
     let small_scaled = img.resize_exact(small_bg_w, small_bg_h, FilterType::Triangle);
     let crop_x = (small_bg_w - small_w) / 2;
     let crop_y = (small_bg_h - small_h) / 2;
     let cropped_small = small_scaled.crop_imm(crop_x, crop_y, small_w, small_h);
-    
+
     let sigma = (blur_radius.max(5) as f32) / 4.0;
     let blurred_small = cropped_small.blur(sigma);
     let mut bg_canvas = blurred_small.resize_exact(target_w, target_h, FilterType::Triangle);
@@ -125,7 +204,14 @@ pub fn render_static_frame(
     overlay(&mut bg_canvas, &fg_img, offset_x, offset_y);
 
     let mut rgb_img = bg_canvas.to_rgb8();
-    enhance_color_and_details(&mut rgb_img);
+
+    // 3. ENHANCE MÀU SẮC, CONTRAST, SATURATION, HUE SHIFT VÀ UNSHARP MASK
+    enhance_color_and_details(&mut rgb_img, opts.color_shift, opts.hue_shift, &opts.preset);
+
+    // 4. VIGNETTE TỐI 4 GÓC (nếu bật)
+    if opts.vignette {
+        apply_vignette(&mut rgb_img, &opts.preset);
+    }
 
     let file = std::fs::File::create(dst_path)?;
     let mut writer = std::io::BufWriter::new(file);
@@ -140,49 +226,112 @@ pub fn render_static_frame(
     Ok(())
 }
 
-/// Tang cuong do ruc ro (Saturation +14%), tuong phan (Contrast +5%) va lam net nhe (Unsharpen)
-/// giup hinh anh song dong va pha vo hash goc de tranh Content ID / ban quyen.
-/// ponytail: bo loc mau co dinh tren toan frame; nang cap len slider dieu chinh khi can.
-pub fn enhance_color_and_details(img: &mut ImageBuffer<Rgb<u8>, Vec<u8>>) {
+/// Tối 4 góc (Vignette) mượt mà bằng Rayon song song
+pub fn apply_vignette(img: &mut ImageBuffer<Rgb<u8>, Vec<u8>>, preset: &str) {
     use rayon::prelude::*;
+    let target_w = img.width();
+    let target_h = img.height();
+    let cx = target_w as f32 / 2.0;
+    let cy = target_h as f32 / 2.0;
+    let max_r_sq = cx * cx + cy * cy;
+    let falloff_strength = if preset == "aggressive" { 0.38f32 } else { 0.28f32 };
+
+    img.par_chunks_exact_mut((target_w * 3) as usize)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let dy = y as f32 - cy;
+            let dy_sq = dy * dy;
+            for (x, pix) in row.chunks_exact_mut(3).enumerate() {
+                let dx = x as f32 - cx;
+                let dist_norm = (dx * dx + dy_sq) / max_r_sq;
+                let factor = (1.0 - falloff_strength * dist_norm).clamp(0.0, 1.0);
+                pix[0] = (pix[0] as f32 * factor) as u8;
+                pix[1] = (pix[1] as f32 * factor) as u8;
+                pix[2] = (pix[2] as f32 * factor) as u8;
+            }
+        });
+}
+
+/// Tang cuong do ruc ro, tuong phan, xoay nhe goc mau (Hue Shift) va lam net nhe (Unsharpen)
+pub fn enhance_color_and_details(
+    img: &mut ImageBuffer<Rgb<u8>, Vec<u8>>,
+    color_shift: bool,
+    hue_shift: bool,
+    preset: &str,
+) {
+    use rayon::prelude::*;
+
+    let (sat_mult, cont_mult, bright_add) = if color_shift {
+        if preset == "aggressive" {
+            (1.22f32, 1.12f32, 5.0f32)
+        } else if preset == "medium" {
+            (1.14f32, 1.08f32, 2.5f32)
+        } else {
+            (1.08f32, 1.05f32, 2.5f32)
+        }
+    } else {
+        (1.14f32, 1.05f32, 0.0f32)
+    };
+
+    let hue_deg: f32 = if hue_shift {
+        if preset == "aggressive" { 5.0 } else { 3.0 }
+    } else {
+        0.0
+    };
+    let theta = hue_deg.to_radians();
+    let cos_a = theta.cos();
+    let sin_a = theta.sin();
+
+    let m00 = 0.213 + cos_a * 0.787 - sin_a * 0.213;
+    let m01 = 0.715 - cos_a * 0.715 - sin_a * 0.715;
+    let m02 = 0.072 - cos_a * 0.072 + sin_a * 0.928;
+
+    let m10 = 0.213 - cos_a * 0.213 + sin_a * 0.143;
+    let m11 = 0.715 + cos_a * 0.285 + sin_a * 0.140;
+    let m12 = 0.072 - cos_a * 0.072 - sin_a * 0.283;
+
+    let m20 = 0.213 - cos_a * 0.213 - sin_a * 0.787;
+    let m21 = 0.715 - cos_a * 0.715 + sin_a * 0.715;
+    let m22 = 0.072 + cos_a * 0.928 + sin_a * 0.072;
+
     img.par_chunks_exact_mut(3).for_each(|pixel| {
-        let r = pixel[0] as f32;
-        let g = pixel[1] as f32;
-        let b = pixel[2] as f32;
+        let mut r = pixel[0] as f32;
+        let mut g = pixel[1] as f32;
+        let mut b = pixel[2] as f32;
 
-        // Rec. 709 luma
+        if hue_shift {
+            let hr = r * m00 + g * m01 + b * m02;
+            let hg = r * m10 + g * m11 + b * m12;
+            let hb = r * m20 + g * m21 + b * m22;
+            r = hr; g = hg; b = hb;
+        }
+
         let gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r = gray + (r - gray) * sat_mult;
+        g = gray + (g - gray) * sat_mult;
+        b = gray + (b - gray) * sat_mult;
 
-        // Saturation 1.14 (+14% do ruc ro)
-        let mut nr = gray + (r - gray) * 1.14;
-        let mut ng = gray + (g - gray) * 1.14;
-        let mut nb = gray + (b - gray) * 1.14;
+        r = (r - 128.0) * cont_mult + 128.0 + bright_add;
+        g = (g - 128.0) * cont_mult + 128.0 + bright_add;
+        b = (b - 128.0) * cont_mult + 128.0 + bright_add;
 
-        // Contrast 1.05 (+5% do tuong phan)
-        nr = (nr - 128.0) * 1.05 + 128.0;
-        ng = (ng - 128.0) * 1.05 + 128.0;
-        nb = (nb - 128.0) * 1.05 + 128.0;
-
-        pixel[0] = nr.clamp(0.0, 255.0) as u8;
-        pixel[1] = ng.clamp(0.0, 255.0) as u8;
-        pixel[2] = nb.clamp(0.0, 255.0) as u8;
+        pixel[0] = r.clamp(0.0, 255.0) as u8;
+        pixel[1] = g.clamp(0.0, 255.0) as u8;
+        pixel[2] = b.clamp(0.0, 255.0) as u8;
     });
 
-    // Unsharp mask lam sac net cac duong net ve tranh manhua (sigma=1.0, threshold=2)
     let sharpened = image::imageops::unsharpen(img, 1.0, 2);
     *img = sharpened;
 }
 
-/// Dam bao static frame ton tai, neu chua co thi render on-demand
-pub fn ensure_static_frame(
+/// Dam bao static frame ton tai theo options chi tiet, neu chua co thi render on-demand
+pub fn ensure_static_frame_with_options(
     src_path: &Path,
     project_root: &Path,
-    aspect_ratio: &str,
-    draft_mode: bool,
-    flip_h: bool,
+    opts: &StaticFrameOptions,
 ) -> Result<PathBuf> {
-    let (target_w, target_h) = calculate_dimensions(aspect_ratio, draft_mode, ZOOM_HEADROOM);
-    let dst_path = get_static_frame_path(src_path, project_root, ZOOM_HEADROOM, flip_h);
+    let (target_w, target_h) = calculate_dimensions(&opts.aspect_ratio, opts.draft_mode, ZOOM_HEADROOM);
+    let dst_path = get_static_frame_path(src_path, project_root, ZOOM_HEADROOM, opts);
 
     if dst_path.exists() {
         if let (Ok(meta_src), Ok(meta_dst)) = (src_path.metadata(), dst_path.metadata()) {
@@ -194,8 +343,35 @@ pub fn ensure_static_frame(
         }
     }
 
-    render_static_frame(src_path, &dst_path, target_w, target_h, 20, flip_h)?;
+    render_static_frame(src_path, &dst_path, target_w, target_h, 20, opts)?;
     Ok(dst_path)
+}
+
+/// Helper tien loi tao frame tinh truc tiep tu RenderProfile
+pub fn ensure_static_frame_from_profile(
+    src_path: &Path,
+    project_root: &Path,
+    profile: &crate::models::RenderProfile,
+) -> Result<PathBuf> {
+    let opts = StaticFrameOptions::from_profile(profile);
+    ensure_static_frame_with_options(src_path, project_root, &opts)
+}
+
+/// Giữ hàm cũ tương thích ngược
+pub fn ensure_static_frame(
+    src_path: &Path,
+    project_root: &Path,
+    aspect_ratio: &str,
+    draft_mode: bool,
+    flip_h: bool,
+) -> Result<PathBuf> {
+    let opts = StaticFrameOptions {
+        aspect_ratio: aspect_ratio.to_string(),
+        draft_mode,
+        flip_h,
+        ..Default::default()
+    };
+    ensure_static_frame_with_options(src_path, project_root, &opts)
 }
 
 #[cfg(test)]
@@ -217,8 +393,10 @@ mod tests {
     fn test_get_static_frame_path() {
         let p = Path::new("C:/test/sample.jpg");
         let root = Path::new("C:/test/proj");
-        let path_normal = get_static_frame_path(p, root, 1.15, false);
-        let path_flipped = get_static_frame_path(p, root, 1.15, true);
+        let opt_normal = StaticFrameOptions { flip_h: false, ..Default::default() };
+        let opt_flipped = StaticFrameOptions { flip_h: true, ..Default::default() };
+        let path_normal = get_static_frame_path(p, root, 1.15, &opt_normal);
+        let path_flipped = get_static_frame_path(p, root, 1.15, &opt_flipped);
         assert!(path_normal.to_string_lossy().contains("draft_frames"));
         assert!(path_normal.to_string_lossy().contains("static_sample_"));
         assert_ne!(path_normal, path_flipped, "Flip true va false phai cho ra 2 path cache khac nhau");
@@ -227,7 +405,7 @@ mod tests {
     #[test]
     fn test_enhance_color_and_details() {
         let mut img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(64, 64, Rgb([180, 50, 50]));
-        enhance_color_and_details(&mut img);
+        enhance_color_and_details(&mut img, true, true, "aggressive");
         let p = img.get_pixel(32, 32);
         // Mau do duoc tang saturation + contrast se ruc ro hon (> 180)
         assert!(p[0] >= 180, "Red channel phai tang ruc ro");

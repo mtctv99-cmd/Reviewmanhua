@@ -13,61 +13,192 @@ declare global {
   }
 }
 
+function mockJsonResponse(data: any): Response {
+  return new Response(JSON.stringify({ ok: true, data }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function mockErrorResponse(error: string, status = 400): Response {
+  return new Response(JSON.stringify({ ok: false, error }), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/**
+ * Điều hướng trực tiếp các route dữ liệu CRUD sang Tauri IPC (`invoke`).
+ * Giúp giảm tải cho Axum HTTP Server nội bộ, không phụ thuộc socket TCP,
+ * tăng tốc độ phản hồi và an toàn hơn.
+ * Các route asset stream và scraper callback vẫn được giữ trên HTTP.
+ */
+async function dispatchIpcRoute(path: string, init?: any): Promise<Response | null> {
+  const method = (init?.method || "GET").toUpperCase();
+  const cleanPath = path.split("?")[0];
+  let body: any = undefined;
+  if (init?.body) {
+    try {
+      body = typeof init.body === "string" ? JSON.parse(init.body) : init.body;
+    } catch {
+      body = init.body;
+    }
+  }
+
+  try {
+    // 1. Settings & System
+    if (cleanPath === "/system/capabilities" && method === "GET") {
+      const data = await invoke("get_system_capabilities");
+      return mockJsonResponse(data);
+    }
+    if (cleanPath === "/settings/ai") {
+      if (method === "GET") {
+        const s: any = await invoke("get_settings");
+        return mockJsonResponse(s.ai);
+      }
+      if (method === "POST") {
+        const s: any = await invoke("get_settings");
+        s.ai = { ...s.ai, ...body };
+        await invoke("save_settings", { settings: s });
+        return mockJsonResponse(true);
+      }
+    }
+    if ((cleanPath === "/render/profile" || cleanPath === "/settings/render-tool-defaults") && method === "GET") {
+      const data = await invoke("get_render_profile");
+      return mockJsonResponse(data);
+    }
+    if (cleanPath === "/render/profile" && method === "POST") {
+      await invoke("save_render_profile", { profile: body });
+      // Trả về profile đã lưu (không trả `true`): renderProfileApi.saveRenderProfile
+      // dùng `resp.data` để hydrate store. Trả `true` khiến store bị hydrate bằng
+      // defaults -> UI "báo lưu thành công nhưng cài đặt nhảy về cũ".
+      const saved = await invoke("get_render_profile");
+      return mockJsonResponse(saved);
+    }
+
+    // 3. File Dialogs
+    if (cleanPath === "/dialog/pick-directory" && method === "POST") {
+      const data = await invoke("pick_directory");
+      return mockJsonResponse(data);
+    }
+    if (cleanPath === "/dialog/pick-file" && method === "POST") {
+      const filters = (body?.filters || []).flatMap((filter: any) =>
+        Array.isArray(filter) ? filter : (filter?.extensions || [])
+      );
+      const data = await invoke("pick_file", { filters });
+      return mockJsonResponse(data);
+    }
+    if (cleanPath === "/dialog/pick-files" && method === "POST") {
+      const filters = (body?.filters || []).flatMap((filter: any) =>
+        Array.isArray(filter) ? filter : (filter?.extensions || [])
+      );
+      const data = await invoke("pick_files", { filters });
+      return mockJsonResponse(data);
+    }
+
+    // 5. Jobs & Tools
+    if (cleanPath.startsWith("/pipeline/cancel-job/") && method === "POST") {
+      const jobId = cleanPath.replace("/pipeline/cancel-job/", "");
+      const data = await invoke("cancel_job", { jobId });
+      return mockJsonResponse(data);
+    }
+    if (cleanPath.startsWith("/jobs/") && method === "GET") {
+      const jobId = cleanPath.replace("/jobs/", "");
+      const data = await invoke("get_job_status", { jobId });
+      return mockJsonResponse(data);
+    }
+    if (cleanPath === "/tools/merge-videos/run" && method === "POST") {
+      const data = await invoke("merge_videos", {
+        videoPaths: body?.video_paths || [],
+        outputPath: body?.output_path || "",
+      });
+      return mockJsonResponse(data);
+    }
+
+    // 6. Story & Character Memory
+    if (cleanPath === "/story/stories" && method === "GET") {
+      const data = await invoke("list_stories");
+      return mockJsonResponse(data);
+    }
+    if (cleanPath === "/story/stories" && method === "POST") {
+      const data = await invoke("create_story", { name: body?.name || body?.title || "" });
+      return mockJsonResponse(data);
+    }
+    if (cleanPath.startsWith("/story/stories/") && method === "DELETE") {
+      const storyId = cleanPath.replace("/story/stories/", "");
+      await invoke("delete_story", { storyId });
+      return mockJsonResponse(true);
+    }
+    if (cleanPath === "/memory/list" && method === "GET") {
+      const data = await invoke("list_memories");
+      return mockJsonResponse(data);
+    }
+    if (cleanPath === "/memory/add" && method === "POST") {
+      const data = await invoke("add_memory", {
+        content: body?.content || "",
+        category: body?.category || "general",
+        tags: body?.tags || [],
+      });
+      return mockJsonResponse(data);
+    }
+    if (cleanPath === "/memory/update" && method === "POST") {
+      await invoke("update_memory", {
+        memId: body?.id,
+        content: body?.content || "",
+        category: body?.category || "general",
+        tags: body?.tags || [],
+      });
+      return mockJsonResponse(true);
+    }
+    if (cleanPath === "/memory/delete" && method === "POST") {
+      await invoke("delete_memory", { memId: body?.id });
+      return mockJsonResponse(true);
+    }
+    if (cleanPath === "/memory/clear" && method === "POST") {
+      await invoke("clear_memories");
+      return mockJsonResponse(true);
+    }
+
+    // Route không nằm trong danh mục IPC (ví dụ /assets, /workflows/download-crop, /events/stream)
+    return null;
+  } catch (err) {
+    logger.warn(`Lỗi khi thực thi IPC route [${method} ${cleanPath}]:`, { error: String(err) });
+    return mockErrorResponse(err instanceof Error ? err.message : String(err));
+  }
+}
+
 export function installDesktopBridge() {
   const bridge = {
-    backendUrl: "http://127.0.0.1:8765",
+    backendUrl: BACKEND_BASE,
     syncThemeBackground: async () => {},
     browseDirectory: async () => {
       try {
         const result: any = await invoke("pick_directory");
         return result ? { ok: true, path: result } : { ok: false, error: "Hủy" };
-      } catch {
-        try {
-          const res = await fetch(`${BACKEND_BASE}/dialog/pick-directory`, {
-            method: "POST",
-            headers: { ...localApiAuthHeaders() },
-          });
-          const json = await res.json();
-          if (json.ok && json.data) return { ok: true, path: json.data };
-          if (json.ok && !json.data) return { ok: false, error: "Hủy" };
-        } catch {}
+      } catch (err) {
+        logger.warn("browseDirectory invoke failed", { error: err });
         return { ok: false, error: "Không mở được hộp thoại chọn thư mục" };
       }
     },
     browseFile: async (options: unknown) => {
-      const filters = (options as any)?.filters ?? [];
+      const filters = ((options as any)?.filters ?? []).flatMap((filter: any) =>
+        Array.isArray(filter) ? filter : (filter?.extensions || [])
+      );
       try {
         const result: any = await invoke("pick_file", { filters });
         return result ? { ok: true, path: result } : { ok: false, error: "Hủy" };
       } catch {
-        try {
-          const res = await fetch(`${BACKEND_BASE}/dialog/pick-file`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...localApiAuthHeaders() },
-            body: JSON.stringify({ filters }),
-          });
-          const json = await res.json();
-          if (json.ok && json.data) return { ok: true, path: json.data };
-          if (json.ok && !json.data) return { ok: false, error: "Hủy" };
-        } catch {}
         return { ok: false, error: "Hủy" };
       }
     },
     browseFiles: async (options: unknown) => {
-      const filters = (options as any)?.filters ?? [];
+      const filters = ((options as any)?.filters ?? []).flatMap((filter: any) =>
+        Array.isArray(filter) ? filter : (filter?.extensions || [])
+      );
       try {
         const result: string[] = await invoke("pick_files", { filters });
         return { ok: true, paths: result || [] };
       } catch {
-        try {
-          const res = await fetch(`${BACKEND_BASE}/dialog/pick-files`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...localApiAuthHeaders() },
-            body: JSON.stringify({ filters }),
-          });
-          const json = await res.json();
-          if (json.ok && Array.isArray(json.data) && json.data.length > 0) return { ok: true, paths: json.data };
-        } catch {}
         return { ok: true, paths: [] };
       }
     },
@@ -115,7 +246,6 @@ export function installDesktopBridge() {
       }
     },
     notifyMainWindow: async (payload: any) => {
-      // Thật: emit Tauri event sang cửa sổ "main" — App re-dispatch thành CustomEvent
       try {
         const p = payload && typeof payload === "object" ? payload : {};
         await invoke("notify_main_window", {
@@ -133,6 +263,13 @@ export function installDesktopBridge() {
 
 export function installFetchAdapter() {
   window.mkStudioFetch = async (path: string, init?: any) => {
+    // 1. Thử điều hướng qua IPC
+    const ipcResponse = await dispatchIpcRoute(path, init);
+    if (ipcResponse) {
+      return ipcResponse;
+    }
+
+    // 2. Fallback sang HTTP Server nội bộ (chuyên trách stream media, scraper callback)
     const url = `${BACKEND_BASE}${path}`;
     return fetch(url, {
       ...init,
@@ -143,7 +280,7 @@ export function installFetchAdapter() {
       },
     });
   };
-  logger.debug("Real HTTP Fetch adapter installed (routing to http://127.0.0.1:8765)");
+  logger.debug("Unified IPC & HTTP Fetch adapter installed");
 }
 
 export function installEventAdapter() {
@@ -161,4 +298,3 @@ export async function initTauriAdapter() {
   installFetchAdapter();
   installEventAdapter();
 }
-

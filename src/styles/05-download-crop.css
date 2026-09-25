@@ -660,21 +660,28 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  width: 54px;
+  gap: 8px;
+  width: 50px;
   flex-shrink: 0;
-  padding: 12px 6px;
+  padding: 8px 4px;
   border-right: 1px solid var(--border-default);
   background: var(--bg-elevated);
   box-sizing: border-box;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.crop-left-toolbar::-webkit-scrollbar {
+  display: none;
 }
 
 .crop-left-toolbar-btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-default);
   background: var(--bg-app);
@@ -683,6 +690,7 @@
   transition: all 0.15s ease;
   box-sizing: border-box;
   padding: 0;
+  flex-shrink: 0;
 }
 
 .crop-left-toolbar-btn:hover {
@@ -698,7 +706,6 @@
   color: var(--text-muted) !important;
 }
 
-
 .crop-left-toolbar-btn.is-active {
   background: var(--accent-subtle, rgba(98, 140, 255, 0.2));
   border-color: var(--accent-default);
@@ -706,28 +713,18 @@
   box-shadow: 0 0 0 1px var(--accent-default);
 }
 
-.crop-left-toolbar-number {
-  width: 52px;
-  text-align: center;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  background: var(--bg-app);
-  color: var(--text-default);
-  font-size: 11px;
+.crop-left-toolbar-speed-btn {
+  height: 24px;
+  font-size: 10px;
   font-family: monospace;
-  padding: 4px 2px;
-  outline: none;
-  box-sizing: border-box;
+  color: var(--text-secondary);
+  background: var(--bg-card);
+  border-color: var(--border-subtle);
 }
 
-.crop-left-toolbar-number:focus {
+.crop-left-toolbar-speed-btn:hover {
+  color: var(--accent-default);
   border-color: var(--accent-default);
-}
-
-.crop-left-toolbar-number::-webkit-inner-spin-button,
-.crop-left-toolbar-number::-webkit-outer-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
 }
 
 .crop-left-toolbar-btn.btn-export {
@@ -756,7 +753,8 @@
   width: 60%;
   height: 1px;
   background: var(--border-default);
-  margin: 4px 0;
+  margin: 2px 0;
+  flex-shrink: 0;
 }
 
 .crop-left-toolbar-readout {

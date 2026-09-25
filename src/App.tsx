@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { lazy, Suspense, useCallback, useState } from "react";
 
 import { ThemeProvider } from "./theme/ThemeContext";
 import { AppShell } from "./components/layout/AppShell";
@@ -7,8 +7,11 @@ import { Toaster } from "./components/ui";
 import { useDownloadCropWorkflow } from "./features/downloadCrop/useDownloadCropWorkflow";
 import { EditorWorkspacePage } from "./pages/editor/EditorWorkspacePage";
 import { StartScreenPage } from "./pages/start/StartScreenPage";
-import { MergeVideosModal } from "./pages/editor/MergeVideosModal";
 import { getDesktopBridge } from "./api/client";
+
+const MergeVideosModal = lazy(() =>
+  import("./pages/editor/MergeVideosModal").then((m) => ({ default: m.MergeVideosModal }))
+);
 
 export type AppView = "start" | "editor";
 
@@ -57,7 +60,9 @@ export default function App() {
           {modalLayer}
         </AppShell>
         {showMergeVideosModal && !getDesktopBridge()?.openMergeToolWindow ? (
-          <MergeVideosModal open={showMergeVideosModal} onClose={() => setShowMergeVideosModal(false)} />
+          <Suspense fallback={null}>
+            <MergeVideosModal open={showMergeVideosModal} onClose={() => setShowMergeVideosModal(false)} />
+          </Suspense>
         ) : null}
       </ErrorBoundary>
     </ThemeProvider>

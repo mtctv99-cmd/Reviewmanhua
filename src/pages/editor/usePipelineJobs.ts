@@ -53,7 +53,6 @@ type QueueFullRenderOptions = {
   forceTts?: boolean;
   startFrameIndex?: number;
   profile?: RenderProfile;
-  exportCapcut?: boolean;
 };
 
 const TERMINAL_JOB_STATUSES = new Set(["completed", "failed", "cancelled"]);
@@ -63,7 +62,8 @@ export function selectRenderVideoEvent(
   trackedRenderJobId: string | null,
   polledEvent: JobEvent | null = null,
 ): JobEvent | null {
-  const isRenderJob = (event: JobEvent) => event.type === "render.full";
+  const isRenderJob = (event: JobEvent) =>
+    event.type === "render.full" || (event as any).job_type === "render.full";
   const pollEvent =
     polledEvent && isRenderJob(polledEvent) &&
     (trackedRenderJobId === "__pending__" || polledEvent.id === trackedRenderJobId)
@@ -326,8 +326,7 @@ export function usePipelineJobs({
       return;
     }
     setJobLaunchPending(true);
-    const isCapcut = options?.exportCapcut ?? false;
-    setRenderVideoJob({ pct: 0, message: isCapcut ? "Đang chuẩn bị dựng CapCut…" : "Đang chuẩn bị render…" });
+    setRenderVideoJob({ pct: 0, message: "Đang chuẩn bị render…" });
     renderVideoJobIdRef.current = "__pending__";
     setCurrentProcessingFrameIndex(frames.length > 0 ? (options?.startFrameIndex ?? 0) : null);
     setTotalProcessingFrames(frames.length);
@@ -337,7 +336,7 @@ export function usePipelineJobs({
     completedFramesRef.current = 0;
     completedFrameIndicesRef.current = new Set();
     setFocusedProcessingFrame(frames.length > 0 ? (options?.startFrameIndex ?? 0) : null);
-    setStatusText(isCapcut ? "Đang chuẩn bị dựng CapCut…" : "Đang chuẩn bị render…");
+    setStatusText("Đang chuẩn bị render…");
     try {
       const response = await fetchJson<ApiResponse<JobEvent>>("/pipeline/render-full", {
         method: "POST",
@@ -345,7 +344,6 @@ export function usePipelineJobs({
           force_text: options?.forceText ?? false,
           force_tts: options?.forceTts ?? false,
           start_frame_index: options?.startFrameIndex ?? 0,
-          export_capcut: isCapcut,
           ...(options?.profile ? { profile: options.profile } : {}),
         }),
         timeout: NO_TIMEOUT,
@@ -614,7 +612,12 @@ export function usePipelineJobs({
         if (cancelled || !response?.data) {
           return;
         }
-        setPolledJobEvent(response.data);
+        const jobData = response.data as any;
+        const normalizedEvent: JobEvent = {
+          ...jobData,
+          type: jobData.type || jobData.job_type || "",
+        };
+        setPolledJobEvent(normalizedEvent);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error ?? "");
         if (message.includes("job_not_found") || message.includes("Request failed: 404")) {

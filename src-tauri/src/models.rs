@@ -15,7 +15,9 @@ pub struct Project {
     pub story_arc_name: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
+    #[serde(default)]
     pub settings: RenderSettings,
+    #[serde(default)]
     pub chapters: Vec<Chapter>,
 }
 
@@ -39,7 +41,8 @@ impl Default for Project {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Chapter {
     pub id: String,
     pub chapter_number: u32,
@@ -48,6 +51,7 @@ pub struct Chapter {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Scene {
     pub id: String,
     pub image_path: String,
@@ -107,6 +111,7 @@ pub struct NarrationState {
 // ============================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RenderSettings {
     pub out_w: u32,
     pub out_h: u32,
@@ -249,6 +254,9 @@ impl Default for MemoryRagSettings {
     }
 }
 
+// Legacy narration đa trạm: không còn dùng bởi narration_v2 nhưng giữ field +
+// serde default để settings.json cũ vẫn parse được (không đánh #[deprecated]
+// ở struct để tránh cảnh báo lọt ra toàn bộ AiSettings/Default/tests cũ).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NarrationPipelineSettings {
@@ -324,6 +332,7 @@ impl StagePool {
     }
 }
 
+// Legacy engine V3: giữ để tương thích deserialization settings.json cũ.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NarrationEngineV3 {
@@ -767,8 +776,8 @@ pub struct LogoProfile {
 impl Default for LogoProfile {
     fn default() -> Self {
         Self {
-            enabled: false,
-            file_path: String::new(),
+            enabled: true,
+            file_path: "builtin:isekai".to_string(),
             position: "br".to_string(),
             margin_px: 16,
             max_width_pct: 12.0,
@@ -874,28 +883,84 @@ impl Default for PlaybackProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AntiCopyrightProfile {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default = "default_ac_preset")]
+    pub preset: String,
     #[serde(default = "default_grain_strength")]
     pub grain_strength: u32,
-    #[serde(default)]
+    #[serde(default = "default_crop_percent")]
+    pub crop_percent: u32,
+    #[serde(default = "default_true")]
     pub color_shift: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
+    pub hue_shift: bool,
+    #[serde(default = "default_true")]
     pub vignette: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub micro_crop: bool,
+    #[serde(default = "default_true")]
+    pub flip_horizontal: bool,
+    #[serde(default = "default_running_text")]
+    pub running_text: String,
+    #[serde(default = "default_true")]
+    pub running_watermark: bool,
+    #[serde(default = "default_running_opacity")]
+    pub running_opacity: u32,
+    #[serde(default = "default_watermark_motion")]
+    pub watermark_motion: String,
+    #[serde(default = "default_true")]
+    pub overlay_border: bool,
+    #[serde(default = "default_border_style")]
+    pub border_style: String,
+    #[serde(default = "default_true")]
+    pub overlay_video: bool,
+    #[serde(default = "default_overlay_video_path")]
+    pub overlay_video_path: String,
+    #[serde(default = "default_overlay_video_speed")]
+    pub overlay_video_speed: f32,
+    #[serde(default = "default_overlay_video_chromakey")]
+    pub overlay_video_chromakey: String,
+    #[serde(default = "default_overlay_video_opacity")]
+    pub overlay_video_opacity: u32,
 }
 
-fn default_grain_strength() -> u32 { 8 }
+fn default_true() -> bool { true }
+fn default_ac_preset() -> String { "aggressive".to_string() }
+fn default_grain_strength() -> u32 { 18 }
+fn default_crop_percent() -> u32 { 8 }
+fn default_running_text() -> String { "@maikastudio".to_string() }
+fn default_running_opacity() -> u32 { 30 }
+fn default_watermark_motion() -> String { "jump".to_string() }
+fn default_border_style() -> String { "neon_flush".to_string() }
+fn default_overlay_video_path() -> String { "builtin:bubbles".to_string() }
+fn default_overlay_video_speed() -> f32 { 1.2 }
+fn default_overlay_video_chromakey() -> String { "#2BBF80".to_string() }
+fn default_overlay_video_opacity() -> u32 { 100 }
 
 impl Default for AntiCopyrightProfile {
     fn default() -> Self {
         Self {
-            enabled: false,
-            grain_strength: 8,
+            enabled: true,
+            preset: "aggressive".to_string(),
+            grain_strength: 18,
+            crop_percent: 8,
             color_shift: true,
-            vignette: false,
-            micro_crop: false,
+            hue_shift: true,
+            vignette: true,
+            micro_crop: true,
+            flip_horizontal: true,
+            running_text: "@maikastudio".to_string(),
+            running_watermark: true,
+            running_opacity: 30,
+            watermark_motion: "jump".to_string(),
+            overlay_border: true,
+            border_style: "neon_flush".to_string(),
+            overlay_video: true,
+            overlay_video_path: default_overlay_video_path(),
+            overlay_video_speed: 1.2,
+            overlay_video_chromakey: default_overlay_video_chromakey(),
+            overlay_video_opacity: 100,
         }
     }
 }
@@ -1054,11 +1119,38 @@ pub struct CharacterMemory {
 pub struct Job {
     pub id: String,
     pub job_type: String,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub event_type: Option<String>,
     pub status: String,
     pub progress: f32,
     pub message: String,
     pub created_at: u64,
     pub completed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_detail: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+}
+
+impl Job {
+    pub fn new(id: String, job_type: String, message: String) -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        Self {
+            id,
+            job_type: job_type.clone(),
+            event_type: Some(job_type),
+            status: "running".to_string(),
+            progress: 0.0,
+            message,
+            created_at: now,
+            completed_at: None,
+            progress_detail: None,
+            result: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

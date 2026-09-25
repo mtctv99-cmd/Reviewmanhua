@@ -6,6 +6,57 @@ use std::sync::{Mutex, OnceLock};
 
 static ENCODER_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
+/// Định dạng video stream thu thập được từ ffprobe
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoStreamMeta {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    pub pix_fmt: String,
+    pub fps: String,
+}
+
+impl VideoStreamMeta {
+    pub fn is_compatible_with(&self, other: &Self) -> bool {
+        FfmpegLocator::video_meta_compatible(self, other)
+    }
+}
+
+/// Định dạng audio stream thu thập được từ ffprobe
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioStreamMeta {
+    pub codec: String,
+    pub sample_rate: u32,
+    pub channels: u32,
+}
+
+impl AudioStreamMeta {
+    pub fn is_compatible_with(&self, other: &Self) -> bool {
+        self.codec == other.codec
+            && self.sample_rate == other.sample_rate
+            && self.channels == other.channels
+    }
+}
+
+/// Bộ thông tin stream đầy đủ của 1 file media
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaStreamMeta {
+    pub video: Option<VideoStreamMeta>,
+    pub audio: Option<AudioStreamMeta>,
+}
+
+impl MediaStreamMeta {
+    pub fn is_compatible_with(&self, other: &Self) -> bool {
+        let v_ok = match (&self.video, &other.video) {
+            (Some(va), Some(vb)) => va.is_compatible_with(vb),
+            (None, None) => true,
+            _ => false,
+        };
+        let a_ok = FfmpegLocator::audio_meta_compatible(&self.audio, &other.audio);
+        v_ok && a_ok
+    }
+}
+
 pub struct FfmpegLocator;
 
 impl FfmpegLocator {
@@ -60,12 +111,13 @@ impl FfmpegLocator {
     }
 
     pub fn detect_best_encoder(ffmpeg_bin: &str, preferred: &str) -> String {
+        let ffmpeg_bin_resolved = Self::ensure_ffmpeg_bin(ffmpeg_bin);
         // Cache theo (ffmpeg_bin, preferred) — tránh spawn ffmpeg 3-4 lần mỗi render
-        let cache_key = format!("{}|{}", ffmpeg_bin, preferred);
+        let cache_key = format!("{}|{}", ffmpeg_bin_resolved, preferred);
         if let Some(cached) = Self::get_cached_encoder(&cache_key) {
             return cached;
         }
-        let result = Self::detect_best_encoder_uncached(ffmpeg_bin, preferred);
+        let result = Self::detect_best_encoder_uncached(&ffmpeg_bin_resolved, preferred);
         Self::set_cached_encoder(cache_key, result.clone());
         result
     }
@@ -128,7 +180,8 @@ impl FfmpegLocator {
     }
 
     pub fn probe_audio_duration(ffprobe_bin: &str, path: &Path) -> f32 {
-        let output = process_util::std_cmd(ffprobe_bin)
+        let ffprobe_resolved = Self::ffprobe_for(ffprobe_bin);
+        let output = process_util::std_cmd(&ffprobe_resolved)
             .args([
                 "-v", "error",
                 "-show_entries", "format=duration",
@@ -150,105 +203,24 @@ impl FfmpegLocator {
         Self::probe_audio_duration(ffprobe_bin, path)
     }
 
-    /// Kiểm tra xem danh sách video có thể ghép nhanh (-c copy) an toàn hay không.
-    /// Dùng ffprobe JSON (chính xác) + fallback parse stderr cũ.
-    /// So sánh: codec, width, height, pix_fmt, fps (tolerance), và audio params.
-    pub fn can_stream_copy_concat(ffmpeg_bin: &str, segments: &[std::path::PathBuf]) -> bool {
-        if segments.len() <= 1 {
-            return true;
-        }
-
-        let ffprobe_bin = Self::ffprobe_for(ffmpeg_bin);
-        let first_v = Self::probe_video_stream_meta(&ffprobe_bin, &segments[0]);
-        if first_v.is_none() {
-            // Fallback: thử probe bằng ffmpeg_bin trực tiếp (ffprobe có thể thiếu)
-            let first_v2 = Self::probe_video_stream_meta(ffmpeg_bin, &segments[0]);
-            if first_v2.is_none() {
-                log::warn!("can_stream_copy: không probe được file đầu {:?}", segments[0]);
-                return false;
-            }
-            return Self::can_copy_with_meta(ffmpeg_bin, &first_v2.unwrap(), &segments[1..]);
-        }
-        let first_v = first_v.unwrap();
-        // Kiểm tra nhanh: nếu probe video fail ở bất kỳ file nào -> không copy
-        for seg in &segments[1..] {
-            let meta = Self::probe_video_stream_meta(&ffprobe_bin, seg)
-                .or_else(|| Self::probe_video_stream_meta(ffmpeg_bin, seg));
-            match meta {
-                Some(m) => {
-                    if !Self::video_meta_equal(&first_v, &m) {
-                        log::info!(
-                            "can_stream_copy: mismatch video {:?} vs {:?} -> fallback re-encode",
-                            first_v, m
-                        );
-                        return false;
-                    }
-                }
-                None => {
-                    log::warn!("can_stream_copy: không probe được {:?}", seg);
-                    return false;
-                }
-            }
-        }
-        // Kiểm tra audio tương thích (sample_rate, channels, codec)
-        let first_a = Self::probe_audio_stream_meta(&ffprobe_bin, &segments[0])
-            .or_else(|| Self::probe_audio_stream_meta(ffmpeg_bin, &segments[0]));
-        if let Some(fa) = first_a {
-            for seg in &segments[1..] {
-                let ma = Self::probe_audio_stream_meta(&ffprobe_bin, seg)
-                    .or_else(|| Self::probe_audio_stream_meta(ffmpeg_bin, seg));
-                match ma {
-                    Some(m) => {
-                        if fa != m {
-                            log::info!(
-                                "can_stream_copy: mismatch audio {:?} vs {:?} -> fallback re-encode",
-                                fa, m
-                            );
-                            return false;
-                        }
-                    }
-                    None => {
-                        // File không có audio stream -> vẫn có thể copy nếu tất cả đều không có audio
-                        // Nhưng nếu first có audio mà file sau không có -> mismatch
-                        log::info!("can_stream_copy: file {:?} không có audio stream", seg);
-                        return false;
-                    }
-                }
-            }
-        }
-        true
+    /// Kiểm tra định dạng pixel có thuộc nhóm YUV 4:2:0 không (yuv420p, nv12 tương thích bitstream AVC H.264)
+    pub fn is_yuv420(pix_fmt: &str) -> bool {
+        pix_fmt == "yuv420p" || pix_fmt == "nv12"
     }
 
-    fn can_copy_with_meta(
-        ffmpeg_bin: &str,
-        first: &(String, u32, u32, String, String),
-        rest: &[std::path::PathBuf],
-    ) -> bool {
-        let ffprobe_bin = Self::ffprobe_for(ffmpeg_bin);
-        for seg in rest {
-            let meta = Self::probe_video_stream_meta(&ffprobe_bin, seg)
-                .or_else(|| Self::probe_video_stream_meta(ffmpeg_bin, seg));
-            match meta {
-                Some(m) => {
-                    if !Self::video_meta_equal(first, &m) {
-                        return false;
-                    }
-                }
-                None => return false,
-            }
-        }
-        true
-    }
-
-    fn video_meta_equal(a: &(String, u32, u32, String, String), b: &(String, u32, u32, String, String)) -> bool {
-        if a.0 != b.0 || a.1 != b.1 || a.2 != b.2 || a.3 != b.3 {
+    /// So sánh 2 video stream xem có tương thích để ghép nhanh (-c copy) không.
+    pub fn video_meta_compatible(a: &VideoStreamMeta, b: &VideoStreamMeta) -> bool {
+        if a.codec != b.codec || a.width != b.width || a.height != b.height {
             return false;
         }
-        // fps dạng "25/1" hoặc "30000/1001" — so sánh float với tolerance 0.5%
-        let fa = Self::parse_fps(&a.4);
-        let fb = Self::parse_fps(&b.4);
+        let pix_ok = a.pix_fmt == b.pix_fmt || (Self::is_yuv420(&a.pix_fmt) && Self::is_yuv420(&b.pix_fmt));
+        if !pix_ok {
+            return false;
+        }
+        let fa = Self::parse_fps(&a.fps);
+        let fb = Self::parse_fps(&b.fps);
         if fa.is_none() || fb.is_none() {
-            return a.4 == b.4;
+            return a.fps == b.fps;
         }
         let (fa, fb) = (fa.unwrap(), fb.unwrap());
         if fa == 0.0 && fb == 0.0 {
@@ -258,7 +230,66 @@ impl FfmpegLocator {
         ((fa - fb).abs() / max) < 0.005
     }
 
-    fn parse_fps(s: &str) -> Option<f64> {
+    /// So sánh 2 audio stream xem có tương thích để ghép nhanh không.
+    pub fn audio_meta_compatible(a: &Option<AudioStreamMeta>, b: &Option<AudioStreamMeta>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(ref a_meta), Some(ref b_meta)) => {
+                a_meta.codec == b_meta.codec && a_meta.sample_rate == b_meta.sample_rate && a_meta.channels == b_meta.channels
+            }
+            _ => false,
+        }
+    }
+
+    /// Probe toàn bộ thông số video và audio của 1 file qua ffprobe/ffmpeg
+    pub fn probe_media_meta(ffmpeg_bin: &str, path: &Path) -> MediaStreamMeta {
+        let ffprobe_bin = Self::ffprobe_for(ffmpeg_bin);
+        // Ưu tiên gom 1 lần gọi ffprobe JSON lấy cả video và audio (giảm 50% spawn ffprobe)
+        if let Some(meta) = Self::probe_media_json(&ffprobe_bin, path) {
+            return meta;
+        }
+        let v = Self::probe_video_stream_meta(&ffprobe_bin, path)
+            .or_else(|| Self::probe_video_stream_meta(ffmpeg_bin, path))
+            .map(|(codec, width, height, pix_fmt, fps)| VideoStreamMeta {
+                codec,
+                width,
+                height,
+                pix_fmt,
+                fps,
+            });
+        let a = Self::probe_audio_stream_meta(&ffprobe_bin, path)
+            .or_else(|| Self::probe_audio_stream_meta(ffmpeg_bin, path))
+            .map(|(codec, sample_rate, channels)| AudioStreamMeta {
+                codec,
+                sample_rate,
+                channels,
+            });
+        MediaStreamMeta { video: v, audio: a }
+    }
+
+    /// Kiểm tra nhanh từ metadata đã probe. Tách khỏi việc probe để concat có thể
+    /// dùng cùng một snapshot metadata cho tất cả các pass.
+    pub fn can_stream_copy_concat_with_metas(metas: &[MediaStreamMeta]) -> bool {
+        if metas.len() <= 1 { return true; }
+        let first = &metas[0];
+        let first_v = match first.video.as_ref() {
+            Some(v) => v,
+            None => return false,
+        };
+        metas[1..].iter().all(|meta| {
+            let Some(video) = meta.video.as_ref() else { return false; };
+            Self::video_meta_compatible(first_v, video)
+                && Self::audio_meta_compatible(&first.audio, &meta.audio)
+        })
+    }
+
+    /// Kiểm tra xem danh sách video có thể ghép nhanh (-c copy) an toàn hay không.
+    pub fn can_stream_copy_concat(ffmpeg_bin: &str, segments: &[std::path::PathBuf]) -> bool {
+        let metas = segments.iter().map(|p| Self::probe_media_meta(ffmpeg_bin, p)).collect::<Vec<_>>();
+        Self::can_stream_copy_concat_with_metas(&metas)
+    }
+
+    pub fn parse_fps(s: &str) -> Option<f64> {
         let t = s.trim();
         if t.is_empty() || t == "0/0" {
             return None;
@@ -399,6 +430,77 @@ impl FfmpegLocator {
         let sr: u32 = sr_str.parse().ok()?;
         let ch = stream.get("channels")?.as_u64()? as u32;
         Some((codec, sr, ch))
+    }
+
+    /// Gom 1 lần spawn ffprobe đọc đồng thời cả video stream và audio stream thay vì chạy 2 tiến trình riêng
+    fn probe_media_json(ffprobe_bin: &str, path: &Path) -> Option<MediaStreamMeta> {
+        let output = process_util::std_cmd(ffprobe_bin)
+            .args([
+                "-v", "error",
+                "-show_entries", "stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,r_frame_rate,sample_rate,channels",
+                "-of", "json",
+                path.to_str().unwrap_or_default(),
+            ])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let streams = v.get("streams")?.as_array()?;
+
+        let mut video = None;
+        let mut audio = None;
+
+        for stream in streams {
+            let codec_type = stream.get("codec_type").and_then(|x| x.as_str()).unwrap_or("");
+            if codec_type == "video" && video.is_none() {
+                if let (Some(codec), Some(w), Some(h)) = (
+                    stream.get("codec_name").and_then(|x| x.as_str()),
+                    stream.get("width").and_then(|x| x.as_u64()),
+                    stream.get("height").and_then(|x| x.as_u64()),
+                ) {
+                    if w > 0 && h > 0 {
+                        let pix_fmt = stream.get("pix_fmt").and_then(|x| x.as_str()).unwrap_or("yuv420p").to_string();
+                        let fps = stream
+                            .get("avg_frame_rate")
+                            .and_then(|x| x.as_str())
+                            .filter(|s| *s != "0/0" && !s.is_empty())
+                            .or_else(|| stream.get("r_frame_rate").and_then(|x| x.as_str()))
+                            .unwrap_or("0/0")
+                            .to_string();
+                        video = Some(VideoStreamMeta {
+                            codec: codec.to_string(),
+                            width: w as u32,
+                            height: h as u32,
+                            pix_fmt,
+                            fps,
+                        });
+                    }
+                }
+            } else if codec_type == "audio" && audio.is_none() {
+                if let (Some(codec), Some(sr_str), Some(ch)) = (
+                    stream.get("codec_name").and_then(|x| x.as_str()),
+                    stream.get("sample_rate").and_then(|x| x.as_str()),
+                    stream.get("channels").and_then(|x| x.as_u64()),
+                ) {
+                    if let Ok(sr) = sr_str.parse::<u32>() {
+                        audio = Some(AudioStreamMeta {
+                            codec: codec.to_string(),
+                            sample_rate: sr,
+                            channels: ch as u32,
+                        });
+                    }
+                }
+            }
+        }
+
+        if video.is_some() || audio.is_some() {
+            Some(MediaStreamMeta { video, audio })
+        } else {
+            None
+        }
     }
 
     pub fn probe_image_dimensions(ffmpeg_bin: &str, path: &Path) -> Option<(u32, u32)> {
@@ -549,13 +651,31 @@ mod tests {
     }
 
     #[test]
-    fn test_video_meta_equal() {
-        let a = ("h264".to_string(), 1280, 720, "yuv420p".to_string(), "25/1".to_string());
-        let b = ("h264".to_string(), 1280, 720, "yuv420p".to_string(), "25/1".to_string());
-        assert!(FfmpegLocator::video_meta_equal(&a, &b));
-        // 30 vs 29.97 tolerance 0.5% -> false (1% diff)
-        let c = ("h264".to_string(), 1280, 720, "yuv420p".to_string(), "30000/1001".to_string());
-        let d = ("h264".to_string(), 1280, 720, "yuv420p".to_string(), "30/1".to_string());
-        assert!(!FfmpegLocator::video_meta_equal(&c, &d));
+    fn test_video_meta_compatible() {
+        let a = VideoStreamMeta {
+            codec: "h264".to_string(),
+            width: 1280,
+            height: 720,
+            pix_fmt: "yuv420p".to_string(),
+            fps: "25/1".to_string(),
+        };
+        let b = VideoStreamMeta {
+            codec: "h264".to_string(),
+            width: 1280,
+            height: 720,
+            pix_fmt: "nv12".to_string(), // nv12 and yuv420p are stream copy compatible
+            fps: "25/1".to_string(),
+        };
+        assert!(a.is_compatible_with(&b));
+
+        // 30fps vs 25fps is different
+        let c = VideoStreamMeta {
+            codec: "h264".to_string(),
+            width: 1280,
+            height: 720,
+            pix_fmt: "yuv420p".to_string(),
+            fps: "30/1".to_string(),
+        };
+        assert!(!a.is_compatible_with(&c));
     }
 }

@@ -29,7 +29,6 @@ import {
   Sparkle,
   Robot,
   Broom,
-  Funnel,
   X,
   XCircle,
   PlusCircle,
@@ -88,6 +87,8 @@ import {
   formatPath,
 
   normalizeCuts,
+
+  autoExcludeShortSections,
 
   splitHorizontalBandsForYRange,
 
@@ -283,6 +284,25 @@ export function CropModal({
 
   const [excludedRanges, setExcludedRanges] = useState<{ start: number; end: number }[]>([]);
 
+  const [shortSectionThreshold, setShortSectionThreshold] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem("mk_crop_short_threshold");
+      if (saved !== null) {
+        const val = Number(saved);
+        if (!Number.isNaN(val) && val >= 0) return Math.min(3000, val);
+      }
+    } catch {}
+    return 600;
+  });
+
+  const updateShortSectionThreshold = useCallback((val: number) => {
+    const clamped = Math.max(0, Math.min(3000, Math.round(val)));
+    setShortSectionThreshold(clamped);
+    try {
+      localStorage.setItem("mk_crop_short_threshold", String(clamped));
+    } catch {}
+  }, []);
+
   const [previewZoom, setPreviewZoom] = useState(PREVIEW_ZOOM_DEFAULT);
 
   const [autoScrollEnabled, setAutoScrollEnabled] = useState(false);
@@ -328,6 +348,10 @@ export function CropModal({
   const suggestRequestIdRef = useRef(0);
 
   const saveCropRequestIdRef = useRef(0);
+
+  const lastEditedYRef = useRef<number | null>(null);
+
+  const initialResumePendingRef = useRef<boolean>(false);
 
   const stepRef = useRef(step);
 
@@ -634,6 +658,24 @@ export function CropModal({
 
     if (draft && typeof draft === "object") {
 
+      if (typeof draft.last_edited_y === "number" && Number.isFinite(draft.last_edited_y) && draft.last_edited_y > 0) {
+
+        lastEditedYRef.current = draft.last_edited_y;
+
+      }
+
+      if (
+
+        (typeof draft.last_edited_y === "number" && draft.last_edited_y > 0) ||
+
+        (typeof draft.scroll_top === "number" && draft.scroll_top > 0)
+
+      ) {
+
+        initialResumePendingRef.current = true;
+
+      }
+
       if (Array.isArray(draft.cuts)) {
 
         setCuts(normalizeCuts(draft.cuts, h));
@@ -644,20 +686,19 @@ export function CropModal({
 
       }
 
-        const draftEx = Array.isArray(draft.excluded_sections) ? draft.excluded_sections.map((x) => Number(x)) : [];
+      const draftEx = Array.isArray(draft.excluded_sections) ? draft.excluded_sections.map((x) => Number(x)) : [];
 
       // excludedSections is derived from excludedRanges
-
       const points = [0, ...normalizeCuts(draft.cuts || [], h), h];
-
-      const ranges = draftEx.map((idx) => ({
-
+      let ranges = draftEx.map((idx) => ({
         start: points[idx],
-
         end: points[idx + 1],
-
       })).filter(r => r.start !== undefined && r.end !== undefined);
 
+      if (shortSectionThreshold > 0 && h > 0) {
+        const filtered = autoExcludeShortSections(draft.cuts || [], ranges, h, shortSectionThreshold);
+        ranges = filtered.ranges;
+      }
       setExcludedRanges(ranges);
 
       const pz =
@@ -762,33 +803,30 @@ export function CropModal({
 
 
 
-  // Derive excludedSections from excludedRanges (eliminates sync effect + extra render)
-
+  // Derive excludedSections from excludedRanges (chuột phải hoặc bấm toggle sẽ tự do bật/tắt mọi khúc)
   const excludedSections = useMemo(() => {
-
     if (!session?.stitched_height) return [];
-
     const points = [0, ...normalizedCuts, session.stitched_height];
-
     const result: number[] = [];
-
     for (let i = 0; i < points.length - 1; i++) {
-
       const y0 = points[i];
-
       const y1 = points[i + 1];
+      const h = y1 - y0;
+      if (h <= 1) continue;
 
-      if (excludedRanges.some((r) => y0 >= r.start - 5 && y1 <= r.end + 5)) {
+      const isExcluded = excludedRanges.some((r) => {
+        const overlapStart = Math.max(y0, r.start);
+        const overlapEnd = Math.min(y1, r.end);
+        const overlapH = Math.max(0, overlapEnd - overlapStart);
+        return overlapH >= h * 0.5 || (y0 >= r.start - 5 && y1 <= r.end + 5);
+      });
 
+      if (isExcluded) {
         result.push(i);
-
       }
-
     }
-
     return result;
-
-  }, [cuts, excludedRanges, session?.stitched_height]);
+  }, [normalizedCuts, excludedRanges, session?.stitched_height]);
 
 
 
@@ -823,12 +861,7 @@ export function CropModal({
       if (!detail || detail.session_id !== session?.session_id) return;
 
       setSuggestProgress({ current: detail.current, total: detail.total, message: detail.message });
-
     };
-
-    window.addEventListener("mkstudio.crop.suggest_progress", handleSuggestProgress);
-
-    
 
     const handleHeuristicSuggested = (e: Event) => {
 
@@ -990,6 +1023,8 @@ export function CropModal({
       save_dir: saveDirRef.current || null,
       project_name: (projectNameRef.current || "").trim() || null,
       project_path: projectPathRef.current || null,
+      last_edited_y: lastEditedYRef.current,
+      scroll_top: previewScrollRef.current ? previewScrollRef.current.scrollTop : null,
     };
 
     // Lưu ngay lập tức vào SessionManager (local storage)
@@ -1079,6 +1114,8 @@ export function CropModal({
         save_dir: saveDirRef.current || null,
         project_name: (projectNameRef.current || "").trim() || null,
         project_path: projectPathRef.current || null,
+        last_edited_y: lastEditedYRef.current,
+        scroll_top: previewScrollRef.current ? previewScrollRef.current.scrollTop : null,
       };
       // Raw fetch + keepalive để request sống sót qua window.close()
       // (fetchJson không hỗ trợ keepalive)
@@ -1191,7 +1228,40 @@ export function CropModal({
 
   }, [cuts, fileLayouts, layoutCanvasW, session?.stitched_height]);
 
-
+  // Resume: sau khi mo lai session, cuon toi vi tri dang sua do (last_edited_y hoac scroll_top)
+  useEffect(() => {
+    if (!initialResumePendingRef.current) {
+      return;
+    }
+    if (!session || !previewScale) {
+      return;
+    }
+    const lastY = lastEditedYRef.current;
+    const draft = session.crop_draft as DownloadCropDraft | null | undefined;
+    const savedScroll = draft && typeof draft === "object" && typeof draft.scroll_top === "number" ? draft.scroll_top : null;
+    let targetY: number | null = null;
+    if (typeof lastY === "number" && Number.isFinite(lastY) && lastY > 0) {
+      targetY = lastY * previewScale;
+    } else if (typeof savedScroll === "number" && Number.isFinite(savedScroll) && savedScroll > 0) {
+      targetY = savedScroll;
+    }
+    if (targetY === null) {
+      initialResumePendingRef.current = false;
+      return;
+    }
+    const el = previewScrollRef.current;
+    if (!el) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const scrollEl = previewScrollRef.current;
+      if (scrollEl) {
+        scrollEl.scrollTo({ top: Math.max(0, targetY - scrollEl.clientHeight / 3), behavior: "auto" });
+      }
+      initialResumePendingRef.current = false;
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [session?.session_id, previewScale, session]);
 
   const hasSession = Boolean(session);
 
@@ -1353,11 +1423,17 @@ export function CropModal({
 
       }
 
+      setExportSuccess(null);
+
+      setSession(null);
+
       setBusyState("session");
 
       setLoadError("");
 
       setError("");
+
+      setLoadProgress({ current: 0, total: 0, percent: 0, message: "Đang tạo phiên mới..." });
 
       const created = await fetchJson<ApiResponse<DownloadCropSession>>("/workflows/download-crop/session", {
 
@@ -1405,6 +1481,12 @@ export function CropModal({
 
       setFinalizeResultPath("");
 
+      setLoadProgress(null);
+
+      setCacheBustKey(Date.now());
+
+      initSnapshot({ cuts: [], excludedSections: [], blurAreas: [] });
+
       setBusyState("idle");
 
     } catch (reason) {
@@ -1412,6 +1494,8 @@ export function CropModal({
       setLoadError(reason instanceof Error ? reason.message : "Không nhập được ảnh từ thư mục.");
 
       setSession(null);
+
+      setLoadProgress(null);
 
       setBusyState("idle");
 
@@ -1609,20 +1693,27 @@ export function CropModal({
       if (suggestRequestIdRef.current !== requestId) return;
       const localResult = response.data;
 
-      if (localResult.cuts?.length) {
-        setCuts(localResult.cuts);
+      let cuts = localResult.cuts || [];
+      let ranges = localResult.excluded_ranges || [];
+
+      // Tự động loại bỏ các khúc < shortSectionThreshold theo mặc định
+      if (session.stitched_height) {
+        const filtered = autoExcludeShortSections(cuts, ranges, session.stitched_height, shortSectionThreshold);
+        cuts = filtered.cuts;
+        ranges = filtered.ranges;
       }
+
+      setCuts(cuts);
+      setExcludedRanges(ranges);
+
       if (previewScrollRef.current) {
         previewScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
-      }
-      if (localResult.excluded_ranges?.length) {
-        setExcludedRanges(localResult.excluded_ranges);
       }
 
       setBusyState("idle");
       setSuggestProgress(null);
       showToast.success(
-        `Đã hoàn tất phân tích Heuristic! Tìm được ${localResult.cuts?.length ?? 0} đường cắt.`
+        `Đã hoàn tất phân tích Heuristic! Tìm được ${cuts.length} đường cắt${shortSectionThreshold > 0 ? ` (tự động loại bỏ khúc < ${shortSectionThreshold}px)` : ""}.`
       );
     } catch (reason) {
       if (suggestRequestIdRef.current !== requestId) return;
@@ -1653,20 +1744,27 @@ export function CropModal({
       if (suggestRequestIdRef.current !== requestId) return;
       const localResult = response.data;
 
-      if (localResult.cuts?.length) {
-        setCuts(localResult.cuts);
+      let cuts = localResult.cuts || [];
+      let ranges = localResult.excluded_ranges || [];
+
+      // Tự động loại bỏ các khúc < shortSectionThreshold theo mặc định
+      if (session.stitched_height) {
+        const filtered = autoExcludeShortSections(cuts, ranges, session.stitched_height, shortSectionThreshold);
+        cuts = filtered.cuts;
+        ranges = filtered.ranges;
       }
+
+      setCuts(cuts);
+      setExcludedRanges(ranges);
+
       if (previewScrollRef.current) {
         previewScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
-      }
-      if (localResult.excluded_ranges?.length) {
-        setExcludedRanges(localResult.excluded_ranges);
       }
 
       setBusyState("idle");
       setSuggestProgress(null);
       showToast.success(
-        `Đã hoàn tất gợi ý bằng AI Vision! Tìm được ${localResult.cuts?.length ?? 0} đường cắt.`
+        `Đã hoàn tất gợi ý bằng AI Vision! Tìm được ${cuts.length} đường cắt${shortSectionThreshold > 0 ? ` (tự động loại bỏ khúc < ${shortSectionThreshold}px)` : ""}.`
       );
     } catch (reason) {
       if (suggestRequestIdRef.current !== requestId) return;
@@ -1706,49 +1804,6 @@ export function CropModal({
     }
   }
 
-  const handleAutoExcludeShortSections = useCallback(() => {
-    if (!session?.stitched_height) return;
-    saveToHistory();
-
-    const h = session.stitched_height;
-    const sortedCuts = [...normalizedCuts];
-    const points = [0, ...sortedCuts, h];
-
-    const newRanges: { start: number; end: number }[] = [...excludedRanges];
-    for (let i = 0; i < points.length - 1; i++) {
-      const s = points[i];
-      const e = points[i + 1];
-      if (e - s < 600) {
-        if (!newRanges.some((r) => r.start <= s + 5 && r.end >= e - 5)) {
-          newRanges.push({ start: s, end: e });
-        }
-      }
-    }
-
-    newRanges.sort((a, b) => a.start - b.start);
-    const merged: { start: number; end: number }[] = [];
-    for (const r of newRanges) {
-      if (merged.length === 0) {
-        merged.push({ ...r });
-      } else {
-        const last = merged[merged.length - 1];
-        if (r.start <= last.end + 30) {
-          last.end = Math.max(last.end, r.end);
-        } else {
-          merged.push({ ...r });
-        }
-      }
-    }
-
-    const cleanedCuts = sortedCuts.filter((cut) => {
-      return !merged.some((r) => cut > r.start && cut < r.end);
-    });
-
-    setCuts(cleanedCuts);
-    setExcludedRanges(merged);
-    showToast.success("Đã tự động loại bỏ các khúc < 600px và gộp vùng loại!");
-  }, [session?.stitched_height, normalizedCuts, excludedRanges, saveToHistory]);
-
   async function handleSaveCrop(promptForNewDir = true) {
     if (!session) {
       return;
@@ -1757,26 +1812,30 @@ export function CropModal({
     let targetSaveDir = saveDir;
     const isEditorAppend = launchOrigin === "editor" && session.has_open_project;
 
-    // Luôn mở hộp thoại hỏi vị trí lưu khi bấm Lưu & xuất để người dùng chủ động chọn thư mục
-    try {
-      const desktop = requireDesktopBridge("Chọn thư mục lưu ảnh đã cắt");
-      const result = await desktop.browseDirectory();
-      if (!result.ok || !result.path) {
-        return; // Người dùng hủy chọn thư mục -> dừng an toàn, không lưu ngầm
+    // Chỉ hỏi vị trí lưu khi không phải xuất vào editor và chưa có thư mục (hoặc người dùng bấm đổi)
+    if (!isEditorAppend && (!targetSaveDir || promptForNewDir)) {
+      try {
+        const desktop = requireDesktopBridge("Chọn thư mục lưu ảnh đã cắt");
+        const result = await desktop.browseDirectory();
+        if (!result.ok || !result.path) {
+          return; // Người dùng hủy chọn thư mục -> dừng an toàn, không lưu ngầm
+        }
+        targetSaveDir = result.path;
+        setSaveDir(targetSaveDir);
+      } catch {
+        setError("Không mở được hộp thoại chọn thư mục lưu.");
+        return;
       }
-      targetSaveDir = result.path;
-      setSaveDir(targetSaveDir);
-    } catch {
-      setError("Không mở được hộp thoại chọn thư mục lưu.");
-      return;
     }
 
     const requestId = saveCropRequestIdRef.current + 1;
     saveCropRequestIdRef.current = requestId;
     const currentSessionId = session.session_id;
+    const currentStitchedHeight = session.stitched_height;
+
+    // Sử dụng chính xác các đường cắt và các khúc loại trừ hiện tại của người dùng
     const currentCuts = cuts;
     const currentExcludedSections = excludedSections;
-    const currentStitchedHeight = session.stitched_height;
 
     try {
       setBusyState("crop");
@@ -1851,41 +1910,7 @@ export function CropModal({
   }
 
   const handleStartNewSession = async () => {
-    try {
-      const desktop = requireDesktopBridge("Chọn thư mục ảnh cho phiên mới");
-      const pick = await desktop.browseDirectory();
-      if (!pick.ok || !pick.path) return;
-
-      setExportSuccess(null);
-      setBusyState("session");
-      setLoadProgress({ current: 0, total: 0, percent: 0, message: "Đang tạo phiên mới..." });
-      setError("");
-
-      const created = await fetchJson<ApiResponse<DownloadCropSession>>("/workflows/download-crop/session", {
-        method: "POST",
-        body: JSON.stringify({ launch_origin: launchOrigin }),
-      });
-      const newSid = created.data.session_id;
-      setSession(created.data);
-      setCuts([]);
-      setExcludedRanges([]);
-      onSessionRegistered?.(newSid);
-
-      // Bắt đầu nạp ảnh từ thư mục mới
-      void fetchJson<ApiResponse<DownloadCropSession>>(
-        `/workflows/download-crop/${newSid}/load-from-dir`,
-        {
-          method: "POST",
-          body: JSON.stringify({ source_dir: pick.path }),
-        },
-      ).catch((e) => {
-        setError(e instanceof Error ? e.message : "Không nhập được ảnh từ thư mục");
-        setBusyState("idle");
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Không khởi tạo được phiên mới");
-      setBusyState("idle");
-    }
+    await handleImportFromFolder();
   };
 
   async function handleCancelCropOperation() {
@@ -1915,7 +1940,17 @@ export function CropModal({
 
     const y = (event.clientY - rect.top) / previewScale;
 
-    setCuts((current) => normalizeCuts([...current, y], session.stitched_height));
+    lastEditedYRef.current = y;
+
+    setCuts((current) => {
+      const newCuts = normalizeCuts([...current, y], session.stitched_height);
+      // Auto-exclude khúc ngắn ngay lập tức sau khi thêm dao cắt
+      if (shortSectionThreshold > 0 && session.stitched_height > 0) {
+        const filtered = autoExcludeShortSections(newCuts, excludedRangesRef.current, session.stitched_height, shortSectionThreshold);
+        setExcludedRanges(filtered.ranges);
+      }
+      return newCuts;
+    });
 
   }
 
@@ -1925,37 +1960,50 @@ export function CropModal({
 
     saveToHistory();
 
-    setCuts((prev) => prev.filter((value) => Math.round(value) !== cut));
+    lastEditedYRef.current = cut;
+
+    setCuts((prev) => {
+      const newCuts = prev.filter((value) => Math.round(value) !== cut);
+      // Auto-exclude khúc ngắn ngay lập tức sau khi xóa dao cắt
+      if (shortSectionThreshold > 0 && session?.stitched_height) {
+        const filtered = autoExcludeShortSections(newCuts, excludedRangesRef.current, session.stitched_height, shortSectionThreshold);
+        setExcludedRanges(filtered.ranges);
+      }
+      return newCuts;
+    });
 
   }
 
 
 
   const toggleExcludedSection = useCallback((index: number) => {
-
     saveToHistory();
-
     const sec = sections[index];
-
     if (!sec) return;
 
-    setExcludedRanges((prev) => {
-      // Kiểm tra xem section này có nằm trong bất kỳ range loại trừ nào không
-      const matchedRange = prev.find((r) => sec.start >= r.start - 5 && sec.end <= r.end + 5);
+    lastEditedYRef.current = (sec.start + sec.end) / 2;
 
-      if (matchedRange) {
-        // HỦY LOẠI TRỪ khúc [sec.start, sec.end]:
-        // Cắt/tách matchedRange thành các phần còn lại nếu matchedRange lớn hơn section
+    setExcludedRanges((prev) => {
+      // Kiểm tra xem section này hiện tại có đang bị loại trừ không
+      const overlappingRanges = prev.filter((r) => {
+        const overlapStart = Math.max(sec.start, r.start);
+        const overlapEnd = Math.min(sec.end, r.end);
+        const overlapH = Math.max(0, overlapEnd - overlapStart);
+        return overlapH >= sec.height * 0.5 || (sec.start >= r.start - 5 && sec.end <= r.end + 5);
+      });
+
+      if (overlappingRanges.length > 0) {
+        // Đang bị loại trừ -> BỎ LOẠI TRỪ (un-exclude) khúc [sec.start, sec.end]
         const newRanges: { start: number; end: number }[] = [];
         for (const r of prev) {
-          if (r === matchedRange) {
-            // Phần phía trước dao cắt (nếu có)
+          if (overlappingRanges.includes(r)) {
+            // Phần phía trước khúc cần bỏ loại trừ
             if (sec.start > r.start + 5) {
-              newRanges.push({ start: r.start, end: sec.start });
+              newRanges.push({ start: r.start, end: Math.min(r.end, sec.start) });
             }
-            // Phần phía sau dao cắt (nếu có)
+            // Phần phía sau khúc cần bỏ loại trừ
             if (r.end > sec.end + 5) {
-              newRanges.push({ start: sec.end, end: r.end });
+              newRanges.push({ start: Math.max(r.start, sec.end), end: r.end });
             }
           } else {
             newRanges.push(r);
@@ -1963,7 +2011,7 @@ export function CropModal({
         }
         return newRanges;
       } else {
-        // THÊM LOẠI TRỪ khúc [sec.start, sec.end] và gộp các range liền kề
+        // Chưa bị loại trừ -> THÊM LOẠI TRỪ khúc [sec.start, sec.end] và gộp liền kề
         const combined = [...prev, { start: sec.start, end: sec.end }];
         combined.sort((a, b) => a.start - b.start);
         const merged: { start: number; end: number }[] = [];
@@ -1982,8 +2030,52 @@ export function CropModal({
         return merged;
       }
     });
-
   }, [sections, saveToHistory]);
+
+  const handleApplyThresholdToCurrentCuts = useCallback((newThreshold: number) => {
+    if (!session?.stitched_height) return;
+    saveToHistory();
+    const sortedCuts = normalizeCuts(cuts, session.stitched_height);
+    const pts = [0, ...sortedCuts, session.stitched_height];
+
+    // Giữ lại các range loại trừ hiện có mà người dùng đã loại trừ có chiều cao >= newThreshold
+    const preservedRanges = excludedRanges.filter((r) => (r.end - r.start) >= Math.max(newThreshold, 100));
+    const newRanges: { start: number; end: number }[] = [...preservedRanges];
+
+    if (newThreshold > 0) {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const s = pts[i];
+        const e = pts[i + 1];
+        if (e - s < newThreshold) {
+          if (!newRanges.some((r) => r.start <= s + 5 && r.end >= e - 5)) {
+            newRanges.push({ start: s, end: e });
+          }
+        }
+      }
+    }
+
+    newRanges.sort((a, b) => a.start - b.start);
+    const merged: { start: number; end: number }[] = [];
+    for (const r of newRanges) {
+      if (merged.length === 0) {
+        merged.push({ ...r });
+      } else {
+        const last = merged[merged.length - 1];
+        if (r.start <= last.end + 5) {
+          last.end = Math.max(last.end, r.end);
+        } else {
+          merged.push({ ...r });
+        }
+      }
+    }
+
+    setExcludedRanges(merged);
+    showToast.info(
+      newThreshold > 0
+        ? `Đã lọc: tự động đánh dấu loại bỏ các khúc < ${newThreshold}px.`
+        : "Đã xóa bộ lọc khúc ngắn (mọi khúc được mở lại)."
+    );
+  }, [session?.stitched_height, cuts, excludedRanges, saveToHistory]);
 
 
 
@@ -2079,11 +2171,11 @@ export function CropModal({
 
 
 
-  const showSpinner = busyState === "session" && !session;
+  const showSpinner = busyState === "session" && (!session || !session.downloaded_files?.length);
 
   const spinnerLabel = sessionId ? "Đang tải phiên..." : "Đang nhập ảnh từ thư mục...";
 
-  const showImportGate = !session && !sessionId && busyState === "idle";
+  const showImportGate = (!session || !session.downloaded_files?.length) && !sessionId && busyState === "idle";
 
   const isStandalone = presentation === "standalone";
 
@@ -2143,27 +2235,76 @@ export function CropModal({
 
         <div className="download-crop-shell download-crop-shell--crop download-crop-shell--dense">
 
-          <div className="download-crop-header download-crop-header--toolbar">
-
+          <div className="download-crop-header download-crop-header--toolbar" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
               <h2 id="crop-modal-title">Cắt ảnh</h2>
-
-              <button
-
-                type="button"
-
-                className="close-btn close-btn--compact"
-
-                onClick={requestClose}
-
-                aria-label="Đóng cửa sổ"
-
-              >
-
-                <X size={iconSize.md} weight={iconWeight.regular} />
-
-              </button>
-
+              {step === "crop" && session && (
+                <div 
+                  className="no-drag"
+                  style={{ 
+                    display: "flex", 
+                    alignItems: "center", 
+                    gap: "6px", 
+                    fontSize: "12px", 
+                    color: "var(--text-secondary)",
+                  }}
+                  title="Tự động loại bỏ các khúc ngắn hơn số px này (nhập 0 để tắt). Chuột phải vào ảnh để bật/tắt thủ công từng khúc."
+                >
+                  <span>Loại khúc &lt;</span>
+                  <input
+                    type="number"
+                    value={shortSectionThreshold}
+                    onChange={(e) => updateShortSectionThreshold(Number(e.target.value) || 0)}
+                    onBlur={() => handleApplyThresholdToCurrentCuts(shortSectionThreshold)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleApplyThresholdToCurrentCuts(shortSectionThreshold);
+                    }}
+                    min="0"
+                    max="3000"
+                    step="50"
+                    style={{
+                      width: "55px",
+                      padding: "2px 4px",
+                      fontSize: "12px",
+                      textAlign: "center",
+                      borderRadius: "4px",
+                      border: "1px solid var(--border-default)",
+                      background: "var(--bg-input, #1e1e24)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                  <span>px</span>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyThresholdToCurrentCuts(shortSectionThreshold)}
+                    title="Lọc lại các khúc cắt theo ngưỡng này"
+                    style={{
+                      padding: "2px 8px",
+                      fontSize: "11px",
+                      borderRadius: "4px",
+                      border: "1px solid var(--border-default)",
+                      background: "var(--bg-card)",
+                      color: "var(--text-primary)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Lọc
+                  </button>
+                  <span style={{ fontSize: "11px", color: "var(--text-muted)", marginLeft: "4px" }}>
+                    (Chuột phải trên ảnh để bật/tắt từng khúc)
+                  </span>
+                </div>
+              )}
             </div>
+            <button
+              type="button"
+              className="close-btn close-btn--compact"
+              onClick={requestClose}
+              aria-label="Đóng cửa sổ"
+            >
+              <X size={iconSize.md} weight={iconWeight.regular} />
+            </button>
+          </div>
 
 
 
@@ -2198,7 +2339,7 @@ export function CropModal({
 
 
           {/* Loading tiến trình quét nạp ảnh từ thư mục */}
-          {loadProgress && !session ? (
+          {loadProgress && (!session || !session.downloaded_files?.length) ? (
             <div className="download-crop-no-session-card" style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", padding: "40px", textAlign: "center", gap: "16px" }}>
               <Spinner size={32} />
               <h3 style={{ margin: 0, fontSize: "16px", color: "var(--text-primary)" }}>{loadProgress.message}</h3>
@@ -2207,7 +2348,7 @@ export function CropModal({
               </div>
               <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>{loadProgress.current} / {loadProgress.total} ảnh ({loadProgress.percent}%)</span>
             </div>
-          ) : (!session && (loadError || showImportGate)) ? (
+          ) : ((!session || !session.downloaded_files?.length) && (loadError || showImportGate)) ? (
             <div className="download-crop-no-session-card" style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", padding: "40px", textAlign: "center", gap: "16px" }}>
               <div style={{ fontSize: "36px" }}>✂️</div>
               <h3 style={{ margin: 0, fontSize: "18px", color: "var(--text-primary)" }}>Bắt đầu phiên cắt ảnh mới</h3>
@@ -2281,7 +2422,7 @@ export function CropModal({
             </div>
           ) : null}
 
-          {step === "crop" && session ? (
+          {step === "crop" && session && (session.downloaded_files?.length ?? 0) > 0 ? (
 
             <div className="download-crop-content download-crop-content--crop download-crop-content--fill">
 
@@ -2337,7 +2478,7 @@ export function CropModal({
                   type="button"
                   className={`crop-left-toolbar-btn ${autoScrollEnabled ? "is-active" : ""}`}
                   onClick={() => setAutoScrollEnabled((enabled) => !enabled)}
-                  title="Tự cuộn (nhấn Ctrl để bật/tắt)"
+                  title={`Tự cuộn [Ctrl]. Đang: ${autoScrollEnabled ? "BẬT" : "TẮT"} (${autoScrollSpeed} px/s)`}
                   aria-label="Tự cuộn"
                 >
                   ⇣
@@ -2345,37 +2486,17 @@ export function CropModal({
 
                 <button
                   type="button"
-                  className="crop-left-toolbar-btn"
-                  onClick={() => setAutoScrollSpeed((s) => clampAutoScrollSpeed(s + AUTO_SCROLL_SPEED_STEP))}
-                  title="Tăng tốc cuộn"
-                  aria-label="Tăng tốc cuộn"
+                  className="crop-left-toolbar-btn crop-left-toolbar-speed-btn"
+                  onClick={() => {
+                    const speeds = [40, 80, 120, 180, 250];
+                    const next = speeds.find((s) => s > autoScrollSpeed) ?? speeds[0];
+                    setAutoScrollSpeed(next);
+                  }}
+                  title={`Tốc độ cuộn: ${autoScrollSpeed} px/s (Nhấp để chuyển: 40 → 80 → 120 → 180 → 250)`}
+                  aria-label="Tốc độ cuộn"
                 >
-                  +
+                  <span style={{ fontSize: '9px', fontWeight: 'bold', fontFamily: 'monospace' }}>{autoScrollSpeed}</span>
                 </button>
-
-                <input
-                  className="crop-left-toolbar-number"
-                  type="number"
-                  min={AUTO_SCROLL_SPEED_MIN}
-                  max={AUTO_SCROLL_SPEED_MAX}
-                  step={AUTO_SCROLL_SPEED_STEP}
-                  value={autoScrollSpeed}
-                  onChange={(event) => setAutoScrollSpeed(clampAutoScrollSpeed(Number(event.currentTarget.value)))}
-                  title="Nhập tốc độ cuộn"
-                  aria-label="Nhập tốc độ cuộn"
-                />
-
-                <button
-                  type="button"
-                  className="crop-left-toolbar-btn"
-                  onClick={() => setAutoScrollSpeed((s) => clampAutoScrollSpeed(s - AUTO_SCROLL_SPEED_STEP))}
-                  title="Giảm tốc cuộn"
-                  aria-label="Giảm tốc cuộn"
-                >
-                  –
-                </button>
-
-                <span className="crop-left-toolbar-readout" style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 'bold' }}>px/s</span>
 
                 
 
@@ -2468,17 +2589,6 @@ export function CropModal({
                   style={{ color: "var(--accent, #f97316)" }}
                 >
                   {busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Robot weight={iconWeight.fill} size={18} />}
-                </button>
-
-                <button
-                  type="button"
-                  className="crop-left-toolbar-btn"
-                  onClick={handleAutoExcludeShortSections}
-                  disabled={busyState !== 'idle' || !session}
-                  title="Tự động loại bỏ các khúc < 600px và gộp vùng loại"
-                  aria-label="Lọc bỏ khúc < 600px"
-                >
-                  <Funnel weight={iconWeight.regular} size={18} />
                 </button>
 
                 <button
@@ -2786,6 +2896,9 @@ export function CropModal({
                   previewScale={previewScale}
                   autoRemoveWatermark={autoRemoveWatermark}
                   onToggleAutoRemoveWatermark={setAutoRemoveWatermark}
+                  shortSectionThreshold={shortSectionThreshold}
+                  onChangeShortSectionThreshold={updateShortSectionThreshold}
+                  onApplyShortSectionThreshold={handleApplyThresholdToCurrentCuts}
                 />
 
                 <div className="crop-right-controls">

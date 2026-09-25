@@ -2,6 +2,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
+use crate::models::RenderProfile;
+
 pub struct FrameSync;
 
 impl FrameSync {
@@ -55,6 +57,15 @@ impl FrameSync {
         format!("{:x}", hasher.finish())
     }
 
+    pub fn render_profile_hash(profile: &RenderProfile) -> String {
+        let mut hasher = DefaultHasher::new();
+        "v4_chunk_all_in_one".hash(&mut hasher);
+        serde_json::to_string(profile)
+            .unwrap_or_default()
+            .hash(&mut hasher);
+        format!("{:x}", hasher.finish())
+    }
+
     pub fn frame_sync_hash(
         text: &str,
         media_path: &Path,
@@ -82,7 +93,7 @@ impl FrameSync {
         render_hash: &str,
     ) -> String {
         let mut hasher = DefaultHasher::new();
-        "v2_single_pass_chunk_v1".hash(&mut hasher);
+        "v4_single_pass_chunk_all_effects".hash(&mut hasher);
         for h in frame_hashes {
             h.hash(&mut hasher);
         }
@@ -113,10 +124,12 @@ impl FrameSync {
         if !chunk_path.exists() || chunk_path.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
             return false;
         }
+        // Chunk chỉ hợp lệ khi manifest khớp CHÍNH XÁC hash hiện tại.
+        // Nới lỏng (chấp nhận manifest bất kỳ) sẽ tái dùng chunk cũ render từ
+        // bản engine trước đó (chưa có hiệu ứng single-pass) khiến video mới
+        // mất toàn bộ hiệu ứng anti-copyright dù profile đã bật.
         if let Ok(content) = std::fs::read_to_string(manifest_path) {
-            let trimmed = content.trim();
-            // ponytail: chấp nhận chunk hợp lệ đã render trên đĩa nếu manifest tồn tại
-            trimmed == expected_hash || !trimmed.is_empty()
+            content.trim() == expected_hash
         } else {
             false
         }

@@ -34,7 +34,8 @@ type Action =
   | { type: "patchBgm"; key: keyof RenderProfileBgm; value: any }
   | { type: "patchIntroOutro"; key: keyof RenderProfileIntroOutro; value: any }
   | { type: "patchDraftMode"; value: boolean }
-  | { type: "patchAntiCopyright"; key: keyof RenderProfileAntiCopyright; value: any };
+  | { type: "patchAntiCopyright"; key: keyof RenderProfileAntiCopyright; value: any }
+  | { type: "patchAntiCopyrightBatch"; patch: Partial<RenderProfileAntiCopyright> };
 
 function reducer(state: RenderProfile, action: Action): RenderProfile {
   switch (action.type) {
@@ -85,6 +86,11 @@ function reducer(state: RenderProfile, action: Action): RenderProfile {
         ...state,
         anti_copyright: { ...state.anti_copyright, [action.key]: action.value },
       };
+    case "patchAntiCopyrightBatch":
+      return {
+        ...state,
+        anti_copyright: { ...state.anti_copyright, ...action.patch },
+      };
     default:
       return state;
   }
@@ -132,6 +138,8 @@ export type RenderProfileStore = {
   setIntroOutroField: <K extends keyof RenderProfileIntroOutro>(key: K, value: RenderProfileIntroOutro[K]) => void;
   setDraftMode: (value: boolean) => void;
   setAntiCopyrightField: <K extends keyof RenderProfileAntiCopyright>(key: K, value: RenderProfileAntiCopyright[K]) => void;
+  patchAntiCopyrightBatch: (patch: Partial<RenderProfileAntiCopyright>) => void;
+  applyAntiCopyrightPreset: (preset: "gentle" | "medium" | "aggressive") => void;
 };
 
 export function useRenderProfileStore(): RenderProfileStore {
@@ -168,6 +176,65 @@ export function useRenderProfileStore(): RenderProfileStore {
       setDraftMode: (value: boolean) => dispatch({ type: "patchDraftMode", value }),
       setAntiCopyrightField: (key: keyof RenderProfileAntiCopyright, value: unknown) =>
         dispatch({ type: "patchAntiCopyright", key, value }),
+      patchAntiCopyrightBatch: (patch: Partial<RenderProfileAntiCopyright>) =>
+        dispatch({ type: "patchAntiCopyrightBatch", patch }),
+      applyAntiCopyrightPreset: (preset: "gentle" | "medium" | "aggressive") => {
+        if (preset === "gentle") {
+          dispatch({
+            type: "patchAntiCopyrightBatch",
+            patch: {
+              preset: "gentle",
+              grain_strength: 8,
+              crop_percent: 4,
+              color_shift: true,
+              hue_shift: false,
+              vignette: false,
+              micro_crop: true,
+              flip_horizontal: false,
+              running_text: "@maikastudio",
+              running_watermark: true,
+              running_opacity: 30,
+              watermark_motion: "jump",
+            },
+          });
+        } else if (preset === "medium") {
+          dispatch({
+            type: "patchAntiCopyrightBatch",
+            patch: {
+              preset: "medium",
+              grain_strength: 12,
+              crop_percent: 6,
+              color_shift: true,
+              hue_shift: true,
+              vignette: true,
+              micro_crop: true,
+              flip_horizontal: false,
+              running_text: "@maikastudio",
+              running_watermark: true,
+              running_opacity: 30,
+              watermark_motion: "jump",
+            },
+          });
+        } else if (preset === "aggressive") {
+          dispatch({
+            type: "patchAntiCopyrightBatch",
+            patch: {
+              preset: "aggressive",
+              grain_strength: 18,
+              crop_percent: 8,
+              color_shift: true,
+              hue_shift: true,
+              vignette: true,
+              micro_crop: true,
+              flip_horizontal: false,
+              running_text: "@maikastudio",
+              running_watermark: true,
+              running_opacity: 30,
+              watermark_motion: "jump",
+            },
+          });
+        }
+      },
     }),
     [],
   );

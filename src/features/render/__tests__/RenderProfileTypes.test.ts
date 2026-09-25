@@ -12,11 +12,31 @@ describe("createDefaultRenderProfile", () => {
     expect(p.animation.flip_horizontal).toBe(false);
     expect(p.background.mode).toBe("blur");
     expect(p.transition.type).toBe("fade");
-    expect(p.logo.enabled).toBe(false);
+    expect(p.logo.enabled).toBe(true);
+    expect(p.logo.file_path).toBe("builtin:isekai");
+    expect(p.logo.position).toBe("br");
     expect(p.output.resolution).toBe("720p");
     expect(p.aspect.ratio).toBe("16:9");
-    expect(p.anti_copyright.enabled).toBe(false);
-    expect(p.anti_copyright.grain_strength).toBe(8);
+    expect(p.anti_copyright.enabled).toBe(true);
+    expect(p.anti_copyright.preset).toBe("aggressive");
+    expect(p.anti_copyright.grain_strength).toBe(18);
+    expect(p.anti_copyright.crop_percent).toBe(8);
+    expect(p.anti_copyright.color_shift).toBe(true);
+    expect(p.anti_copyright.hue_shift).toBe(true);
+    expect(p.anti_copyright.vignette).toBe(true);
+    expect(p.anti_copyright.micro_crop).toBe(true);
+    expect(p.anti_copyright.flip_horizontal).toBe(true);
+    expect(p.anti_copyright.running_text).toBe("@maikastudio");
+    expect(p.anti_copyright.running_watermark).toBe(true);
+    expect(p.anti_copyright.running_opacity).toBe(30);
+    expect(p.anti_copyright.watermark_motion).toBe("jump");
+    expect(p.anti_copyright.overlay_border).toBe(true);
+    expect(p.anti_copyright.border_style).toBe("neon_flush");
+    expect(p.anti_copyright.overlay_video).toBe(true);
+    expect(p.anti_copyright.overlay_video_path).toBe("builtin:bubbles");
+    expect(p.anti_copyright.overlay_video_speed).toBe(1.2);
+    expect(p.anti_copyright.overlay_video_chromakey).toBe("#2BBF80");
+    expect(p.anti_copyright.overlay_video_opacity).toBe(100);
   });
 
   it("instances doc lap (deep clone)", () => {

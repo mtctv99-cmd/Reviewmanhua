@@ -9,7 +9,7 @@ use crate::tts::TtsService;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, Notify, Semaphore};
@@ -32,9 +32,11 @@ pub struct JobManager {
     settings_manager: Arc<SettingsManager>,
     project_manager: Arc<ProjectManager>,
     event_hub: Arc<EventHub>,
-    active_jobs: Mutex<Vec<Job>>,
+    active_jobs: Arc<Mutex<Vec<Job>>>,
     /// Cờ huỷ theo job_id — để các task đang chạy biết và dừng giữa chừng (cancel thật, không chỉ đổi status).
     cancel_flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Quản lý PID các tiến trình FFmpeg để huỷ lập tức
+    process_registry: Arc<crate::process_util::ProcessRegistry>,
 }
 
 impl JobManager {
@@ -54,8 +56,9 @@ impl JobManager {
             settings_manager,
             project_manager,
             event_hub,
-            active_jobs: Mutex::new(Vec::new()),
+            active_jobs: Arc::new(Mutex::new(Vec::new())),
             cancel_flags: Mutex::new(HashMap::new()),
+            process_registry: Arc::new(crate::process_util::ProcessRegistry::new()),
         }
     }
 
@@ -153,7 +156,33 @@ impl JobManager {
         if let Some(flag) = self.cancel_flags.lock().await.get(job_id) {
             flag.store(true, Ordering::SeqCst);
         }
+        // Diệt ngay lập tức các tiến trình con FFmpeg đang chạy của job này
+        self.process_registry.kill_job_processes(job_id);
         found
+    }
+
+    /// Hủy toàn bộ job và diệt tất cả tiến trình con đang chạy (gọi khi đóng ứng dụng)
+    pub async fn cancel_all_jobs(&self) {
+        {
+            let mut jobs = self.active_jobs.lock().await;
+            for job in jobs.iter_mut() {
+                if job.status == "running" {
+                    job.status = "cancelled".to_string();
+                    job.message = "Đã hủy tác vụ khi đóng ứng dụng".to_string();
+                }
+            }
+        }
+        {
+            let flags = self.cancel_flags.lock().await;
+            for flag in flags.values() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+        self.process_registry.kill_all();
+    }
+
+    pub fn get_process_registry(&self) -> Arc<crate::process_util::ProcessRegistry> {
+        self.process_registry.clone()
     }
 
     /// Lấy (hoặc tạo) cờ huỷ cho một job. Kết quả là Arc để clone vào từng task.
@@ -270,20 +299,12 @@ impl JobManager {
     ) -> Result<String> {
         let is_subjob = job_id_override.is_some();
         let job_id = job_id_override.unwrap_or_else(|| format!("job_{}", Uuid::new_v4().simple()));
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
 
-        let initial_job = Job {
-            id: job_id.clone(),
-            job_type: "pipeline.run-batch".to_string(),
-            status: "running".to_string(),
-            progress: 0.0,
-            message: "Bắt đầu AI pipeline...".to_string(),
-            created_at: now,
-            completed_at: None,
-        };
+        let initial_job = Job::new(
+            job_id.clone(),
+            "pipeline.run-batch".to_string(),
+            "Bắt đầu AI pipeline...".to_string(),
+        );
 
         {
             self.register_job_if_absent(initial_job).await;
@@ -346,7 +367,9 @@ impl JobManager {
             // Chỉ sinh lời dẫn cho frame còn thiếu khi không `force` (fill-missing).
             // Hỗ trợ "Continue/Review" và Resume: frame đã có text được giữ nguyên,
             // tránh tốn token và không ghi đè dữ liệu đã chốt.
-            // `continue_review` về mặt ngữ nghĩa = "chạy tiếp phần thiếu" => fill_missing.
+            // `continue_review` = "chạy tiếp phần thiếu" => fill_missing bỏ qua frame đã có text.
+            // frame_refs giữ index gốc; engine phải tách batch tại mọi gap để không kể frame
+            // rời rạc thành chuỗi liên tục.
             let fill_missing = !opts.force && opts.continue_review;
             let mut frame_refs: Vec<crate::narration_v2::types::FrameRef> =
                 Vec::with_capacity(scenes_slice.len());
@@ -585,7 +608,6 @@ impl JobManager {
             false,
             force_tts,
             None,
-            false,
         )
         .await
     }
@@ -601,7 +623,6 @@ impl JobManager {
         force_text: bool,
         force_tts: bool,
         start_frame_index: Option<usize>,
-        export_capcut: bool,
     ) -> Result<String> {
         let settings = self.settings_manager.get_settings();
 
@@ -611,22 +632,14 @@ impl JobManager {
         );
 
         let job_id = job_id_override.unwrap_or_else(|| format!("job_{}", Uuid::new_v4().simple()));
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
 
         {
             // Push nếu chưa tồn tại — render_full có thể đã đăng ký job này trước đó.
-            self.register_job_if_absent(Job {
-                id: job_id.clone(),
-                job_type: "render.full".to_string(),
-                status: "running".to_string(),
-                progress: 0.0,
-                message: "Chuẩn bị pipeline render video...".to_string(),
-                created_at: now,
-                completed_at: None,
-            })
+            self.register_job_if_absent(Job::new(
+                job_id.clone(),
+                "render.full".to_string(),
+                "Chuẩn bị pipeline render video...".to_string(),
+            ))
             .await;
         }
 
@@ -683,7 +696,9 @@ impl JobManager {
             return Err(anyhow::anyhow!(msg));
         }
 
-        const CHUNK_SIZE: usize = 10;
+        // Khởi động renderer sớm: chỉ cần 3 scene liên tiếp đã đủ tạo chunk đầu.
+        // Các scene còn lại vẫn được giữ đúng thứ tự trong pending.
+        const CHUNK_SIZE: usize = 3;
         let effective_fps = if profile.draft_mode {
             15
         } else if profile.output.fps > 0 {
@@ -691,16 +706,22 @@ impl JobManager {
         } else {
             project.settings.fps.max(1)
         };
-        let render_settings_hash = FrameSync::render_settings_hash(
-            profile.audio.frame_silence_seconds,
-            profile.animation.auto_zoom_enabled && !profile.draft_mode,
-            effective_fps,
-            profile.background.blur_luma,
-            profile.background.blur_chroma,
-            profile.animation.zoom_delta_max,
-            profile.animation.zoom_speed,
-            &profile.aspect.ratio,
-            profile.draft_mode,
+        let render_settings_hash = format!(
+            "{}:{}",
+            FrameSync::render_settings_hash(
+                profile.audio.frame_silence_seconds,
+                profile.animation.auto_zoom_enabled && !profile.draft_mode,
+                effective_fps,
+                profile.background.blur_luma,
+                profile.background.blur_chroma,
+                profile.animation.zoom_delta_max,
+                profile.animation.zoom_speed,
+                &profile.aspect.ratio,
+                profile.draft_mode,
+            ),
+            // Toàn bộ hiệu ứng đã nằm trong chunk, nên đổi bất kỳ thiết lập render nào
+            // cũng phải vô hiệu cache chunk cũ để không dùng nhầm video thiếu hiệu ứng.
+            FrameSync::render_profile_hash(&profile),
         );
         let bypass_cache = force_tts || force_text;
 
@@ -722,21 +743,36 @@ impl JobManager {
             let text_ctr = text_done_counter.clone();
             let tts_ctr = tts_done_counter.clone();
             let rnd_ctr = render_done_counter.clone();
+            let active_jobs_sync = self.active_jobs.clone();
             move |phase: &str, msg: String| {
                 let txt = text_ctr.load(Ordering::SeqCst);
                 let tts = tts_ctr.load(Ordering::SeqCst);
                 let rnd = rnd_ctr.load(Ordering::SeqCst);
-                let overall_pct = if export_capcut {
-                    ((txt as f32 / total_scenes as f32) * 40.0
-                        + (tts as f32 / total_scenes as f32) * 55.0)
-                        .min(95.0)
-                } else {
-                    ((txt as f32 / total_scenes as f32) * 15.0
-                        + (tts as f32 / total_scenes as f32) * 35.0
-                        + (rnd as f32 / total_scenes as f32) * 40.0)
-                        .min(90.0)
-                };
-                let current_completed = if export_capcut { tts.max(txt) } else { rnd };
+                let overall_pct = ((txt as f32 / total_scenes as f32) * 15.0
+                    + (tts as f32 / total_scenes as f32) * 35.0
+                    + (rnd as f32 / total_scenes as f32) * 40.0)
+                    .min(90.0);
+                let current_completed = rnd;
+
+                let detail_json = serde_json::json!({
+                    "phase": phase,
+                    "current": rnd.max(tts).max(txt),
+                    "current_frame": rnd.max(tts).max(txt),
+                    "total_frames": total_scenes,
+                    "completed": current_completed,
+                    "text_completed": txt,
+                    "tts_completed": tts,
+                    "render_completed": rnd,
+                    "message": msg,
+                });
+
+                if let Ok(mut jobs) = active_jobs_sync.try_lock() {
+                    if let Some(job) = jobs.iter_mut().find(|j| j.id == jid) {
+                        job.progress = overall_pct;
+                        job.message = msg.clone();
+                        job.progress_detail = Some(detail_json.clone());
+                    }
+                }
 
                 event_hub.emit(
                     "job.updated",
@@ -746,17 +782,7 @@ impl JobManager {
                         "status": "running",
                         "progress": overall_pct / 100.0,
                         "message": msg,
-                        "progress_detail": {
-                            "phase": phase,
-                            "current": rnd.max(tts).max(txt),
-                            "current_frame": rnd.max(tts).max(txt),
-                            "total_frames": total_scenes,
-                            "completed": current_completed,
-                            "text_completed": txt,
-                            "tts_completed": tts,
-                            "render_completed": rnd,
-                            "message": msg,
-                        }
+                        "progress_detail": detail_json,
                     }),
                 );
             }
@@ -1194,7 +1220,7 @@ impl JobManager {
                                             }
 
                                             let mut sc = scene;
-                                            sc.audio_path = Some(audio_file.to_str().unwrap().to_string());
+                                            sc.audio_path = Some(audio_file.to_string_lossy().to_string());
                                             let ffprobe = &settings_clone.system.hardware.ffprobe_bin;
                                             let dur = tts_service_clone.get_audio_duration(ffprobe, &audio_file).await
                                                 .map_err(|e| anyhow::anyhow!("Đọc thời lượng TTS khung {} thất bại: {}", idx + 1, e))?;
@@ -1246,175 +1272,14 @@ impl JobManager {
             })
         };
 
-        if export_capcut {
-            // Chờ Narration và TTS hoàn thành
-            match narration_task.await {
-                Ok(Ok(())) => {},
-                Ok(Err(e)) => {
-                    let msg = format!("Lỗi AI Narration: {}", e);
-                    log::error!("{}", msg);
-                    self.fail_job(&job_id, "render.full", &msg).await;
-                    return Err(anyhow::anyhow!(msg));
-                }
-                Err(e) => {
-                    let msg = format!("Narration task panic: {:?}", e);
-                    log::error!("{}", msg);
-                    self.fail_job(&job_id, "render.full", &msg).await;
-                    return Err(anyhow::anyhow!(msg));
-                }
-            }
-
-            match tts_task.await {
-                Ok(Ok(())) => {},
-                Ok(Err(e)) => {
-                    let msg = format!("Lỗi TTS: {}", e);
-                    log::error!("{}", msg);
-                    self.fail_job(&job_id, "render.full", &msg).await;
-                    return Err(anyhow::anyhow!(msg));
-                }
-                Err(e) => {
-                    let msg = format!("TTS task panic: {:?}", e);
-                    log::error!("{}", msg);
-                    self.fail_job(&job_id, "render.full", &msg).await;
-                    return Err(anyhow::anyhow!(msg));
-                }
-            }
-
-            if cancel_flag.load(Ordering::SeqCst) {
-                self.mark_job_cancelled(&job_id, "render.full").await;
-                return Ok(job_id);
-            }
-
-            let valid_scenes: Vec<Scene> = {
-                let scs = final_scenes_shared.lock().unwrap();
-                scs.clone()
-            };
-
-            // Tuyệt đối không fallback im lặng: xác minh mọi frame có lời dẫn đều phải có file audio hợp lệ
-            for (i, sc) in valid_scenes.iter().enumerate() {
-                if !sc.narration_text.trim().is_empty() {
-                    let has_valid_audio = sc
-                        .audio_path
-                        .as_deref()
-                        .map(|p| !p.trim().is_empty() && Path::new(p).is_file())
-                        .unwrap_or(false);
-                    if !has_valid_audio {
-                        let msg = format!(
-                            "Khung {} (scene {}) có lời dẫn nhưng thiếu file âm thanh TTS hợp lệ khi xuất CapCut",
-                            i + 1,
-                            sc.id
-                        );
-                        log::error!("{}", msg);
-                        self.fail_job(&job_id, "render.full", &msg).await;
-                        return Err(anyhow::anyhow!(msg));
-                    }
-                }
-            }
-
-            let audio_count = valid_scenes.iter().filter(|s| s.audio_path.is_some()).count();
-            log::info!("Đóng gói dự án CapCut: {}/{} scenes có audio", audio_count, valid_scenes.len());
-
-            // Lưu trạng thái text và audio_path mới vào project_manager
-            if let Some(mut cur_proj) = self.project_manager.get_current_project() {
-                if let Some(ch) = cur_proj.chapters.first_mut() {
-                    ch.scenes = valid_scenes.clone();
-                }
-                self.project_manager.update_current_project(cur_proj);
-                let _ = self.project_manager.save_project(None);
-            }
-
-            let (w, h) = if profile.aspect.ratio == "9:16" {
-                (1080u32, 1920u32)
-            } else {
-                (1920u32, 1080u32)
-            };
-
-            let capcut_scenes: Vec<crate::capcut_bridge::CapCutSceneInput> = valid_scenes
-                .into_iter()
-                .map(|sc| crate::capcut_bridge::CapCutSceneInput {
-                    image_path: sc.image_path,
-                    audio_path: sc.audio_path,
-                    narration_text: sc.narration_text,
-                    duration_sec: sc.duration_sec,
-                    zoom_center: Some(sc.zoom_center),
-                    base_zoom: Some(sc.base_zoom),
-                })
-                .collect();
-
-            let capcut_req = crate::capcut_bridge::CapCutExportRequest {
-                project_name: project.title.clone(),
-                scenes: capcut_scenes,
-                width: w,
-                height: h,
-                fps: if profile.output.fps > 0 { profile.output.fps as f32 } else { 30.0 },
-                include_subtitles: false,
-                enable_zoom: profile.animation.auto_zoom_enabled,
-                enable_blur: profile.background.mode == "blur" || profile.background.mode.is_empty(),
-                zoom_delta_max: profile.animation.zoom_delta_max,
-                zoom_speed: profile.animation.zoom_speed,
-                flip_horizontal: profile.animation.flip_horizontal,
-                logo: Some(crate::capcut_bridge::CapCutLogoConfig {
-                    enabled: profile.logo.enabled,
-                    file_path: profile.logo.file_path.clone(),
-                    position: profile.logo.position.clone(),
-                    max_width_pct: profile.logo.max_width_pct,
-                }),
-            };
-
-            match crate::capcut_bridge::export_draft(&capcut_req) {
-                Ok(capcut_res) => {
-                    {
-                        let mut jobs = self.active_jobs.lock().await;
-                        if let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) {
-                            job.status = "completed".to_string();
-                            job.progress = 100.0;
-                            job.completed_at = Some(
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap()
-                                    .as_secs(),
-                            );
-                        }
-                    }
-
-                    self.event_hub.emit(
-                        "job.updated",
-                        serde_json::json!({
-                            "id": job_id.clone(),
-                            "type": "render.full",
-                            "status": "completed",
-                            "progress": 1.0,
-                            "message": "Đã xuất xong dự án CapCut!",
-                            "progress_detail": {
-                                "phase": "completed",
-                                "current": total_scenes,
-                                "current_frame": total_scenes,
-                                "total_frames": total_scenes,
-                                "completed": total_scenes,
-                                "capcut_exported": true,
-                                "capcut_result": capcut_res,
-                            }
-                        }),
-                    );
-
-                    log::info!("Xuất dự án CapCut thành công: {:?}", capcut_res.draft_folder);
-                    return Ok(job_id);
-                }
-                Err(e) => {
-                    let msg = format!("Xuất dự án CapCut thất bại: {}", e);
-                    log::error!("{}", msg);
-                    self.fail_job(&job_id, "render.full", &msg).await;
-                    return Err(anyhow::anyhow!(msg));
-                }
-            }
-        }
+        let ffmpeg_canonical = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(&settings.system.hardware.ffmpeg_bin);
 
         // TASK 3: WORKER CHUNK RENDERER (Dynamic Single-pass Ken Burns qua FFmpeg)
         let render_chunks_task = {
             let cancel_flag = cancel_flag.clone();
             let render_engine = self.render_engine.clone();
             let proj_settings = project.settings.clone();
-            let ffmpeg = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(&settings.system.hardware.ffmpeg_bin);
+            let ffmpeg = ffmpeg_canonical.clone();
             let enc = encoder.clone();
             let prof = profile.clone();
             let extra = settings.system.hardware.extra_args.clone();
@@ -1427,16 +1292,35 @@ impl JobManager {
             let dynamic_queue = dynamic_queue.clone();
             let dynamic_notify = dynamic_notify.clone();
             let tts_done_signal = tts_done_signal.clone();
+            let p_reg = self.process_registry.clone();
+            let jid_chunks = job_id.clone();
 
             tokio::spawn(async move {
                 let mut rendered_chunks: Vec<(usize, PathBuf)> = Vec::new();
                 let mut current_chunk_idx = 0usize;
                 const MAX_CHUNK_FRAMES: usize = 30;
-                // Tự động tận dụng đa nhân CPU (giới hạn GPU encoder tối đa 3 để tránh tràn buffer driver QSV/NVENC)
+                // Tự tính mức song song theo số logical CPU và encoder thực tế.
+                // Raw RGB + bicubic vẫn ăn CPU, nên không đẩy vô hạn FFmpeg vào GPU:
+                // HW encoder: tối đa 3 job; CPU encoder: tối đa 4 job.
                 let num_cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
                 let is_hw = enc.contains("nvenc") || enc.contains("qsv") || enc.contains("amf");
                 let max_parallel = if is_hw { 3 } else { 4 };
-                let parallel = if total_scenes > 30 { (num_cpus / 4).clamp(2, max_parallel) } else { 1 };
+                let cpu_budget = if is_hw {
+                    // Chừa một nửa CPU cho decode/bicubic/rawvideo; dùng thêm slot
+                    // khi máy có đủ CPU để tránh GPU bị đói dữ liệu.
+                    (num_cpus / 2).max(2)
+                } else {
+                    (num_cpus / 2).max(1)
+                };
+                let parallel = if total_scenes >= 20 {
+                    cpu_budget.clamp(2, max_parallel)
+                } else {
+                    1
+                };
+                log::info!(
+                    "render worker tự điều chỉnh: cpu_logical={}, encoder={}, hw={}, parallel={}",
+                    num_cpus, enc, is_hw, parallel
+                );
                 let semaphore = Arc::new(Semaphore::new(parallel));
                 let mut join_set: JoinSet<Result<(usize, PathBuf, usize, String, PathBuf), anyhow::Error>> = JoinSet::new();
 
@@ -1506,6 +1390,13 @@ impl JobManager {
                         let scs = scenes_with_audio.clone();
 
                         let chunk_mp4_for_ret = chunk_mp4.clone();
+                        let c_flag = cancel_flag.clone();
+                        let p_reg_task = p_reg.clone();
+                        let j_id = jid_chunks.clone();
+                        let on_pid: Option<Arc<dyn Fn(u32) + Send + Sync>> = Some(Arc::new(move |pid| {
+                            p_reg_task.register(&j_id, pid);
+                        }));
+
                         join_set.spawn(async move {
                             let _permit = permit;
                             tokio::task::spawn_blocking(move || {
@@ -1518,6 +1409,8 @@ impl JobManager {
                                     &extra_cloned,
                                     &chunk_mp4_render,
                                     &root_cloned,
+                                    Some(c_flag.clone()),
+                                    on_pid.clone(),
                                 );
                                 if let Err(e) = render_res {
                                     if encoder_cloned != "libx264" {
@@ -1531,6 +1424,8 @@ impl JobManager {
                                             &[],
                                             &chunk_mp4_render,
                                             &root_cloned,
+                                            Some(c_flag.clone()),
+                                            on_pid.clone(),
                                         )?;
                                     } else {
                                         return Err(e);
@@ -1671,7 +1566,7 @@ impl JobManager {
         );
 
         let temp_concat_mp4 = output_dir.join("concat_raw.mp4");
-        let ffmpeg_bin_cloned = settings.system.hardware.ffmpeg_bin.clone();
+        let ffmpeg_bin_cloned = ffmpeg_canonical.clone();
         let temp_concat_mp4_render = temp_concat_mp4.clone();
         let engine_arc = self.render_engine.clone();
         let concat_res = tokio::task::spawn_blocking(move || {
@@ -1687,7 +1582,9 @@ impl JobManager {
             return Err(anyhow::anyhow!(err_msg));
         }
 
-        // 4+5. HẬU KỲ GỘP: BGM + Logo/Speed/Volume/Subtitle — 1 pass duy nhất (tránh double re-encode)
+        // 4. HOÀN TẤT NHANH: mọi hiệu ứng hình + tốc độ + âm lượng đã được encode
+        // trực tiếp trong từng chunk. Cuối pipeline chỉ stream-copy; BGM (nếu có)
+        // chỉ trộn audio và giữ nguyên video bằng `-c:v copy`.
         if cancel_flag.load(Ordering::SeqCst) {
             self.mark_job_cancelled(&job_id, "render.full").await;
             return Ok(job_id);
@@ -1698,10 +1595,10 @@ impl JobManager {
                 "id": job_id.clone(),
                 "type": "render.full",
                 "status": "running",
-                "progress": 0.96,
-                "message": "Đang xử lý hậu kỳ (Logo/BGM/âm lượng)...",
+                "progress": 0.98,
+                "message": "Đang hoàn tất video (stream-copy, không encode lại)...",
                 "progress_detail": {
-                    "phase": "post_processing",
+                    "phase": "finalize",
                     "current": total_scenes,
                     "current_frame": total_scenes,
                     "total_frames": total_scenes,
@@ -1709,39 +1606,53 @@ impl JobManager {
                 }
             }),
         );
+
+        let finalize_result = if !profile.bgm.file_path.trim().is_empty()
+            && PathBuf::from(&profile.bgm.file_path).exists()
         {
-            let ffmpeg_bin_cloned = settings.system.hardware.ffmpeg_bin.clone();
-            let concat_input = temp_concat_mp4.clone();
-            let final_mp4_cloned = final_mp4.clone();
-            let profile_cloned = profile.clone();
-            let out_w = project.settings.out_w;
-            let out_h = project.settings.out_h;
-            let engine_arc = self.render_engine.clone();
-            let post_res = tokio::task::spawn_blocking(move || {
-                engine_arc
-                    .apply_post_with_bgm(
-                        &ffmpeg_bin_cloned,
-                        &concat_input,
-                        &final_mp4_cloned,
-                        &profile_cloned,
-                        out_w,
-                        out_h,
-                    )
-                    .map_err(|e| format!("Lỗi hậu kỳ gộp (post+bgm): {}", e))
+            let engine = self.render_engine.clone();
+            let ffmpeg = ffmpeg_canonical.clone();
+            let input = temp_concat_mp4.clone();
+            let output = final_mp4.clone();
+            let bgm = PathBuf::from(&profile.bgm.file_path);
+            let volume = profile.bgm.volume;
+            let ducking = profile.bgm.ducking;
+            tokio::task::spawn_blocking(move || {
+                engine.add_bgm(&ffmpeg, &input, &bgm, volume, ducking, &output)
             })
             .await
-            .map_err(|e| anyhow::anyhow!("Task panic post: {:?}", e))?;
-            if let Err(err_msg) = post_res {
-                log::error!("{}", err_msg);
-                self.fail_job(&job_id, "render.full", &err_msg).await;
-                return Err(anyhow::anyhow!(err_msg));
+            .map_err(|e| anyhow::anyhow!("Task panic finalize BGM: {:?}", e))?
+        } else {
+            if final_mp4.exists() {
+                let _ = std::fs::remove_file(&final_mp4);
             }
+            if std::fs::rename(&temp_concat_mp4, &final_mp4).is_err() {
+                std::fs::copy(&temp_concat_mp4, &final_mp4)
+                    .map(|_| ())
+                    .map_err(anyhow::Error::from)
+            } else {
+                Ok(())
+            }
+        };
+
+        if let Err(e) = finalize_result {
+            let err_msg = format!("Không thể hoàn tất video: {}", e);
+            self.fail_job(&job_id, "render.full", &err_msg).await;
+            return Err(anyhow::anyhow!(err_msg));
         }
 
         // Dọn dẹp file trung gian sau khi thành công (blocking I/O -> spawn_blocking)
         {
             let output_dir_clone = output_dir.clone();
+            let final_mp4_check = final_mp4.clone();
             let _ = tokio::task::spawn_blocking(move || {
+                // CHỈ xóa concat_raw.mp4 KHI final_mp4 ĐÃ TỒN TẠI VÀ CÓ DUNG LƯỢNG HỢP LỆ (> 10KB)!
+                let final_ok = if let Ok(meta) = std::fs::metadata(&final_mp4_check) {
+                    meta.len() > 10240
+                } else {
+                    false
+                };
+
                 if let Ok(entries) = std::fs::read_dir(&output_dir_clone) {
                     for entry in entries.flatten() {
                         let name = entry.file_name().to_string_lossy().to_string();
@@ -1753,9 +1664,12 @@ impl JobManager {
                         }
                     }
                 }
-                let _ = std::fs::remove_file(output_dir_clone.join("concat_raw.mp4"));
+                if final_ok {
+                    let _ = std::fs::remove_file(output_dir_clone.join("concat_raw.mp4"));
+                }
                 let _ = std::fs::remove_file(output_dir_clone.join("with_bgm.mp4"));
                 let _ = std::fs::remove_file(output_dir_clone.join("concat_list.txt"));
+                let _ = std::fs::remove_file(final_mp4_check.with_extension("post_tmp.mp4"));
             })
             .await;
             log::info!("render.full: đã dọn dẹp audio TTS và video segment tạm sau khi hoàn tất render.");
@@ -1778,6 +1692,10 @@ impl JobManager {
                         .unwrap()
                         .as_secs(),
                 );
+                job.result = Some(serde_json::json!({
+                    "output_path": final_mp4.to_string_lossy(),
+                    "absolute_path": final_mp4.to_string_lossy(),
+                }));
             }
         }
 
@@ -1808,7 +1726,7 @@ impl JobManager {
     ) -> Result<String> {
         let jid = job_id.unwrap_or_else(|| format!("job_{}", Uuid::new_v4().simple()));
         let settings = self.settings_manager.get_settings();
-        let ffmpeg_bin = &settings.system.hardware.ffmpeg_bin;
+        let ffmpeg_bin = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(&settings.system.hardware.ffmpeg_bin);
 
         let paths: Vec<PathBuf> = input_files.into_iter().map(PathBuf::from).collect();
         let out_path = PathBuf::from(output_file);

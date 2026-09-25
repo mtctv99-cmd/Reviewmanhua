@@ -176,15 +176,17 @@ pub fn resolve_tiers(
     }
 
     // Đảm bảo luôn có 1 target primary fallback ở cuối chuỗi nếu chưa có
-    push_target(
-        TierTarget {
-            label: format!("fallback/{}", fallback_model),
-            base_url: active_base_url,
-            api_key: active_api_key,
-            model: fallback_model.to_string(),
-        },
-        &mut targets,
-    );
+    if targets.is_empty() {
+        push_target(
+            TierTarget {
+                label: format!("fallback/{}", fallback_model),
+                base_url: active_base_url,
+                api_key: active_api_key,
+                model: fallback_model.to_string(),
+            },
+            &mut targets,
+        );
+    }
 
     targets
 }

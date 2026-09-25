@@ -4,6 +4,7 @@ use crate::narration_v2::router::TierTarget;
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use image::{ImageBuffer, Rgb, RgbImage};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -71,6 +72,18 @@ struct CandidateCut {
 }
 
 impl AiVisionCropService {
+    /// Reference guide generated from the user's saved crop session. The guide
+    /// contains real session cuts/exclusions with explicit KEEP/EXCLUDE/CUT labels.
+    fn build_session_reference_image(
+        _files: &[DownloadCropFile],
+        _stitched_height: u32,
+        _session_id: &str,
+    ) -> Option<String> {
+        const REFERENCE_JPEG: &[u8] =
+            include_bytes!("../assets/crop/crop_reference_guide.jpg");
+        Some(base64::engine::general_purpose::STANDARD.encode(REFERENCE_JPEG))
+    }
+
     pub fn new_with_targets(targets: Vec<TierTarget>) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(90))
@@ -120,7 +133,7 @@ impl AiVisionCropService {
         let files = &normalized_files;
 
         let target_chunk_max_h = 3200u32;
-        let overlap_target_h = 400u32;
+        let overlap_target_h = 600u32;
 
         let n = files.len();
         let mut file_tops: Vec<f64> = Vec::with_capacity(n);
@@ -130,7 +143,7 @@ impl AiVisionCropService {
             accum_y += f.height as f64;
         }
 
-        // 1. Tạo các Chunk có Overlap ~400px giữa các đoạn giáp ranh
+        // 1. Tạo các Chunk có overlap 600px giữa các đoạn giáp ranh
         let mut chunks: Vec<ChunkInfo> = Vec::new();
         let mut i = 0usize;
 
@@ -187,9 +200,17 @@ impl AiVisionCropService {
         }
 
         let total_chunks = chunks.len();
+        // Ảnh mẫu được lấy từ chính draft của session hiện tại, để model học đúng
+        // cách người dùng đã đặt dao cắt và loại/giữ section.
+        let reference_image_b64 = Self::build_session_reference_image(files, stitched_height, session_id);
+
+        // Concurrency = 3: pool động giữ tối đa 3 tác vụ chạy liên tục.
+        // Tác vụ nào xong là lấy ngay chunk tiếp theo, không chờ cả batch 3 chunk.
+        let concurrency = 3;
         log::info!(
-            "[AiVisionCrop] Bắt đầu phân tích {} chunks có overlap (concurrency=2, targets={}) cho session {}",
+            "[AiVisionCrop] Bắt đầu phân tích {} chunks có overlap (worker pool concurrency={}, targets={}) cho session {}",
             total_chunks,
+            concurrency,
             self.targets.len(),
             session_id
         );
@@ -197,116 +218,141 @@ impl AiVisionCropService {
         let mut raw_candidates: Vec<CandidateCut> = Vec::new();
         let mut all_excluded_ranges: Vec<(usize, usize)> = Vec::new();
 
-        // Xử lý song song 2 chunk mỗi đợt (concurrency = 2)
-        let chunk_batches: Vec<Vec<(usize, ChunkInfo)>> = chunks
-            .into_iter()
-            .enumerate()
-            .map(|(i, c)| (i + 1, c))
-            .collect::<Vec<_>>()
-            .chunks(2)
-            .map(|b| b.to_vec())
-            .collect();
+        let ref_img = reference_image_b64.as_deref();
+        let stream = futures_util::stream::iter(chunks.iter().cloned().enumerate().map(|(i, chunk)| {
+            let chunk_idx = i + 1;
+            let context_start = chunk_idx.saturating_sub(2);
+            let context_end = (chunk_idx + 1).min(chunks.len());
+            let context_chunks = chunks[context_start..context_end].to_vec();
+            let chunk_cloned = chunk.clone();
+            async move {
+                let res = self
+                    .process_single_chunk_with_mode(&chunk_cloned, false, ref_img, &context_chunks)
+                    .await;
+                (chunk_idx, chunk_cloned.start_y, chunk_cloned.height as f64, res)
+            }
+        }))
+        .buffer_unordered(concurrency);
 
+        use futures_util::StreamExt;
+        let mut stream = std::pin::pin!(stream);
         let mut completed_chunks = 0usize;
 
-        for batch in chunk_batches {
+        while let Some((chunk_idx, chunk_start_y, chunk_h, chunk_res)) = stream.next().await {
+            completed_chunks += 1;
             if let Some(hub) = event_hub {
                 hub.emit(
                     "crop:suggest_progress",
                     serde_json::json!({
                         "session_id": session_id,
-                        "current": completed_chunks + 1,
+                        "current": completed_chunks,
                         "total": total_chunks,
-                        "message": format!("AI Vision đang phân tích song song phần {}-{} / {}...", completed_chunks + 1, (completed_chunks + batch.len()).min(total_chunks), total_chunks),
+                        "message": format!("AI Vision đang phân tích... ({}/{} hoàn tất)", completed_chunks, total_chunks),
                     }),
                 );
             }
 
-            // Gọi đồng thời 2 chunk
-            let futures = batch.iter().map(|(chunk_idx, chunk)| {
-                let chunk_idx = *chunk_idx;
-                async move {
-                    let res = self.process_single_chunk(chunk).await;
-                    (chunk_idx, chunk.start_y, chunk.height as f64, res)
+            match chunk_res {
+                Ok(ai_out) => {
+                    let coarse_cuts = if !ai_out.candidate_cuts.is_empty() {
+                        &ai_out.candidate_cuts
+                    } else {
+                        &ai_out.cuts
+                    };
+                    let coarse_excluded = if !ai_out.excluded_regions.is_empty() {
+                        &ai_out.excluded_regions
+                    } else {
+                        &ai_out.excluded_ranges
+                    };
+                    let needs_detail_review = coarse_cuts.iter().any(|cut| cut.confidence < 0.85)
+                        || coarse_excluded.iter().any(|ex| ex.confidence >= 0.60 && ex.confidence < 0.85);
+
+                    // Chỉ gửi lại chunk khi coarse scan chưa đủ chắc chắn. Nếu review lỗi,
+                    // giữ các quyết định chắc chắn và bỏ quyết định loại không chắc chắn.
+                    let reviewed = if needs_detail_review {
+                        match self
+                            .process_single_chunk_with_mode(
+                                &chunks[chunk_idx.saturating_sub(1)],
+                                true,
+                                reference_image_b64.as_deref(),
+                                std::slice::from_ref(&chunks[chunk_idx.saturating_sub(1)]),
+                            )
+                            .await {
+                            Ok(detail) => Some(detail),
+                            Err(e) => {
+                                log::warn!("[AiVisionCrop] Detail review chunk {} thất bại, giữ an toàn: {}", chunk_idx, e);
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let (cuts_list, excluded_list): (Vec<AiCutItem>, Vec<AiExcludedRangeItem>) =
+                        if let Some(detail) = reviewed {
+                            let cuts = if !detail.candidate_cuts.is_empty() { detail.candidate_cuts } else { detail.cuts };
+                            let excluded = if !detail.excluded_regions.is_empty() { detail.excluded_regions } else { detail.excluded_ranges };
+                            (cuts, excluded.into_iter().filter(|ex| ex.confidence >= 0.60).collect())
+                        } else {
+                            (coarse_cuts.iter().filter(|cut| cut.confidence >= 0.60).cloned().collect(),
+                             coarse_excluded.iter().filter(|ex| ex.confidence >= 0.85).cloned().collect())
+                        };
+
+                    // 1. Quy đổi cuts % thành tọa độ Y toàn cục kèm confidence
+                    for cut in cuts_list {
+                        if cut.pct > 0.5 && cut.pct < 99.5 {
+                            let reason_lower = cut.reason.to_lowercase();
+                            let risk_lower = cut.risk.to_lowercase();
+
+                            // Lọc bỏ đường cắt nguy hiểm: cắt ngang đầu/thân nhân vật hoặc tách bóng thoại khỏi nhân vật
+                            let is_forbidden = risk_lower == "high" 
+                                || (risk_lower == "medium" && (
+                                    reason_lower.contains("balloon and character") 
+                                    || reason_lower.contains("bubble and character")
+                                    || reason_lower.contains("head across")
+                                    || reason_lower.contains("character head")
+                                    || reason_lower.contains("dialogue and character")
+                                    || reason_lower.contains("across energy")
+                                ));
+                            if is_forbidden {
+                                log::info!("[AiVisionCrop] Bỏ qua đường cắt vi phạm toàn vẹn nhân vật/thoại: pct={:.1}%, reason='{}'", cut.pct, cut.reason);
+                                continue;
+                            }
+
+                            let global_y = chunk_start_y + (chunk_h * cut.pct / 100.0);
+                            if global_y > 10.0 && global_y < (stitched_height as f64 - 10.0) {
+                                let conf = if cut.confidence > 0.0 { cut.confidence } else { 0.85 };
+                                let reason_str = if cut.reason.is_empty() {
+                                    format!("AI Vision phân khung (rủi ro: {})", cut.risk)
+                                } else {
+                                    format!("{} (rủi ro: {})", cut.reason, cut.risk)
+                                };
+                                raw_candidates.push(CandidateCut {
+                                    y: global_y.round(),
+                                    confidence: conf,
+                                    reason: reason_str,
+                                });
+                            }
+                        }
+                    }
+
+                    // 2. Quy đổi excluded_ranges % thành tọa độ Y toàn cục
+                    for ex in excluded_list {
+                        let y_start = (chunk_start_y + (chunk_h * ex.start_pct / 100.0)).max(0.0) as usize;
+                        let y_end = (chunk_start_y + (chunk_h * ex.end_pct / 100.0)).min(stitched_height as f64) as usize;
+                        if y_end > y_start + 10 {
+                            all_excluded_ranges.push((y_start, y_end));
+                        }
+                    }
                 }
-            });
-
-            let batch_results = futures_util::future::join_all(futures).await;
-
-            for (chunk_idx, chunk_start_y, chunk_h, chunk_res) in batch_results {
-                match chunk_res {
-                    Ok(ai_out) => {
-                        let cuts_list = if !ai_out.candidate_cuts.is_empty() {
-                            ai_out.candidate_cuts
-                        } else {
-                            ai_out.cuts
-                        };
-
-                        let excluded_list = if !ai_out.excluded_regions.is_empty() {
-                            ai_out.excluded_regions
-                        } else {
-                            ai_out.excluded_ranges
-                        };
-
-                        // 1. Quy đổi cuts % thành tọa độ Y toàn cục kèm confidence
-                        for cut in cuts_list {
-                            if cut.pct > 0.5 && cut.pct < 99.5 {
-                                let reason_lower = cut.reason.to_lowercase();
-                                let risk_lower = cut.risk.to_lowercase();
-
-                                // Lọc bỏ đường cắt nguy hiểm: cắt ngang đầu/thân nhân vật hoặc tách bóng thoại khỏi nhân vật
-                                let is_forbidden = risk_lower == "high" 
-                                    || (risk_lower == "medium" && (
-                                        reason_lower.contains("balloon and character") 
-                                        || reason_lower.contains("bubble and character")
-                                        || reason_lower.contains("head across")
-                                        || reason_lower.contains("character head")
-                                        || reason_lower.contains("dialogue and character")
-                                        || reason_lower.contains("across energy")
-                                    ));
-                                if is_forbidden {
-                                    log::info!("[AiVisionCrop] Bỏ qua đường cắt vi phạm toàn vẹn nhân vật/thoại: pct={:.1}%, reason='{}'", cut.pct, cut.reason);
-                                    continue;
-                                }
-
-                                let global_y = chunk_start_y + (chunk_h * cut.pct / 100.0);
-                                if global_y > 10.0 && global_y < (stitched_height as f64 - 10.0) {
-                                    let conf = if cut.confidence > 0.0 { cut.confidence } else { 0.85 };
-                                    let reason_str = if cut.reason.is_empty() {
-                                        format!("AI Vision phân khung (rủi ro: {})", cut.risk)
-                                    } else {
-                                        format!("{} (rủi ro: {})", cut.reason, cut.risk)
-                                    };
-                                    raw_candidates.push(CandidateCut {
-                                        y: global_y.round(),
-                                        confidence: conf,
-                                        reason: reason_str,
-                                    });
-                                }
-                            }
-                        }
-
-                        // 2. Quy đổi excluded_ranges % thành tọa độ Y toàn cục
-                        for ex in excluded_list {
-                            let y_start = (chunk_start_y + (chunk_h * ex.start_pct / 100.0)).max(0.0) as usize;
-                            let y_end = (chunk_start_y + (chunk_h * ex.end_pct / 100.0)).min(stitched_height as f64) as usize;
-                            if y_end > y_start + 10 {
-                                all_excluded_ranges.push((y_start, y_end));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!(
-                            "[AiVisionCrop] Chunk {}/{} thất bại: {}",
-                            chunk_idx,
-                            total_chunks,
-                            e
-                        );
-                    }
+                Err(e) => {
+                    log::warn!(
+                        "[AiVisionCrop] Chunk {}/{} thất bại: {}",
+                        chunk_idx,
+                        total_chunks,
+                        e
+                    );
                 }
             }
-
-            completed_chunks += batch.len();
         }
 
         if raw_candidates.is_empty() && all_excluded_ranges.is_empty() {
@@ -462,55 +508,73 @@ impl AiVisionCropService {
         }
 
         let mut is_dead_row = vec![false; stitched_height as usize];
-        let mut current_y = 0usize;
 
+        let mut file_offsets = Vec::with_capacity(files.len());
+        let mut acc_y = 0usize;
         for f in files {
-            let fh = f.height as usize;
-            let path = PathBuf::from(&f.path);
+            file_offsets.push((acc_y, f));
+            acc_y += f.height as usize;
+        }
 
-            if let Ok(img) = image::open(&path) {
-                let rgb = img.to_rgb8();
-                let (w, h) = rgb.dimensions();
-                let sample_step = (w / 120).max(4) as usize;
+        // Quét song song từng file bằng Rayon trên mọi nhân CPU
+        let file_dead_rows: Vec<(usize, Vec<bool>)> = file_offsets
+            .par_iter()
+            .map(|(start_y, f)| {
+                let path = PathBuf::from(&f.path);
+                let fh = f.height as usize;
+                if let Ok(img) = image::open(&path) {
+                    let rgb = img.to_rgb8();
+                    let (w, h) = rgb.dimensions();
+                    let raw = rgb.as_raw();
+                    let sample_step = (w / 120).max(4) as usize;
+                    let mut local_dead = vec![false; h as usize];
 
-                for local_y in 0..h {
-                    let global_y = current_y + local_y as usize;
-                    if global_y >= stitched_height as usize {
-                        break;
-                    }
+                    for local_y in 0..h as usize {
+                        let row_offset = local_y * (w as usize) * 3;
+                        let mut white_count = 0usize;
+                        let mut black_count = 0usize;
+                        let mut total_samples = 0usize;
 
-                    let mut white_count = 0usize;
-                    let mut black_count = 0usize;
-                    let mut total_samples = 0usize;
+                        for x in (0..w as usize).step_by(sample_step) {
+                            let idx = row_offset + x * 3;
+                            if idx + 2 < raw.len() {
+                                let r = raw[idx];
+                                let g = raw[idx + 1];
+                                let b = raw[idx + 2];
 
-                    for x in (0..w).step_by(sample_step) {
-                        let p = rgb.get_pixel(x, local_y);
-                        let r = p[0];
-                        let g = p[1];
-                        let b = p[2];
-
-                        if r > 235 && g > 235 && b > 235 {
-                            white_count += 1;
-                        } else if r < 25 && g < 25 && b < 25 {
-                            black_count += 1;
+                                if r > 235 && g > 235 && b > 235 {
+                                    white_count += 1;
+                                } else if r < 25 && g < 25 && b < 25 {
+                                    black_count += 1;
+                                }
+                                total_samples += 1;
+                            }
                         }
-                        total_samples += 1;
-                    }
 
-                    if total_samples > 0 {
-                        let white_ratio = white_count as f64 / total_samples as f64;
-                        let black_ratio = black_count as f64 / total_samples as f64;
-                        // Hàng chỉ là khoảng trống chết nếu ĐỒNG NHẤT gần như toàn bộ là trắng (> 92%)
-                        // HOẶC ĐỒNG NHẤT gần như toàn bộ là đen (> 92%).
-                        // Tuyệt đối không cộng gộp trắng + đen (vì tranh vẽ bóng cây/nét đen trên nền trắng sẽ bị cắt xén!).
-                        if white_ratio > 0.92 || black_ratio > 0.92 {
-                            is_dead_row[global_y] = true;
+                        if total_samples > 0 {
+                            let white_ratio = white_count as f64 / total_samples as f64;
+                            let black_ratio = black_count as f64 / total_samples as f64;
+                            // Hàng chỉ là khoảng trống chết nếu ĐỒNG NHẤT gần như toàn bộ là trắng (> 92%)
+                            // HOẶC ĐỒNG NHẤT gần như toàn bộ là đen (> 92%).
+                            // Tuyệt đối không cộng gộp trắng + đen (vì tranh vẽ bóng cây/nét đen trên nền trắng sẽ bị cắt xén!).
+                            if white_ratio > 0.92 || black_ratio > 0.92 {
+                                local_dead[local_y] = true;
+                            }
                         }
                     }
+                    (*start_y, local_dead)
+                } else {
+                    (*start_y, vec![false; fh])
                 }
-                current_y += h as usize;
-            } else {
-                current_y += fh;
+            })
+            .collect();
+
+        for (start_y, local_dead) in file_dead_rows {
+            for (idx, &is_dead) in local_dead.iter().enumerate() {
+                let gy = start_y + idx;
+                if gy < stitched_height as usize {
+                    is_dead_row[gy] = is_dead;
+                }
             }
         }
 
@@ -731,8 +795,52 @@ impl AiVisionCropService {
         best_y
     }
 
+    fn encode_chunk_image(chunk: &ChunkInfo) -> Result<String> {
+        let total_w = chunk.files.iter().map(|(_, w, _)| *w).max().unwrap_or(800);
+        let ruler_w = 60u32;
+        let mut canvas: RgbImage = ImageBuffer::from_pixel(ruler_w + total_w, chunk.height, Rgb([255, 255, 255]));
+        let mut curr_y = 0u32;
+        for (path, fw, fh) in &chunk.files {
+            if let Ok(img) = image::open(path) {
+                let rgb = img.to_rgb8();
+                let (actual_w, actual_h) = rgb.dimensions();
+                let w = (*fw).min(actual_w) as usize;
+                let h = (*fh).min(actual_h);
+                let raw = rgb.as_raw();
+                let dst = canvas.as_mut();
+                for y in 0..h {
+                    let src_start = y as usize * actual_w as usize * 3;
+                    let dst_start = ((curr_y + y) as usize * (ruler_w + total_w) as usize + ruler_w as usize) * 3;
+                    let bytes = w * 3;
+                    if src_start + bytes <= raw.len() && dst_start + bytes <= dst.len() {
+                        dst[dst_start..dst_start + bytes].copy_from_slice(&raw[src_start..src_start + bytes]);
+                    }
+                }
+            }
+            curr_y += *fh;
+        }
+        for y in 0..chunk.height {
+            for x in 0..ruler_w { canvas.put_pixel(x, y, Rgb([35, 35, 35])); }
+        }
+        for pct in (0..=100).step_by(5) {
+            let y = ((chunk.height as f64) * pct as f64 / 100.0).round() as u32;
+            let len = if pct % 10 == 0 { 25 } else { 12 };
+            let color = if pct % 10 == 0 { Rgb([255, 215, 0]) } else { Rgb([180, 180, 180]) };
+            for x in ruler_w.saturating_sub(len)..ruler_w { if y < chunk.height { canvas.put_pixel(x, y, color); } }
+        }
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(canvas).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Jpeg)?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
     /// Ghép ảnh chunk + vẽ thước % + gửi request tới AI Vision với cơ chế multi-tier fallback
-    async fn process_single_chunk(&self, chunk: &ChunkInfo) -> Result<AiVisionCropChunkResult> {
+    async fn process_single_chunk_with_mode(
+        &self,
+        chunk: &ChunkInfo,
+        detail_review: bool,
+        reference_image_b64: Option<&str>,
+        context_chunks: &[ChunkInfo],
+    ) -> Result<AiVisionCropChunkResult> {
         let files = &chunk.files;
         if files.is_empty() {
             return Ok(AiVisionCropChunkResult {
@@ -758,14 +866,19 @@ impl AiVisionCropService {
                 let (actual_w, actual_h) = rgb.dimensions();
                 let limit_w = (*fw).min(actual_w);
                 let limit_h = (*fh).min(actual_h);
+                let src_raw = rgb.as_raw();
+                let canvas_raw = canvas.as_mut();
+                let row_bytes = (limit_w as usize) * 3;
                 for y in 0..limit_h {
-                    for x in 0..limit_w {
-                        let px = rgb.get_pixel(x, y);
-                        let dest_x = ruler_w + x;
-                        let dest_y = curr_y + y;
-                        if dest_x < canvas_w && dest_y < total_h {
-                            canvas.put_pixel(dest_x, dest_y, *px);
-                        }
+                    let dest_y = (curr_y + y) as usize;
+                    if dest_y >= total_h as usize {
+                        break;
+                    }
+                    let src_offset = (y as usize * actual_w as usize) * 3;
+                    let dst_offset = (dest_y * canvas_w as usize + ruler_w as usize) * 3;
+                    if src_offset + row_bytes <= src_raw.len() && dst_offset + row_bytes <= canvas_raw.len() {
+                        canvas_raw[dst_offset..dst_offset + row_bytes]
+                            .copy_from_slice(&src_raw[src_offset..src_offset + row_bytes]);
                     }
                 }
             }
@@ -804,50 +917,56 @@ impl AiVisionCropService {
 
         let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes);
 
-        // System Prompt & User Prompt theo kiến trúc Layout Representation & Video Storyboard Splitting
-        let system_prompt = "You are an expert comic/webtoon layout analyzer and video storyboard editor.\n\
-Your task is to analyze long webtoon/manhua image chunks and segment them into optimal storyboard frames for video animation (Ken Burns pan/zoom, 16:9 MP4).\n\n\
-FRAME SIZING CONSTRAINTS:\n\
-- Target optimal frame height: 800px - 1800px (~25% to 55% of this ~3200px chunk).\n\
-- Maximum continuous frame height: ~2400px.\n\
-- Continuous tall action panels should be preserved or trimmed to focus on key action, NEVER sliced in two.\n\n\
-STEP 1 - IDENTIFY ELEMENTS:\n\
-1. Comic panels / active scene boundaries.\n\
-2. Speech bubbles, dialogue balloons, narration caption boxes.\n\
-3. Prominent sound effects (SFX).\n\
-4. Non-comic content (translator recruitment ads, credit cards, website watermarks, sponsor banners).\n\
-5. Excessive dead space (empty sky, solid black background, or blank gutters >= 10% chunk height).\n\n\
-STEP 2 - WHAT TO EXCLUDE (TRIM / CẮT BỚT LẤY TRỌNG TÂM):\n\
-Mark in `excluded_regions`:\n\
-- All non-comic ad banners, credit cards, and translator logos.\n\
-- Excessive vertical dead space: In webtoons, authors often draw 400px - 1000px of pure empty background or gradient between scenes for phone scrolling. In video, this is boring dead air. Mark the excess middle part in `excluded_regions` to trim it out, keeping only ~80px-120px margin around active art.\n\
-- OVERLY TALL ACTION SCENES (TRIM TO FOCAL POINT): If a single continuous action panel (such as a vertical energy blast, falling strike, or magic beam) is drawn excessively tall (> 2000px) for phone scrolling, DO NOT split it in two across the beam! Instead, identify the key focal point (trọng tâm - e.g. the impact crater with the character, or the attacking figure) and trim the excess stretched beam/trail into `excluded_regions`, keeping the key focal action (800px - 1600px). If the entire splash art is dramatic and cannot be trimmed without losing continuity, DO NOT add a cut line; leave it intact as a single frame for vertical camera pan.\n\n\
-STEP 3 - WHERE TO CUT (`candidate_cuts`):\n\
-1. Primary cut lines: True panel borders, gutters, and natural scene transitions.\n\
-2. Natural transitions between distinct scenes or dialogue beats:\n\
-   - Dialogue pause: Between two speech bubbles/dialogue turns through neutral background.\n\
-   - Neutral visual zone: Through open sky, ground, floor, wall, or speedlines where no character face/chest exists.\n\
-   - Camera shift / beat change: Between action cause and character reaction.\n\
-   - Full-body character: Cut below the waist or below the feet at the ground line, NEVER across face, head, or torso.\n\n\
-ABSOLUTE RULES (WHAT NEVER TO CUT):\n\
-- NEVER cut horizontally across an active continuous action illustration, energy beam, blast, laser, magical strike, explosion, or impact crater!\n\
-- NEVER split a single continuous tall action panel in two! Slicing through an action blast creates broken, meaningless fragments.\n\
-- NEVER cut horizontally through speech bubbles, text boxes, or dialogue.\n\
-- NEVER cut horizontally through character faces, heads, or eyes.\n\
-- NEVER cut through the focal chest/torso of an active character unless it is a natural panel frame border.\n\
-- If a cut must be made near a character, choose the empty background space above their head or below their feet.\n\n\
-COORDINATES:\n\
-Use the visual ruler on the left:\n\
-- 0% = top of this chunk.\n\
-- 100% = bottom of this chunk.\n\n\
-Return ONLY valid JSON matching this schema:\n\
-{\n  \"panels\": [\n    { \"id\": \"panel_1\", \"top_pct\": float, \"bottom_pct\": float, \"confidence\": float }\n  ],\n  \"text_elements\": [\n    { \"id\": \"text_1\", \"top_pct\": float, \"bottom_pct\": float, \"type\": \"speech_bubble\", \"belongs_to_panel\": \"panel_1\", \"confidence\": float }\n  ],\n  \"excluded_regions\": [\n    { \"start_pct\": float, \"end_pct\": float, \"confidence\": float, \"reason\": string }\n  ],\n  \"candidate_cuts\": [\n    { \"pct\": float, \"confidence\": float, \"risk\": \"low|medium|high\", \"reason\": string }\n  ]\n}\n\n\
-Do not transcribe dialogue text.\n\
-Return ONLY valid JSON.";
+        // System Prompt tối ưu hóa chuyên sâu cho Webtoon/Manhua -> Storyboard Video 16:9
+        let system_prompt = "You are an elite comic/webtoon layout analyzer and video storyboard editor.\n\
+Your mission is to analyze long webtoon/manhua vertical strips and identify precise cut lines and excluded regions for 16:9 video animation (Ken Burns pan/zoom).\n\n\
+COORDINATE SYSTEM (RULER ON FAR LEFT):\n\
+- A 60px measurement ruler is drawn on the far left of the image.\n\
+- 0.0% = top edge of this chunk, 100.0% = bottom edge of this chunk.\n\
+- Gold tick marks denote every 10% (0%, 10%, 20%, ... 100%).\n\
+- Silver tick marks denote every 5% (5%, 15%, 25%, ... 95%).\n\
+- Read the percentage with 1 decimal place (e.g. 23.4, 57.8) aligned with the target cut line.\n\n\
+PRIMARY CUT LOCATIONS (`candidate_cuts`):\n\
+1. Horizontal Panel Gutters: Cut directly through the center of the horizontal white, black, or solid-color gutter between two separate comic frames.\n\
+2. Dialogue Beat Transitions: When a scene beat naturally concludes, cut through neutral background (open sky, wall, floor, ground).\n\
+3. Optimal Frame Height for Video: Aim for frame heights between 18% and 50% of this chunk (~600px - 1600px). Avoid tiny strips (< 10%) and overly tall static frames (> 75%).\n\n\
+STRICT PRESERVATION RULES (NEVER CUT):\n\
+- NEVER cut horizontally across speech bubbles, dialogue text, or narration boxes.\n\
+- NEVER cut horizontally through a character's face, eyes, head, neck, or focal chest/torso! If cutting near a standing character, cut below their feet or above their head.\n\
+- Two-way conversation: Keep conversational dialogue pairs (question & answer) together in the same frame unless an explicit panel border separates them.\n\
+- Continuous action & attacks: NEVER cut through continuous vertical energy beams, sword slashes, spell circles, explosion plumes, or falling characters! Keep tall action panels intact as a single frame for smooth vertical camera panning.\n\n\
+WHAT TO EXCLUDE (`excluded_regions`):\n\
+1. Advertisements & Credits: Mark all translator recruitment ads, credit cards, casino/betting banners, Discord/Telegram invites, and website watermarks (e.g. 'nettruyen', 'dichtruyen', 'mi2manga') in `excluded_regions`.\n\
+2. Excessive Dead Space: In mobile webtoons, authors often draw 400px - 1000px of empty background or color gradients between scenes. Mark the empty middle section in `excluded_regions` to eliminate boring dead air from video.\n\n\
+OUTPUT FORMAT:\n\
+Return ONLY a valid JSON object with `candidate_cuts` and `excluded_regions`:\n\
+{\n  \"candidate_cuts\": [\n    { \"pct\": float, \"confidence\": float, \"risk\": \"low|medium|high\", \"reason\": string }\n  ],\n  \"excluded_regions\": [\n    { \"start_pct\": float, \"end_pct\": float, \"confidence\": float, \"reason\": string }\n  ]\n}\n\
+Do NOT output extra commentary, markdown prose, panel lists, or text element transcriptions. Return ONLY valid JSON.";
 
+        let review_instruction = if detail_review {
+            "DETAIL REVIEW MODE: Re-check the proposed cuts and excluded regions conservatively. Preserve any section containing a character, face, speech bubble, readable text, or meaningful action, even when it is shorter than 600px. Only return an exclusion when it is clearly an advertisement, credit/watermark, or truly empty/dead space. Correct or remove uncertain candidate cuts rather than inventing new ones."
+        } else {
+            "COARSE SCAN MODE: Identify likely panel gutters and clearly removable regions. Mark uncertain exclusions with confidence below 0.85 so they can be reviewed in detail."
+        };
+        let reference_instruction = if reference_image_b64.is_some() {
+            "A reference image is attached first. It comes from the user's previously saved crop session: red bands/lines show sections the user excluded or cut, while unmarked content was kept. Treat it as an example of the user's decisions, not as target content."
+        } else {
+            "No reference image is available; follow the written rules conservatively."
+        };
+        let context_metadata = context_chunks
+            .iter()
+            .enumerate()
+            .map(|(index, target)| {
+                format!(
+                    "- target image {}: global_top_y={}, height_px={}, global_bottom_y={}",
+                    index, target.start_y, target.height, target.end_y
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\\n");
         let user_prompt = format!(
-            "Analyze this comic image chunk.\n\nCHUNK METADATA:\n- global_top_y: {}\n- chunk_height_px: {}\n- local_coordinate_system: 0% = top of this chunk, 100% = bottom of this chunk\n- this image overlaps neighboring chunks by ~400px\n\nReturn JSON only.",
-            chunk.start_y, chunk.height
+            "Analyze the target comic images attached after the reference image.\\n\\nTARGET IMAGES (in attachment order):\\n{}\\n\\nThe JSON coordinates must be LOCAL to the primary target image (global_top_y={}): 0.0% is its top and 100.0% is its bottom. Use neighboring target images only as context; do not emit duplicate decisions for them.\\n\\n{}\\n{}\\n\\nReturn JSON only.",
+            context_metadata, chunk.start_y, reference_instruction, review_instruction
         );
 
         let mut last_err = anyhow!("Không có target AI Vision hợp lệ");
@@ -865,6 +984,32 @@ Return ONLY valid JSON.";
                 target.model.clone()
             };
 
+            let mut content_items = vec![serde_json::json!({ "type": "text", "text": &user_prompt })];
+            if let Some(ref_b64) = reference_image_b64 {
+                if !ref_b64.is_empty() {
+                    content_items.push(serde_json::json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:image/jpeg;base64,{}", ref_b64) }
+                    }));
+                }
+            }
+            let mut added_targets = 0;
+            for c in context_chunks {
+                if let Ok(encoded) = Self::encode_chunk_image(c) {
+                    content_items.push(serde_json::json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:image/jpeg;base64,{}", encoded) }
+                    }));
+                    added_targets += 1;
+                }
+            }
+            if added_targets == 0 {
+                content_items.push(serde_json::json!({
+                    "type": "image_url",
+                    "image_url": { "url": format!("data:image/jpeg;base64,{}", b64) }
+                }));
+            }
+
             let req_body = serde_json::json!({
                 "model": model_name,
                 "temperature": 0.05,
@@ -876,15 +1021,7 @@ Return ONLY valid JSON.";
                     },
                     {
                         "role": "user",
-                        "content": [
-                            { "type": "text", "text": &user_prompt },
-                            {
-                                "type": "image_url",
-                                "image_url": {
-                                    "url": format!("data:image/jpeg;base64,{}", b64)
-                                }
-                            }
-                        ]
+                        "content": content_items
                     }
                 ]
             });

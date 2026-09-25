@@ -104,10 +104,13 @@ impl StoryDb {
     }
 
     pub fn delete_story(&self, story_id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM lore_docs WHERE story_id = ?1", params![story_id])?;
-        conn.execute("DELETE FROM characters WHERE story_id = ?1", params![story_id])?;
-        conn.execute("DELETE FROM stories WHERE id = ?1", params![story_id])?;
+        let mut conn = self.conn.lock().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON")?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM lore_docs WHERE story_id = ?1", params![story_id])?;
+        tx.execute("DELETE FROM characters WHERE story_id = ?1", params![story_id])?;
+        tx.execute("DELETE FROM stories WHERE id = ?1", params![story_id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -332,10 +335,20 @@ impl StoryDb {
         Ok(row)
     }
 
+    /// Sắp xếp chuỗi số, giữ thứ tự tạo khi ghi nhanh nối tiếp.
+    fn now_micros() -> Result<String> {
+        Ok(format!(
+            "{:020}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_micros()
+        ))
+    }
+
     pub fn create_download_series(&self, name: &str, source_url: &str) -> Result<serde_json::Value> {
         let conn = self.conn.lock().unwrap();
         let id = format!("series_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
-        let now = format!("{:?}", std::time::SystemTime::now());
+        let now = Self::now_micros()?;
         conn.execute(
             "INSERT INTO download_series (series_id, series_name, seed_url, next_url, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'ready', ?5, ?6)",
             params![id, name, source_url, source_url, now, now]
@@ -359,7 +372,7 @@ impl StoryDb {
         pub fn add_download_chapter(&self, series_id: &str, chapter_label: &str, source_url: &str, next_url: Option<&str>, image_count: usize) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let entry_id = format!("ch_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
-        let now = format!("{:?}", std::time::SystemTime::now());
+        let now = Self::now_micros()?;
         conn.execute(
             "INSERT INTO download_series_chapters (entry_id, series_id, chapter_label, source_url, image_count, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'downloaded', ?6)",
             params![entry_id, series_id, chapter_label, source_url, image_count as i64, now]
@@ -395,10 +408,34 @@ impl StoryDb {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
-    pub fn delete_download_series(&self, series_id: &str) -> Result<()> {
+    pub fn update_download_series_link(&self, series_id: &str, source_url: &str) -> Result<serde_json::Value> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM download_series_chapters WHERE series_id = ?1", params![series_id])?;
-        conn.execute("DELETE FROM download_series WHERE series_id = ?1", params![series_id])?;
+        let now = Self::now_micros()?;
+        conn.execute(
+            "UPDATE download_series SET next_url = ?1, last_source_url = ?1, status = 'ready', last_error = NULL, updated_at = ?2 WHERE series_id = ?3",
+            params![source_url, now, series_id],
+        )?;
+        drop(conn);
+        self.get_download_series(series_id)
+    }
+
+    pub fn touch_download_series(&self, series_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let now = Self::now_micros()?;
+        conn.execute(
+            "UPDATE download_series SET updated_at = ?1 WHERE series_id = ?2",
+            params![now, series_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_download_series(&self, series_id: &str) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON")?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM download_series_chapters WHERE series_id = ?1", params![series_id])?;
+        tx.execute("DELETE FROM download_series WHERE series_id = ?1", params![series_id])?;
+        tx.commit()?;
         Ok(())
     }
 }
@@ -456,4 +493,7 @@ pub struct MemoryNote {
     pub created_at: u64,
     pub updated_at: u64,
 }
+
+
+
 

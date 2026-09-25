@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::time::Duration;
 
 use anyhow::Result;
 use log::{info, warn};
@@ -15,7 +14,6 @@ use super::router::{resolve_tiers, TierTarget};
 use super::types::{FrameEvidence, FrameRef, FrameResult, NarrationRunStopped};
 
 const STOP_MARKER: &str = "[CẦN XÁC NHẬN]";
-const RETRY_DELAY_SECS: u64 = 3;
 const ROLLING_SUMMARY_MAX_CHARS: usize = 5000;
 const RECENT_NARRATIONS_KEEP: usize = 12;
 const VISUAL_EVENT_SNIPPET_CHARS: usize = 50;
@@ -120,7 +118,7 @@ impl TwoCallNarrationEngine {
         // hoặc từ batch trước trong cùng run) — chỉ cài mồi, narrator cấm kể tới.
         let mut prev_batch_visual: Vec<String> = Vec::new();
 
-        for chunk in chunks_of(frames, self.cfg.batch_size) {
+        for chunk in contiguous_chunks(frames, self.cfg.batch_size) {
             if is_cancelled(cancel_check) {
                 info!("v2.engine.cancelled");
                 break;
@@ -354,26 +352,18 @@ impl TwoCallNarrationEngine {
         F: Fn() -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        match f().await {
-            Ok(value) => Ok(value),
-            Err(first_err) => {
-                warn!(
-                    "v2.engine.{what}_fail frame={frame_index} err={first_err} → retry sau {RETRY_DELAY_SECS}s"
-                );
-                tokio::time::sleep(Duration::from_secs(RETRY_DELAY_SECS)).await;
-                f().await.map_err(|second_err| {
-                    NarrationRunStopped {
-                        reason: format!(
-                            "{STOP_MARKER} {} fail 2 lần liên tiếp ở frame {frame_index}. Lỗi cuối: {second_err}",
-                            what.to_uppercase()
-                        ),
-                        frame_index,
-                        partial_results: vec![],
-                    }
-                    .into()
-                })
+        f().await.map_err(|err| {
+            warn!("v2.engine.{what}_fail frame={frame_index} after router tier retries err={err}");
+            NarrationRunStopped {
+                reason: format!(
+                    "{STOP_MARKER} {} thất bại qua các tầng provider ở frame {frame_index}. Lỗi cuối: {err}",
+                    what.to_uppercase()
+                ),
+                frame_index,
+                partial_results: vec![],
             }
-        }
+            .into()
+        })
     }
 }
 
@@ -383,8 +373,26 @@ fn is_cancelled(check: Option<&(dyn Fn() -> bool + Send + Sync)>) -> bool {
     check.is_some_and(|f| f())
 }
 
-fn chunks_of<'a, T>(items: &'a [T], size: usize) -> impl Iterator<Item = &'a [T]> {
-    items.chunks(size.max(1))
+/// Tách frame thành batch TUẦN TỰ, mỗi batch KHÔNG vượt qua gap index.
+/// Tránh gộp các frame rời rạc cách xa nhau (khi fill-missing) thành 1 batch,
+/// khiến AI hiểu sai mạch truyện.
+fn contiguous_chunks<'a>(
+    frames: &'a [FrameRef],
+    max_size: usize,
+) -> impl Iterator<Item = &'a [FrameRef]> {
+    let mut chunks = Vec::new();
+    let max_size = max_size.max(1);
+    let mut start = 0;
+    for i in 1..frames.len() {
+        if i - start >= max_size || frames[i].index != frames[i - 1].index + 1 {
+            chunks.push(&frames[start..i]);
+            start = i;
+        }
+    }
+    if start < frames.len() {
+        chunks.push(&frames[start..]);
+    }
+    chunks.into_iter()
 }
 
 fn format_frame_event(frame_index: usize, script: &str, ev: Option<&FrameEvidence>) -> String {

@@ -1,5 +1,7 @@
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::process::Command;
+use std::sync::Mutex;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -25,4 +27,89 @@ pub fn tokio_cmd<S: AsRef<OsStr>>(program: S) -> tokio::process::Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// Diệt toàn bộ cây tiến trình (process tree) theo PID
+pub fn kill_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let _ = std_cmd("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std_cmd("kill")
+            .args(["-9", &format!("-{}", pid)])
+            .output();
+    }
+}
+
+/// Quản lý tập trung các tiến trình con FFmpeg/FFprobe gắn với từng Job ID.
+/// Cho phép hủy tức thì khi user bấm Cancel hoặc khi app đóng cửa sổ.
+#[derive(Debug, Default)]
+pub struct ProcessRegistry {
+    job_pids: Mutex<HashMap<String, HashSet<u32>>>,
+}
+
+impl ProcessRegistry {
+    pub fn new() -> Self {
+        Self {
+            job_pids: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn register(&self, job_id: &str, pid: u32) {
+        if let Ok(mut map) = self.job_pids.lock() {
+            map.entry(job_id.to_string())
+                .or_insert_with(HashSet::new)
+                .insert(pid);
+        }
+    }
+
+    pub fn unregister(&self, job_id: &str, pid: u32) {
+        if let Ok(mut map) = self.job_pids.lock() {
+            if let Some(set) = map.get_mut(job_id) {
+                set.remove(&pid);
+                if set.is_empty() {
+                    map.remove(job_id);
+                }
+            }
+        }
+    }
+
+    pub fn kill_job_processes(&self, job_id: &str) {
+        let pids = if let Ok(mut map) = self.job_pids.lock() {
+            map.remove(job_id)
+        } else {
+            None
+        };
+
+        if let Some(pids) = pids {
+            for pid in pids {
+                log::info!("ProcessRegistry: Diệt cây tiến trình cho job '{}': PID {}", job_id, pid);
+                kill_process_tree(pid);
+            }
+        }
+    }
+
+    pub fn kill_all(&self) {
+        let all_pids = if let Ok(mut map) = self.job_pids.lock() {
+            let mut list = Vec::new();
+            for (_job_id, pids) in map.drain() {
+                list.extend(pids);
+            }
+            list
+        } else {
+            Vec::new()
+        };
+
+        for pid in all_pids {
+            log::info!("ProcessRegistry: Diệt tiến trình khi thoát app: PID {}", pid);
+            kill_process_tree(pid);
+        }
+    }
 }

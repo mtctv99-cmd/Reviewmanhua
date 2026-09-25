@@ -10,5 +10,24 @@ export default defineConfig({
   esbuild: {
     jsx: "automatic",
   },
+  build: {
+    chunkSizeWarningLimit: 600,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules")) {
+            if (id.includes("@phosphor-icons/react")) {
+              return "vendor-icons";
+            }
+            if (id.includes("react-window")) {
+              return "vendor-virtual";
+            }
+            if (id.includes("react") || id.includes("react-dom")) {
+              return "vendor-react";
+            }
+          }
+        },
+      },
+    },
+  },
 });
-

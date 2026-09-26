@@ -103,23 +103,39 @@ pub fn resolve_tiers(
     fallback_api_key: &str,
     fallback_model: &str,
 ) -> Vec<TierTarget> {
+    let is_usable_url = |url: &str| -> bool {
+        let u = url.trim();
+        !u.is_empty()
+            && !u.contains("gemini.maika.sbs")
+            && !u.contains("20128")
+    };
+
     let find_provider = |id: &str| -> Option<&AiProvider> {
         providers
             .iter()
-            .find(|p| p.id == id && p.enabled && !p.base_url.trim().is_empty())
+            .find(|p| p.id == id && p.enabled && is_usable_url(&p.base_url))
     };
 
-    // Tự động tìm provider khả dụng làm fallback mặc định nếu top-level fallback_base_url rỗng
     let default_active_provider = providers
         .iter()
-        .find(|p| p.enabled && !p.base_url.trim().is_empty());
+        .find(|p| p.enabled && is_usable_url(&p.base_url));
 
-    let (active_base_url, active_api_key) = if !fallback_base_url.trim().is_empty() {
+    let (active_base_url, active_api_key) = if is_usable_url(fallback_base_url) {
         (fallback_base_url.to_string(), fallback_api_key.to_string())
     } else if let Some(p) = default_active_provider {
         (p.base_url.clone(), p.api_key.clone())
     } else {
-        (fallback_base_url.to_string(), fallback_api_key.to_string())
+        ("https://hub.maika.sbs/v1".to_string(), "sk-sp-unlimited-master-key".to_string())
+    };
+
+    let effective_fallback_model = if fallback_model.is_empty()
+        || fallback_model == "gemini-3.6-flash"
+        || fallback_model == "gpt-5.4"
+        || fallback_model == "AGY"
+    {
+        "gemini-3.8-flash"
+    } else {
+        fallback_model
     };
 
     let mut targets: Vec<TierTarget> = Vec::new();
@@ -137,10 +153,10 @@ pub fn resolve_tiers(
     if tiers.is_empty() {
         push_target(
             TierTarget {
-                label: format!("primary/{}", fallback_model),
+                label: format!("primary/{}", effective_fallback_model),
                 base_url: active_base_url.clone(),
                 api_key: active_api_key.clone(),
-                model: fallback_model.to_string(),
+                model: effective_fallback_model.to_string(),
             },
             &mut targets,
         );
@@ -148,8 +164,18 @@ pub fn resolve_tiers(
     }
 
     for tier in tiers {
-        let model = tier.model.trim().to_string();
-        let model = if model.is_empty() { fallback_model } else { &model };
+        let raw_m = tier.model.trim().to_string();
+        let model = if raw_m.is_empty()
+            || raw_m == "gemini-3.6-flash"
+            || raw_m == "gpt-5.4"
+            || raw_m == "gpt-5.6-quick"
+            || raw_m == "AGY"
+        {
+            effective_fallback_model
+        } else {
+            &raw_m
+        };
+
         let target = match find_provider(&tier.provider_id) {
             Some(p) => TierTarget {
                 label: format!("{}/{}", p.name, model),
@@ -179,10 +205,10 @@ pub fn resolve_tiers(
     if targets.is_empty() {
         push_target(
             TierTarget {
-                label: format!("fallback/{}", fallback_model),
+                label: format!("fallback/{}", effective_fallback_model),
                 base_url: active_base_url,
                 api_key: active_api_key,
-                model: fallback_model.to_string(),
+                model: effective_fallback_model.to_string(),
             },
             &mut targets,
         );

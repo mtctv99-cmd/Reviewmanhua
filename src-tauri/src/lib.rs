@@ -308,6 +308,30 @@ async fn ensure_static_draft_frame(
 // TTS
 // ============================================================
 
+#[derive(serde::Deserialize)]
+pub struct BatchTtsItem {
+    pub text: String,
+    pub output_path: String,
+}
+
+#[tauri::command]
+async fn synthesize_tts_batch(state: State<'_, AppState>, items: Vec<BatchTtsItem>) -> Result<Vec<String>, String> {
+    let settings = state.settings_manager.get_settings();
+    let paths: Vec<PathBuf> = items.iter().map(|it| PathBuf::from(&it.output_path)).collect();
+    let slice_refs: Vec<(&str, &std::path::Path)> = items
+        .iter()
+        .zip(paths.iter())
+        .map(|(it, p)| (it.text.as_str(), p.as_path()))
+        .collect();
+    state
+        .job_manager
+        .get_tts_service()
+        .synthesize_batch(&slice_refs, &settings)
+        .await
+        .map(|_| items.into_iter().map(|it| it.output_path).collect())
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn synthesize_tts(state: State<'_, AppState>, text: String, output_path: String) -> Result<String, String> {
     let settings = state.settings_manager.get_settings();
@@ -847,6 +871,7 @@ pub fn run() {
             crop_image,
             ensure_static_draft_frame,
             synthesize_tts,
+            synthesize_tts_batch,
             get_audio_duration,
             get_tts_voices,
             preprocess_tts_text,

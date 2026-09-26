@@ -232,6 +232,7 @@ export function autoExcludeShortSections(
   existingRanges: { start: number; end: number }[] = [],
   stitchedHeight = 0,
   minHeight = 600,
+  manualKeptRanges: { start: number; end: number }[] = [],
 ): { cuts: number[]; ranges: { start: number; end: number }[] } {
   if (!stitchedHeight || stitchedHeight <= 0) {
     return { cuts: cutsList || [], ranges: existingRanges || [] };
@@ -240,17 +241,27 @@ export function autoExcludeShortSections(
   const sortedCuts = normalizeCuts(cutsList || [], stitchedHeight);
   const points = [0, ...sortedCuts, stitchedHeight];
 
-  // Giữ lại các range loại trừ do người dùng chủ động loại trừ banner/quảng cáo lớn (>= minHeight)
-  const preservedRanges = (existingRanges || []).filter((r) => {
-    return (r.end - r.start) >= Math.max(minHeight, 100);
-  });
-  const newRanges: { start: number; end: number }[] = [...preservedRanges];
+  // ponytail: preserve existing ranges; upgrade to explicit user-override tags if needed
+  const newRanges: { start: number; end: number }[] = [...(existingRanges || [])];
 
   if (minHeight > 0) {
     for (let i = 0; i < points.length - 1; i++) {
       const s = points[i];
       const e = points[i + 1];
-      if (e - s < minHeight) {
+      const h = e - s;
+      if (h < minHeight) {
+        // Khúc người dùng đã chủ động tắt bỏ loại trừ -> tuyệt đối KHÔNG tự động bỏ lại
+        const isManuallyKept = manualKeptRanges.some((k) => {
+          const overlapStart = Math.max(s, k.start);
+          const overlapEnd = Math.min(e, k.end);
+          const overlapH = Math.max(0, overlapEnd - overlapStart);
+          return overlapH >= h * 0.5 || (s >= k.start - 5 && e <= k.end + 5);
+        });
+
+        if (isManuallyKept) {
+          continue;
+        }
+
         if (!newRanges.some((r) => r.start <= s + 5 && r.end >= e - 5)) {
           newRanges.push({ start: s, end: e });
         }
@@ -273,8 +284,32 @@ export function autoExcludeShortSections(
     }
   }
 
-  // Giữ nguyên các đường cuts ban đầu để người dùng vẫn có thể chuột phải mở từng khung nhỏ
-  return { cuts: sortedCuts, ranges: merged };
+  // Tách lọc bỏ triệt để các khúc manualKeptRanges nếu trước đó lỡ bị dính trong existingRanges
+  const finalRanges = manualKeptRanges.length === 0
+    ? merged
+    : merged.flatMap((r) => {
+        let frags = [r];
+        for (const k of manualKeptRanges) {
+          frags = frags.flatMap((frag) => {
+            const os = Math.max(frag.start, k.start);
+            const oe = Math.min(frag.end, k.end);
+            if (oe > os) {
+              const res: { start: number; end: number }[] = [];
+              if (k.start > frag.start + 5) {
+                res.push({ start: frag.start, end: k.start });
+              }
+              if (frag.end > k.end + 5) {
+                res.push({ start: k.end, end: frag.end });
+              }
+              return res;
+            }
+            return [frag];
+          });
+        }
+        return frags;
+      });
+
+  return { cuts: sortedCuts, ranges: finalRanges };
 }
 
 export type DownloadSeries = {

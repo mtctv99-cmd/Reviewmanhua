@@ -148,13 +148,142 @@ pub struct SettingsManager {
 }
 
 impl SettingsManager {
+    fn migrate_to_latest_defaults(settings: &mut GlobalSettings) -> bool {
+        let mut modified = false;
+
+        let hub_cloud = crate::models::AiProvider {
+            id: "server_hub_cloud".to_string(),
+            name: "Server Hub".to_string(),
+            base_url: "https://hub.maika.sbs/v1".to_string(),
+            api_key: "sk-sp-unlimited-master-key".to_string(),
+            enabled: true,
+        };
+
+        // 0. Loại bỏ hoàn toàn các provider cũ/chết (gemini.maika.sbs, 20128, 192.168.1.117)
+        let initial_count = settings.ai.providers.len();
+        settings.ai.providers.retain(|p| {
+            !p.base_url.contains("gemini.maika.sbs")
+                && !p.base_url.contains("20128")
+                && !p.base_url.contains("192.168.1.117")
+                && !p.id.starts_with("g_")
+                && !p.id.starts_with("9router")
+                && p.id != "server_hub_lan"
+        });
+        if settings.ai.providers.len() != initial_count {
+            modified = true;
+        }
+
+        // 1. Đảm bảo server_hub_cloud luôn có mặt và đứng đầu
+        if !settings.ai.providers.iter().any(|p| p.base_url.contains("hub.maika.sbs")) {
+            settings.ai.providers.insert(0, hub_cloud.clone());
+            modified = true;
+        }
+
+        // 2. Chuyển base_url chính sang hub.maika.sbs nếu chưa trỏ vào hub.maika.sbs
+        let is_dead_ai = settings.ai.base_url.trim().is_empty() || settings.ai.base_url.contains("gemini.maika.sbs") || settings.ai.base_url.contains("20128") || settings.ai.base_url.contains("192.168.1.117");
+        if is_dead_ai {
+            settings.ai.base_url = "https://hub.maika.sbs/v1".to_string();
+            settings.ai.api_key = "sk-sp-unlimited-master-key".to_string();
+            settings.ai.provider_name = "Server Hub".to_string();
+            settings.ai.provider = "openai_compatible".to_string();
+            settings.ai.engine_mode = "provider".to_string();
+            modified = true;
+        }
+
+        // 3. Thay thế model cũ đã ngừng hoạt động sang gemini-3.8-flash
+        let old_models = [
+            "gemini-3.6-flash",
+            "gpt-5.4",
+            "gpt-5.6-quick",
+            "AGY",
+            "",
+        ];
+        if old_models.contains(&settings.ai.models.main_model.as_str()) {
+            settings.ai.models.main_model = "gemini-3.8-flash".to_string();
+            modified = true;
+        }
+        if old_models.contains(&settings.ai.models.fallback_model.as_str()) {
+            settings.ai.models.fallback_model = "gemini-3.8-flash".to_string();
+            modified = true;
+        }
+        if old_models.contains(&settings.ai.models.crop_model.as_str()) {
+            settings.ai.models.crop_model = "gemini-3.8-flash".to_string();
+            modified = true;
+        }
+
+        // 4. Cập nhật tiers Narration V2 sang các model đang sống 100%
+        let sanitize_callsite = |callsite: &mut crate::models::NarrationCallSiteV2| -> bool {
+            let mut changed = false;
+            if callsite.tiers.is_empty() {
+                callsite.tiers = vec![
+                    crate::models::NarrationTier {
+                        provider_id: "server_hub_cloud".to_string(),
+                        model: "gemini-3.8-flash".to_string(),
+                    },
+                    crate::models::NarrationTier {
+                        provider_id: "server_hub_cloud".to_string(),
+                        model: "gemini-3.1-pro".to_string(),
+                    },
+                ];
+                return true;
+            }
+            for tier in &mut callsite.tiers {
+                if tier.provider_id.starts_with("g_")
+                    || tier.provider_id.starts_with("9router")
+                    || tier.provider_id.is_empty()
+                    || tier.provider_id == "server_hub"
+                    || tier.provider_id == "server_hub_lan"
+                {
+                    tier.provider_id = "server_hub_cloud".to_string();
+                    changed = true;
+                }
+                if old_models.contains(&tier.model.as_str()) {
+                    tier.model = "gemini-3.8-flash".to_string();
+                    changed = true;
+                }
+            }
+            changed
+        };
+
+        if sanitize_callsite(&mut settings.ai.narration_engine_v2.analyst) {
+            modified = true;
+        }
+        if sanitize_callsite(&mut settings.ai.narration_engine_v2.narrator) {
+            modified = true;
+        }
+        if sanitize_callsite(&mut settings.ai.narration_engine_v2.crop_vision) {
+            modified = true;
+        }
+
+        // 5. Cập nhật TTS Vbee sang hub.maika.sbs nếu chưa trỏ vào hub.maika.sbs
+        let is_dead_tts = settings.vbee_tts.url.trim().is_empty() || settings.vbee_tts.url.contains("tts.maika.sbs") || settings.vbee_tts.url.contains("gemini.maika.sbs") || settings.vbee_tts.url.contains("20128");
+        if is_dead_tts {
+            settings.vbee_tts.url = "https://hub.maika.sbs/v1".to_string();
+            settings.vbee_tts.api_key = "sk-sp-unlimited-master-key".to_string();
+            modified = true;
+        }
+        if settings.render_profile.tts.voice_id.is_empty() || settings.render_profile.tts.voice_id == "ngoc_huyen" {
+            settings.render_profile.tts.voice_id = "piper:ngochuyennew".to_string();
+            modified = true;
+        }
+        if settings.render_profile.tts.engine.is_empty() || settings.render_profile.tts.engine == "omnivoice" {
+            settings.render_profile.tts.engine = "vbee".to_string();
+            modified = true;
+        }
+
+        modified
+    }
+
     pub fn new(app_dir: &Path) -> Result<Self> {
         let settings_path = app_dir.join(SETTINGS_FILE);
         let mut settings: GlobalSettings = if settings_path.exists() {
             match fs::read_to_string(&settings_path) {
                 Ok(content) => match serde_json::from_str::<GlobalSettings>(&content) {
                     // ponytail: thiếu trường mới→serde(default), thêm migration thật sau.
-                    Ok(parsed) => parsed,
+                    Ok(mut parsed) => {
+                        Self::migrate_to_latest_defaults(&mut parsed);
+                        parsed
+                    }
                     Err(e) => {
                         log::warn!("settings.json hỏng, dùng Default: {}", e);
                         GlobalSettings::default()
@@ -184,6 +313,9 @@ impl SettingsManager {
                 settings.system.hardware.ffprobe_bin = detected;
             }
         }
+
+        // Tự động lưu lại settings để các phiên làm việc sau luôn có cấu hình chuẩn mới nhất
+        let _ = fs::write(&settings_path, serde_json::to_string_pretty(&settings).unwrap_or_default());
 
         Ok(Self {
             settings_dir: app_dir.to_path_buf(),

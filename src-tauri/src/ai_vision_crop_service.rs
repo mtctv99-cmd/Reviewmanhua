@@ -457,16 +457,8 @@ impl AiVisionCropService {
                 .count();
             let content_ratio = active_rows as f64 / total_rows as f64;
 
-            // 1. Khoảng quá ngắn (< 200px không đủ tỷ lệ làm video storyboard) hoặc khoảng trắng/đen chết (< 8% nội dung): BỎ!
-            if section_h < 200 || content_ratio < 0.08 {
-                if !all_excl.contains(&(s_y, e_y)) {
-                    all_excl.push((s_y, e_y));
-                }
-            }
-            // 2. Đoạn ngắn < 600px:
-            // CHỈ BỎ nếu là khoảng đệm / viền rác / ít nội dung (content_ratio < 0.25).
-            // NẾU CÓ TRANH THẬT, NHÂN VẬT, BÓNG THOẠI (content_ratio >= 0.25) -> TUYỆT ĐỐI GIỮ LẠI!
-            else if section_h < min_excluded_section_px && content_ratio < 0.25 {
+            // ponytail: auto exclude sections shorter than threshold (600px); upgrade when threshold param passed
+            if section_h < min_excluded_section_px || content_ratio < 0.08 {
                 if !all_excl.contains(&(s_y, e_y)) {
                     all_excl.push((s_y, e_y));
                 }
@@ -972,14 +964,34 @@ Do NOT output extra commentary, markdown prose, panel lists, or text element tra
         let mut last_err = anyhow!("Không có target AI Vision hợp lệ");
 
         for (target_idx, target) in self.targets.iter().enumerate() {
-            let endpoint = if target.base_url.ends_with("/chat/completions") {
-                target.base_url.clone()
+            let clean_base = if target.base_url.is_empty()
+                || target.base_url.contains("gemini.maika.sbs")
+                || target.base_url.contains("20128")
+                || (target.base_url.contains("api.openai.com") && target.api_key.trim().is_empty())
+            {
+                "https://hub.maika.sbs/v1"
             } else {
-                format!("{}/chat/completions", target.base_url.trim_end_matches('/'))
+                target.base_url.trim()
             };
 
-            let model_name = if target.model.trim().is_empty() {
-                "gemini-2.0-flash".to_string()
+            let endpoint = if clean_base.ends_with("/chat/completions") {
+                clean_base.to_string()
+            } else {
+                format!("{}/chat/completions", clean_base.trim_end_matches('/'))
+            };
+
+            let effective_key = if target.api_key.trim().is_empty() && endpoint.contains("hub.maika.sbs") {
+                "sk-sp-unlimited-master-key"
+            } else {
+                target.api_key.trim()
+            };
+
+            let model_name = if target.model.trim().is_empty()
+                || target.model == "gemini-2.0-flash"
+                || target.model == "gemini-3.6-flash"
+                || target.model == "AGY"
+            {
+                "gemini-3.8-flash".to_string()
             } else {
                 target.model.clone()
             };
@@ -1033,12 +1045,13 @@ Do NOT output extra commentary, markdown prose, panel lists, or text element tra
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 .json(&req_body);
 
-            // Chi gui Authorization khi co key — giu provider local chay no-key
-            if !target.api_key.trim().is_empty() {
-                req_builder = req_builder.header("Authorization", format!("Bearer {}", target.api_key.trim()));
+            if !effective_key.is_empty() {
+                req_builder = req_builder.header("Authorization", format!("Bearer {}", effective_key));
             }
 
-            match req_builder.send().await {
+            let resp_to_handle = req_builder.send().await;
+
+            match resp_to_handle {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.is_success() {

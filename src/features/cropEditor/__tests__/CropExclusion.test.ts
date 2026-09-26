@@ -3,20 +3,10 @@ import { autoExcludeShortSections } from "../../downloadCrop/downloadCropShared"
 
 describe("Crop Section Exclusion & Threshold", () => {
   it("autoExcludeShortSections with default 600px marks short sections and preserves cut lines", () => {
-    // Canvas 3000px, cuts at [500, 1500, 2000, 2800]
-    // Sections:
-    // 0: [0, 500] (h = 500 < 600 -> excluded)
-    // 1: [500, 1500] (h = 1000 >= 600 -> kept)
-    // 2: [1500, 2000] (h = 500 < 600 -> excluded)
-    // 3: [2000, 2800] (h = 800 >= 600 -> kept)
-    // 4: [2800, 3000] (h = 200 < 600 -> excluded)
     const cuts = [500, 1500, 2000, 2800];
     const { cuts: finalCuts, ranges } = autoExcludeShortSections(cuts, [], 3000, 600);
 
-    // Cuts must not be deleted so user can toggle individual sections
     expect(finalCuts).toEqual([500, 1500, 2000, 2800]);
-
-    // Ranges should cover [0, 500], [1500, 2000], [2800, 3000]
     expect(ranges).toEqual([
       { start: 0, end: 500 },
       { start: 1500, end: 2000 },
@@ -29,8 +19,45 @@ describe("Crop Section Exclusion & Threshold", () => {
     const { cuts: finalCuts, ranges } = autoExcludeShortSections(cuts, [], 3000, 400);
 
     expect(finalCuts).toEqual([500, 1500, 2000, 2800]);
-    // Only [2800, 3000] (h = 200 < 400) is excluded
     expect(ranges).toEqual([{ start: 2800, end: 3000 }]);
+  });
+
+  it("autoExcludeShortSections preserves existing short ranges (e.g. dead spaces or watermarks)", () => {
+    const existing = [{ start: 700, end: 800 }];
+    const cuts = [1000, 2000];
+    const { cuts: finalCuts, ranges } = autoExcludeShortSections(cuts, existing, 2500, 600);
+
+    expect(finalCuts).toEqual([1000, 2000]);
+    expect(ranges).toEqual([
+      { start: 700, end: 800 },
+      { start: 2000, end: 2500 },
+    ]);
+  });
+
+  it("autoExcludeShortSections with manualKeptRanges does NOT re-exclude manually un-excluded short section", () => {
+    // Cuts: [500, 1500, 2000, 2800]
+    // Sections: [0, 500] (<600), [500, 1500], [1500, 2000] (<600), [2000, 2800], [2800, 3000] (<600)
+    // User explicitly un-excluded section [0, 500]
+    const manualKept = [{ start: 0, end: 500 }];
+    const cuts = [500, 1500, 2000, 2800];
+    const { cuts: finalCuts, ranges } = autoExcludeShortSections(cuts, [], 3000, 600, manualKept);
+
+    expect(finalCuts).toEqual([500, 1500, 2000, 2800]);
+    // [0, 500] must NOT be excluded; only [1500, 2000] and [2800, 3000] are excluded
+    expect(ranges).toEqual([
+      { start: 1500, end: 2000 },
+      { start: 2800, end: 3000 },
+    ]);
+  });
+
+  it("autoExcludeShortSections carves out manualKeptRanges even if present in existingRanges", () => {
+    const existing = [{ start: 0, end: 500 }, { start: 1500, end: 2000 }];
+    const manualKept = [{ start: 0, end: 500 }];
+    const cuts = [500, 1500, 2000];
+    const { ranges } = autoExcludeShortSections(cuts, existing, 2000, 600, manualKept);
+
+    // [0, 500] must be carved out because user explicitly un-excluded it
+    expect(ranges).toEqual([{ start: 1500, end: 2000 }]);
   });
 
   it("autoExcludeShortSections with threshold 0 excludes no sections", () => {
@@ -42,7 +69,6 @@ describe("Crop Section Exclusion & Threshold", () => {
   });
 
   it("allows un-excluding an individual section by splitting an existing range", () => {
-    // Suppose sections [0, 400] and [400, 800] are both in range [0, 800]
     const prev = [{ start: 0, end: 800 }];
     const secToUnexclude = { start: 0, end: 400, height: 400 };
 
@@ -64,23 +90,15 @@ describe("Crop Section Exclusion & Threshold", () => {
       }
     }
 
-    // Section [0, 400] is now freed, only [400, 800] remains excluded
     expect(newRanges).toEqual([{ start: 400, end: 800 }]);
   });
 
   it("adding cut line preserves manually un-excluded ranges without re-excluding them", () => {
-    // Canvas 3000px, initial cuts at [400, 1500]
-    // Section [0, 400] is < 600px.
-    // User un-excludes [0, 400], so excludedRanges is empty.
     const excludedRanges: { start: number; end: number }[] = [];
-
-    // Now user clicks to place a new cut at 2200
     const currentCuts = [400, 1500];
     const newCutY = 2200;
     const updatedCuts = [...currentCuts, newCutY].sort((a, b) => a - b);
 
-    // If we do not call autoExcludeShortSections on cut additions, excludedRanges stays empty
-    // and section [0, 400] remains KEPT (not re-excluded)
     expect(excludedRanges).toEqual([]);
     expect(updatedCuts).toEqual([400, 1500, 2200]);
   });

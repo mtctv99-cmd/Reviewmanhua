@@ -212,18 +212,25 @@ pub struct AiSettings {
 
 impl Default for AiSettings {
     fn default() -> Self {
+        let server_hub_cloud = AiProvider {
+            id: "server_hub_cloud".to_string(),
+            name: "Server Hub".to_string(),
+            base_url: "https://hub.maika.sbs/v1".to_string(),
+            api_key: "sk-sp-unlimited-master-key".to_string(),
+            enabled: true,
+        };
         Self {
             provider: "openai_compatible".to_string(),
             engine_mode: "provider".to_string(),
-            provider_name: String::new(),
-            base_url: String::new(),
-            api_key: String::new(),
+            provider_name: "Server Hub".to_string(),
+            base_url: "https://hub.maika.sbs/v1".to_string(),
+            api_key: "sk-sp-unlimited-master-key".to_string(),
             transport_override: "auto".to_string(),
             preset: "agent".to_string(),
             auto_fallback: true,
-            fallback_model: String::new(),
+            fallback_model: "gemini-3.8-flash".to_string(),
             reviewer_max_chars: 180,
-            providers: Vec::new(),
+            providers: vec![server_hub_cloud],
             memory_rag: MemoryRagSettings::default(),
             narration_pipeline: NarrationPipelineSettings::default(),
             narration_engine_v3: NarrationEngineV3::default(),
@@ -432,9 +439,42 @@ impl Default for NarrationEngineV2 {
             analyst_timeout_secs: 180,
             narrator_timeout_secs: 120,
             max_script_chars: 180,
-            analyst: NarrationCallSiteV2::default(),
-            narrator: NarrationCallSiteV2::default(),
-            crop_vision: NarrationCallSiteV2::default(),
+            analyst: NarrationCallSiteV2 {
+                tiers: vec![
+                    NarrationTier {
+                        provider_id: "server_hub_cloud".to_string(),
+                        model: "gemini-3.8-flash".to_string(),
+                    },
+                    NarrationTier {
+                        provider_id: "server_hub_cloud".to_string(),
+                        model: "gemini-3.1-pro".to_string(),
+                    },
+                ],
+            },
+            narrator: NarrationCallSiteV2 {
+                tiers: vec![
+                    NarrationTier {
+                        provider_id: "server_hub_cloud".to_string(),
+                        model: "gemini-3.8-flash".to_string(),
+                    },
+                    NarrationTier {
+                        provider_id: "server_hub_cloud".to_string(),
+                        model: "gemini-3.1-pro".to_string(),
+                    },
+                ],
+            },
+            crop_vision: NarrationCallSiteV2 {
+                tiers: vec![
+                    NarrationTier {
+                        provider_id: "server_hub_cloud".to_string(),
+                        model: "gemini-3.8-flash".to_string(),
+                    },
+                    NarrationTier {
+                        provider_id: "server_hub_cloud".to_string(),
+                        model: "gemini-3.1-pro".to_string(),
+                    },
+                ],
+            },
         }
     }
 }
@@ -559,9 +599,9 @@ pub struct AiModels {
 impl Default for AiModels {
     fn default() -> Self {
         Self {
-            main_model: "gemini-2.0-flash".to_string(),
-            fallback_model: "gemini-2.0-flash".to_string(),
-            crop_model: "gemini-2.0-flash".to_string(),
+            main_model: "gemini-3.8-flash".to_string(),
+            fallback_model: "gemini-3.8-flash".to_string(),
+            crop_model: "gemini-3.8-flash".to_string(),
             embedding: "local".to_string(),
         }
     }
@@ -576,7 +616,7 @@ impl AiModels {
         } else if !self.main_model.trim().is_empty() {
             self.main_model.clone()
         } else {
-            "gemini-2.0-flash".to_string()
+            "gemini-3.8-flash".to_string()
         }
     }
 }
@@ -684,7 +724,7 @@ impl Default for TtsProfile {
     fn default() -> Self {
         Self {
             engine: "vbee".to_string(),
-            voice_id: "ngoc_huyen".to_string(),
+            voice_id: "piper:ngochuyennew".to_string(),
             ref_audio_path: String::new(),
             ref_text: String::new(),
             omnivoice_num_step: None,
@@ -979,13 +1019,18 @@ pub struct VbeeTtsSettings {
 impl Default for VbeeTtsSettings {
     fn default() -> Self {
         Self {
-            url: "https://tts.maika.sbs".to_string(),
-            api_key: String::new(),
+            url: "https://hub.maika.sbs/v1".to_string(),
+            api_key: "sk-sp-unlimited-master-key".to_string(),
             voices: vec![
-                VoiceInfo::new("ngoc_huyen", "Ngọc Huyền", "vi-VN"),
-                VoiceInfo::new("thai", "Thái", "vi-VN"),
-                VoiceInfo::new("BV074_streaming", "TikTok - Giọng nữ Việt Nam", "vi-VN"),
-                VoiceInfo::new("BV075_streaming", "TikTok - Giọng nam Việt Nam", "vi-VN"),
+                VoiceInfo::new("piper:ngochuyennew", "Server Hub - Ngọc Huyền (Piper)", "vi-VN"),
+                VoiceInfo::new("ngochuyennew", "Server Hub - Ngọc Huyền", "vi-VN"),
+                VoiceInfo::new("tiktok:vi_male", "Server Hub - TikTok Nam", "vi-VN"),
+                VoiceInfo::new("tiktok:BV074_streaming", "Server Hub - TikTok Nữ (BV074)", "vi-VN"),
+                VoiceInfo::new("tiktok:BV075_streaming", "Server Hub - TikTok Nam (BV075)", "vi-VN"),
+                VoiceInfo::new("ngoc_huyen", "Ngọc Huyền (Legacy)", "vi-VN"),
+                VoiceInfo::new("thai", "Thái (Legacy)", "vi-VN"),
+                VoiceInfo::new("vi-VN-HoaiMyNeural", "Hoài My (Edge Nữ)", "vi-VN"),
+                VoiceInfo::new("vi-VN-NamMinhNeural", "Nam Minh (Edge Nam)", "vi-VN"),
             ],
         }
     }

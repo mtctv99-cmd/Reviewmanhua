@@ -266,7 +266,7 @@ export function EditorUnifiedSettingsModal({
         cached.forEach(m => list.push({ providerId: p.id, providerName: p.name, model: m }));
       } else {
         // Fallback models cho provider này
-        ["gemini-2.0-flash", "gemini-1.5-flash", "gpt-4o", "gpt-4o-mini", "claude-3-5-sonnet-20241022"].forEach(m => {
+        ["gemini-3.8-flash", "gemini-3.1-pro", "gemini-3.5-flash-lite"].forEach(m => {
           list.push({ providerId: p.id, providerName: p.name, model: m });
         });
       }
@@ -286,7 +286,7 @@ export function EditorUnifiedSettingsModal({
     Object.values(providerModelsCache).forEach((list) => {
       list.forEach((m) => m && set.add(m));
     });
-    ["gpt-4o", "gpt-4o-mini", "gemini-1.5-flash", "gemini-1.5-pro", "claude-3-5-sonnet-20241022"].forEach((m) => set.add(m));
+    ["gemini-3.8-flash", "gemini-3.1-pro", "gemini-3.5-flash-lite", "deepseek-chat", "gpt-5.6"].forEach((m) => set.add(m));
     return Array.from(set);
   }, [availableModels, providerModelsCache]);
 
@@ -329,8 +329,8 @@ export function EditorUnifiedSettingsModal({
   const { tts } = store.profile;
   const [ttsOptions, setTtsOptions] = useState<TtsOptions | null>(null);
   const voices = ttsOptions?.voices_by_engine[tts.engine] ?? ttsOptions?.voices_by_engine["vbee"] ?? [];
-  const [vbeeUrl, setVbeeUrl] = useState("https://tts.maika.sbs");
-  const [vbeeApiKey, setVbeeApiKey] = useState("omni-secret-key-123");
+  const [vbeeUrl, setVbeeUrl] = useState("https://hub.maika.sbs/v1");
+  const [vbeeApiKey, setVbeeApiKey] = useState("sk-sp-unlimited-master-key");
   const [isApiKeySet, setIsApiKeySet] = useState(false);
   const [isLoadingVbee, setIsLoadingVbee] = useState(false);
   const [isSavingVbee, setIsSavingVbee] = useState(false);
@@ -338,10 +338,13 @@ export function EditorUnifiedSettingsModal({
   useEffect(() => {
     if (!open) return;
     setIsLoadingVbee(true);
-    fetchJson<{ ok: boolean; data: { url: string; api_key_set: boolean; voices: any[] } }>("/settings/vbee-tts")
+    fetchJson<{ ok: boolean; data: { url: string; api_key?: string; api_key_set: boolean; voices: any[] } }>("/settings/vbee-tts")
       .then((res) => {
         if (res.ok && res.data) {
-          setVbeeUrl(res.data.url || "");
+          setVbeeUrl(res.data.url || "https://hub.maika.sbs/v1");
+          if (res.data.api_key) {
+            setVbeeApiKey(res.data.api_key);
+          }
           setIsApiKeySet(res.data.api_key_set);
           if (res.data.voices && res.data.voices.length > 0) {
             setTtsOptions((prev) => ({
@@ -365,13 +368,15 @@ export function EditorUnifiedSettingsModal({
   const handleSaveVbee = useCallback(async () => {
     setIsSavingVbee(true);
     try {
-      const res = await fetchJson<{ ok: boolean; data: { url: string; api_key_set: boolean; voices: any[] } }>("/settings/vbee-tts", {
+      const res = await fetchJson<{ ok: boolean; data: { url: string; api_key?: string; api_key_set: boolean; voices: any[] } }>("/settings/vbee-tts", {
         method: "POST",
         body: JSON.stringify({ url: vbeeUrl, api_key: vbeeApiKey, voices: [] }),
       });
       if (res.ok && res.data) {
         setIsApiKeySet(res.data.api_key_set);
-        setVbeeApiKey("");
+        if (res.data.api_key) {
+          setVbeeApiKey(res.data.api_key);
+        }
         showToast.success("Đã lưu cấu hình Server TTS & tải giọng!");
         const updatedVoices = res.data.voices || [];
         setTtsOptions((prev) => ({
@@ -1036,9 +1041,14 @@ export function EditorUnifiedSettingsModal({
         {activeMainTab === "ai" ? (
           <Button
             variant="primary"
-            onClick={() => void onSaveAll()}
-            disabled={aiSettingsLoading || aiSettingsSaving}
-            loading={aiSettingsSaving}
+            onClick={async () => {
+              try {
+                await handleSaveVbee();
+              } catch {}
+              await onSaveAll();
+            }}
+            disabled={aiSettingsLoading || aiSettingsSaving || isSavingVbee}
+            loading={aiSettingsSaving || isSavingVbee}
           >
             Lưu cài đặt AI & TTS
           </Button>

@@ -126,7 +126,14 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
                 <input
                   type="number"
                   value={localThreshold}
-                  onChange={(e) => setLocalThreshold(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setLocalThreshold(next);
+                    const n = Number(next);
+                    if (!Number.isNaN(n) && n >= 0 && n <= 3000) {
+                      onChangeShortSectionThreshold?.(Math.round(n));
+                    }
+                  }}
                   onBlur={commitThreshold}
                   onKeyDown={(e) => { if (e.key === "Enter") commitThreshold(); }}
                   min="0"

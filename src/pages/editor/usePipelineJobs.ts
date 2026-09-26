@@ -743,9 +743,9 @@ export function usePipelineJobs({
                   ? progressDetail.completed
                   : null;
         const phaseLabel =
-          progressDetail.phase === "tts"
+          progressDetail.phase === "tts" || progressDetail.phase === "tts_segment"
             ? "Đang tạo giọng đọc"
-            : progressDetail.phase === "render_segments" || progressDetail.phase === "tts_segment" || progressDetail.stage === "segment_build"
+            : progressDetail.phase === "render_segments" || progressDetail.stage === "segment_build"
               ? "Đang dựng phân đoạn"
               : progressDetail.stage === "segment_reused"
                 ? "Dùng lại phân đoạn"
@@ -755,6 +755,10 @@ export function usePipelineJobs({
         setPipelineStage(phaseLabel);
         if (currentFrameNumber !== null) {
           setStatusText(`${phaseLabel} khung ${currentFrameNumber}/${total}…`);
+          if (currentFrameNumber >= 2 && batchStartTime > 0) {
+            const elapsed = Date.now() - batchStartTime;
+            setAvgFrameTime(elapsed / currentFrameNumber);
+          }
         }
       }
     }
@@ -842,7 +846,30 @@ export function usePipelineJobs({
     setFocusedProcessingFrames,
     setSelectedFrameIndex,
     setStatusText,
+    batchStartTime,
   ]);
+
+  const estimatedTimeMs = useMemo(() => {
+    if (batchStartTime <= 0) return null;
+    const currentCompleted =
+      currentProcessingFrameIndex !== null
+        ? currentProcessingFrameIndex + 1
+        : (renderVideoJob?.detail?.current ?? renderVideoJob?.detail?.completed ?? 0);
+    const total = totalProcessingFrames > 0 ? totalProcessingFrames : (renderVideoJob?.detail?.total_frames ?? frames.length);
+    if (total <= 0) return null;
+    const remainingFrames = Math.max(0, total - currentCompleted);
+    if (remainingFrames === 0) return 0;
+
+    if (avgFrameTime > 0) {
+      return Math.round(remainingFrames * avgFrameTime);
+    }
+    const currentPct = renderVideoJob?.pct ?? 0;
+    if (currentPct > 2 && currentPct < 99) {
+      const elapsed = Date.now() - batchStartTime;
+      return Math.round((elapsed / (currentPct / 100)) - elapsed);
+    }
+    return null;
+  }, [batchStartTime, currentProcessingFrameIndex, totalProcessingFrames, renderVideoJob, frames.length, avgFrameTime]);
 
   const cleanupPipelineJobResources = useCallback(() => {
     clearPipelineFrameRefreshTimer();
@@ -871,6 +898,7 @@ export function usePipelineJobs({
     pipelineStage,
     avgFrameTime,
     batchStartTime,
+    estimatedTimeMs,
     queueFullRender,
     handleCancelActiveJob,
     handleRunFrame,

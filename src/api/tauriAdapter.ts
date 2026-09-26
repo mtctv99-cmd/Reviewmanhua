@@ -60,7 +60,7 @@ async function dispatchIpcRoute(path: string, init?: any): Promise<Response | nu
         const s: any = await invoke("get_settings");
         s.ai = { ...s.ai, ...body };
         await invoke("save_settings", { settings: s });
-        return mockJsonResponse(true);
+        return mockJsonResponse(s.ai);
       }
     }
     if ((cleanPath === "/render/profile" || cleanPath === "/settings/render-tool-defaults") && method === "GET") {

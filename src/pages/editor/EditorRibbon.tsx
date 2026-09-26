@@ -28,6 +28,7 @@ import type { Icon } from "@phosphor-icons/react";
 
 import { Button, EmptyState, Spinner, ThemeToggle } from "../../components/ui";
 import type { ProjectSummary, Frame } from "./editorTypes";
+import { formatEta } from "./editorUtils";
 
 interface EditorRibbonProps {
   statusText: string;
@@ -42,6 +43,7 @@ interface EditorRibbonProps {
   pipelineStage: string;
   avgFrameTime: number;
   batchStartTime: number;
+  estimatedTimeMs?: number | null;
   ttsPlaying: "combined" | number | null;
   isPreviewMode: boolean;
   tools: any[];
@@ -111,6 +113,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
   pipelineStage = "",
   avgFrameTime = 0,
   batchStartTime = 0,
+  estimatedTimeMs,
   ttsPlaying,
   isPreviewMode,
   tools,
@@ -142,14 +145,12 @@ export const EditorRibbon = React.memo(function EditorRibbon({
       : null;
 
   const estimatedTimeRemaining = (() => {
+    if (typeof estimatedTimeMs === "number" && estimatedTimeMs > 0) {
+      return formatEta(estimatedTimeMs, "short");
+    }
     if (!pipelineProgress || avgFrameTime <= 0 || batchStartTime <= 0) return "";
     const remaining = pipelineProgress.frameTotal - pipelineProgress.frameCompleted;
-    const estMs = Math.round(remaining * avgFrameTime);
-    if (estMs < 1000) return "";
-    if (estMs < 60000) return `~${Math.round(estMs / 1000)}s`;
-    const min = Math.floor(estMs / 60000);
-    const sec = Math.round((estMs % 60000) / 1000);
-    return `~${min}m${sec > 0 ? `${sec}s` : ""}`;
+    return formatEta(Math.round(remaining * avgFrameTime), "short");
   })();
 
   const filteredTools = tools.filter(

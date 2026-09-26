@@ -1,13 +1,39 @@
 use crate::process_util;
 use crate::models::GlobalSettings;
 use anyhow::{anyhow, Result};
+use base64::Engine;
 use log::warn;
+use serde::Deserialize;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::time::Duration;
 use tokio::fs::File;
 use tokio::io::AsyncWriteExt;
+
+#[derive(Debug, Deserialize)]
+pub struct BatchTtsItemResult {
+    pub index: usize,
+    pub status: String,
+    #[serde(default)]
+    pub audio_base64: Option<String>,
+    #[serde(default)]
+    pub mime: Option<String>,
+    #[serde(default)]
+    pub latency_ms: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BatchTtsResponse {
+    pub results: Vec<BatchTtsItemResult>,
+    #[serde(default)]
+    pub total_items: Option<usize>,
+    #[serde(default)]
+    pub batch_latency_ms: Option<u64>,
+}
 
 pub struct TtsService {
     client: reqwest::Client,
@@ -30,6 +56,130 @@ impl TtsService {
         engine.hash(&mut hasher);
         voice_id.hash(&mut hasher);
         format!("{:x}", hasher.finish())
+    }
+
+    pub fn resolve_hub_tts_model(voice_id: &str) -> &str {
+        match voice_id {
+            "piper:ngochuyennew" | "ngochuyennew" | "ngoc_huyen" => "piper:ngochuyennew",
+            "tiktok:vi_male" | "vi_male" | "thai" => "tiktok:vi_male",
+            "tiktok:BV074_streaming" | "BV074_streaming" => "tiktok:BV074_streaming",
+            "tiktok:BV075_streaming" | "BV075_streaming" => "tiktok:BV075_streaming",
+            other => {
+                if other.starts_with("piper:") || other.starts_with("tiktok:") {
+                    other
+                } else {
+                    "piper:ngochuyennew"
+                }
+            }
+        }
+    }
+
+    /// Batch TTS API: POST https://hub.maika.sbs/v1/audio/speech/batch
+    /// Tối đa 100 câu / mẻ. Tự động chia chunks 100 câu.
+    pub async fn synthesize_batch(
+        &self,
+        items: &[(&str, &Path)],
+        settings: &GlobalSettings,
+    ) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+
+        let raw_url = settings.vbee_tts.url.trim().trim_end_matches('/');
+        let base_url = if raw_url.is_empty()
+            || raw_url.contains("tts.maika.sbs")
+            || raw_url.contains("gemini.maika.sbs")
+            || raw_url.contains("20128")
+        {
+            "https://hub.maika.sbs/v1"
+        } else {
+            raw_url
+        };
+
+        if base_url.contains("hub.maika.sbs") || base_url.contains(":18080") {
+            let batch_url = format!("{}/audio/speech/batch", base_url);
+            let raw_key = settings.vbee_tts.api_key.trim();
+            let api_key = if raw_key.is_empty() || raw_key == "omni-secret-key-123" {
+                "sk-sp-unlimited-master-key"
+            } else {
+                raw_key
+            };
+
+            let voice_id = if !settings.render_profile.tts.voice_id.is_empty() {
+                settings.render_profile.tts.voice_id.as_str()
+            } else {
+                "piper:ngochuyennew"
+            };
+
+            let model = Self::resolve_hub_tts_model(voice_id);
+
+            // Dung lượng tối đa 1 mẻ: 100 câu
+            for chunk in items.chunks(100) {
+                let cleaned_inputs: Vec<String> = chunk
+                    .iter()
+                    .map(|(t, _)| Self::preprocess_text_for_tts(t))
+                    .collect();
+
+                let req_body = serde_json::json!({
+                    "model": model,
+                    "inputs": cleaned_inputs
+                });
+
+                let mut req = self.client.post(&batch_url)
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                    .timeout(Duration::from_secs(60 + (chunk.len() as u64) * 2))
+                    .json(&req_body);
+
+                if !api_key.is_empty() {
+                    req = req.header("Authorization", format!("Bearer {}", api_key));
+                }
+
+                let mut handled = std::collections::HashSet::new();
+                let send_res = req.send().await;
+
+                if let Ok(resp) = send_res {
+                    if resp.status().is_success() {
+                        if let Ok(batch_resp) = resp.json::<BatchTtsResponse>().await {
+	                            for res_item in batch_resp.results {
+	                                if res_item.index < chunk.len() && (res_item.status == "ok" || res_item.status == "success") {
+                                    if let Some(ref b64) = res_item.audio_base64 {
+                                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                                            if bytes.len() >= 128 {
+                                                let (_, out_p) = chunk[res_item.index];
+                                                if let Some(parent) = out_p.parent() {
+                                                    let _ = tokio::fs::create_dir_all(parent).await;
+                                                }
+                                                if tokio::fs::write(out_p, &bytes).await.is_ok() {
+                                                    handled.insert(res_item.index);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        warn!("Batch TTS HTTP {}: fallback lẻ...", resp.status());
+                    }
+                }
+
+                // Fallback cho bất kỳ item nào chưa tạo thành công qua batch
+                for (idx, (t, out_p)) in chunk.iter().enumerate() {
+                    if !handled.contains(&idx) {
+                        self.synthesize(t, out_p, settings, true).await?;
+                    }
+                }
+            }
+
+            return Ok(());
+        }
+
+        // Provider khác: fallback chạy tuần tự bằng synthesize
+        for (t, out_p) in items {
+            self.synthesize(t, out_p, settings, false).await?;
+        }
+
+        Ok(())
     }
 
     pub fn is_cache_valid(audio_path: &Path, meta_path: &Path, expected_hash: &str) -> bool {
@@ -77,9 +227,19 @@ impl TtsService {
         }
 
         let result = match engine.as_str() {
-            "vbee" | "omnivoice" => self.synthesize_vbee_retry(&cleaned, output_path, settings).await,
-            "edge" => self.synthesize_edge_retry(&cleaned, output_path, voice_id).await,
-            _ => Err(anyhow!("Engine TTS '{}' không được hỗ trợ", engine)),
+            "vbee" | "omnivoice" | "server_hub" | "openai" | "piper" | "tiktok" => {
+                self.synthesize_vbee_retry(&cleaned, output_path, settings).await
+            }
+            "edge" => {
+                match self.synthesize_edge_retry(&cleaned, output_path, voice_id).await {
+                    Ok(_) => Ok(()),
+                    Err(e) => {
+                        warn!("Edge TTS lỗi ({:?}), tự động chuyển sang Server Hub...", e);
+                        self.synthesize_vbee_retry(&cleaned, output_path, settings).await
+                    }
+                }
+            }
+            _ => self.synthesize_vbee_retry(&cleaned, output_path, settings).await,
         };
 
         if let Err(e) = result {
@@ -137,20 +297,111 @@ impl TtsService {
         Err(anyhow!("Edge TTS thất bại sau {} lần thử: {}", max_retries, last_err))
     }
 
-    /// Khớp chuẩn API OmniVoice / Vbee server của MK Studio (Async Job API / Synchronous endpoint)
+    /// Khớp chuẩn API OmniVoice / Vbee / Server Hub OpenAI audio speech
     async fn synthesize_vbee(
         &self,
         text: &str,
         output_path: &Path,
         settings: &GlobalSettings,
     ) -> Result<()> {
-        let base_url = settings.vbee_tts.url.trim_end_matches('/');
-        let api_key = &settings.vbee_tts.api_key;
-        let voice_id = if !settings.render_profile.tts.voice_id.is_empty() {
-            &settings.render_profile.tts.voice_id
+        let raw_url = settings.vbee_tts.url.trim().trim_end_matches('/');
+        let base_url = if raw_url.is_empty()
+            || raw_url.contains("tts.maika.sbs")
+            || raw_url.contains("gemini.maika.sbs")
+            || raw_url.contains("20128")
+        {
+            "https://hub.maika.sbs/v1"
         } else {
-            "ngoc_huyen"
+            raw_url
         };
+
+        let raw_key = settings.vbee_tts.api_key.trim();
+        let api_key = if raw_key.is_empty() || raw_key == "omni-secret-key-123" {
+            "sk-sp-unlimited-master-key"
+        } else {
+            raw_key
+        };
+
+        let voice_id = if !settings.render_profile.tts.voice_id.is_empty() {
+            settings.render_profile.tts.voice_id.as_str()
+        } else {
+            "piper:ngochuyennew"
+        };
+
+        // 0. Chuẩn Server Hub / OpenAI /v1/audio/speech/batch hoặc /audio/speech
+        if base_url.contains("hub.maika.sbs") || base_url.contains(":18080") {
+            let model = Self::resolve_hub_tts_model(voice_id);
+
+            // Thử batch endpoint trước (spec: POST /audio/speech/batch)
+            let batch_url = format!("{}/audio/speech/batch", base_url);
+            let batch_body = serde_json::json!({
+                "model": model,
+                "inputs": [text]
+            });
+            let mut batch_req = self.client.post(&batch_url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .timeout(Duration::from_secs(30))
+                .json(&batch_body);
+            if !api_key.is_empty() {
+                batch_req = batch_req.header("Authorization", format!("Bearer {}", api_key));
+            }
+
+            if let Ok(resp) = batch_req.send().await {
+                if resp.status().is_success() {
+                    if let Ok(batch_resp) = resp.json::<BatchTtsResponse>().await {
+                        if let Some(item_res) = batch_resp.results.into_iter().find(|r| r.index == 0 && r.status == "ok") {
+                            if let Some(ref b64) = item_res.audio_base64 {
+                                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                                    if bytes.len() >= 128 {
+                                        if let Some(parent) = output_path.parent() {
+                                            let _ = tokio::fs::create_dir_all(parent).await;
+                                        }
+                                        let mut file = File::create(output_path).await?;
+                                        file.write_all(&bytes).await?;
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fallback sang endpoint đơn /audio/speech
+            let speech_url = format!("{}/audio/speech", base_url);
+            let single_body = serde_json::json!({
+                "model": model,
+                "voice": model,
+                "input": text
+            });
+
+            let mut req = self.client.post(&speech_url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .json(&single_body);
+            if !api_key.is_empty() {
+                req = req.header("Authorization", format!("Bearer {}", api_key));
+            }
+
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let bytes = resp.bytes().await?;
+                    if bytes.len() >= 128 {
+                        if let Some(parent) = output_path.parent() {
+                            let _ = tokio::fs::create_dir_all(parent).await;
+                        }
+                        let mut file = File::create(output_path).await?;
+                        file.write_all(&bytes).await?;
+                        return Ok(());
+                    }
+                }
+                Ok(resp) => {
+                    warn!("Server Hub single speech HTTP {}", resp.status());
+                }
+                Err(e) => {
+                    warn!("Server Hub single speech thất bại: {:?}", e);
+                }
+            }
+        }
 
         // 1. Thử gọi API tạo Job (Async generate API - chuẩn OmniVoice v1)
         let gen_url = format!("{}/api/tts/generate", base_url);
@@ -408,6 +659,22 @@ impl TtsService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_batch_tts_response_deserialization() {
+        let json_str = r#"{
+            "results": [
+                {"index": 0, "status": "ok", "audio_base64": "UklGRg==", "mime": "audio/wav", "latency_ms": 180},
+                {"index": 1, "status": "ok", "audio_base64": "UklGRg==", "mime": "audio/wav", "latency_ms": 195}
+            ],
+            "total_items": 2,
+            "batch_latency_ms": 230
+        }"#;
+        let resp: BatchTtsResponse = serde_json::from_str(json_str).unwrap();
+        assert_eq!(resp.results.len(), 2);
+        assert_eq!(resp.total_items, Some(2));
+        assert_eq!(resp.results[0].status, "ok");
+    }
 
     #[test]
     fn test_preprocess_text_for_tts() {

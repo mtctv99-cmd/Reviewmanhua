@@ -5,6 +5,7 @@ import { Button, ConfirmModal, Modal, iconSize, iconWeight } from "../../compone
 import { getBackendUrl } from "../../api/client";
 import { withLocalApiToken } from "../../api/localApiAuth";
 import type { Frame, AISettings, AIModelRoles, NarrationCallSite } from "./editorTypes";
+import { formatEta, cleanRenderMessage } from "./editorUtils";
 import type { RenderProfile } from "../../features/render/RenderProfileTypes";
 
 const StoryMemoryModal = lazy(() =>
@@ -94,6 +95,7 @@ type EditorWorkspaceModalsProps = {
   queueFullRender: (options?: { forceText?: boolean; forceTts?: boolean; startFrameIndex?: number; profile?: import("../../features/render/RenderProfileTypes").RenderProfile }) => Promise<void>;
   handleCancelActiveJob?: () => Promise<void>;
   stoppingJob?: boolean;
+  estimatedTimeMs?: number | null;
 };
 
 function getRenderFrameNumber(detail: RenderVideoProgressDetail): number | null {
@@ -121,7 +123,6 @@ function formatTtsCounters(detail: RenderVideoProgressDetail): string | null {
 
 function PhaseBar({ label, pct, mini, bold }: { label: string; pct: number; mini?: boolean; bold?: boolean }) {
   const h = mini ? 7 : 12;
-  const r = h / 2;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
       <div style={{ display: "flex", justifyContent: "space-between", fontSize: bold ? "13px" : "12px", fontWeight: bold ? 600 : 400 }}>
@@ -130,7 +131,7 @@ function PhaseBar({ label, pct, mini, bold }: { label: string; pct: number; mini
       </div>
       <progress
         className={mini ? "render-video-progress-bar-mini" : "render-video-progress-bar"}
-        style={{ width: "100%", height: `${h}px`, borderRadius: `${r}px`, overflow: "hidden" }}
+        style={{ width: "100%", height: `${h}px`, borderRadius: "var(--radius-xs, 2px)" }}
         max={100}
         value={pct}
       />
@@ -230,6 +231,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     queueFullRender,
     handleCancelActiveJob,
     stoppingJob,
+    estimatedTimeMs,
   } = props;
 
   const [renderChoiceStep, setRenderChoiceStep] = useState<"resume_or_fresh" | "fresh_step_choice" | null>(null);
@@ -387,13 +389,13 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
   // ETA
   let etaText = "";
   const currentPct = renderVideoJob?.pct ?? 0;
-  if (renderStartedAtRef.current && currentPct > 2 && currentPct < 99) {
-    const elapsed = (Date.now() - renderStartedAtRef.current) / 1000;
-    const remaining = elapsed / (currentPct / 100) - elapsed;
-    if (remaining > 5) {
-      const mins = Math.floor(remaining / 60);
-      const secs = Math.floor(remaining % 60);
-      etaText = mins > 0 ? `~${mins} phút ${secs}s còn lại` : `~${secs}s còn lại`;
+  if (typeof estimatedTimeMs === "number" && estimatedTimeMs > 0) {
+    etaText = formatEta(estimatedTimeMs, "verbose");
+  } else {
+    if (renderStartedAtRef.current && currentPct > 2 && currentPct < 99) {
+      const elapsed = Date.now() - renderStartedAtRef.current;
+      const remainingMs = (elapsed / (currentPct / 100)) - elapsed;
+      etaText = formatEta(remainingMs, "verbose");
     }
   }
 
@@ -729,7 +731,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
               : "🎬 Tiến trình dựng Video"}
           </h2>
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            {renderVideoJob?.pct !== 100 && !renderVideoJob?.error && (
+            {renderVideoJob?.pct !== 100 && !renderVideoJob?.error ? (
               <button
                 type="button"
                 className="close-btn modal-close"
@@ -739,22 +741,17 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
               >
                 <Minus size={16} weight="bold" />
               </button>
+            ) : (
+              <button
+                type="button"
+                className="close-btn modal-close"
+                onClick={() => setRenderVideoJob(null)}
+                title="Đóng"
+                aria-label="Đóng"
+              >
+                <X size={16} weight="bold" />
+              </button>
             )}
-            <button
-              type="button"
-              className="close-btn modal-close"
-              onClick={() => {
-                if (renderVideoJob?.pct === 100 || renderVideoJob?.error) {
-                  setRenderVideoJob(null);
-                } else {
-                  setIsRenderMinimized(true);
-                }
-              }}
-              title={renderVideoJob?.pct === 100 || renderVideoJob?.error ? "Đóng" : "Ẩn xuống góc (Tiếp tục chạy ngầm)"}
-              aria-label="Đóng hoặc ẩn"
-            >
-              <X size={16} weight="bold" />
-            </button>
           </div>
         </div>
 
@@ -775,7 +772,13 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
               </div>
 
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "12px", color: "var(--text-secondary)", marginTop: "4px" }}>
-                <span>{renderVideoJob?.message ? (frameInfoText ? `${frameInfoText} • ${renderVideoJob.message}` : renderVideoJob.message) : (frameInfoText || "Đang xử lý...")}</span>
+                <span>
+                  {renderVideoJob?.message
+                    ? frameInfoText
+                      ? `${frameInfoText} • ${cleanRenderMessage(renderVideoJob.message)}`
+                      : renderVideoJob.message
+                    : frameInfoText || "Đang xử lý..."}
+                </span>
                 {etaText && <span style={{ color: "var(--accent-primary)", fontWeight: 600 }}>{etaText}</span>}
               </div>
 
@@ -868,7 +871,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
               <span>Đang dựng: {Math.round(currentPct)}%</span>
             </div>
             <div className="render-mini-widget-sub">
-              {etaText ? `Còn ~${etaText}` : (frameInfoText || renderVideoJob?.message || "Đang xử lý...")}
+              {etaText || (frameInfoText || renderVideoJob?.message || "Đang xử lý...")}
             </div>
           </div>
           <div

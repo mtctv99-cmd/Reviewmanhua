@@ -446,6 +446,8 @@ export const tauriApi = {
   // TTS
   synthesizeTts: (text: string, outputPath: string) =>
     invoke<void>("synthesize_tts", { text, outputPath }),
+  synthesizeTtsBatch: (items: Array<{ text: string; output_path: string }>) =>
+    invoke<string[]>("synthesize_tts_batch", { items }),
   getAudioDuration: (audioPath: string) =>
     invoke<number>("get_audio_duration", { audioPath }),
 

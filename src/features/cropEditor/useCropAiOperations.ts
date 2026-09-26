@@ -66,8 +66,9 @@ export function useCropAiOperations({
       let ranges = localResult.excluded_ranges || [];
 
       // Tự động loại bỏ các khúc < shortSectionThreshold theo mặc định
-      if (session.stitched_height) {
-        const filtered = autoExcludeShortSections(cuts, ranges, session.stitched_height, shortSectionThreshold);
+      const h = session.stitched_height || localResult.stitched_height || 0;
+      if (h > 0 && shortSectionThreshold > 0) {
+        const filtered = autoExcludeShortSections(cuts, ranges, h, shortSectionThreshold);
         cuts = filtered.cuts;
         ranges = filtered.ranges;
       }

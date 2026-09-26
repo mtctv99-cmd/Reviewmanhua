@@ -22,10 +22,13 @@ const DEFAULT_TTS_OPTIONS: TtsOptions = {
   ],
   voices_by_engine: {
     vbee: [
-      { id: "ngoc_huyen", name: "Ngọc Huyền", locale: "vi-VN" },
-      { id: "thai", name: "Thái (Nam)", locale: "vi-VN" },
-      { id: "BV074_streaming", name: "TikTok - Nữ VN", locale: "vi-VN" },
-      { id: "BV075_streaming", name: "TikTok - Nam VN", locale: "vi-VN" },
+      { id: "piper:ngochuyennew", name: "Ngọc Huyền (Piper Hub)", locale: "vi-VN" },
+      { id: "ngochuyennew", name: "Ngọc Huyền (Hub)", locale: "vi-VN" },
+      { id: "tiktok:vi_male", name: "TikTok Nam (Hub)", locale: "vi-VN" },
+      { id: "tiktok:BV074_streaming", name: "TikTok - Nữ VN", locale: "vi-VN" },
+      { id: "tiktok:BV075_streaming", name: "TikTok - Nam VN", locale: "vi-VN" },
+      { id: "ngoc_huyen", name: "Ngọc Huyền (Legacy)", locale: "vi-VN" },
+      { id: "thai", name: "Thái (Legacy)", locale: "vi-VN" },
     ],
     edge: [
       { id: "vi-VN-HoaiMyNeural", name: "Hoài My (Nữ)", locale: "vi-VN" },

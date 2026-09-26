@@ -122,6 +122,7 @@ export function EditorWorkspacePage({
     pipelineStage,
     avgFrameTime,
     batchStartTime,
+    estimatedTimeMs,
     queueFullRender,
     handleCancelActiveJob,
     handleRunFrame,
@@ -596,6 +597,7 @@ export function EditorWorkspacePage({
         pipelineStage={pipelineStage}
         avgFrameTime={avgFrameTime}
         batchStartTime={batchStartTime}
+        estimatedTimeMs={estimatedTimeMs}
         ttsPlaying={ttsPlaying}
         isPreviewMode={isPreviewMode}
         tools={tools}
@@ -818,6 +820,7 @@ export function EditorWorkspacePage({
         queueFullRender={queueFullRender}
         handleCancelActiveJob={handleCancelActiveJob}
         stoppingJob={stoppingJob}
+        estimatedTimeMs={estimatedTimeMs}
       />
 
 

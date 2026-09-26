@@ -193,6 +193,8 @@ impl RenderEngine {
                         "vbr".to_string(),
                         "-cq".to_string(),
                         "20".to_string(),
+                        "-bf".to_string(),
+                        "0".to_string(),
                         "-b:v".to_string(),
                         "0".to_string(),
                     ]
@@ -206,6 +208,14 @@ impl RenderEngine {
                     "h264_qsv".to_string(),
                     "-global_quality".to_string(),
                     "23".to_string(),
+                    "-bf".to_string(),
+                    "0".to_string(),
+                    "-b:v".to_string(),
+                    "4M".to_string(),
+                    "-maxrate".to_string(),
+                    "6M".to_string(),
+                    "-bufsize".to_string(),
+                    "8M".to_string(),
                 ]
             }
             "h264_amf" => {
@@ -214,6 +224,8 @@ impl RenderEngine {
                     "h264_amf".to_string(),
                     "-quality".to_string(),
                     "balanced".to_string(),
+                    "-bf".to_string(),
+                    "0".to_string(),
                 ]
             }
             _ => {
@@ -224,6 +236,8 @@ impl RenderEngine {
                     "veryfast".to_string(),
                     "-crf".to_string(),
                     "20".to_string(),
+                    "-bf".to_string(),
+                    "0".to_string(),
                 ]
             }
         }
@@ -671,6 +685,7 @@ impl RenderEngine {
         let has_zoom_global = profile.animation.auto_zoom_enabled && !profile.draft_mode;
 
         let ffmpeg_bin_resolved = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
+        let _ = std::fs::remove_file(out_chunk_mp4);
 
         // Chuẩn bị lệnh FFmpeg. Tất cả hiệu ứng hình được ghép ngay trong chunk để
         // tránh giải mã + encode lại toàn bộ video ở bước hậu kỳ.
@@ -696,6 +711,8 @@ impl RenderEngine {
         for (i, sc) in scenes.iter().enumerate() {
             let dur_f = if sc.duration_sec <= 0.0 { 3.0 } else { sc.duration_sec };
             let total_dur = dur_f + silence_f;
+            let total_frames = ((total_dur * fps as f32).round() as usize).max(1);
+            let exact_scene_dur = total_frames as f32 / fps as f32;
 
             let has_text = !sc.narration_text.trim().is_empty();
             let valid_audio = sc.audio_path.as_deref().filter(|p| !p.trim().is_empty() && Path::new(p).exists());
@@ -713,17 +730,17 @@ impl RenderEngine {
                 audio_input_count += 1;
                 cmd.args(["-i", audio_p]);
                 let in_idx = audio_input_count; // Input 0 là video stdin, audio bắt đầu từ 1
-                let dur_raw = (total_dur - silence_f).max(0.01);
+                let dur_raw = (exact_scene_dur - silence_f).max(0.01);
                 let label = format!("[a{}]", i);
                 audio_filter_parts.push(format!(
-                    "[{}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=0:duration={dur_raw:.4},asetpts=PTS-STARTPTS,apad=pad_dur={silence_f:.4},atrim=duration={total_dur:.4}{label}",
+                    "[{}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=0:duration={dur_raw:.4},asetpts=PTS-STARTPTS,apad,atrim=duration={exact_scene_dur:.4}{label}",
                     in_idx
                 ));
                 concat_labels.push(label);
             } else {
                 let label = format!("[a{}]", i);
                 audio_filter_parts.push(format!(
-                    "anullsrc=r=48000:cl=stereo,aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,atrim=duration={total_dur:.4}{label}"
+                    "anullsrc=r=48000:cl=stereo,aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,atrim=duration={exact_scene_dur:.4}{label}"
                 ));
                 concat_labels.push(label);
             }
@@ -888,6 +905,8 @@ impl RenderEngine {
             "48000",
             "-ac",
             "2",
+            "-use_editlist",
+            "0",
             "-movflags",
             "+faststart",
             out_chunk_mp4.to_str().unwrap(),
@@ -1365,6 +1384,8 @@ impl RenderEngine {
                 "-ar",
                 "48000",
                 "-shortest",
+                "-use_editlist",
+                "0",
                 "-movflags",
                 "+faststart",
                 output_path.to_str().unwrap(),
@@ -1976,6 +1997,8 @@ impl RenderEngine {
                     .args([
                         "-y",
                         "-nostdin",
+                        "-fflags",
+                        "+genpts",
                         "-f",
                         "concat",
                         "-safe",
@@ -1984,6 +2007,8 @@ impl RenderEngine {
                         list_file.to_str().unwrap(),
                         "-c",
                         "copy",
+                        "-use_editlist",
+                        "0",
                         "-movflags",
                         "+faststart",
                         final_mp4.to_str().unwrap(),
@@ -2278,6 +2303,8 @@ impl RenderEngine {
             .args([
                 "-y",
                 "-nostdin",
+                "-fflags",
+                "+genpts",
                 "-f",
                 "concat",
                 "-safe",
@@ -2286,6 +2313,8 @@ impl RenderEngine {
                 list_file.to_str().unwrap(),
                 "-c",
                 "copy",
+                "-use_editlist",
+                "0",
                 "-movflags",
                 "+faststart",
                 final_mp4.to_str().unwrap(),
@@ -2344,9 +2373,10 @@ impl RenderEngine {
                 if write_ok {
                     let status = process_util::std_cmd(ffmpeg_bin)
                         .args([
-                            "-y", "-nostdin", "-f", "concat", "-safe", "0",
+                            "-y", "-nostdin", "-fflags", "+genpts", "-f", "concat", "-safe", "0",
                             "-i", sub_list_file.to_str().unwrap(),
                             "-c", "copy",
+                            "-use_editlist", "0",
                             "-movflags", "+faststart",
                             sub_out_file.to_str().unwrap(),
                         ])
@@ -2506,6 +2536,8 @@ impl RenderEngine {
         cmd.args([
             "-fps_mode",
             "cfr",
+            "-use_editlist",
+            "0",
             "-movflags",
             "+faststart",
             final_mp4.to_str().unwrap(),
@@ -2542,6 +2574,8 @@ impl RenderEngine {
             cmd_cpu.args([
                 "-fps_mode",
                 "cfr",
+                "-use_editlist",
+                "0",
                 "-movflags",
                 "+faststart",
                 final_mp4.to_str().unwrap(),

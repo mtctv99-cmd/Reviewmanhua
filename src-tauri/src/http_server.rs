@@ -348,7 +348,8 @@ async fn load_ai_models(Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
         .build()
         .unwrap_or_default();
 
-    let mut req = client.get(&models_url);
+    let mut req = client.get(&models_url)
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
     // Chi gui Authorization khi co key — giu provider local (Ollama/LM Studio) chay no-key
     if !api_key.is_empty() {
         req = req.header("Authorization", format!("Bearer {}", api_key));
@@ -388,7 +389,7 @@ async fn load_ai_models(Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
     // Nếu base_url chứa gemini hoặc maika và chưa lấy được -> thử endpoint v1beta/models
     if fetched_models.is_empty() && (base_url.contains("gemini") || base_url.contains("google")) {
         let alt_url = format!("{}/models?key={}", base_url, api_key);
-        if let Ok(resp) = client.get(&alt_url).send().await {
+        if let Ok(resp) = client.get(&alt_url).header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36").send().await {
             if let Ok(val) = resp.json::<Value>().await {
                 if let Some(list) = val.get("models").and_then(|d| d.as_array()) {
                     for item in list {
@@ -402,8 +403,16 @@ async fn load_ai_models(Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
     }
 
     if !fetched_models.is_empty() {
+        fetched_models.retain(|m| !m.starts_with("piper:") && !m.starts_with("tiktok:"));
         fetched_models.sort();
         fetched_models.dedup();
+        let priority = ["gemini-3.8-flash", "gemini-3.1-pro", "gemini-3.5-flash-lite"];
+        for p in priority.iter().rev() {
+            if let Some(pos) = fetched_models.iter().position(|m| m == p) {
+                let item = fetched_models.remove(pos);
+                fetched_models.insert(0, item);
+            }
+        }
         return Json(ApiResponse::success(serde_json::json!({
             "models": fetched_models,
             "count": fetched_models.len()
@@ -413,28 +422,57 @@ async fn load_ai_models(Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
     // Default fallback phong phú nếu server không hỗ trợ endpoint /models
     Json(ApiResponse::success(serde_json::json!({
         "models": [
-            "gemini-2.0-flash",
-            "gemini-2.0-flash-lite",
-            "gemini-1.5-flash",
-            "gemini-1.5-pro",
-            "gpt-4o",
-            "gpt-4o-mini",
-            "claude-3-5-sonnet-20241022",
+            "gemini-3.8-flash",
+            "gemini-3.1-pro",
+            "gemini-3.5-flash-lite",
             "deepseek-chat",
             "deepseek-reasoner",
-            "qwen/qwen-2.5-72b-instruct"
+            "deepseek-flash",
+            "deepseek-v4-flash",
+            "gpt-5.6"
         ],
-        "count": 10
+        "count": 8
     })))
 }
 
-async fn get_vbee_settings(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<VbeeTtsSettings>> {
-    Json(ApiResponse::success(state.settings_manager.get_settings().vbee_tts))
+async fn get_vbee_settings(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<Value>> {
+    let mut vbee = state.settings_manager.get_settings().vbee_tts;
+    if vbee.url.trim().is_empty()
+        || vbee.url.contains("tts.maika.sbs")
+        || vbee.url.contains("gemini.maika.sbs")
+        || vbee.url.contains("20128")
+    {
+        vbee.url = "https://hub.maika.sbs/v1".to_string();
+        vbee.api_key = "sk-sp-unlimited-master-key".to_string();
+    }
+    let has_key = !vbee.api_key.trim().is_empty();
+    Json(ApiResponse::success(serde_json::json!({
+        "url": vbee.url,
+        "api_key": vbee.api_key,
+        "api_key_set": has_key,
+        "voices": vbee.voices,
+    })))
 }
 
 async fn save_vbee_settings(State(state): State<Arc<HttpState>>, Json(mut vbee): Json<VbeeTtsSettings>) -> Json<ApiResponse<VbeeTtsSettings>> {
-    let clean_url = vbee.url.trim().trim_end_matches("/").to_string();
-    let api_key = vbee.api_key.trim().to_string();
+    let mut clean_url = vbee.url.trim().trim_end_matches("/").to_string();
+    if clean_url.is_empty()
+        || clean_url.contains("tts.maika.sbs")
+        || clean_url.contains("gemini.maika.sbs")
+        || clean_url.contains("20128")
+    {
+        clean_url = "https://hub.maika.sbs/v1".to_string();
+    }
+
+    let mut api_key = vbee.api_key.trim().to_string();
+    if api_key.is_empty() {
+        let old_key = state.settings_manager.get_settings().vbee_tts.api_key;
+        if !old_key.is_empty() && old_key != "omni-secret-key-123" {
+            api_key = old_key;
+        } else {
+            api_key = "sk-sp-unlimited-master-key".to_string();
+        }
+    }
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -444,6 +482,7 @@ async fn save_vbee_settings(State(state): State<Arc<HttpState>>, Json(mut vbee):
     let mut fetched_voices: Vec<VoiceInfo> = Vec::new();
 
     let candidate_urls = vec![
+        format!("{}/models", clean_url),
         format!("{}/api/tts/voices", clean_url),
         format!("{}/v1/tts/voices", clean_url),
         format!("{}/voices", clean_url),
@@ -452,7 +491,8 @@ async fn save_vbee_settings(State(state): State<Arc<HttpState>>, Json(mut vbee):
     ];
 
     for url in candidate_urls {
-        let mut req = client.get(&url);
+        let mut req = client.get(&url)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
         if !api_key.is_empty() {
             req = req
                 .header("x-api-key", &api_key)
@@ -470,6 +510,9 @@ async fn save_vbee_settings(State(state): State<Arc<HttpState>>, Json(mut vbee):
                     if let Some(list) = voice_list {
                         for item in list {
                             if let Some(id) = item.get("voice_id").or_else(|| item.get("id")).or_else(|| item.get("short_name")).and_then(|i| i.as_str()) {
+                                if url.ends_with("/models") && !id.starts_with("piper:") && !id.starts_with("tiktok:") && !id.contains("tts") {
+                                    continue;
+                                }
                                 let name = item.get("name").or_else(|| item.get("display_name")).and_then(|n| n.as_str()).unwrap_or(id);
                                 let locale = item.get("language").or_else(|| item.get("locale")).and_then(|l| l.as_str()).unwrap_or("vi-VN");
                                 fetched_voices.push(VoiceInfo {

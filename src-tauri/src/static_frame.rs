@@ -213,15 +213,24 @@ pub fn render_static_frame(
         apply_vignette(&mut rgb_img, &opts.preset);
     }
 
-    let file = std::fs::File::create(dst_path)?;
-    let mut writer = std::io::BufWriter::new(file);
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 95);
-    encoder.encode(
-        rgb_img.as_raw(),
-        rgb_img.width(),
-        rgb_img.height(),
-        image::ExtendedColorType::Rgb8,
-    )?;
+    let tmp_path = dst_path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
+    {
+        let file = std::fs::File::create(&tmp_path)?;
+        let mut writer = std::io::BufWriter::new(file);
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 95);
+        encoder.encode(
+            rgb_img.as_raw(),
+            rgb_img.width(),
+            rgb_img.height(),
+            image::ExtendedColorType::Rgb8,
+        )?;
+        use std::io::Write;
+        writer.flush()?;
+    }
+    if let Err(_) = std::fs::rename(&tmp_path, dst_path) {
+        let _ = std::fs::copy(&tmp_path, dst_path);
+        let _ = std::fs::remove_file(&tmp_path);
+    }
 
     Ok(())
 }
@@ -330,20 +339,27 @@ pub fn ensure_static_frame_with_options(
     project_root: &Path,
     opts: &StaticFrameOptions,
 ) -> Result<PathBuf> {
+    let actual_src = if src_path.is_relative() {
+        project_root.join(src_path)
+    } else {
+        src_path.to_path_buf()
+    };
     let (target_w, target_h) = calculate_dimensions(&opts.aspect_ratio, opts.draft_mode, ZOOM_HEADROOM);
-    let dst_path = get_static_frame_path(src_path, project_root, ZOOM_HEADROOM, opts);
+    let dst_path = get_static_frame_path(&actual_src, project_root, ZOOM_HEADROOM, opts);
 
     if dst_path.exists() {
-        if let (Ok(meta_src), Ok(meta_dst)) = (src_path.metadata(), dst_path.metadata()) {
-            if let (Ok(mtime_src), Ok(mtime_dst)) = (meta_src.modified(), meta_dst.modified()) {
-                if mtime_dst >= mtime_src {
-                    return Ok(dst_path);
+        if let (Ok(meta_src), Ok(meta_dst)) = (actual_src.metadata(), dst_path.metadata()) {
+            if meta_dst.len() > 100 {
+                if let (Ok(mtime_src), Ok(mtime_dst)) = (meta_src.modified(), meta_dst.modified()) {
+                    if mtime_dst >= mtime_src {
+                        return Ok(dst_path);
+                    }
                 }
             }
         }
     }
 
-    render_static_frame(src_path, &dst_path, target_w, target_h, 20, opts)?;
+    render_static_frame(&actual_src, &dst_path, target_w, target_h, 20, opts)?;
     Ok(dst_path)
 }
 

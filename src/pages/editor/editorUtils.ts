@@ -55,30 +55,53 @@ export const EMPTY_NARRATION_ENGINE_V3: NarrationEngineV3Settings = {
 
 export const EMPTY_AI_SETTINGS: AISettings = {
   provider: "openai_compatible",
-  engine_mode: "copilot",
-  provider_name: "Tương thích OpenAI",
-  base_url: "https://api.openai.com/v1",
-  api_key: "",
+  engine_mode: "provider",
+  provider_name: "Server Hub",
+  base_url: "https://hub.maika.sbs/v1",
+  api_key: "sk-sp-unlimited-master-key",
   transport_override: "auto",
   auto_fallback: true,
-  fallback_model: "",
+  fallback_model: "gemini-3.8-flash",
   reviewer_max_chars: 180,
-  providers: [],
+  providers: [
+    {
+      id: "server_hub_cloud",
+      name: "Server Hub",
+      base_url: "https://hub.maika.sbs/v1",
+      api_key: "sk-sp-unlimited-master-key",
+      enabled: true,
+    },
+  ],
   memory_rag: {
     top_k: 24,
   },
   models: {
-    main_model: "gpt-5.4",
-    crop_model: "",
+    main_model: "gemini-3.8-flash",
+    crop_model: "gemini-3.8-flash",
   },
   narration_engine_v2: {
     batch_size: 3,
     analyst_timeout_secs: 180,
     narrator_timeout_secs: 120,
     max_script_chars: 180,
-    analyst: { tiers: [] },
-    narrator: { tiers: [] },
-    crop_vision: { tiers: [] },
+    analyst: {
+      tiers: [
+        { provider_id: "server_hub_cloud", model: "gemini-3.8-flash" },
+        { provider_id: "server_hub_cloud", model: "gemini-3.1-pro" },
+      ],
+    },
+    narrator: {
+      tiers: [
+        { provider_id: "server_hub_cloud", model: "gemini-3.8-flash" },
+        { provider_id: "server_hub_cloud", model: "gemini-3.1-pro" },
+      ],
+    },
+    crop_vision: {
+      tiers: [
+        { provider_id: "server_hub_cloud", model: "gemini-3.8-flash" },
+        { provider_id: "server_hub_cloud", model: "gemini-3.1-pro" },
+      ],
+    },
   },
   narration_engine_v3: {
     ...EMPTY_NARRATION_ENGINE_V3,
@@ -449,4 +472,30 @@ export function getBatchSummaryMessage(event: JobEvent): string | null {
     return `Đã dừng batch: ${completed}/${total} xong, ${failed} lỗi, ${skipped} bỏ qua.`;
   }
   return `Hoàn tất batch: ${completed}/${total} khung thành công, ${failed} lỗi, ${skipped} bỏ qua${cancelled > 0 ? `, ${cancelled} đã dừng` : ""}.`;
+}
+
+export function formatEta(ms: number, mode: "short" | "verbose" = "short"): string {
+  if (!Number.isFinite(ms) || ms < 1000) return "";
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) {
+    return mode === "verbose" ? `~${totalSec}s còn lại` : `~${totalSec}s`;
+  }
+  const totalMin = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (totalMin < 60) {
+    if (mode === "verbose") {
+      return `~${totalMin} phút${sec > 0 ? ` ${sec}s` : ""} còn lại`;
+    }
+    return `~${totalMin}m${sec > 0 ? `${sec}s` : ""}`;
+  }
+  const hours = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  if (mode === "verbose") {
+    return `~${hours} giờ${remMin > 0 ? ` ${remMin} phút` : ""} còn lại`;
+  }
+  return `~${hours}h${remMin > 0 ? `${remMin}m` : ""}`;
+}
+
+export function cleanRenderMessage(msg: string): string {
+  return msg.replace(/\s*\(\s*(?:chunk\s+\d+\s*[-—]\s*)?\d+[\s/]+\d+.*?\)/gi, "").trim();
 }

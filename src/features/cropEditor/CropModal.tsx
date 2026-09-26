@@ -283,6 +283,12 @@ export function CropModal({
   const [cuts, setCuts] = useState<number[]>([]);
 
   const [excludedRanges, setExcludedRanges] = useState<{ start: number; end: number }[]>([]);
+  // ponytail: track user-unexcluded sections so autoExclude never re-excludes them
+  const [manualKeptRanges, setManualKeptRanges] = useState<{ start: number; end: number }[]>([]);
+  const manualKeptRangesRef = useRef(manualKeptRanges);
+  useEffect(() => {
+    manualKeptRangesRef.current = manualKeptRanges;
+  }, [manualKeptRanges]);
 
   const [shortSectionThreshold, setShortSectionThreshold] = useState<number>(() => {
     try {
@@ -295,12 +301,21 @@ export function CropModal({
     return 600;
   });
 
+  const shortSectionThresholdRef = useRef(shortSectionThreshold);
+  useEffect(() => {
+    shortSectionThresholdRef.current = shortSectionThreshold;
+  }, [shortSectionThreshold]);
+
+  const handleApplyThresholdRef = useRef<(val: number) => void>(() => {});
+
   const updateShortSectionThreshold = useCallback((val: number) => {
     const clamped = Math.max(0, Math.min(3000, Math.round(val)));
     setShortSectionThreshold(clamped);
+    shortSectionThresholdRef.current = clamped;
     try {
-      localStorage.setItem("mk_crop_short_threshold", String(clamped));
+      localStorage.setItem('mk_crop_short_threshold', String(clamped));
     } catch {}
+    handleApplyThresholdRef.current(clamped);
   }, []);
 
   const [previewZoom, setPreviewZoom] = useState(PREVIEW_ZOOM_DEFAULT);
@@ -695,9 +710,23 @@ export function CropModal({
         end: points[idx + 1],
       })).filter(r => r.start !== undefined && r.end !== undefined);
 
-      if (draft.excluded_sections === undefined && shortSectionThreshold > 0 && h > 0) {
-        const filtered = autoExcludeShortSections(draft.cuts || [], ranges, h, shortSectionThreshold);
-        ranges = filtered.ranges;
+      const initialKept: { start: number; end: number }[] = [];
+      if (Array.isArray(draft.excluded_sections) && draft.cuts?.length) {
+        for (let i = 0; i < points.length - 1; i++) {
+          const s = points[i];
+          const e = points[i + 1];
+          if (e - s < shortSectionThresholdRef.current && !draftEx.includes(i)) {
+            initialKept.push({ start: s, end: e });
+          }
+        }
+      }
+      setManualKeptRanges(initialKept);
+
+      if (shortSectionThresholdRef.current > 0 && h > 0) {
+        if (!draft.excluded_sections || draftEx.length === 0) {
+          const filtered = autoExcludeShortSections(draft.cuts || [], ranges, h, shortSectionThresholdRef.current, initialKept);
+          ranges = filtered.ranges;
+        }
       }
       setExcludedRanges(ranges);
 
@@ -864,32 +893,28 @@ export function CropModal({
     };
 
     const handleHeuristicSuggested = (e: Event) => {
-
       const detail = (e as CustomEvent<any>).detail;
-
       if (!detail || detail.session_id !== session?.session_id) return;
-
-      
 
       setSuggestProgress({ current: detail.current, total: detail.total, message: detail.message });
 
-      
+      let nextCuts = detail.cuts || [];
+      let nextRanges = detail.excluded_ranges || [];
+      const h = session?.stitched_height || detail.stitched_height || 0;
 
-      if (detail.cuts?.length) {
-
-        setCuts(detail.cuts);
-
+      if (h > 0 && shortSectionThresholdRef.current > 0) {
+        const filtered = autoExcludeShortSections(nextCuts, nextRanges, h, shortSectionThresholdRef.current, manualKeptRangesRef.current);
+        nextCuts = filtered.cuts;
+        nextRanges = filtered.ranges;
       }
 
-      if (detail.excluded_ranges?.length) {
-
-        setExcludedRanges(detail.excluded_ranges);
-
+      if (nextCuts.length) {
+        setCuts(nextCuts);
       }
+      setExcludedRanges(nextRanges);
 
-      setBusyState("idle");
+      setBusyState('idle');
       setSuggestProgress(null);
-
     };
 
     const handleWatermarkProgress = (e: Event) => {
@@ -1697,8 +1722,9 @@ export function CropModal({
       let ranges = localResult.excluded_ranges || [];
 
       // Tự động loại bỏ các khúc < shortSectionThreshold theo mặc định
-      if (session.stitched_height) {
-        const filtered = autoExcludeShortSections(cuts, ranges, session.stitched_height, shortSectionThreshold);
+      const h = session.stitched_height || localResult.stitched_height || 0;
+      if (h > 0 && shortSectionThresholdRef.current > 0) {
+        const filtered = autoExcludeShortSections(cuts, ranges, h, shortSectionThresholdRef.current, manualKeptRangesRef.current);
         cuts = filtered.cuts;
         ranges = filtered.ranges;
       }
@@ -1748,8 +1774,9 @@ export function CropModal({
       let ranges = localResult.excluded_ranges || [];
 
       // Tự động loại bỏ các khúc < shortSectionThreshold theo mặc định
-      if (session.stitched_height) {
-        const filtered = autoExcludeShortSections(cuts, ranges, session.stitched_height, shortSectionThreshold);
+      const h = session.stitched_height || localResult.stitched_height || 0;
+      if (h > 0 && shortSectionThresholdRef.current > 0) {
+        const filtered = autoExcludeShortSections(cuts, ranges, h, shortSectionThresholdRef.current, manualKeptRangesRef.current);
         cuts = filtered.cuts;
         ranges = filtered.ranges;
       }
@@ -1977,7 +2004,13 @@ export function CropModal({
       });
 
       if (overlappingRanges.length > 0) {
-        // Đang bị loại trừ -> BỎ LOẠI TRỪ (un-exclude) khúc [sec.start, sec.end]
+        // Đang bị loại trừ -> BỎ LOẠI TRỪ (tắt bỏ loại trừ) khúc [sec.start, sec.end]
+        // Ghi nhận vào manualKeptRanges để không bao giờ tự động loại bỏ lại
+        setManualKeptRanges((kept) => {
+          const exists = kept.some((k) => Math.abs(k.start - sec.start) <= 5 && Math.abs(k.end - sec.end) <= 5);
+          if (exists) return kept;
+          return [...kept, { start: sec.start, end: sec.end }];
+        });
         const newRanges: { start: number; end: number }[] = [];
         for (const r of prev) {
           if (overlappingRanges.includes(r)) {
@@ -1996,6 +2029,10 @@ export function CropModal({
         return newRanges;
       } else {
         // Chưa bị loại trừ -> THÊM LOẠI TRỪ khúc [sec.start, sec.end] và gộp liền kề
+        // Xóa khỏi manualKeptRanges vì người dùng chủ động chọn loại trừ
+        setManualKeptRanges((kept) =>
+          kept.filter((k) => !(k.start >= sec.start - 5 && k.end <= sec.end + 5))
+        );
         const combined = [...prev, { start: sec.start, end: sec.end }];
         combined.sort((a, b) => a.start - b.start);
         const merged: { start: number; end: number }[] = [];
@@ -2020,46 +2057,24 @@ export function CropModal({
     if (!session?.stitched_height) return;
     saveToHistory();
     const sortedCuts = normalizeCuts(cuts, session.stitched_height);
-    const pts = [0, ...sortedCuts, session.stitched_height];
-
-    // Giữ lại các range loại trừ hiện có mà người dùng đã loại trừ có chiều cao >= newThreshold
-    const preservedRanges = excludedRanges.filter((r) => (r.end - r.start) >= Math.max(newThreshold, 100));
-    const newRanges: { start: number; end: number }[] = [...preservedRanges];
-
-    if (newThreshold > 0) {
-      for (let i = 0; i < pts.length - 1; i++) {
-        const s = pts[i];
-        const e = pts[i + 1];
-        if (e - s < newThreshold) {
-          if (!newRanges.some((r) => r.start <= s + 5 && r.end >= e - 5)) {
-            newRanges.push({ start: s, end: e });
-          }
-        }
-      }
-    }
-
-    newRanges.sort((a, b) => a.start - b.start);
-    const merged: { start: number; end: number }[] = [];
-    for (const r of newRanges) {
-      if (merged.length === 0) {
-        merged.push({ ...r });
-      } else {
-        const last = merged[merged.length - 1];
-        if (r.start <= last.end + 5) {
-          last.end = Math.max(last.end, r.end);
-        } else {
-          merged.push({ ...r });
-        }
-      }
-    }
-
-    setExcludedRanges(merged);
+    const filtered = autoExcludeShortSections(
+      sortedCuts,
+      excludedRanges,
+      session.stitched_height,
+      newThreshold,
+      manualKeptRangesRef.current,
+    );
+    setExcludedRanges(filtered.ranges);
     showToast.info(
       newThreshold > 0
         ? `Đã lọc: tự động đánh dấu loại bỏ các khúc < ${newThreshold}px.`
         : "Đã xóa bộ lọc khúc ngắn (mọi khúc được mở lại)."
     );
   }, [session?.stitched_height, cuts, excludedRanges, saveToHistory]);
+
+  useEffect(() => {
+    handleApplyThresholdRef.current = handleApplyThresholdToCurrentCuts;
+  }, [handleApplyThresholdToCurrentCuts]);
 
 
 

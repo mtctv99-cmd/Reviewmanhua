@@ -137,10 +137,29 @@ pub async fn scrape_via_hidden_webview(
     }
 }
 
+/// Mở và decode ảnh robust tự động dò định dạng dựa trên magic bytes (xử lý WebP đuôi .jpg, v.v.).
+pub fn open_image_robust(path: &Path) -> Result<image::DynamicImage> {
+    let reader = image::ImageReader::open(path)
+        .map_err(|e| anyhow!("Không thể mở file {:?}: {}", path, e))?
+        .with_guessed_format()
+        .map_err(|e| anyhow!("Không đoán được định dạng ảnh {:?}: {}", path, e))?;
+    reader.decode().map_err(|e| anyhow!("Lỗi decode ảnh {:?}: {}", path, e))
+}
+
+/// Đọc kích thước ảnh robust tự động dò định dạng từ magic bytes mà không cần giải mã toàn bộ ảnh.
+pub fn probe_image_dimensions_robust(path: &Path) -> Result<(u32, u32)> {
+    let reader = image::ImageReader::open(path)
+        .map_err(|e| anyhow!("Không thể mở file {:?}: {}", path, e))?
+        .with_guessed_format()
+        .map_err(|e| anyhow!("Không đoán được định dạng ảnh {:?}: {}", path, e))?;
+    reader.into_dimensions().map_err(|e| anyhow!("Lỗi probe kích thước ảnh {:?}: {}", path, e))
+}
+
 /// Đọc kích thước ảnh thật từ header file (nhanh, không decode toàn bộ).
+/// Luôn dùng with_guessed_format để xử lý file WebP có đuôi .jpg.
 /// Trả về None nếu file hỏng / không phải ảnh hợp lệ.
 pub fn probe_image_dimensions(path: &Path) -> Option<(u32, u32)> {
-    image::image_dimensions(path).ok()
+    probe_image_dimensions_robust(path).ok()
 }
 
 /// Chạy ffmpeg với timeout và kiểm tra exit code, trả về lỗi rõ ràng thay vì nuốt im lặng.
@@ -257,7 +276,7 @@ pub struct DownloadCropDraft {
     pub updated_at: Option<String>,
 }
 fn default_preview_zoom() -> f64 {
-    0.55
+    0.20
 }
 fn default_step() -> String {
     "crop".to_string()
@@ -510,8 +529,8 @@ impl ImageWorkflowService {
         });
         results
     }
-            pub fn compute_row_means_gray(img_path: &Path) -> Option<Vec<f32>> {
-        let img = image::open(img_path).ok()?.to_luma8();
+    pub fn compute_row_means_gray(img_path: &Path) -> Option<Vec<f32>> {
+        let img = open_image_robust(img_path).ok()?.to_luma8();
         let (w, h) = img.dimensions();
         if w == 0 || h == 0 {
             return None;
@@ -572,14 +591,14 @@ impl ImageWorkflowService {
                     let hole_means = &row_means[start..end];
                     if !is_dark {
                         let min_val = hole_means.iter().copied().fold(255.0f32, f32::min);
-                        if min_val > 248.0 {
+                        if min_val > 244.0 {
                             for i in start..end {
                                 is_gap[i] = true;
                             }
                         }
                     } else {
                         let max_val = hole_means.iter().copied().fold(0.0f32, f32::max);
-                        if max_val < 15.0 {
+                        if max_val < 20.0 {
                             for i in start..end {
                                 is_gap[i] = true;
                             }
@@ -593,13 +612,13 @@ impl ImageWorkflowService {
     pub fn get_exact_edge(row_means: &[f32], start_y: usize, direction: i32, is_dark: bool) -> usize {
         let h = row_means.len();
         let mut curr = start_y as i32;
-        let threshold = if is_dark { 20.0 } else { 240.0 };
+        let threshold = if is_dark { 22.0 } else { 244.0 };
         let mut steps = 0;
 
         while curr > 0 && curr < (h as i32 - 1) && steps < 50 {
             let nxt = curr + direction;
             if nxt <= 0 || nxt >= (h as i32 - 1) {
-                break;
+                return curr as usize;
             }
             let val = row_means[curr as usize];
             let nxt_val = row_means[nxt as usize];
@@ -613,7 +632,7 @@ impl ImageWorkflowService {
             curr = nxt;
             steps += 1;
         }
-        start_y
+        curr as usize
     }
 
     pub fn find_whitespace_cut_ys(
@@ -625,161 +644,108 @@ impl ImageWorkflowService {
             return (Vec::new(), Vec::new());
         }
 
-        let is_dark = Self::detect_background_color_type(row_means);
-        let gap_threshold = 253.0f32;
-        let min_gap_rows = if !is_dark {
-            (height / 150).clamp(35, 80)
-        } else {
-            (height / 100).clamp(24, 96)
-        };
-        // Log chẩn đoán: theme + ngưỡng áp dụng cho lần chạy này
+        const MIN_GAP_ROWS: usize = 10;
+        const LIGHT_GAP_THRESHOLD: f32 = 248.0;
+        const DARK_GAP_THRESHOLD: f32 = 18.0;
+
         let avg = row_means.iter().sum::<f32>() / row_means.len() as f32;
         log::info!(
-            "[Heuristic] height={} theme={} avg_brightness={:.1} min_gap_rows={}",
+            "[Heuristic] height={} avg_brightness={:.1} min_gap_rows={}",
             height,
-            if is_dark { "dark" } else { "light" },
             avg,
-            min_gap_rows
+            MIN_GAP_ROWS
         );
 
-        if !is_dark {
-            let mut is_gap_light: Vec<bool> = row_means.iter().map(|&rm| rm >= gap_threshold).collect();
-            Self::bridge_small_holes(row_means, &mut is_gap_light, 350, false);
+        let mut all_cuts = Vec::new();
+        let mut all_excluded = Vec::new();
 
-            let mut cuts_light = Vec::new();
-            let mut excluded_light = Vec::new();
-            let mut y = 0;
+        // 1. Quét rãnh sáng (Light gaps >= 248.0, min 10px)
+        let mut is_gap_light: Vec<bool> = row_means.iter().map(|&rm| rm >= LIGHT_GAP_THRESHOLD).collect();
+        Self::bridge_small_holes(row_means, &mut is_gap_light, 50, false);
 
-            while y < height {
-                if !is_gap_light[y] {
-                    y += 1;
-                    continue;
-                }
-                let start = y;
-                while y < height && is_gap_light[y] {
-                    y += 1;
-                }
-                let end = y.saturating_sub(1);
-                let run_len = end.saturating_sub(start) + 1;
+        let mut y_light = 0;
+        while y_light < height {
+            if !is_gap_light[y_light] {
+                y_light += 1;
+                continue;
+            }
+            let start = y_light;
+            while y_light < height && is_gap_light[y_light] {
+                y_light += 1;
+            }
+            let end = y_light.saturating_sub(1);
+            let run_len = end.saturating_sub(start) + 1;
 
-                if run_len >= min_gap_rows {
-                    let e_start = Self::get_exact_edge(row_means, start, -1, false);
-                    let e_end = Self::get_exact_edge(row_means, end, 1, false);
+            if run_len >= MIN_GAP_ROWS {
+                let e_start = Self::get_exact_edge(row_means, start, -1, false);
+                let e_end = Self::get_exact_edge(row_means, end, 1, false);
 
-                    if e_start > 0 && e_end < height.saturating_sub(1) && e_end.saturating_sub(e_start) >= 30 {
-                        cuts_light.push(e_start);
-                        cuts_light.push(e_end);
-                        excluded_light.push((e_start, e_end));
+                if e_start > 0 && e_end < height.saturating_sub(1) && e_end.saturating_sub(e_start) >= 8 {
+                    // Dịch dao lùi vào phía rãnh bỏ (khúc chết) 3-8px để không chém sát mép tranh / góc chữ
+                    let gap_len = e_end - e_start;
+                    let pad = if gap_len >= 16 {
+                        (gap_len / 5).clamp(3, 8)
+                    } else if gap_len >= 8 {
+                        1
                     } else {
-                        // Chẩn đoán: dải trắng đủ dài nhưng bị hủy cả cặp dao
-                        log::info!(
-                            "[Heuristic] Bỏ dải trắng [{}..{}] (dài {}): mép start={} end={} — lý do: {}",
-                            start,
-                            end,
-                            run_len,
-                            e_start,
-                            e_end,
-                            if e_start == 0 {
-                                "mép đầu chạm rìa ảnh"
-                            } else if e_end >= height.saturating_sub(1) {
-                                "mép cuối chạm rìa ảnh"
-                            } else {
-                                "hai mép cách nhau <30px"
-                            }
-                        );
-                    }
+                        0
+                    };
+                    let safe_start = e_start + pad;
+                    let safe_end = e_end.saturating_sub(pad);
+
+                    all_cuts.push(safe_start);
+                    all_cuts.push(safe_end);
+                    all_excluded.push((safe_start, safe_end));
                 }
             }
-
-            if !cuts_light.is_empty() {
-                let mut final_cuts = cuts_light;
-                final_cuts.sort();
-                final_cuts.dedup();
-
-                let mut points = vec![0usize];
-                points.extend(&final_cuts);
-                points.push(height);
-
-                for i in 0..points.len() - 1 {
-                    let s_y = points[i];
-                    let e_y = points[i + 1];
-                    if (e_y - s_y) < 600 {
-                        if !excluded_light.contains(&(s_y, e_y)) {
-                            excluded_light.push((s_y, e_y));
-                        }
-                    }
-                }
-                return (final_cuts, excluded_light);
-            }
-            (Vec::new(), Vec::new())
-        } else {
-            let mut is_gap_dark: Vec<bool> = row_means.iter().map(|&rm| rm <= 15.0).collect();
-            Self::bridge_small_holes(row_means, &mut is_gap_dark, 350, true);
-
-            let mut cuts_dark = Vec::new();
-            let mut excluded_dark = Vec::new();
-            let mut y = 0;
-
-            while y < height {
-                if !is_gap_dark[y] {
-                    y += 1;
-                    continue;
-                }
-                let start = y;
-                while y < height && is_gap_dark[y] {
-                    y += 1;
-                }
-                let end = y.saturating_sub(1);
-                let run_len = end.saturating_sub(start) + 1;
-
-                if run_len >= min_gap_rows {
-                    let e_start = Self::get_exact_edge(row_means, start, -1, true);
-                    let e_end = Self::get_exact_edge(row_means, end, 1, true);
-
-                    if e_start > 0 && e_end < height.saturating_sub(1) && e_end.saturating_sub(e_start) >= 30 {
-                        cuts_dark.push(e_start);
-                        cuts_dark.push(e_end);
-                        excluded_dark.push((e_start, e_end));
-                    } else {
-                        // Chẩn đoán: dải tối đủ dài nhưng bị hủy cả cặp dao
-                        log::info!(
-                            "[Heuristic] Bỏ dải tối [{}..{}] (dài {}): mép start={} end={} — lý do: {}",
-                            start,
-                            end,
-                            run_len,
-                            e_start,
-                            e_end,
-                            if e_start == 0 {
-                                "mép đầu chạm rìa ảnh"
-                            } else if e_end >= height.saturating_sub(1) {
-                                "mép cuối chạm rìa ảnh"
-                            } else {
-                                "hai mép cách nhau <30px"
-                            }
-                        );
-                    }
-                }
-            }
-
-            let mut final_cuts_dark = cuts_dark;
-            final_cuts_dark.sort();
-            final_cuts_dark.dedup();
-
-            let mut points_dark = vec![0usize];
-            points_dark.extend(&final_cuts_dark);
-            points_dark.push(height);
-
-            for i in 0..points_dark.len() - 1 {
-                let s_y = points_dark[i];
-                let e_y = points_dark[i + 1];
-                if (e_y - s_y) < 600 {
-                    if !excluded_dark.contains(&(s_y, e_y)) {
-                        excluded_dark.push((s_y, e_y));
-                    }
-                }
-            }
-            (final_cuts_dark, excluded_dark)
         }
+
+        // 2. Quét rãnh tối (Dark gaps <= 18.0, min 10px)
+        let mut is_gap_dark: Vec<bool> = row_means.iter().map(|&rm| rm <= DARK_GAP_THRESHOLD).collect();
+        Self::bridge_small_holes(row_means, &mut is_gap_dark, 50, true);
+
+        let mut y_dark = 0;
+        while y_dark < height {
+            if !is_gap_dark[y_dark] {
+                y_dark += 1;
+                continue;
+            }
+            let start = y_dark;
+            while y_dark < height && is_gap_dark[y_dark] {
+                y_dark += 1;
+            }
+            let end = y_dark.saturating_sub(1);
+            let run_len = end.saturating_sub(start) + 1;
+
+            if run_len >= MIN_GAP_ROWS {
+                let e_start = Self::get_exact_edge(row_means, start, -1, true);
+                let e_end = Self::get_exact_edge(row_means, end, 1, true);
+
+                if e_start > 0 && e_end < height.saturating_sub(1) && e_end.saturating_sub(e_start) >= 8 {
+                    // Dịch dao lùi vào phía rãnh bỏ (khúc chết) 3-8px để không chém sát mép tranh / góc chữ
+                    let gap_len = e_end - e_start;
+                    let pad = if gap_len >= 16 {
+                        (gap_len / 5).clamp(3, 8)
+                    } else if gap_len >= 8 {
+                        1
+                    } else {
+                        0
+                    };
+                    let safe_start = e_start + pad;
+                    let safe_end = e_end.saturating_sub(pad);
+
+                    all_cuts.push(safe_start);
+                    all_cuts.push(safe_end);
+                    all_excluded.push((safe_start, safe_end));
+                }
+            }
+        }
+
+        all_cuts.sort();
+        all_cuts.dedup();
+        all_excluded.sort_by_key(|&(s, e)| (s, e));
+        all_excluded.dedup();
+        (all_cuts, all_excluded)
     }
 
     pub fn compute_heuristic_cuts(
@@ -832,30 +798,12 @@ impl ImageWorkflowService {
         let total_h = all_row_means.len();
         let (cuts, excluded) = Self::find_whitespace_cut_ys(&all_row_means, total_h);
 
-        // Bổ sung các đoạn ngắn < 600px vào excluded_ranges (các khúc dưới 600px là bỏ)
-        let min_excluded_section_px = 600usize;
-        let mut points = vec![0usize];
-        points.extend(&cuts);
-        points.push(total_h);
-
-        let mut all_excl = excluded;
-        for i in 0..points.len() - 1 {
-            let s_y = points[i];
-            let e_y = points[i + 1];
-            if s_y < e_y && (e_y - s_y) < min_excluded_section_px {
-                if !all_excl.contains(&(s_y, e_y)) {
-                    all_excl.push((s_y, e_y));
-                }
-            }
-        }
-
-        // Gộp các vùng loại kề/gần nhau (khoảng cách <= 30px): các vùng loại liền kề hoặc gần nhau
-        // sẽ tự động gộp thành một vùng duy nhất, đồng thời loại bỏ các dao cắt nằm lọt vào bên trong.
-        let raw_excl_count = all_excl.len();
-        let merged_excl = Self::merge_excluded_ranges(all_excl, 30);
+        // Gộp các khoảng trắng chết kề/gần nhau (khoảng cách <= 30px)
+        let raw_excl_count = excluded.len();
+        let merged_excl = Self::merge_excluded_ranges(excluded, 30);
         if merged_excl.len() < raw_excl_count {
             log::info!(
-                "[Heuristic] Gộp {} vùng loại gần nhau → còn {} vùng",
+                "[Heuristic] Gộp {} khoảng trắng chết gần nhau → còn {} vùng",
                 raw_excl_count,
                 merged_excl.len()
             );
@@ -1089,10 +1037,10 @@ impl ImageWorkflowService {
                 if !needed_paths.contains(&p) {
                     return None;
                 }
-                match image::open(&p) {
+                match open_image_robust(&p) {
                     Ok(img) => Some((p, Arc::new(img.to_rgb8()))),
                     Err(e) => {
-                        log::warn!("Không thể đọc ảnh {}: {}", f.path, e);
+                        log::error!("[MK STUDIO CROP] ❌ Không thể đọc/decode band ảnh {}: {}", f.path, e);
                         None
                     }
                 }
@@ -1115,6 +1063,11 @@ impl ImageWorkflowService {
                     }
 
                     let Some(cached_img) = loaded_images.get(&band.path) else {
+                        log::warn!(
+                            "[MK STUDIO CROP] ⚠️ Bỏ qua frame {} vì không nạp được band ảnh {:?}, tránh xuất file trắng",
+                            task.index,
+                            band.path
+                        );
                         return Ok(None);
                     };
 
@@ -1151,6 +1104,11 @@ impl ImageWorkflowService {
 
                     for band in &task.intersecting_bands {
                         if !band.path.exists() {
+                            log::warn!(
+                                "[MK STUDIO CROP] ⚠️ File band {:?} không tồn tại khi ghép frame {}",
+                                band.path,
+                                task.index
+                            );
                             continue;
                         }
                         if let Some(src_img) = loaded_images.get(&band.path) {
@@ -1189,6 +1147,12 @@ impl ImageWorkflowService {
                                         .copy_from_slice(&src_raw[src_row_start..src_row_end]);
                                 }
                             }
+                        } else {
+                            log::warn!(
+                                "[MK STUDIO CROP] ⚠️ Band ảnh {:?} không nạp được cho frame ghép {}, vùng này sẽ bị trắng!",
+                                band.path,
+                                task.index
+                            );
                         }
                     }
 
@@ -1695,9 +1659,9 @@ impl ImageWorkflowService {
         Ok(())
     }
     pub fn get_image_dimensions(ffmpeg_bin: &str, input_path: &Path) -> Result<(u32, u32)> {
-        // Ưu tiên đọc header bằng image crate (nhanh và chính xác)
-        if let Some((w, h)) = probe_image_dimensions(input_path) {
-            return Ok((w, h));
+        // Ưu tiên đọc header bằng image crate với guessed format (nhanh và chính xác)
+        if let Ok(dims) = probe_image_dimensions_robust(input_path) {
+            return Ok(dims);
         }
         let input = input_path.to_string_lossy().to_string();
         let output = process_util::std_cmd(ffmpeg_bin)
@@ -1765,6 +1729,29 @@ pub struct ImageInfo {
 mod tests {
     use super::*;
     #[test]
+    fn test_webp_with_jpg_extension() {
+        let p = Path::new("G:/My Drive/1.Manhua/3.Ta Trời Sinh Là Nhân Vật Phản Diện/rawimage/raw281-300/0132.jpg");
+        if p.exists() {
+            let dims = probe_image_dimensions_robust(p).expect("probe_image_dimensions_robust failed");
+            println!("Probe dimensions: {:?}", dims);
+            assert_eq!(dims, (1080, 844));
+
+            let probe_default = probe_image_dimensions(p).expect("probe_image_dimensions failed");
+            assert_eq!(probe_default, (1080, 844));
+
+            let img = open_image_robust(p).expect("open_image_robust failed");
+            println!("Decoded size: {}x{}", img.width(), img.height());
+            assert_eq!((img.width(), img.height()), (1080, 844));
+
+            // Test cropping slice (cắt thử 100..500)
+            let sub = img.crop_imm(0, 100, img.width(), 400);
+            assert_eq!(sub.width(), 1080);
+            assert_eq!(sub.height(), 400);
+            println!("Crop slice test passed: {}x{}", sub.width(), sub.height());
+        }
+    }
+
+    #[test]
     fn test_compute_heuristic_cuts_multiframe() {
         let files = vec![
             DownloadCropFile {
@@ -1816,6 +1803,36 @@ mod tests {
         let retrieved = svc.get_session("s1").await;
         assert!(retrieved.is_some());
         assert_eq!(retrieved.unwrap().stitched_height, 2400);
+    }
+
+    #[test]
+    fn test_find_whitespace_cut_ys_dual_mode() {
+        let mut row_means = Vec::new();
+        // 0..100: nội dung (độ sáng 120.0)
+        row_means.extend(vec![120.0f32; 100]);
+        // 100..115: rãnh trắng 15px (250.0 >= 248.0)
+        row_means.extend(vec![250.0f32; 15]);
+        // 115..250: nội dung (120.0)
+        row_means.extend(vec![120.0f32; 135]);
+        // 250..270: rãnh tối 20px (5.0 <= 18.0)
+        row_means.extend(vec![5.0f32; 20]);
+        // 270..400: nội dung (120.0)
+        row_means.extend(vec![120.0f32; 130]);
+
+        let h = row_means.len();
+        let (cuts, excluded) = ImageWorkflowService::find_whitespace_cut_ys(&row_means, h);
+
+        // Phải tìm thấy cả rãnh sáng lẫn rãnh tối
+        assert_eq!(excluded.len(), 2);
+        assert_eq!(cuts.len(), 4);
+
+        // Rãnh 1 là rãnh sáng quanh Y=100..114, dịch dao vào trong rãnh chết
+        assert_eq!(cuts[0], 101);
+        assert_eq!(cuts[1], 113);
+
+        // Rãnh 2 là rãnh tối quanh Y=250..269, dịch dao vào trong rãnh chết 3px
+        assert_eq!(cuts[2], 253);
+        assert_eq!(cuts[3], 266);
     }
 }
 

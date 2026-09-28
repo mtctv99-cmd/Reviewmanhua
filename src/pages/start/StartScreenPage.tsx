@@ -630,21 +630,18 @@ export function StartScreenPage({
         <Modal
           open={showNewDialog}
           onClose={() => setShowNewDialog(false)}
-          panelClassName="ui-surface-modal"
+          panelClassName="modern-popup"
           ariaLabelledBy="new-project-title"
         >
           <div className="modal-header">
-            <div>
-              <p className="section-label">Dự án mới</p>
-              <h2 id="new-project-title">Tạo dự án</h2>
-            </div>
+            <h2 id="new-project-title">Tạo dự án</h2>
             <button
               type="button"
               className="close-btn modal-close"
               onClick={() => setShowNewDialog(false)}
-              aria-label="Đóng hộp thoại"
+              aria-label="Đóng"
             >
-              ✕
+              <X size={16} weight="bold" />
             </button>
           </div>
 

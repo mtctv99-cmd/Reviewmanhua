@@ -1324,7 +1324,7 @@ async fn save_workflow_draft(
             excluded_sections: excluded,
             blur_areas,
             blur_radius: body["blur_radius"].as_f64().unwrap_or(0.0),
-            preview_zoom: body["preview_zoom"].as_f64().unwrap_or(0.55),
+            preview_zoom: body["preview_zoom"].as_f64().unwrap_or(0.20),
             step,
             finalize_mode: body["finalize_mode"].as_str().map(|v| v.to_string()),
             save_dir,
@@ -1637,7 +1637,7 @@ async fn save_workflow_crop(
     let remove_watermarks = body["remove_watermarks"]
         .as_bool()
         .or_else(|| body["auto_remove_watermarks"].as_bool())
-        .unwrap_or(true);
+        .unwrap_or(false);
 
     println!("[MK STUDIO CROP] ✂️ Bắt đầu Cắt & Lưu cho session '{}' ({} nhát cắt, {} khúc loại, remove_watermarks={})", id, cuts.len(), excluded.len(), remove_watermarks);
 
@@ -1852,6 +1852,7 @@ async fn finalize_workflow(
     Json(body): Json<Value>,
 ) -> Json<ApiResponse<Value>> {
     let target_mode = body["target_mode"].as_str().unwrap_or("save_only");
+    let keep_session = body["keep_session"].as_bool().unwrap_or(false);
     let save_dir_opt = body["save_dir"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty());
     let project_path_opt = body["project_path"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
 
@@ -2057,10 +2058,12 @@ async fn finalize_workflow(
 
     state.image_service.update_session(&id, |s| {
         s.status = "finalized".to_string();
-        s.downloaded_files.clear();
-        s.downloaded_count = 0;
-        s.stitched_height = 0;
-        s.stitched_width = 0;
+        if target_mode != "save_only" && !keep_session {
+            s.downloaded_files.clear();
+            s.downloaded_count = 0;
+            s.stitched_height = 0;
+            s.stitched_width = 0;
+        }
         s.error = None;
     }).await;
 

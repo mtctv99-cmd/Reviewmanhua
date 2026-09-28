@@ -122,19 +122,15 @@ function formatTtsCounters(detail: RenderVideoProgressDetail): string | null {
 }
 
 function PhaseBar({ label, pct, mini, bold }: { label: string; pct: number; mini?: boolean; bold?: boolean }) {
-  const h = mini ? 7 : 12;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: bold ? "13px" : "12px", fontWeight: bold ? 600 : 400 }}>
-        <span style={{ opacity: pct > 0 ? 1 : 0.5 }}>{label}</span>
+    <div className={`render-phase${mini ? " is-mini" : ""}${bold ? " is-bold" : ""}`}>
+      <div className="render-phase-row">
+        <span className={pct > 0 ? "" : "is-dim"}>{label}</span>
         <span>{pct > 0 && pct < 10 ? (pct < 0.1 ? "0.1" : pct.toFixed(1)) : Math.round(pct)}%</span>
       </div>
-      <progress
-        className={mini ? "render-video-progress-bar-mini" : "render-video-progress-bar"}
-        style={{ width: "100%", height: `${h}px`, borderRadius: "var(--radius-xs, 2px)" }}
-        max={100}
-        value={pct}
-      />
+      <div className={mini ? "render-video-progress-bar-mini" : "render-video-progress-bar"} role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
+        <div className="render-video-progress-fill" style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
+      </div>
     </div>
   );
 }
@@ -505,11 +501,11 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
                         <Modal
         open={showBatchRunChoiceModal}
         onClose={() => setShowBatchRunChoiceModal(false)}
-        panelClassName="modern-popup"
+        panelClassName="confirm-modal-panel"
         ariaLabelledBy="batch-run-choice-title"
       >
-        <div className="modal-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px", paddingBottom: "8px", borderBottom: "1px solid var(--border-subtle)" }}>
-          <h2 id="batch-run-choice-title" style={{ margin: 0, fontSize: "15px", fontWeight: 600, color: "var(--text-primary)" }}>
+        <div className="modal-header">
+          <h2 id="batch-run-choice-title">
             Chọn tác vụ Run ({frames.length} frame)
           </h2>
           <button
@@ -522,22 +518,11 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
           </button>
         </div>
 
-        <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: "10px", padding: 0 }}>
+        <div className="modal-body">
           {/* Lựa chọn 1: Chỉ tạo text */}
-          <div
-            style={{
-              padding: "10px 12px",
-              borderRadius: "var(--radius-md)",
-              background: "var(--bg-elevated)",
-              border: "1px solid var(--border-default)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "10px",
-            }}
-          >
-            <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-primary)" }}>
-              ✦ Tạo Text Narration
+          <div className="render-choice-row">
+            <span className="render-choice-label">
+              Tạo Text Narration
             </span>
             <div style={{ display: "flex", gap: "6px" }}>
               {continueReviewStartIndex !== null ? (
@@ -560,20 +545,9 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
           </div>
 
           {/* Lựa chọn 2: Dựng video ngay */}
-          <div
-            style={{
-              padding: "10px 12px",
-              borderRadius: "var(--radius-md)",
-              background: "var(--bg-elevated)",
-              border: "1px solid var(--border-default)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "10px",
-            }}
-          >
-            <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-primary)" }}>
-              🎥 Dựng Video Hoàn Chỉnh (Native)
+          <div className="render-choice-row">
+            <span className="render-choice-label">
+              Dựng video hoàn chỉnh
             </span>
             <Button
               variant="primary"
@@ -599,7 +573,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
           </div>
         </div>
 
-        <div className="modal-footer" style={{ marginTop: "12px", paddingTop: "8px", borderTop: "1px solid var(--border-subtle)", display: "flex", justifyContent: "flex-end" }}>
+        <div className="modal-footer">
           <Button variant="ghost" size="sm" onClick={() => setShowBatchRunChoiceModal(false)}>
             Hủy
           </Button>
@@ -613,9 +587,9 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         panelClassName="confirm-modal-panel"
         ariaLabelledBy="render-choice-title-step1"
       >
-        <div className="modal-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "10px", borderBottom: "1px solid var(--border-subtle)" }}>
-          <h2 id="render-choice-title-step1" style={{ margin: 0, fontSize: "16px", fontWeight: 600 }}>
-            Lựa chọn chế độ dựng Video
+        <div className="modal-header">
+          <h2 id="render-choice-title-step1">
+            Dựng video
           </h2>
           <button
             type="button"
@@ -626,32 +600,28 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
             <X size={16} weight="bold" />
           </button>
         </div>
-        <div className="modal-body" style={{ padding: "16px 0", lineHeight: 1.6 }}>
-          <p style={{ margin: 0, fontSize: "13px", color: "var(--text-secondary)" }}>
-            Dự án này đã có một số dữ liệu kịch bản (Text) hoặc âm thanh (TTS).
-            <br />
-            Bạn muốn <strong>Chạy tiếp (Resume)</strong> phần còn thiếu hay <strong>Chạy mới hoàn toàn (Fresh Run)</strong> từ đầu?
+        <div className="modal-body">
+          <p className="render-choice-lead">
+            Dự án đã có kịch bản hoặc âm thanh.
+            Chạy tiếp phần còn thiếu hay chạy mới từ đầu?
           </p>
         </div>
-        <div className="modal-footer" style={{ display: "flex", flexDirection: "column", gap: "8px", width: "100%", borderTop: "1px solid var(--border-subtle)", paddingTop: "12px" }}>
+        <div className="modal-footer is-stacked">
           <Button
             variant="primary"
             onClick={handleResumeChoice}
-            style={{ width: "100%", justifyContent: "center" }}
           >
-            Chạy tiếp (Bỏ qua frame đã xong TTS)
+            Chạy tiếp
           </Button>
           <Button
             variant="secondary"
             onClick={handleFreshChoice}
-            style={{ width: "100%", justifyContent: "center" }}
           >
-            Chạy mới hoàn toàn (Fresh Run)
+            Chạy mới
           </Button>
           <Button
             variant="ghost"
             onClick={() => setRenderChoiceStep(null)}
-            style={{ width: "100%", justifyContent: "center" }}
           >
             Hủy
           </Button>
@@ -665,9 +635,9 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         panelClassName="confirm-modal-panel"
         ariaLabelledBy="render-choice-title-step2"
       >
-        <div className="modal-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "10px", borderBottom: "1px solid var(--border-subtle)" }}>
-          <h2 id="render-choice-title-step2" style={{ margin: 0, fontSize: "16px", fontWeight: 600 }}>
-            Phạm vi Chạy mới (Fresh Run)
+        <div className="modal-header">
+          <h2 id="render-choice-title-step2">
+            Phạm vi chạy mới
           </h2>
           <button
             type="button"
@@ -678,30 +648,27 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
             <X size={16} weight="bold" />
           </button>
         </div>
-        <div className="modal-body" style={{ padding: "16px 0", lineHeight: 1.6 }}>
-          <p style={{ margin: 0, fontSize: "13px", color: "var(--text-secondary)" }}>
-            Bạn muốn chạy lại từ bước nào:
+        <div className="modal-body">
+          <p className="render-choice-lead">
+            Chạy lại từ bước nào:
           </p>
         </div>
-        <div className="modal-footer" style={{ display: "flex", flexDirection: "column", gap: "8px", width: "100%", borderTop: "1px solid var(--border-subtle)", paddingTop: "12px" }}>
+        <div className="modal-footer is-stacked">
           <Button
             variant="primary"
             onClick={handleFreshFromText}
-            style={{ width: "100%", justifyContent: "center" }}
           >
-            Chạy mới từ đầu (Tạo lại cả Text + TTS)
+            Tạo lại cả Text + TTS
           </Button>
           <Button
             variant="secondary"
             onClick={handleFreshFromTts}
-            style={{ width: "100%", justifyContent: "center" }}
           >
-            Giữ nguyên Text cũ (Chỉ tạo lại TTS + Video)
+            Giữ Text, tạo lại TTS + Video
           </Button>
           <Button
             variant="ghost"
             onClick={() => setRenderChoiceStep("resume_or_fresh")}
-            style={{ width: "100%", justifyContent: "center" }}
           >
             Quay lại
           </Button>
@@ -722,21 +689,21 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         panelClassName="modern-popup render-video-progress-modal"
         ariaLabelledBy="render-progress-title"
       >
-        <div className="modal-header render-video-progress-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px", paddingBottom: "8px", borderBottom: "1px solid var(--border-subtle)" }}>
-          <h2 id="render-progress-title" className="render-video-progress-title" style={{ margin: 0, fontSize: "15px", fontWeight: 600, color: "var(--text-primary)" }}>
+        <div className="modal-header render-video-progress-header">
+          <h2 id="render-progress-title" className="render-video-progress-title">
             {renderVideoJob?.error
-              ? "❌ Render thất bại"
+              ? "Render thất bại"
               : renderVideoJob?.pct === 100
-              ? "🎉 Dựng video hoàn tất!"
-              : "🎬 Tiến trình dựng Video"}
+              ? "Dựng video hoàn tất!"
+              : "Tiến trình dựng video"}
           </h2>
-          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <div className="render-progress-actions">
             {renderVideoJob?.pct !== 100 && !renderVideoJob?.error ? (
               <button
                 type="button"
                 className="close-btn modal-close"
                 onClick={() => setIsRenderMinimized(true)}
-                title="Thu nhỏ xuống góc (Chạy ngầm để dùng công cụ khác)"
+                title="Thu nhỏ xuống góc"
                 aria-label="Thu nhỏ"
               >
                 <Minus size={16} weight="bold" />
@@ -755,23 +722,23 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
           </div>
         </div>
 
-        <div className="modal-body render-video-progress-body" style={{ display: "flex", flexDirection: "column", gap: "12px", padding: 0 }}>
+        <div className="modal-body render-video-progress-body">
           {renderVideoJob?.error ? (
-            <div style={{ padding: "10px 12px", background: "rgba(255, 60, 60, 0.1)", border: "1px solid #ff4d4f", borderRadius: "var(--radius-md)" }}>
-              <p className="render-video-progress-err" style={{ color: "#ff4d4f", fontSize: "13px", margin: 0, lineHeight: 1.5 }}>
+            <div className="render-video-progress-errbox">
+              <p className="render-video-progress-err">
                 {renderVideoJob.error}
               </p>
             </div>
           ) : (
             <>
-              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                {!isResume && <PhaseBar label="1. Lời dẫn AI (Narration)" pct={textPct} />}
-                <PhaseBar label={!isResume ? "2. Giọng đọc (TTS)" : "1. Giọng đọc (TTS)"} pct={ttsPct} />
-                <PhaseBar label={!isResume ? "3. Dựng phân đoạn (Ken Burns)" : "2. Dựng phân đoạn (Ken Burns)"} pct={videoPct} />
-                <PhaseBar label={!isResume ? "4. Ghép nối & Hậu kỳ (Concat/BGM)" : "3. Ghép nối & Hậu kỳ (Concat/BGM)"} pct={concatPct} />
+              <div className="render-phase-list">
+                {!isResume && <PhaseBar label="1. Lời dẫn AI" pct={textPct} />}
+                <PhaseBar label={!isResume ? "2. Giọng đọc" : "1. Giọng đọc"} pct={ttsPct} />
+                <PhaseBar label={!isResume ? "3. Dựng phân đoạn" : "2. Dựng phân đoạn"} pct={videoPct} />
+                <PhaseBar label={!isResume ? "4. Ghép nối & hậu kỳ" : "3. Ghép nối & hậu kỳ"} pct={concatPct} />
               </div>
 
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "12px", color: "var(--text-secondary)", marginTop: "4px" }}>
+              <div className="render-progress-status">
                 <span>
                   {renderVideoJob?.message
                     ? frameInfoText
@@ -779,11 +746,11 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
                       : renderVideoJob.message
                     : frameInfoText || "Đang xử lý..."}
                 </span>
-                {etaText && <span style={{ color: "var(--accent-primary)", fontWeight: 600 }}>{etaText}</span>}
+                {etaText && <span className="render-progress-eta">{etaText}</span>}
               </div>
 
               {renderVideoJob?.pct !== 100 && !renderVideoJob?.error && (
-                <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "8px" }}>
+                <div className="render-progress-cancel">
                   <Button
                     variant="danger"
                     size="sm"
@@ -803,11 +770,11 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
           )}
 
           {renderVideoJob?.pct === 100 && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "8px", padding: "10px 12px", background: "var(--bg-elevated)", border: "1px solid var(--border-default)", borderRadius: "var(--radius-md)" }}>
-              <span style={{ fontSize: "13px", color: "var(--text-primary)" }}>
+            <div className="render-success-box">
+              <span className="render-success-text">
                 Video đã xuất thành công vào thư mục <strong>render/</strong> của dự án.
               </span>
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "4px" }}>
+              <div className="render-success-actions">
                 <Button
                   variant="secondary"
                   size="sm"
@@ -831,14 +798,14 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
                   size="sm"
                   onClick={() => setRenderVideoJob(null)}
                 >
-                  Đồng ý (OK)
+                  Đồng ý
                 </Button>
               </div>
             </div>
           )}
 
           {renderVideoJob?.error && (
-            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "8px" }}>
+            <div className="render-progress-cancel">
               <Button
                 variant="primary"
                 size="sm"
@@ -865,7 +832,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
             }
           }}
         >
-          <span className="render-mini-widget-pulse" style={{ fontSize: "16px" }}>🎬</span>
+          <span className="render-mini-widget-pulse">▸</span>
           <div className="render-mini-widget-info">
             <div className="render-mini-widget-title">
               <span>Đang dựng: {Math.round(currentPct)}%</span>

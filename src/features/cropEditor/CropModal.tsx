@@ -114,7 +114,7 @@ const PREVIEW_ZOOM_MAX = 2.5;
 
 const PREVIEW_ZOOM_STEP = 0.06;
 
-const PREVIEW_ZOOM_DEFAULT = 0.55;
+const PREVIEW_ZOOM_DEFAULT = 0.20;
 
 const AUTO_SCROLL_SPEED_MIN = 20;
 const AUTO_SCROLL_SPEED_MAX = 600;
@@ -298,7 +298,7 @@ export function CropModal({
         if (!Number.isNaN(val) && val >= 0) return Math.min(3000, val);
       }
     } catch {}
-    return 600;
+    return 200;
   });
 
   const shortSectionThresholdRef = useRef(shortSectionThreshold);
@@ -410,33 +410,13 @@ export function CropModal({
 
   useEffect(() => { excludedRangesRef.current = excludedRanges; }, [excludedRanges]);
 
-
+  const excludedSectionsRef = useRef<number[]>([]);
 
   const saveToHistory = useCallback(() => {
 
-    // Compute excludedSections from cuts + excludedRanges to avoid tracking derived state
+    pushSnapshot({ cuts: cutsRef.current, excludedSections: excludedSectionsRef.current, blurAreas: [] });
 
-    const h = session?.stitched_height || 0;
-
-    const pts = [0, ...normalizeCuts(cutsRef.current, h), h];
-
-    const ranges = excludedRangesRef.current;
-
-    const idxs: number[] = [];
-
-    for (let i = 0; i < pts.length - 1; i++) {
-
-      if (ranges.some((r) => pts[i] >= r.start - 5 && pts[i + 1] <= r.end + 5)) {
-
-        idxs.push(i);
-
-      }
-
-    }
-
-    pushSnapshot({ cuts: cutsRef.current, excludedSections: idxs, blurAreas: [] });
-
-  }, [pushSnapshot, session?.stitched_height]);
+  }, [pushSnapshot]);
 
 
 
@@ -832,7 +812,7 @@ export function CropModal({
 
 
 
-  // Derive excludedSections from excludedRanges (chuột phải hoặc bấm toggle sẽ tự do bật/tắt mọi khúc)
+  // Derive excludedSections from excludedRanges (Single Source of Truth)
   const excludedSections = useMemo(() => {
     if (!session?.stitched_height) return [];
     const points = [0, ...normalizedCuts, session.stitched_height];
@@ -857,14 +837,18 @@ export function CropModal({
     return result;
   }, [normalizedCuts, excludedRanges, session?.stitched_height]);
 
+  useEffect(() => {
+    excludedSectionsRef.current = excludedSections;
+  }, [excludedSections]);
+
 
 
   const previewZoomRef = useRef(previewZoom);
+  const previewScaleRef = useRef(1);
+  const pendingZoomAnchorRef = useRef<{ yCanvas: number; yViewport: number } | null>(null);
 
   useEffect(() => {
-
     previewZoomRef.current = previewZoom;
-
   }, [previewZoom]);
 
   const autoScrollSpeedRef = useRef(autoScrollSpeed);
@@ -1121,16 +1105,9 @@ export function CropModal({
       if (!sid || !h || draftHydratedForSessionRef.current !== sid) {
         return;
       }
-      const points = [0, ...normalizeCuts(cutsRef.current, h), h];
-      const idxs: number[] = [];
-      for (let i = 0; i < points.length - 1; i++) {
-        if (excludedRangesRef.current.some((r) => points[i] >= r.start - 5 && points[i + 1] <= r.end + 5)) {
-          idxs.push(i);
-        }
-      }
       const draftPayload = {
         cuts: normalizeCuts(cutsRef.current, h),
-        excluded_sections: idxs,
+        excluded_sections: excludedSectionsRef.current,
         blur_areas: [],
         blur_radius: DEFAULT_BLUR_RADIUS,
         preview_zoom: previewZoomRef.current,
@@ -1235,6 +1212,43 @@ export function CropModal({
 
   }, [previewZoom, session, layoutCanvasW, previewFitWidth]);
 
+  // Giữ nguyên vị trí đang nhìn khi thu/phóng (Anchor Zoom around viewport / mouse cursor)
+  useLayoutEffect(() => {
+    previewScaleRef.current = previewScale;
+    if (pendingZoomAnchorRef.current && previewScrollRef.current) {
+      const { yCanvas, yViewport } = pendingZoomAnchorRef.current;
+      pendingZoomAnchorRef.current = null;
+      const targetScrollTop = Math.max(0, yCanvas * previewScale - yViewport);
+      previewScrollRef.current.scrollTop = targetScrollTop;
+    }
+  }, [previewScale]);
+
+  const applyZoomWithAnchor = useCallback(
+    (targetZoom: number | ((prev: number) => number), clientY?: number) => {
+      const el = previewScrollRef.current;
+      const curScale = previewScaleRef.current || 1;
+      const curZoom = previewZoomRef.current;
+
+      const nextZoom = clampPreviewZoom(
+        typeof targetZoom === "function" ? targetZoom(curZoom) : targetZoom,
+      );
+      if (nextZoom === curZoom) return;
+
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        const yViewport =
+          typeof clientY === "number"
+            ? Math.max(0, Math.min(el.clientHeight, clientY - rect.top))
+            : el.clientHeight / 2;
+        const yCanvas = (el.scrollTop + yViewport) / curScale;
+        pendingZoomAnchorRef.current = { yCanvas, yViewport };
+      }
+
+      setPreviewZoom(nextZoom);
+    },
+    [],
+  );
+
 
 
   // Memoized cut bands (avoid recomputing contentBandAtStitchedY on every render)
@@ -1318,7 +1332,7 @@ export function CropModal({
 
       const step = PREVIEW_ZOOM_STEP * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 1.25 : 1);
 
-      setPreviewZoom((current) => clampPreviewZoom(current + dir * step));
+      applyZoomWithAnchor((current) => current + dir * step, event.clientY);
 
     };
 
@@ -1329,7 +1343,7 @@ export function CropModal({
     // Deps phải gồm step + hasSession: element preview unmount khi sang bước Finish,
     // listener cũ bị gỡ khỏi node cũ và không bao giờ gắn lại nếu chỉ phụ thuộc session_id.
 
-  }, [step, hasSession]);
+  }, [step, hasSession, applyZoomWithAnchor]);
 
   useEffect(() => {
     // Chỉ bật/tắt tự cuộn khi thả Ctrl NGAY SAU khi đã cuộn-zoom (trong 1.5s)
@@ -1589,67 +1603,44 @@ export function CropModal({
 
 
   async function handleFinalize(
-
     targetMode: typeof finalizeMode = finalizeMode,
-
     activeSession: DownloadCropSession | null = session,
-
+    customSaveDir?: string,
+    skipClose?: boolean,
   ) {
-
     if (!activeSession) {
-
       return;
-
     }
 
     try {
-
       setBusyState("finalize");
-
       setError("");
-
       setSuccessMessage("");
 
+      const effectiveSaveDir = customSaveDir || saveDir || null;
+
       const response = await fetchJson<ApiResponse<{ saved_dir?: string }>>(
-
         `/workflows/download-crop/${activeSession.session_id}/finalize`,
-
         {
-
           method: "POST",
-
           body: JSON.stringify({
-
             target_mode: targetMode,
-
-            save_dir: saveDir || null,
-
+            save_dir: effectiveSaveDir,
             project_name: projectName.trim() || null,
-
             project_path: projectPath || null,
-
           }),
-
           timeout: NO_TIMEOUT,
-
         },
-
       );
 
-
-
       if (targetMode === "append_current_project") {
-
         showToast.success("Đã thêm ảnh đã cắt vào project hiện tại.");
-
         onProjectChanged();
-
-        onWorkflowFinished?.();
-
-        onClose();
-
-        return;
-
+        if (!skipClose) {
+          onWorkflowFinished?.();
+          onClose();
+        }
+        return response.data;
       }
 
 
@@ -1837,10 +1828,9 @@ export function CropModal({
     }
 
     let targetSaveDir = saveDir;
-    const isEditorAppend = launchOrigin === "editor" && session.has_open_project;
 
-    // Chỉ hỏi vị trí lưu khi không phải xuất vào editor và chưa có thư mục (hoặc người dùng bấm đổi)
-    if (!isEditorAppend && (!targetSaveDir || promptForNewDir)) {
+    // Luôn mở hộp thoại chọn thư mục lưu khi người dùng bấm Lưu & xuất
+    if (!targetSaveDir || promptForNewDir) {
       try {
         const desktop = requireDesktopBridge("Chọn thư mục lưu ảnh đã cắt");
         const result = await desktop.browseDirectory();
@@ -1896,24 +1886,24 @@ export function CropModal({
       }
       setSession(nextSession);
 
+      const isEditorAppend = launchOrigin === "editor" && session.has_open_project;
       if (isEditorAppend) {
-        await handleFinalize("append_current_project", nextSession);
+        await handleFinalize("append_current_project", nextSession, targetSaveDir, true);
+      } else {
+        await fetchJson<ApiResponse<{ saved_dir?: string }>>(
+          `/workflows/download-crop/${currentSessionId}/finalize`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              target_mode: "save_only",
+              save_dir: targetSaveDir || null,
+            }),
+            timeout: NO_TIMEOUT,
+          },
+        );
       }
 
-      // Xuất thẳng ra thư mục đã chọn và hiển thị hộp thoại hoàn tất với 3 lựa chọn
-      const finalizeRes = await fetchJson<ApiResponse<{ saved_dir?: string }>>(
-        `/workflows/download-crop/${currentSessionId}/finalize`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            target_mode: "save_only",
-            save_dir: targetSaveDir || null,
-          }),
-          timeout: NO_TIMEOUT,
-        },
-      );
-
-      const finalPath = finalizeRes.data?.saved_dir ?? targetSaveDir;
+      const finalPath = targetSaveDir;
       const count = nextSession.cropped_count || nextSession.cropped_files?.length || 0;
       showToast.success(`Đã lưu ${count} ảnh đã cắt vào: ${formatPath(finalPath)}`);
 
@@ -1954,35 +1944,113 @@ export function CropModal({
   }
 
   function handlePreviewClick(event: MouseEvent<HTMLDivElement>) {
-
     if (!session || event.button !== 0) {
-
       return;
-
     }
 
     saveToHistory();
 
     const rect = event.currentTarget.getBoundingClientRect();
-
     const y = (event.clientY - rect.top) / previewScale;
+    const h = session.stitched_height;
+    const yNorm = Math.round(Math.max(1, Math.min(h - 1, y)));
+    lastEditedYRef.current = yNorm;
 
-    lastEditedYRef.current = y;
+    const currentPoints = [0, ...normalizedCuts, h];
 
-    setCuts((current) => normalizeCuts([...current, y], session.stitched_height));
+    // Tìm section cũ chứa yNorm: [secStart, secEnd]
+    let secStart = 0;
+    let secEnd = h;
+    for (let i = 0; i < currentPoints.length - 1; i++) {
+      if (yNorm > currentPoints[i] && yNorm < currentPoints[i + 1]) {
+        secStart = currentPoints[i];
+        secEnd = currentPoints[i + 1];
+        break;
+      }
+    }
 
+    setCuts((current) => normalizeCuts([...current, yNorm], h));
+
+    // Kiểm tra xem section cũ có đang nằm trong excludedRanges không
+    const wasExcluded = excludedRangesRef.current.some((r) => {
+      const overlapStart = Math.max(secStart, r.start);
+      const overlapEnd = Math.min(secEnd, r.end);
+      const overlapH = Math.max(0, overlapEnd - overlapStart);
+      return overlapH >= (secEnd - secStart) * 0.5 || (secStart >= r.start - 5 && secEnd <= r.end + 5);
+    });
+
+    const threshold = shortSectionThresholdRef.current;
+    if (threshold > 0 && !wasExcluded) {
+      // Khúc cũ đang được giữ lại, khi cắt đôi:
+      // Tự động loại bỏ các khúc con mới sinh nếu chiều cao < threshold
+      const h1 = yNorm - secStart;
+      const h2 = secEnd - yNorm;
+      const newShortRanges: { start: number; end: number }[] = [];
+
+      if (h1 < threshold) {
+        newShortRanges.push({ start: secStart, end: yNorm });
+      }
+      if (h2 < threshold) {
+        newShortRanges.push({ start: yNorm, end: secEnd });
+      }
+
+      if (newShortRanges.length > 0) {
+        setExcludedRanges((prev) => {
+          const combined = [...prev, ...newShortRanges];
+          combined.sort((a, b) => a.start - b.start);
+          const merged: { start: number; end: number }[] = [];
+          for (const r of combined) {
+            if (merged.length === 0) {
+              merged.push({ ...r });
+            } else {
+              const last = merged[merged.length - 1];
+              if (r.start <= last.end + 5) {
+                last.end = Math.max(last.end, r.end);
+              } else {
+                merged.push({ ...r });
+              }
+            }
+          }
+          return merged;
+        });
+      }
+    }
   }
 
-
-
   function removeCutByNormalizedValue(cut: number) {
-
     saveToHistory();
-
     lastEditedYRef.current = cut;
+    const h = session?.stitched_height || 0;
+    const roundedCut = Math.round(cut);
 
-    setCuts((prev) => prev.filter((value) => Math.round(value) !== cut));
+    const currentPoints = [0, ...normalizedCuts, h];
+    const cutIdx = currentPoints.indexOf(roundedCut);
+    let s = 0;
+    let e = h;
+    if (cutIdx > 0 && cutIdx < currentPoints.length - 1) {
+      s = currentPoints[cutIdx - 1];
+      e = currentPoints[cutIdx + 1];
+    }
 
+    setCuts((prev) => prev.filter((value) => Math.round(value) !== roundedCut));
+
+    // Nếu khúc gộp mới [s, e] có chiều cao >= threshold:
+    // Tự động bỏ loại trừ các khúc ngắn con nằm lọt trong [s, e]
+    const threshold = shortSectionThresholdRef.current;
+    if (threshold > 0 && (e - s) >= threshold) {
+      setExcludedRanges((prev) => {
+        const newRanges: { start: number; end: number }[] = [];
+        for (const r of prev) {
+          const isInsideMerged = r.start >= s - 5 && r.end <= e + 5;
+          const isShortRange = (r.end - r.start) < threshold;
+          if (isInsideMerged && isShortRange) {
+            continue;
+          }
+          newRanges.push(r);
+        }
+        return newRanges;
+      });
+    }
   }
 
 
@@ -1994,26 +2062,25 @@ export function CropModal({
 
     lastEditedYRef.current = (sec.start + sec.end) / 2;
 
-    setExcludedRanges((prev) => {
-      // Kiểm tra xem section này hiện tại có đang bị loại trừ không
-      const overlappingRanges = prev.filter((r) => {
-        const overlapStart = Math.max(sec.start, r.start);
-        const overlapEnd = Math.min(sec.end, r.end);
-        const overlapH = Math.max(0, overlapEnd - overlapStart);
-        return overlapH >= sec.height * 0.5 || (sec.start >= r.start - 5 && sec.end <= r.end + 5);
-      });
+    const isCurrentlyExcluded = excludedSections.includes(index);
 
-      if (overlappingRanges.length > 0) {
-        // Đang bị loại trừ -> BỎ LOẠI TRỪ (tắt bỏ loại trừ) khúc [sec.start, sec.end]
-        // Ghi nhận vào manualKeptRanges để không bao giờ tự động loại bỏ lại
-        setManualKeptRanges((kept) => {
-          const exists = kept.some((k) => Math.abs(k.start - sec.start) <= 5 && Math.abs(k.end - sec.end) <= 5);
-          if (exists) return kept;
-          return [...kept, { start: sec.start, end: sec.end }];
-        });
+    if (isCurrentlyExcluded) {
+      // Đang bị loại trừ (do khúc ngắn hoặc trong excludedRanges) -> BỎ LOẠI TRỪ (giữ lại khúc này)
+      // Ghi nhận vào manualKeptRanges để không bao giờ tự động loại bỏ lại
+      setManualKeptRanges((kept) => {
+        const exists = kept.some((k) => Math.abs(k.start - sec.start) <= 5 && Math.abs(k.end - sec.end) <= 5);
+        if (exists) return kept;
+        return [...kept, { start: sec.start, end: sec.end }];
+      });
+      setExcludedRanges((prev) => {
         const newRanges: { start: number; end: number }[] = [];
         for (const r of prev) {
-          if (overlappingRanges.includes(r)) {
+          const overlapStart = Math.max(sec.start, r.start);
+          const overlapEnd = Math.min(sec.end, r.end);
+          const overlapH = Math.max(0, overlapEnd - overlapStart);
+          const isOverlapping = overlapH >= sec.height * 0.5 || (sec.start >= r.start - 5 && sec.end <= r.end + 5);
+
+          if (isOverlapping) {
             // Phần phía trước khúc cần bỏ loại trừ
             if (sec.start > r.start + 5) {
               newRanges.push({ start: r.start, end: Math.min(r.end, sec.start) });
@@ -2027,12 +2094,30 @@ export function CropModal({
           }
         }
         return newRanges;
-      } else {
-        // Chưa bị loại trừ -> THÊM LOẠI TRỪ khúc [sec.start, sec.end] và gộp liền kề
-        // Xóa khỏi manualKeptRanges vì người dùng chủ động chọn loại trừ
-        setManualKeptRanges((kept) =>
-          kept.filter((k) => !(k.start >= sec.start - 5 && k.end <= sec.end + 5))
-        );
+      });
+    } else {
+      // Chưa bị loại trừ -> THÊM LOẠI TRỪ khúc [sec.start, sec.end] và gộp liền kề
+      // Xóa/cắt gọt triệt để sec khỏi manualKeptRanges vì người dùng chủ động chọn loại trừ
+      setManualKeptRanges((kept) => {
+        const newKept: { start: number; end: number }[] = [];
+        for (const k of kept) {
+          const os = Math.max(k.start, sec.start);
+          const oe = Math.min(k.end, sec.end);
+          if (oe > os) {
+            if (sec.start > k.start + 5) {
+              newKept.push({ start: k.start, end: Math.min(k.end, sec.start) });
+            }
+            if (sec.end < k.end - 5) {
+              newKept.push({ start: Math.max(k.start, sec.end), end: k.end });
+            }
+          } else {
+            newKept.push(k);
+          }
+        }
+        return newKept;
+      });
+      let finalMergedRanges: { start: number; end: number }[] = [];
+      setExcludedRanges((prev) => {
         const combined = [...prev, { start: sec.start, end: sec.end }];
         combined.sort((a, b) => a.start - b.start);
         const merged: { start: number; end: number }[] = [];
@@ -2048,27 +2133,43 @@ export function CropModal({
             }
           }
         }
+        finalMergedRanges = merged;
         return merged;
-      }
-    });
-  }, [sections, saveToHistory]);
+      });
+      // Gộp các khúc loại cạnh nhau: xóa đường dao nằm giữa các khúc loại liền kề
+      setCuts((prevCuts) => {
+        return prevCuts.filter((c) => {
+          return !finalMergedRanges.some((r) => c > r.start + 2 && c < r.end - 2);
+        });
+      });
+    }
+  }, [sections, excludedSections, saveToHistory]);
 
   const handleApplyThresholdToCurrentCuts = useCallback((newThreshold: number) => {
     if (!session?.stitched_height) return;
     saveToHistory();
-    const sortedCuts = normalizeCuts(cuts, session.stitched_height);
-    const filtered = autoExcludeShortSections(
-      sortedCuts,
+    const clamped = Math.max(0, Math.min(3000, Math.round(newThreshold)));
+    setShortSectionThreshold(clamped);
+    shortSectionThresholdRef.current = clamped;
+    try {
+      localStorage.setItem('mk_crop_short_threshold', String(clamped));
+    } catch {}
+
+    const h = session.stitched_height;
+    const { cuts: nextCuts, ranges: nextRanges } = autoExcludeShortSections(
+      cuts,
       excludedRanges,
-      session.stitched_height,
-      newThreshold,
+      h,
+      clamped,
       manualKeptRangesRef.current,
     );
-    setExcludedRanges(filtered.ranges);
+    setCuts(nextCuts);
+    setExcludedRanges(nextRanges);
+
     showToast.info(
-      newThreshold > 0
-        ? `Đã lọc: tự động đánh dấu loại bỏ các khúc < ${newThreshold}px.`
-        : "Đã xóa bộ lọc khúc ngắn (mọi khúc được mở lại)."
+      clamped > 0
+        ? `Đã lọc: tự động đánh dấu loại bỏ các khúc < ${clamped}px.`
+        : "Đã tắt bộ lọc khúc ngắn (chỉ giữ lại các khúc bạn tự loại bỏ bằng tay hoặc AI phát hiện rác)."
     );
   }, [session?.stitched_height, cuts, excludedRanges, saveToHistory]);
 
@@ -2100,61 +2201,33 @@ export function CropModal({
 
 
 
-  /** Chuột phải một lần trên ảnh (chế độ Cắt): bật/tắt loại khúc chứa điểm bấm — giống app cũ, không cần kéo. */
-
+  /** Chuột phải một lần trên ảnh hoặc trên thanh cắt (chế độ Cắt): bật/tắt loại khúc chứa điểm bấm — không xóa dao cắt. */
   const handlePreviewContextMenu = useCallback(
-
     (event: MouseEvent<HTMLDivElement>) => {
-
       if (!session) {
-
         return;
-
-      }
-
-      const target = event.target as HTMLElement;
-
-      if (target.closest(".download-crop-cut-line")) {
-
-        return;
-
       }
 
       event.preventDefault();
-
       event.stopPropagation();
 
-      const rect = event.currentTarget.getBoundingClientRect();
+      const container = (event.currentTarget.closest(".download-crop-preview") || event.currentTarget) as HTMLElement;
+      const rect = container.getBoundingClientRect();
 
       const y = Math.max(0, Math.min(session.stitched_height, (event.clientY - rect.top) / previewScale));
-
       let hit = sections.find((section) => y >= section.start && y < section.end);
-
       if (!hit && sections.length > 0) {
-
         const last = sections[sections.length - 1];
-
         if (y >= last.start && y <= last.end) {
-
           hit = last;
-
         }
-
       }
-
       if (hit) {
-
         toggleExcludedSection(hit.index);
-
       }
-
     },
-
     [session, previewScale, sections, toggleExcludedSection],
-
   );
-
-
 
   const canFinalize =
 
@@ -2234,76 +2307,47 @@ export function CropModal({
 
         <div className="download-crop-shell download-crop-shell--crop download-crop-shell--dense">
 
-          <div className="download-crop-header download-crop-header--toolbar" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-              <h2 id="crop-modal-title">Cắt ảnh</h2>
-              {step === "crop" && session && (
-                <div 
-                  className="no-drag"
-                  style={{ 
-                    display: "flex", 
-                    alignItems: "center", 
-                    gap: "6px", 
-                    fontSize: "12px", 
-                    color: "var(--text-secondary)",
-                  }}
-                  title="Tự động loại bỏ các khúc ngắn hơn số px này (nhập 0 để tắt). Chuột phải vào ảnh để bật/tắt thủ công từng khúc."
-                >
-                  <span>Loại khúc &lt;</span>
-                  <input
-                    type="number"
-                    value={shortSectionThreshold}
-                    onChange={(e) => updateShortSectionThreshold(Number(e.target.value) || 0)}
-                    onBlur={() => handleApplyThresholdToCurrentCuts(shortSectionThreshold)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") handleApplyThresholdToCurrentCuts(shortSectionThreshold);
-                    }}
-                    min="0"
-                    max="3000"
-                    step="50"
-                    style={{
-                      width: "55px",
-                      padding: "2px 4px",
-                      fontSize: "12px",
-                      textAlign: "center",
-                      borderRadius: "4px",
-                      border: "1px solid var(--border-default)",
-                      background: "var(--bg-input, #1e1e24)",
-                      color: "var(--text-primary)",
-                    }}
-                  />
-                  <span>px</span>
-                  <button
-                    type="button"
-                    onClick={() => handleApplyThresholdToCurrentCuts(shortSectionThreshold)}
-                    title="Lọc lại các khúc cắt theo ngưỡng này"
-                    style={{
-                      padding: "2px 8px",
-                      fontSize: "11px",
-                      borderRadius: "4px",
-                      border: "1px solid var(--border-default)",
-                      background: "var(--bg-card)",
-                      color: "var(--text-primary)",
-                      cursor: "pointer",
-                    }}
-                  >
-                    Lọc
-                  </button>
-                  <span style={{ fontSize: "11px", color: "var(--text-muted)", marginLeft: "4px" }}>
-                    (Chuột phải trên ảnh để bật/tắt từng khúc)
-                  </span>
-                </div>
-              )}
-            </div>
+          <div className="download-crop-header download-crop-header--toolbar modal-header">
+            <h2 id="crop-modal-title">Cắt ảnh</h2>
             <button
               type="button"
-              className="close-btn close-btn--compact"
+              className="close-btn modal-close close-btn--compact"
               onClick={requestClose}
-              aria-label="Đóng cửa sổ"
+              aria-label="Đóng"
             >
               <X size={iconSize.md} weight={iconWeight.regular} />
             </button>
           </div>
+          {step === "crop" && session && (
+            <div
+              className="no-drag crop-threshold-row"
+              title="Tự động loại bỏ các khúc ngắn hơn số px này (nhập 0 để tắt)."
+            >
+              <span>Loại khúc &lt;</span>
+              <input
+                type="number"
+                className="crop-threshold-input"
+                value={shortSectionThreshold}
+                onChange={(e) => updateShortSectionThreshold(Number(e.target.value) || 0)}
+                onBlur={() => handleApplyThresholdToCurrentCuts(shortSectionThreshold)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleApplyThresholdToCurrentCuts(shortSectionThreshold);
+                }}
+                min="0"
+                max="3000"
+                step="50"
+              />
+              <span>px</span>
+              <button
+                type="button"
+                className="crop-threshold-btn"
+                onClick={() => handleApplyThresholdToCurrentCuts(shortSectionThreshold)}
+                title="Lọc lại các khúc cắt theo ngưỡng này"
+              >
+                Lọc
+              </button>
+            </div>
+          )}
 
 
 
@@ -2435,7 +2479,7 @@ export function CropModal({
 
                   className="crop-left-toolbar-btn"
 
-                  onClick={() => setPreviewZoom((z) => clampPreviewZoom(z + PREVIEW_ZOOM_STEP))}
+                  onClick={() => applyZoomWithAnchor((z) => z + PREVIEW_ZOOM_STEP)}
 
                   title="Phóng to (Ctrl+cuộn)"
 
@@ -2459,7 +2503,7 @@ export function CropModal({
 
                   className="crop-left-toolbar-btn"
 
-                  onClick={() => setPreviewZoom((z) => clampPreviewZoom(z - PREVIEW_ZOOM_STEP))}
+                  onClick={() => applyZoomWithAnchor((z) => z - PREVIEW_ZOOM_STEP)}
 
                   title="Thu nhỏ (Ctrl+cuộn)"
 
@@ -2707,61 +2751,32 @@ export function CropModal({
                     <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
 
                       {cutBands.map(({ cut, left, width }) => {
-
-                        const hitTop = cut * previewScale - 14;
-
+                        const hitTop = cut * previewScale - 7;
                         const leftPx = left * previewScale;
-
                         const widthPx = width * previewScale;
-
                         return (
-
                           <div
-
                             key={`cut-${cut}`}
-
                             className="download-crop-cut-line"
-
                             style={{
-
                               top: `${hitTop}px`,
-
                               left: `${leftPx}px`,
-
                               width: `${widthPx}px`,
-
                               right: "auto",
-
                               pointerEvents: "auto",
-
                             }}
-
                             role="separator"
-
-                            aria-label={`Đường cắt ${cut}px. Nhấp chuột hoặc bấm X để xóa.`}
-
-                            title="Nhấp chuột hoặc bấm nút X bên phải để xóa đường cắt này"
-
+                            aria-label={`Đường cắt ${cut}px. Chuột trái hoặc bấm X để xóa dao. Chuột phải bật/tắt loại khúc.`}
+                            title="Chuột trái hoặc bấm nút X bên phải để xóa dao cắt này. Chuột phải để bật/tắt loại khúc."
                             onClick={(event) => {
-
                               event.stopPropagation();
-
                               removeCutByNormalizedValue(cut);
-
                             }}
-
                             onContextMenu={(event) => {
-
-                              event.preventDefault();
-
-                              event.stopPropagation();
-
-                              removeCutByNormalizedValue(cut);
-
+                              // Chú ý: Chuột phải không xóa dao, mà luôn bật/tắt vùng loại!
+                              handlePreviewContextMenu(event);
                             }}
-
                           >
-
                             <span className="download-crop-cut-line-bar" aria-hidden />
                             <button
                               type="button"
@@ -2775,11 +2790,8 @@ export function CropModal({
                             >
                               <X weight={iconWeight.regular} size={13} />
                             </button>
-
                           </div>
-
                         );
-
                       })}
 
                     </div>
@@ -2903,50 +2915,48 @@ export function CropModal({
                 <div className="crop-right-controls">
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px", width: "100%" }}>
                     <span style={{ fontSize: "11px", fontWeight: "600", color: "var(--text-secondary)" }}>
-                      {launchOrigin === "editor" && session.has_open_project ? "Đích xuất: Project hiện tại" : "Thư mục xuất ảnh:"}
+                      {launchOrigin === "editor" && session.has_open_project ? "Thư mục xuất ảnh (đồng bộ vào dự án):" : "Thư mục xuất ảnh:"}
                     </span>
-                    {!(launchOrigin === "editor" && session.has_open_project) && (
-                      <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                        <div
-                          title={saveDir || "Chưa chọn (sẽ hỏi khi bấm Lưu & xuất)"}
-                          style={{
-                            flex: 1,
-                            fontSize: "11px",
-                            padding: "4px 6px",
-                            background: "var(--bg-card)",
-                            border: "1px solid var(--border-default)",
-                            borderRadius: "var(--radius-sm)",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                            color: saveDir ? "var(--text-primary)" : "var(--text-tertiary)",
-                          }}
-                        >
-                          {saveDir ? formatPath(saveDir) : "Chưa chọn thư mục…"}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleBrowseDirectory("save")}
-                          title="Đổi thư mục xuất ảnh"
-                          style={{
-                            padding: "4px 8px",
-                            fontSize: "11px",
-                            background: "var(--bg-card)",
-                            border: "1px solid var(--border-default)",
-                            borderRadius: "var(--radius-sm)",
-                            color: "var(--text-primary)",
-                            cursor: "pointer",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          <FolderOpen size={14} />
-                          Đổi
-                        </button>
+                    <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                      <div
+                        title={saveDir || "Chưa chọn (sẽ hỏi khi bấm Lưu & xuất)"}
+                        style={{
+                          flex: 1,
+                          fontSize: "11px",
+                          padding: "4px 6px",
+                          background: "var(--bg-card)",
+                          border: "1px solid var(--border-default)",
+                          borderRadius: "var(--radius-sm)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          color: saveDir ? "var(--text-primary)" : "var(--text-tertiary)",
+                        }}
+                      >
+                        {saveDir ? formatPath(saveDir) : "Chưa chọn (sẽ hỏi khi bấm Lưu & xuất)"}
                       </div>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => void handleBrowseDirectory("save")}
+                        title="Đổi thư mục xuất ảnh"
+                        style={{
+                          padding: "4px 8px",
+                          fontSize: "11px",
+                          background: "var(--bg-card)",
+                          border: "1px solid var(--border-default)",
+                          borderRadius: "var(--radius-sm)",
+                          color: "var(--text-primary)",
+                          cursor: "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "4px",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        <FolderOpen size={14} />
+                        Đổi
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -2963,12 +2973,15 @@ export function CropModal({
     </div>
 
     {busyState === "crop" || busyState === "suggest" ? (
-      <div className="modal-overlay" style={{ zIndex: 9999, background: "rgba(0, 0, 0, 0.75)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <div className="modal-content" style={{ maxWidth: "460px", width: "90%", padding: "28px", borderRadius: "var(--radius-lg)", background: "#18181b", border: "1px solid #27272a", textAlign: "center", boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.5)" }}>
-          <div style={{ display: "inline-flex", padding: "12px", borderRadius: "50%", background: "rgba(56, 189, 248, 0.1)", marginBottom: "16px" }}>
-            <Spinner size={32} />
-          </div>
-          <h3 style={{ margin: "0 0 8px", fontSize: "18px", color: "#f4f4f5", fontWeight: "600" }}>
+      <Modal
+        open
+        onClose={() => void handleCancelCropOperation()}
+        closeOnBackdropClick={false}
+        panelClassName="confirm-modal-panel"
+        ariaLabelledBy="crop-busy-title"
+      >
+        <div className="modal-header">
+          <h2 id="crop-busy-title">
             {busyState === "suggest"
               ? (suggestProgress?.message || "Đang phân tích gợi ý...")
               : watermarkProgress
@@ -2976,74 +2989,85 @@ export function CropModal({
                 : sliceProgress
                   ? `Đang cắt khung tranh: ${sliceProgress.current}/${sliceProgress.total} (${sliceProgress.percent}%)`
                   : "Đang cắt khung tranh..."}
-          </h3>
-          <p style={{ margin: "0 0 20px", fontSize: "13px", color: "#a1a1aa" }}>
+          </h2>
+        </div>
+        <div className="modal-body">
+          <div className="crop-busy-badge">
+            <Spinner size={32} />
+          </div>
+          <p className="crop-busy-sub">
             {busyState === "suggest"
               ? `Đang phân tích khung hình ${suggestProgress?.current || 0}/${suggestProgress?.total || 0}...`
-              : watermarkProgress 
+              : watermarkProgress
                 ? `Đang xử lý ${watermarkProgress.completed}/${watermarkProgress.total} frame (${watermarkProgress.percent}%)`
                 : sliceProgress
                   ? (sliceProgress.message || `Đang xử lý khung ${sliceProgress.current}/${sliceProgress.total} (${sliceProgress.percent}%)`)
                   : "Hệ thống đang trích xuất các khung ảnh và áp dụng thuật toán..."}
           </p>
 
-          <div style={{ width: "100%", height: "8px", background: "#27272a", borderRadius: "4px", overflow: "hidden", position: "relative", marginBottom: "20px" }}>
+          <div className="crop-busy-track">
             {watermarkProgress ? (
-              <div style={{ width: `${watermarkProgress.percent}%`, height: "100%", background: "var(--accent-primary)", transition: "width 0.3s ease" }} />
+              <div className="crop-busy-fill" style={{ width: `${watermarkProgress.percent}%` }} />
             ) : sliceProgress ? (
-              <div style={{ width: `${sliceProgress.percent}%`, height: "100%", background: "var(--accent, #f97316)", transition: "width 0.2s ease" }} />
+              <div className="crop-busy-fill" style={{ width: `${sliceProgress.percent}%` }} />
             ) : (
-              <div style={{ width: "100%", height: "100%", background: "var(--accent-primary)", opacity: 0.75, animation: "pulse 1.5s infinite" }} />
+              <div className="crop-busy-fill is-indeterminate" />
             )}
           </div>
-
+        </div>
+        <div className="modal-footer">
           <Button
             type="button"
             variant="danger"
             size="sm"
             onClick={() => void handleCancelCropOperation()}
-            style={{ width: "100%", padding: "8px", fontSize: "13px", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px" }}
           >
             <XCircle size={16} weight="bold" /> Hủy / Dừng thao tác
           </Button>
         </div>
-      </div>
+      </Modal>
     ) : null}
 
     {exportSuccess && exportSuccess.open ? (
-      <div className="modal-overlay" style={{ zIndex: 9999, background: "rgba(0, 0, 0, 0.75)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <div className="modal-content" style={{ maxWidth: "480px", width: "90%", padding: "24px", borderRadius: "var(--radius-lg)", background: "var(--bg-panel, #18181b)", border: "1px solid var(--border-default, #27272a)", boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.5)" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "16px" }}>
-            <div style={{ display: "inline-flex", padding: "10px", borderRadius: "50%", background: "rgba(34, 197, 94, 0.15)", color: "#22c55e" }}>
-              <Check size={24} weight="bold" />
-            </div>
-            <div>
-              <h3 style={{ margin: 0, fontSize: "16px", color: "var(--text-primary, #f4f4f5)", fontWeight: "600" }}>
-                Xuất ảnh thành công!
-              </h3>
-              <p style={{ margin: "2px 0 0", fontSize: "13px", color: "var(--text-secondary, #a1a1aa)" }}>
-                Đã cắt và lưu {exportSuccess.count} khung ảnh.
-              </p>
-            </div>
-          </div>
+      <Modal
+        open
+        onClose={() => {
+          setExportSuccess(null);
+          onWorkflowFinished?.();
+          onClose();
+        }}
+        panelClassName="confirm-modal-panel"
+        ariaLabelledBy="crop-export-success-title"
+      >
+        <div className="modal-header">
+          <h2 id="crop-export-success-title">Xuất ảnh thành công!</h2>
+          <button
+            type="button"
+            className="close-btn modal-close"
+            onClick={() => {
+              setExportSuccess(null);
+              onWorkflowFinished?.();
+              onClose();
+            }}
+            aria-label="Đóng"
+          >
+            <X size={16} weight="bold" />
+          </button>
+        </div>
+        <div className="modal-body">
+          <p className="crop-export-count">
+            Đã cắt và lưu {exportSuccess.count} khung ảnh.
+          </p>
 
-          <div style={{
-            background: "var(--bg-card, #09090b)",
-            border: "1px solid var(--border-default, #27272a)",
-            borderRadius: "var(--radius-sm, 6px)",
-            padding: "10px 12px",
-            marginBottom: "20px",
-            wordBreak: "break-all",
-            fontSize: "12px",
-            color: "var(--text-primary, #e4e4e7)"
-          }}>
-            <span style={{ fontSize: "11px", color: "var(--text-muted, #71717a)", display: "block", marginBottom: "4px" }}>
+          <div className="crop-export-path">
+            <span className="crop-export-path-label">
               Thư mục lưu:
             </span>
             {exportSuccess.dir}
           </div>
+        </div>
 
-          <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+        <div className="modal-footer">
             <Button
               type="button"
               variant="secondary"
@@ -3079,9 +3103,8 @@ export function CropModal({
             >
               <XCircle size={16} /> Tắt tool
             </Button>
-          </div>
         </div>
-      </div>
+      </Modal>
     ) : null}
 
     {showImportFolderPopup ? (

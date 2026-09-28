@@ -226,12 +226,12 @@ export function formatPath(path?: string | null) {
   return `${path.slice(0, 28)}...${path.slice(-36)}`;
 }
 
-/** Tự động loại bỏ các khúc có chiều cao < minHeight (mặc định 600px) và gộp các vùng loại trừ liền kề. */
+/** Tự động loại bỏ các khúc có chiều cao < minHeight (mặc định 200px) và gộp các vùng loại trừ liền kề. */
 export function autoExcludeShortSections(
   cutsList: number[] = [],
   existingRanges: { start: number; end: number }[] = [],
   stitchedHeight = 0,
-  minHeight = 600,
+  minHeight = 200,
   manualKeptRanges: { start: number; end: number }[] = [],
 ): { cuts: number[]; ranges: { start: number; end: number }[] } {
   if (!stitchedHeight || stitchedHeight <= 0) {
@@ -241,8 +241,11 @@ export function autoExcludeShortSections(
   const sortedCuts = normalizeCuts(cutsList || [], stitchedHeight);
   const points = [0, ...sortedCuts, stitchedHeight];
 
-  // ponytail: preserve existing ranges; upgrade to explicit user-override tags if needed
-  const newRanges: { start: number; end: number }[] = [...(existingRanges || [])];
+  // Nếu minHeight == 0: lọc bỏ các range tự loại ngắn < 200px, nhưng giữ nguyên các vùng loại thủ công/vùng chết lớn
+  const baseRanges = minHeight === 0
+    ? (existingRanges || []).filter((r) => (r.end - r.start) >= 200)
+    : (existingRanges || []);
+  const newRanges: { start: number; end: number }[] = [...baseRanges];
 
   if (minHeight > 0) {
     for (let i = 0; i < points.length - 1; i++) {
@@ -309,7 +312,15 @@ export function autoExcludeShortSections(
         return frags;
       });
 
-  return { cuts: sortedCuts, ranges: finalRanges };
+  // GỘP CÁC KHÚC LOẠI CẠNH NHAU:
+  // Nếu 2 hoặc nhiều khúc bị loại nằm liền kề nhau (r_i và r_{i+1} gộp thành 1 range),
+  // các đường dao nằm bên trong khoảng bị loại đó (c > range.start && c < range.end)
+  // sẽ được tự động xóa bỏ để hợp nhất các khúc loại liền kề thành đúng 1 khúc duy nhất.
+  const finalCuts = sortedCuts.filter((cut) => {
+    return !finalRanges.some((r) => cut > r.start + 2 && cut < r.end - 2);
+  });
+
+  return { cuts: finalCuts, ranges: finalRanges };
 }
 
 export type DownloadSeries = {

@@ -25,7 +25,7 @@ type EditorAISettingsModalProps = {
   onProviderFieldChange: (field: keyof AISettings, value: string) => void;
   onModelFieldChange: (field: keyof AIModelRoles, value: string) => void;
   onLoadModels: () => Promise<void>;
-  onSaveAll: () => Promise<void>;
+  onSaveAll: (overrideSettings?: Partial<AISettings>) => Promise<void>;
   onPatchAISettings: (patch: Partial<AISettings>) => void;
 };
 
@@ -35,19 +35,31 @@ const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
   {
     key: "analyst",
     label: "1. Phân tích ảnh (Analyst)",
-    sub: "Vision, OCR & bối cảnh",
+    sub: "Vision, OCR & bối cảnh (Yêu cầu model có Vision)",
   },
   {
     key: "narrator",
     label: "2. Viết dẫn chuyện (Narrator)",
-    sub: "Kịch bản recap truyện",
+    sub: "Kịch bản recap truyện (Model Text / LLM)",
   },
   {
     key: "crop_vision",
     label: "3. Cắt ảnh & Xóa logo AI (Crop Vision)",
-    sub: "AI Vision phát hiện đường cắt & Watermark/Logo",
+    sub: "AI Vision phát hiện đường cắt & Watermark/Logo (Yêu cầu model có Vision)",
   },
 ];
+
+function isTextOnlyModel(modelName: string): boolean {
+  const m = modelName.toLowerCase();
+  return (
+    m.startsWith("deepseek") ||
+    m === "gpt-5.6" ||
+    m.startsWith("gpt-3.5") ||
+    m.startsWith("o1-mini") ||
+    m.startsWith("o1-preview") ||
+    m.startsWith("text-embedding")
+  );
+}
 
 export function EditorAISettingsModal({
   open,
@@ -123,9 +135,11 @@ export function EditorAISettingsModal({
       showToast.success(`Đã thêm "${cleanName}"`);
     }
 
+    const nextProviders = [...providers, newProvider];
     onPatchAISettings({
-      providers: [...providers, newProvider],
+      providers: nextProviders,
     });
+    void onSaveAll({ providers: nextProviders });
 
     setNewName("");
     setNewUrl("");
@@ -139,6 +153,7 @@ export function EditorAISettingsModal({
       i === index ? { ...p, enabled: !p.enabled } : p,
     );
     onPatchAISettings({ providers: next });
+    void onSaveAll({ providers: next });
   }
 
   function handleRemoveProvider(index: number) {
@@ -146,6 +161,7 @@ export function EditorAISettingsModal({
     if (!target) return;
     const next = providers.filter((_, i) => i !== index);
     onPatchAISettings({ providers: next });
+    void onSaveAll({ providers: next });
   }
 
   const allKnownModels = useMemo(() => {
@@ -484,24 +500,31 @@ export function EditorAISettingsModal({
                             ))}
                           </select>
 
-                          <div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
-                            <input
-                              type="text"
-                              list={`models-list-${site.key}-${ti}`}
-                              placeholder="Tên model..."
-                              value={tier.model}
-                              onChange={(e) => {
-                                const next = tiers.map((t, i) => (i === ti ? { ...t, model: e.target.value } : t));
-                                updateTiers(site.key, next);
-                              }}
-                              disabled={formBusy}
-                              style={{ width: "100%", fontSize: "12px", padding: "4px 8px" }}
-                            />
-                            <datalist id={`models-list-${site.key}-${ti}`}>
-                              {allKnownModels.map((m) => (
-                                <option key={`${site.key}-${ti}-${m}`} value={m} />
-                              ))}
-                            </datalist>
+                          <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                            <div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+                              <input
+                                type="text"
+                                list={`models-list-${site.key}-${ti}`}
+                                placeholder="Tên model..."
+                                value={tier.model}
+                                onChange={(e) => {
+                                  const next = tiers.map((t, i) => (i === ti ? { ...t, model: e.target.value } : t));
+                                  updateTiers(site.key, next);
+                                }}
+                                disabled={formBusy}
+                                style={{ width: "100%", fontSize: "12px", padding: "4px 8px" }}
+                              />
+                              <datalist id={`models-list-${site.key}-${ti}`}>
+                                {allKnownModels.map((m) => (
+                                  <option key={`${site.key}-${ti}-${m}`} value={m} />
+                                ))}
+                              </datalist>
+                            </div>
+                            {(site.key === "analyst" || site.key === "crop_vision") && isTextOnlyModel(tier.model) && (
+                              <div style={{ color: "var(--danger, #ff4d4f)", fontSize: "10px", fontWeight: 500 }}>
+                                ⚠️ Model Text-only (không có mắt nhìn ảnh). Hãy chọn Gemini, AGY, Claude hoặc GPT-4o!
+                              </div>
+                            )}
                           </div>
 
                           <div style={{ display: "inline-flex", gap: "2px" }}>

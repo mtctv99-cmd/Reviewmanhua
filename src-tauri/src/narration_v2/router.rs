@@ -105,9 +105,7 @@ pub fn resolve_tiers(
 ) -> Vec<TierTarget> {
     let is_usable_url = |url: &str| -> bool {
         let u = url.trim();
-        !u.is_empty()
-            && !u.contains("gemini.maika.sbs")
-            && !u.contains("20128")
+        !u.is_empty() && !u.contains("gemini.maika.sbs")
     };
 
     let find_provider = |id: &str| -> Option<&AiProvider> {
@@ -250,82 +248,124 @@ where
 
     let timeout = Duration::from_secs(timeout_secs);
     let mut last_err = String::new();
+    const MAX_TIER_CYCLES: usize = 3;
 
-    let ordered_targets: Vec<&TierTarget> = match tracker {
-        Some(t) => t.prioritize_targets(targets, cooldown),
-        None => targets.iter().collect(),
-    };
+    for cycle in 1..=MAX_TIER_CYCLES {
+        if cycle > 1 {
+            let cycle_delay = 4;
+            warn!(
+                "v2.router: Tất cả các tầng đều lỗi ở vòng {}/{}. Tạm ngưng {}s trước khi thử lại toàn bộ danh sách tầng...",
+                cycle - 1, MAX_TIER_CYCLES, cycle_delay
+            );
+            tokio::time::sleep(Duration::from_secs(cycle_delay)).await;
+        }
 
-    for (idx, target) in ordered_targets.iter().enumerate() {
-        for attempt in 0..=1u32 {
-            if attempt > 0 {
-                tokio::time::sleep(Duration::from_secs(RETRY_DELAY_SECS)).await;
-            }
+        let ordered_targets: Vec<&TierTarget> = match tracker {
+            Some(t) => t.prioritize_targets(targets, cooldown),
+            None => targets.iter().collect(),
+        };
 
-            match super::ai_call::chat_single(
-                client,
-                &target.base_url,
-                &target.api_key,
-                &target.model,
-                messages,
-                timeout,
-                max_tokens,
-            )
-            .await
-            {
-                Ok(content) => {
-                    match validator(&content) {
-                        Ok(()) => {
-                            if let Some(t) = tracker {
-                                t.mark_success(&target.label);
+        for (idx, target) in ordered_targets.iter().enumerate() {
+            let mut skip_next_attempt = false;
+
+            for attempt in 0..=1u32 {
+                if attempt > 0 {
+                    if skip_next_attempt {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(RETRY_DELAY_SECS)).await;
+                }
+
+                match super::ai_call::chat_single(
+                    client,
+                    &target.base_url,
+                    &target.api_key,
+                    &target.model,
+                    messages,
+                    timeout,
+                    max_tokens,
+                )
+                .await
+                {
+                    Ok(content) => {
+                        match validator(&content) {
+                            Ok(()) => {
+                                if let Some(t) = tracker {
+                                    t.mark_success(&target.label);
+                                }
+                                info!(
+                                    "v2.router ok cycle={}/{} tier={}/{} ({})",
+                                    cycle, MAX_TIER_CYCLES, idx + 1, ordered_targets.len(), target.label
+                                );
+                                return Ok((content, target.label.clone()));
                             }
-                            info!("v2.router ok tier={}/{} ({})", idx + 1, ordered_targets.len(), target.label);
-                            return Ok((content, target.label.clone()));
-                        }
-                        Err(val_err) => {
-                            warn!(
-                                "v2.router validation_fail tier={}/{} ({}) attempt={} err={}",
-                                idx + 1,
-                                ordered_targets.len(),
-                                target.label,
-                                attempt + 1,
-                                val_err
-                            );
-                            last_err = format!("Validation fail: {val_err}");
+                            Err(val_err) => {
+                                warn!(
+                                    "v2.router validation_fail cycle={}/{} tier={}/{} ({}) attempt={} err={}",
+                                    cycle,
+                                    MAX_TIER_CYCLES,
+                                    idx + 1,
+                                    ordered_targets.len(),
+                                    target.label,
+                                    attempt + 1,
+                                    val_err
+                                );
+                                last_err = format!("Validation fail: {val_err}");
+                            }
                         }
                     }
-                }
-                Err(e) => {
-                    warn!(
-                        "v2.router fail tier={}/{} ({}) attempt={} err={}",
-                        idx + 1,
-                        ordered_targets.len(),
-                        target.label,
-                        attempt + 1,
-                        e
-                    );
-                    last_err = e.to_string();
+                    Err(e) => {
+                        let err_str = e.to_string();
+                        if err_str.contains("does not support image inputs")
+                            || err_str.contains("unsupported_capability")
+                        {
+                            skip_next_attempt = true;
+                        }
+                        warn!(
+                            "v2.router fail cycle={}/{} tier={}/{} ({}) attempt={} err={}",
+                            cycle,
+                            MAX_TIER_CYCLES,
+                            idx + 1,
+                            ordered_targets.len(),
+                            target.label,
+                            attempt + 1,
+                            err_str
+                        );
+                        last_err = err_str;
+                    }
                 }
             }
-        }
 
-        // Tầng này thất bại cả 2 attempt -> đánh dấu vào tracker để tránh gọi lại trong cooldown
-        if let Some(t) = tracker {
-            t.mark_failed(&target.label);
-        }
+            // Tầng này thất bại cả 2 attempt -> đánh dấu vào tracker để tránh gọi lại trong cooldown
+            if let Some(t) = tracker {
+                t.mark_failed(&target.label);
+            }
 
-        // Nếu còn tầng tiếp theo -> gọi callback thông báo chuyển tầng fallback
-        if idx + 1 < ordered_targets.len() {
-            let next_target = ordered_targets[idx + 1];
-            if let Some(cb) = on_fallback {
-                cb(&target.label, &next_target.label, &last_err);
+            // Nếu còn tầng tiếp theo trong cùng vòng -> gọi callback thông báo chuyển tầng fallback
+            if idx + 1 < ordered_targets.len() {
+                let next_target = ordered_targets[idx + 1];
+                if let Some(cb) = on_fallback {
+                    cb(&target.label, &next_target.label, &last_err);
+                }
+            } else if cycle < MAX_TIER_CYCLES {
+                // Hết các tầng ở vòng này nhưng còn vòng tiếp theo -> thông báo thử lại từ đầu
+                if let Some(first_target) = ordered_targets.first() {
+                    if let Some(cb) = on_fallback {
+                        cb(
+                            &target.label,
+                            &first_target.label,
+                            &format!("Hết vòng {}, bắt đầu thử lại vòng {}/{}", cycle, cycle + 1, MAX_TIER_CYCLES),
+                        );
+                    }
+                }
             }
         }
     }
 
     Err(anyhow!(
-        "Tất cả {} tầng AI đều thất bại. Lỗi cuối: {}",
-        ordered_targets.len(),
+        "Tất cả {} tầng AI đều thất bại sau {} vòng thử lại. Lỗi cuối: {}",
+        targets.len(),
+        MAX_TIER_CYCLES,
         last_err
     ))
 }

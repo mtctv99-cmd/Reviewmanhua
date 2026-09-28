@@ -8,5 +8,5 @@ pub mod narrator;
 pub mod router;
 pub mod types;
 
-pub use engine::TwoCallNarrationEngine;
+pub use engine::{DynamicAiConfig, TwoCallNarrationEngine};
 pub use types::{FrameRef, FrameResult, NarrationRunStopped};

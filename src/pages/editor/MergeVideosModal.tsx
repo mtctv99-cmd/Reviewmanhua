@@ -1,5 +1,4 @@
 import { useState, useCallback, useEffect } from "react";
-import { createPortal } from "react-dom";
 import { X, Plus, Trash, VideoCamera } from "@phosphor-icons/react";
 import { Button, Modal, Spinner, showToast } from "../../components/ui";
 import { fetchJson, requireDesktopBridge } from "../../api/client";
@@ -129,44 +128,38 @@ export function MergeVideosModal({ open, onClose }: MergeVideosModalProps) {
     return lastSlash !== -1 ? path.substring(lastSlash + 1) : path;
   };
 
-  const modalPortalHost = typeof document !== "undefined" ? document.getElementById("modal-portal") : null;
-
-  if (!open || !modalPortalHost) {
-    return null;
-  }
-
-  return createPortal(
-    <Modal open={open} onClose={onClose} panelClassName="ai-settings-popup">
+  return (
+    <Modal open={open} onClose={onClose} panelClassName="merge-videos-modal">
       <div className="modal-header">
-        <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <VideoCamera size={18} weight="fill" />
+        <h2>
+          <VideoCamera size={18} weight="fill" aria-hidden />
           Ghép video
         </h2>
-        <button className="close-btn modal-close" onClick={onClose} disabled={busy}>
-          <X size={14} weight="regular" />
+        <button type="button" className="close-btn modal-close" onClick={onClose} disabled={busy} aria-label="Đóng">
+          <X size={16} weight="bold" />
         </button>
       </div>
 
-      <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: "16px", minHeight: "250px", maxHeight: "400px", overflowY: "auto" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span style={{ fontSize: "13px", color: "var(--color-text-muted)" }}>Thêm các video muốn ghép nối tiếp:</span>
-          <Button variant="secondary" size="sm" onClick={handleAddVideos} disabled={busy} style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+      <div className="modal-body merge-videos-body">
+        <div className="merge-videos-row">
+          <span className="merge-videos-hint">Thêm các video muốn ghép nối tiếp:</span>
+          <Button variant="secondary" size="sm" onClick={handleAddVideos} disabled={busy}>
             <Plus size={14} /> Thêm
           </Button>
         </div>
 
-        <div style={{ border: "1px solid var(--color-border-card)", borderRadius: "6px", minHeight: "150px", backgroundColor: "var(--color-bg-sidebar)", padding: "8px", display: "flex", flexDirection: "column", gap: "6px" }}>
+        <div className="merge-videos-list">
           {inputFiles.length === 0 ? (
-            <div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "150px", color: "var(--color-text-muted)", fontSize: "13px" }}>
+            <div className="merge-videos-empty">
               Danh sách trống
             </div>
           ) : (
             inputFiles.map((file, idx) => (
-              <div key={idx} style={{ display: "flex", alignItems: "center", padding: "6px 10px", backgroundColor: "var(--color-bg-card)", borderRadius: "4px", border: "1px solid var(--color-border-item)", gap: "8px" }}>
-                <span style={{ flex: 1, textOverflow: "ellipsis", overflow: "hidden", whiteSpace: "nowrap", fontSize: "13px" }}>
+              <div key={idx} className="merge-videos-item">
+                <span className="merge-videos-name">
                   {getFileName(file)}
                 </span>
-                <Button variant="ghost" size="sm" onClick={() => handleDelete(idx)} disabled={busy} style={{ padding: "4px", color: "var(--color-text-error)" }}>
+                <Button variant="ghost" size="sm" onClick={() => handleDelete(idx)} disabled={busy} className="merge-videos-del" aria-label={`Xóa ${getFileName(file)}`}>
                   <Trash size={14} />
                 </Button>
               </div>
@@ -175,9 +168,9 @@ export function MergeVideosModal({ open, onClose }: MergeVideosModalProps) {
         </div>
       </div>
 
-      <div className="modal-footer" style={{ display: "flex", justifyContent: "flex-end", gap: "10px", padding: "16px 24px", borderTop: "1px solid var(--color-border-card)" }}>
+      <div className="modal-footer">
         {busy && (
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", marginRight: "auto", fontSize: "13px", color: "var(--color-text-muted)" }}>
+          <div className="merge-videos-progress">
             <Spinner size={16} />
             Đang ghép ({progress}%)
           </div>
@@ -189,7 +182,6 @@ export function MergeVideosModal({ open, onClose }: MergeVideosModalProps) {
           Ghép video
         </Button>
       </div>
-    </Modal>,
-    modalPortalHost
+    </Modal>
   );
 }

@@ -29,7 +29,7 @@ export function useCropAiOperations({
   setAutoRemoveWatermark,
   setCacheBustKey,
   previewScrollRef,
-  shortSectionThreshold = 600,
+  shortSectionThreshold = 200,
 }: UseCropAiOperationsProps) {
   const [suggestProgress, setSuggestProgress] = useState<{ current: number; total: number; message: string } | null>(null);
   const [cleanWatermarkBusy, setCleanWatermarkBusy] = useState(false);

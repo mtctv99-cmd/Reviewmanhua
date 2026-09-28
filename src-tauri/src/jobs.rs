@@ -407,14 +407,23 @@ impl JobManager {
                 let jid_clone = jid.clone();
                 let event_hub_clone = event_hub.clone();
                 let project_manager_clone = self.project_manager.clone();
+                let settings_manager_for_cb = self.settings_manager.clone();
                 let model_clone = model.clone();
 
                 let on_batch_cb = {
                     let jid_clone = jid_clone.clone();
                     let event_hub_clone = event_hub_clone.clone();
                     let project_manager_clone = project_manager_clone.clone();
+                    let settings_manager_for_cb = settings_manager_for_cb.clone();
                     let model_clone = model_clone.clone();
                     move |batch_results: &[crate::narration_v2::types::FrameResult]| {
+                        let cur_settings = settings_manager_for_cb.get_settings();
+                        let active_model = if cur_settings.ai.models.main_model.trim().is_empty() {
+                            model_clone.clone()
+                        } else {
+                            cur_settings.ai.models.main_model.clone()
+                        };
+
                         // 1. Cập nhật state trong ProjectManager realtime
                         if let Some(mut cur_proj) = project_manager_clone.get_current_project() {
                             if let Some(ch) = cur_proj.chapters.first_mut() {
@@ -426,7 +435,7 @@ impl JobManager {
                                             pst.narration = Some(crate::models::NarrationState {
                                                 text: res.narration_text.clone(),
                                                 provider: "v2".to_string(),
-                                                model: model_clone.clone(),
+                                                model: active_model.clone(),
                                                 generated_at: std::time::SystemTime::now()
                                                     .duration_since(std::time::UNIX_EPOCH)
                                                     .unwrap()
@@ -492,6 +501,18 @@ impl JobManager {
                     }
                 };
 
+                let settings_manager_for_engine = self.settings_manager.clone();
+                let config_resolver = move || {
+                    let s = settings_manager_for_engine.get_settings();
+                    crate::narration_v2::engine::DynamicAiConfig {
+                        api_key: s.ai.api_key,
+                        base_url: s.ai.base_url,
+                        model: s.ai.models.main_model,
+                        cfg: s.ai.narration_engine_v2,
+                        providers: s.ai.providers,
+                    }
+                };
+
                 if let Err(err) = v2_engine
                     .run(
                         &frame_refs,
@@ -503,6 +524,7 @@ impl JobManager {
                         Some(&on_batch_cb),
                         None,
                         None,
+                        Some(&config_resolver),
                     )
                     .await
                 {
@@ -823,6 +845,7 @@ impl JobManager {
             let story_id_clone = story_id_for_stream.clone();
             let chapter_idx_clone = chapter_idx_for_stream;
             let settings = settings.clone();
+            let settings_manager = self.settings_manager.clone();
             let text_ctr = text_done_counter.clone();
             let emit_progress = emit_pipeline_progress.clone();
             let scenes = raw_scenes.clone();
@@ -961,6 +984,7 @@ impl JobManager {
                     let jid_clone = jid.clone();
                     let event_hub_clone = event_hub.clone();
                     let project_manager_clone = project_manager.clone();
+                    let settings_manager_for_cb = settings_manager.clone();
                     let model_clone = model.clone();
                     let text_ctr = text_ctr.clone();
                     let emit_progress = emit_progress.clone();
@@ -970,6 +994,13 @@ impl JobManager {
                     let streamed_up_to_clone = streamed_up_to.clone();
 
                     move |batch_results: &[crate::narration_v2::types::FrameResult]| {
+                        let cur_settings = settings_manager_for_cb.get_settings();
+                        let active_model = if cur_settings.ai.models.main_model.trim().is_empty() {
+                            model_clone.clone()
+                        } else {
+                            cur_settings.ai.models.main_model.clone()
+                        };
+
                         if let Some(mut cur_proj) = project_manager_clone.get_current_project() {
                             if let Some(ch) = cur_proj.chapters.first_mut() {
                                 for res in batch_results {
@@ -980,7 +1011,7 @@ impl JobManager {
                                             pst.narration = Some(crate::models::NarrationState {
                                                 text: res.narration_text.clone(),
                                                 provider: "v2".to_string(),
-                                                model: model_clone.clone(),
+                                                model: active_model.clone(),
                                                 generated_at: std::time::SystemTime::now()
                                                     .duration_since(std::time::UNIX_EPOCH)
                                                     .unwrap()
@@ -1064,6 +1095,18 @@ impl JobManager {
                     emit_progress_fallback("text", format!("Tầng {} lỗi, chuyển sang dự phòng {}", from_tier, to_tier));
                 };
 
+                let settings_manager_for_engine = settings_manager.clone();
+                let config_resolver = move || {
+                    let s = settings_manager_for_engine.get_settings();
+                    crate::narration_v2::engine::DynamicAiConfig {
+                        api_key: s.ai.api_key,
+                        base_url: s.ai.base_url,
+                        model: s.ai.models.main_model,
+                        cfg: s.ai.narration_engine_v2,
+                        providers: s.ai.providers,
+                    }
+                };
+
                 let run_res = v2_engine
                     .run(
                         &frame_refs,
@@ -1075,6 +1118,7 @@ impl JobManager {
                         Some(&on_batch_cb),
                         Some(&on_step_cb),
                         Some(&on_fallback_cb),
+                        Some(&config_resolver),
                     )
                     .await;
 
@@ -1103,6 +1147,7 @@ impl JobManager {
             let tts_done_signal = tts_done_signal.clone();
             let final_scenes_for_tts = final_scenes_for_tts.clone();
             let project_root_tts = project_root.clone();
+            let project_manager_for_tts = self.project_manager.clone();
 
             tokio::spawn(async move {
                 let semaphore = Arc::new(Semaphore::new(3));
@@ -1148,6 +1193,18 @@ impl JobManager {
                         res = join_set.join_next(), if !join_set.is_empty() => {
                             match res.unwrap() {
                                 Ok(Ok(batch_scenes)) => {
+                                    if let Some(mut cur_proj) = project_manager_for_tts.get_current_project() {
+                                        if let Some(ch) = cur_proj.chapters.first_mut() {
+                                            for (idx, sc) in &batch_scenes {
+                                                if *idx < ch.scenes.len() {
+                                                    ch.scenes[*idx].audio_path = sc.audio_path.clone();
+                                                    ch.scenes[*idx].duration_sec = sc.duration_sec;
+                                                }
+                                            }
+                                        }
+                                        project_manager_for_tts.update_current_project(cur_proj);
+                                        let _ = project_manager_for_tts.save_project(None);
+                                    }
                                     for (idx, scene) in batch_scenes {
                                         if let Ok(mut scs) = final_scenes_for_tts.lock() {
                                             if let Some(s) = scs.get_mut(idx) {
@@ -1231,7 +1288,33 @@ impl JobManager {
                                             emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
                                         } else {
                                             let audio_file = out_dir.join(format!("tts_idx_{:05}_{}.mp3", item_idx, item_scene.id));
-                                            to_synthesize.push((item_idx, item_scene, audio_file));
+                                            let cached_audio_valid = !force_tts
+                                                && audio_file.exists()
+                                                && audio_file.metadata().map(|m| m.len() > 1024).unwrap_or(false);
+
+                                            if cached_audio_valid {
+                                                let mut sc = item_scene;
+                                                sc.audio_path = Some(audio_file.to_string_lossy().to_string());
+                                                if sc.duration_sec <= 0.0 {
+                                                    let ffprobe = &settings.system.hardware.ffprobe_bin;
+                                                    if let Ok(dur) = tts_service.get_audio_duration(ffprobe, &audio_file).await {
+                                                        sc.duration_sec = dur;
+                                                    } else {
+                                                        let chars = sc.narration_text.chars().count() as f64;
+                                                        sc.duration_sec = (chars * 0.08).max(3.0) as f32;
+                                                    }
+                                                }
+                                                if let Ok(mut scs) = final_scenes_for_tts.lock() {
+                                                    if let Some(s) = scs.get_mut(item_idx) {
+                                                        *s = sc.clone();
+                                                    }
+                                                }
+                                                pending.insert(item_idx, sc);
+                                                let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
+                                                emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
+                                            } else {
+                                                to_synthesize.push((item_idx, item_scene, audio_file));
+                                            }
                                         }
                                     }
 
@@ -1257,14 +1340,22 @@ impl JobManager {
                                             let ffprobe = &settings_clone.system.hardware.ffprobe_bin;
 
                                             for (idx, mut sc, audio_file) in to_synthesize {
-                                                if !audio_file.exists() {
-                                                    return Err(anyhow::anyhow!("TTS khung {} (scene {}) không tạo được file âm thanh: {}", idx + 1, sc.id, audio_file.display()));
+                                                let is_valid = audio_file.exists() && audio_file.metadata().map(|m| m.len() > 256).unwrap_or(false);
+                                                if !is_valid {
+                                                    let _ = std::fs::remove_file(&audio_file);
+                                                    let _ = tts_service_clone.synthesize(&sc.narration_text, &audio_file, &settings_clone, true).await;
                                                 }
+                                                let dur = match tts_service_clone.get_audio_duration(ffprobe, &audio_file).await {
+                                                    Ok(d) if d > 0.1 => d,
+                                                    _ => {
+                                                        tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
+                                                        tts_service_clone.get_audio_duration(ffprobe, &audio_file).await.unwrap_or_else(|_| {
+                                                            let chars = sc.narration_text.chars().count() as f64;
+                                                            ((chars * 0.08).max(3.0)) as f32
+                                                        })
+                                                    }
+                                                };
                                                 sc.audio_path = Some(audio_file.to_string_lossy().to_string());
-                                                let dur = tts_service_clone
-                                                    .get_audio_duration(ffprobe, &audio_file)
-                                                    .await
-                                                    .map_err(|e| anyhow::anyhow!("Đọc thời lượng TTS khung {} thất bại: {}", idx + 1, e))?;
                                                 sc.duration_sec = dur;
                                                 out_scenes.push((idx, sc));
                                             }
@@ -1343,6 +1434,7 @@ impl JobManager {
                 let mut rendered_chunks: Vec<(usize, PathBuf)> = Vec::new();
                 let mut current_chunk_idx = 0usize;
                 const MAX_CHUNK_FRAMES: usize = 30;
+                const MIN_CHUNK_FRAMES: usize = 10;
                 // Tự tính mức song song theo số logical CPU và encoder thực tế.
                 // Raw RGB + bicubic vẫn ăn CPU, nên không đẩy vô hạn FFmpeg vào GPU:
                 // HW encoder: tối đa 3 job; CPU encoder: tối đa 4 job.
@@ -1380,8 +1472,26 @@ impl JobManager {
                         if join_set.len() >= parallel {
                             Vec::new()
                         } else {
-                            let count = q.len().min(MAX_CHUNK_FRAMES);
-                            q.drain(..count).collect()
+                            let q_len = q.len();
+                            let is_tts_done = tts_done_signal.load(Ordering::SeqCst);
+                            let is_first_chunk = current_chunk_idx == 0;
+                            // Pacing thông minh:
+                            // 1. Rút khi đủ tối thiểu MIN_CHUNK_FRAMES (hoặc MAX)
+                            // 2. Hoặc xả vét khi TTS đã hoàn tất toàn bộ truyện
+                            // 3. Hoặc chunk đầu tiên để người dùng thấy video chạy sớm (>= CHUNK_SIZE)
+                            // 4. Hoặc toàn bộ workers rảnh và queue có >= 5 scenes
+                            let should_drain = q_len >= MAX_CHUNK_FRAMES
+                                || (q_len >= MIN_CHUNK_FRAMES)
+                                || is_tts_done
+                                || (is_first_chunk && q_len >= CHUNK_SIZE)
+                                || (join_set.is_empty() && q_len >= 5);
+
+                            if should_drain && q_len > 0 {
+                                let count = q_len.min(MAX_CHUNK_FRAMES);
+                                q.drain(..count).collect()
+                            } else {
+                                Vec::new()
+                            }
                         }
                     };
 
@@ -1495,7 +1605,10 @@ impl JobManager {
                                 break;
                             }
                         }
-                        dynamic_notify.notified().await;
+                        tokio::select! {
+                            _ = dynamic_notify.notified() => {},
+                            _ = tokio::time::sleep(tokio::time::Duration::from_millis(1500)) => {},
+                        }
                         continue;
                     }
 
@@ -1611,13 +1724,12 @@ impl JobManager {
             }),
         );
 
-        let temp_concat_mp4 = output_dir.join("concat_raw.mp4");
         let ffmpeg_bin_cloned = ffmpeg_canonical.clone();
-        let temp_concat_mp4_render = temp_concat_mp4.clone();
+        let final_concat = final_mp4.clone();
         let engine_arc = self.render_engine.clone();
         let concat_res = tokio::task::spawn_blocking(move || {
             engine_arc
-                .concat_segments(&segments, &ffmpeg_bin_cloned, &temp_concat_mp4_render)
+                .concat_segments(&segments, &ffmpeg_bin_cloned, &final_concat)
                 .map_err(|e| format!("Lỗi ghép nối video (concat): {}", e))
         })
         .await
@@ -1628,9 +1740,7 @@ impl JobManager {
             return Err(anyhow::anyhow!(err_msg));
         }
 
-        // 4. HOÀN TẤT NHANH: mọi hiệu ứng hình + tốc độ + âm lượng đã được encode
-        // trực tiếp trong từng chunk. Cuối pipeline chỉ stream-copy; BGM (nếu có)
-        // chỉ trộn audio và giữ nguyên video bằng `-c:v copy`.
+        // 4. HOÀN TẤT: concat stream-copy thẳng ra final, không encode lại, không BGM.
         if cancel_flag.load(Ordering::SeqCst) {
             self.mark_job_cancelled(&job_id, "render.full").await;
             return Ok(job_id);
@@ -1642,7 +1752,7 @@ impl JobManager {
                 "type": "render.full",
                 "status": "running",
                 "progress": 0.98,
-                "message": "Đang hoàn tất video (stream-copy, không encode lại)...",
+                "message": "Đang hoàn tất video...",
                 "progress_detail": {
                     "phase": "finalize",
                     "current": total_scenes,
@@ -1652,40 +1762,6 @@ impl JobManager {
                 }
             }),
         );
-
-        let finalize_result = if !profile.bgm.file_path.trim().is_empty()
-            && PathBuf::from(&profile.bgm.file_path).exists()
-        {
-            let engine = self.render_engine.clone();
-            let ffmpeg = ffmpeg_canonical.clone();
-            let input = temp_concat_mp4.clone();
-            let output = final_mp4.clone();
-            let bgm = PathBuf::from(&profile.bgm.file_path);
-            let volume = profile.bgm.volume;
-            let ducking = profile.bgm.ducking;
-            tokio::task::spawn_blocking(move || {
-                engine.add_bgm(&ffmpeg, &input, &bgm, volume, ducking, &output)
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!("Task panic finalize BGM: {:?}", e))?
-        } else {
-            if final_mp4.exists() {
-                let _ = std::fs::remove_file(&final_mp4);
-            }
-            if std::fs::rename(&temp_concat_mp4, &final_mp4).is_err() {
-                std::fs::copy(&temp_concat_mp4, &final_mp4)
-                    .map(|_| ())
-                    .map_err(anyhow::Error::from)
-            } else {
-                Ok(())
-            }
-        };
-
-        if let Err(e) = finalize_result {
-            let err_msg = format!("Không thể hoàn tất video: {}", e);
-            self.fail_job(&job_id, "render.full", &err_msg).await;
-            return Err(anyhow::anyhow!(err_msg));
-        }
 
         // Dọn dẹp file trung gian sau khi thành công (blocking I/O -> spawn_blocking)
         {

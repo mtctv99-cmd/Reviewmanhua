@@ -566,23 +566,20 @@ export function DownloadModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="download-modal-title"
-        className={`modal-panel modal-content modern-popup download-crop-modal download-crop-modal--tool download-tool-v2${
+        className={`modal-panel modal-content modern-popup download-crop-modal download-crop-modal--tool${
           isStandalone ? " download-crop-modal--standalone-window" : ""
         }`}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* ===== Window Title Bar ===== */}
-        <div className="download-window-titlebar">
-          <div className="download-window-title-left">
-            <BookOpen size={16} weight="regular" aria-hidden />
-            <span id="download-modal-title" className="download-window-title-text">
-              Tải ảnh chương {selectedSeries && !showCreateSeries ? `· ${selectedSeries.name}` : ""}
-            </span>
-          </div>
+        {/* ===== Header chuẩn modal ===== */}
+        <div className="modal-header">
+          <h2 id="download-modal-title" className="download-modal-title">
+            Tải ảnh chương{selectedSeries && !showCreateSeries ? ` · ${selectedSeries.name}` : ""}
+          </h2>
           {!isStandalone ? (
             <button
               type="button"
-              className="download-window-close-btn"
+              className="close-btn modal-close"
               onClick={requestClose}
               aria-label="Đóng"
             >

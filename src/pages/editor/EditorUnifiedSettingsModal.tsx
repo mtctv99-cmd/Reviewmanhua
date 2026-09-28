@@ -10,19 +10,9 @@ import { getRenderProfile, saveRenderProfile, TtsOptions } from "../../features/
 import { RenderProfile, TtsEngineId } from "../../features/render/RenderProfileTypes";
 import { useRenderProfileStore } from "../../features/render/useRenderProfileStore";
 import { AnimationTab } from "../../features/render/tabs/AnimationTab";
-import { AspectTab } from "../../features/render/tabs/AspectTab";
 import { AudioTab } from "../../features/render/tabs/AudioTab";
-import { BackgroundTab } from "../../features/render/tabs/BackgroundTab";
-import { BgmTab } from "../../features/render/tabs/BgmTab";
 import { IntroOutroTab } from "../../features/render/tabs/IntroOutroTab";
 import { LogoTab } from "../../features/render/tabs/LogoTab";
-import { MidrollTab } from "../../features/render/tabs/MidrollTab";
-import { OutputTab } from "../../features/render/tabs/OutputTab";
-import { PlaybackTab } from "../../features/render/tabs/PlaybackTab";
-import { SubtitleTab } from "../../features/render/tabs/SubtitleTab";
-import { TabBadge } from "../../features/render/tabs/TabBadge";
-import { TransitionTab } from "../../features/render/tabs/TransitionTab";
-import { TtsTab } from "../../features/render/tabs/TtsTab";
 import { AntiCopyrightTab } from "../../features/render/tabs/AntiCopyrightTab";
 
 export type EditorUnifiedSettingsModalProps = {
@@ -40,7 +30,7 @@ export type EditorUnifiedSettingsModalProps = {
   onProviderFieldChange: (field: keyof AISettings, value: string) => void;
   onModelFieldChange: (field: keyof AIModelRoles, value: string) => void;
   onLoadModels: () => Promise<void>;
-  onSaveAll: () => Promise<void>;
+  onSaveAll: (overrideSettings?: Partial<AISettings>) => Promise<void>;
   onPatchAISettings: (patch: Partial<AISettings>) => void;
   // Studio Render props
   frames: Frame[];
@@ -48,40 +38,24 @@ export type EditorUnifiedSettingsModalProps = {
 };
 
 type RenderSubTabId =
-  
   | "audio"
   | "animation"
-  | "background"
-  
-  | "logo"
-  | "output"
-  | "playback"
-  
-  | "aspect"
-  | "intro_outro"
-  | "bgm"
   | "anti_copyright"
-  ;
+  | "logo"
+  | "intro_outro";
 
 type RenderTabSpec = {
   id: RenderSubTabId;
   label: string;
   description: string;
-  phase: 1 | 2 | 3;
 };
 
 const RENDER_TABS: RenderTabSpec[] = [
-    { id: "audio", label: "Âm thanh", description: "Khoảng lặng và âm lượng tổng", phase: 1 },
-  { id: "animation", label: "Hiệu ứng", description: "Ken Burns / zoom tự động", phase: 1 },
-  { id: "background", label: "Nền", description: "Nền mờ, màu hoặc ảnh nền", phase: 1 },
-  
-  { id: "aspect", label: "Tỉ lệ", description: "Tỉ lệ khung hình (16:9, 9:16, 1:1)", phase: 1 },
-  { id: "logo", label: "Logo", description: "Overlay logo: vị trí, kích thước", phase: 1 },
-  { id: "output", label: "Xuất", description: "Độ phân giải, FPS, chất lượng", phase: 1 },
-  { id: "playback", label: "Tốc độ", description: "Tốc độ phát video final", phase: 1 },
-  { id: "intro_outro", label: "Intro/Outro", description: "Ghép video Intro và Outro", phase: 1 },
-  { id: "bgm", label: "Nhạc nền", description: "Nhạc nền: chọn file, âm lượng", phase: 1 },
-  { id: "anti_copyright", label: "Kháng bản quyền", description: "Nhiễu hạt, lệch màu, vignette", phase: 1 },
+  { id: "audio", label: "Âm thanh & Tốc độ", description: "Giọng đọc TTS, tốc độ đọc, khoảng lặng" },
+  { id: "animation", label: "Hiệu ứng Zoom", description: "Ken Burns chuyển động tranh tự động" },
+  { id: "anti_copyright", label: "Kháng bản quyền", description: "Hạt phim, lật tranh, vignette, viền neon" },
+  { id: "logo", label: "Logo", description: "Overlay logo kênh và vị trí hiển thị" },
+  { id: "intro_outro", label: "Intro / Outro", description: "Ghép đoạn mở đầu và kết thúc kênh" },
 ];
 
 type V2Site = "analyst" | "narrator" | "crop_vision";
@@ -90,19 +64,31 @@ const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
   {
     key: "analyst",
     label: "1. Phân tích ảnh (Analyst)",
-    sub: "Vision, OCR & bối cảnh",
+    sub: "Vision, OCR & bối cảnh (Yêu cầu model có Vision)",
   },
   {
     key: "narrator",
     label: "2. Viết dẫn chuyện (Narrator)",
-    sub: "Kịch bản recap truyện",
+    sub: "Kịch bản recap truyện (Model Text / LLM)",
   },
   {
     key: "crop_vision",
     label: "3. Gợi ý cắt ảnh (Crop Vision)",
-    sub: "Multimodal Vision chia ô truyện",
+    sub: "Multimodal Vision chia ô truyện (Yêu cầu model có Vision)",
   },
 ];
+
+function isTextOnlyModel(modelName: string): boolean {
+  const m = modelName.toLowerCase();
+  return (
+    m.startsWith("deepseek") ||
+    m === "gpt-5.6" ||
+    m.startsWith("gpt-3.5") ||
+    m.startsWith("o1-mini") ||
+    m.startsWith("o1-preview") ||
+    m.startsWith("text-embedding")
+  );
+}
 
 export function EditorUnifiedSettingsModal({
   open,
@@ -183,7 +169,9 @@ export function EditorUnifiedSettingsModal({
       showToast.success("Đã thêm " + cleanName);
     }
 
-    onPatchAISettings({ providers: [...providers, newProvider] });
+    const nextProviders = [...providers, newProvider];
+    onPatchAISettings({ providers: nextProviders });
+    void onSaveAll({ providers: nextProviders });
     setNewName("");
     setNewUrl("");
     setNewKey("");
@@ -194,6 +182,7 @@ export function EditorUnifiedSettingsModal({
   function handleToggleProvider(index: number) {
     const next = providers.map((p, i) => (i === index ? { ...p, enabled: !p.enabled } : p));
     onPatchAISettings({ providers: next });
+    void onSaveAll({ providers: next });
   }
 
   function handleRemoveProvider(index: number) {
@@ -201,6 +190,7 @@ export function EditorUnifiedSettingsModal({
     if (!target) return;
     const next = providers.filter((_, i) => i !== index);
     onPatchAISettings({ providers: next });
+    void onSaveAll({ providers: next });
   }
 
   const [loadingProviderId, setLoadingProviderId] = useState<string | null>(null);
@@ -490,52 +480,29 @@ export function EditorUnifiedSettingsModal({
       panelClassName="render-settings-modal modern-popup"
       ariaLabelledBy="unified-settings-title"
     >
-      <div className="modal-header render-settings-header" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 14px", minHeight: "38px" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <div style={{ display: "inline-flex", background: "var(--bg-elevated)", padding: "2px", borderRadius: "var(--radius-control)" }}>
-            <button
-              type="button"
-              onClick={() => setActiveMainTab("ai")}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                padding: "4px 14px",
-                border: "none",
-                borderRadius: "var(--radius-sm)",
-                fontSize: "13px",
-                fontWeight: activeMainTab === "ai" ? 600 : 400,
-                background: activeMainTab === "ai" ? "var(--accent-primary)" : "transparent",
-                color: activeMainTab === "ai" ? "var(--text-inverse)" : "var(--text-secondary)",
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-              }}
-            >
-              <Sparkle size={14} weight="bold" />
-              <span>Cấu hình AI</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveMainTab("studio")}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                padding: "4px 14px",
-                border: "none",
-                borderRadius: "var(--radius-sm)",
-                fontSize: "13px",
-                fontWeight: activeMainTab === "studio" ? 600 : 400,
-                background: activeMainTab === "studio" ? "var(--accent-primary)" : "transparent",
-                color: activeMainTab === "studio" ? "var(--text-inverse)" : "var(--text-secondary)",
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-              }}
-            >
-              <VideoCamera size={14} weight="bold" />
-              <span>Studio Dựng Video</span>
-            </button>
-          </div>
+      <div className="modal-header unified-settings-header">
+        <h2 id="unified-settings-title">{activeMainTab === "ai" ? "Cài đặt AI" : "Studio dựng video"}</h2>
+        <div className="unified-settings-switcher" role="tablist" aria-label="Chọn nhóm cài đặt">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMainTab === "ai"}
+            className={activeMainTab === "ai" ? "is-active" : ""}
+            onClick={() => setActiveMainTab("ai")}
+          >
+            <Sparkle size={14} weight="bold" />
+            <span>AI</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMainTab === "studio"}
+            className={activeMainTab === "studio" ? "is-active" : ""}
+            onClick={() => setActiveMainTab("studio")}
+          >
+            <VideoCamera size={14} weight="bold" />
+            <span>Studio</span>
+          </button>
         </div>
 
         <button
@@ -544,47 +511,33 @@ export function EditorUnifiedSettingsModal({
           onClick={onClose}
           aria-label="Đóng"
         >
-          ×
+          <X size={16} weight="bold" />
         </button>
       </div>
 
       {activeMainTab === "ai" ? (
-        <div className="modal-body" style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: "10px", flex: "1 1 auto", minHeight: 0, overflowY: "auto" }}>
-          
+        <div className="modal-body unified-ai-body">
+
           {/* Card chứa 2 sub-tab: AI Provider & Server TTS */}
-          <div style={{ padding: "10px 12px", background: "var(--bg-elevated)", borderRadius: "var(--radius-md)", border: "1px solid var(--border-default)" }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
+          <div className="unified-ai-card">
+            <div className="unified-ai-card-head">
               {/* 2 sub-tab switcher */}
-              <div style={{ display: "inline-flex", background: "rgba(0,0,0,0.25)", padding: "2px", borderRadius: "var(--radius-control)", border: "1px solid var(--border-subtle)" }}>
+              <div className="unified-subtabs" role="tablist" aria-label="AI Providers / Server TTS">
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={providerSubTab === "ai_provider"}
+                  className={providerSubTab === "ai_provider" ? "is-active" : ""}
                   onClick={() => setProviderSubTab("ai_provider")}
-                  style={{
-                    padding: "3px 10px",
-                    border: "none",
-                    borderRadius: "var(--radius-sm)",
-                    fontSize: "12px",
-                    fontWeight: providerSubTab === "ai_provider" ? 600 : 400,
-                    background: providerSubTab === "ai_provider" ? "var(--accent-primary)" : "transparent",
-                    color: providerSubTab === "ai_provider" ? "var(--text-inverse)" : "var(--text-secondary)",
-                    cursor: "pointer",
-                  }}
                 >
                   AI Providers
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={providerSubTab === "tts_server"}
+                  className={providerSubTab === "tts_server" ? "is-active" : ""}
                   onClick={() => setProviderSubTab("tts_server")}
-                  style={{
-                    padding: "3px 10px",
-                    border: "none",
-                    borderRadius: "var(--radius-sm)",
-                    fontSize: "12px",
-                    fontWeight: providerSubTab === "tts_server" ? 600 : 400,
-                    background: providerSubTab === "tts_server" ? "var(--accent-primary)" : "transparent",
-                    color: providerSubTab === "tts_server" ? "var(--text-inverse)" : "var(--text-secondary)",
-                    cursor: "pointer",
-                  }}
                 >
                   Server TTS
                 </button>
@@ -595,9 +548,9 @@ export function EditorUnifiedSettingsModal({
                   type="button"
                   variant="secondary"
                   size="sm"
+                  className="unified-add-provider"
                   onClick={() => setShowAddForm(true)}
                   disabled={formBusy}
-                  style={{ padding: "2px 8px", fontSize: "11px" }}
                 >
                   <Plus size={12} weight="bold" /> Thêm Provider
                 </Button>
@@ -916,31 +869,38 @@ export function EditorUnifiedSettingsModal({
                               #{ti + 1}
                             </span>
 
-                            <select
-                              className="modern-select"
-                              value={tier.provider_id + ":::" + tier.model}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                if (!val) return;
-                                const [pId, mName] = val.split(":::");
-                                const next = tiers.map((t, i) => (i === ti ? { ...t, provider_id: pId || "", model: mName || "" } : t));
-                                updateTiers(site.key, next);
-                              }}
-                              disabled={formBusy}
-                              style={{ width: "100%", fontSize: "12px", padding: "4px 8px" }}
-                            >
-                              <option value="">— Chọn Model từ tất cả Provider —</option>
-                              {modelsCatalog.map((opt, oi) => (
-                                <option key={site.key + "-" + ti + "-" + oi} value={opt.providerId + ":::" + opt.model}>
-                                  [{opt.providerName}] {opt.model}
-                                </option>
-                              ))}
-                              {tier.model && !modelsCatalog.some(opt => opt.model === tier.model && opt.providerId === tier.provider_id) && (
-                                <option value={tier.provider_id + ":::" + tier.model}>
-                                  [{providers.find(p => p.id === tier.provider_id)?.name || "Custom"}] {tier.model} (hiện tại)
-                                </option>
+                            <div style={{ width: "100%" }}>
+                              <select
+                                className="modern-select"
+                                value={tier.provider_id + ":::" + tier.model}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  if (!val) return;
+                                  const [pId, mName] = val.split(":::");
+                                  const next = tiers.map((t, i) => (i === ti ? { ...t, provider_id: pId || "", model: mName || "" } : t));
+                                  updateTiers(site.key, next);
+                                }}
+                                disabled={formBusy}
+                                style={{ width: "100%", fontSize: "12px", padding: "4px 8px" }}
+                              >
+                                <option value="">— Chọn Model từ tất cả Provider —</option>
+                                {modelsCatalog.map((opt, oi) => (
+                                  <option key={site.key + "-" + ti + "-" + oi} value={opt.providerId + ":::" + opt.model}>
+                                    [{opt.providerName}] {opt.model}
+                                  </option>
+                                ))}
+                                {tier.model && !modelsCatalog.some(opt => opt.model === tier.model && opt.providerId === tier.provider_id) && (
+                                  <option value={tier.provider_id + ":::" + tier.model}>
+                                    [{providers.find(p => p.id === tier.provider_id)?.name || "Custom"}] {tier.model} (hiện tại)
+                                  </option>
+                                )}
+                              </select>
+                              {(site.key === "analyst" || site.key === "crop_vision") && isTextOnlyModel(tier.model) && (
+                                <div style={{ color: "var(--danger, #ff4d4f)", fontSize: "10px", marginTop: "2px", fontWeight: 500 }}>
+                                  ⚠️ Model này là Text-only (không có mắt nhìn ảnh). Vui lòng chọn Gemini, AGY, Claude hoặc GPT-4o!
+                                </div>
                               )}
-                            </select>
+                            </div>
 
                             <div style={{ display: "inline-flex", gap: "2px" }}>
                               <Button
@@ -1004,7 +964,6 @@ export function EditorUnifiedSettingsModal({
                 onClick={() => setActiveRenderSubTab(tab.id)}
               >
                 <span className="render-modal__tab-label">{tab.label}</span>
-                <TabBadge phase={tab.phase} />
               </button>
             ))}
           </div>
@@ -1014,20 +973,12 @@ export function EditorUnifiedSettingsModal({
               <div className="render-modal__loading"><Spinner size={18} /><span>Đang tải cấu hình…</span></div>
             ) : (
                 <>
-                {activeRenderSubTab === "audio" && <AudioTab store={store} ttsOptions={ttsOptions} />}
-                {activeRenderSubTab === "animation" && <AnimationTab store={store} />}
-                {activeRenderSubTab === "background" && <BackgroundTab store={store} />}
-                
-                {activeRenderSubTab === "logo" && <LogoTab store={store} />}
-                {activeRenderSubTab === "output" && <OutputTab store={store} />}
-                {activeRenderSubTab === "playback" && <PlaybackTab store={store} />}
-                
-                {activeRenderSubTab === "aspect" && <AspectTab store={store} />}
-                {activeRenderSubTab === "intro_outro" && <IntroOutroTab store={store} />}
-                {activeRenderSubTab === "bgm" && <BgmTab store={store} />}
-                {activeRenderSubTab === "anti_copyright" && <AntiCopyrightTab store={store} />}
-                
-              </>
+                  {activeRenderSubTab === "audio" && <AudioTab store={store} ttsOptions={ttsOptions} />}
+                  {activeRenderSubTab === "animation" && <AnimationTab store={store} />}
+                  {activeRenderSubTab === "anti_copyright" && <AntiCopyrightTab store={store} />}
+                  {activeRenderSubTab === "logo" && <LogoTab store={store} />}
+                  {activeRenderSubTab === "intro_outro" && <IntroOutroTab store={store} />}
+                </>
             )}
           </div>
         </div>
@@ -1038,42 +989,35 @@ export function EditorUnifiedSettingsModal({
           Đóng
         </Button>
 
-        {activeMainTab === "ai" ? (
+        <Button
+          variant="primary"
+          onClick={async () => {
+            try {
+              await handleSaveVbee();
+            } catch {}
+            await onSaveAll();
+            if (activeMainTab === "studio") {
+              await handleSaveRenderDefault();
+            }
+          }}
+          disabled={aiSettingsLoading || aiSettingsSaving || isSavingVbee || renderSaving}
+          loading={aiSettingsSaving || isSavingVbee || renderSaving}
+        >
+          Lưu tất cả cài đặt
+        </Button>
+        {activeMainTab === "studio" && (
           <Button
             variant="primary"
-            onClick={async () => {
-              try {
-                await handleSaveVbee();
-              } catch {}
-              await onSaveAll();
-            }}
-            disabled={aiSettingsLoading || aiSettingsSaving || isSavingVbee}
-            loading={aiSettingsSaving || isSavingVbee}
+            onClick={handleRenderNow}
+            disabled={renderSaving || renderLoading || frames.length === 0}
+            title={
+              frames.length === 0
+                ? "Chưa có frame nào để dựng"
+                : "Dựng video ngay với cấu hình này"
+            }
           >
-            Lưu cài đặt AI & TTS
+            Dựng video ngay
           </Button>
-        ) : (
-          <>
-            <Button
-              variant="secondary"
-              onClick={handleSaveRenderDefault}
-              disabled={renderSaving || renderLoading}
-            >
-              {renderSaving ? "Đang lưu…" : "Lưu mặc định"}
-            </Button>
-            <Button
-              variant="primary"
-              onClick={handleRenderNow}
-              disabled={renderSaving || renderLoading || frames.length === 0}
-              title={
-                frames.length === 0
-                  ? "Chưa có frame nào để dựng"
-                  : "Dựng video ngay với cấu hình này"
-              }
-            >
-              Dựng video ngay
-            </Button>
-          </>
         )}
       </div>
     </Modal>

@@ -350,3 +350,433 @@ html.crop-tool-window #root {
   line-height: 1;
 }
 
+/* ===== Đồng bộ popup Pixel Game: header / nút đóng / panel sắc nét ===== */
+.modal-shell.modal-overlay {
+  background: var(--overlay-backdrop);
+}
+
+.modal-panel.modal-content.modern-popup,
+.confirm-modal-panel.modal-panel {
+  background: var(--surface-modal);
+  border: 2px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-floating);
+}
+
+.modal-header .close-btn,
+.modal-header .modal-close,
+button.close-btn.modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 4px;
+  border: 2px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.modal-header .close-btn:hover,
+.modal-header .modal-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.modal-footer.is-stacked {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.modal-footer.is-stacked .btn {
+  width: 100%;
+  justify-content: center;
+}
+
+/* Crop busy / export success */
+.crop-busy-badge,
+.crop-export-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border: 2px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  margin-bottom: 16px;
+}
+
+.crop-busy-sub,
+.crop-export-count {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.crop-export-count {
+  color: var(--text-primary);
+}
+
+.crop-busy-track {
+  width: 100%;
+  height: 8px;
+  background: var(--bar-hp-track);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+
+.crop-busy-fill {
+  height: 100%;
+  background: var(--accent-primary);
+  transition: width 0.3s ease;
+}
+
+.crop-busy-fill.is-indeterminate {
+  width: 100%;
+  opacity: 0.75;
+}
+
+.crop-export-path {
+  background: var(--bg-app);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  margin-bottom: 16px;
+  word-break: break-all;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.crop-export-path-label {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  display: block;
+  margin-bottom: 4px;
+}
+
+/* Crop threshold row (tách khỏi header) */
+.crop-threshold-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 0 0 6px;
+}
+
+.crop-threshold-input {
+  width: 64px;
+  padding: 2px 4px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.crop-threshold-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+/* Render choice dialog */
+.render-choice-row {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.render-choice-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.render-choice-lead {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+/* Render progress */
+.render-phase {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.render-phase-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.render-phase.is-bold .render-phase-row {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.render-phase-row .is-dim {
+  opacity: 0.5;
+}
+
+.render-video-progress-bar,
+.render-video-progress-bar-mini {
+  width: 100%;
+  height: 12px;
+  background: var(--bar-hp-track);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.render-video-progress-bar-mini {
+  height: 7px;
+}
+
+.render-video-progress-fill {
+  height: 100%;
+  background: var(--accent-primary);
+}
+
+.render-progress-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.render-phase-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.render-progress-status {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 4px;
+}
+
+.render-progress-eta {
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.render-progress-cancel {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.render-video-progress-errbox {
+  padding: 10px 12px;
+  background: var(--error-bg);
+  border: 1px solid var(--error);
+  border-radius: var(--radius-md);
+}
+
+.render-video-progress-err {
+  color: var(--error-text);
+  font-size: 13px;
+  margin: 0;
+  line-height: 1.5;
+}
+
+.render-success-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+.render-success-text {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.render-success-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* Merge videos */
+.merge-videos-modal {
+  max-width: min(560px, calc(100vw - 48px));
+}
+
+.merge-videos-modal .modal-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.merge-videos-body {
+  min-height: 250px;
+  max-height: 400px;
+  overflow-y: auto;
+}
+
+.merge-videos-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.merge-videos-hint {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.merge-videos-list {
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  min-height: 150px;
+  background: var(--bg-surface);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.merge-videos-empty {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 150px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.merge-videos-item {
+  display: flex;
+  align-items: center;
+  padding: 6px 10px;
+  background: var(--bg-elevated);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  gap: 8px;
+}
+
+.merge-videos-name {
+  flex: 1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.merge-videos-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* Unified settings switcher */
+.unified-settings-header {
+  align-items: center;
+}
+
+.unified-settings-switcher {
+  display: inline-flex;
+  background: var(--bg-elevated);
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+}
+
+.unified-settings-switcher button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 14px;
+  border: none;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.unified-settings-switcher button.is-active {
+  background: var(--accent-primary);
+  color: var(--text-inverse);
+  font-weight: 600;
+}
+
+.unified-ai-body {
+  padding: 12px 16px;
+}
+
+.unified-ai-card {
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+}
+
+.unified-ai-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  gap: 8px;
+}
+
+.unified-subtabs {
+  display: inline-flex;
+  background: rgba(0, 0, 0, 0.25);
+  padding: 2px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+}
+
+.unified-subtabs button {
+  padding: 3px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.unified-subtabs button.is-active {
+  background: var(--accent-primary);
+  color: var(--text-inverse);
+  font-weight: 600;
+}
+
+/* Download modal title */
+.download-modal-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+

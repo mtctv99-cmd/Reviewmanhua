@@ -8,7 +8,7 @@ use super::ai_call::ChatMessage;
 use super::context_pack::ContextPack;
 use super::json_parse::parse_json_object;
 use super::router::{chat_complete_tiered_with_validator, TierTarget};
-use super::types::{has_foreign_script, FrameEvidence};
+use super::types::{has_foreign_script, scrub_foreign_script, FrameEvidence};
 
 pub const NARRATOR_SYSTEM_PROMPT: &str = r#"Bạn là Biên kịch recap YouTube triệu view: KỊCH TÍNH, DỒN DẬP, CUỐN HÚT.
 Nhận dữ kiện JSON của MỘT LOẠT frame liên tiếp + Character Bible + CÂU KỂ CUỐI.
@@ -119,11 +119,21 @@ impl BatchNarrator {
                     return Err(anyhow!("Narrator trả về JSON rỗng hoặc không parse được"));
                 }
                 if scripts.len() < batch_len {
-                    return Err(anyhow!("Narrator chỉ viết được {}/{} frame (bị cụt)", scripts.len(), batch_len));
+                    let has_all_items = parse_json_object(raw).and_then(|d| {
+                        d.get("scripts").and_then(|v| v.as_array()).map(|a| a.len()).or_else(|| d.as_array().map(|a| a.len()))
+                    }).unwrap_or(0);
+                    if has_all_items < batch_len {
+                        return Err(anyhow!("Narrator chỉ viết được {}/{} frame (bị cụt)", scripts.len(), batch_len));
+                    }
                 }
                 for f in frames {
                     if !scripts.contains_key(&f.frame_index) {
-                        return Err(anyhow!("Narrator thiếu lời kể cho frame_index {}", f.frame_index));
+                        let has_all_items = parse_json_object(raw).and_then(|d| {
+                            d.get("scripts").and_then(|v| v.as_array()).map(|a| a.len()).or_else(|| d.as_array().map(|a| a.len()))
+                        }).unwrap_or(0);
+                        if has_all_items != batch_len {
+                            return Err(anyhow!("Narrator thiếu lời kể cho frame_index {}", f.frame_index));
+                        }
                     }
                 }
                 Ok(())
@@ -132,7 +142,24 @@ impl BatchNarrator {
         )
         .await?;
 
-        Ok(parse_scripts(&raw))
+        let mut scripts = parse_scripts(&raw);
+        if frames.iter().any(|f| !scripts.contains_key(&f.frame_index)) {
+            if let Some(data) = parse_json_object(&raw) {
+                let raw_arr = data.get("scripts").and_then(|v| v.as_array()).or_else(|| data.as_array());
+                if let Some(arr) = raw_arr {
+                    if arr.len() == frames.len() {
+                        for (i, f) in frames.iter().enumerate() {
+                            let text = extract_script(&arr[i]);
+                            if !text.is_empty() {
+                                scripts.insert(f.frame_index, text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(scripts)
     }
 
     fn build_messages(
@@ -266,6 +293,29 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
     block
 }
 
+fn extract_fid(item: &serde_json::Value) -> Option<usize> {
+    item.get("frame_index")
+        .or_else(|| item.get("frame"))
+        .or_else(|| item.get("index"))
+        .and_then(|v| {
+            v.as_u64()
+                .map(|u| u as usize)
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+}
+
+fn extract_script(item: &serde_json::Value) -> String {
+    for key in &["tts_script", "script", "narration", "text", "content"] {
+        if let Some(s) = item.get(*key).and_then(|v| v.as_str()) {
+            let t = s.trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 /// Parse JSON trả về thành map {frame_index: tts_script}.
 pub fn parse_scripts(raw: &str) -> HashMap<usize, String> {
     let Some(data) = parse_json_object(raw) else {
@@ -277,35 +327,19 @@ pub fn parse_scripts(raw: &str) -> HashMap<usize, String> {
     };
 
     let mut scripts = HashMap::new();
-    if let Some(arr) = data.get("scripts").and_then(|v| v.as_array()) {
+    let raw_arr = data
+        .get("scripts")
+        .and_then(|v| v.as_array())
+        .or_else(|| data.as_array());
+
+    if let Some(arr) = raw_arr {
         for item in arr {
-            let Some(fid) = item.get("frame_index").and_then(|v| v.as_u64()) else {
+            let Some(fid) = extract_fid(item) else {
                 continue;
             };
-            let text = item
-                .get("tts_script")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            let text = extract_script(item);
             if !text.is_empty() {
-                scripts.insert(fid as usize, text);
-            }
-        }
-    } else if let Some(arr) = data.as_array() {
-        // Model trả về mảng trực tiếp thay vì object {"scripts": [...]}
-        for item in arr {
-            let Some(fid) = item.get("frame_index").and_then(|v| v.as_u64()) else {
-                continue;
-            };
-            let text = item
-                .get("tts_script")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if !text.is_empty() {
-                scripts.insert(fid as usize, text);
+                scripts.insert(fid, text);
             }
         }
     }
@@ -335,19 +369,17 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
                 })
                 .collect();
 
-            let mut visual = ev.visual_event.trim().to_string();
+            let mut visual = scrub_foreign_script(ev.visual_event.trim());
             if visual.is_empty() {
-                if !ev.location.trim().is_empty() {
-                    visual = format!("Khung cảnh tại {}", ev.location.trim());
+                let loc = scrub_foreign_script(ev.location.trim());
+                let emo = scrub_foreign_script(ev.emotion.trim());
+                if !loc.is_empty() {
+                    visual = format!("Khung cảnh tại {loc}");
                 } else if !ev.characters_visible.is_empty() {
                     visual = format!("Sự xuất hiện của {}", ev.characters_visible.join(", "));
-                } else if !ev.emotion.trim().is_empty() {
-                    visual = format!("Bầu không khí {}", ev.emotion.trim());
-                } else if !ev.camera_focus.trim().is_empty() {
-                    visual = format!("Góc quay tập trung vào {}", ev.camera_focus.trim());
-                } else if !ev.frame_type.trim().is_empty() {
-                    visual = format!("Phân cảnh {}", ev.frame_type.trim());
-                } else if !ev.extraction_failed {
+                } else if !emo.is_empty() {
+                    visual = format!("Bầu không khí {emo}");
+                } else {
                     visual = "Khung cảnh tiếp diễn phân đoạn truyện.".to_string();
                 }
             }
@@ -362,7 +394,6 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
 
             (ev.frame_index, text)
         })
-        .filter(|(_, t)| !t.is_empty())
         .collect()
 }
 

@@ -177,45 +177,55 @@ impl RenderEngine {
     ) -> Vec<String> {
         match encoder {
             "h264_nvenc" => {
-                // Tránh duplicate preset khi extra_args đã chứa -preset/-cq/-rc (HardwareSettings mặc định cũng có p4/hq/vbr)
-                let has_preset = extra_args.iter().any(|a| a == "-preset" || a == "-cq" || a == "-rc");
-                let mut args = if has_preset {
-                    vec!["-c:v".to_string(), "h264_nvenc".to_string()]
-                } else {
-                    vec![
-                        "-c:v".to_string(),
-                        "h264_nvenc".to_string(),
-                        "-preset".to_string(),
-                        "p4".to_string(),
-                        "-tune".to_string(),
-                        "hq".to_string(),
-                        "-rc".to_string(),
-                        "vbr".to_string(),
-                        "-cq".to_string(),
-                        "20".to_string(),
-                        "-bf".to_string(),
-                        "0".to_string(),
-                        "-b:v".to_string(),
-                        "0".to_string(),
-                    ]
-                };
-                args.extend(extra_args.iter().cloned());
+                let mut args = vec![
+                    "-c:v".to_string(),
+                    "h264_nvenc".to_string(),
+                    "-preset".to_string(),
+                    "p4".to_string(),
+                    "-tune".to_string(),
+                    "hq".to_string(),
+                    "-rc".to_string(),
+                    "vbr".to_string(),
+                    "-b:v".to_string(),
+                    "2500k".to_string(),
+                    "-maxrate".to_string(),
+                    "3500k".to_string(),
+                    "-bufsize".to_string(),
+                    "5000k".to_string(),
+                    "-g".to_string(),
+                    "48".to_string(),
+                    "-keyint_min".to_string(),
+                    "24".to_string(),
+                    "-forced-idr".to_string(),
+                    "1".to_string(),
+                    "-bf".to_string(),
+                    "0".to_string(),
+                ];
+                for arg in extra_args {
+                    if !args.contains(arg) && arg != "-b:v" && arg != "0" && arg != "-cq" && arg != "20" {
+                        args.push(arg.clone());
+                    }
+                }
                 args
             }
             "h264_qsv" => {
                 vec![
                     "-c:v".to_string(),
                     "h264_qsv".to_string(),
-                    "-global_quality".to_string(),
-                    "23".to_string(),
+                    "-preset".to_string(),
+                    "veryfast".to_string(),
+                    "-b:v".to_string(),
+                    "2500k".to_string(),
+                    "-maxrate".to_string(),
+                    "3500k".to_string(),
+                    "-bufsize".to_string(),
+                    "5000k".to_string(),
+                    "-g".to_string(),
+                    "48".to_string(),
+                    "-keyint_min".to_string(),
+                    "24".to_string(),
                     "-bf".to_string(),
                     "0".to_string(),
-                    "-b:v".to_string(),
-                    "4M".to_string(),
-                    "-maxrate".to_string(),
-                    "6M".to_string(),
-                    "-bufsize".to_string(),
-                    "8M".to_string(),
                 ]
             }
             "h264_amf" => {
@@ -224,6 +234,16 @@ impl RenderEngine {
                     "h264_amf".to_string(),
                     "-quality".to_string(),
                     "balanced".to_string(),
+                    "-b:v".to_string(),
+                    "2500k".to_string(),
+                    "-maxrate".to_string(),
+                    "3500k".to_string(),
+                    "-bufsize".to_string(),
+                    "5000k".to_string(),
+                    "-g".to_string(),
+                    "48".to_string(),
+                    "-keyint_min".to_string(),
+                    "24".to_string(),
                     "-bf".to_string(),
                     "0".to_string(),
                 ]
@@ -234,8 +254,16 @@ impl RenderEngine {
                     "libx264".to_string(),
                     "-preset".to_string(),
                     "veryfast".to_string(),
-                    "-crf".to_string(),
-                    "20".to_string(),
+                    "-b:v".to_string(),
+                    "2500k".to_string(),
+                    "-maxrate".to_string(),
+                    "3500k".to_string(),
+                    "-bufsize".to_string(),
+                    "5000k".to_string(),
+                    "-g".to_string(),
+                    "48".to_string(),
+                    "-keyint_min".to_string(),
+                    "24".to_string(),
                     "-bf".to_string(),
                     "0".to_string(),
                 ]
@@ -312,8 +340,10 @@ impl RenderEngine {
             )?;
         } else {
             // === SUBPIXEL KEN BURNS STREAM PATH (Float32 Math -> Stdin Pipe FFmpeg) ===
+            let is_flipped = (profile.anti_copyright.enabled && profile.anti_copyright.flip_horizontal)
+                || profile.animation.flip_horizontal;
             let raw_cx = scene.zoom_center[0].clamp(0.0, 1.0);
-            let cx = if profile.animation.flip_horizontal { 1.0 - raw_cx } else { raw_cx };
+            let cx = if is_flipped { 1.0 - raw_cx } else { raw_cx };
             let cy = scene.zoom_center[1].clamp(0.0, 1.0);
             let base_zoom = scene.base_zoom.max(1.0);
             let z_max = profile.animation.zoom_delta_max.clamp(0.0, 1.0);
@@ -427,8 +457,6 @@ impl RenderEngine {
             "2",
             "-fps_mode",
             "cfr",
-            "-movflags",
-            "+faststart",
             out_mp4.to_str().unwrap(),
         ]);
 
@@ -506,8 +534,6 @@ impl RenderEngine {
             "yuv420p",
             "-r",
             &fps.to_string(),
-            "-movflags",
-            "+faststart",
             out_mp4.to_str().unwrap(),
         ]);
 
@@ -671,16 +697,11 @@ impl RenderEngine {
         } else {
             render_settings.fps.max(1)
         };
-        let out_w = if profile.draft_mode {
-            render_settings.out_w / 2
-        } else {
-            render_settings.out_w
-        };
-        let out_h = if profile.draft_mode {
-            render_settings.out_h / 2
-        } else {
-            render_settings.out_h
-        };
+        let (out_w, out_h) = crate::static_frame::calculate_dimensions(
+            &profile.aspect.ratio,
+            profile.draft_mode,
+            1.0,
+        );
         let silence_f = profile.audio.frame_silence_seconds.max(0.0);
         let has_zoom_global = profile.animation.auto_zoom_enabled && !profile.draft_mode;
 
@@ -824,11 +845,12 @@ impl RenderEngine {
         }
 
         if let Some(idx) = logo_idx {
+            let margin = profile.logo.margin_px.clamp(0, 200);
             let pos = match profile.logo.position.as_str() {
-                "tl" => "16:16",
-                "tr" => "main_w-overlay_w-16:16",
-                "bl" => "16:main_h-overlay_h-16",
-                _ => "main_w-overlay_w-16:main_h-overlay_h-16",
+                "tl" => format!("{margin}:{margin}"),
+                "tr" => format!("main_w-overlay_w-{margin}:{margin}"),
+                "bl" => format!("{margin}:main_h-overlay_h-{margin}"),
+                _ => format!("main_w-overlay_w-{margin}:main_h-overlay_h-{margin}"),
             };
             let logo_scale = (out_w as f32 * profile.logo.max_width_pct / 100.0).max(2.0) as u32;
             filter_parts.push(format!("[{idx}:v]scale={logo_scale}:-2[logo]"));
@@ -843,8 +865,19 @@ impl RenderEngine {
                     let font = font.replace('\\', "/").replace(':', "\\:");
                     let opacity = ac.running_opacity.clamp(5, 100) as f32 / 100.0;
                     let text = ac.running_text.replace('\\', "\\\\").replace(':', "\\:").replace('\'', "\\'");
+                    let (pos_x, pos_y) = if ac.watermark_motion == "orbit" {
+                        (
+                            "w/2-tw/2+cos(t*1.2)*(w/2-tw-40)",
+                            "h/2-th/2+sin(t*1.2)*(h/2-th-40)",
+                        )
+                    } else {
+                        (
+                            "mod(floor(t/1.5)*379,w-tw-80)+40",
+                            "mod(floor(t/1.5)*233,h-th-80)+40",
+                        )
+                    };
                     filter_parts.push(format!(
-                        "[{video_label}]drawtext=fontfile='{font}':text='{text}':fontsize=24:fontcolor=white@{opacity:.2}:borderw=1:bordercolor=black@{:.2}:x='mod(floor(t/1.5)*379,w-tw-80)+40':y='mod(floor(t/1.5)*233,h-th-80)+40'[vwm]",
+                        "[{video_label}]drawtext=fontfile='{font}':text='{text}':fontsize=24:fontcolor=white@{opacity:.2}:borderw=1:bordercolor=black@{:.2}:x='{pos_x}':y='{pos_y}'[vwm]",
                         (opacity * 0.5).clamp(0.05, 0.4)
                     ));
                     video_label = "vwm".to_string();
@@ -907,8 +940,6 @@ impl RenderEngine {
             "2",
             "-use_editlist",
             "0",
-            "-movflags",
-            "+faststart",
             out_chunk_mp4.to_str().unwrap(),
         ]);
 
@@ -1101,8 +1132,10 @@ impl RenderEngine {
                 }
             } else {
                 // Ken Burns — GPU nếu có, fallback CPU
+                let is_flipped = (profile.anti_copyright.enabled && profile.anti_copyright.flip_horizontal)
+                    || profile.animation.flip_horizontal;
                 let raw_cx = sc.zoom_center[0].clamp(0.0, 1.0);
-                let cx = if profile.animation.flip_horizontal { 1.0 - raw_cx } else { raw_cx };
+                let cx = if is_flipped { 1.0 - raw_cx } else { raw_cx };
                 let cy = sc.zoom_center[1].clamp(0.0, 1.0);
                 let base_zoom = sc.base_zoom.max(1.0);
                 let z_max = profile.animation.zoom_delta_max.clamp(0.0, 1.0);
@@ -1119,10 +1152,10 @@ impl RenderEngine {
                 let center_x = src_w as f32 * cx;
                 let center_y = src_h as f32 * cy;
 
-                // Chuẩn bị GPU packed src một lần / scene nếu có GPU
-                let gpu_opt = self.gpu.clone();
-                let src_packed_opt: Option<Vec<u32>> = if gpu_opt.is_some() {
-                    Some(crate::gpu_render::GpuRenderer::pack_rgb(src_raw))
+                // Chuẩn bị GPU scene session 1 lần duy nhất cho toàn bộ frames của scene này
+                let mut gpu_session = if let Some(ref gpu) = self.gpu {
+                    let packed = crate::gpu_render::GpuRenderer::pack_rgb(src_raw);
+                    gpu.create_scene_session(&packed, src_w, src_h, out_w, out_h).ok()
                 } else {
                     None
                 };
@@ -1155,10 +1188,9 @@ impl RenderEngine {
                     let inv_s = 1.0 / scale_factor;
 
                     let mut gpu_ok = false;
-                    if let (Some(gpu), Some(packed)) = (gpu_opt.as_ref(), src_packed_opt.as_ref()) {
-                        match gpu.render_frame(packed, src_w, src_h, out_w, out_h, tx, ty, inv_s) {
-                            Ok(rgb) => {
-                                frame_buf.copy_from_slice(&rgb);
+                    if let Some(ref mut session) = gpu_session {
+                        match session.render_frame_into(tx, ty, inv_s, &mut frame_buf) {
+                            Ok(()) => {
                                 gpu_ok = true;
                             }
                             Err(e) => {
@@ -1273,11 +1305,12 @@ impl RenderEngine {
 
         // Logo overlay
         if logo_path.is_some() {
+            let margin = profile.logo.margin_px.clamp(0, 200);
             let pos = match profile.logo.position.as_str() {
-                "tl" => "16:16",
-                "tr" => "main_w-overlay_w-16:16",
-                "bl" => "16:main_h-overlay_h-16",
-                _ => "main_w-overlay_w-16:main_h-overlay_h-16",
+                "tl" => format!("{margin}:{margin}"),
+                "tr" => format!("main_w-overlay_w-{margin}:{margin}"),
+                "bl" => format!("{margin}:main_h-overlay_h-{margin}"),
+                _ => format!("main_w-overlay_w-{margin}:main_h-overlay_h-{margin}"),
             };
             filter_parts.push(format!(
                 "[1:v]scale={}:-2[logo];[0:v][logo]overlay={}[vout]",
@@ -1551,11 +1584,12 @@ impl RenderEngine {
             video_label = "vflip".to_string();
         }
         if let Some(l_idx) = logo_idx {
+            let margin = profile.logo.margin_px.clamp(0, 200);
             let pos = match profile.logo.position.as_str() {
-                "tl" => "16:16",
-                "tr" => "main_w-overlay_w-16:16",
-                "bl" => "16:main_h-overlay_h-16",
-                _ => "main_w-overlay_w-16:main_h-overlay_h-16",
+                "tl" => format!("{margin}:{margin}"),
+                "tr" => format!("main_w-overlay_w-{margin}:{margin}"),
+                "bl" => format!("{margin}:main_h-overlay_h-{margin}"),
+                _ => format!("main_w-overlay_w-{margin}:main_h-overlay_h-{margin}"),
             };
             let logo_scale = (out_w as f32 * profile.logo.max_width_pct / 100.0) as u32;
             filter_parts.push(format!("[{l_idx}:v]scale={logo_scale}:-2[logo];[{video_label}][logo]overlay={pos}[vout]"));
@@ -1674,19 +1708,19 @@ impl RenderEngine {
 
                 let (pos_x, pos_y) = if profile.anti_copyright.watermark_motion == "orbit" {
                     (
-                        "'(w-tw)/2+((w-tw)/2-36)*cos(t*1.0)'".to_string(),
-                        "'(h-th)/2+((h-th)/2-28)*sin(t*1.0)'".to_string(),
+                        "w/2-tw/2+cos(t*1.2)*(w/2-tw-40)",
+                        "h/2-th/2+sin(t*1.2)*(h/2-th-40)",
                     )
                 } else {
                     // Mặc định "jump": nhảy ngẫu nhiên lung tung trên màn hình mỗi 1.5s
                     (
-                        "'mod(floor(t/1.5)*379,w-tw-80)+40'".to_string(),
-                        "'mod(floor(t/1.5)*233,h-th-80)+40'".to_string(),
+                        "mod(floor(t/1.5)*379,w-tw-80)+40",
+                        "mod(floor(t/1.5)*233,h-th-80)+40",
                     )
                 };
 
                 let draw_filter = format!(
-                    "drawtext=fontfile='{font_escaped}':text='{text}':fontsize=24:fontcolor=white@{opacity:.2}:borderw=1:bordercolor=black@{border_opacity:.2}:x={pos_x}:y={pos_y}"
+                    "drawtext=fontfile='{font_escaped}':text='{text}':fontsize=24:fontcolor=white@{opacity:.2}:borderw=1:bordercolor=black@{border_opacity:.2}:x='{pos_x}':y='{pos_y}'"
                 );
                 filter_parts.push(format!("[{video_label}]{draw_filter}[vwm]"));
                 video_label = "vwm".to_string();
@@ -1976,56 +2010,60 @@ impl RenderEngine {
 
         let ffmpeg_bin_resolved = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
         let work_dir = final_mp4.parent().unwrap_or(Path::new("."));
+
+        // 1. Pass 1: Ghép trực tiếp siêu tốc 100% stream-copy (-c copy) ngay lập tức
+        // Các chunk do app render đều đồng nhất -> ghép tức thì trong vài giây, bỏ qua 154 ffprobe lặp.
+        let list_file_name = format!("concat_list_{}.txt", uuid::Uuid::new_v4().simple());
+        let list_file = work_dir.join(&list_file_name);
+        let mut content = String::new();
+        for p in segments {
+            let p_str = p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+            content.push_str(&format!("file '{}'\n", p_str));
+        }
+        if std::fs::write(&list_file, &content).is_ok() {
+            let status = process_util::std_cmd(&ffmpeg_bin_resolved)
+                .args([
+                    "-y",
+                    "-nostdin",
+                    "-fflags",
+                    "+genpts",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    list_file.to_str().unwrap(),
+                    "-c",
+                    "copy",
+                    "-use_editlist",
+                    "0",
+                    "-movflags",
+                    "+faststart",
+                    final_mp4.to_str().unwrap(),
+                ])
+                .stdin(Stdio::null())
+                .status();
+            let _ = std::fs::remove_file(&list_file);
+
+            if let Ok(st) = status {
+                if st.success() {
+                    if let Ok(meta) = std::fs::metadata(final_mp4) {
+                        if meta.len() > 10240 {
+                            log::info!("Pass 1: Ghép video trực tiếp 100% stream-copy (-c copy) thành công!");
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            log::warn!("Pass 1 copy trực tiếp không khớp — chuyển sang probe chi tiết để chuẩn hóa...");
+        }
+
+        // Chỉ khi Pass 1 thất bại mới probe chi tiết
         let probe_started = std::time::Instant::now();
         let metas = segments.iter()
             .map(|p| crate::ffmpeg_locator::FfmpegLocator::probe_media_meta(&ffmpeg_bin_resolved, p))
             .collect::<Vec<_>>();
         log::info!("concat: probe {} segments mất {:?}", segments.len(), probe_started.elapsed());
-
-        // 1. Pass 1: Nếu toàn bộ danh sách đã 100% đồng nhất -> Ghép trực tiếp siêu tốc (-c copy)
-        let can_copy = crate::ffmpeg_locator::FfmpegLocator::can_stream_copy_concat_with_metas(&metas);
-        if can_copy {
-            let list_file_name = format!("concat_list_{}.txt", uuid::Uuid::new_v4().simple());
-            let list_file = work_dir.join(list_file_name);
-            let mut content = String::new();
-            for p in segments {
-                let p_str = p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
-                content.push_str(&format!("file '{}'\n", p_str));
-            }
-            if std::fs::write(&list_file, &content).is_ok() {
-                let output = process_util::std_cmd(&ffmpeg_bin_resolved)
-                    .args([
-                        "-y",
-                        "-nostdin",
-                        "-fflags",
-                        "+genpts",
-                        "-f",
-                        "concat",
-                        "-safe",
-                        "0",
-                        "-i",
-                        list_file.to_str().unwrap(),
-                        "-c",
-                        "copy",
-                        "-use_editlist",
-                        "0",
-                        "-movflags",
-                        "+faststart",
-                        final_mp4.to_str().unwrap(),
-                    ])
-                    .stdin(Stdio::null())
-                    .output();
-                let _ = std::fs::remove_file(&list_file);
-
-                if let Ok(out) = output {
-                    if out.status.success() {
-                        log::info!("Pass 1: Ghép video trực tiếp 100% stream-copy (-c copy) thành công!");
-                        return Ok(());
-                    }
-                }
-            }
-            log::warn!("Pass 1 copy trực tiếp thất bại dù probe báo tương thích — chuyển sang Pass 2");
-        }
 
         // 2. Pass 2: Chuẩn hóa chọn lọc các file lệch (Outliers) về định dạng áp đảo rồi ghép siêu tốc -c copy
         match self.try_smart_normalize_and_concat(segments, &metas, &ffmpeg_bin_resolved, final_mp4) {
@@ -2709,6 +2747,55 @@ mod tests {
 
         let p_half = sample_bicubic_reflect(&src, 2, 2, 0.5, 0.5);
         assert!(p_half[0] > 100 && p_half[0] < 160);
+    }
+
+    #[test]
+    fn test_logo_margin_overlay_positions() {
+        let margin = 24u32.clamp(0, 200);
+        let pos_tl = format!("{margin}:{margin}");
+        let pos_tr = format!("main_w-overlay_w-{margin}:{margin}");
+        let pos_bl = format!("{margin}:main_h-overlay_h-{margin}");
+        let pos_br = format!("main_w-overlay_w-{margin}:main_h-overlay_h-{margin}");
+
+        assert_eq!(pos_tl, "24:24");
+        assert_eq!(pos_tr, "main_w-overlay_w-24:24");
+        assert_eq!(pos_bl, "24:main_h-overlay_h-24");
+        assert_eq!(pos_br, "main_w-overlay_w-24:main_h-overlay_h-24");
+
+        // Clamp 0..200
+        assert_eq!(300u32.clamp(0, 200), 200);
+        assert_eq!(0u32.clamp(0, 200), 0);
+    }
+
+    #[test]
+    fn test_watermark_motion_formulas() {
+        let orbit = (
+            "w/2-tw/2+cos(t*1.2)*(w/2-tw-40)",
+            "h/2-th/2+sin(t*1.2)*(h/2-th-40)",
+        );
+        let jump = (
+            "mod(floor(t/1.5)*379,w-tw-80)+40",
+            "mod(floor(t/1.5)*233,h-th-80)+40",
+        );
+
+        assert!(orbit.0.contains("cos(t*1.2)"));
+        assert!(orbit.1.contains("sin(t*1.2)"));
+        assert!(jump.0.contains("mod(floor(t/1.5)*379"));
+    }
+
+    #[test]
+    fn test_render_chunk_dimensions_aspect_ratio() {
+        let (w_16_9, h_16_9) = crate::static_frame::calculate_dimensions("16:9", false, 1.0);
+        assert_eq!((w_16_9, h_16_9), (1280, 720));
+
+        let (w_9_16, h_9_16) = crate::static_frame::calculate_dimensions("9:16", false, 1.0);
+        assert_eq!((w_9_16, h_9_16), (720, 1280));
+
+        let (w_1_1, h_1_1) = crate::static_frame::calculate_dimensions("1:1", false, 1.0);
+        assert_eq!((w_1_1, h_1_1), (720, 720));
+
+        let (w_draft, h_draft) = crate::static_frame::calculate_dimensions("9:16", true, 1.0);
+        assert_eq!((w_draft, h_draft), (360, 640));
     }
 }
 

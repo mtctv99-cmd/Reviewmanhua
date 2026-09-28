@@ -86,7 +86,7 @@ impl AiVisionCropService {
 
     pub fn new_with_targets(targets: Vec<TierTarget>) -> Self {
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(90))
+            .timeout(Duration::from_secs(120))
             .pool_max_idle_per_host(16)
             .tcp_nodelay(true)
             .build()
@@ -432,8 +432,7 @@ impl AiVisionCropService {
             final_reasons.push(cand.reason);
         }
 
-        // Bổ sung các đoạn chết vào excluded_ranges với kiểm tra Content-Aware
-        let min_excluded_section_px = 600usize;
+        // Bổ sung các đoạn chết vào excluded_ranges với kiểm tra Content-Aware (chỉ loại bỏ khoảng trống chết thực sự có content_ratio < 8%)
         let mut points = vec![0usize];
         for &c in &final_cuts {
             points.push(c as usize);
@@ -457,8 +456,7 @@ impl AiVisionCropService {
                 .count();
             let content_ratio = active_rows as f64 / total_rows as f64;
 
-            // ponytail: auto exclude sections shorter than threshold (600px); upgrade when threshold param passed
-            if section_h < min_excluded_section_px || content_ratio < 0.08 {
+            if content_ratio < 0.08 {
                 if !all_excl.contains(&(s_y, e_y)) {
                     all_excl.push((s_y, e_y));
                 }
@@ -638,22 +636,33 @@ impl AiVisionCropService {
 
             if let Some((idx, y0, y1)) = matched_zone {
                 used_dead_zones.insert(idx);
-                // Tạo 2 đường cắt ôm sát mép trên và mép dưới tranh
-                if y0 > 15 {
+                // Dịch dao lùi vào phía khoảng trống chết 3-8px để không chém sát mép tranh / góc chữ
+                let gap_len = y1.saturating_sub(y0);
+                let pad = if gap_len >= 16 {
+                    (gap_len / 5).clamp(3, 8)
+                } else if gap_len >= 8 {
+                    1
+                } else {
+                    0
+                };
+                let safe_y0 = y0 + pad;
+                let safe_y1 = y1.saturating_sub(pad);
+
+                if safe_y0 > 15 {
                     resolved_cuts.push(CandidateCut {
-                        y: y0 as f64,
+                        y: safe_y0 as f64,
                         confidence: cand.confidence.max(0.95),
                         reason: "Cắt kết thúc khung trên (loại bỏ khoảng trắng chết)".to_string(),
                     });
                 }
-                if y1 < (stitched_height as usize).saturating_sub(15) {
+                if safe_y1 < (stitched_height as usize).saturating_sub(15) {
                     resolved_cuts.push(CandidateCut {
-                        y: y1 as f64,
+                        y: safe_y1 as f64,
                         confidence: cand.confidence.max(0.95),
                         reason: "Cắt bắt đầu khung dưới (loại bỏ khoảng trắng chết)".to_string(),
                     });
                 }
-                dead_exclusions.push((y0, y1));
+                dead_exclusions.push((safe_y0, safe_y1));
             } else {
                 resolved_cuts.push(cand);
             }
@@ -662,21 +671,32 @@ impl AiVisionCropService {
         // Tự động xử lý các khoảng trống chết lớn (>= 80px) chưa có dao cắt
         for (idx, &(y0, y1)) in dead_spaces.iter().enumerate() {
             if !used_dead_zones.contains(&idx) && (y1.saturating_sub(y0) + 1) >= 80 {
-                if y0 > 15 {
+                let gap_len = y1.saturating_sub(y0);
+                let pad = if gap_len >= 16 {
+                    (gap_len / 5).clamp(3, 8)
+                } else if gap_len >= 8 {
+                    1
+                } else {
+                    0
+                };
+                let safe_y0 = y0 + pad;
+                let safe_y1 = y1.saturating_sub(pad);
+
+                if safe_y0 > 15 {
                     resolved_cuts.push(CandidateCut {
-                        y: y0 as f64,
+                        y: safe_y0 as f64,
                         confidence: 0.92,
                         reason: "Cắt tự động mép trên khoảng trống chết".to_string(),
                     });
                 }
-                if y1 < (stitched_height as usize).saturating_sub(15) {
+                if safe_y1 < (stitched_height as usize).saturating_sub(15) {
                     resolved_cuts.push(CandidateCut {
-                        y: y1 as f64,
+                        y: safe_y1 as f64,
                         confidence: 0.92,
                         reason: "Cắt tự động mép dưới khoảng trống chết".to_string(),
                     });
                 }
-                dead_exclusions.push((y0, y1));
+                dead_exclusions.push((safe_y0, safe_y1));
             }
         }
 
@@ -966,7 +986,6 @@ Do NOT output extra commentary, markdown prose, panel lists, or text element tra
         for (target_idx, target) in self.targets.iter().enumerate() {
             let clean_base = if target.base_url.is_empty()
                 || target.base_url.contains("gemini.maika.sbs")
-                || target.base_url.contains("20128")
                 || (target.base_url.contains("api.openai.com") && target.api_key.trim().is_empty())
             {
                 "https://hub.maika.sbs/v1"

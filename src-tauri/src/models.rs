@@ -649,16 +649,12 @@ impl Default for HardwareSettings {
             ffprobe_bin: "ffprobe".to_string(),
             encoder: "auto".to_string(),
             extra_args: vec![
-                "-preset".to_string(),
-                "p4".to_string(),
-                "-tune".to_string(),
-                "hq".to_string(),
-                "-rc".to_string(),
-                "vbr".to_string(),
-                "-cq".to_string(),
-                "20".to_string(),
                 "-b:v".to_string(),
-                "0".to_string(),
+                "2500k".to_string(),
+                "-maxrate".to_string(),
+                "3500k".to_string(),
+                "-bufsize".to_string(),
+                "5000k".to_string(),
             ],
         }
     }
@@ -805,6 +801,7 @@ impl Default for TransitionProfile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LogoProfile {
     pub enabled: bool,
     pub file_path: String,

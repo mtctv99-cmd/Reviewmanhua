@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { X } from "@phosphor-icons/react";
 
 import { Button } from "./Button";
@@ -26,7 +27,7 @@ export function ConfirmModal({
   onCancel,
   danger = false,
 }: ConfirmModalProps) {
-  const titleId = "confirm-modal-title";
+  const titleId = useId();
 
   return (
     <Modal open={open} onClose={onCancel} panelClassName="confirm-modal-panel" ariaLabelledBy={titleId}>

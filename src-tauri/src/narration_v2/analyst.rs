@@ -92,6 +92,30 @@ fn normalize_ocr_kind(raw: &str) -> &str {
     }
 }
 
+/// Kiểm tra xem model có phải thuần xử lý văn bản (không hỗ trợ nhận ảnh đầu vào) không.
+pub fn is_known_non_vision_model(model: &str) -> bool {
+    let m = model.to_lowercase();
+    m.starts_with("deepseek")
+        || m == "gpt-5.6"
+        || m.starts_with("gpt-3.5")
+        || m.starts_with("o1-mini")
+        || m.starts_with("o1-preview")
+        || m.starts_with("text-embedding")
+}
+
+/// Kiểm tra xem một TierTarget cụ thể có hỗ trợ Vision hay không.
+pub fn is_known_non_vision_target(target: &TierTarget) -> bool {
+    let m = target.model.to_lowercase();
+    if is_known_non_vision_model(&target.model) {
+        return true;
+    }
+    // Server Hub cloud không hỗ trợ ảnh cho model AGY (chỉ 9router local mới có AGY vision)
+    if target.base_url.contains("hub.maika.sbs") && (m == "agy" || m.contains("chat") || m.contains("reasoner")) {
+        return true;
+    }
+    false
+}
+
 /// Call 1 — phân tích CẢ batch ảnh trong một request multimodal.
 pub struct SceneAnalyst {
     client: Client,
@@ -118,13 +142,40 @@ impl SceneAnalyst {
             return Ok(AnalystOutput::default());
         }
 
+        // Lọc bỏ các model text-only không hỗ trợ multimodal để tránh lỗi 400 Bad Request
+        let mut vision_targets: Vec<TierTarget> = targets
+            .iter()
+            .filter(|t| {
+                if is_known_non_vision_target(t) {
+                    log::warn!(
+                        "v2.analyst: Bỏ qua tầng '{}' vì model '{}' ({}) là text-only không hỗ trợ ảnh",
+                        t.label, t.model, t.base_url
+                    );
+                    false
+                } else {
+                    true
+                }
+            })
+            .cloned()
+            .collect();
+
+        if vision_targets.is_empty() {
+            log::warn!("v2.analyst: Tất cả các model cấu hình cho Analyst đều là text-only. Tự động fallback sang server_hub_cloud/gemini-3.8-flash (Vision)");
+            vision_targets.push(TierTarget {
+                label: "server_hub_cloud/gemini-3.8-flash".to_string(),
+                base_url: "https://hub.maika.sbs/v1".to_string(),
+                api_key: "sk-sp-unlimited-master-key".to_string(),
+                model: "gemini-3.8-flash".to_string(),
+            });
+        }
+
         let messages = self.build_messages(frames, pack).await;
         let dynamic_max_tokens = (frames.len() * 1200).max(6000).min(16000) as u32;
         let batch_len = frames.len();
 
         let (raw_text, _tier) = chat_complete_tiered_with_validator(
             &self.client,
-            targets,
+            &vision_targets,
             tracker,
             Duration::from_secs(super::router::DEFAULT_TIER_COOLDOWN_SECS),
             &messages,
@@ -258,7 +309,20 @@ impl SceneAnalyst {
         let parsed: Vec<FrameEvidence> = frames
             .iter()
             .enumerate()
-            .map(|(i, f_ref)| coerce_frame(raw_frames.get(i), f_ref.index))
+            .map(|(i, f_ref)| {
+                let matching = raw_frames.iter().find(|rf| {
+                    rf.get("frame_index")
+                        .or_else(|| rf.get("frame"))
+                        .or_else(|| rf.get("index"))
+                        .and_then(|v| {
+                            v.as_u64()
+                                .map(|u| u as usize)
+                                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                        })
+                        == Some(f_ref.index)
+                }).or_else(|| raw_frames.get(i));
+                coerce_frame(matching, f_ref.index)
+            })
             .collect();
 
         let arc = data.get("arc").map(ArcPlan::from_json).unwrap_or_default();
@@ -298,6 +362,8 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
     let mut ocr_typed = Vec::new();
     if let Some(arr) = raw
         .get("ocr")
+        .or_else(|| raw.get("dialogues"))
+        .or_else(|| raw.get("dialogue"))
         .or_else(|| raw.get("text_elements"))
         .or_else(|| raw.get("ocr_typed"))
         .and_then(|v| v.as_array())
@@ -415,11 +481,7 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
     let extraction_failed = raw.is_null() || visual_event.is_empty();
 
     FrameEvidence {
-        frame_index: raw
-            .get("frame_index")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as usize)
-            .unwrap_or(fallback_index),
+        frame_index: fallback_index,
         frame_type: str_field(&["frame_type"]),
         visual_event,
         location,
@@ -490,5 +552,36 @@ mod tests {
         assert!(has_foreign_script("abc 你好"));
         assert!(has_foreign_script("привет"));
         assert!(!has_foreign_script("Tiếng Việt có dấu ăâđê"));
+    }
+
+    #[test]
+    fn test_is_known_non_vision_model() {
+        assert!(is_known_non_vision_model("deepseek-flash"));
+        assert!(is_known_non_vision_model("deepseek-chat"));
+        assert!(is_known_non_vision_model("deepseek-reasoner"));
+        assert!(is_known_non_vision_model("gpt-5.6"));
+        assert!(is_known_non_vision_model("gpt-3.5-turbo"));
+        assert!(is_known_non_vision_model("o1-mini"));
+        assert!(!is_known_non_vision_model("gemini-3.8-flash"));
+        assert!(!is_known_non_vision_model("gemini-3.1-pro"));
+        assert!(!is_known_non_vision_model("AGY"));
+        assert!(!is_known_non_vision_model("gpt-4o"));
+
+        // AGY trên hub.maika.sbs là text-only, nhưng trên 9router là vision
+        let hub_agy = TierTarget {
+            label: "hub/agy".to_string(),
+            base_url: "https://hub.maika.sbs/v1".to_string(),
+            api_key: "".to_string(),
+            model: "AGY".to_string(),
+        };
+        assert!(is_known_non_vision_target(&hub_agy));
+
+        let local_agy = TierTarget {
+            label: "9router/agy".to_string(),
+            base_url: "http://192.168.1.117:20128/v1".to_string(),
+            api_key: "".to_string(),
+            model: "AGY".to_string(),
+        };
+        assert!(!is_known_non_vision_target(&local_agy));
     }
 }

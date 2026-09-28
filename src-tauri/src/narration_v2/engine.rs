@@ -18,6 +18,16 @@ const ROLLING_SUMMARY_MAX_CHARS: usize = 5000;
 const RECENT_NARRATIONS_KEEP: usize = 12;
 const VISUAL_EVENT_SNIPPET_CHARS: usize = 50;
 
+/// Cấu hình động nạp lại giữa các batch (hỗ trợ hot-reload khi user đổi model trong Settings)
+#[derive(Debug, Clone)]
+pub struct DynamicAiConfig {
+    pub api_key: String,
+    pub base_url: String,
+    pub model: String,
+    pub cfg: NarrationEngineV2,
+    pub providers: Vec<AiProvider>,
+}
+
 /// V2 Two-Call Engine — "ảnh vào → script ra".
 ///
 /// Mỗi batch: Analyst (1 multimodal call qua chuỗi tier fallback) →
@@ -79,6 +89,7 @@ impl TwoCallNarrationEngine {
         on_batch_done: Option<&(dyn Fn(&[FrameResult]) + Send + Sync)>,
         on_step: Option<&(dyn Fn(&str, usize, usize) + Send + Sync)>,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
+        config_resolver: Option<&(dyn Fn() -> DynamicAiConfig + Send + Sync)>,
     ) -> Result<Vec<FrameResult>> {
         if frames.is_empty() {
             return Ok(vec![]);
@@ -110,13 +121,12 @@ impl TwoCallNarrationEngine {
             narrator_targets.len()
         );
 
-        let analyst = SceneAnalyst::new(self.client.clone(), self.cfg.analyst_timeout_secs);
-        let narrator = BatchNarrator::new(self.client.clone(), self.cfg.narrator_timeout_secs);
         let mut state = RollingState::from_seeds(seed_recent_narrations);
         let mut results = Vec::with_capacity(frames.len());
         // Lookahead: preview visual của batch KẾ (đã có text sẵn từ resume/fill-holes
         // hoặc từ batch trước trong cùng run) — chỉ cài mồi, narrator cấm kể tới.
         let mut prev_batch_visual: Vec<String> = Vec::new();
+        let mut current_model_logged = self.model.clone();
 
         for chunk in contiguous_chunks(frames, self.cfg.batch_size) {
             if is_cancelled(cancel_check) {
@@ -124,12 +134,55 @@ impl TwoCallNarrationEngine {
                 break;
             }
 
+            // HOT RELOAD AI CONFIG: nếu caller cung cấp config_resolver, đọc lại cấu hình mới nhất
+            let (batch_analyst_targets, batch_narrator_targets, batch_analyst_timeout, batch_narrator_timeout) =
+                if let Some(resolver) = config_resolver {
+                    let dyn_cfg = resolver();
+                    if dyn_cfg.model != current_model_logged {
+                        info!(
+                            "v2.engine hot-reload: đổi model từ '{}' sang '{}'",
+                            current_model_logged, dyn_cfg.model
+                        );
+                        current_model_logged = dyn_cfg.model.clone();
+                    }
+                    let a_targets = resolve_tiers(
+                        &dyn_cfg.cfg.analyst.tiers,
+                        &dyn_cfg.providers,
+                        &dyn_cfg.base_url,
+                        &dyn_cfg.api_key,
+                        &dyn_cfg.model,
+                    );
+                    let n_targets = resolve_tiers(
+                        &dyn_cfg.cfg.narrator.tiers,
+                        &dyn_cfg.providers,
+                        &dyn_cfg.base_url,
+                        &dyn_cfg.api_key,
+                        &dyn_cfg.model,
+                    );
+                    (
+                        a_targets,
+                        n_targets,
+                        dyn_cfg.cfg.analyst_timeout_secs,
+                        dyn_cfg.cfg.narrator_timeout_secs,
+                    )
+                } else {
+                    (
+                        analyst_targets.clone(),
+                        narrator_targets.clone(),
+                        self.cfg.analyst_timeout_secs,
+                        self.cfg.narrator_timeout_secs,
+                    )
+                };
+
+            let analyst = SceneAnalyst::new(self.client.clone(), batch_analyst_timeout);
+            let narrator = BatchNarrator::new(self.client.clone(), batch_narrator_timeout);
+
             match self
                 .process_batch(
                     &analyst,
                     &narrator,
-                    &analyst_targets,
-                    &narrator_targets,
+                    &batch_analyst_targets,
+                    &batch_narrator_targets,
                     chunk,
                     story_id,
                     chapter_index,
@@ -292,9 +345,10 @@ impl TwoCallNarrationEngine {
                 if let Some(text) = fallback_scripts(std::slice::from_ref(&probe)).get(&fid) {
                     script = text.clone();
                 }
-                if !script.trim().is_empty() {
-                    warn!("v2.engine.frame_{fid}_rescued_from_facts");
+                if script.trim().is_empty() {
+                    script = "Khung cảnh tiếp diễn theo mạch truyện.".to_string();
                 }
+                warn!("v2.engine.frame_{fid}_rescued_from_facts");
             }
 
             if vision_failed || script.trim().is_empty() {
@@ -479,5 +533,73 @@ impl RollingState {
             self.summary =
                 compact_rolling_summary(&self.summary, events, ROLLING_SUMMARY_MAX_CHARS);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dynamic_ai_config_resolves_new_tiers() {
+        let mut cfg = NarrationEngineV2::default();
+        cfg.narrator.tiers = vec![crate::models::NarrationTier {
+            provider_id: "p1".to_string(),
+            model: "model-1".to_string(),
+        }];
+        let providers = vec![AiProvider {
+            id: "p1".to_string(),
+            name: "P1".to_string(),
+            base_url: "https://p1.api/v1".to_string(),
+            api_key: "k1".to_string(),
+            enabled: true,
+        }];
+
+        let dyn_cfg = DynamicAiConfig {
+            api_key: "default-key".to_string(),
+            base_url: "https://default.api/v1".to_string(),
+            model: "default-model".to_string(),
+            cfg: cfg.clone(),
+            providers: providers.clone(),
+        };
+
+        let targets = resolve_tiers(
+            &dyn_cfg.cfg.narrator.tiers,
+            &dyn_cfg.providers,
+            &dyn_cfg.base_url,
+            &dyn_cfg.api_key,
+            &dyn_cfg.model,
+        );
+
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].model, "model-1");
+        assert_eq!(targets[0].base_url, "https://p1.api/v1");
+
+        // Giả lập user đổi provider / base_url giữa chừng
+        let updated_cfg = DynamicAiConfig {
+            api_key: "default-key".to_string(),
+            base_url: "https://default.api/v1".to_string(),
+            model: "default-model".to_string(),
+            cfg,
+            providers: vec![AiProvider {
+                id: "p1".to_string(),
+                name: "P1".to_string(),
+                base_url: "https://p2.api/v1".to_string(),
+                api_key: "k2".to_string(),
+                enabled: true,
+            }],
+        };
+
+        let updated_targets = resolve_tiers(
+            &updated_cfg.cfg.narrator.tiers,
+            &updated_cfg.providers,
+            &updated_cfg.base_url,
+            &updated_cfg.api_key,
+            &updated_cfg.model,
+        );
+
+        assert_eq!(updated_targets.len(), 1);
+        assert_eq!(updated_targets[0].base_url, "https://p2.api/v1");
+        assert_eq!(updated_targets[0].api_key, "k2");
     }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { PencilSimple, Trash } from "@phosphor-icons/react";
+import { PencilSimple, Trash, X } from "@phosphor-icons/react";
 
 import { fetchJson } from "../../api/client";
 import "./StoryMemoryModal.css";
@@ -645,16 +645,13 @@ export function StoryMemoryModal({
     <Modal
       open={open}
       onClose={onClose}
-      panelClassName="ui-surface-modal memory-modal-panel"
+      panelClassName="modern-popup memory-modal-panel"
       ariaLabelledBy="memory-modal-title"
     >
       <div className="modal-header">
-        <div>
-          <p className="section-label">Project Context</p>
-          <h2 id="memory-modal-title">Thiết lập context</h2>
-        </div>
-        <button type="button" className="close-btn modal-close" onClick={onClose}>
-          ✕
+        <h2 id="memory-modal-title">Thiết lập context</h2>
+        <button type="button" className="close-btn modal-close" onClick={onClose} aria-label="Đóng">
+          <X size={16} weight="bold" />
         </button>
       </div>
 

@@ -24,10 +24,11 @@ pub fn apply_gate(
 
         // Script rỗng → dựng lại từ facts
         if text.is_empty() {
-            text = rebuild_from_facts(ev);
-            if !text.is_empty() {
-                warnings.push(format!("frame {fid}: script rỗng, dựng fallback từ facts"));
+            text = sanitize(&rebuild_from_facts(ev));
+            if text.is_empty() {
+                text = "Khung cảnh tiếp diễn theo diễn biến câu chuyện.".to_string();
             }
+            warnings.push(format!("frame {fid}: script rỗng, dựng fallback từ facts"));
         }
 
         // Thoại bắt buộc thiếu (fuzzy) → ghi warning thay vì nối chuỗi thô thiển làm què câu văn
@@ -174,7 +175,7 @@ fn rebuild_from_facts(ev: &FrameEvidence) -> String {
     let must = ev.must_include_lines();
     let quotes: Vec<String> = must
         .iter()
-        .filter(|m| !m.text.is_empty())
+        .filter(|m| !m.text.is_empty() && !has_foreign_script(&m.text))
         .map(|m| {
             let speaker = m.speaker.trim();
             if !speaker.is_empty() && speaker != "unknown_speaker" && speaker != "?" {
@@ -189,12 +190,18 @@ fn rebuild_from_facts(ev: &FrameEvidence) -> String {
         })
         .collect();
 
-    let mut visual = ev.visual_event.trim().to_string();
+    let mut visual = scrub_foreign_script(ev.visual_event.trim());
     if visual.is_empty() {
-        if !ev.location.trim().is_empty() {
-            visual = format!("Khung cảnh tại {}", ev.location.trim());
+        let loc = scrub_foreign_script(ev.location.trim());
+        let emo = scrub_foreign_script(ev.emotion.trim());
+        if !loc.is_empty() {
+            visual = format!("Khung cảnh tại {}", loc);
+        } else if !emo.is_empty() {
+            visual = format!("Bầu không khí {}", emo);
         } else if !ev.characters_visible.is_empty() {
             visual = format!("Sự xuất hiện của {}", ev.characters_visible.join(", "));
+        } else {
+            visual = "Khung cảnh tiếp diễn phân đoạn truyện.".to_string();
         }
     }
 

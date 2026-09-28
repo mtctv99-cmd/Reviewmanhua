@@ -154,7 +154,6 @@ pub async fn chat_single(
 ) -> Result<String> {
     let clean_base = if base_url.is_empty()
         || base_url.contains("gemini.maika.sbs")
-        || base_url.contains("20128")
         || (base_url.contains("api.openai.com") && api_key.trim().is_empty())
     {
         "https://hub.maika.sbs/v1"

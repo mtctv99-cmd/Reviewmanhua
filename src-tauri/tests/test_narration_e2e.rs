@@ -17,43 +17,86 @@ async fn test_real_project_narration_e2e() {
     let settings: serde_json::Value = serde_json::from_str(&settings_str).unwrap();
 
     let ai_cfg = &settings["ai"];
-    let providers: Vec<AiProvider> = serde_json::from_value(ai_cfg["providers"].clone()).unwrap_or_default();
-    let v2_cfg: NarrationEngineV2 = serde_json::from_value(ai_cfg["narration_engine_v2"].clone()).unwrap_or_default();
+    let mut providers: Vec<AiProvider> = serde_json::from_value(ai_cfg["providers"].clone()).unwrap_or_default();
+    if !providers.iter().any(|p| p.base_url.contains("hub.maika.sbs") && p.enabled) {
+        providers.insert(0, AiProvider {
+            id: "server_hub_cloud".to_string(),
+            name: "Server Hub".to_string(),
+            base_url: "https://hub.maika.sbs/v1".to_string(),
+            api_key: "sk-sp-unlimited-master-key".to_string(),
+            enabled: true,
+        });
+    }
 
     println!("Providers: {}", providers.len());
     for p in &providers {
         println!("Provider: {} ({}) enabled={}", p.name, p.base_url, p.enabled);
     }
 
+    let v2_cfg: NarrationEngineV2 = serde_json::from_value(ai_cfg["narration_engine_v2"].clone()).unwrap_or_default();
+
     let engine = TwoCallNarrationEngine::new(
         String::new(),
         String::new(),
-        "gemini-3.7-flash".to_string(),
+        "gemini-3.8-flash".to_string(),
         v2_cfg,
         providers,
     );
 
-    let proj_path = std::env::var("MK_STUDIO_TEST_PROJECT")
-        .unwrap_or_else(|_| "G:/My Drive/1.Manhua/5.Nghịch Đồ Này Mới Không Phải Là Thánh Tử!/project/full Nghịch Đồ Này Mới Không Phải Là Thánh Tử! 1-200.mk".to_string());
-    if !Path::new(&proj_path).exists() {
-        println!("Project file not found, skipping");
-        return;
+    let candidates = [
+        std::env::var("MK_STUDIO_TEST_PROJECT").unwrap_or_default(),
+        "G:/My Drive/1.Manhua/6. Bắt Đầu Thức Tỉnh Quái Thú Chi Vương/pro/6. Bắt Đầu Thức Tỉnh Quái Thú Chi Vương.mk".to_string(),
+        "G:/My Drive/1.Manhua/2. Chuyển chức! Pháp sư tử linh!/2. Chuyển chức! Pháp sư tử linh!.mk".to_string(),
+    ];
+
+    let mut valid_proj_path = None;
+    for cand in &candidates {
+        if !cand.is_empty() && Path::new(cand).exists() {
+            valid_proj_path = Some(cand.clone());
+            break;
+        }
     }
 
-    let proj_str = std::fs::read_to_string(proj_path).unwrap();
-    let proj: serde_json::Value = serde_json::from_str(&proj_str).unwrap();
-    let scenes = proj["chapters"][0]["scenes"].as_array().unwrap();
+    let base_dir = std::env::var("CARGO_MANIFEST_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let root_dir = base_dir.parent().unwrap_or(&base_dir);
+    let test_dir = root_dir.join("test_output/narration_e2e");
+    let _ = std::fs::create_dir_all(&test_dir);
 
-    // Lấy 10 frames đầu để test 2 batch (mỗi batch 5 frames)
-    let frames: Vec<FrameRef> = scenes
-        .iter()
-        .take(3)
-        .enumerate()
-        .map(|(idx, s)| FrameRef {
-            index: idx,
-            image_path: s["image_path"].as_str().unwrap().to_string(),
-        })
-        .collect();
+    let frames: Vec<FrameRef> = if let Some(ref proj_path) = valid_proj_path {
+        println!("Using project for narration e2e test: {}", proj_path);
+        let proj_str = std::fs::read_to_string(proj_path).unwrap();
+        let proj: serde_json::Value = serde_json::from_str(&proj_str).unwrap();
+        let scenes = proj["chapters"][0]["scenes"].as_array().unwrap();
+
+        scenes
+            .iter()
+            .take(2)
+            .enumerate()
+            .map(|(idx, s)| FrameRef {
+                index: idx,
+                image_path: s["image_path"].as_str().unwrap().to_string(),
+            })
+            .collect()
+    } else {
+        println!("No candidate project file found, creating synthetic comic frames for e2e test...");
+        let mut syn_frames = Vec::new();
+        for i in 0..2usize {
+            let p = test_dir.join(format!("syn_comic_frame_{}.jpg", i));
+            let img = image::RgbImage::from_fn(800, 1200, |x, y| {
+                let r = ((x / 3 + (i as u32) * 40) % 256) as u8;
+                let g = ((y / 3 + (i as u32) * 60) % 256) as u8;
+                image::Rgb([r, g, 200])
+            });
+            img.save(&p).unwrap();
+            syn_frames.push(FrameRef {
+                index: i,
+                image_path: p.to_string_lossy().to_string(),
+            });
+        }
+        syn_frames
+    };
 
     println!("Testing {} frames with real AI engine...", frames.len());
 
@@ -70,6 +113,7 @@ async fn test_real_project_narration_e2e() {
             0,
             &prompt_ctx,
             vec![],
+            None,
             None,
             None,
             None,

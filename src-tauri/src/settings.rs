@@ -159,15 +159,11 @@ impl SettingsManager {
             enabled: true,
         };
 
-        // 0. Loại bỏ hoàn toàn các provider cũ/chết (gemini.maika.sbs, 20128, 192.168.1.117)
+        // 0. Loại bỏ hoàn toàn các domain đã chết vĩnh viễn (gemini.maika.sbs)
         let initial_count = settings.ai.providers.len();
         settings.ai.providers.retain(|p| {
             !p.base_url.contains("gemini.maika.sbs")
-                && !p.base_url.contains("20128")
-                && !p.base_url.contains("192.168.1.117")
                 && !p.id.starts_with("g_")
-                && !p.id.starts_with("9router")
-                && p.id != "server_hub_lan"
         });
         if settings.ai.providers.len() != initial_count {
             modified = true;
@@ -179,8 +175,8 @@ impl SettingsManager {
             modified = true;
         }
 
-        // 2. Chuyển base_url chính sang hub.maika.sbs nếu chưa trỏ vào hub.maika.sbs
-        let is_dead_ai = settings.ai.base_url.trim().is_empty() || settings.ai.base_url.contains("gemini.maika.sbs") || settings.ai.base_url.contains("20128") || settings.ai.base_url.contains("192.168.1.117");
+        // 2. Chuyển base_url chính sang hub.maika.sbs nếu trống hoặc trỏ vào domain chết
+        let is_dead_ai = settings.ai.base_url.trim().is_empty() || settings.ai.base_url.contains("gemini.maika.sbs");
         if is_dead_ai {
             settings.ai.base_url = "https://hub.maika.sbs/v1".to_string();
             settings.ai.api_key = "sk-sp-unlimited-master-key".to_string();
@@ -195,7 +191,6 @@ impl SettingsManager {
             "gemini-3.6-flash",
             "gpt-5.4",
             "gpt-5.6-quick",
-            "AGY",
             "",
         ];
         if old_models.contains(&settings.ai.models.main_model.as_str()) {
@@ -229,7 +224,6 @@ impl SettingsManager {
             }
             for tier in &mut callsite.tiers {
                 if tier.provider_id.starts_with("g_")
-                    || tier.provider_id.starts_with("9router")
                     || tier.provider_id.is_empty()
                     || tier.provider_id == "server_hub"
                     || tier.provider_id == "server_hub_lan"
@@ -256,7 +250,7 @@ impl SettingsManager {
         }
 
         // 5. Cập nhật TTS Vbee sang hub.maika.sbs nếu chưa trỏ vào hub.maika.sbs
-        let is_dead_tts = settings.vbee_tts.url.trim().is_empty() || settings.vbee_tts.url.contains("tts.maika.sbs") || settings.vbee_tts.url.contains("gemini.maika.sbs") || settings.vbee_tts.url.contains("20128");
+        let is_dead_tts = settings.vbee_tts.url.trim().is_empty() || settings.vbee_tts.url.contains("tts.maika.sbs") || settings.vbee_tts.url.contains("gemini.maika.sbs");
         if is_dead_tts {
             settings.vbee_tts.url = "https://hub.maika.sbs/v1".to_string();
             settings.vbee_tts.api_key = "sk-sp-unlimited-master-key".to_string();
@@ -871,4 +865,42 @@ mod tests {
         let v2 = r#"{"version":"2.0","project_id":"p1","title":"x","created_at":0,"updated_at":0,"settings":{},"chapters":[]}"#;
         assert!(migrate_v1_project(v2).is_none());
     }
+
+    #[test]
+    fn test_custom_user_providers_not_purged_by_migration() {
+        let mut settings = GlobalSettings::default();
+        settings.ai.providers = vec![
+            AiProvider {
+                id: "p_local_hub".to_string(),
+                name: "Server Hub Local".to_string(),
+                base_url: "http://192.168.1.117:20128/v1".to_string(),
+                api_key: "sk-hub-123".to_string(),
+                enabled: true,
+            },
+            AiProvider {
+                id: "p_9router_custom".to_string(),
+                name: "9Router Proxy".to_string(),
+                base_url: "https://9router.com/v1".to_string(),
+                api_key: "sk-9r-test".to_string(),
+                enabled: true,
+            },
+            AiProvider {
+                id: "g_dead_domain".to_string(),
+                name: "Dead Gemini Domain".to_string(),
+                base_url: "https://gemini.maika.sbs/v1".to_string(),
+                api_key: "dead".to_string(),
+                enabled: true,
+            },
+        ];
+
+        let modified = SettingsManager::migrate_to_latest_defaults(&mut settings);
+        assert!(modified);
+        // Dead domain removed, hub_cloud inserted if missing; local hub and 9router must be preserved
+        assert_eq!(settings.ai.providers.len(), 3);
+        assert!(settings.ai.providers.iter().any(|p| p.id == "p_local_hub"));
+        assert!(settings.ai.providers.iter().any(|p| p.id == "p_9router_custom"));
+        assert!(settings.ai.providers.iter().any(|p| p.id == "server_hub_cloud"));
+        assert!(!settings.ai.providers.iter().any(|p| p.id == "g_dead_domain"));
+    }
 }
+

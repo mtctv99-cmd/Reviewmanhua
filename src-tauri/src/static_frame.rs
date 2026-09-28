@@ -7,8 +7,8 @@ pub const DEFAULT_OUT_W: u32 = 1280;
 pub const DEFAULT_OUT_H: u32 = 720;
 pub const ZOOM_HEADROOM: f32 = 1.15;
 
-/// Version tăng lên 6: bake toàn bộ color_shift, hue_shift, micro_crop, vignette và flip vào static frame
-pub const STATIC_FRAME_VERSION: u32 = 6;
+/// Version tăng lên 7: bổ sung aspect_ratio và draft_mode vào hash, chống tràn số trừ khi scale blur
+pub const STATIC_FRAME_VERSION: u32 = 7;
 
 #[derive(Debug, Clone)]
 pub struct StaticFrameOptions {
@@ -95,10 +95,12 @@ pub fn get_static_frame_path(
     };
 
     let hash_input = format!(
-        "{}|{}|{:.2}|flip_{}|mc_{}_{}|cs_{}|hs_{}|vg_{}|ps_{}|v{}",
+        "{}|{}|{:.2}|ar_{}|dm_{}|flip_{}|mc_{}_{}|cs_{}|hs_{}|vg_{}|ps_{}|v{}",
         resolved_str,
         mtime,
         headroom,
+        opts.aspect_ratio,
+        opts.draft_mode,
         opts.flip_h,
         opts.micro_crop,
         opts.crop_percent,
@@ -184,9 +186,11 @@ pub fn render_static_frame(
     let small_bg_h = ((cur_h as f32 * (small_w as f32 / cur_w as f32).max(small_h as f32 / cur_h as f32)).round() as u32).max(1);
 
     let small_scaled = img.resize_exact(small_bg_w, small_bg_h, FilterType::Triangle);
-    let crop_x = (small_bg_w - small_w) / 2;
-    let crop_y = (small_bg_h - small_h) / 2;
-    let cropped_small = small_scaled.crop_imm(crop_x, crop_y, small_w, small_h);
+    let crop_x = small_bg_w.saturating_sub(small_w) / 2;
+    let crop_y = small_bg_h.saturating_sub(small_h) / 2;
+    let safe_crop_w = small_w.min(small_bg_w.saturating_sub(crop_x)).max(1);
+    let safe_crop_h = small_h.min(small_bg_h.saturating_sub(crop_y)).max(1);
+    let cropped_small = small_scaled.crop_imm(crop_x, crop_y, safe_crop_w, safe_crop_h);
 
     let sigma = (blur_radius.max(5) as f32) / 4.0;
     let blurred_small = cropped_small.blur(sigma);
@@ -198,8 +202,8 @@ pub fn render_static_frame(
     let fg_h = ((cur_h as f32 * scale_fg).round() as u32).max(1);
     let fg_img = img.resize_exact(fg_w, fg_h, FilterType::Lanczos3);
 
-    let offset_x = ((target_w - fg_w) / 2) as i64;
-    let offset_y = ((target_h - fg_h) / 2) as i64;
+    let offset_x = (target_w.saturating_sub(fg_w) / 2) as i64;
+    let offset_y = (target_h.saturating_sub(fg_h) / 2) as i64;
 
     overlay(&mut bg_canvas, &fg_img, offset_x, offset_y);
 
@@ -411,11 +415,17 @@ mod tests {
         let root = Path::new("C:/test/proj");
         let opt_normal = StaticFrameOptions { flip_h: false, ..Default::default() };
         let opt_flipped = StaticFrameOptions { flip_h: true, ..Default::default() };
+        let opt_9_16 = StaticFrameOptions { aspect_ratio: "9:16".to_string(), ..Default::default() };
+        let opt_draft = StaticFrameOptions { draft_mode: true, ..Default::default() };
         let path_normal = get_static_frame_path(p, root, 1.15, &opt_normal);
         let path_flipped = get_static_frame_path(p, root, 1.15, &opt_flipped);
+        let path_9_16 = get_static_frame_path(p, root, 1.15, &opt_9_16);
+        let path_draft = get_static_frame_path(p, root, 1.15, &opt_draft);
         assert!(path_normal.to_string_lossy().contains("draft_frames"));
         assert!(path_normal.to_string_lossy().contains("static_sample_"));
         assert_ne!(path_normal, path_flipped, "Flip true va false phai cho ra 2 path cache khac nhau");
+        assert_ne!(path_normal, path_9_16, "16:9 va 9:16 phai cho ra 2 path cache khac nhau");
+        assert_ne!(path_normal, path_draft, "draft_mode phai cho ra 2 path cache khac nhau");
     }
 
     #[test]

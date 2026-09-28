@@ -172,7 +172,7 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }
   }, [aiSettings.base_url, aiSettings.api_key]);
 
-  const handleSaveAISettings = useCallback(async () => {
+  const handleSaveAISettings = useCallback(async (overrideSettings?: Partial<AISettings>) => {
     // Guard: nếu settings chưa load xong từ backend (state vẫn là
     // EMPTY_AI_SETTINGS), abort save ngay để KHÔNG đè defaults rỗng lên
     // file đĩa. Đây là root cause của data loss khi user bấm "Lưu tất cả"
@@ -181,25 +181,26 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
       showToast.error("Cài đặt AI chưa load xong. Đợi 1 giây rồi bấm Lưu lại.");
       return;
     }
+    const current = overrideSettings ? { ...aiSettings, ...overrideSettings } : aiSettings;
     setAiSettingsSaving(true);
     try {
       const response = await fetchJson<ApiResponse<AISettings>>("/settings/ai", {
         method: "POST",
         body: JSON.stringify({
           engine_mode: engineMode,
-          provider_name: aiSettings.provider_name,
-          provider: aiSettings.provider,
-          base_url: aiSettings.base_url,
-          api_key: aiSettings.api_key,
-          transport_override: aiSettings.transport_override,
-          auto_fallback: aiSettings.auto_fallback,
-          fallback_model: aiSettings.fallback_model,
-          reviewer_max_chars: aiSettings.reviewer_max_chars,
-          memory_rag: aiSettings.memory_rag,
-          providers: aiSettings.providers,
-          models: { ...aiSettings.models },
-          narration_engine_v2: aiSettings.narration_engine_v2,
-          narration_engine_v3: aiSettings.narration_engine_v3,
+          provider_name: current.provider_name,
+          provider: current.provider,
+          base_url: current.base_url,
+          api_key: current.api_key,
+          transport_override: current.transport_override,
+          auto_fallback: current.auto_fallback,
+          fallback_model: current.fallback_model,
+          reviewer_max_chars: current.reviewer_max_chars,
+          memory_rag: current.memory_rag,
+          providers: current.providers,
+          models: { ...current.models },
+          narration_engine_v2: current.narration_engine_v2,
+          narration_engine_v3: current.narration_engine_v3,
         }),
       });
 
@@ -214,8 +215,8 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }
   }, [aiSettings, engineMode, setStatusText, aiSettingsLoaded]);
 
-  const handleSaveAll = useCallback(async () => {
-    await handleSaveAISettings();
+  const handleSaveAll = useCallback(async (overrideSettings?: Partial<AISettings>) => {
+    await handleSaveAISettings(overrideSettings);
   }, [handleSaveAISettings]);
 
   /** Patch cục bộ cho các editor phức tạp (providers / tiers Narration V2). */

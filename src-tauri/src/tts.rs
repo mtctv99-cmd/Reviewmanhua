@@ -64,8 +64,13 @@ impl TtsService {
             "tiktok:vi_male" | "vi_male" | "thai" => "tiktok:vi_male",
             "tiktok:BV074_streaming" | "BV074_streaming" => "tiktok:BV074_streaming",
             "tiktok:BV075_streaming" | "BV075_streaming" => "tiktok:BV075_streaming",
+            "edge" | "edge-tts" | "edgetts" => "vi-VN-HoaiMyNeural",
             other => {
-                if other.starts_with("piper:") || other.starts_with("tiktok:") {
+                if other.starts_with("vi-VN-") {
+                    other
+                } else if other.starts_with("edge:") {
+                    &other[5..]
+                } else if other.starts_with("piper:") || other.starts_with("tiktok:") {
                     other
                 } else {
                     "piper:ngochuyennew"
@@ -96,6 +101,15 @@ impl TtsService {
             raw_url
         };
 
+        let is_edge = settings.render_profile.tts.engine == "edge"
+            || settings.render_profile.tts.voice_id.starts_with("vi-VN-");
+        if is_edge {
+            for (t, out_p) in items {
+                self.synthesize(t, out_p, settings, true).await?;
+            }
+            return Ok(());
+        }
+
         if base_url.contains("hub.maika.sbs") || base_url.contains(":18080") {
             let batch_url = format!("{}/audio/speech/batch", base_url);
             let raw_key = settings.vbee_tts.api_key.trim();
@@ -105,8 +119,12 @@ impl TtsService {
                 raw_key
             };
 
-            let voice_id = if !settings.render_profile.tts.voice_id.is_empty() {
-                settings.render_profile.tts.voice_id.as_str()
+            let engine = settings.render_profile.tts.engine.as_str();
+            let raw_voice = settings.render_profile.tts.voice_id.as_str();
+            let voice_id = if !raw_voice.is_empty() {
+                raw_voice
+            } else if engine == "edge" {
+                "vi-VN-HoaiMyNeural"
             } else {
                 "piper:ngochuyennew"
             };
@@ -163,10 +181,12 @@ impl TtsService {
                     }
                 }
 
-                // Fallback cho bất kỳ item nào chưa tạo thành công qua batch
+                // Fallback cho bất kỳ item nào chưa tạo thành công qua batch hoặc file rỗng
                 for (idx, (t, out_p)) in chunk.iter().enumerate() {
-                    if !handled.contains(&idx) {
-                        self.synthesize(t, out_p, settings, true).await?;
+                    let valid = out_p.exists() && out_p.metadata().map(|m| m.len() > 256).unwrap_or(false);
+                    if !valid || !handled.contains(&idx) {
+                        let _ = std::fs::remove_file(out_p);
+                        let _ = self.synthesize(t, out_p, settings, true).await;
                     }
                 }
             }
@@ -227,9 +247,6 @@ impl TtsService {
         }
 
         let result = match engine.as_str() {
-            "vbee" | "omnivoice" | "server_hub" | "openai" | "piper" | "tiktok" => {
-                self.synthesize_vbee_retry(&cleaned, output_path, settings).await
-            }
             "edge" => {
                 match self.synthesize_edge_retry(&cleaned, output_path, voice_id).await {
                     Ok(_) => Ok(()),
@@ -238,6 +255,18 @@ impl TtsService {
                         self.synthesize_vbee_retry(&cleaned, output_path, settings).await
                     }
                 }
+            }
+            _ if voice_id.starts_with("vi-VN-") => {
+                match self.synthesize_edge_retry(&cleaned, output_path, voice_id).await {
+                    Ok(_) => Ok(()),
+                    Err(e) => {
+                        warn!("Edge TTS voice lỗi ({:?}), fallback sang Server Hub...", e);
+                        self.synthesize_vbee_retry(&cleaned, output_path, settings).await
+                    }
+                }
+            }
+            "vbee" | "omnivoice" | "server_hub" | "openai" | "piper" | "tiktok" => {
+                self.synthesize_vbee_retry(&cleaned, output_path, settings).await
             }
             _ => self.synthesize_vbee_retry(&cleaned, output_path, settings).await,
         };
@@ -322,8 +351,12 @@ impl TtsService {
             raw_key
         };
 
-        let voice_id = if !settings.render_profile.tts.voice_id.is_empty() {
-            settings.render_profile.tts.voice_id.as_str()
+        let engine = settings.render_profile.tts.engine.as_str();
+        let raw_voice = settings.render_profile.tts.voice_id.as_str();
+        let voice_id = if !raw_voice.is_empty() {
+            raw_voice
+        } else if engine == "edge" {
+            "vi-VN-HoaiMyNeural"
         } else {
             "piper:ngochuyennew"
         };
@@ -683,5 +716,15 @@ mod tests {
         assert!(!cleaned.contains("**"));
         assert!(!cleaned.contains("..."));
         assert!(cleaned.contains(","));
+    }
+
+    #[test]
+    fn test_resolve_hub_tts_model_edge_and_vietnamese() {
+        assert_eq!(TtsService::resolve_hub_tts_model("vi-VN-HoaiMyNeural"), "vi-VN-HoaiMyNeural");
+        assert_eq!(TtsService::resolve_hub_tts_model("vi-VN-NamMinhNeural"), "vi-VN-NamMinhNeural");
+        assert_eq!(TtsService::resolve_hub_tts_model("edge"), "vi-VN-HoaiMyNeural");
+        assert_eq!(TtsService::resolve_hub_tts_model("edge:vi-VN-HoaiMyNeural"), "vi-VN-HoaiMyNeural");
+        assert_eq!(TtsService::resolve_hub_tts_model("piper:ngochuyennew"), "piper:ngochuyennew");
+        assert_eq!(TtsService::resolve_hub_tts_model("tiktok:vi_male"), "tiktok:vi_male");
     }
 }

@@ -39,7 +39,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
   isLoadingHeuristic,
   autoRemoveWatermark = false,
   onToggleAutoRemoveWatermark,
-  shortSectionThreshold = 600,
+  shortSectionThreshold = 200,
   onChangeShortSectionThreshold,
   onApplyShortSectionThreshold,
 }: CropSectionSidebarProps): JSX.Element {
@@ -55,7 +55,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
 
   const commitThreshold = () => {
     const val = Number(localThreshold);
-    const clamped = Math.max(0, Math.min(3000, Number.isNaN(val) ? 600 : Math.round(val)));
+    const clamped = Math.max(0, Math.min(3000, Number.isNaN(val) ? 200 : Math.round(val)));
     setLocalThreshold(String(clamped));
     onChangeShortSectionThreshold?.(clamped);
     onApplyShortSectionThreshold?.(clamped);
@@ -149,7 +149,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
                     background: "var(--bg-input, #1e1e24)",
                     color: "var(--text-primary)",
                   }}
-                  title="Nhập số px tối thiểu (mặc định 600px). Nhập 0 nếu không muốn tự động loại."
+                  title="Nhập số px tối thiểu (mặc định 200px). Nhập 0 nếu không muốn tự động loại."
                 />
                 <span style={{ fontSize: "11px", color: "var(--text-tertiary)" }}>px</span>
                 <button

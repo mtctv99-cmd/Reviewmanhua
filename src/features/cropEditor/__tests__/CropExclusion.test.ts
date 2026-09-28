@@ -114,14 +114,14 @@ describe("Crop Section Exclusion & Threshold", () => {
     ]);
   });
 
-  it("merges adjacent excluded sections and removes intermediate cut lines", () => {
+  it("merges adjacent excluded sections while preserving cut lines for fine-tuning", () => {
     // 3000px image with cuts at [300, 500, 1500]
     // Sections: [0..300] (short < 400), [300..500] (short < 400), [500..1500] (1000px), [1500..3000] (1500px)
-    // Section 0 and Section 1 are adjacent and both excluded -> must merge into [0..500], cut at 300 removed!
+    // Section 0 and Section 1 are adjacent and both excluded -> must merge into [0..500], cuts preserved
     const cuts = [300, 500, 1500];
     const { cuts: finalCuts, ranges } = autoExcludeShortSections(cuts, [], 3000, 400);
 
     expect(ranges).toEqual([{ start: 0, end: 500 }]);
-    expect(finalCuts).toEqual([500, 1500]);
+    expect(finalCuts).toEqual([300, 500, 1500]);
   });
 });

@@ -151,6 +151,7 @@ const CropPreviewImage = memo(function CropPreviewImage({
   scale,
   canvasW,
   cacheBust,
+  isVisible = true,
 }: {
   assetUrl: string;
   name: string;
@@ -161,8 +162,28 @@ const CropPreviewImage = memo(function CropPreviewImage({
   scale: number;
   canvasW: number;
   cacheBust?: number;
+  isVisible?: boolean;
 }) {
   const leftPx = Math.max(0, ((canvasW - width) / 2) * scale);
+  const topPx = top * scale;
+  const widthPx = width * scale;
+  const heightPx = height * scale;
+
+  if (!isVisible) {
+    return (
+      <div
+        className="download-crop-preview-image download-crop-preview-image--placeholder"
+        style={{
+          position: "absolute",
+          top: `${topPx}px`,
+          left: `${leftPx}px`,
+          width: `${widthPx}px`,
+          height: `${heightPx}px`,
+        }}
+      />
+    );
+  }
+
   const basePreviewUrl = workflowAssetPreviewUrl(assetUrl, 400);
   const finalUrl = cacheBust ? `${basePreviewUrl}&_t=${cacheBust}` : basePreviewUrl;
 
@@ -171,14 +192,14 @@ const CropPreviewImage = memo(function CropPreviewImage({
       src={finalUrl}
       alt=""
       className="download-crop-preview-image"
-      loading="eager"
+      loading="lazy"
       decoding="async"
       style={{
         position: "absolute",
-        top: `${top * scale}px`,
+        top: `${topPx}px`,
         left: `${leftPx}px`,
-        width: `${width * scale}px`,
-        height: `${height * scale}px`,
+        width: `${widthPx}px`,
+        height: `${heightPx}px`,
       }}
     />
   );
@@ -357,6 +378,19 @@ export function CropModal({
   const dialogPanelRef = useRef<HTMLDivElement>(null);
 
   const previewScrollRef = useRef<HTMLDivElement>(null);
+  const [scrollViewport, setScrollViewport] = useState<{ top: number; bottom: number }>({ top: 0, bottom: 4000 });
+
+  const handlePreviewScroll = useCallback(() => {
+    const el = previewScrollRef.current;
+    if (!el) return;
+    const top = el.scrollTop;
+    const height = el.clientHeight || 1000;
+    // Buffer 3500px trên và dưới màn hình cuộn để cuộn siêu mượt không chớp nháy
+    setScrollViewport({
+      top: Math.max(0, top - 3500),
+      bottom: top + height + 3500,
+    });
+  }, []);
 
   const draftSaveRequestIdRef = useRef(0);
 
@@ -711,11 +745,8 @@ export function CropModal({
       setExcludedRanges(ranges);
 
       const pz =
-
-        typeof draft.preview_zoom === "number" && Number.isFinite(draft.preview_zoom)
-
+        typeof draft.preview_zoom === "number" && Number.isFinite(draft.preview_zoom) && Math.abs(draft.preview_zoom - 0.55) > 0.01
           ? clampPreviewZoom(draft.preview_zoom)
-
           : PREVIEW_ZOOM_DEFAULT;
 
       setPreviewZoom(pz);
@@ -2133,14 +2164,7 @@ export function CropModal({
             }
           }
         }
-        finalMergedRanges = merged;
         return merged;
-      });
-      // Gộp các khúc loại cạnh nhau: xóa đường dao nằm giữa các khúc loại liền kề
-      setCuts((prevCuts) => {
-        return prevCuts.filter((c) => {
-          return !finalMergedRanges.some((r) => c > r.start + 2 && c < r.end - 2);
-        });
       });
     }
   }, [sections, excludedSections, saveToHistory]);
@@ -2675,83 +2699,54 @@ export function CropModal({
 
 
                 <div
-
                   ref={previewScrollRef}
-
+                  onScroll={handlePreviewScroll}
                   className="download-crop-preview-scroll download-crop-preview--crop"
-
                   title="Ctrl + cuộn: thu phóng."
-
                 >
-
                   <div
-
                     className="download-crop-preview"
-
                     style={{
-
                       width: `${layoutCanvasW * previewScale}px`,
-
                       height: `${session.stitched_height * previewScale}px`,
-
                       pointerEvents: busyState === "suggest" ? "none" : "auto",
-
                     }}
-
                     onClick={handlePreviewClick}
-
-
-
                     onContextMenu={handlePreviewContextMenu}
-
                     role="application"
-
                     aria-label="Ảnh ghép: trái thêm đường cắt; phải trên đường cam xóa đường; phải trên ảnh loại khúc"
-
                   >
-
-                    {/* Layer 1: Preview Images */}
-
+                    {/* Layer 1: Preview Images (Virtualization: chỉ decode & fetch các ảnh trong viewport) */}
                     <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
-
-                      {fileLayouts.map((file) => (
-
-                        <CropPreviewImage
-
-                          key={`${file.index}-${file.name}`}
-
-                          assetUrl={file.asset_url}
-
-                          name={file.name}
-
-                          index={file.index}
-
-                          top={file.top}
-
-                          width={file.width}
-
-                          height={file.height}
-
-                          scale={previewScale}
-
-                          canvasW={layoutCanvasW}
-
-                          cacheBust={cacheBustKey}
-
-                        />
-
-                      ))}
-
+                      {fileLayouts.map((file) => {
+                        const imgTop = file.top * previewScale;
+                        const imgBottom = imgTop + file.height * previewScale;
+                        const isVisible = imgBottom >= scrollViewport.top && imgTop <= scrollViewport.bottom;
+                        return (
+                          <CropPreviewImage
+                            key={`${file.index}-${file.name}`}
+                            assetUrl={file.asset_url}
+                            name={file.name}
+                            index={file.index}
+                            top={file.top}
+                            width={file.width}
+                            height={file.height}
+                            scale={previewScale}
+                            canvasW={layoutCanvasW}
+                            cacheBust={cacheBustKey}
+                            isVisible={isVisible}
+                          />
+                        );
+                      })}
                     </div>
 
-
-
-                    {/* Layer 2: Cut Lines */}
-
+                    {/* Layer 2: Cut Lines (Virtualization) */}
                     <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
-
                       {cutBands.map(({ cut, left, width }) => {
                         const hitTop = cut * previewScale - 7;
+                        if (hitTop < scrollViewport.top - 600 || hitTop > scrollViewport.bottom + 600) {
+                          return null;
+                        }
                         const leftPx = left * previewScale;
                         const widthPx = width * previewScale;
                         return (
@@ -2793,10 +2788,7 @@ export function CropModal({
                           </div>
                         );
                       })}
-
                     </div>
-
-
 
                     {/* Layer 2.5: Active Highlight Flash Overlay */}
                     {highlightedSection && (
@@ -2815,38 +2807,29 @@ export function CropModal({
                       />
                     )}
 
-                    {/* Layer 3: Excluded Overlays */}
-
+                    {/* Layer 3: Excluded Overlays (Virtualization) */}
                     <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
-
-                      {excludedOverlays.map((band) => (
-
-                        <div
-
-                          key={`excluded-${band.sectionStart}-${band.bandIndex}`}
-
-                          className="download-crop-excluded-overlay"
-
-                          style={{
-
-                            top: `${band.top * previewScale}px`,
-
-                            left: `${band.left * previewScale}px`,
-
-                            width: `${band.width * previewScale}px`,
-
-                            height: `${band.height * previewScale}px`,
-
-                            right: "auto",
-
-                          }}
-
-                          aria-hidden="true"
-
-                        />
-
-                      ))}
-
+                      {excludedOverlays.map((band) => {
+                        const overlayTop = band.top * previewScale;
+                        const overlayBottom = overlayTop + band.height * previewScale;
+                        if (overlayBottom < scrollViewport.top - 600 || overlayTop > scrollViewport.bottom + 600) {
+                          return null;
+                        }
+                        return (
+                          <div
+                            key={`excluded-${band.sectionStart}-${band.bandIndex}`}
+                            className="download-crop-excluded-overlay"
+                            style={{
+                              top: `${overlayTop}px`,
+                              left: `${band.left * previewScale}px`,
+                              width: `${band.width * previewScale}px`,
+                              height: `${band.height * previewScale}px`,
+                              right: "auto",
+                            }}
+                            aria-hidden="true"
+                          />
+                        );
+                      })}
                     </div>
 
 

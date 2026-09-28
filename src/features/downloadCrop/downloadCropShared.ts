@@ -313,14 +313,9 @@ export function autoExcludeShortSections(
       });
 
   // GỘP CÁC KHÚC LOẠI CẠNH NHAU:
-  // Nếu 2 hoặc nhiều khúc bị loại nằm liền kề nhau (r_i và r_{i+1} gộp thành 1 range),
-  // các đường dao nằm bên trong khoảng bị loại đó (c > range.start && c < range.end)
-  // sẽ được tự động xóa bỏ để hợp nhất các khúc loại liền kề thành đúng 1 khúc duy nhất.
-  const finalCuts = sortedCuts.filter((cut) => {
-    return !finalRanges.some((r) => cut > r.start + 2 && cut < r.end - 2);
-  });
-
-  return { cuts: finalCuts, ranges: finalRanges };
+  // Nếu 2 hoặc nhiều khúc bị loại nằm liền kề nhau, finalRanges đã gộp thành 1 khoảng duy nhất.
+  // Giữ nguyên các đường dao cắt để người dùng có thể khôi phục/tùy chỉnh từng khúc khi cần.
+  return { cuts: sortedCuts, ranges: finalRanges };
 }
 
 export type DownloadSeries = {

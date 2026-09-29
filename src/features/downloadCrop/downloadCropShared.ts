@@ -226,6 +226,35 @@ export function formatPath(path?: string | null) {
   return `${path.slice(0, 28)}...${path.slice(-36)}`;
 }
 
+/**
+ * Xóa dao cắt nằm lọt bên trong khối LOẠI (cả 2 khúc kề dao đều bị loại).
+ * Gộp khúc loại là gộp thật: không còn dao cũ nằm trong khối gộp,
+ * xóa dao biên cũng không lòi dao cũ ra nữa.
+ * Dao cắt ngang vùng loại thủ công (watermark, chỉ phủ 1 phần khúc) được giữ nguyên.
+ */
+export function removeCutsInsideExcludedRanges(
+  cutsList: number[] = [],
+  ranges: { start: number; end: number }[] = [],
+  stitchedHeight = 0,
+): number[] {
+  const sortedCuts = normalizeCuts(cutsList || [], stitchedHeight);
+  if (sortedCuts.length === 0 || !stitchedHeight || stitchedHeight <= 0) return sortedCuts;
+  if (!ranges || ranges.length === 0) return sortedCuts;
+  const points = [0, ...sortedCuts, stitchedHeight];
+  const isSectionCovered = (s: number, e: number) =>
+    ranges.some((r) => r.start <= s + 5 && r.end >= e - 5);
+  return sortedCuts.filter((c) => {
+    const idx = points.indexOf(c);
+    if (idx <= 0 || idx >= points.length - 1) return true;
+    const prevStart = points[idx - 1];
+    const nextEnd = points[idx + 1];
+    const beforeCovered = isSectionCovered(prevStart, c);
+    const afterCovered = isSectionCovered(c, nextEnd);
+    // Cả 2 bên đều bị loại -> dao nội bộ, xóa cho hợp logic gộp
+    return !(beforeCovered && afterCovered);
+  });
+}
+
 /** Tự động loại bỏ các khúc có chiều cao < minHeight (mặc định 200px) và gộp các vùng loại trừ liền kề. */
 export function autoExcludeShortSections(
   cutsList: number[] = [],
@@ -312,10 +341,12 @@ export function autoExcludeShortSections(
         return frags;
       });
 
-  // GỘP CÁC KHÚC LOẠI CẠNH NHAU:
-  // Nếu 2 hoặc nhiều khúc bị loại nằm liền kề nhau, finalRanges đã gộp thành 1 khoảng duy nhất.
-  // Giữ nguyên các đường dao cắt để người dùng có thể khôi phục/tùy chỉnh từng khúc khi cần.
-  return { cuts: sortedCuts, ranges: finalRanges };
+  // GỘP CÁC KHÚC LOẠI CẠNH NHAU (gộp thật):
+  // Nếu 2 hoặc nhiều khúc bị loại nằm liền kề nhau, finalRanges đã gộp thành 1 khoảng duy nhất
+  // và dao nằm lọt bên trong khối gộp bị xóa luôn — gộp mà còn dao cũ là vô lý,
+  // xóa dao biên cũng không lòi dao cũ ra nữa.
+  const finalCuts = removeCutsInsideExcludedRanges(sortedCuts, finalRanges, stitchedHeight);
+  return { cuts: finalCuts, ranges: finalRanges };
 }
 
 export type DownloadSeries = {

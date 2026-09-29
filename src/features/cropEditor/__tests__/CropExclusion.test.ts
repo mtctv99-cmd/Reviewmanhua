@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { autoExcludeShortSections } from "../../downloadCrop/downloadCropShared";
+import { autoExcludeShortSections, removeCutsInsideExcludedRanges } from "../../downloadCrop/downloadCropShared";
 
 describe("Crop Section Exclusion & Threshold", () => {
   it("autoExcludeShortSections with default 600px marks short sections and preserves cut lines", () => {
@@ -114,14 +114,24 @@ describe("Crop Section Exclusion & Threshold", () => {
     ]);
   });
 
-  it("merges adjacent excluded sections while preserving cut lines for fine-tuning", () => {
+  it("merges adjacent excluded sections AND removes the inner cut (true merge, no leftover knife)", () => {
     // 3000px image with cuts at [300, 500, 1500]
     // Sections: [0..300] (short < 400), [300..500] (short < 400), [500..1500] (1000px), [1500..3000] (1500px)
-    // Section 0 and Section 1 are adjacent and both excluded -> must merge into [0..500], cuts preserved
+    // Section 0 and Section 1 are adjacent and both excluded -> must merge into [0..500],
+    // inner cut 300 removed (gộp mà còn dao cũ là vô lý)
     const cuts = [300, 500, 1500];
     const { cuts: finalCuts, ranges } = autoExcludeShortSections(cuts, [], 3000, 400);
 
     expect(ranges).toEqual([{ start: 0, end: 500 }]);
-    expect(finalCuts).toEqual([300, 500, 1500]);
+    expect(finalCuts).toEqual([500, 1500]);
+  });
+
+  it("removeCutsInsideExcludedRanges keeps cuts crossing manual ranges (watermark)", () => {
+    // Watermark [700,800] nằm lọt trong khúc [0..1000] -> dao 1000 phải giữ lại
+    expect(removeCutsInsideExcludedRanges([1000, 2000], [{ start: 700, end: 800 }], 2500)).toEqual([1000, 2000]);
+    // Dao 500 nằm giữa 2 khúc đều bị loại [0..500]+[500..1500] (khối gộp [0..1500]) -> xóa
+    expect(
+      removeCutsInsideExcludedRanges([500, 1500], [{ start: 0, end: 1500 }], 3000),
+    ).toEqual([1500]);
   });
 });

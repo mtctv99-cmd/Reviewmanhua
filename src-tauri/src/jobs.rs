@@ -1331,10 +1331,13 @@ impl JobManager {
                                                 .map(|(_, sc, p)| (sc.narration_text.as_str(), p.as_path()))
                                                 .collect();
 
-                                            tts_service_clone
+                                            if let Err(e) = tts_service_clone
                                                 .synthesize_batch(&synth_pairs, &settings_clone)
                                                 .await
-                                                .map_err(|e| anyhow::anyhow!("Batch TTS thất bại: {}", e))?;
+                                            {
+                                                // ponytail: batch lỗi thì fallback từng câu, câu lỗi thì dựng hình câm.
+                                                log::warn!("Batch TTS thất bại ({}), fallback từng câu lẻ", e);
+                                            }
 
                                             let mut out_scenes = Vec::with_capacity(to_synthesize.len());
                                             let ffprobe = &settings_clone.system.hardware.ffprobe_bin;
@@ -1343,19 +1346,33 @@ impl JobManager {
                                                 let is_valid = audio_file.exists() && audio_file.metadata().map(|m| m.len() > 256).unwrap_or(false);
                                                 if !is_valid {
                                                     let _ = std::fs::remove_file(&audio_file);
-                                                    let _ = tts_service_clone.synthesize(&sc.narration_text, &audio_file, &settings_clone, true).await;
-                                                }
-                                                let dur = match tts_service_clone.get_audio_duration(ffprobe, &audio_file).await {
-                                                    Ok(d) if d > 0.1 => d,
-                                                    _ => {
-                                                        tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-                                                        tts_service_clone.get_audio_duration(ffprobe, &audio_file).await.unwrap_or_else(|_| {
-                                                            let chars = sc.narration_text.chars().count() as f64;
-                                                            ((chars * 0.08).max(3.0)) as f32
-                                                        })
+                                                    if let Err(e) = tts_service_clone.synthesize(&sc.narration_text, &audio_file, &settings_clone, true).await {
+                                                        log::warn!("TTS lẻ khung {} thất bại ({}), dùng hình câm giữ pipeline", sc.id, e);
                                                     }
+                                                }
+                                                let audio_ok = audio_file.exists() && audio_file.metadata().map(|m| m.len() > 256).unwrap_or(false);
+                                                let dur = if audio_ok {
+                                                    match tts_service_clone.get_audio_duration(ffprobe, &audio_file).await {
+                                                        Ok(d) if d > 0.1 => d,
+                                                        _ => {
+                                                            tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
+                                                            tts_service_clone.get_audio_duration(ffprobe, &audio_file).await.unwrap_or_else(|_| {
+                                                                let chars = sc.narration_text.chars().count() as f64;
+                                                                ((chars * 0.08).max(3.0)) as f32
+                                                            })
+                                                        }
+                                                    }
+                                                } else {
+                                                    let chars = sc.narration_text.chars().count() as f64;
+                                                    ((chars * 0.08).max(3.0)) as f32
                                                 };
-                                                sc.audio_path = Some(audio_file.to_string_lossy().to_string());
+                                                // ponytail: câu lỗi thì audio_path=None, render chunk tự dựng hình câm.
+                                                sc.audio_path = if audio_ok {
+                                                    Some(audio_file.to_string_lossy().to_string())
+                                                } else {
+                                                    log::warn!("Khung {} không có audio hợp lệ, đẩy tiếp dạng hình câm", sc.id);
+                                                    None
+                                                };
                                                 sc.duration_sec = dur;
                                                 out_scenes.push((idx, sc));
                                             }
@@ -1459,6 +1476,7 @@ impl JobManager {
                 );
                 let semaphore = Arc::new(Semaphore::new(parallel));
                 let mut join_set: JoinSet<Result<(usize, PathBuf, usize, String, PathBuf), anyhow::Error>> = JoinSet::new();
+                let mut last_progress_at = std::time::Instant::now();
 
                 loop {
                     if cancel_flag.load(Ordering::SeqCst) {
@@ -1605,9 +1623,22 @@ impl JobManager {
                                 break;
                             }
                         }
+                        // ponytail: watchdog 10 phút không tiến triển (không chunk xong, không scene mới)
+                        // thì fail-fast thay vì treo UI ở 63% vô hạn.
+                        const WATCHDOG_SECS: u64 = 600;
                         tokio::select! {
-                            _ = dynamic_notify.notified() => {},
-                            _ = tokio::time::sleep(tokio::time::Duration::from_millis(1500)) => {},
+                            _ = dynamic_notify.notified() => {
+                                last_progress_at = std::time::Instant::now();
+                            },
+                            _ = tokio::time::sleep(tokio::time::Duration::from_millis(1500)) => {
+                                if last_progress_at.elapsed().as_secs() >= WATCHDOG_SECS {
+                                    let q_len = { dynamic_queue.lock().await.len() };
+                                    return Err(anyhow::anyhow!(
+                                        "Render kẹt: 10 phút không có chunk mới (queue còn {} scenes). Kiểm tra TTS/ffmpeg.",
+                                        q_len
+                                    ));
+                                }
+                            },
                         }
                         continue;
                     }
@@ -1616,6 +1647,7 @@ impl JobManager {
                     if let Some(res) = join_set.join_next().await {
                         match res {
                             Ok(Ok((chunk_idx, chunk_mp4, chunk_len, _, _))) => {
+                                last_progress_at = std::time::Instant::now();
                                 let cur_rnd = rnd_ctr.fetch_add(chunk_len, Ordering::SeqCst) + chunk_len;
                                 rendered_chunks.push((chunk_idx, chunk_mp4));
                                 emit_progress(
@@ -1649,29 +1681,64 @@ impl JobManager {
             })
         };
 
-        // Chờ Narration hoàn tất
-        if let Err(e) = narration_task.await.map_err(|e| anyhow::anyhow!("Task narration panic: {:?}", e))? {
-            log::error!("{}", e);
-            self.fail_job(&job_id, "render.full", &e.to_string()).await;
-            return Err(e);
-        }
-
-        // Chờ TTS hoàn tất
-        if let Err(e) = tts_task.await.map_err(|e| anyhow::anyhow!("Task TTS panic: {:?}", e))? {
-            log::error!("{}", e);
-            self.fail_job(&job_id, "render.full", &e.to_string()).await;
-            return Err(e);
-        }
-
-        // Chờ Render chunks hoàn tất
-        let chunks_indexed = match render_chunks_task.await.map_err(|e| anyhow::anyhow!("Task chunk render panic: {:?}", e))? {
-            Ok(c) => c,
-            Err(e) => {
-                log::error!("{}", e);
-                self.fail_job(&job_id, "render.full", &e.to_string()).await;
-                return Err(e);
+        // Giám sát 3 task đồng thời — task nào lỗi hoặc panic thì fail-fast ngay,
+        // huỷ 2 task còn lại và báo UI, thay vì chờ tuần tự rồi mới biết (treo UI ở 63%).
+        // ponytail: 3 task đều là JoinHandle<Result<..>>, không thêm dependency mới.
+        let mut narration_task = narration_task;
+        let mut tts_task = tts_task;
+        let mut render_chunks_task = render_chunks_task;
+        let mut narration_done = false;
+        let mut tts_done = false;
+        let mut chunks_indexed: Option<Vec<(usize, PathBuf)>> = None;
+        loop {
+            if narration_done && tts_done && chunks_indexed.is_some() {
+                break;
             }
-        };
+            tokio::select! {
+                res = &mut narration_task, if !narration_done => {
+                    match res.map_err(|e| anyhow::anyhow!("Task narration panic: {:?}", e))? {
+                        Ok(()) => narration_done = true,
+                        Err(e) => {
+                            log::error!("{}", e);
+                            cancel_flag.store(true, Ordering::SeqCst);
+                            tts_task.abort();
+                            render_chunks_task.abort();
+                            dynamic_notify.notify_waiters();
+                            self.fail_job(&job_id, "render.full", &e.to_string()).await;
+                            return Err(e);
+                        }
+                    }
+                }
+                res = &mut tts_task, if !tts_done => {
+                    match res.map_err(|e| anyhow::anyhow!("Task TTS panic: {:?}", e))? {
+                        Ok(()) => tts_done = true,
+                        Err(e) => {
+                            log::error!("{}", e);
+                            cancel_flag.store(true, Ordering::SeqCst);
+                            narration_task.abort();
+                            render_chunks_task.abort();
+                            dynamic_notify.notify_waiters();
+                            self.fail_job(&job_id, "render.full", &e.to_string()).await;
+                            return Err(e);
+                        }
+                    }
+                }
+                res = &mut render_chunks_task, if chunks_indexed.is_none() => {
+                    match res.map_err(|e| anyhow::anyhow!("Task chunk render panic: {:?}", e))? {
+                        Ok(c) => chunks_indexed = Some(c),
+                        Err(e) => {
+                            log::error!("{}", e);
+                            cancel_flag.store(true, Ordering::SeqCst);
+                            narration_task.abort();
+                            tts_task.abort();
+                            self.fail_job(&job_id, "render.full", &e.to_string()).await;
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+        }
+        let chunks_indexed = chunks_indexed.unwrap_or_default();
 
         if cancel_flag.load(Ordering::SeqCst) {
             self.mark_job_cancelled(&job_id, "render.full").await;

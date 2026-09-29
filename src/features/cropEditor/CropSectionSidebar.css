@@ -56,6 +56,13 @@
   opacity: 0.6;
 }
 
+.crop-section-sidebar-item--grouped {
+  border-left-color: var(--error);
+  border-left-width: 4px;
+  background: var(--error-bg, rgba(244, 63, 94, 0.08));
+  opacity: 0.9;
+}
+
 .crop-section-sidebar-item.excluded:hover {
   opacity: 0.85;
 }

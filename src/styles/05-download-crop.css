@@ -1016,6 +1016,79 @@
   border-color: #b91c1c;
 }
 
+/* Dao cắt: tay cầm kéo + số px giữa đường cắt để nhìn là thấy */
+.download-crop-cut-line-knife {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  color: #fff;
+  background: #f97316;
+  border: 1px solid rgba(0, 0, 0, 0.55);
+  border-radius: 999px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55), 0 0 8px rgba(249, 115, 22, 0.7);
+  pointer-events: none;
+  z-index: 11;
+}
+
+/* Nhãn LOẠI trên overlay + nhãn từng khúc LẤY/LOẠI */
+.download-crop-excluded-overlay {
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(244, 63, 94, 0.28) 0 10px,
+      rgba(244, 63, 94, 0.12) 10px 20px
+    );
+  box-shadow: inset 0 0 0 2px rgba(244, 63, 94, 0.55);
+}
+
+.download-crop-excluded-label {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #fff;
+  background: rgba(225, 29, 72, 0.92);
+  border: 1px solid rgba(0, 0, 0, 0.5);
+  border-radius: 999px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.download-crop-section-badge {
+  position: absolute;
+  left: 8px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+.download-crop-section-badge.is-kept {
+  color: #ecfdf5;
+  background: rgba(16, 122, 87, 0.92);
+}
+
+.download-crop-section-badge.is-excluded {
+  color: #fff1f2;
+  background: rgba(190, 18, 60, 0.92);
+}
+
 
 /* ===== Hiệu ứng sáng bừng (Glow Pulse Flash) khi click vào khúc ===== */
 .download-crop-highlight-flash {

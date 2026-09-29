@@ -18,6 +18,8 @@ type CropSectionSidebarProps = {
   /** AI excluded indices (original from suggest). */
   aiExcludedIndices?: number[];
   onToggleExclude: (index: number) => void;
+  /** Toggle cả nhóm khúc loại kề nhau trong 1 lần (1 history entry). */
+  onToggleExcludeGroup?: (indices: number[]) => void;
   onScrollToSection: (sectionStart: number, sectionEnd: number) => void;
   previewScale: number;
   isLoadingHeuristic?: boolean;
@@ -34,6 +36,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
   aiReasons,
   aiExcludedIndices,
   onToggleExclude,
+  onToggleExcludeGroup,
   onScrollToSection,
   previewScale,
   isLoadingHeuristic,
@@ -74,14 +77,66 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
   const safeSections = Array.isArray(sections) ? sections : [];
   const safeExcluded = Array.isArray(excludedSections) ? excludedSections : [];
 
-  const displaySections = oversizedOnly
-    ? safeSections.filter((s) => s.height > minHeightThreshold)
-    : safeSections;
+  // Gộp các khúc LOẠI kề nhau thành 1 hàng duy nhất.
+  // VD: #5, #6, #7 cùng bị loại và kề nhau -> 1 hàng "#5–7 (gộp 3 khúc)".
+  type DisplayItem =
+    | { kind: "single"; section: SectionInfo }
+    | { kind: "group"; indices: number[]; start: number; end: number; height: number };
+  const groupedItems: DisplayItem[] = (() => {
+    const items: DisplayItem[] = [];
+    let i = 0;
+    while (i < safeSections.length) {
+      const cur = safeSections[i];
+      const curExcluded = safeExcluded.includes(cur.index);
+      if (!curExcluded) {
+        items.push({ kind: "single", section: cur });
+        i += 1;
+        continue;
+      }
+      // Gom chuỗi khúc loại liên tiếp (index liên tục + Y kề nhau <= 5px)
+      const indices = [cur.index];
+      let start = cur.start;
+      let end = cur.end;
+      let j = i + 1;
+      while (j < safeSections.length) {
+        const nxt = safeSections[j];
+        if (!safeExcluded.includes(nxt.index)) break;
+        if (nxt.index !== indices[indices.length - 1] + 1) break;
+        if (nxt.start > end + 5) break;
+        indices.push(nxt.index);
+        end = nxt.end;
+        j += 1;
+      }
+      if (indices.length > 1) {
+        items.push({ kind: "group", indices, start, end, height: end - start });
+      } else {
+        items.push({ kind: "single", section: cur });
+      }
+      i = j;
+    }
+    return items;
+  })();
 
-  const visibleSections = showAllSections
-    ? displaySections
-    : displaySections.slice(0, MAX_VISIBLE);
-  const hasMore = displaySections.length > MAX_VISIBLE && !showAllSections;
+  const displayItems = oversizedOnly
+    ? groupedItems.filter((it) =>
+        it.kind === "single" ? it.section.height > minHeightThreshold : it.height > minHeightThreshold,
+      )
+    : groupedItems;
+
+  const visibleItems = showAllSections
+    ? displayItems
+    : displayItems.slice(0, MAX_VISIBLE);
+  const hasMore = displayItems.length > MAX_VISIBLE && !showAllSections;
+
+  const handleToggleItem = (item: DisplayItem) => {
+    if (item.kind === "single") {
+      onToggleExclude(item.section.index);
+    } else if (onToggleExcludeGroup) {
+      onToggleExcludeGroup(item.indices);
+    } else {
+      item.indices.forEach((idx) => onToggleExclude(idx));
+    }
+  };
 
   return (
     <div className="crop-section-sidebar">
@@ -89,7 +144,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
         <div style={{ display: "flex", flexDirection: "column", gap: "6px", width: "100%" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             <span className="crop-section-sidebar-title">{oversizedOnly ? "Khúc dài" : "Danh sách khúc"}</span>
-            <span className="crop-section-sidebar-count">{showAllSections ? displaySections.length : Math.min(displaySections.length, MAX_VISIBLE)}{displaySections.length > MAX_VISIBLE ? "+" : ""}</span>
+            <span className="crop-section-sidebar-count">{showAllSections ? displayItems.length : Math.min(displayItems.length, MAX_VISIBLE)}{displayItems.length > MAX_VISIBLE ? "+" : ""}</span>
           </div>
           <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", cursor: "pointer", color: "var(--text-tertiary)" }}>
             <input 
@@ -190,7 +245,48 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
         </div>
       </div>
       <div className="crop-section-sidebar-list">
-        {visibleSections.map((section) => {
+        {visibleItems.map((item) => {
+          if (item.kind === "group") {
+            const first = item.indices[0];
+            const last = item.indices[item.indices.length - 1];
+            return (
+              <div
+                key={`group-${first}-${last}`}
+                className="crop-section-sidebar-item excluded crop-section-sidebar-item--grouped"
+                role="button"
+                tabIndex={0}
+                onClick={() => onScrollToSection(item.start, item.end)}
+                onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onScrollToSection(item.start, item.end); } }}
+                title={`Nhấn để cuộn tới khúc loại gộp #${first}–#${last}`}
+              >
+                <div className="crop-section-sidebar-item-main">
+                  <span className="crop-section-sidebar-idx">#{first}–#{last}</span>
+                  <span
+                    className="crop-section-sidebar-height"
+                    style={{ textDecoration: "line-through" }}
+                  >
+                    {item.height}px
+                  </span>
+                  <button
+                    type="button"
+                    className="crop-section-sidebar-toggle active"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleItem(item);
+                    }}
+                    title={`Bỏ loại cả cụm ${item.indices.length} khúc này`}
+                    aria-label="Bỏ loại cả cụm"
+                  >
+                    <X size={iconSize.sm} weight={iconWeight.regular} />
+                  </button>
+                </div>
+                <span className="crop-section-sidebar-reason">
+                  {`Đã gộp ${item.indices.length} khúc loại kề nhau → 1 khúc loại`}
+                </span>
+              </div>
+            );
+          }
+          const section = item.section;
           const isExcluded = safeExcluded.includes(section.index);
           const reason = getAiReason(section.index);
           const isShort = shortSectionThreshold > 0 && section.height < shortSectionThreshold;
@@ -227,7 +323,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
                   className={`crop-section-sidebar-toggle${isExcluded ? " active" : ""}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onToggleExclude(section.index);
+                    handleToggleItem(item);
                   }}
                   title={isExcluded ? "Bỏ loại khúc này" : "Loại khúc này"}
                   aria-label={isExcluded ? "Bỏ loại" : "Loại"}
@@ -255,10 +351,10 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
               background: "transparent", color: "var(--color-primary)",
             }}
           >
-            Hiện tất cả ({displaySections.length} khúc)
+            Hiện tất cả ({displayItems.length} khúc)
           </button>
         )}
-        {showAllSections && displaySections.length > MAX_VISIBLE && (
+        {showAllSections && displayItems.length > MAX_VISIBLE && (
           <button
             type="button"
             onClick={() => setShowAllSections(false)}

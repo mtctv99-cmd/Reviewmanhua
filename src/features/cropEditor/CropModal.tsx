@@ -2,6 +2,8 @@ import {
 
   type MouseEvent,
 
+  type ReactNode,
+
   memo,
 
   useCallback,
@@ -89,6 +91,8 @@ import {
   normalizeCuts,
 
   autoExcludeShortSections,
+
+  removeCutsInsideExcludedRanges,
 
   splitHorizontalBandsForYRange,
 
@@ -1445,6 +1449,39 @@ export function CropModal({
 
   }, [cuts, session?.stitched_height]);
 
+  // Các cụm khúc LOẠI liền kề -> gộp thành 1 span duy nhất để ẩn dao nội bộ
+  // và hiện 1 nhãn gộp (VD: #3+#4 cùng LOẠI kề nhau -> 1 khối LOẠI).
+  const mergedExcludedSpans = useMemo(() => {
+    if (sections.length === 0 || excludedSections.length === 0) return [];
+    const spans: { indices: number[]; start: number; end: number }[] = [];
+    let i = 0;
+    while (i < sections.length) {
+      const cur = sections[i];
+      if (!excludedSections.includes(cur.index)) {
+        i += 1;
+        continue;
+      }
+      const indices = [cur.index];
+      let start = cur.start;
+      let end = cur.end;
+      let j = i + 1;
+      while (j < sections.length) {
+        const nxt = sections[j];
+        if (!excludedSections.includes(nxt.index)) break;
+        if (nxt.index !== indices[indices.length - 1] + 1) break;
+        if (nxt.start > end + 5) break;
+        indices.push(nxt.index);
+        end = nxt.end;
+        j += 1;
+      }
+      if (indices.length > 1) {
+        spans.push({ indices, start, end });
+      }
+      i = j;
+    }
+    return spans;
+  }, [sections, excludedSections]);
+
 
 
   // Memoized excluded overlays (avoid splitHorizontalBandsForYRange on every render)
@@ -2000,8 +2037,6 @@ export function CropModal({
       }
     }
 
-    setCuts((current) => normalizeCuts([...current, yNorm], h));
-
     // Kiểm tra xem section cũ có đang nằm trong excludedRanges không
     const wasExcluded = excludedRangesRef.current.some((r) => {
       const overlapStart = Math.max(secStart, r.start);
@@ -2010,8 +2045,18 @@ export function CropModal({
       return overlapH >= (secEnd - secStart) * 0.5 || (secStart >= r.start - 5 && secEnd <= r.end + 5);
     });
 
+    const updatedCuts = normalizeCuts([...cutsRef.current, yNorm], h);
+    setCuts(updatedCuts);
+
+    if (wasExcluded) {
+      // Cắt trong khối LOẠI: dao mới nằm lọt trong khối gộp nên được ẩn đi cho gọn.
+      // Muốn giữ lại nửa nào thì chuột phải vào nửa đó để tách.
+      showToast.info("Đã thêm dao trong khúc LOẠI (dao gộp ẩn). Chuột phải vào nửa muốn giữ để tách.");
+      return;
+    }
+
     const threshold = shortSectionThresholdRef.current;
-    if (threshold > 0 && !wasExcluded) {
+    if (threshold > 0) {
       // Khúc cũ đang được giữ lại, khi cắt đôi:
       // Tự động loại bỏ các khúc con mới sinh nếu chiều cao < threshold
       const h1 = yNorm - secStart;
@@ -2026,24 +2071,28 @@ export function CropModal({
       }
 
       if (newShortRanges.length > 0) {
-        setExcludedRanges((prev) => {
-          const combined = [...prev, ...newShortRanges];
-          combined.sort((a, b) => a.start - b.start);
-          const merged: { start: number; end: number }[] = [];
-          for (const r of combined) {
-            if (merged.length === 0) {
-              merged.push({ ...r });
+        const combined = [...excludedRangesRef.current, ...newShortRanges];
+        combined.sort((a, b) => a.start - b.start);
+        const merged: { start: number; end: number }[] = [];
+        for (const r of combined) {
+          if (merged.length === 0) {
+            merged.push({ ...r });
+          } else {
+            const last = merged[merged.length - 1];
+            if (r.start <= last.end + 5) {
+              last.end = Math.max(last.end, r.end);
             } else {
-              const last = merged[merged.length - 1];
-              if (r.start <= last.end + 5) {
-                last.end = Math.max(last.end, r.end);
-              } else {
-                merged.push({ ...r });
-              }
+              merged.push({ ...r });
             }
           }
-          return merged;
-        });
+        }
+        setExcludedRanges(merged);
+        // Gộp thật: khúc con mới loại mà dính liền khối LOẠI bên cạnh
+        // thì xóa luôn dao biên cũ — không để dao cũ nằm trong khối gộp
+        const cleanedCuts = removeCutsInsideExcludedRanges(updatedCuts, merged, h);
+        if (cleanedCuts.length !== updatedCuts.length) {
+          setCuts(cleanedCuts);
+        }
       }
     }
   }
@@ -2147,25 +2196,118 @@ export function CropModal({
         }
         return newKept;
       });
-      let finalMergedRanges: { start: number; end: number }[] = [];
-      setExcludedRanges((prev) => {
-        const combined = [...prev, { start: sec.start, end: sec.end }];
-        combined.sort((a, b) => a.start - b.start);
-        const merged: { start: number; end: number }[] = [];
-        for (const r of combined) {
-          if (merged.length === 0) {
-            merged.push({ ...r });
+      // Gộp thật: tính mergedRanges đồng bộ rồi xóa luôn dao nội bộ trong khối gộp
+      const h = sections.length > 0 ? sections[sections.length - 1].end : 0;
+      const combined = [...excludedRangesRef.current, { start: sec.start, end: sec.end }];
+      combined.sort((a, b) => a.start - b.start);
+      const mergedRanges: { start: number; end: number }[] = [];
+      for (const r of combined) {
+        if (mergedRanges.length === 0) {
+          mergedRanges.push({ ...r });
+        } else {
+          const last = mergedRanges[mergedRanges.length - 1];
+          if (r.start <= last.end + 5) {
+            last.end = Math.max(last.end, r.end);
           } else {
-            const last = merged[merged.length - 1];
-            if (r.start <= last.end + 5) {
-              last.end = Math.max(last.end, r.end);
-            } else {
-              merged.push({ ...r });
-            }
+            mergedRanges.push({ ...r });
           }
         }
-        return merged;
+      }
+      setExcludedRanges(mergedRanges);
+      if (h > 0) {
+        const cleanedCuts = removeCutsInsideExcludedRanges(cutsRef.current, mergedRanges, h);
+        if (cleanedCuts.length !== cutsRef.current.length) {
+          setCuts(cleanedCuts);
+        }
+      }
+    }
+  }, [sections, excludedSections, saveToHistory]);
+
+  // Toggle cả cụm khúc loại kề nhau trong 1 lần (sidebar đã gộp hiển thị).
+  // Nếu cả cụm đang bị loại -> bỏ loại cả đoạn [spanStart, spanEnd];
+  // ngược lại -> loại cả đoạn và gộp liền kề (1 history entry duy nhất).
+  const toggleExcludedGroup = useCallback((indices: number[]) => {
+    if (indices.length === 0) return;
+    saveToHistory();
+    const secs = indices
+      .map((idx) => sections[idx])
+      .filter((s) => s !== undefined);
+    if (secs.length === 0) return;
+    const spanStart = Math.min(...secs.map((s) => s.start));
+    const spanEnd = Math.max(...secs.map((s) => s.end));
+    const spanHeight = spanEnd - spanStart;
+    lastEditedYRef.current = (spanStart + spanEnd) / 2;
+
+    const allExcluded = indices.every((idx) => excludedSections.includes(idx));
+    if (allExcluded) {
+      setManualKeptRanges((kept) => {
+        const exists = kept.some((k) => Math.abs(k.start - spanStart) <= 5 && Math.abs(k.end - spanEnd) <= 5);
+        if (exists) return kept;
+        return [...kept, { start: spanStart, end: spanEnd }];
       });
+      setExcludedRanges((prev) => {
+        const newRanges: { start: number; end: number }[] = [];
+        for (const r of prev) {
+          const overlapStart = Math.max(spanStart, r.start);
+          const overlapEnd = Math.min(spanEnd, r.end);
+          const overlapH = Math.max(0, overlapEnd - overlapStart);
+          const isOverlapping = overlapH >= spanHeight * 0.5 || (spanStart >= r.start - 5 && spanEnd <= r.end + 5);
+          if (isOverlapping) {
+            if (spanStart > r.start + 5) {
+              newRanges.push({ start: r.start, end: Math.min(r.end, spanStart) });
+            }
+            if (r.end > spanEnd + 5) {
+              newRanges.push({ start: Math.max(r.start, spanEnd), end: r.end });
+            }
+          } else {
+            newRanges.push(r);
+          }
+        }
+        return newRanges;
+      });
+    } else {
+      setManualKeptRanges((kept) => {
+        const newKept: { start: number; end: number }[] = [];
+        for (const k of kept) {
+          const os = Math.max(k.start, spanStart);
+          const oe = Math.min(k.end, spanEnd);
+          if (oe > os) {
+            if (spanStart > k.start + 5) {
+              newKept.push({ start: k.start, end: Math.min(k.end, spanStart) });
+            }
+            if (spanEnd < k.end - 5) {
+              newKept.push({ start: Math.max(k.start, spanEnd), end: k.end });
+            }
+          } else {
+            newKept.push(k);
+          }
+        }
+        return newKept;
+      });
+      // Gộp thật: xóa luôn dao nội bộ trong khối gộp
+      const h = sections.length > 0 ? sections[sections.length - 1].end : 0;
+      const combined = [...excludedRangesRef.current, { start: spanStart, end: spanEnd }];
+      combined.sort((a, b) => a.start - b.start);
+      const mergedRanges: { start: number; end: number }[] = [];
+      for (const r of combined) {
+        if (mergedRanges.length === 0) {
+          mergedRanges.push({ ...r });
+        } else {
+          const last = mergedRanges[mergedRanges.length - 1];
+          if (r.start <= last.end + 5) {
+            last.end = Math.max(last.end, r.end);
+          } else {
+            mergedRanges.push({ ...r });
+          }
+        }
+      }
+      setExcludedRanges(mergedRanges);
+      if (h > 0) {
+        const cleanedCuts = removeCutsInsideExcludedRanges(cutsRef.current, mergedRanges, h);
+        if (cleanedCuts.length !== cutsRef.current.length) {
+          setCuts(cleanedCuts);
+        }
+      }
     }
   }, [sections, excludedSections, saveToHistory]);
 
@@ -2740,9 +2882,15 @@ export function CropModal({
                       })}
                     </div>
 
-                    {/* Layer 2: Cut Lines (Virtualization) */}
+                    {/* Layer 2: Cut Lines (Virtualization) — ẩn dao nằm lọt trong cụm LOẠI đã gộp */}
                     <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
                       {cutBands.map(({ cut, left, width }) => {
+                        const insideMergedSpan = mergedExcludedSpans.some(
+                          (span) => cut > span.start + 5 && cut < span.end - 5,
+                        );
+                        if (insideMergedSpan) {
+                          return null;
+                        }
                         const hitTop = cut * previewScale - 7;
                         if (hitTop < scrollViewport.top - 600 || hitTop > scrollViewport.bottom + 600) {
                           return null;
@@ -2773,6 +2921,10 @@ export function CropModal({
                             }}
                           >
                             <span className="download-crop-cut-line-bar" aria-hidden />
+                            <span className="download-crop-cut-line-knife" aria-hidden="true">
+                              <Scissors weight={iconWeight.regular} size={12} />
+                              <span>{cut}px</span>
+                            </span>
                             <button
                               type="button"
                               className="download-crop-cut-line-btn-delete"
@@ -2807,7 +2959,7 @@ export function CropModal({
                       />
                     )}
 
-                    {/* Layer 3: Excluded Overlays (Virtualization) */}
+                    {/* Layer 3: Excluded Overlays (Virtualization) — 1 khối LOẠI duy nhất cho mỗi range đã gộp */}
                     <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
                       {excludedOverlays.map((band) => {
                         const overlayTop = band.top * previewScale;
@@ -2827,9 +2979,78 @@ export function CropModal({
                               right: "auto",
                             }}
                             aria-hidden="true"
-                          />
+                          >
+                            {(() => {
+                              if (band.bandIndex !== 0) return null;
+                              const span = mergedExcludedSpans.find((s) =>
+                                s.indices.includes(band.sectionIndex),
+                              );
+                              if (span) {
+                                if (band.sectionIndex !== span.indices[0]) return null;
+                                const first = span.indices[0];
+                                const last = span.indices[span.indices.length - 1];
+                                return (
+                                  <span className="download-crop-excluded-label">
+                                    LOẠI #{first}–#{last} (gộp {span.indices.length})
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="download-crop-excluded-label">
+                                  LOẠI #{band.sectionIndex}
+                                </span>
+                              );
+                            })()}
+                          </div>
                         );
                       })}
+                    </div>
+
+                    {/* Layer 4: Nhãn khúc LẤY / LOẠI — cụm LOẠI gộp chỉ hiện 1 nhãn, khúc quá lùn thì ẩn để khỏi chồng */}
+                    <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 4 }}>
+                      {(() => {
+                        const mergedIndices = new Set(mergedExcludedSpans.flatMap((s) => s.indices));
+                        const nodes: ReactNode[] = [];
+                        for (const span of mergedExcludedSpans) {
+                          const badgeTop = span.start * previewScale + 4;
+                          if (badgeTop < scrollViewport.top - 300 || badgeTop > scrollViewport.bottom + 300) {
+                            continue;
+                          }
+                          const totalH = span.end - span.start;
+                          if (totalH * previewScale < 24) continue;
+                          const first = span.indices[0];
+                          const last = span.indices[span.indices.length - 1];
+                          nodes.push(
+                            <span
+                              key={`section-badge-group-${first}-${last}`}
+                              className="download-crop-section-badge is-excluded"
+                              style={{ top: `${badgeTop}px` }}
+                            >
+                              #{first}–#{last} • {totalH}px • LOẠI (gộp {span.indices.length})
+                            </span>,
+                          );
+                        }
+                        for (const section of sections) {
+                          if (mergedIndices.has(section.index)) continue;
+                          const onScreenH = section.height * previewScale;
+                          if (onScreenH < 30) continue;
+                          const badgeTop = section.start * previewScale + 4;
+                          if (badgeTop < scrollViewport.top - 300 || badgeTop > scrollViewport.bottom + 300) {
+                            continue;
+                          }
+                          const isExcluded = excludedSections.includes(section.index);
+                          nodes.push(
+                            <span
+                              key={`section-badge-${section.index}`}
+                              className={`download-crop-section-badge${isExcluded ? " is-excluded" : " is-kept"}`}
+                              style={{ top: `${badgeTop}px` }}
+                            >
+                              #{section.index} • {section.height}px • {isExcluded ? "LOẠI" : "LẤY"}
+                            </span>,
+                          );
+                        }
+                        return nodes;
+                      })()}
                     </div>
 
 
@@ -2886,6 +3107,7 @@ export function CropModal({
                   aiExcludedIndices={aiExcludedIndices}
                   isLoadingHeuristic={busyState === "suggest"}
                   onToggleExclude={handleToggleExclude}
+                  onToggleExcludeGroup={toggleExcludedGroup}
                   onScrollToSection={handleScrollToSection}
                   previewScale={previewScale}
                   autoRemoveWatermark={autoRemoveWatermark}

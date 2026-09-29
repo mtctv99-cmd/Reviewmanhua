@@ -736,15 +736,22 @@ impl RenderEngine {
             let exact_scene_dur = total_frames as f32 / fps as f32;
 
             let has_text = !sc.narration_text.trim().is_empty();
-            let valid_audio = sc.audio_path.as_deref().filter(|p| !p.trim().is_empty() && Path::new(p).exists());
+            let valid_audio = sc.audio_path.as_deref().filter(|p| {
+                if p.trim().is_empty() {
+                    return false;
+                }
+                let path = Path::new(p);
+                path.exists() && path.metadata().map(|m| m.len() > 256).unwrap_or(false)
+            });
 
             if has_text && valid_audio.is_none() {
-                return Err(anyhow!(
-                    "Khung {} (scene {}) có lời dẫn nhưng thiếu file âm thanh TTS hợp lệ: {:?}",
+                // ponytail: thiếu TTS thì dựng hình câm đúng duration thay vì crash cả chunk.
+                log::warn!(
+                    "Khung {} (scene {}) thiếu file TTS {:?} — dùng âm thanh im lặng, giữ tiến độ render",
                     i + 1,
                     sc.id,
                     sc.audio_path
-                ));
+                );
             }
 
             if let Some(audio_p) = valid_audio {

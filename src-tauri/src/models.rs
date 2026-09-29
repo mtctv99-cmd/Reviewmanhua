@@ -215,7 +215,7 @@ impl Default for AiSettings {
         let server_hub_cloud = AiProvider {
             id: "server_hub_cloud".to_string(),
             name: "Server Hub".to_string(),
-            base_url: "https://hub.maika.sbs/v1".to_string(),
+            base_url: "http://192.168.1.117:18080/v1".to_string(),
             api_key: "sk-sp-unlimited-master-key".to_string(),
             enabled: true,
         };
@@ -223,7 +223,7 @@ impl Default for AiSettings {
             provider: "openai_compatible".to_string(),
             engine_mode: "provider".to_string(),
             provider_name: "Server Hub".to_string(),
-            base_url: "https://hub.maika.sbs/v1".to_string(),
+            base_url: "http://192.168.1.117:18080/v1".to_string(),
             api_key: "sk-sp-unlimited-master-key".to_string(),
             transport_override: "auto".to_string(),
             preset: "agent".to_string(),
@@ -443,11 +443,11 @@ impl Default for NarrationEngineV2 {
                 tiers: vec![
                     NarrationTier {
                         provider_id: "server_hub_cloud".to_string(),
-                        model: "gemini-3.8-flash".to_string(),
+                        model: "gemini-3.1-pro".to_string(),
                     },
                     NarrationTier {
                         provider_id: "server_hub_cloud".to_string(),
-                        model: "gemini-3.1-pro".to_string(),
+                        model: "gemini-3.8-flash".to_string(),
                     },
                 ],
             },

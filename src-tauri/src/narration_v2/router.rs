@@ -224,7 +224,7 @@ pub async fn chat_complete_tiered(
     timeout_secs: u64,
     max_tokens: Option<u32>,
 ) -> Result<(String, String)> {
-    chat_complete_tiered_with_validator(client, targets, None, Duration::from_secs(DEFAULT_TIER_COOLDOWN_SECS), messages, timeout_secs, max_tokens, |_| Ok(()), None).await
+    chat_complete_tiered_with_validator(client, targets, None, Duration::from_secs(DEFAULT_TIER_COOLDOWN_SECS), messages, None, timeout_secs, max_tokens, |_| Ok(()), None).await
 }
 
 /// Gọi API lần lượt qua các tầng kèm hàm validator kiểm tra chất lượng kết quả trả về.
@@ -236,6 +236,7 @@ pub async fn chat_complete_tiered_with_validator<V>(
     tracker: Option<&TierHealthTracker>,
     cooldown: Duration,
     messages: &[super::ai_call::ChatMessage],
+    session_id: Option<&str>,
     timeout_secs: u64,
     max_tokens: Option<u32>,
     validator: V,
@@ -276,12 +277,14 @@ where
                     tokio::time::sleep(Duration::from_secs(RETRY_DELAY_SECS)).await;
                 }
 
+                let call_started = Instant::now();
                 match super::ai_call::chat_single(
                     client,
                     &target.base_url,
                     &target.api_key,
                     &target.model,
                     messages,
+                    session_id,
                     timeout,
                     max_tokens,
                 )
@@ -294,20 +297,22 @@ where
                                     t.mark_success(&target.label);
                                 }
                                 info!(
-                                    "v2.router ok cycle={}/{} tier={}/{} ({})",
-                                    cycle, MAX_TIER_CYCLES, idx + 1, ordered_targets.len(), target.label
+                                    "v2.router ok cycle={}/{} tier={}/{} ({}) attempt={} elapsed_ms={}",
+                                    cycle, MAX_TIER_CYCLES, idx + 1, ordered_targets.len(), target.label,
+                                    attempt + 1, call_started.elapsed().as_millis()
                                 );
                                 return Ok((content, target.label.clone()));
                             }
                             Err(val_err) => {
                                 warn!(
-                                    "v2.router validation_fail cycle={}/{} tier={}/{} ({}) attempt={} err={}",
+                                    "v2.router validation_fail cycle={}/{} tier={}/{} ({}) attempt={} elapsed_ms={} err={}",
                                     cycle,
                                     MAX_TIER_CYCLES,
                                     idx + 1,
                                     ordered_targets.len(),
                                     target.label,
                                     attempt + 1,
+                                    call_started.elapsed().as_millis(),
                                     val_err
                                 );
                                 last_err = format!("Validation fail: {val_err}");
@@ -322,13 +327,14 @@ where
                             skip_next_attempt = true;
                         }
                         warn!(
-                            "v2.router fail cycle={}/{} tier={}/{} ({}) attempt={} err={}",
+                            "v2.router fail cycle={}/{} tier={}/{} ({}) attempt={} elapsed_ms={} err={}",
                             cycle,
                             MAX_TIER_CYCLES,
                             idx + 1,
                             ordered_targets.len(),
                             target.label,
                             attempt + 1,
+                            call_started.elapsed().as_millis(),
                             err_str
                         );
                         last_err = err_str;

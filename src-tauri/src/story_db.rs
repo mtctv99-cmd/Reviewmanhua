@@ -77,6 +77,18 @@ impl StoryDb {
                 created_at TEXT NOT NULL
             );
         ")?;
+        for (column, definition) in [
+            ("narration_notes", "TEXT NOT NULL DEFAULT ''"),
+            ("tts_notes", "TEXT NOT NULL DEFAULT ''"),
+            ("writing_language", "TEXT NOT NULL DEFAULT 'vi'"),
+        ] {
+            let exists = conn.prepare("PRAGMA table_info(stories)")?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .any(|name| name.is_ok_and(|name| name == column));
+            if !exists {
+                conn.execute(&format!("ALTER TABLE stories ADD COLUMN {column} {definition}"), [])?;
+            }
+        }
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -116,7 +128,7 @@ impl StoryDb {
 
     pub fn get_story_profile(&self, story_id: &str) -> Result<StoryProfile> {
         let conn = self.conn.lock().unwrap();
-        conn.query_row("SELECT id, name, summary, tone, style_guide, created_at, updated_at FROM stories WHERE id = ?1", params![story_id], |row| {
+        conn.query_row("SELECT id, name, summary, tone, style_guide, created_at, updated_at, narration_notes, tts_notes, writing_language FROM stories WHERE id = ?1", params![story_id], |row| {
             Ok(StoryProfile {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -125,6 +137,11 @@ impl StoryDb {
                 style_guide: row.get(4)?,
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
+                narration_notes: row.get(7)?,
+                tts_notes: row.get(8)?,
+                writing_language: row.get(9)?,
+                vision_session_id: crate::narration_v2::engine::story_session_id(story_id, "vision"),
+                writer_session_id: crate::narration_v2::engine::story_session_id(story_id, "writer"),
             })
         }).map_err(|e| anyhow::anyhow!("Story not found: {}", e))
     }
@@ -133,6 +150,17 @@ impl StoryDb {
         let conn = self.conn.lock().unwrap();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         conn.execute("UPDATE stories SET name=?1, summary=?2, tone=?3, style_guide=?4, updated_at=?5 WHERE id=?6", params![name, summary, tone, style_guide, now, story_id])?;
+        Ok(())
+    }
+
+    pub fn patch_story_profile(&self, story_id: &str, body: &serde_json::Value) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        let changed = conn.execute(
+            "UPDATE stories SET name=COALESCE(?1,name), summary=COALESCE(?2,summary), tone=COALESCE(?3,tone), style_guide=COALESCE(?4,style_guide), narration_notes=COALESCE(?5,narration_notes), tts_notes=COALESCE(?6,tts_notes), writing_language=COALESCE(?7,writing_language), updated_at=?8 WHERE id=?9",
+            params![body["name"].as_str(), body["summary"].as_str(), body["tone"].as_str(), body["style_guide"].as_str(), body["narration_notes"].as_str(), body["tts_notes"].as_str(), body["writing_language"].as_str(), now, story_id],
+        )?;
+        anyhow::ensure!(changed == 1, "Story not found: {story_id}");
         Ok(())
     }
 
@@ -456,6 +484,11 @@ pub struct StoryProfile {
     pub summary: String,
     pub tone: String,
     pub style_guide: String,
+    pub narration_notes: String,
+    pub tts_notes: String,
+    pub writing_language: String,
+    pub vision_session_id: String,
+    pub writer_session_id: String,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -492,6 +525,42 @@ pub struct MemoryNote {
     pub tags: Vec<String>,
     pub created_at: u64,
     pub updated_at: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StoryDb;
+
+    #[test]
+    fn patch_profile_preserves_identity_and_saves_notes() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("Tên truyện").unwrap();
+        db.update_story_profile(&story.id, "Tên truyện", "Tóm tắt gốc", "neutral", "").unwrap();
+        db.patch_story_profile(&story.id, &serde_json::json!({
+            "tone": "kịch tính", "narration_notes": "Giữ tên nhân vật", "tts_notes": "Đọc chậm", "writing_language": "vi"
+        })).unwrap();
+        let profile = db.get_story_profile(&story.id).unwrap();
+        assert_eq!(profile.name, "Tên truyện");
+        assert_eq!(profile.summary, "Tóm tắt gốc");
+        assert_eq!(profile.narration_notes, "Giữ tên nhân vật");
+        assert_eq!(profile.tts_notes, "Đọc chậm");
+        assert!(profile.writer_session_id.contains("writer"));
+    }
+
+    #[test]
+    fn opens_legacy_story_database_and_adds_profile_columns() {
+        let path = std::env::temp_dir().join(format!("mk_story_migration_{}.db", uuid::Uuid::new_v4()));
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE stories (id TEXT PRIMARY KEY, name TEXT NOT NULL, summary TEXT DEFAULT '', tone TEXT DEFAULT '', style_guide TEXT DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); INSERT INTO stories (id,name,created_at,updated_at) VALUES ('old','Truyện cũ',1,1);").unwrap();
+        }
+        let db = StoryDb::new(&path).unwrap();
+        let profile = db.get_story_profile("old").unwrap();
+        assert_eq!(profile.name, "Truyện cũ");
+        assert_eq!(profile.writing_language, "vi");
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 

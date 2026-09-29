@@ -44,6 +44,8 @@ pub struct TwoCallNarrationEngine {
     cfg: NarrationEngineV2,
     providers: Vec<AiProvider>,
     health_tracker: super::router::TierHealthTracker,
+    use_sessions: bool,
+    vision_sessions: bool,
 }
 
 impl TwoCallNarrationEngine {
@@ -67,7 +69,20 @@ impl TwoCallNarrationEngine {
             cfg,
             providers,
             health_tracker: super::router::TierHealthTracker::new(),
+            use_sessions: true,
+            vision_sessions: false,
         }
+    }
+
+    /// Disable upstream conversation affinity for controlled benchmarks or stateless runs.
+    pub fn without_sessions(mut self) -> Self {
+        self.use_sessions = false;
+        self
+    }
+
+    pub fn with_vision_sessions(mut self) -> Self {
+        self.vision_sessions = true;
+        self
     }
 
     /// Chạy narration toàn bộ frames.
@@ -176,6 +191,8 @@ impl TwoCallNarrationEngine {
 
             let analyst = SceneAnalyst::new(self.client.clone(), batch_analyst_timeout);
             let narrator = BatchNarrator::new(self.client.clone(), batch_narrator_timeout);
+            let vision_session = (self.use_sessions && self.vision_sessions).then(|| story_session_id(story_id, "vision")).unwrap_or_default();
+            let writer_session = self.use_sessions.then(|| story_session_id(story_id, "writer")).unwrap_or_default();
 
             match self
                 .process_batch(
@@ -185,6 +202,8 @@ impl TwoCallNarrationEngine {
                     &batch_narrator_targets,
                     chunk,
                     story_id,
+                    &vision_session,
+                    &writer_session,
                     chapter_index,
                     ctx,
                     &prev_batch_visual,
@@ -244,6 +263,8 @@ impl TwoCallNarrationEngine {
         narrator_targets: &[TierTarget],
         batch: &[FrameRef],
         story_id: &str,
+        vision_session_id: &str,
+        writer_session_id: &str,
         chapter_index: usize,
         ctx: &StoryPromptContext,
         lookahead_events: &[String],
@@ -265,7 +286,7 @@ impl TwoCallNarrationEngine {
         let tracker_ref = &self.health_tracker;
         let analyst_out = self
             .call_with_retry("analyst", first_fid as i32, || {
-                analyst.analyze(analyst_targets, Some(tracker_ref), batch, &pack, on_fallback)
+                analyst.analyze(analyst_targets, Some(tracker_ref), batch, &pack, vision_session_id, on_fallback)
             })
             .await?;
 
@@ -284,7 +305,7 @@ impl TwoCallNarrationEngine {
         let tracker_ref = &self.health_tracker;
         let scripts = match self
             .call_with_retry("narrator", first_fid_i32, || {
-                narrator.write_batch(narrator_targets, Some(tracker_ref), &facts, &pack, &arc_guidance, lookahead_events, on_fallback)
+                narrator.write_batch(narrator_targets, Some(tracker_ref), &facts, &pack, &arc_guidance, lookahead_events, writer_session_id, on_fallback)
             })
             .await
         {
@@ -425,6 +446,15 @@ impl TwoCallNarrationEngine {
 
 fn is_cancelled(check: Option<&(dyn Fn() -> bool + Send + Sync)>) -> bool {
     check.is_some_and(|f| f())
+}
+
+pub fn story_session_id(story_id: &str, role: &str) -> String {
+    let encoded_id = story_id
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("mk-studio-narra-{role}-{encoded_id}")
 }
 
 /// Tách frame thành batch TUẦN TỰ, mỗi batch KHÔNG vượt qua gap index.

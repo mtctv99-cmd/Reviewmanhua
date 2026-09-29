@@ -154,7 +154,7 @@ impl SettingsManager {
         let hub_cloud = crate::models::AiProvider {
             id: "server_hub_cloud".to_string(),
             name: "Server Hub".to_string(),
-            base_url: "https://hub.maika.sbs/v1".to_string(),
+            base_url: "http://192.168.1.117:18080/v1".to_string(),
             api_key: "sk-sp-unlimited-master-key".to_string(),
             enabled: true,
         };
@@ -169,16 +169,32 @@ impl SettingsManager {
             modified = true;
         }
 
-        // 1. Đảm bảo server_hub_cloud luôn có mặt và đứng đầu
-        if !settings.ai.providers.iter().any(|p| p.base_url.contains("hub.maika.sbs")) {
+        // 1. Đảm bảo provider mặc định tồn tại; URL có thể là LAN của cùng gateway.
+        if !settings.ai.providers.iter().any(|p| p.id == "server_hub_cloud") {
             settings.ai.providers.insert(0, hub_cloud.clone());
             modified = true;
         }
+        for provider in &mut settings.ai.providers {
+            if provider.id == "server_hub_cloud" && provider.base_url == "https://hub.maika.sbs/v1" {
+                provider.base_url = hub_cloud.base_url.clone();
+                modified = true;
+            }
+        }
+        let mut seen_provider_ids = std::collections::HashSet::new();
+        let count_before_dedup = settings.ai.providers.len();
+        settings.ai.providers.retain(|provider| seen_provider_ids.insert(provider.id.clone()));
+        if settings.ai.providers.len() != count_before_dedup {
+            modified = true;
+        }
+        if settings.ai.base_url == "https://hub.maika.sbs/v1" {
+            settings.ai.base_url = hub_cloud.base_url.clone();
+            modified = true;
+        }
 
-        // 2. Chuyển base_url chính sang hub.maika.sbs nếu trống hoặc trỏ vào domain chết
+        // 2. Chuyển base_url chính sang gateway LAN nếu trống hoặc trỏ vào domain chết
         let is_dead_ai = settings.ai.base_url.trim().is_empty() || settings.ai.base_url.contains("gemini.maika.sbs");
         if is_dead_ai {
-            settings.ai.base_url = "https://hub.maika.sbs/v1".to_string();
+            settings.ai.base_url = "http://192.168.1.117:18080/v1".to_string();
             settings.ai.api_key = "sk-sp-unlimited-master-key".to_string();
             settings.ai.provider_name = "Server Hub".to_string();
             settings.ai.provider = "openai_compatible".to_string();
@@ -901,6 +917,25 @@ mod tests {
         assert!(settings.ai.providers.iter().any(|p| p.id == "p_9router_custom"));
         assert!(settings.ai.providers.iter().any(|p| p.id == "server_hub_cloud"));
         assert!(!settings.ai.providers.iter().any(|p| p.id == "g_dead_domain"));
+    }
+
+    #[test]
+    fn migration_keeps_lan_default_provider_without_duplicate() {
+        let mut settings = GlobalSettings::default();
+        settings.ai.providers[0].base_url = "http://192.168.1.117:18080/v1".to_string();
+        SettingsManager::migrate_to_latest_defaults(&mut settings);
+        assert_eq!(settings.ai.providers.iter().filter(|p| p.id == "server_hub_cloud").count(), 1);
+        assert_eq!(settings.ai.providers[0].base_url, "http://192.168.1.117:18080/v1");
+    }
+
+    #[test]
+    fn migration_moves_exact_old_hub_default_to_lan() {
+        let mut settings = GlobalSettings::default();
+        settings.ai.base_url = "https://hub.maika.sbs/v1".to_string();
+        settings.ai.providers[0].base_url = settings.ai.base_url.clone();
+        SettingsManager::migrate_to_latest_defaults(&mut settings);
+        assert_eq!(settings.ai.base_url, "http://192.168.1.117:18080/v1");
+        assert_eq!(settings.ai.providers[0].base_url, settings.ai.base_url);
     }
 }
 

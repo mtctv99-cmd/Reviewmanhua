@@ -90,6 +90,8 @@ export function StoryMemoryModal({
     tts_notes: string;
     forbidden_patterns: string[];
     writing_language: string;
+    vision_session_id: string;
+    writer_session_id: string;
   } | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [profileLoadedStoryId, setProfileLoadedStoryId] = useState("");
@@ -273,6 +275,8 @@ export function StoryMemoryModal({
           tts_notes: res.data.tts_notes ?? "",
           forbidden_patterns: res.data.forbidden_patterns ?? [],
           writing_language: res.data.writing_language ?? "vi",
+          vision_session_id: res.data.vision_session_id ?? "",
+          writer_session_id: res.data.writer_session_id ?? "",
         });
         setProfileLoaded(true);
         setProfileLoadedStoryId(activeStoryId);
@@ -990,6 +994,11 @@ export function StoryMemoryModal({
               <Skeleton height={200} />
             ) : (
               <div className="memory-profile-form">
+                <p className="memory-overview-text">Writer Gemini giữ phiên theo story arc. Gateway tạo phiên khi gửi yêu cầu đầu tiên; Vision gọi từng batch độc lập.</p>
+                <label className="input-label">Phiên Writer</label>
+                <input className="modern-input" readOnly value={storyProfile.writer_session_id} />
+                <label className="input-label">Phiên Vision (dự phòng)</label>
+                <input className="modern-input" readOnly value={storyProfile.vision_session_id} />
                 <label className="input-label">Tone</label>
                 <input className="modern-input" value={storyProfile.tone} onChange={(e) => setStoryProfile((p) => p ? { ...p, tone: e.target.value } : p)} />
                 <label className="input-label">Style guide</label>

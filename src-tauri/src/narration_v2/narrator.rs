@@ -14,9 +14,9 @@ pub const NARRATOR_SYSTEM_PROMPT: &str = r#"Bạn là Biên kịch recap YouTube
 Nhận dữ kiện JSON của MỘT LOẠT frame liên tiếp + Character Bible + CÂU KỂ CUỐI.
 NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả chuỗi phải liền mạch như một người kể chuyện duy nhất đang kể dồn dập.
 
-=== LUẬT SỐ 1 — GIỮ NGUYÊN 100% TEXT THOẠI TRONG TRANH & VIẾT DẪN CỰC GỌN ===
-- BẢO TOÀN TRỌN VẸN 100% CÂU CHỮ THOẠI GỐC TRONG TRANG TRUYỆN:
-  * Toàn bộ câu thoại/suy nghĩ trong mục "Thoại bắt buộc" BẮT BUỘC giữ nguyên vẹn nội dung, bọc trong dấu ngoặc kép "".
+=== LUẬT SỐ 1 — GIỮ NGUYÊN 100% TEXT TRUYỆN & VIẾT DẪN CỰC GỌN ===
+- BẢO TOÀN TRỌN VẸN 100% CHỮ TRUYỆN OCR BẮT BUỘC:
+  * Toàn bộ thoại, suy nghĩ, lời dẫn truyện và chữ hệ thống trong mục "Text truyện bắt buộc" phải xuất hiện nguyên văn, bọc trong dấu ngoặc kép "". Không diễn đạt lại, tóm tắt hay sửa từ ngữ OCR.
   * TUYỆT ĐỐI KHÔNG tự ý cắt gọt, chỉnh sửa hoặc làm mất câu thoại của nhân vật trong trang truyện.
 - LỜI DẪN VIẾT THÊM NGOÀI NGOẶC KÉP: PHẢI CỰC KỲ GỌN GÀNG, SÚC TÍCH, DỒN DẬP (TRÁNH LAN MAN):
   * Chỉ dùng 1 cụm hành động hoặc 1 câu ngắn gọn (5-12 từ) để dẫn dắt, sau đó để câu thoại tự nhiên vang lên.
@@ -37,7 +37,7 @@ NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả 
   * CẤM lạm dụng một cụm từ quá 2 lần trong cả batch; đan xen nhịp nhàng giữa câu thoại và hành động.
 
 === 3 CHẾ ĐỘ THEO FRAME ===
-1. Có thoại / suy nghĩ: Giữ nguyên vẹn 100% câu chữ thoại gốc trong "", lời dẫn nối cảnh viết cực kỳ ngắn gọn, sắc nét.
+1. Có text truyện: Giữ nguyên vẹn 100% nội dung trong "", lời dẫn nối cảnh viết cực kỳ ngắn gọn, sắc nét.
 2. Hành động / chiến đấu không thoại: 1 câu dồn dập (10-15 từ), động từ mạnh, không quá {max_chars} ký tự.
 3. Bối cảnh / system / caption không thoại: tóm gọn thành 1 câu bối cảnh mượt mà, không quá {max_chars} ký tự.
 
@@ -95,6 +95,7 @@ impl BatchNarrator {
         pack: &ContextPack,
         arc_guidance: &[String],
         lookahead_events: &[String],
+        session_id: &str,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
     ) -> Result<HashMap<usize, String>> {
         if frames.is_empty() {
@@ -105,12 +106,13 @@ impl BatchNarrator {
         let dynamic_max_tokens = (frames.len() * 1000).max(5000).min(16000) as u32;
         let batch_len = frames.len();
 
-        let (raw, _tier) = chat_complete_tiered_with_validator(
+        let (raw, tier) = chat_complete_tiered_with_validator(
             &self.client,
             targets,
             tracker,
             Duration::from_secs(super::router::DEFAULT_TIER_COOLDOWN_SECS),
             &messages,
+            Some(session_id),
             self.timeout.as_secs(),
             Some(dynamic_max_tokens),
             |raw| {
@@ -141,6 +143,8 @@ impl BatchNarrator {
             on_fallback,
         )
         .await?;
+
+        log::info!("v2.narrator.completed batch={} tier={}", frames.len(), tier);
 
         let mut scripts = parse_scripts(&raw);
         if frames.iter().any(|f| !scripts.contains_key(&f.frame_index)) {
@@ -269,25 +273,19 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
     let must = ev.must_include_lines();
     if !must.is_empty() {
         block.push_str(&format!(
-            "Thoại bắt buộc (BẮT BUỘC đưa đủ 100% {} câu vào script, đặt trong ngoặc kép \"\", CẤM bỏ sót, CẤM tóm tắt):\n",
+            "Text truyện bắt buộc (BẮT BUỘC đưa đủ 100% {} mục vào script, giữ nguyên văn trong ngoặc kép \"\", CẤM bỏ sót, CẤM tóm tắt):\n",
             must.len()
         ));
         for (i, m) in must.iter().enumerate() {
-            let tag = if m.kind == "inner_thought" { "Suy nghĩ" } else { "Thoại" };
+            let tag = match m.kind.as_str() {
+                "inner_thought" => "Suy nghĩ",
+                "narration" => "Lời dẫn truyện",
+                "system" => "Chữ hệ thống",
+                _ => "Thoại",
+            };
             let speaker = if m.speaker.is_empty() { "?" } else { &m.speaker };
             block.push_str(&format!("  {}. {tag} [{speaker}]: \"{}\"\n", i + 1, m.text));
         }
-    }
-
-    let context_texts: Vec<String> = ev
-        .ocr_typed
-        .iter()
-        .filter(|o| o.kind == "narration" || o.kind == "system")
-        .map(|o| o.text.clone())
-        .take(3)
-        .collect();
-    if !context_texts.is_empty() {
-        block.push_str(&format!("Chữ bối cảnh (tóm ý): {}\n", context_texts.join("; ")));
     }
 
     block

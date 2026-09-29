@@ -18,7 +18,7 @@ async fn test_real_project_narration_e2e() {
 
     let ai_cfg = &settings["ai"];
     let mut providers: Vec<AiProvider> = serde_json::from_value(ai_cfg["providers"].clone()).unwrap_or_default();
-    if !providers.iter().any(|p| p.base_url.contains("hub.maika.sbs") && p.enabled) {
+    if !providers.iter().any(|p| p.id == "server_hub_cloud" && p.enabled) {
         providers.insert(0, AiProvider {
             id: "server_hub_cloud".to_string(),
             name: "Server Hub".to_string(),

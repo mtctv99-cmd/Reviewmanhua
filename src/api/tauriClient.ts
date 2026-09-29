@@ -357,6 +357,11 @@ export interface StoryProfile {
   summary: string;
   tone: string;
   style_guide: string;
+  narration_notes: string;
+  tts_notes: string;
+  writing_language: string;
+  vision_session_id: string;
+  writer_session_id: string;
   created_at: number;
   updated_at: number;
 }

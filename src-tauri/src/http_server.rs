@@ -824,11 +824,7 @@ async fn get_story_profile(State(state): State<Arc<HttpState>>, AxPath(story_id)
 }
 
 async fn update_story_profile(State(state): State<Arc<HttpState>>, AxPath(story_id): AxPath<String>, Json(body): Json<Value>) -> Json<ApiResponse<bool>> {
-    let name = body["name"].as_str().unwrap_or("");
-    let summary = body["summary"].as_str().unwrap_or("");
-    let tone = body["tone"].as_str().unwrap_or("neutral");
-    let style_guide = body["style_guide"].as_str().unwrap_or("");
-    match state.story_db.update_story_profile(&story_id, name, summary, tone, style_guide) {
+    match state.story_db.patch_story_profile(&story_id, &body) {
         Ok(_) => Json(ApiResponse::success(true)),
         Err(e) => Json(ApiResponse::error(&e.to_string())),
     }

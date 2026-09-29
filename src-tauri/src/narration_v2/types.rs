@@ -14,15 +14,15 @@ pub struct OcrItem {
     pub translated_vi: String,
 }
 
-/// Thoại/suy nghĩ bắt buộc phải xuất hiện nguyên văn trong script.
+/// Chữ truyện OCR bắt buộc phải xuất hiện nguyên văn trong script.
 #[derive(Debug, Clone)]
 pub struct MustIncludeLine {
     pub speaker: String,
     pub text: String,
-    pub kind: String, // "dialogue" | "inner_thought"
+    pub kind: String, // dialogue | inner_thought | narration | system
 }
 
-pub const INCLUDE_OCR_KINDS: &[&str] = &["dialogue", "inner_thought"];
+pub const INCLUDE_OCR_KINDS: &[&str] = &["dialogue", "inner_thought", "narration", "system"];
 
 impl OcrItem {
     pub fn is_must_include(&self) -> bool {
@@ -91,7 +91,7 @@ impl FrameEvidence {
             if !item.is_must_include() {
                 continue;
             }
-            let text = item.preferred_text().trim().to_string();
+            let text = super::gate::strip_citation_markers(item.preferred_text()).trim().to_string();
             if text.is_empty() || is_pure_interjection_or_punctuation(&text) {
                 continue;
             }

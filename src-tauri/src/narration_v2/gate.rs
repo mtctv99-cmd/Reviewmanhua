@@ -31,16 +31,28 @@ pub fn apply_gate(
             warnings.push(format!("frame {fid}: script rỗng, dựng fallback từ facts"));
         }
 
-        // Thoại bắt buộc thiếu (fuzzy) → ghi warning thay vì nối chuỗi thô thiển làm què câu văn
+        // Restore OCR verbatim after sanitizer: OCR text is source material, not generated prose.
         let must = ev.must_include_lines();
+        for line in &must {
+            if !text.contains(&line.text) {
+                let exact = format!("\"{}\"", line.text);
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&exact);
+                warnings.push(format!("frame {fid}: OCR {} được khôi phục nguyên văn", line.kind));
+            }
+        }
+
+        // Chữ truyện bắt buộc thiếu → warning; OCR text không được paraphrase.
         let missing: Vec<&str> = must
             .iter()
             .map(|m| m.text.as_str())
-            .filter(|t| !dialogue_present(&text, t))
+            .filter(|t| !text.contains(*t))
             .collect();
         if !missing.is_empty() {
             warnings.push(format!(
-                "frame {fid}: thiếu hoặc biến thể {} câu thoại ({})",
+                "frame {fid}: thiếu hoặc đã sửa nguyên văn {} mục text truyện ({})",
                 missing.len(),
                 missing.join("; ")
             ));
@@ -122,7 +134,7 @@ pub fn sanitize(text: &str) -> String {
         return String::new();
     }
 
-    let mut result = text.to_string();
+    let mut result = strip_citation_markers(text);
 
     // Lớp 1: scrub chữ CJK/Cyrillic
     if has_foreign_script(&result) {
@@ -157,6 +169,13 @@ pub fn sanitize(text: &str) -> String {
     collapse_whitespace(&result)
 }
 
+pub fn strip_citation_markers(text: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\[cite:\s*\d+(?:\s*,\s*\d+)*\]").unwrap())
+        .replace_all(text, "")
+        .into_owned()
+}
+
 fn strip_garbage_quotes(text: &str) -> String {
     static RE_QUOTES: OnceLock<Regex> = OnceLock::new();
     let re = RE_QUOTES.get_or_init(|| Regex::new(r#""([^"]*)""#).unwrap());
@@ -179,7 +198,9 @@ fn rebuild_from_facts(ev: &FrameEvidence) -> String {
         .map(|m| {
             let speaker = m.speaker.trim();
             if !speaker.is_empty() && speaker != "unknown_speaker" && speaker != "?" {
-                if m.kind == "inner_thought" {
+                if m.kind == "narration" || m.kind == "system" {
+                    format!("\"{}\"", m.text)
+                } else if m.kind == "inner_thought" {
                     format!("{speaker} thầm nghĩ: \"{}\"", m.text)
                 } else {
                     format!("{speaker} nói: \"{}\"", m.text)
@@ -405,5 +426,37 @@ mod tests {
         scripts.insert(0, "Hắn gằn giọng với ánh mắt đầy căm phẫn và sát khí ngút trời: \"Đứng lại!\"".to_string());
         let (_, warnings) = apply_gate(&scripts, std::slice::from_ref(&ev), "", 10);
         assert!(warnings.iter().any(|w| w.contains("vượt")), "lời dẫn dài phải warning: {warnings:?}");
+    }
+
+    #[test]
+    fn gate_restores_narration_and_system_ocr_verbatim() {
+        use super::super::types::{FrameEvidence, OcrItem};
+        let ev = FrameEvidence {
+            frame_index: 21,
+            ocr_typed: vec![
+                OcrItem { text: "Mọi người đều gọi ông ta là lão ma".into(), translated_vi: "Mọi người đều gọi ông ta là lão ma".into(), kind: "narration".into(), speaker_id: "narrator".into() },
+                OcrItem { text: "Cảnh báo: phong ấn đã vỡ".into(), translated_vi: "Cảnh báo: phong ấn đã vỡ".into(), kind: "system".into(), speaker_id: "system".into() },
+            ],
+            ..Default::default()
+        };
+        let scripts = HashMap::from([(21, "Ông ta sống có nhân tính hơn phần đông tu sĩ.".to_string())]);
+        let (out, warnings) = apply_gate(&scripts, &[ev], "", 200);
+        let text = out.get(&21).unwrap();
+        assert!(text.contains("\"Mọi người đều gọi ông ta là lão ma\""));
+        assert!(text.contains("\"Cảnh báo: phong ấn đã vỡ\""));
+        assert!(warnings.iter().any(|w| w.contains("được khôi phục nguyên văn")));
+    }
+
+    #[test]
+    fn gate_removes_citation_marker_without_dropping_story_text() {
+        use super::super::types::{FrameEvidence, OcrItem};
+        let ev = FrameEvidence {
+            frame_index: 37,
+            ocr_typed: vec![OcrItem { text: "Ta cần biết sự thật[cite: 2].".into(), translated_vi: "".into(), kind: "dialogue".into(), speaker_id: "hero".into() }],
+            ..Default::default()
+        };
+        let scripts = HashMap::from([(37, "Hắn hỏi: \"Ta cần biết sự thật[cite: 2].\"".to_string())]);
+        let (out, _) = apply_gate(&scripts, &[ev], "", 200);
+        assert_eq!(out[&37], "Hắn hỏi: \"Ta cần biết sự thật.\"");
     }
 }

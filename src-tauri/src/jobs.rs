@@ -92,6 +92,10 @@ impl JobManager {
                 }
                 tone = profile.tone.clone();
                 style_guide = profile.style_guide.clone();
+                if !profile.narration_notes.trim().is_empty() {
+                    if !style_guide.is_empty() { style_guide.push('\n'); }
+                    style_guide.push_str(profile.narration_notes.trim());
+                }
             }
             if story_ctx.characters.is_empty() {
                 if let Ok(chars) = db.list_characters(sid) {

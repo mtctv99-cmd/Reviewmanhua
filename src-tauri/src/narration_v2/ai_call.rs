@@ -149,6 +149,7 @@ pub async fn chat_single(
     api_key: &str,
     model: &str,
     messages: &[ChatMessage],
+    session_id: Option<&str>,
     timeout: Duration,
     max_tokens: Option<u32>,
 ) -> Result<String> {
@@ -156,7 +157,7 @@ pub async fn chat_single(
         || base_url.contains("gemini.maika.sbs")
         || (base_url.contains("api.openai.com") && api_key.trim().is_empty())
     {
-        "https://hub.maika.sbs/v1"
+        "http://192.168.1.117:18080/v1"
     } else {
         base_url.trim()
     };
@@ -167,7 +168,7 @@ pub async fn chat_single(
         format!("{}/chat/completions", clean_base.trim_end_matches('/'))
     };
 
-    let effective_key = if api_key.trim().is_empty() && url.contains("hub.maika.sbs") {
+    let effective_key = if api_key.trim().is_empty() && (url.contains("hub.maika.sbs") || url.contains("192.168.1.117:18080")) {
         "sk-sp-unlimited-master-key"
     } else {
         api_key.trim()
@@ -198,6 +199,9 @@ pub async fn chat_single(
             .json(b);
         if !effective_key.is_empty() {
             req = req.header("Authorization", format!("Bearer {}", effective_key));
+        }
+        if let Some(session_id) = session_id.filter(|id| !id.is_empty()) {
+            req = req.header("X-Session-ID", session_id);
         }
         req
     };

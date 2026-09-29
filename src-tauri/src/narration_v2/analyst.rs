@@ -34,14 +34,14 @@ NHIỆM VỤ DUY NHẤT: xuất JSON thuần gồm dữ kiện khách quan từn
      - Kẻ địch / vây hãm: "đối phương", "kẻ truy sát", "đám tu sĩ", "tên cầm đầu", "kẻ địch", "đám người".
      - Tông môn / giao tiếp: "sư huynh", "sư đệ", "đệ tử", "trưởng lão", "đồng môn".
      - Cá nhân chưa rõ tên: Nam -> "hắn", "kẻ kia", "thanh niên", "tiểu tử"; Nữ -> "nàng", "thiếu nữ"; Cao nhân -> "vị tiền bối", "lão giả". CẤM gọi bừa nhân vật nam là "nàng"!
-4. ocr: Trích xuất ĐẦY ĐỦ 100% MỌI BONG BÓNG THOẠI VÀ SUY NGHĨ trên trang tranh — TUYỆT ĐỐI KHÔNG ĐƯỢC BỎ SÓT BẤT KỲ BONG BÓNG NÀO, dù là câu ngắn, câu hỏi, lời đáp hay tiếng quát.
+4. ocr: Trích xuất ĐẦY ĐỦ 100% MỌI CHỮ THUỘC NỘI DUNG TRUYỆN: bong bóng thoại/suy nghĩ, ô dẫn truyện, caption và bảng hệ thống. Không được bỏ sót.
    Quét kỹ toàn bộ ảnh từ trên xuống dưới theo thứ tự đọc tranh của từng ô. Mỗi mục:
    {translated_vi: DỊCH THẲNG SANG TIẾNG VIỆT ĐẦY ĐỦ, CHUẨN XÁC, TỰ NHIÊN (KHÔNG cần chép lại chữ Hán/Trung để tối ưu tốc độ),
     type: dialogue|inner_thought|narration|system|sound_effect|irrelevant,
     speaker_id: tên nhân vật Bible hoặc person_X hoặc narrator/system}
    - dialogue: GÁN CHO TẤT CẢ các bong bóng lời nói của nhân vật (kể cả câu ngắn 1-2 từ, lời quát, thầm thì, hỏi đáp, thốt lên). Dịch chuẩn nghĩa, đầy đủ câu chữ, soi kỹ đuôi bóng thoại để xác định CHÍNH XÁC người nói (CẤM gán nhầm thoại của địch cho main hoặc giữa các nhân vật với nhau!).
    - inner_thought: GÁN CHO TẤT CẢ các bong bóng suy nghĩ/độc thoại nội tâm (hình đám mây hoặc viền nét đứt).
-   - narration/system: GÁN CHO ô chữ dẫn truyện, bảng hệ thống, khung trạng thái.
+   - narration/system: GÁN CHO ô chữ dẫn truyện, caption, bảng hệ thống, khung trạng thái. Giữ nguyên toàn bộ câu chữ tiếng Việt sẵn có; nếu chữ gốc là ngôn ngữ khác, dịch đầy đủ sang tiếng Việt.
    - sound_effect: CHỈ dành cho chữ tượng thanh vẽ tay ngoài trời/hiệu ứng đòn đánh (ầm, rầm, keng, vút...).
    - irrelevant: CHỈ dành cho watermark, số trang, link web, tên nhóm dịch.
    * NGUYÊN TẮC BẮT BUỘC: Đã là bong bóng chữ (speech bubble) thì 100% PHẢI LÀ dialogue hoặc inner_thought, TUYỆT ĐỐI CẤM gán sang sound_effect hay irrelevant làm mất thoại!
@@ -136,6 +136,7 @@ impl SceneAnalyst {
         tracker: Option<&super::router::TierHealthTracker>,
         frames: &[FrameRef],
         pack: &ContextPack,
+        session_id: &str,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
     ) -> Result<AnalystOutput> {
         if frames.is_empty() {
@@ -163,7 +164,7 @@ impl SceneAnalyst {
             log::warn!("v2.analyst: Tất cả các model cấu hình cho Analyst đều là text-only. Tự động fallback sang server_hub_cloud/gemini-3.8-flash (Vision)");
             vision_targets.push(TierTarget {
                 label: "server_hub_cloud/gemini-3.8-flash".to_string(),
-                base_url: "https://hub.maika.sbs/v1".to_string(),
+                base_url: "http://192.168.1.117:18080/v1".to_string(),
                 api_key: "sk-sp-unlimited-master-key".to_string(),
                 model: "gemini-3.8-flash".to_string(),
             });
@@ -173,12 +174,13 @@ impl SceneAnalyst {
         let dynamic_max_tokens = (frames.len() * 1200).max(6000).min(16000) as u32;
         let batch_len = frames.len();
 
-        let (raw_text, _tier) = chat_complete_tiered_with_validator(
+        let (raw_text, tier) = chat_complete_tiered_with_validator(
             &self.client,
             &vision_targets,
             tracker,
             Duration::from_secs(super::router::DEFAULT_TIER_COOLDOWN_SECS),
             &messages,
+            Some(session_id),
             self.timeout.as_secs(),
             Some(dynamic_max_tokens),
             |raw| {
@@ -213,6 +215,8 @@ impl SceneAnalyst {
             on_fallback,
         )
         .await?;
+
+        info!("v2.analyst.completed batch={} tier={}", frames.len(), tier);
 
         Ok(self.parse_response(&raw_text, frames))
     }

@@ -722,9 +722,8 @@ impl JobManager {
             return Err(anyhow::anyhow!(msg));
         }
 
-        // Khởi động renderer sớm: chỉ cần 3 scene liên tiếp đã đủ tạo chunk đầu.
-        // Các scene còn lại vẫn được giữ đúng thứ tự trong pending.
-        const CHUNK_SIZE: usize = 3;
+        // Fixed chunk boundaries let resume reuse the same completed frame groups.
+        const CHUNK_SIZE: usize = 10;
         let effective_fps = if profile.draft_mode {
             15
         } else if profile.output.fps > 0 {
@@ -822,9 +821,7 @@ impl JobManager {
         // Dữ liệu: (frame_idx, Scene)
         let (narration_tx, mut narration_rx) = tokio::sync::mpsc::channel::<(usize, Scene)>(total_scenes + 10);
 
-        // Hàng đợi Dynamic Chunking:
-        // Chunk 1 đẩy ngay khi đủ 20 frames đầu tiên.
-        // Từ Chunk 2 trở đi, TTS dồn vào buffer, Renderer rảnh lúc nào hốt sạch bấy nhiêu để render tiếp.
+        // Hàng đợi chunk theo thứ tự frame; chỉ chunk cuối có thể ngắn hơn CHUNK_SIZE.
         let dynamic_queue: Arc<Mutex<VecDeque<Scene>>> = Arc::new(Mutex::new(VecDeque::new()));
         let dynamic_notify = Arc::new(Notify::new());
         let tts_done_signal = Arc::new(AtomicBool::new(false));
@@ -1454,8 +1451,7 @@ impl JobManager {
             tokio::spawn(async move {
                 let mut rendered_chunks: Vec<(usize, PathBuf)> = Vec::new();
                 let mut current_chunk_idx = 0usize;
-                const MAX_CHUNK_FRAMES: usize = 30;
-                const MIN_CHUNK_FRAMES: usize = 10;
+                const MAX_CHUNK_FRAMES: usize = CHUNK_SIZE;
                 // Tự tính mức song song theo số logical CPU và encoder thực tế.
                 // Raw RGB + bicubic vẫn ăn CPU, nên không đẩy vô hạn FFmpeg vào GPU:
                 // HW encoder: tối đa 3 job; CPU encoder: tối đa 4 job.
@@ -1496,17 +1492,8 @@ impl JobManager {
                         } else {
                             let q_len = q.len();
                             let is_tts_done = tts_done_signal.load(Ordering::SeqCst);
-                            let is_first_chunk = current_chunk_idx == 0;
-                            // Pacing thông minh:
-                            // 1. Rút khi đủ tối thiểu MIN_CHUNK_FRAMES (hoặc MAX)
-                            // 2. Hoặc xả vét khi TTS đã hoàn tất toàn bộ truyện
-                            // 3. Hoặc chunk đầu tiên để người dùng thấy video chạy sớm (>= CHUNK_SIZE)
-                            // 4. Hoặc toàn bộ workers rảnh và queue có >= 5 scenes
-                            let should_drain = q_len >= MAX_CHUNK_FRAMES
-                                || (q_len >= MIN_CHUNK_FRAMES)
-                                || is_tts_done
-                                || (is_first_chunk && q_len >= CHUNK_SIZE)
-                                || (join_set.is_empty() && q_len >= 5);
+                            // Fixed boundaries make chunk_N always represent the same frames on resume.
+                            let should_drain = q_len >= CHUNK_SIZE || is_tts_done;
 
                             if should_drain && q_len > 0 {
                                 let count = q_len.min(MAX_CHUNK_FRAMES);
@@ -1648,19 +1635,30 @@ impl JobManager {
                     }
 
                     // Chờ 1 chunk hoàn tất
-                    if let Some(res) = join_set.join_next().await {
-                        match res {
-                            Ok(Ok((chunk_idx, chunk_mp4, chunk_len, _, _))) => {
-                                last_progress_at = std::time::Instant::now();
-                                let cur_rnd = rnd_ctr.fetch_add(chunk_len, Ordering::SeqCst) + chunk_len;
-                                rendered_chunks.push((chunk_idx, chunk_mp4));
-                                emit_progress(
-                                    "render_segments",
-                                    format!("Đang dựng video phân đoạn (chunk {} — {}/{} frames)", chunk_idx + 1, cur_rnd, total_scenes),
-                                );
+                    tokio::select! {
+                        res = join_set.join_next() => {
+                            match res {
+                                Some(Ok(Ok((chunk_idx, chunk_mp4, chunk_len, _, _)))) => {
+                                    last_progress_at = std::time::Instant::now();
+                                    let cur_rnd = rnd_ctr.fetch_add(chunk_len, Ordering::SeqCst) + chunk_len;
+                                    rendered_chunks.push((chunk_idx, chunk_mp4));
+                                    emit_progress(
+                                        "render_segments",
+                                        format!("Đang dựng video phân đoạn (chunk {} — {}/{} frames)", chunk_idx + 1, cur_rnd, total_scenes),
+                                    );
+                                }
+                                Some(Ok(Err(e))) => return Err(e),
+                                Some(Err(e)) => return Err(anyhow::anyhow!("Join chunk task lỗi: {:?}", e)),
+                                None => {}
                             }
-                            Ok(Err(e)) => return Err(e),
-                            Err(e) => return Err(anyhow::anyhow!("Join chunk task lỗi: {:?}", e)),
+                        }
+                        _ = tokio::time::sleep(tokio::time::Duration::from_secs(30)) => {
+                            const WATCHDOG_SECS: u64 = 600;
+                            if last_progress_at.elapsed().as_secs() >= WATCHDOG_SECS {
+                                return Err(anyhow::anyhow!(
+                                    "Render kẹt: 10 phút không có chunk hoàn tất. Kiểm tra FFmpeg hoặc tài nguyên máy."
+                                ));
+                            }
                         }
                     }
                 }

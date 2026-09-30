@@ -538,11 +538,22 @@ impl ImageWorkflowService {
 
         let mut row_means = Vec::with_capacity(h as usize);
         for y in 0..h {
-            let mut sum: u64 = 0;
+            let mut histogram = [0u32; 256];
             for x in 0..w {
-                sum += img.get_pixel(x, y)[0] as u64;
+                histogram[img.get_pixel(x, y)[0] as usize] += 1;
             }
-            row_means.push((sum as f32) / (w as f32));
+            // 0.5th percentile rejects thin text/credit strokes while tolerating isolated noise.
+            let rank = (w as usize / 200).max(1);
+            let mut count = 0usize;
+            let mut percentile = 0usize;
+            for (value, frequency) in histogram.iter().enumerate() {
+                count += *frequency as usize;
+                if count >= rank {
+                    percentile = value;
+                    break;
+                }
+            }
+            row_means.push(percentile as f32);
         }
         Some(row_means)
     }
@@ -647,6 +658,8 @@ impl ImageWorkflowService {
         const MIN_GAP_ROWS: usize = 10;
         const LIGHT_GAP_THRESHOLD: f32 = 248.0;
         const DARK_GAP_THRESHOLD: f32 = 18.0;
+        const MIN_SECTION_ROWS: usize = 200;
+        const MIN_GAP_COVERAGE: f32 = 0.98;
 
         let avg = row_means.iter().sum::<f32>() / row_means.len() as f32;
         log::info!(
@@ -676,7 +689,12 @@ impl ImageWorkflowService {
             let end = y_light.saturating_sub(1);
             let run_len = end.saturating_sub(start) + 1;
 
-            if run_len >= MIN_GAP_ROWS {
+            let gap_coverage = row_means[start..=end]
+                .iter()
+                .filter(|&&v| v >= LIGHT_GAP_THRESHOLD)
+                .count() as f32
+                / run_len as f32;
+            if run_len >= MIN_GAP_ROWS && gap_coverage >= MIN_GAP_COVERAGE {
                 let e_start = Self::get_exact_edge(row_means, start, -1, false);
                 let e_end = Self::get_exact_edge(row_means, end, 1, false);
 
@@ -717,7 +735,12 @@ impl ImageWorkflowService {
             let end = y_dark.saturating_sub(1);
             let run_len = end.saturating_sub(start) + 1;
 
-            if run_len >= MIN_GAP_ROWS {
+            let gap_coverage = row_means[start..=end]
+                .iter()
+                .filter(|&&v| v <= DARK_GAP_THRESHOLD)
+                .count() as f32
+                / run_len as f32;
+            if run_len >= MIN_GAP_ROWS && gap_coverage >= MIN_GAP_COVERAGE {
                 let e_start = Self::get_exact_edge(row_means, start, -1, true);
                 let e_end = Self::get_exact_edge(row_means, end, 1, true);
 
@@ -743,6 +766,17 @@ impl ImageWorkflowService {
 
         all_cuts.sort();
         all_cuts.dedup();
+        // ponytail: 200px minimum fragment to avoid credit/bubble slivers; tune per image dimensions if needed.
+        if height >= MIN_SECTION_ROWS * 2 && height > 1200 {
+            // A narrow blank strip bounded by two cuts is usually a text/credit line, not a panel gutter.
+            let rejected: std::collections::HashSet<usize> = all_excluded
+                .iter()
+                .filter(|&&(start, end)| end.saturating_sub(start) < MIN_SECTION_ROWS)
+                .flat_map(|&(start, end)| [start, end])
+                .collect();
+            all_cuts.retain(|cut| !rejected.contains(cut));
+            all_excluded.retain(|&(start, end)| !rejected.contains(&start) && !rejected.contains(&end));
+        }
         all_excluded.sort_by_key(|&(s, e)| (s, e));
         all_excluded.dedup();
         (all_cuts, all_excluded)
@@ -1047,6 +1081,24 @@ impl ImageWorkflowService {
             })
             .collect();
 
+        for task in &tasks {
+            for band in &task.intersecting_bands {
+                let image = loaded_images.get(&band.path).ok_or_else(|| {
+                    anyhow!("Không thể lưu khúc {} vì ảnh nguồn {:?} không đọc được.", task.index, band.path)
+                })?;
+                if image.height() != band.height || image.width() != band.width {
+                    anyhow::bail!(
+                        "Kích thước ảnh nguồn {:?} không khớp session (session {}x{}, file {}x{}). Tải lại ảnh rồi thử lại.",
+                        band.path,
+                        band.width,
+                        band.height,
+                        image.width(),
+                        image.height()
+                    );
+                }
+            }
+        }
+
         // 2. Cắt & Encode JPEG song song đa luồng bằng Rayon cực nhanh (Zero-copy row slices + BufWriter)
         let results: Result<Vec<Option<CroppedFrame>>> = tasks
             .into_par_iter()
@@ -1148,11 +1200,7 @@ impl ImageWorkflowService {
                                 }
                             }
                         } else {
-                            log::warn!(
-                                "[MK STUDIO CROP] ⚠️ Band ảnh {:?} không nạp được cho frame ghép {}, vùng này sẽ bị trắng!",
-                                band.path,
-                                task.index
-                            );
+                            unreachable!("Crop source was validated before writing frames");
                         }
                     }
 

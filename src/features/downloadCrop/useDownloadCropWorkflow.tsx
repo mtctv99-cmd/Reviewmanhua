@@ -87,29 +87,21 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
   }, [lastDownloadSessionId]);
 
   useEffect(() => {
-    if (lastDownloadSessionId) {
-      return;
-    }
+    if (lastDownloadSessionId) return;
 
-    async function fetchLastSession() {
+    let cancelled = false;
+    async function restoreLastSession() {
       try {
         const response = await fetchJson<ApiResponse<CropSessionSummary[]>>("/workflows/download-crop/sessions");
-        if (!response.ok || response.data.length === 0) {
-          return;
-        }
-        // Tim session gan nhat co anh da tai
-        const validSession = response.data.find(
-          (s: any) => (s.downloaded_count > 0 || (s.downloaded_files && s.downloaded_files.length > 0)),
-        );
-        if (validSession) {
-          setLastDownloadSessionId(validSession.session_id);
-        }
+        const session = response.data.find((item) => item.downloaded_count > 0);
+        if (!cancelled && session) setLastDownloadSessionId(session.session_id);
       } catch {
         /* ignore */
       }
     }
 
-    void fetchLastSession();
+    void restoreLastSession();
+    return () => { cancelled = true; };
   }, [lastDownloadSessionId]);
 
   useEffect(() => {

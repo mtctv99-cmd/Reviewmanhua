@@ -536,24 +536,12 @@ impl ImageWorkflowService {
             return None;
         }
 
+        let raw = img.as_raw();
+        let width = w as usize;
         let mut row_means = Vec::with_capacity(h as usize);
-        for y in 0..h {
-            let mut histogram = [0u32; 256];
-            for x in 0..w {
-                histogram[img.get_pixel(x, y)[0] as usize] += 1;
-            }
-            // 0.5th percentile rejects thin text/credit strokes while tolerating isolated noise.
-            let rank = (w as usize / 200).max(1);
-            let mut count = 0usize;
-            let mut percentile = 0usize;
-            for (value, frequency) in histogram.iter().enumerate() {
-                count += *frequency as usize;
-                if count >= rank {
-                    percentile = value;
-                    break;
-                }
-            }
-            row_means.push(percentile as f32);
+        for row in raw.chunks_exact(width) {
+            let sum: u64 = row.iter().map(|&px| px as u64).sum();
+            row_means.push(sum as f32 / width as f32);
         }
         Some(row_means)
     }
@@ -655,9 +643,9 @@ impl ImageWorkflowService {
             return (Vec::new(), Vec::new());
         }
 
-        const MIN_GAP_ROWS: usize = 10;
-        const LIGHT_GAP_THRESHOLD: f32 = 248.0;
-        const DARK_GAP_THRESHOLD: f32 = 18.0;
+        const MIN_GAP_ROWS: usize = 40;
+        const LIGHT_GAP_THRESHOLD: f32 = 254.0;
+        const DARK_GAP_THRESHOLD: f32 = 14.0;
         const MIN_GAP_COVERAGE: f32 = 0.98;
 
         let avg = row_means.iter().sum::<f32>() / row_means.len() as f32;
@@ -671,7 +659,7 @@ impl ImageWorkflowService {
         let mut all_cuts = Vec::new();
         let mut all_excluded = Vec::new();
 
-        // 1. Quét rãnh sáng (Light gaps >= 248.0, min 10px)
+        // 1. Quét rãnh sáng (Light gaps >= 254.0, min 40px)
         let mut is_gap_light: Vec<bool> = row_means.iter().map(|&rm| rm >= LIGHT_GAP_THRESHOLD).collect();
         Self::bridge_small_holes(row_means, &mut is_gap_light, 50, false);
 
@@ -717,7 +705,7 @@ impl ImageWorkflowService {
             }
         }
 
-        // 2. Quét rãnh tối (Dark gaps <= 18.0, min 10px)
+        // 2. Quét rãnh tối (Dark gaps <= 14.0, min 40px)
         let mut is_gap_dark: Vec<bool> = row_means.iter().map(|&rm| rm <= DARK_GAP_THRESHOLD).collect();
         Self::bridge_small_holes(row_means, &mut is_gap_dark, 50, true);
 
@@ -777,6 +765,34 @@ impl ImageWorkflowService {
         Self::compute_heuristic_cuts_with_progress(files, stitched_height, None)
     }
 
+    fn choose_cut_near_content(row_means: &[f32], start: usize, end: usize) -> usize {
+        if end <= start || end > row_means.len() {
+            return start;
+        }
+
+        const CONTEXT_ROWS: usize = 64;
+        let is_dark_gutter =
+            (row_means[start..end].iter().sum::<f32>() / (end - start) as f32) < 127.0;
+        let content_score = |rows: &[f32]| {
+            rows.iter()
+                .map(|&value| if is_dark_gutter { value } else { 255.0 - value })
+                .sum::<f32>()
+        };
+
+        let before_start = start.saturating_sub(CONTEXT_ROWS);
+        let after_end = end.saturating_add(CONTEXT_ROWS).min(row_means.len());
+        let before_score = content_score(&row_means[before_start..start]);
+        let after_score = content_score(&row_means[end..after_end]);
+
+        if before_score > after_score * 1.15 {
+            start
+        } else if after_score > before_score * 1.15 {
+            end
+        } else {
+            start + (end - start) / 2
+        }
+    }
+
     /// Giống compute_heuristic_cuts nhưng báo tiến độ từng file (để emit SSE) và decode đa luồng bằng Rayon.
     pub fn compute_heuristic_cuts_with_progress(
         files: &[DownloadCropFile],
@@ -818,42 +834,27 @@ impl ImageWorkflowService {
         }
 
         let total_h = all_row_means.len();
-        let (cuts, excluded) = Self::find_whitespace_cut_ys(&all_row_means, total_h);
+        let (_, gaps) = Self::find_whitespace_cut_ys(&all_row_means, total_h);
+        let merged_gaps = Self::merge_excluded_ranges(gaps, 30);
 
-        // Gộp các khoảng trắng chết kề/gần nhau (khoảng cách <= 30px)
-        let raw_excl_count = excluded.len();
-        let merged_excl = Self::merge_excluded_ranges(excluded, 30);
-        if merged_excl.len() < raw_excl_count {
-            log::info!(
-                "[Heuristic] Gộp {} khoảng trắng chết gần nhau → còn {} vùng",
-                raw_excl_count,
-                merged_excl.len()
-            );
-        }
-        let kept_cuts: Vec<usize> = cuts
+        // Place the cut near the content-rich edge of a gutter, such as dialogue text.
+        // Never auto-exclude the span: brightness alone cannot safely reject story content.
+        let final_cuts: Vec<f64> = merged_gaps
             .into_iter()
-            .filter(|&cut| !merged_excl.iter().any(|&(s, e)| cut > s && cut < e))
+            .map(|(start, end)| Self::choose_cut_near_content(&all_row_means, start, end) as f64)
             .collect();
-
-        let final_cuts: Vec<f64> = kept_cuts.into_iter().map(|c| c as f64).collect();
         let final_confs: Vec<f64> = vec![0.98; final_cuts.len()];
         let final_reasons: Vec<String> = vec!["Đường phân khung tự động".to_string(); final_cuts.len()];
 
-        let resp_excl: Vec<Value> = merged_excl
-            .into_iter()
-            .map(|(s, e)| serde_json::json!({ "start": s, "end": e }))
-            .collect();
-
         // Log chẩn đoán: tổng kết lần suggest này
         log::info!(
-            "[Heuristic] Kết quả: {} dao, {} vùng loại (files={} stitched_height={})",
+            "[Heuristic] Kết quả: {} dao, 0 vùng tự loại (files={} stitched_height={})",
             final_cuts.len(),
-            resp_excl.len(),
             files.len(),
             total_h
         );
 
-        (final_cuts, final_confs, final_reasons, resp_excl)
+        (final_cuts, final_confs, final_reasons, Vec::new())
     }
 
     /// Gộp các khoảng [start, end] kề nhau hoặc chênh nhau <= `tol` px thành một.
@@ -1804,6 +1805,48 @@ mod tests {
         assert_eq!(cuts.len(), confs.len());
         assert_eq!(cuts.len(), reasons.len());
     }
+
+    #[test]
+    fn heuristic_uses_one_center_cut_without_auto_excluding_gutter() {
+        let temp = std::env::temp_dir().join(format!("mk-crop-heuristic-{}.png", std::process::id()));
+        let mut image = image::GrayImage::new(40, 400);
+        for y in 0..400 {
+            let value = if (120..240).contains(&y) { 255 } else { 120 };
+            for x in 0..40 {
+                image.put_pixel(x, y, image::Luma([value]));
+            }
+        }
+        image.save(&temp).unwrap();
+        let files = vec![DownloadCropFile {
+            index: 0,
+            name: "test.png".to_string(),
+            path: temp.to_string_lossy().into_owned(),
+            asset_url: String::new(),
+            width: 40,
+            height: 400,
+        }];
+
+        let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 400);
+        let _ = std::fs::remove_file(temp);
+        assert_eq!(cuts, vec![179.0]);
+        assert!(excluded.is_empty());
+    }
+
+    #[test]
+    fn heuristic_moves_cut_toward_content_near_gutter() {
+        let mut row_means = vec![255.0; 300];
+        for y in 200..264 {
+            row_means[y] = if y % 4 == 0 { 220.0 } else { 250.0 };
+        }
+        assert_eq!(ImageWorkflowService::choose_cut_near_content(&row_means, 100, 200), 200);
+
+        row_means.fill(255.0);
+        for y in 36..100 {
+            row_means[y] = if y % 4 == 0 { 220.0 } else { 250.0 };
+        }
+        assert_eq!(ImageWorkflowService::choose_cut_near_content(&row_means, 100, 200), 100);
+    }
+
     #[test]
     fn test_merge_excluded_ranges_and_interior_cuts() {
         // Hai khoảng kề nhau (chênh 2px <= tol 6) gộp thành một
@@ -1846,14 +1889,14 @@ mod tests {
         let mut row_means = Vec::new();
         // 0..100: nội dung (độ sáng 120.0)
         row_means.extend(vec![120.0f32; 100]);
-        // 100..115: rãnh trắng 15px (250.0 >= 248.0)
-        row_means.extend(vec![250.0f32; 15]);
-        // 115..250: nội dung (120.0)
-        row_means.extend(vec![120.0f32; 135]);
-        // 250..270: rãnh tối 20px (5.0 <= 18.0)
-        row_means.extend(vec![5.0f32; 20]);
-        // 270..400: nội dung (120.0)
-        row_means.extend(vec![120.0f32; 130]);
+        // 100..200: rãnh trắng đủ rộng
+        row_means.extend(vec![255.0f32; 100]);
+        // 200..300: nội dung (120.0)
+        row_means.extend(vec![120.0f32; 100]);
+        // 300..400: rãnh tối đủ rộng
+        row_means.extend(vec![5.0f32; 100]);
+        // 400..500: nội dung (120.0)
+        row_means.extend(vec![120.0f32; 100]);
 
         let h = row_means.len();
         let (cuts, excluded) = ImageWorkflowService::find_whitespace_cut_ys(&row_means, h);
@@ -1862,13 +1905,13 @@ mod tests {
         assert_eq!(excluded.len(), 2);
         assert_eq!(cuts.len(), 4);
 
-        // Rãnh 1 là rãnh sáng quanh Y=100..114, dịch dao vào trong rãnh chết
-        assert_eq!(cuts[0], 101);
-        assert_eq!(cuts[1], 113);
+        // Rãnh sáng Y=100..199, dịch dao vào trong rãnh chết
+        assert_eq!(cuts[0], 108);
+        assert_eq!(cuts[1], 191);
 
-        // Rãnh 2 là rãnh tối quanh Y=250..269, dịch dao vào trong rãnh chết 3px
-        assert_eq!(cuts[2], 253);
-        assert_eq!(cuts[3], 266);
+        // Rãnh tối Y=300..399, dịch dao vào trong rãnh chết
+        assert_eq!(cuts[2], 308);
+        assert_eq!(cuts[3], 391);
     }
 }
 

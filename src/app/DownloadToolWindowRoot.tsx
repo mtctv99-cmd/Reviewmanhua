@@ -36,7 +36,9 @@ export function DownloadToolWindowRoot({ launchOrigin }: DownloadToolWindowRootP
       launchOrigin={launchOrigin}
       onClose={handleCloseWindow}
       onDownloadComplete={(sessionId) => {
-        void desktop?.notifyMainWindow({ type: "session-registered", sessionId });
+        if (launchOrigin === "editor") {
+          void desktop?.notifyMainWindow({ type: "download-completed", sessionId });
+        }
       }}
       onChooseCrop={async (sessionId) => {
         void desktop?.openCropToolWindow({ sessionId, launchOrigin });

@@ -1,6 +1,6 @@
 [package]
 name = "mk-studio-v2"
-version = "2.0.10"
+version = "2.0.11"
 description = "MK Studio v2 High-Performance Video Rendering Engine"
 authors = ["MK Studio"]
 edition = "2021"

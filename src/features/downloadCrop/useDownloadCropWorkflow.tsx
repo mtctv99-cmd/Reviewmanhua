@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 
 import { fetchJson, getDesktopBridge } from "../../api/client";
+import type { ApiResponse } from "../../api/types";
 import { showToast } from "../../components/ui";
 import { createLogger } from "../../lib/logger";
 import { SessionManager } from "../../services/SessionManager";
@@ -17,11 +18,9 @@ const CropModal = lazy(() =>
   import("../cropEditor/CropModal").then((m) => ({ default: m.CropModal }))
 );
 import type {
-  CropSessionSummary,
   DownloadCropLaunchOrigin,
   DownloadCropSession,
 } from "./downloadCropShared";
-import type { ApiResponse } from "../../api/types";
 
 const logger = createLogger("DownloadCropWorkflow");
 
@@ -70,6 +69,16 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
     setLastDownloadSessionId(null);
   }, []);
 
+  const linkSessionToCurrentProject = useCallback(async (sessionId: string, saveDir?: string | null) => {
+    await fetchJson<ApiResponse<DownloadCropSession>>(
+      `/workflows/download-crop/${sessionId}/project-link`,
+      {
+        method: "POST",
+        body: JSON.stringify({ save_dir: saveDir ?? null }),
+      },
+    );
+  }, []);
+
   useEffect(() => {
     SessionManager.cleanupOldSessions();
   }, []);
@@ -84,24 +93,6 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
     } catch {
       /* ignore quota / private mode */
     }
-  }, [lastDownloadSessionId]);
-
-  useEffect(() => {
-    if (lastDownloadSessionId) return;
-
-    let cancelled = false;
-    async function restoreLastSession() {
-      try {
-        const response = await fetchJson<ApiResponse<CropSessionSummary[]>>("/workflows/download-crop/sessions");
-        const session = response.data.find((item) => item.downloaded_count > 0);
-        if (!cancelled && session) setLastDownloadSessionId(session.session_id);
-      } catch {
-        /* ignore */
-      }
-    }
-
-    void restoreLastSession();
-    return () => { cancelled = true; };
   }, [lastDownloadSessionId]);
 
   useEffect(() => {
@@ -153,6 +144,11 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
             setLastDownloadSessionId(payload.sessionId);
           }
           break;
+        case "download-completed":
+          if (payload.sessionId && toolOrigin === "editor") {
+            void linkSessionToCurrentProject(payload.sessionId).catch(() => undefined);
+          }
+          break;
       }
     })
       .then((fn) => {
@@ -172,7 +168,7 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
       window.removeEventListener("mk-studio-workflow-finished", onWorkflow);
       window.removeEventListener("mk-studio-session-registered", onSession);
     };
-  }, [clearWorkflowSession, onOpenEditor, onProjectChanged]);
+  }, [clearWorkflowSession, linkSessionToCurrentProject, onOpenEditor, onProjectChanged, toolOrigin]);
 
   const openCropToolWindow = useCallback(async (origin: DownloadCropLaunchOrigin, sessionId: string | null) => {
     const desktop = getDesktopBridge();
@@ -202,16 +198,6 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
       {
         method: "POST",
         body: JSON.stringify({ save_dir: saveDir }),
-      },
-    );
-  }, []);
-
-  const linkSessionToCurrentProject = useCallback(async (sessionId: string, saveDir?: string | null) => {
-    await fetchJson<ApiResponse<DownloadCropSession>>(
-      `/workflows/download-crop/${sessionId}/project-link`,
-      {
-        method: "POST",
-        body: JSON.stringify({ save_dir: saveDir ?? null }),
       },
     );
   }, []);
@@ -333,7 +319,6 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
 
   const handleDownloadComplete = useCallback(
     (sessionId: string) => {
-      setLastDownloadSessionId(sessionId);
       if (toolOrigin === "editor") {
         void linkSessionToCurrentProject(sessionId).catch(() => undefined);
       }

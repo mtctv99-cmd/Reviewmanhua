@@ -270,9 +270,9 @@ export function autoExcludeShortSections(
   const sortedCuts = normalizeCuts(cutsList || [], stitchedHeight);
   const points = [0, ...sortedCuts, stitchedHeight];
 
-  // Nếu minHeight == 0: lọc bỏ các range tự loại ngắn < 200px, nhưng giữ nguyên các vùng loại thủ công/vùng chết lớn
+  // Threshold 0 disables size-based auto exclusion and keeps existing manual/AI exclusions intact.
   const baseRanges = minHeight === 0
-    ? (existingRanges || []).filter((r) => (r.end - r.start) >= 200)
+    ? (existingRanges || [])
     : (existingRanges || []);
   const newRanges: { start: number; end: number }[] = [...baseRanges];
 

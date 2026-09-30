@@ -317,13 +317,13 @@ export function CropModal({
 
   const [shortSectionThreshold, setShortSectionThreshold] = useState<number>(() => {
     try {
-      const saved = localStorage.getItem("mk_crop_short_threshold");
+      const saved = localStorage.getItem("mk_crop_short_threshold_v2");
       if (saved !== null) {
         const val = Number(saved);
         if (!Number.isNaN(val) && val >= 0) return Math.min(3000, val);
       }
     } catch {}
-    return 200;
+    return 0;
   });
 
   const shortSectionThresholdRef = useRef(shortSectionThreshold);
@@ -338,7 +338,7 @@ export function CropModal({
     setShortSectionThreshold(clamped);
     shortSectionThresholdRef.current = clamped;
     try {
-      localStorage.setItem('mk_crop_short_threshold', String(clamped));
+      localStorage.setItem('mk_crop_short_threshold_v2', String(clamped));
     } catch {}
     handleApplyThresholdRef.current(clamped);
   }, []);
@@ -2318,7 +2318,7 @@ export function CropModal({
     setShortSectionThreshold(clamped);
     shortSectionThresholdRef.current = clamped;
     try {
-      localStorage.setItem('mk_crop_short_threshold', String(clamped));
+      localStorage.setItem('mk_crop_short_threshold_v2', String(clamped));
     } catch {}
 
     const h = session.stitched_height;

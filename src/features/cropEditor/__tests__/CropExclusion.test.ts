@@ -62,10 +62,11 @@ describe("Crop Section Exclusion & Threshold", () => {
 
   it("autoExcludeShortSections with threshold 0 excludes no sections", () => {
     const cuts = [500, 1500, 2000, 2800];
-    const { cuts: finalCuts, ranges } = autoExcludeShortSections(cuts, [], 3000, 0);
+    const existing = [{ start: 0, end: 120 }, { start: 1500, end: 2200 }];
+    const { cuts: finalCuts, ranges } = autoExcludeShortSections(cuts, existing, 3000, 0);
 
     expect(finalCuts).toEqual([500, 1500, 2000, 2800]);
-    expect(ranges).toEqual([]);
+    expect(ranges).toEqual(existing);
   });
 
   it("allows un-excluding an individual section by splitting an existing range", () => {

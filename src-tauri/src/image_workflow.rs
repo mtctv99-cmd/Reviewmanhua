@@ -658,7 +658,6 @@ impl ImageWorkflowService {
         const MIN_GAP_ROWS: usize = 10;
         const LIGHT_GAP_THRESHOLD: f32 = 248.0;
         const DARK_GAP_THRESHOLD: f32 = 18.0;
-        const MIN_SECTION_ROWS: usize = 200;
         const MIN_GAP_COVERAGE: f32 = 0.98;
 
         let avg = row_means.iter().sum::<f32>() / row_means.len() as f32;
@@ -766,17 +765,6 @@ impl ImageWorkflowService {
 
         all_cuts.sort();
         all_cuts.dedup();
-        // ponytail: 200px minimum fragment to avoid credit/bubble slivers; tune per image dimensions if needed.
-        if height >= MIN_SECTION_ROWS * 2 && height > 1200 {
-            // A narrow blank strip bounded by two cuts is usually a text/credit line, not a panel gutter.
-            let rejected: std::collections::HashSet<usize> = all_excluded
-                .iter()
-                .filter(|&&(start, end)| end.saturating_sub(start) < MIN_SECTION_ROWS)
-                .flat_map(|&(start, end)| [start, end])
-                .collect();
-            all_cuts.retain(|cut| !rejected.contains(cut));
-            all_excluded.retain(|&(start, end)| !rejected.contains(&start) && !rejected.contains(&end));
-        }
         all_excluded.sort_by_key(|&(s, e)| (s, e));
         all_excluded.dedup();
         (all_cuts, all_excluded)

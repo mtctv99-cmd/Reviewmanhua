@@ -1221,7 +1221,29 @@ async fn serve_asset(
 
 async fn list_workflow_sessions(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<Vec<Value>>> {
     let sessions = state.image_service.list_sessions().await;
-    let list = sessions.into_iter().map(|s| serde_json::to_value(s).unwrap_or_default()).collect();
+    let list = sessions.into_iter().filter_map(|s| {
+        let first_image = s.downloaded_files.first()?;
+        let folder = s.source_dir.as_deref().filter(|path| !path.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| std::path::Path::new(&first_image.path).parent()
+                .map(|path| path.to_string_lossy().to_string()))
+            .unwrap_or_else(|| s.download_dir.clone());
+        let name = std::path::Path::new(&folder).file_name()
+            .map(|part| part.to_string_lossy().to_string())
+            .filter(|part| !part.is_empty())
+            .unwrap_or_else(|| folder.clone());
+        Some(serde_json::json!({
+            "session_id": s.session_id,
+            "name": name,
+            "source_dir": folder,
+            "status": s.status,
+            "downloaded_count": s.downloaded_files.len(),
+            "cropped_count": s.cropped_count,
+            "updated_at": s.updated_at,
+            "missing": !std::path::Path::new(&first_image.path).is_file(),
+            "has_crop_draft": s.crop_draft.is_some(),
+        }))
+    }).take(30).collect();
     Json(ApiResponse::success(list))
 }
 

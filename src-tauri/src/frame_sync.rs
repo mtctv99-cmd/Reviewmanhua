@@ -59,7 +59,7 @@ impl FrameSync {
 
     pub fn render_profile_hash(profile: &RenderProfile) -> String {
         let mut hasher = DefaultHasher::new();
-        "v4_chunk_all_in_one".hash(&mut hasher);
+        "v5_chunk_aac_editlist".hash(&mut hasher);
         serde_json::to_string(profile)
             .unwrap_or_default()
             .hash(&mut hasher);
@@ -93,7 +93,7 @@ impl FrameSync {
         render_hash: &str,
     ) -> String {
         let mut hasher = DefaultHasher::new();
-        "v4_single_pass_chunk_all_effects".hash(&mut hasher);
+        "v5_single_pass_chunk_aac_editlist".hash(&mut hasher);
         for h in frame_hashes {
             h.hash(&mut hasher);
         }

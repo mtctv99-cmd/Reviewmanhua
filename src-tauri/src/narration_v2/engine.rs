@@ -130,9 +130,9 @@ impl TwoCallNarrationEngine {
         let chunks: Vec<Vec<FrameRef>> = contiguous_chunks(frames, self.cfg.batch_size)
             .map(|c| c.to_vec())
             .collect();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(3);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(5);
         // Bound completed + in-flight lookahead, including an unusually slow first batch.
-        let window = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
+        let window = std::sync::Arc::new(tokio::sync::Semaphore::new(10));
         let producer = async {
             let mut analyses = stream::iter(chunks.clone().into_iter().enumerate())
                 .map(|(index, batch)| {
@@ -187,7 +187,7 @@ impl TwoCallNarrationEngine {
                         (index, output, permit)
                     }
                 })
-                .buffer_unordered(3);
+                .buffer_unordered(5);
             loop {
                 tokio::select! {
                     _ = tx.closed() => break,
@@ -744,8 +744,8 @@ mod tests {
         .unwrap()
         .unwrap();
         let s = observed.lock().unwrap();
-        assert_eq!(s.peak, 3);
-        assert!(s.first_writer_ready > 1 && s.first_writer_ready <= 6);
+        assert_eq!(s.peak, 5);
+        assert!(s.first_writer_ready > 1 && s.first_writer_ready <= 10);
         assert_eq!(s.written, (0..12).collect::<Vec<_>>());
         assert_ne!(s.finished, (0..12).collect::<Vec<_>>());
         assert_eq!(

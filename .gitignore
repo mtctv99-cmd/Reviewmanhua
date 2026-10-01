@@ -25,6 +25,12 @@ src-tauri/gen/schemas/
 
 # Temp files & caches
 .tmp.*
+.tmp_*
+.ua/
+.understand-anything/
+.playwright-mcp/
+benchmark_*.json
+benchmark_*.txt
 nul
 output_temp/
 test_output/

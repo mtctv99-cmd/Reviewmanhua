@@ -14,6 +14,8 @@ pub struct VideoStreamMeta {
     pub height: u32,
     pub pix_fmt: String,
     pub fps: String,
+    pub time_base: String,
+    pub has_b_frames: u32,
 }
 
 impl VideoStreamMeta {
@@ -213,6 +215,9 @@ impl FfmpegLocator {
         if a.codec != b.codec || a.width != b.width || a.height != b.height {
             return false;
         }
+        if a.time_base.is_empty() || a.time_base != b.time_base || a.has_b_frames != b.has_b_frames {
+            return false;
+        }
         let pix_ok = a.pix_fmt == b.pix_fmt || (Self::is_yuv420(&a.pix_fmt) && Self::is_yuv420(&b.pix_fmt));
         if !pix_ok {
             return false;
@@ -256,6 +261,8 @@ impl FfmpegLocator {
                 height,
                 pix_fmt,
                 fps,
+                time_base: String::new(),
+                has_b_frames: 0,
             });
         let a = Self::probe_audio_stream_meta(&ffprobe_bin, path)
             .or_else(|| Self::probe_audio_stream_meta(ffmpeg_bin, path))
@@ -437,7 +444,7 @@ impl FfmpegLocator {
         let output = process_util::std_cmd(ffprobe_bin)
             .args([
                 "-v", "error",
-                "-show_entries", "stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,r_frame_rate,sample_rate,channels",
+                "-show_entries", "stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,r_frame_rate,time_base,has_b_frames,sample_rate,channels",
                 "-of", "json",
                 path.to_str().unwrap_or_default(),
             ])
@@ -476,6 +483,10 @@ impl FfmpegLocator {
                             height: h as u32,
                             pix_fmt,
                             fps,
+                            time_base: stream.get("time_base").and_then(|v| v.as_str())
+                                .unwrap_or("").to_string(),
+                            has_b_frames: stream.get("has_b_frames").and_then(|v| v.as_u64())
+                                .unwrap_or(0) as u32,
                         });
                     }
                 }
@@ -658,6 +669,8 @@ mod tests {
             height: 720,
             pix_fmt: "yuv420p".to_string(),
             fps: "25/1".to_string(),
+            time_base: "1/12800".to_string(),
+            has_b_frames: 0,
         };
         let b = VideoStreamMeta {
             codec: "h264".to_string(),
@@ -665,6 +678,8 @@ mod tests {
             height: 720,
             pix_fmt: "nv12".to_string(), // nv12 and yuv420p are stream copy compatible
             fps: "25/1".to_string(),
+            time_base: "1/12800".to_string(),
+            has_b_frames: 0,
         };
         assert!(a.is_compatible_with(&b));
 
@@ -675,7 +690,15 @@ mod tests {
             height: 720,
             pix_fmt: "yuv420p".to_string(),
             fps: "30/1".to_string(),
+            time_base: "1/15360".to_string(),
+            has_b_frames: 0,
         };
         assert!(!a.is_compatible_with(&c));
+        let mut different_clock = b.clone();
+        different_clock.time_base = "1/90000".to_string();
+        assert!(!a.is_compatible_with(&different_clock));
+        let mut reordered = b.clone();
+        reordered.has_b_frames = 2;
+        assert!(!a.is_compatible_with(&reordered));
     }
 }

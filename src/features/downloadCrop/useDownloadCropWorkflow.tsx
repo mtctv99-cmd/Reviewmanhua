@@ -18,6 +18,7 @@ const CropModal = lazy(() =>
   import("../cropEditor/CropModal").then((m) => ({ default: m.CropModal }))
 );
 import type {
+  CropSessionSummary,
   DownloadCropLaunchOrigin,
   DownloadCropSession,
 } from "./downloadCropShared";
@@ -26,7 +27,7 @@ const logger = createLogger("DownloadCropWorkflow");
 
 type ToolModalState =
   | { kind: "download" }
-  | { kind: "crop_resume_choice"; sessionId: string }
+  | { kind: "crop_resume_choice" }
   | { kind: "crop_import_folder" }
   | { kind: "crop"; sessionId: string | null };
 
@@ -64,6 +65,22 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
   const [importFolderBusy, setImportFolderBusy] = useState(false);
   const [importFolderError, setImportFolderError] = useState<string | null>(null);
   const [resumeBusy, setResumeBusy] = useState(false);
+  const [recentSessions, setRecentSessions] = useState<CropSessionSummary[]>([]);
+  const [recentLoading, setRecentLoading] = useState(false);
+  const [recentError, setRecentError] = useState("");
+
+  const loadRecentSessions = useCallback(async () => {
+    setRecentLoading(true);
+    setRecentError("");
+    try {
+      const response = await fetchJson<ApiResponse<CropSessionSummary[]>>("/workflows/download-crop/sessions");
+      setRecentSessions(response.data);
+    } catch (reason) {
+      setRecentError(reason instanceof Error ? reason.message : "Không tải được các phiên gần đây.");
+    } finally {
+      setRecentLoading(false);
+    }
+  }, []);
 
   const clearWorkflowSession = useCallback(() => {
     setLastDownloadSessionId(null);
@@ -269,16 +286,14 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
     }
   }, [openCropToolWindow, toolOrigin]);
 
-      const openCrop = useCallback(
+  const openCrop = useCallback(
     (origin: DownloadCropLaunchOrigin) => {
       setToolOrigin(origin);
-      if (lastDownloadSessionId) {
-        setToolModal({ kind: "crop_resume_choice", sessionId: lastDownloadSessionId });
-        return;
-      }
-      setToolModal({ kind: "crop_import_folder" });
+      setRecentSessions([]);
+      setToolModal({ kind: "crop_resume_choice" });
+      void loadRecentSessions();
     },
-    [lastDownloadSessionId],
+    [loadRecentSessions],
   );
 
   const closeToolModal = useCallback(() => {
@@ -301,6 +316,7 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
         }
         setToolModal(null);
         await openCropToolWindow(toolOrigin, sessionId);
+        setLastDownloadSessionId(sessionId);
       } catch (reason) {
         showToast.error(
           reason instanceof Error ? reason.message : "Không mở được phiên cắt.",
@@ -366,9 +382,14 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
       <>
         {toolModal.kind === "crop_resume_choice" ? (
           <CropResumeChoiceModal
-            onResume={() => {
+            sessions={recentSessions}
+            loading={recentLoading}
+            errorMessage={recentError}
+            busy={resumeBusy}
+            onRetry={() => void loadRecentSessions()}
+            onResume={(sessionId) => {
               if (resumeBusy) return;
-              void handleResumeSession(toolModal.sessionId);
+              void handleResumeSession(sessionId);
             }}
             onNewSession={handleNewCropSession}
             onCancel={closeToolModal}
@@ -426,16 +447,19 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
     importFolderBusy,
     importFolderError,
     modalPortalHost,
+    loadRecentSessions,
     onOpenEditor,
     onProjectChanged,
     resumeBusy,
+    recentError,
+    recentLoading,
+    recentSessions,
     runImportFolderThenOpenCropWindow,
     toolModal,
     toolOrigin,
   ]);
 
   return {
-    hasCropSession: Boolean(lastDownloadSessionId),
     openDownload,
     openCrop,
     modalLayer,

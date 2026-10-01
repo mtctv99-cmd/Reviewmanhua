@@ -34,7 +34,6 @@ type StartScreenProps = {
   onOpenCrop: () => void;
   onOpenMemory?: () => void;
   onOpenMergeVideos?: () => void;
-  hasCropSession: boolean;
 };
 
 const START_SCREEN_FETCH_RETRY_MS = 600;
@@ -135,7 +134,6 @@ export function StartScreenPage({
   onOpenDownload,
   onOpenCrop,
   onOpenMergeVideos,
-  hasCropSession,
 }: Omit<StartScreenProps, "onOpenMemory"> & { onOpenMemory?: () => void }) {
   const [bootstrapProgress, setBootstrapProgress] = useState({ step: "Đang kết nối backend…", pct: 0 });
   const [recentProjects, setRecentProjects] = useState<RecentProject[]>([]);
@@ -551,11 +549,11 @@ export function StartScreenPage({
                     .filter((tool) => tool.id !== "tts" && tool.id !== "ai-settings")
                     .map((tool) => (
                     <div
-                      className={`tool-row-start ui-surface-row ${isWorkflowTool(tool.id) ? "is-actionable ui-focus-ring" : ""}${tool.id === "crop-images" && !hasCropSession ? " tool-row-needs-prep" : ""}`}
+                      className={`tool-row-start ui-surface-row ${isWorkflowTool(tool.id) ? "is-actionable ui-focus-ring" : ""}`}
                       key={tool.id}
                       title={
-                        tool.id === "crop-images" && !hasCropSession
-                          ? "Chưa có ảnh đã tải. Hãy dùng Tải ảnh trước"
+                        tool.id === "crop-images"
+                          ? "Mở phiên cắt gần đây hoặc tạo phiên mới"
                           : !isWorkflowTool(tool.id)
                             ? "Công cụ này chưa được triển khai"
                             : undefined

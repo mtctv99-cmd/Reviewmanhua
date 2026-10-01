@@ -946,7 +946,7 @@ impl RenderEngine {
             "-ac",
             "2",
             "-use_editlist",
-            "0",
+            "1",
             out_chunk_mp4.to_str().unwrap(),
         ]);
 
@@ -1425,7 +1425,7 @@ impl RenderEngine {
                 "48000",
                 "-shortest",
                 "-use_editlist",
-                "0",
+                "1",
                 "-movflags",
                 "+faststart",
                 output_path.to_str().unwrap(),
@@ -2018,8 +2018,15 @@ impl RenderEngine {
         let ffmpeg_bin_resolved = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
         let work_dir = final_mp4.parent().unwrap_or(Path::new("."));
 
-        // 1. Pass 1: Ghép trực tiếp siêu tốc 100% stream-copy (-c copy) ngay lập tức
-        // Các chunk do app render đều đồng nhất -> ghép tức thì trong vài giây, bỏ qua 154 ffprobe lặp.
+        // Probe một lần trước khi copy: intro/outro có thể khác chuẩn hoặc thiếu audio.
+        let metas = segments.iter()
+            .map(|p| crate::ffmpeg_locator::FfmpegLocator::probe_media_meta(&ffmpeg_bin_resolved, p))
+            .collect::<Vec<_>>();
+        if metas.iter().any(|m| m.video.is_none()) {
+            return Err(anyhow!("Không đọc được thông số video của đoạn cần ghép"));
+        }
+
+        // 1. Chỉ stream-copy trực tiếp khi các stream tương thích.
         let list_file_name = format!("concat_list_{}.txt", uuid::Uuid::new_v4().simple());
         let list_file = work_dir.join(&list_file_name);
         let mut content = String::new();
@@ -2027,7 +2034,8 @@ impl RenderEngine {
             let p_str = p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
             content.push_str(&format!("file '{}'\n", p_str));
         }
-        if std::fs::write(&list_file, &content).is_ok() {
+        if crate::ffmpeg_locator::FfmpegLocator::can_stream_copy_concat_with_metas(&metas)
+            && std::fs::write(&list_file, &content).is_ok() {
             let status = process_util::std_cmd(&ffmpeg_bin_resolved)
                 .args([
                     "-y",
@@ -2040,10 +2048,13 @@ impl RenderEngine {
                     "0",
                     "-i",
                     list_file.to_str().unwrap(),
-                    "-c",
+                    "-c:v",
                     "copy",
+                    // AAC priming ở mỗi chunk chồng DTS; chỉ encode lại audio.
+                    "-c:a", "aac", "-b:a", "192k",
+                    "-af", "aresample=async=1:first_pts=0",
                     "-use_editlist",
-                    "0",
+                    "1",
                     "-movflags",
                     "+faststart",
                     final_mp4.to_str().unwrap(),
@@ -2056,7 +2067,7 @@ impl RenderEngine {
                 if st.success() {
                     if let Ok(meta) = std::fs::metadata(final_mp4) {
                         if meta.len() > 10240 {
-                            log::info!("Pass 1: Ghép video trực tiếp 100% stream-copy (-c copy) thành công!");
+                            log::info!("Pass 1: Ghép bằng copy video và đồng bộ audio thành công!");
                             return Ok(());
                         }
                     }
@@ -2065,17 +2076,10 @@ impl RenderEngine {
             log::warn!("Pass 1 copy trực tiếp không khớp — chuyển sang probe chi tiết để chuẩn hóa...");
         }
 
-        // Chỉ khi Pass 1 thất bại mới probe chi tiết
-        let probe_started = std::time::Instant::now();
-        let metas = segments.iter()
-            .map(|p| crate::ffmpeg_locator::FfmpegLocator::probe_media_meta(&ffmpeg_bin_resolved, p))
-            .collect::<Vec<_>>();
-        log::info!("concat: probe {} segments mất {:?}", segments.len(), probe_started.elapsed());
-
-        // 2. Pass 2: Chuẩn hóa chọn lọc các file lệch (Outliers) về định dạng áp đảo rồi ghép siêu tốc -c copy
+        // 2. Chuẩn hóa đoạn lệch, sau đó copy video và đồng bộ audio.
         match self.try_smart_normalize_and_concat(segments, &metas, &ffmpeg_bin_resolved, final_mp4) {
             Ok(true) => {
-                log::info!("Pass 2: Ghép siêu tốc (-c copy sau chuẩn hóa chọn lọc) thành công!");
+                log::info!("Pass 2: Chuẩn hóa chọn lọc và ghép copy video thành công!");
                 return Ok(());
             }
             Ok(false) => {
@@ -2136,7 +2140,9 @@ impl RenderEngine {
         }
 
         // Chọn cụm chiếm đa số (dominant cluster)
-        clusters.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+        clusters.sort_by(|a, b| b.1.len().cmp(&a.1.len())
+            .then_with(|| (b.0.width as u64 * b.0.height as u64)
+                .cmp(&(a.0.width as u64 * a.0.height as u64))));
         let (dominant_video, dominant_indices) = &clusters[0];
         let dominant_count = dominant_indices.len();
 
@@ -2148,7 +2154,11 @@ impl RenderEngine {
         }
 
         // Xác định thông số audio mục tiêu (nếu có clip có audio)
-        let dominant_audio = metas.iter().filter_map(|m| m.audio.as_ref()).next();
+        let dominant_audio = dominant_indices.iter().filter_map(|&i| metas[i].audio.as_ref())
+            .max_by_key(|audio| dominant_indices.iter().filter(|&&i| {
+                metas[i].audio.as_ref().is_some_and(|a| a.is_compatible_with(audio))
+            }).count())
+            .or_else(|| metas.iter().filter_map(|m| m.audio.as_ref()).next());
         let target_sample_rate = dominant_audio.map(|a| a.sample_rate).unwrap_or(48000);
         let target_channels = dominant_audio.map(|a| a.channels).unwrap_or(2);
 
@@ -2158,6 +2168,9 @@ impl RenderEngine {
             .unwrap_or(25.0)
             .round() as u32;
         let target_fps = if (15..=60).contains(&target_fps) { target_fps } else { 25 };
+        let target_timescale = dominant_video.time_base.strip_prefix("1/")
+            .and_then(|v| v.parse::<u32>().ok()).filter(|&v| v > 0)
+            .unwrap_or(target_fps * 512).to_string();
 
         log::info!(
             "Phát hiện dominant profile: {}x{} @ {}fps, {}/{} segments tương thích. Chuẩn hóa {} segments lệch...",
@@ -2171,6 +2184,7 @@ impl RenderEngine {
 
         let encoder = crate::ffmpeg_locator::FfmpegLocator::detect_best_encoder(ffmpeg_bin, "auto");
         let enc_args = Self::build_encoder_args(&encoder, &crate::models::RenderProfile::default(), &[]);
+        let target_b_frames = if dominant_video.has_b_frames == 0 { "0" } else { "2" };
 
         for (idx, seg) in segments.iter().enumerate() {
             let meta = &metas[idx];
@@ -2204,6 +2218,7 @@ impl RenderEngine {
                         "-ar", &target_sample_rate.to_string(),
                         "-ac", &target_channels.to_string(),
                         "-shortest",
+                        "-video_track_timescale", &target_timescale,
                         "-movflags", "+faststart",
                         norm_path.to_str().unwrap(),
                     ]);
@@ -2216,11 +2231,14 @@ impl RenderEngine {
                         "-b:a", "192k",
                         "-ar", &target_sample_rate.to_string(),
                         "-ac", &target_channels.to_string(),
+                        "-video_track_timescale", &target_timescale,
                         "-movflags", "+faststart",
                         norm_path.to_str().unwrap(),
                     ]);
                 } else {
-                    cmd.args(["-map", "0:v:0", "-c:v", "copy", "-an", "-movflags", "+faststart", norm_path.to_str().unwrap()]);
+                    cmd.args(["-map", "0:v:0", "-c:v", "copy", "-an",
+                        "-video_track_timescale", &target_timescale,
+                        "-movflags", "+faststart", norm_path.to_str().unwrap()]);
                 }
 
                 let out = cmd.stdin(Stdio::null()).output();
@@ -2276,7 +2294,8 @@ impl RenderEngine {
                     cmd.args(["-map", "0:v:0", "-an"]);
                 }
 
-                cmd.args(["-movflags", "+faststart", norm_path.to_str().unwrap()]);
+                cmd.args(["-bf", target_b_frames, "-video_track_timescale", &target_timescale,
+                    "-movflags", "+faststart", norm_path.to_str().unwrap()]);
                 let out = cmd.stdin(Stdio::null()).output();
                 let success = match out {
                     Ok(ref o) if o.status.success() => true,
@@ -2316,7 +2335,8 @@ impl RenderEngine {
                             } else {
                                 cmd_cpu.args(["-map", "0:v:0", "-an"]);
                             }
-                            cmd_cpu.args(["-movflags", "+faststart", norm_path.to_str().unwrap()]);
+                            cmd_cpu.args(["-bf", target_b_frames, "-video_track_timescale", &target_timescale,
+                                "-movflags", "+faststart", norm_path.to_str().unwrap()]);
                             cmd_cpu.stdin(Stdio::null()).output().map_or(false, |o| o.status.success())
                         } else {
                             false
@@ -2334,7 +2354,7 @@ impl RenderEngine {
             }
         }
 
-        // Toàn bộ normalized_segments giờ đã 100% đồng nhất -> Ghép siêu nhanh -c copy!
+        // Copy hình đã cùng chuẩn; encode audio một lần để bỏ DTS chồng do AAC priming.
         let list_file_name = format!("concat_norm_list_{}.txt", norm_session_id);
         let list_file = work_dir.join(list_file_name);
         let mut content = String::new();
@@ -2356,10 +2376,12 @@ impl RenderEngine {
                 "0",
                 "-i",
                 list_file.to_str().unwrap(),
-                "-c",
+                "-c:v",
                 "copy",
+                "-c:a", "aac", "-b:a", "192k",
+                "-af", "aresample=async=1:first_pts=0",
                 "-use_editlist",
-                "0",
+                "1",
                 "-movflags",
                 "+faststart",
                 final_mp4.to_str().unwrap(),
@@ -2420,8 +2442,10 @@ impl RenderEngine {
                         .args([
                             "-y", "-nostdin", "-fflags", "+genpts", "-f", "concat", "-safe", "0",
                             "-i", sub_list_file.to_str().unwrap(),
-                            "-c", "copy",
-                            "-use_editlist", "0",
+                            "-c:v", "copy",
+                            "-c:a", "aac", "-b:a", "192k",
+                            "-af", "aresample=async=1:first_pts=0",
+                            "-use_editlist", "1",
                             "-movflags", "+faststart",
                             sub_out_file.to_str().unwrap(),
                         ])
@@ -2582,7 +2606,7 @@ impl RenderEngine {
             "-fps_mode",
             "cfr",
             "-use_editlist",
-            "0",
+            "1",
             "-movflags",
             "+faststart",
             final_mp4.to_str().unwrap(),
@@ -2620,7 +2644,7 @@ impl RenderEngine {
                 "-fps_mode",
                 "cfr",
                 "-use_editlist",
-                "0",
+                "1",
                 "-movflags",
                 "+faststart",
                 final_mp4.to_str().unwrap(),

@@ -98,14 +98,12 @@ export type CropSessionSummary = {
   session_id: string;
   name: string;
   source_dir: string;
-  save_dir: string;
   status: string;
   downloaded_count: number;
   cropped_count: number;
-  created_at?: string | null;
-  updated_at?: string | null;
-  missing?: boolean;
-  has_crop_draft?: boolean;
+  updated_at: number;
+  missing: boolean;
+  has_crop_draft: boolean;
 };
 
 export type FinalizeMode =

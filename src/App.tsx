@@ -29,7 +29,7 @@ export default function App() {
     }
   }, []);
 
-  const { hasCropSession, openDownload, openCrop, modalLayer } = useDownloadCropWorkflow({
+  const { openDownload, openCrop, modalLayer } = useDownloadCropWorkflow({
     onOpenEditor: () => setView("editor"),
     onProjectChanged: () => setEditorRefreshToken((value) => value + 1),
   });
@@ -45,7 +45,6 @@ export default function App() {
               onOpenDownload={() => openDownload("start_screen")}
               onOpenCrop={() => openCrop("start_screen")}
               onOpenMergeVideos={handleOpenMergeVideos}
-              hasCropSession={hasCropSession}
             />
           ) : null}
           {view === "editor" ? (

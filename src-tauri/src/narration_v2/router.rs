@@ -248,6 +248,9 @@ where
     anyhow::ensure!(!targets.is_empty(), "Không có tầng AI nào được cấu hình");
 
     let timeout = Duration::from_secs(timeout_secs);
+    // Bound the whole stage, including all tiers/retries, before Render's 10-minute watchdog.
+    let stage_deadline = tokio::time::Instant::now()
+        + Duration::from_secs(timeout_secs.saturating_mul(2).saturating_add(RETRY_DELAY_SECS).clamp(1, 240));
     let mut last_err = String::new();
     const MAX_TIER_CYCLES: usize = 3;
 
@@ -258,7 +261,9 @@ where
                 "v2.router: Tất cả các tầng đều lỗi ở vòng {}/{}. Tạm ngưng {}s trước khi thử lại toàn bộ danh sách tầng...",
                 cycle - 1, MAX_TIER_CYCLES, cycle_delay
             );
-            tokio::time::sleep(Duration::from_secs(cycle_delay)).await;
+            tokio::time::sleep_until(stage_deadline.min(
+                tokio::time::Instant::now() + Duration::from_secs(cycle_delay)
+            )).await;
         }
 
         let ordered_targets: Vec<&TierTarget> = match tracker {
@@ -274,10 +279,16 @@ where
                     if skip_next_attempt {
                         break;
                     }
-                    tokio::time::sleep(Duration::from_secs(RETRY_DELAY_SECS)).await;
+                    tokio::time::sleep_until(stage_deadline.min(
+                        tokio::time::Instant::now() + Duration::from_secs(RETRY_DELAY_SECS)
+                    )).await;
                 }
 
                 let call_started = Instant::now();
+                let remaining = stage_deadline.saturating_duration_since(tokio::time::Instant::now());
+                anyhow::ensure!(!remaining.is_zero(),
+                    "AI vượt thời gian chờ toàn bước (tối đa 240 giây). Tầng cuối: {}. Lỗi cuối: {}",
+                    target.label, last_err);
                 match super::ai_call::chat_single(
                     client,
                     &target.base_url,
@@ -285,7 +296,7 @@ where
                     &target.model,
                     messages,
                     session_id,
-                    timeout,
+                    timeout.min(remaining),
                     max_tokens,
                 )
                 .await
@@ -323,6 +334,8 @@ where
                         let err_str = e.to_string();
                         if err_str.contains("does not support image inputs")
                             || err_str.contains("unsupported_capability")
+                            || (idx + 1 < ordered_targets.len()
+                                && call_started.elapsed() >= timeout.min(remaining))
                         {
                             skip_next_attempt = true;
                         }
@@ -379,6 +392,31 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stalled_provider_stops_within_whole_stage_budget() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut connections = Vec::new();
+            loop {
+                connections.push(listener.accept().await.unwrap().0);
+            }
+        });
+        let targets = vec![TierTarget {
+            label: "stalled-provider".into(), base_url: base,
+            api_key: String::new(), model: "test".into(),
+        }];
+        let started = Instant::now();
+        let result = chat_complete_tiered_with_validator(
+            &Client::new(), &targets, None, Duration::ZERO,
+            &[super::super::ai_call::ChatMessage::user_text("test")],
+            None, 1, None, |_| Ok(()), None,
+        ).await;
+        server.abort();
+        assert!(result.unwrap_err().to_string().contains("thời gian chờ toàn bước"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     fn provider(id: &str, base: &str) -> AiProvider {
         AiProvider {

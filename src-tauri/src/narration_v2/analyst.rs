@@ -170,7 +170,7 @@ impl SceneAnalyst {
             });
         }
 
-        let messages = self.build_messages(frames, pack).await;
+        let messages = self.build_messages(frames, pack).await?;
         let dynamic_max_tokens = (frames.len() * 1200).max(6000).min(16000) as u32;
         let batch_len = frames.len();
 
@@ -221,7 +221,7 @@ impl SceneAnalyst {
         Ok(self.parse_response(&raw_text, frames))
     }
 
-    async fn build_messages(&self, frames: &[FrameRef], pack: &ContextPack) -> Vec<ChatMessage> {
+    async fn build_messages(&self, frames: &[FrameRef], pack: &ContextPack) -> Result<Vec<ChatMessage>> {
         let indices: Vec<String> = frames.iter().map(|f| f.index.to_string()).collect();
 
         let mut user_text = format!(
@@ -277,17 +277,12 @@ impl SceneAnalyst {
         .await
         .unwrap_or_default();
 
-        if images.is_empty() {
-            warn!(
-                "v2.analyst.no_images frames={} → kiểm tra đường dẫn ảnh gốc (image_path)",
-                frames.len()
-            );
-        }
-
-        vec![
+        anyhow::ensure!(images.len() == frames.len(),
+            "Vision chỉ đọc được {}/{} ảnh nguồn; dừng để tránh ghép sai thứ tự ảnh", images.len(), frames.len());
+        Ok(vec![
             ChatMessage::system(ANALYST_SYSTEM_PROMPT),
             ChatMessage::user_multimodal(user_text, images),
-        ]
+        ])
     }
 
     fn parse_response(&self, raw: &str, frames: &[FrameRef]) -> AnalystOutput {
@@ -471,12 +466,8 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
                 if !camera.is_empty() {
                     visual_event = format!("Góc nhìn tập trung vào {camera}");
                 } else {
-                    let ftype = str_field(&["frame_type"]);
-                    if !ftype.is_empty() {
-                        visual_event = format!("Phân cảnh {ftype}");
-                    } else {
-                        visual_event = "Khung cảnh tiếp diễn phân đoạn truyện.".to_string();
-                    }
+                    // A type label alone is not visual evidence; let the engine stop this frame.
+                    visual_event.clear();
                 }
             }
         }
@@ -515,6 +506,14 @@ fn normalize_transition(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_visual_evidence_is_not_replaced_with_generic_story_text() {
+        let raw = serde_json::json!({"frame_index":2,"frame_type":"action","confidence":0.9});
+        let frame = coerce_frame(Some(&raw),2);
+        assert!(frame.extraction_failed);
+        assert!(frame.visual_event.is_empty());
+    }
 
     #[test]
     fn test_normalize_ocr_kind() {

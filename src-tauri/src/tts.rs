@@ -81,7 +81,17 @@ impl TtsService {
 
     /// Batch TTS API: POST https://hub.maika.sbs/v1/audio/speech/batch
     /// Tối đa 100 câu / mẻ. Tự động chia chunks 100 câu.
-    pub async fn synthesize_batch(
+    pub async fn synthesize_batch(&self, items: &[(&str, &Path)], settings: &GlobalSettings) -> Result<()> {
+        self.synthesize_batch_files(items, settings).await?;
+        // Validate for every caller, including the Tauri command.
+        for (index, (_, path)) in items.iter().enumerate() {
+            self.get_audio_duration(&settings.system.hardware.ffprobe_bin, path).await
+                .map_err(|e| anyhow!("Batch TTS mục {} không có audio hợp lệ: {}", index + 1, e))?;
+        }
+        Ok(())
+    }
+
+    async fn synthesize_batch_files(
         &self,
         items: &[(&str, &Path)],
         settings: &GlobalSettings,
@@ -571,25 +581,23 @@ impl TtsService {
     }
 
     pub async fn get_audio_duration(&self, ffprobe_bin: &str, audio_path: &Path) -> Result<f32> {
-        let output = process_util::tokio_cmd(ffprobe_bin)
-            .args([
-                "-v", "error",
-                "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1",
-                audio_path.to_str().unwrap_or_default(),
-            ])
-            .output()
-            .await?;
-
+        if !audio_path.is_file() { return Err(anyhow!("Không tìm thấy audio: {}", audio_path.display())); }
+        let probe = if Path::new(ffprobe_bin).is_file() { ffprobe_bin.to_string() } else { crate::ffmpeg_locator::FfmpegLocator::locate_ffprobe() };
+        let output = tokio::time::timeout(std::time::Duration::from_secs(20),
+            process_util::tokio_cmd(&probe).kill_on_drop(true)
+                .args(["-v", "error", "-select_streams", "a:0", "-show_entries",
+                    "stream=codec_type:format=duration", "-of", "json"])
+                .arg(audio_path).output()).await??;
         if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            if let Ok(dur) = text.trim().parse::<f32>() {
-                if dur > 0.0 {
-                    return Ok(dur);
-                }
+            let data: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+            let has_audio = data["streams"].as_array().is_some_and(|streams|
+                streams.iter().any(|s| s["codec_type"] == "audio"));
+            let duration = data["format"]["duration"].as_str().and_then(|s| s.parse::<f32>().ok());
+            if let Some(dur) = duration.filter(|d| has_audio && d.is_finite() && *d > 0.1) {
+                return Ok(dur);
             }
         }
-        Err(anyhow!("Không thể xác định thời lượng file audio TTS: {}", audio_path.display()))
+        Err(anyhow!("Audio TTS không có luồng âm thanh hoặc thời lượng hợp lệ: {}", audio_path.display()))
     }
 
     pub fn add_silence_padding(audio_path: &Path, silence_sec: f32, ffmpeg_bin: &str, output_path: &Path) -> Result<()> {
@@ -692,6 +700,29 @@ impl TtsService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn audio_probe_accepts_pcm_and_rejects_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!("tts-probe-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let valid = dir.join("valid.mp3"); // Hub returns WAV bytes even with an mp3 filename.
+        let data_len = 8820u32;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF"); wav.extend((36+data_len).to_le_bytes()); wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes()); wav.extend(1u16.to_le_bytes()); wav.extend(1u16.to_le_bytes());
+        wav.extend(22050u32.to_le_bytes()); wav.extend(44100u32.to_le_bytes());
+        wav.extend(2u16.to_le_bytes()); wav.extend(16u16.to_le_bytes()); wav.extend(b"data");
+        wav.extend(data_len.to_le_bytes()); wav.resize(44+data_len as usize,0);
+        std::fs::write(&valid,wav).unwrap();
+        let corrupt = dir.join("corrupt.mp3"); std::fs::write(&corrupt,vec![42u8;2048]).unwrap();
+        let probe = crate::ffmpeg_locator::FfmpegLocator::locate_ffprobe();
+        let service = TtsService::new();
+        let duration = service.get_audio_duration(&probe,&valid).await.unwrap();
+        assert!((duration-0.2).abs()<0.01);
+        assert!(service.get_audio_duration(&probe,&corrupt).await.is_err());
+        assert!(service.get_audio_duration(&probe,&dir.join("missing.mp3")).await.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn test_batch_tts_response_deserialization() {

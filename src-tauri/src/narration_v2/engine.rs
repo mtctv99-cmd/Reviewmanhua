@@ -1,3 +1,5 @@
+use futures_util::{stream, StreamExt};
+use std::collections::BTreeMap;
 use std::future::Future;
 
 use anyhow::Result;
@@ -7,11 +9,13 @@ use reqwest::Client;
 use crate::models::{AiProvider, NarrationEngineV2};
 
 use super::analyst::SceneAnalyst;
-use super::context_pack::{compact_rolling_summary, extract_banned_opening, ContextPack, StoryPromptContext};
+use super::context_pack::{
+    compact_rolling_summary, extract_banned_opening, ContextPack, StoryPromptContext,
+};
 use super::gate::apply_gate;
 use super::narrator::{fallback_scripts, BatchNarrator};
 use super::router::{resolve_tiers, TierTarget};
-use super::types::{FrameEvidence, FrameRef, FrameResult, NarrationRunStopped};
+use super::types::{AnalystOutput, FrameEvidence, FrameRef, FrameResult, NarrationRunStopped};
 
 const STOP_MARKER: &str = "[CẦN XÁC NHẬN]";
 const ROLLING_SUMMARY_MAX_CHARS: usize = 5000;
@@ -116,140 +120,200 @@ impl TwoCallNarrationEngine {
             self.providers.len()
         );
 
-        let analyst_targets = resolve_tiers(
-            &self.cfg.analyst.tiers,
-            &self.providers,
-            &self.base_url,
-            &self.api_key,
-            &self.model,
+        // Vision reads immutable story context. Only the ordered writer updates rolling history.
+        let vision_pack = self.build_pack(
+            story_id,
+            chapter_index,
+            ctx,
+            &RollingState::from_seeds(seed_recent_narrations.clone()),
         );
-        let narrator_targets = resolve_tiers(
-            &self.cfg.narrator.tiers,
-            &self.providers,
-            &self.base_url,
-            &self.api_key,
-            &self.model,
-        );
-        info!(
-            "v2.engine tiers analyst={} narrator={}",
-            analyst_targets.len(),
-            narrator_targets.len()
-        );
-
-        let mut state = RollingState::from_seeds(seed_recent_narrations);
-        let mut results = Vec::with_capacity(frames.len());
-        // Lookahead: preview visual của batch KẾ (đã có text sẵn từ resume/fill-holes
-        // hoặc từ batch trước trong cùng run) — chỉ cài mồi, narrator cấm kể tới.
-        let mut prev_batch_visual: Vec<String> = Vec::new();
-        let mut current_model_logged = self.model.clone();
-
-        for chunk in contiguous_chunks(frames, self.cfg.batch_size) {
-            if is_cancelled(cancel_check) {
-                info!("v2.engine.cancelled");
-                break;
-            }
-
-            // HOT RELOAD AI CONFIG: nếu caller cung cấp config_resolver, đọc lại cấu hình mới nhất
-            let (batch_analyst_targets, batch_narrator_targets, batch_analyst_timeout, batch_narrator_timeout) =
-                if let Some(resolver) = config_resolver {
-                    let dyn_cfg = resolver();
-                    if dyn_cfg.model != current_model_logged {
-                        info!(
-                            "v2.engine hot-reload: đổi model từ '{}' sang '{}'",
-                            current_model_logged, dyn_cfg.model
+        let chunks: Vec<Vec<FrameRef>> = contiguous_chunks(frames, self.cfg.batch_size)
+            .map(|c| c.to_vec())
+            .collect();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(3);
+        // Bound completed + in-flight lookahead, including an unusually slow first batch.
+        let window = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
+        let producer = async {
+            let mut analyses = stream::iter(chunks.clone().into_iter().enumerate())
+                .map(|(index, batch)| {
+                    let window = window.clone();
+                    let pack = &vision_pack;
+                    async move {
+                        let permit = window.acquire_owned().await.unwrap();
+                        let cfg = self.current_config(config_resolver);
+                        let targets = resolve_tiers(
+                            &cfg.cfg.analyst.tiers,
+                            &cfg.providers,
+                            &cfg.base_url,
+                            &cfg.api_key,
+                            &cfg.model,
                         );
-                        current_model_logged = dyn_cfg.model.clone();
+                        let analyst =
+                            SceneAnalyst::new(self.client.clone(), cfg.cfg.analyst_timeout_secs);
+                        if let Some(cb) = on_step {
+                            cb("analyst", batch[0].index, batch.last().unwrap().index);
+                        }
+                        let started = std::time::Instant::now();
+                        // Isolated batch sessions avoid concurrent upstream conversation mutation.
+                        let session = if self.use_sessions && self.vision_sessions {
+                            format!(
+                                "{}-batch-{}",
+                                story_session_id(story_id, "vision"),
+                                batch[0].index
+                            )
+                        } else {
+                            String::new()
+                        };
+                        let output = self
+                            .call_with_retry("analyst", batch[0].index as i32, || {
+                                analyst.analyze(
+                                    &targets,
+                                    Some(&self.health_tracker),
+                                    &batch,
+                                    pack,
+                                    &session,
+                                    on_fallback,
+                                )
+                            })
+                            .await;
+                        info!(
+                            "v2.vision batch={} frames={}-{} elapsed_ms={} ok={}",
+                            index,
+                            batch[0].index,
+                            batch.last().unwrap().index,
+                            started.elapsed().as_millis(),
+                            output.is_ok()
+                        );
+                        (index, output, permit)
                     }
-                    let a_targets = resolve_tiers(
-                        &dyn_cfg.cfg.analyst.tiers,
-                        &dyn_cfg.providers,
-                        &dyn_cfg.base_url,
-                        &dyn_cfg.api_key,
-                        &dyn_cfg.model,
-                    );
-                    let n_targets = resolve_tiers(
-                        &dyn_cfg.cfg.narrator.tiers,
-                        &dyn_cfg.providers,
-                        &dyn_cfg.base_url,
-                        &dyn_cfg.api_key,
-                        &dyn_cfg.model,
-                    );
-                    (
-                        a_targets,
-                        n_targets,
-                        dyn_cfg.cfg.analyst_timeout_secs,
-                        dyn_cfg.cfg.narrator_timeout_secs,
-                    )
-                } else {
-                    (
-                        analyst_targets.clone(),
-                        narrator_targets.clone(),
-                        self.cfg.analyst_timeout_secs,
-                        self.cfg.narrator_timeout_secs,
-                    )
-                };
-
-            let analyst = SceneAnalyst::new(self.client.clone(), batch_analyst_timeout);
-            let narrator = BatchNarrator::new(self.client.clone(), batch_narrator_timeout);
-            let vision_session = (self.use_sessions && self.vision_sessions).then(|| story_session_id(story_id, "vision")).unwrap_or_default();
-            let writer_session = self.use_sessions.then(|| story_session_id(story_id, "writer")).unwrap_or_default();
-
-            match self
-                .process_batch(
-                    &analyst,
-                    &narrator,
-                    &batch_analyst_targets,
-                    &batch_narrator_targets,
-                    chunk,
-                    story_id,
-                    &vision_session,
-                    &writer_session,
-                    chapter_index,
-                    ctx,
-                    &prev_batch_visual,
-                    &mut state,
-                    on_step,
-                    on_fallback,
-                )
-                .await
-            {
-                Ok(batch_results) => {
-                    prev_batch_visual = batch_results
-                        .iter()
-                        .map(|r| {
-                            if r.visual_event.trim().is_empty() {
-                                format!("F{}: {}", r.frame_index, r.narration_text.chars().take(80).collect::<String>())
-                            } else {
-                                format!("F{}: {}", r.frame_index, r.visual_event)
-                            }
-                        })
-                        .collect();
-                    if let Some(cb) = on_batch_done {
-                        cb(&batch_results);
+                })
+                .buffer_unordered(3);
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => break,
+                    item = analyses.next() => match item {
+                        Some(item) => if tx.send(item).await.is_err() { break; },
+                        None => break,
                     }
-                    results.extend(batch_results);
-                }
-                Err(e) => {
-                    // Dừng ngay: gắn toàn bộ kết quả đã xong vào lỗi để caller lưu
-                    let mut stopped = match e.downcast::<NarrationRunStopped>() {
-                        Ok(stopped) => stopped,
-                        Err(other) => return Err(other),
-                    };
-                    if stopped.partial_results.is_empty() {
-                        stopped.partial_results = std::mem::take(&mut results);
-                    }
-                    info!(
-                        "v2.engine.stopped_at_frame={} saved_partial={}",
-                        stopped.frame_index,
-                        stopped.partial_results.len()
-                    );
-                    return Err(stopped.into());
                 }
             }
-        }
+        };
+        let batches = &chunks;
+        let consumer = async move {
+            let mut state = RollingState::from_seeds(seed_recent_narrations);
+            let mut results = Vec::with_capacity(frames.len());
+            let mut previous_events = Vec::new();
+            let mut pending = BTreeMap::new();
+            let writer_session = self
+                .use_sessions
+                .then(|| story_session_id(story_id, "writer"))
+                .unwrap_or_default();
+            for (index, batch) in batches.iter().map(Vec::as_slice).enumerate() {
+                if is_cancelled(cancel_check) {
+                    return Ok(results);
+                }
+                while !pending.contains_key(&index) {
+                    if is_cancelled(cancel_check) {
+                        return Ok(results);
+                    }
+                    tokio::select! {
+                        item = rx.recv() => {
+                            let Some((i, output, permit)) = item else {
+                                return Err(anyhow::anyhow!("Luồng Vision kết thúc trước batch {}", index));
+                            };
+                            pending.insert(i, (output, permit));
+                        }
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+                    }
+                }
+                let (output, _permit) = pending.remove(&index).unwrap();
+                let outcome = {
+                    let batch_result = async {
+                        let analyst_out = output?;
+                        let cfg = self.current_config(config_resolver);
+                        let targets = resolve_tiers(
+                            &cfg.cfg.narrator.tiers,
+                            &cfg.providers,
+                            &cfg.base_url,
+                            &cfg.api_key,
+                            &cfg.model,
+                        );
+                        let narrator =
+                            BatchNarrator::new(self.client.clone(), cfg.cfg.narrator_timeout_secs);
+                        let started = std::time::Instant::now();
+                        let result = self
+                            .process_batch(
+                                &narrator,
+                                &targets,
+                                batch,
+                                analyst_out,
+                                story_id,
+                                &writer_session,
+                                chapter_index,
+                                ctx,
+                                &previous_events,
+                                &mut state,
+                                on_step,
+                                on_fallback,
+                            )
+                            .await;
+                        info!(
+                            "v2.writer batch={} elapsed_ms={} ok={}",
+                            index,
+                            started.elapsed().as_millis(),
+                            result.is_ok()
+                        );
+                        result
+                    };
+                    tokio::pin!(batch_result);
+                    loop {
+                        tokio::select! {
+                            outcome = &mut batch_result => break outcome,
+                            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
+                                if is_cancelled(cancel_check) { return Ok(results); }
+                            }
+                        }
+                    }
+                };
+                match outcome {
+                    Ok(batch_results) => {
+                        previous_events = batch_results
+                            .iter()
+                            .map(|r| format!("F{}: {}", r.frame_index, r.visual_event))
+                            .collect();
+                        if let Some(cb) = on_batch_done {
+                            cb(&batch_results);
+                        }
+                        results.extend(batch_results);
+                    }
+                    Err(e) => {
+                        let mut stopped = match e.downcast::<NarrationRunStopped>() {
+                            Ok(stopped) => stopped,
+                            Err(other) => return Err(other),
+                        };
+                        stopped.partial_results = results;
+                        return Err(stopped.into());
+                    }
+                }
+            }
+            Ok(results)
+        };
+        // Dropping the receiver on stop/cancel also cancels outstanding Vision futures.
+        let (_, result) = tokio::join!(producer, consumer);
+        result
+    }
 
-        info!("v2.engine.done frames={}", results.len());
-        Ok(results)
+    fn current_config(
+        &self,
+        resolver: Option<&(dyn Fn() -> DynamicAiConfig + Send + Sync)>,
+    ) -> DynamicAiConfig {
+        resolver.map(|f| f()).unwrap_or_else(|| DynamicAiConfig {
+            api_key: self.api_key.clone(),
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            cfg: self.cfg.clone(),
+            providers: self.providers.clone(),
+        })
     }
 
     /// Chạy đúng một batch — cam kết MỖI frame đều có text hợp lệ,
@@ -257,17 +321,15 @@ impl TwoCallNarrationEngine {
     #[allow(clippy::too_many_arguments)]
     async fn process_batch(
         &self,
-        analyst: &SceneAnalyst,
         narrator: &BatchNarrator,
-        analyst_targets: &[TierTarget],
         narrator_targets: &[TierTarget],
         batch: &[FrameRef],
+        analyst_out: AnalystOutput,
         story_id: &str,
-        vision_session_id: &str,
         writer_session_id: &str,
         chapter_index: usize,
         ctx: &StoryPromptContext,
-        lookahead_events: &[String],
+        previous_events: &[String],
         state: &mut RollingState,
         on_step: Option<&(dyn Fn(&str, usize, usize) + Send + Sync)>,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
@@ -277,24 +339,30 @@ impl TwoCallNarrationEngine {
         let first_fid = batch[0].index;
         let last_fid = batch.last().map(|f| f.index).unwrap_or(first_fid);
 
-        if let Some(cb) = on_step {
-            cb("analyst", first_fid, last_fid);
-        }
-
-        // ── CALL 1: Analyst ──
         let first_fid_i32 = first_fid as i32;
-        let tracker_ref = &self.health_tracker;
-        let analyst_out = self
-            .call_with_retry("analyst", first_fid as i32, || {
-                analyst.analyze(analyst_targets, Some(tracker_ref), batch, &pack, vision_session_id, on_fallback)
-            })
-            .await?;
-
         let facts: Vec<FrameEvidence> = if analyst_out.frames.is_empty() {
-            batch.iter().map(|f| FrameEvidence::failed(f.index)).collect()
+            batch
+                .iter()
+                .map(|f| FrameEvidence::failed(f.index))
+                .collect()
         } else {
             analyst_out.frames
         };
+        if let Some(frame) = batch.iter().find(|f| {
+            !facts
+                .iter()
+                .any(|ev| ev.frame_index == f.index && !ev.extraction_failed)
+        }) {
+            return Err(NarrationRunStopped {
+                reason: format!(
+                    "{STOP_MARKER} Vision không đọc được khung {}. Dừng để kiểm tra ảnh/provider.",
+                    frame.index
+                ),
+                frame_index: frame.index as i32,
+                partial_results: vec![],
+            }
+            .into());
+        }
         let arc_guidance = analyst_out.arc.to_guidance_lines();
 
         if let Some(cb) = on_step {
@@ -305,7 +373,16 @@ impl TwoCallNarrationEngine {
         let tracker_ref = &self.health_tracker;
         let scripts = match self
             .call_with_retry("narrator", first_fid_i32, || {
-                narrator.write_batch(narrator_targets, Some(tracker_ref), &facts, &pack, &arc_guidance, lookahead_events, writer_session_id, on_fallback)
+                narrator.write_batch(
+                    narrator_targets,
+                    Some(tracker_ref),
+                    &facts,
+                    &pack,
+                    &arc_guidance,
+                    previous_events,
+                    writer_session_id,
+                    on_fallback,
+                )
             })
             .await
         {
@@ -318,9 +395,7 @@ impl TwoCallNarrationEngine {
                 }
             }
             Err(e) => {
-                warn!(
-                    "v2.engine.narrator_all_tiers_failed err={e} → tự chữa lành batch từ facts"
-                );
+                warn!("v2.engine.narrator_all_tiers_failed err={e} → tự chữa lành batch từ facts");
                 let fallback = fallback_scripts(&facts);
                 // Kiểm tra nghiêm ngặt: TẤT CẢ frame trong batch đều phải có text hợp lệ
                 let all_have_text = batch.iter().all(|f| {
@@ -377,7 +452,11 @@ impl TwoCallNarrationEngine {
                     reason: format!(
                         "{STOP_MARKER} Frame {fid} không sinh được lời kể hợp lệ sau retry + \
                          fallback{}. Dừng run để kiểm tra provider rồi chạy lại từ khung trống.",
-                        if vision_failed { " (không đọc được ảnh)" } else { "" }
+                        if vision_failed {
+                            " (không đọc được ảnh)"
+                        } else {
+                            ""
+                        }
                     ),
                     frame_index: fid as i32,
                     partial_results: vec![],
@@ -569,6 +648,165 @@ impl RollingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn vision_prefetch_is_bounded_continuous_and_writer_is_ordered() {
+        use axum::{routing::post, Json, Router};
+        use std::sync::{Arc, Mutex};
+        #[derive(Default)]
+        struct Observed {
+            active: usize,
+            peak: usize,
+            finished: Vec<usize>,
+            written: Vec<usize>,
+            first_writer_ready: usize,
+            fail_frame: Option<usize>,
+        }
+        let observed = Arc::new(Mutex::new(Observed::default()));
+        let state = observed.clone();
+        let app = Router::new().route("/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
+            let state = state.clone();
+            async move {
+                let vision = body["model"] == "test-vision";
+                let messages = body["messages"].to_string();
+                let marker = if vision { "Frame " } else { "--- FRAME " };
+                let tail = messages.split(marker).last().unwrap();
+                let fid: usize = tail.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap();
+                let content = if vision {
+                    { let mut s = state.lock().unwrap(); s.active += 1; s.peak = s.peak.max(s.active); }
+                    tokio::time::sleep(std::time::Duration::from_millis(if fid == 0 { 180 } else { 20 })).await;
+                    { let mut s = state.lock().unwrap(); s.active -= 1; s.finished.push(fid); }
+                    let event = if state.lock().unwrap().fail_frame == Some(fid) { "" } else { "Hắn bước vào sân." };
+                    serde_json::json!({"frames":[{"frame_index":fid,"visual_event":event,
+                        "frame_type":"action","confidence":0.9,"ocr":[]}],"arc":{}})
+                } else {
+                    { let mut s = state.lock().unwrap(); if s.written.is_empty() { s.first_writer_ready = s.finished.len(); } s.written.push(fid); }
+                    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                    serde_json::json!({"scripts":[{"frame_index":fid,"tts_script":format!("Hắn tiến về phía cổng ở khung {}.",fid)}]})
+                };
+                Json(serde_json::json!({"choices":[{"message":{"content":content.to_string()}}]}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let dir = std::env::temp_dir().join(format!("narra-prefetch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("frame.png");
+        image::RgbImage::new(8, 8).save(&image).unwrap();
+        let frames: Vec<_> = (0..12)
+            .map(|index| FrameRef {
+                index,
+                image_path: image.to_string_lossy().into(),
+            })
+            .collect();
+        let mut cfg = NarrationEngineV2::default();
+        cfg.batch_size = 1;
+        cfg.analyst.tiers = vec![crate::models::NarrationTier {
+            provider_id: "mock".into(),
+            model: "test-vision".into(),
+        }];
+        cfg.narrator.tiers = vec![crate::models::NarrationTier {
+            provider_id: "mock".into(),
+            model: "test-writer".into(),
+        }];
+        let engine = TwoCallNarrationEngine::new(
+            String::new(),
+            base.clone(),
+            "test-vision".into(),
+            cfg,
+            vec![AiProvider {
+                id: "mock".into(),
+                name: "Mock".into(),
+                base_url: base,
+                api_key: String::new(),
+                enabled: true,
+            }],
+        );
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            engine.run(
+                &frames,
+                "test",
+                0,
+                &StoryPromptContext::default(),
+                vec![],
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let s = observed.lock().unwrap();
+        assert_eq!(s.peak, 3);
+        assert!(s.first_writer_ready > 1 && s.first_writer_ready <= 6);
+        assert_eq!(s.written, (0..12).collect::<Vec<_>>());
+        assert_ne!(s.finished, (0..12).collect::<Vec<_>>());
+        assert_eq!(
+            result.iter().map(|r| r.frame_index).collect::<Vec<_>>(),
+            s.written
+        );
+        drop(s);
+        // Cancellation must drop lookahead even when results are already pending.
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let check = || cancel.load(std::sync::atomic::Ordering::SeqCst);
+        let done = |_: &[FrameResult]| cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        let cancelled = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            engine.run(
+                &frames,
+                "cancel",
+                0,
+                &StoryPromptContext::default(),
+                vec![],
+                Some(&check),
+                Some(&done),
+                None,
+                None,
+                None,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(cancelled.len(), 1);
+        // A failed middle frame preserves committed results and never reaches the writer.
+        {
+            let mut s = observed.lock().unwrap();
+            s.fail_frame = Some(2);
+            s.written.clear();
+        }
+        let failed = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            engine.run(
+                &frames,
+                "failed",
+                0,
+                &StoryPromptContext::default(),
+                vec![],
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        let stopped = failed.downcast::<NarrationRunStopped>().unwrap();
+        assert_eq!(stopped.frame_index, 2);
+        assert_eq!(stopped.partial_results.len(), 2);
+        assert_eq!(observed.lock().unwrap().written, vec![0, 1]);
+        server.abort();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn test_dynamic_ai_config_resolves_new_tiers() {

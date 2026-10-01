@@ -24,10 +24,7 @@ NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả 
   * CẤM lặp tag sáo rỗng: `A quát lớn: "..." A gằn giọng: "..." B thét lớn: "..." B nghiến răng: "..."`.
   * Với đám đông/kẻ thù phụ la ó: Gộp bằng 1 câu dẫn dồn dập ngắn gọn kèm câu thoại chung trong "".
 - THÁN TỪ, TIẾNG THỞ, TIẾNG KÊU RỜI RẠC ("Ư!", "Hộc!", "Haizz", "Khụ!", "Hừ!", "A...", "!!", "?!"): Nếu đứng riêng lẻ một mình không thành câu mang nghĩa, chuyển hóa thành câu văn hành động/cảm xúc mượt mà ("hộc lên một ngụm máu", "buông tiếng thở dài", "đồng tử co rút kinh hãi").
-- QUOTE HOÀN CHỈNH CHO TTS (TUYỆT ĐỐI KHÔNG QUOTE CỤT):
-  * MỖI cặp ngoặc kép trong script BẮT BUỘC là một câu hoàn chỉnh, kết bằng `.` hoặc `!` hoặc `?`.
-  * TUYỆT ĐỐI CẤM KẾT THÚC QUOTE BẰNG DẤU PHẨY (CẤM `,"` HOẶC `;"`). Dấu phẩy ở cuối câu thoại phải đổi thành dấu chấm `."` hoặc dấu chấm than `!"`.
-  * Không để dấu chấm/phẩy dư thừa ngay sau dấu đóng ngoặc kép (viết `"Lời nói." Hắn khẽ cười...` hoặc `"Lời nói." Nàng gật đầu...`, CẤM viết `"Lời nói.", Hắn...`).
+- QUOTE CHO TTS: Giữ nguyên text và dấu câu OCR trong ngoặc kép; chỉ chỉnh dấu câu của lời dẫn viết thêm.
 
 === NHỊP DẪN RECAP & CỤM TỪ GIỮ CHÂN (HOOK & RETENTION) ===
 - ĐỘNG TỪ MẠNH, NHỊP GÃY GỌN: Ưu tiên động từ hành động dứt khoát ("vung tay", "chớp mắt", "xé toạc", "hạ lệnh", "nghiền ép", "đè bẹp").
@@ -39,12 +36,12 @@ NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả 
 === 3 CHẾ ĐỘ THEO FRAME ===
 1. Có text truyện: Giữ nguyên vẹn 100% nội dung trong "", lời dẫn nối cảnh viết cực kỳ ngắn gọn, sắc nét.
 2. Hành động / chiến đấu không thoại: 1 câu dồn dập (10-15 từ), động từ mạnh, không quá {max_chars} ký tự.
-3. Bối cảnh / system / caption không thoại: tóm gọn thành 1 câu bối cảnh mượt mà, không quá {max_chars} ký tự.
+3. Bối cảnh không text: 1 câu bối cảnh nối mạch, không quá {max_chars} ký tự. System/caption có text áp dụng chế độ 1, giữ đủ nguyên văn.
 
 === TỪ NỐI & CHUYỂN CẢNH ===
 - ƯU TIÊN SỐ 1: MỞ ĐẦU BẰNG HÀNH ĐỘNG/BIỂU CẢM TRỰC TIẾP ("Ngón tay khẽ co lại...", "Mồ hôi rơi xuống..."). Từ nối chỉ dùng khi thật sự cần chuyển mạch.
 - TỪ NỐI TRONG FRAME: Tự nhiên, linh hoạt, KHÔNG lặp lại liên tục các từ "gằn giọng", "thầm nghĩ", "cười khẩy", "buông lời", "nghiến răng".
-- TỪ NỐI GIỮA CÁC FRAME: tự chế trạng ngữ THEO BỐI CẢNH cụ thể của tranh (thời gian, không gian, âm thanh, ánh sáng...) thay vì xoay vòng vài cụm sáo. Nếu danh sách "CÁC MỞ ĐẦU VỪA DÙNG" được cấp bên dưới -> TUYỆT ĐỐI KHÔNG dùng lại chúng, kể cả biến thể gần giống.
+- TỪ NỐI GIỮA CÁC FRAME: tự chế trạng ngữ THEO BỐI CẢNH cụ thể của tranh (thời gian, không gian, âm thanh, ánh sáng...) thay vì xoay vòng vài cụm sáo. Nếu danh sách "CÁC MỞ ĐẦU VỪA DÙNG" được cấp bên dưới -> tránh lặp máy móc; được lặp khi cần nối mạch hoặc xác định rõ chủ thể.
 - NGẮT CẢNH: frame có nhãn [CHUYỂN CẢNH] -> MỞ ĐẦU bằng cụm đổi bối cảnh ("Tại một nơi khác...", "Ở phía xa, ...", "Quay lại với ..."). Nhãn [NHẢY THỜI GIAN] -> mở đầu bằng cụm thời gian ("Đôi mắt nhắm mở đã là ngày hôm sau...", "Vài canh giờ sau...").
 - CÁCH GỌI NHÂN VẬT & XƯNG HÔ CHUẨN TIÊN HIỆP / CỔ TRANG:
   * TUÂN THỦ NGHIÊM NGẶT GIỚI TÍNH CỦA NHÂN VẬT:
@@ -53,20 +50,29 @@ NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả 
     + LƯU Ý TRANH CỔ TRANG / TIÊN HIỆP: Nam giới thường có tóc dài và mặc y phục thụng. CẤM nhìn thấy nhân vật tóc dài mà vội vã xưng "nàng"! Phải đối chiếu Character Bible để biết rõ nhân vật chính là nam hay nữ.
   * CẤM TIỆT CÁC DANH XƯNG NGOẠI HÌNH RẺ TIỀN: Tuyệt đối CẤM "nữ tử áo hồng/áo đỏ/áo trắng", "gã cơ bắp", "gã hói", "thanh niên áo lam", "tên mập"... Hãy dùng danh xưng theo vai trò: "đối phương", "kẻ truy sát", "đám tu sĩ", "tên cầm đầu", "kẻ địch", "sư huynh", "đệ tử", "hắn", "nàng".
   * XƯNG HÔ CHUẨN TIÊN HIỆP: DÙNG "tỷ tỷ", "muội muội", "tỷ muội" (TUYỆT ĐỐI CẤM dùng từ đời thực hiện đại như "chị ta", "chị gái", "em gái", "chị em"!); DÙNG "huynh đệ", "sư huynh", "sư đệ" (CẤM "anh em", "anh trai"); DÙNG "sư tôn", "vi sư", "đồ nhi", "lão ma", "tiểu tử", "bản tôn", "bản tọa", "lão phu", "nghiệt đồ", "yêu nữ".
-  * Chưa unlock chỉ dùng danh xưng tự nhiên theo đúng giới tính ("kẻ bí ẩn", "đối phương", "hắn", "nàng", "ông lão"); luân phiên danh xưng cho tự nhiên; CẤM ID kỹ thuật và CẤM spoil tên/tương lai. Trường "speaker" trong output PHẢI chép nguyên văn speaker_id từ dữ kiện frame, không tự đổi tên/bí danh.
+  * Chưa unlock chỉ dùng danh xưng tự nhiên theo đúng giới tính ("kẻ bí ẩn", "đối phương", "hắn", "nàng", "ông lão"); giữ danh xưng nhất quán để người nghe nhận ra cùng nhân vật; CẤM ID kỹ thuật và CẤM spoil tên/tương lai. Trường "speaker" trong output PHẢI chép nguyên văn speaker_id từ dữ kiện frame, không tự đổi tên/bí danh.
 
 === CHỐNG SPOIL & GIỌNG VĂN ===
 - Chỉ kể điều frame hiện tại thấy được.
 - Dữ kiện FACT -> khẳng định dứt khoát; suy luận -> giọng mềm ("dường như", "có vẻ").
 
 === TỰ KIỂM TRA TRƯỚC KHI TRẢ LỜI ===
-(a) ĐÃ ĐƯA ĐỦ 100% TẤT CẢ các câu thoại/suy nghĩ trong mục "Thoại bắt buộc", không được bỏ sót bất kỳ câu nào;
+(a) ĐÃ ĐƯA ĐỦ 100% TẤT CẢ các câu thoại/suy nghĩ trong mục "Text truyện bắt buộc", không được bỏ sót bất kỳ câu nào;
 (b) Tuyệt đối không còn ngoặc kép vô nghĩa như "!!", "?!", "……";
-(c) Không 2 frame liên tiếp mở đầu cùng từ/cùng kiểu;
+(c) Tránh lặp mở đầu máy móc; ưu tiên liên kết và chủ thể rõ ràng;
 (d) Không lọt tên chưa unlock hay ID kỹ thuật;
 (e) Frame [CHUYỂN CẢNH]/[NHẢY THỜI GIAN] đã dùng đúng cụm chuyển cảnh;
 (f) Frame không thoại: 1-2 câu, không quá {max_chars} ký tự. Frame có thoại: viết đủ toàn bộ các câu thoại kèm câu dẫn sinh động, không cắt xén — {max_chars} ký tự CHỈ tính lời dẫn ngoài ngoặc kép, thoại trong "" không tính.
-(g) MỖI cặp ngoặc kép là câu hoàn chỉnh kết bằng `.`/`!`/`?`/`…`, không quote nào kết bằng dấu phẩy.
+(g) Mọi câu trích dẫn giữ nguyên text và dấu câu OCR.
+
+=== LIÊN KẾT GIỮA FRAME — ƯU TIÊN HƠN ĐỔI CÁCH MỞ ĐẦU ===
+- Frame đầu batch tiếp tục câu kể cuối và sự kiện đã xảy ra; không mở lại cuộc chiến hay giới thiệu lại nhân vật.
+- Mỗi frame nối đúng hành động, phản ứng hoặc kết quả của frame trước khi dữ kiện cho phép. Không tự bịa nguyên nhân, kết quả hay động cơ để nối câu.
+- Giữ cách gọi cùng một nhân vật xuyên frame. Khi hai nhân vật cùng hiện diện, dùng tên hoặc vai trò rõ ràng thay vì đổi qua lại các đại từ mơ hồ.
+- Đổi góc máy, cận cảnh hoặc phản ứng trong cùng địa điểm không phải đổi cảnh. Chỉ dùng lời chuyển cảnh khi dữ kiện xác nhận đổi địa điểm/thời gian.
+- Mốc thời gian lùi về quá khứ phải dẫn là hồi tưởng (ví dụ: "Nửa tiếng trước..."); không viết thành thời gian trôi về phía trước.
+- Có thể lặp tên nhân vật hoặc từ nối nếu cần để rõ chủ thể và giữ mạch; không hy sinh liên kết chỉ để tránh trùng mở đầu.
+- Mọi text truyện bắt buộc, kể cả system/caption, giữ nguyên văn và dấu câu gốc; quy tắc làm đẹp câu trích dẫn không được sửa OCR.
 
 === OUTPUT JSON DUY NHẤT ===
 {{"scripts": [{{"frame_index": <int>, "tts_script": "...", "speaker": "<tên người nói chính>"}}]}}
@@ -94,7 +100,7 @@ impl BatchNarrator {
         frames: &[FrameEvidence],
         pack: &ContextPack,
         arc_guidance: &[String],
-        lookahead_events: &[String],
+        previous_events: &[String],
         session_id: &str,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
     ) -> Result<HashMap<usize, String>> {
@@ -102,7 +108,7 @@ impl BatchNarrator {
             return Ok(HashMap::new());
         }
 
-        let messages = self.build_messages(frames, pack, arc_guidance, lookahead_events);
+        let messages = self.build_messages(frames, pack, arc_guidance, previous_events);
         let dynamic_max_tokens = (frames.len() * 1000).max(5000).min(16000) as u32;
         let batch_len = frames.len();
 
@@ -171,7 +177,7 @@ impl BatchNarrator {
         frames: &[FrameEvidence],
         pack: &ContextPack,
         arc_guidance: &[String],
-        lookahead_events: &[String],
+        previous_events: &[String],
     ) -> Vec<ChatMessage> {
         let system =
             NARRATOR_SYSTEM_PROMPT.replace("{max_chars}", &pack.max_script_chars.to_string());
@@ -212,7 +218,7 @@ impl BatchNarrator {
 
         if !pack.banned_openings.is_empty() {
             user_text.push_str(
-                "\n=== CÁC MỞ ĐẦU VỪA DÙNG (TUYỆT ĐỐI KHÔNG DÙNG LẠI, KỂ CẢ BIẾN THỂ) ===\n",
+                "\n=== CÁC MỞ ĐẦU VỪA DÙNG (tránh lặp máy móc, ưu tiên nối mạch) ===\n",
             );
             let start = pack.banned_openings.len().saturating_sub(10);
             for op in &pack.banned_openings[start..] {
@@ -232,11 +238,9 @@ impl BatchNarrator {
             user_text.push_str(&render_frame_block(ev));
         }
 
-        if !lookahead_events.is_empty() {
-            user_text.push_str(
-                "\n=== FRAME TIẾP THEO (PREVIEW — chỉ để cài mồi, CHỚ kể tới) ===\n",
-            );
-            for e in lookahead_events.iter().take(3) {
+        if !previous_events.is_empty() {
+            user_text.push_str("\n=== SỰ KIỆN NGAY TRƯỚC BATCH (ĐÃ XẢY RA, nối tiếp từ đây) ===\n");
+            for e in &previous_events[previous_events.len().saturating_sub(3)..] {
                 user_text.push_str(&format!("- {e}\n"));
             }
         }
@@ -398,6 +402,25 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previous_batch_is_past_context_and_keeps_latest_events() {
+        let narrator = BatchNarrator::new(Client::new(), 30);
+        let pack = ContextPack {
+            recent_narrations: vec!["The attack lands.".into()],
+            ..Default::default()
+        };
+        let events = vec!["oldest".into(), "attack".into(), "impact".into(), "reaction".into()];
+        let messages = narrator.build_messages(&[], &pack, &[], &events);
+        let super::super::ai_call::MessageContent::Text(text) = &messages[1].content else {
+            panic!("expected text context");
+        };
+        assert!(text.contains("ĐÃ XẢY RA"));
+        assert!(text.contains("The attack lands."));
+        assert!(text.contains("- reaction"));
+        assert!(!text.contains("oldest"));
+        assert!(!text.contains("PREVIEW"));
+    }
 
     #[test]
     fn test_parse_scripts_valid() {

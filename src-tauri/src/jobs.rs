@@ -1234,7 +1234,7 @@ impl JobManager {
                                 }
                             }
                         }
-                        maybe_item = narration_rx.recv(), if !narration_done => {
+                        maybe_item = narration_rx.recv(), if !narration_done && join_set.len() < 3 => {
                             match maybe_item {
                                 Some((first_idx, first_scene)) => {
                                     if cancel_flag.load(Ordering::SeqCst) {
@@ -1254,26 +1254,20 @@ impl JobManager {
                                     let mut to_synthesize: Vec<(usize, Scene, PathBuf)> = Vec::new();
 
                                     for (item_idx, item_scene) in batch {
-                                        let needs_tts = force_tts
-                                            || item_scene.audio_path.is_none()
-                                            || item_scene.audio_path.as_ref().map(|p| {
-                                                let p_path = std::path::Path::new(p);
-                                                let full = if p_path.is_relative() { project_root_tts.join(p_path) } else { p_path.to_path_buf() };
-                                                p.trim().is_empty() || !full.exists()
-                                            }).unwrap_or(true);
+                                        let existing_audio = item_scene.audio_path.as_ref().map(|p| {
+                                            let path = PathBuf::from(p);
+                                            if path.is_relative() { project_root_tts.join(path) } else { path }
+                                        });
+                                        let existing_duration = if !force_tts {
+                                            if let Some(path) = existing_audio.as_ref() {
+                                                tts_service.get_audio_duration(&settings.system.hardware.ffprobe_bin, path).await.ok()
+                                            } else { None }
+                                        } else { None };
+                                        let needs_tts = existing_duration.is_none();
 
                                         if !needs_tts {
                                             let mut sc = item_scene;
-                                            if sc.duration_sec <= 0.0 {
-                                                if let Some(ref ap) = sc.audio_path {
-                                                    let ffprobe = &settings.system.hardware.ffprobe_bin;
-                                                    let ap_path = std::path::Path::new(ap);
-                                                    let full = if ap_path.is_relative() { project_root_tts.join(ap_path) } else { ap_path.to_path_buf() };
-                                                    if let Ok(dur) = tts_service.get_audio_duration(ffprobe, &full).await {
-                                                        sc.duration_sec = dur;
-                                                    }
-                                                }
-                                            }
+                                            sc.duration_sec = existing_duration.unwrap();
                                             if let Ok(mut scs) = final_scenes_for_tts.lock() {
                                                 if let Some(s) = scs.get_mut(item_idx) {
                                                     *s = sc.clone();
@@ -1283,28 +1277,17 @@ impl JobManager {
                                             let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
                                             emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
                                         } else if item_scene.narration_text.trim().is_empty() {
-                                            log::warn!("Khung {} chưa có lời dẫn, bỏ qua TTS.", item_scene.id);
-                                            pending.insert(item_idx, item_scene.clone());
-                                            let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
-                                            emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
+                                            return Err(anyhow::anyhow!("Khung {} thiếu lời dẫn; không thể tạo audio TTS", item_idx + 1));
                                         } else {
                                             let audio_file = out_dir.join(format!("tts_idx_{:05}_{}.mp3", item_idx, item_scene.id));
-                                            let cached_audio_valid = !force_tts
-                                                && audio_file.exists()
-                                                && audio_file.metadata().map(|m| m.len() > 1024).unwrap_or(false);
+                                            let cached_duration = if !force_tts {
+                                                tts_service.get_audio_duration(&settings.system.hardware.ffprobe_bin, &audio_file).await.ok()
+                                            } else { None };
 
-                                            if cached_audio_valid {
+                                            if let Some(duration) = cached_duration {
                                                 let mut sc = item_scene;
                                                 sc.audio_path = Some(audio_file.to_string_lossy().to_string());
-                                                if sc.duration_sec <= 0.0 {
-                                                    let ffprobe = &settings.system.hardware.ffprobe_bin;
-                                                    if let Ok(dur) = tts_service.get_audio_duration(ffprobe, &audio_file).await {
-                                                        sc.duration_sec = dur;
-                                                    } else {
-                                                        let chars = sc.narration_text.chars().count() as f64;
-                                                        sc.duration_sec = (chars * 0.08).max(3.0) as f32;
-                                                    }
-                                                }
+                                                sc.duration_sec = duration;
                                                 if let Ok(mut scs) = final_scenes_for_tts.lock() {
                                                     if let Some(s) = scs.get_mut(item_idx) {
                                                         *s = sc.clone();
@@ -1344,37 +1327,16 @@ impl JobManager {
                                             let ffprobe = &settings_clone.system.hardware.ffprobe_bin;
 
                                             for (idx, mut sc, audio_file) in to_synthesize {
-                                                let is_valid = audio_file.exists() && audio_file.metadata().map(|m| m.len() > 256).unwrap_or(false);
-                                                if !is_valid {
+                                                let mut duration = tts_service_clone.get_audio_duration(ffprobe, &audio_file).await;
+                                                if duration.is_err() {
                                                     let _ = std::fs::remove_file(&audio_file);
-                                                    if let Err(e) = tts_service_clone.synthesize(&sc.narration_text, &audio_file, &settings_clone, true).await {
-                                                        log::warn!("TTS lẻ khung {} thất bại ({}), dùng hình câm giữ pipeline", sc.id, e);
-                                                    }
+                                                    tts_service_clone.synthesize(&sc.narration_text, &audio_file, &settings_clone, true).await
+                                                        .map_err(|e| anyhow::anyhow!("TTS khung {} thất bại: {}", idx + 1, e))?;
+                                                    duration = tts_service_clone.get_audio_duration(ffprobe, &audio_file).await;
                                                 }
-                                                let audio_ok = audio_file.exists() && audio_file.metadata().map(|m| m.len() > 256).unwrap_or(false);
-                                                let dur = if audio_ok {
-                                                    match tts_service_clone.get_audio_duration(ffprobe, &audio_file).await {
-                                                        Ok(d) if d > 0.1 => d,
-                                                        _ => {
-                                                            tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-                                                            tts_service_clone.get_audio_duration(ffprobe, &audio_file).await.unwrap_or_else(|_| {
-                                                                let chars = sc.narration_text.chars().count() as f64;
-                                                                ((chars * 0.08).max(3.0)) as f32
-                                                            })
-                                                        }
-                                                    }
-                                                } else {
-                                                    let chars = sc.narration_text.chars().count() as f64;
-                                                    ((chars * 0.08).max(3.0)) as f32
-                                                };
-                                                // ponytail: câu lỗi thì audio_path=None, render chunk tự dựng hình câm.
-                                                sc.audio_path = if audio_ok {
-                                                    Some(audio_file.to_string_lossy().to_string())
-                                                } else {
-                                                    log::warn!("Khung {} không có audio hợp lệ, đẩy tiếp dạng hình câm", sc.id);
-                                                    None
-                                                };
-                                                sc.duration_sec = dur;
+                                                sc.duration_sec = duration.map_err(|e| anyhow::anyhow!(
+                                                    "TTS khung {} không có audio hợp lệ: {}. Dừng để tiếp tục lại, tránh video mất tiếng.", idx + 1, e))?;
+                                                sc.audio_path = Some(audio_file.to_string_lossy().to_string());
                                                 out_scenes.push((idx, sc));
                                             }
 
@@ -1447,6 +1409,8 @@ impl JobManager {
             let tts_done_signal = tts_done_signal.clone();
             let p_reg = self.process_registry.clone();
             let jid_chunks = job_id.clone();
+            let text_ctr_chunks = text_done_counter.clone();
+            let tts_ctr_chunks = tts_done_counter.clone();
 
             tokio::spawn(async move {
                 let mut rendered_chunks: Vec<(usize, PathBuf)> = Vec::new();
@@ -1477,6 +1441,10 @@ impl JobManager {
                 let semaphore = Arc::new(Semaphore::new(parallel));
                 let mut join_set: JoinSet<Result<(usize, PathBuf, usize, String, PathBuf), anyhow::Error>> = JoinSet::new();
                 let mut last_progress_at = std::time::Instant::now();
+                let mut upstream_progress = (
+                    text_ctr_chunks.load(Ordering::SeqCst),
+                    tts_ctr_chunks.load(Ordering::SeqCst),
+                );
 
                 loop {
                     if cancel_flag.load(Ordering::SeqCst) {
@@ -1529,6 +1497,7 @@ impl JobManager {
                         let chunk_len = scenes_with_audio.len();
 
                         if !bypass_cache && FrameSync::is_chunk_valid(&chunk_mp4, &c_hash, &manifest_path) {
+                            last_progress_at = std::time::Instant::now();
                             log::info!("Chunk {} ({} frames) cached, bỏ qua render lại.", chunk_idx, chunk_len);
                             let cur_rnd = rnd_ctr.fetch_add(chunk_len, Ordering::SeqCst) + chunk_len;
                             rendered_chunks.push((chunk_idx, chunk_mp4));
@@ -1608,6 +1577,15 @@ impl JobManager {
 
                     // Không có batch mới
                     if join_set.is_empty() {
+                        // Waiting for a full chunk is healthy while Narra/TTS still advances.
+                        let current_upstream = (
+                            text_ctr_chunks.load(Ordering::SeqCst),
+                            tts_ctr_chunks.load(Ordering::SeqCst),
+                        );
+                        if current_upstream != upstream_progress {
+                            upstream_progress = current_upstream;
+                            last_progress_at = std::time::Instant::now();
+                        }
                         if tts_done_signal.load(Ordering::SeqCst) {
                             let is_empty = { dynamic_queue.lock().await.is_empty() };
                             if is_empty {
@@ -1624,9 +1602,18 @@ impl JobManager {
                             _ = tokio::time::sleep(tokio::time::Duration::from_millis(1500)) => {
                                 if last_progress_at.elapsed().as_secs() >= WATCHDOG_SECS {
                                     let q_len = { dynamic_queue.lock().await.len() };
+                                    let text_ready = text_ctr_chunks.load(Ordering::SeqCst);
+                                    let audio_ready = tts_ctr_chunks.load(Ordering::SeqCst);
                                     return Err(anyhow::anyhow!(
-                                        "Render kẹt: 10 phút không có chunk mới (queue còn {} scenes). Kiểm tra TTS/ffmpeg.",
-                                        q_len
+                                        "Pipeline không tiến triển trong 10 phút: text {}/{}, TTS {}/{}, hàng đợi Render {} scene. {}",
+                                        text_ready, total_scenes, audio_ready, total_scenes, q_len,
+                                        if text_ready < total_scenes && audio_ready >= text_ready {
+                                            "Narra chưa cung cấp text tiếp theo; kiểm tra kết nối/provider AI trên máy này."
+                                        } else if audio_ready < text_ready {
+                                            "TTS chưa cung cấp audio tiếp theo; kiểm tra dịch vụ giọng đọc."
+                                        } else {
+                                            "Render chưa nhận đủ scene; kiểm tra pipeline và FFmpeg."
+                                        }
                                     ));
                                 }
                             },

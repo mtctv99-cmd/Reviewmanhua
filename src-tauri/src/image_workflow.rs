@@ -971,6 +971,12 @@ impl ImageWorkflowService {
             width: u32,
             height: u32,
         }
+        impl FileBand {
+            fn source_row(&self, y: f64, decoded_height: u32) -> u32 {
+                ((y - self.start_y).max(0.0) * decoded_height as f64 / self.height as f64)
+                    .round().clamp(0.0, decoded_height as f64) as u32
+            }
+        }
         let mut bands = Vec::with_capacity(files.len());
         let mut acc_y = 0.0f64;
         for f in files {
@@ -1062,12 +1068,15 @@ impl ImageWorkflowService {
             })
             .collect();
 
-        for task in &tasks {
+        for task in &mut tasks {
+            let mut decoded_section_h = 0;
             for band in &task.intersecting_bands {
                 let image = loaded_images.get(&band.path).ok_or_else(|| {
                     anyhow!("Không thể lưu khúc {} vì ảnh nguồn {:?} không đọc được.", task.index, band.path)
                 })?;
-                if image.height() != band.height || image.width() != band.width {
+                let legacy_dimensions = band.width == FALLBACK_IMAGE_WIDTH
+                    && band.height == FALLBACK_IMAGE_HEIGHT;
+                if !legacy_dimensions && (image.height() != band.height || image.width() != band.width) {
                     anyhow::bail!(
                         "Kích thước ảnh nguồn {:?} không khớp session (session {}x{}, file {}x{}). Tải lại ảnh rồi thử lại.",
                         band.path,
@@ -1077,8 +1086,14 @@ impl ImageWorkflowService {
                         image.height()
                     );
                 }
+                let top = band.source_row(task.y_start.max(band.start_y), image.height());
+                let bottom = band.source_row(task.y_end.min(band.end_y), image.height());
+                decoded_section_h += bottom.saturating_sub(top);
             }
+            anyhow::ensure!(decoded_section_h > 0, "Khúc {} quá nhỏ ở kích thước ảnh thật.", task.index);
+            task.section_h = decoded_section_h;
         }
+        let max_w = loaded_images.values().map(|img| img.width()).max().unwrap_or(max_w);
 
         let canonical_output = std::fs::canonicalize(output_dir)?;
         for band in &bands {
@@ -1107,20 +1122,15 @@ impl ImageWorkflowService {
             .map(|task| {
                 let out_frame = if task.intersecting_bands.len() == 1 {
                     let band = &task.intersecting_bands[0];
-                    let local_top = (task.y_start - band.start_y).max(0.0) as u32;
-                    let local_bottom = (task.y_end - band.start_y).min(band.height as f64) as u32;
-                    let crop_h = local_bottom.saturating_sub(local_top);
-                    let crop_w = band.width;
-
-                    if crop_h < 10 {
-                        return Ok(None);
-                    }
-
                     let cached_img = loaded_images.get(&band.path)
                         .expect("Crop source was validated before writing frames");
+                    let local_top = band.source_row(task.y_start, cached_img.height());
+                    let local_bottom = band.source_row(task.y_end, cached_img.height());
+                    let crop_h = local_bottom.saturating_sub(local_top);
+                    let crop_w = cached_img.width();
 
                     let src_raw = cached_img.as_raw();
-                    let src_w = band.width as usize;
+                    let src_w = crop_w as usize;
                     let mut cropped_rgb = image::RgbImage::new(crop_w, crop_h);
                     let dst_raw = cropped_rgb.as_mut();
                     let row_bytes = (crop_w as usize) * 3;
@@ -1150,21 +1160,23 @@ impl ImageWorkflowService {
                         image::Rgb([255, 255, 255]),
                     );
 
+                    let mut paste_y = 0;
                     for band in &task.intersecting_bands {
                         if let Some(src_img) = loaded_images.get(&band.path) {
                             let (src_w, src_h) = src_img.dimensions();
                             let overlap_start = task.y_start.max(band.start_y);
                             let overlap_end = task.y_end.min(band.end_y);
 
-                            let src_local_top = (overlap_start - band.start_y).max(0.0) as u32;
-                            let src_local_bottom = (overlap_end - band.start_y).min(src_h as f64) as u32;
+                            let src_local_top = band.source_row(overlap_start, src_h);
+                            let src_local_bottom = band.source_row(overlap_end, src_h);
                             let slice_h = src_local_bottom.saturating_sub(src_local_top);
 
                             if slice_h == 0 {
                                 continue;
                             }
 
-                            let canvas_paste_y = (overlap_start - task.y_start).max(0.0) as u32;
+                            let canvas_paste_y = paste_y;
+                            paste_y += slice_h;
                             let x_offset = (target_w.saturating_sub(src_w)) / 2;
 
                             let src_raw = src_img.as_raw();
@@ -1829,6 +1841,20 @@ mod tests {
         let lower = boundary_frame.get_pixel(0, 15).0;
         assert!(upper[0] > upper[2]);
         assert!(lower[2] > lower[0]);
+
+        let mut legacy_files = files.clone();
+        for file in &mut legacy_files {
+            file.width = FALLBACK_IMAGE_WIDTH;
+            file.height = FALLBACK_IMAGE_HEIGHT;
+        }
+        let migrated = ImageWorkflowService::execute_crop_slices(
+            "ffmpeg", &legacy_files, &[600.0, 1800.0], &[], &output_dir,
+        ).unwrap();
+        assert_eq!(migrated.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(),
+            vec![(4, 15), (4, 30), (4, 15)]);
+        let seam = open_image_robust(&migrated[1].path).unwrap().to_rgb8();
+        assert!(seam.get_pixel(0, 14)[0] > seam.get_pixel(0, 14)[2]);
+        assert!(seam.get_pixel(0, 15)[2] > seam.get_pixel(0, 15)[0]);
 
         let kept = ImageWorkflowService::execute_crop_slices(
             "ffmpeg", &files, &[15.0, 35.0], &[1], &output_dir,

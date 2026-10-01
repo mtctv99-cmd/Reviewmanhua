@@ -2,8 +2,6 @@ import {
 
   type MouseEvent,
 
-  type ReactNode,
-
   memo,
 
   useCallback,
@@ -2921,10 +2919,6 @@ export function CropModal({
                             }}
                           >
                             <span className="download-crop-cut-line-bar" aria-hidden />
-                            <span className="download-crop-cut-line-knife" aria-hidden="true">
-                              <Scissors weight={iconWeight.regular} size={12} />
-                              <span>{cut}px</span>
-                            </span>
                             <button
                               type="button"
                               className="download-crop-cut-line-btn-delete"
@@ -2964,6 +2958,9 @@ export function CropModal({
                       {excludedOverlays.map((band) => {
                         const overlayTop = band.top * previewScale;
                         const overlayBottom = overlayTop + band.height * previewScale;
+                        const visibleTop = Math.max(overlayTop, scrollViewport.top);
+                        const visibleBottom = Math.min(overlayBottom, scrollViewport.bottom);
+                        const markSize = Math.min(64, band.width * previewScale * 0.6, visibleBottom - visibleTop - 4);
                         if (overlayBottom < scrollViewport.top - 600 || overlayTop > scrollViewport.bottom + 600) {
                           return null;
                         }
@@ -2980,82 +2977,18 @@ export function CropModal({
                             }}
                             aria-hidden="true"
                           >
-                            {(() => {
-                              if (band.bandIndex !== 0) return null;
-                              const span = mergedExcludedSpans.find((s) =>
-                                s.indices.includes(band.sectionIndex),
-                              );
-                              if (span) {
-                                if (band.sectionIndex !== span.indices[0]) return null;
-                                const first = span.indices[0];
-                                const last = span.indices[span.indices.length - 1];
-                                return (
-                                  <span className="download-crop-excluded-label">
-                                    LOẠI #{first}–#{last} (gộp {span.indices.length})
-                                  </span>
-                                );
-                              }
-                              return (
-                                <span className="download-crop-excluded-label">
-                                  LOẠI #{band.sectionIndex}
-                                </span>
-                              );
-                            })()}
+                            {markSize > 0 && (
+                              <X
+                                className="download-crop-excluded-mark"
+                                weight="bold"
+                                size={markSize}
+                                style={{ top: `${(visibleTop + visibleBottom) / 2 - overlayTop}px` }}
+                              />
+                            )}
                           </div>
                         );
                       })}
                     </div>
-
-                    {/* Layer 4: Nhãn khúc LẤY / LOẠI — cụm LOẠI gộp chỉ hiện 1 nhãn, khúc quá lùn thì ẩn để khỏi chồng */}
-                    <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 4 }}>
-                      {(() => {
-                        const mergedIndices = new Set(mergedExcludedSpans.flatMap((s) => s.indices));
-                        const nodes: ReactNode[] = [];
-                        for (const span of mergedExcludedSpans) {
-                          const badgeTop = span.start * previewScale + 4;
-                          if (badgeTop < scrollViewport.top - 300 || badgeTop > scrollViewport.bottom + 300) {
-                            continue;
-                          }
-                          const totalH = span.end - span.start;
-                          if (totalH * previewScale < 24) continue;
-                          const first = span.indices[0];
-                          const last = span.indices[span.indices.length - 1];
-                          nodes.push(
-                            <span
-                              key={`section-badge-group-${first}-${last}`}
-                              className="download-crop-section-badge is-excluded"
-                              style={{ top: `${badgeTop}px` }}
-                            >
-                              #{first}–#{last} • {totalH}px • LOẠI (gộp {span.indices.length})
-                            </span>,
-                          );
-                        }
-                        for (const section of sections) {
-                          if (mergedIndices.has(section.index)) continue;
-                          const onScreenH = section.height * previewScale;
-                          if (onScreenH < 30) continue;
-                          const badgeTop = section.start * previewScale + 4;
-                          if (badgeTop < scrollViewport.top - 300 || badgeTop > scrollViewport.bottom + 300) {
-                            continue;
-                          }
-                          const isExcluded = excludedSections.includes(section.index);
-                          nodes.push(
-                            <span
-                              key={`section-badge-${section.index}`}
-                              className={`download-crop-section-badge${isExcluded ? " is-excluded" : " is-kept"}`}
-                              style={{ top: `${badgeTop}px` }}
-                            >
-                              #{section.index} • {section.height}px • {isExcluded ? "LOẠI" : "LẤY"}
-                            </span>,
-                          );
-                        }
-                        return nodes;
-                      })()}
-                    </div>
-
-
-
-
 
                   </div>
 

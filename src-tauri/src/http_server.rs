@@ -1,7 +1,6 @@
 use crate::events::EventHub;
 use crate::image_workflow::{
     default_session, DownloadCropDraft, DownloadCropFile, ImageWorkflowService,
-    FALLBACK_IMAGE_HEIGHT, FALLBACK_IMAGE_WIDTH,
 };
 use crate::models::*;
 use crate::settings::{ProjectManager, SettingsManager};
@@ -2134,20 +2133,14 @@ async fn scraper_callback(
 
 
 /// Đọc dimension thật của danh sách ảnh (header-only, chạy ngoài async runtime).
-async fn probe_dims_many(paths: &[String]) -> Vec<(u32, u32)> {
+async fn probe_dims_many(paths: &[String]) -> Result<Vec<(u32, u32)>, String> {
     let owned = paths.to_vec();
-    let count = owned.len();
     tokio::task::spawn_blocking(move || {
-        owned
-            .iter()
-            .map(|p| {
-                crate::image_workflow::probe_image_dimensions(std::path::Path::new(p))
-                    .unwrap_or((FALLBACK_IMAGE_WIDTH, FALLBACK_IMAGE_HEIGHT))
-            })
-            .collect::<Vec<(u32, u32)>>()
-    })
-    .await
-    .unwrap_or_else(|_| vec![(FALLBACK_IMAGE_WIDTH, FALLBACK_IMAGE_HEIGHT); count])
+        owned.iter().map(|p| {
+            crate::image_workflow::probe_image_dimensions_robust(std::path::Path::new(p))
+                .map_err(|e| format!("Không đọc được kích thước ảnh {}: {}", p, e))
+        }).collect::<Result<Vec<_>, String>>()
+    }).await.map_err(|e| format!("Không thể kiểm tra ảnh: {}", e))?
 }
 
 async fn download_workflow_chapter(
@@ -2262,10 +2255,19 @@ async fn download_workflow_chapter(
             Ok((paths, next_opt)) => {
                 let ch_file_count = paths.len();
                 // Đọc kích thước thật của từng ảnh — hết thời fake 800×1200
-                let dims = probe_dims_many(&paths).await;
+                let dims = match probe_dims_many(&paths).await {
+                    Ok(dims) => dims,
+                    Err(msg) => {
+                        state.image_service.update_session(&id, |s| {
+                            s.status = prev_status.clone();
+                            s.error = Some(msg.clone());
+                        }).await;
+                        return Json(ApiResponse::error(&msg));
+                    }
+                };
                 for (i, path_str) in paths.iter().enumerate() {
                     let (width, height) =
-                        dims.get(i).copied().unwrap_or((FALLBACK_IMAGE_WIDTH, FALLBACK_IMAGE_HEIGHT));
+                        dims[i];
                     let filename = std::path::Path::new(path_str)
                         .file_name()
                         .unwrap_or_default()
@@ -2431,12 +2433,12 @@ async fn load_workflow_from_dir(
         );
 
         // Probe kích thước ảnh song song bằng Rayon
-        let probed_items: Vec<(usize, u32, u32, String, String, String)> = paths
+        let probed_items: Result<Vec<(usize, u32, u32, String, String, String)>, String> = paths
             .par_iter()
             .enumerate()
             .map(|(i, p)| {
-                let (width, height) = crate::image_workflow::probe_image_dimensions(p)
-                    .unwrap_or((FALLBACK_IMAGE_WIDTH, FALLBACK_IMAGE_HEIGHT));
+                let (width, height) = crate::image_workflow::probe_image_dimensions_robust(p)
+                    .map_err(|e| format!("Không đọc được kích thước ảnh {}: {}", p.display(), e))?;
                 let filename = p.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let path_str = p.to_string_lossy().to_string();
                 let asset_url = format!("/assets/{}", urlencoding::encode(&path_str));
@@ -2457,7 +2459,7 @@ async fn load_workflow_from_dir(
                     );
                 }
 
-                (i, width, height, filename, path_str, asset_url)
+                Ok((i, width, height, filename, path_str, asset_url))
             })
             .collect();
 
@@ -2465,7 +2467,7 @@ async fn load_workflow_from_dir(
         let mut stitched_width = 0u32;
         let mut stitched_height = 0u32;
 
-        for (i, width, height, filename, path_str, asset_url) in probed_items {
+        for (i, width, height, filename, path_str, asset_url) in probed_items? {
             stitched_width = stitched_width.max(width);
             stitched_height += height;
             files.push(DownloadCropFile {

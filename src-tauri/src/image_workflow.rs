@@ -360,8 +360,11 @@ pub struct ImageWorkflowService {
 fn save_rgb_jpeg_buffered(img: &image::RgbImage, path: &Path) -> Result<()> {
     let file = std::fs::File::create(path)?;
     let mut writer = std::io::BufWriter::with_capacity(128 * 1024, file);
+    use std::io::Write;
     img.write_to(&mut writer, image::ImageFormat::Jpeg)
-        .map_err(|e| anyhow!("Lỗi encode JPEG {:?}: {}", path, e))
+        .map_err(|e| anyhow!("Lỗi encode JPEG {:?}: {}", path, e))?;
+    writer.flush()?;
+    Ok(())
 }
 
 impl ImageWorkflowService {
@@ -982,17 +985,6 @@ impl ImageWorkflowService {
             acc_y += h;
         }
 
-        if let Ok(entries) = std::fs::read_dir(output_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                    if name.starts_with("frame_") && name.ends_with(".jpg") {
-                        let _ = std::fs::remove_file(&p);
-                    }
-                }
-            }
-        }
-
         struct CropTask {
             index: usize,
             out_filename: String,
@@ -1088,6 +1080,27 @@ impl ImageWorkflowService {
             }
         }
 
+        let canonical_output = std::fs::canonicalize(output_dir)?;
+        for band in &bands {
+            if band.path.file_name().and_then(|n| n.to_str())
+                .is_some_and(|name| name.starts_with("frame_") && name.ends_with(".jpg"))
+                && std::fs::canonicalize(&band.path).ok()
+                    .and_then(|p| p.parent().map(Path::to_path_buf)) == Some(canonical_output.clone())
+            {
+                anyhow::bail!("Thư mục lưu trùng với thư mục ảnh nguồn: {:?}. Chọn thư mục khác để tránh mất ảnh gốc.", output_dir);
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(output_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("frame_") && name.ends_with(".jpg") {
+                        std::fs::remove_file(&p)?;
+                    }
+                }
+            }
+        }
+
         // 2. Cắt & Encode JPEG song song đa luồng bằng Rayon cực nhanh (Zero-copy row slices + BufWriter)
         let results: Result<Vec<Option<CroppedFrame>>> = tasks
             .into_par_iter()
@@ -1099,18 +1112,12 @@ impl ImageWorkflowService {
                     let crop_h = local_bottom.saturating_sub(local_top);
                     let crop_w = band.width;
 
-                    if crop_h < 10 || !band.path.exists() {
+                    if crop_h < 10 {
                         return Ok(None);
                     }
 
-                    let Some(cached_img) = loaded_images.get(&band.path) else {
-                        log::warn!(
-                            "[MK STUDIO CROP] ⚠️ Bỏ qua frame {} vì không nạp được band ảnh {:?}, tránh xuất file trắng",
-                            task.index,
-                            band.path
-                        );
-                        return Ok(None);
-                    };
+                    let cached_img = loaded_images.get(&band.path)
+                        .expect("Crop source was validated before writing frames");
 
                     let src_raw = cached_img.as_raw();
                     let src_w = band.width as usize;
@@ -1144,14 +1151,6 @@ impl ImageWorkflowService {
                     );
 
                     for band in &task.intersecting_bands {
-                        if !band.path.exists() {
-                            log::warn!(
-                                "[MK STUDIO CROP] ⚠️ File band {:?} không tồn tại khi ghép frame {}",
-                                band.path,
-                                task.index
-                            );
-                            continue;
-                        }
                         if let Some(src_img) = loaded_images.get(&band.path) {
                             let (src_w, src_h) = src_img.dimensions();
                             let overlap_start = task.y_start.max(band.start_y);
@@ -1765,6 +1764,113 @@ pub struct ImageInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_crop_slice_preserves_pixels_across_source_boundary() {
+        let root = std::env::temp_dir().join(format!(
+            "mk-studio-crop-boundary-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let source_dir = root.join("source");
+        let output_dir = root.join("output");
+        std::fs::create_dir_all(&source_dir).unwrap();
+
+        let mut top = image::RgbImage::new(4, 30);
+        top.pixels_mut()
+            .for_each(|pixel| *pixel = image::Rgb([220, 10, 10]));
+        let mut bottom = image::RgbImage::new(4, 30);
+        bottom
+            .pixels_mut()
+            .for_each(|pixel| *pixel = image::Rgb([10, 10, 220]));
+        let top_path = source_dir.join("top.png");
+        let bottom_path = source_dir.join("bottom.jpg");
+        top.save(&top_path).unwrap();
+        bottom.save_with_format(&bottom_path, image::ImageFormat::WebP).unwrap();
+        assert!(image::open(&bottom_path).is_err(), "Legacy extension-based decoder must reproduce the failure");
+        assert_eq!(probe_image_dimensions_robust(&bottom_path).unwrap(), (4, 30));
+
+        let files = vec![
+            DownloadCropFile {
+                index: 0,
+                name: "top.png".to_string(),
+                path: top_path.to_string_lossy().to_string(),
+                asset_url: String::new(),
+                width: 4,
+                height: 30,
+            },
+            DownloadCropFile {
+                index: 1,
+                name: "bottom.jpg".to_string(),
+                path: bottom_path.to_string_lossy().to_string(),
+                asset_url: String::new(),
+                width: 4,
+                height: 30,
+            },
+        ];
+
+        let frames = ImageWorkflowService::execute_crop_slices(
+            "ffmpeg",
+            &files,
+            &[15.0, 35.0],
+            &[],
+            &output_dir,
+        )
+        .unwrap();
+        let boundary_frame = image::ImageReader::open(&frames[1].path)
+            .unwrap()
+            .decode()
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(boundary_frame.dimensions(), (4, 20));
+        let upper = boundary_frame.get_pixel(0, 14).0;
+        let lower = boundary_frame.get_pixel(0, 15).0;
+        assert!(upper[0] > upper[2]);
+        assert!(lower[2] > lower[0]);
+
+        let kept = ImageWorkflowService::execute_crop_slices(
+            "ffmpeg", &files, &[15.0, 35.0], &[1], &output_dir,
+        ).unwrap();
+        assert_eq!(kept.iter().map(|f| f.height).collect::<Vec<_>>(), vec![15, 25]);
+        assert_eq!(kept[1].path.file_name().unwrap(), "frame_0002.jpg");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn test_crop_slice_invalid_source_preserves_previous_output() {
+        let root = std::env::temp_dir().join(format!("mk-crop-invalid-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let output = root.join("frame_0001.jpg");
+        std::fs::write(&output, b"previous export").unwrap();
+        let input = root.join("invalid.jpg");
+        std::fs::write(&input, b"invalid image").unwrap();
+        let mut files = vec![DownloadCropFile {
+            index: 0, name: "invalid.jpg".into(), path: input.to_string_lossy().into(),
+            asset_url: String::new(), width: 4, height: 20,
+        }];
+        assert!(ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"previous export");
+        // A genuine white source is valid, including when a user keeps a gutter.
+        image::RgbImage::from_pixel(4, 20, image::Rgb([255, 255, 255]))
+            .save(&input).unwrap();
+        files[0].height = 21;
+        assert!(ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"previous export");
+        files[0].height = 20;
+        let frames = ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert!(open_image_robust(&frames[0].path).unwrap().to_rgb8().pixels().all(|p| p.0 == [255; 3]));
+        files[0].path = output.to_string_lossy().into();
+        let previous = std::fs::read(&output).unwrap();
+        assert!(ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), previous);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+
     #[test]
     fn test_webp_with_jpg_extension() {
         let p = Path::new("G:/My Drive/1.Manhua/3.Ta Trời Sinh Là Nhân Vật Phản Diện/rawimage/raw281-300/0132.jpg");

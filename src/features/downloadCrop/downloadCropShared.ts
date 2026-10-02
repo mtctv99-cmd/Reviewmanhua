@@ -203,12 +203,22 @@ export function splitHorizontalBandsForYRange(
     const segLo = Math.max(startY, row.top);
     const segHi = Math.min(endY, bottom);
     if (segHi > segLo) {
-      bands.push({
-        top: segLo,
-        height: segHi - segLo,
-        left: (stitchedWidth - row.width) / 2,
-        width: row.width,
-      });
+      const top = segLo;
+      const height = segHi - segLo;
+      const left = (stitchedWidth - row.width) / 2;
+      const width = row.width;
+
+      const last = bands[bands.length - 1];
+      if (
+        last &&
+        Math.abs(last.left - left) <= 0.5 &&
+        Math.abs(last.width - width) <= 0.5 &&
+        Math.abs(last.top + last.height - top) <= 1
+      ) {
+        last.height = top + height - last.top;
+      } else {
+        bands.push({ top, height, left, width });
+      }
     }
   }
   return bands;

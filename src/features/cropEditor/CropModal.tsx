@@ -1447,9 +1447,9 @@ export function CropModal({
 
   }, [cuts, session?.stitched_height]);
 
-  // Các cụm khúc LOẠI liền kề -> gộp thành 1 span duy nhất để ẩn dao nội bộ
-  // và hiện 1 nhãn gộp (VD: #3+#4 cùng LOẠI kề nhau -> 1 khối LOẠI).
-  const mergedExcludedSpans = useMemo(() => {
+  // Gom các khúc LOẠI liền kề thành từng khối liên tục (kể cả 1 khúc hay nhiều khúc kề nhau)
+  // để render đúng 1 khung overlay đỏ duy nhất với 1 dấu X to ở tâm.
+  const contiguousExcludedSpans = useMemo(() => {
     if (sections.length === 0 || excludedSections.length === 0) return [];
     const spans: { indices: number[]; start: number; end: number }[] = [];
     let i = 0;
@@ -1472,33 +1472,30 @@ export function CropModal({
         end = nxt.end;
         j += 1;
       }
-      if (indices.length > 1) {
-        spans.push({ indices, start, end });
-      }
+      spans.push({ indices, start, end });
       i = j;
     }
     return spans;
   }, [sections, excludedSections]);
 
+  // Các cụm khúc LOẠI liền kề (>1 khúc kề nhau) -> dùng để ẩn dao nội bộ
+  const mergedExcludedSpans = useMemo(() => {
+    return contiguousExcludedSpans.filter((s) => s.indices.length > 1);
+  }, [contiguousExcludedSpans]);
 
-
-  // Memoized excluded overlays (avoid splitHorizontalBandsForYRange on every render)
-
+  // Memoized excluded overlays: 1 khối LOẠI duy nhất cho mỗi span đã gộp (1 viền, 1 dấu X tâm)
   const excludedOverlays = useMemo(() => {
-
-    return sections
-
-      .filter((section) => excludedSections.includes(section.index))
-
-      .flatMap((section) =>
-
-        splitHorizontalBandsForYRange(section.start, section.end, fileLayouts, layoutCanvasW)
-
-          .map((band, bandIndex) => ({ sectionIndex: section.index, sectionStart: section.start, bandIndex, ...band }))
-
-      );
-
-  }, [sections, excludedSections, fileLayouts, layoutCanvasW]);
+    return contiguousExcludedSpans.flatMap((span) =>
+      splitHorizontalBandsForYRange(span.start, span.end, fileLayouts, layoutCanvasW).map(
+        (band, bandIndex) => ({
+          spanKey: `${span.start}-${span.end}`,
+          sectionStart: span.start,
+          bandIndex,
+          ...band,
+        }),
+      ),
+    );
+  }, [contiguousExcludedSpans, fileLayouts, layoutCanvasW]);
 
 
 
@@ -2966,7 +2963,7 @@ export function CropModal({
                         }
                         return (
                           <div
-                            key={`excluded-${band.sectionStart}-${band.bandIndex}`}
+                            key={`excluded-${band.spanKey}-${band.bandIndex}`}
                             className="download-crop-excluded-overlay"
                             style={{
                               top: `${overlayTop}px`,

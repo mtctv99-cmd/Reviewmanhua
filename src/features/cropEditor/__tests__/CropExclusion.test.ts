@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { autoExcludeShortSections, removeCutsInsideExcludedRanges } from "../../downloadCrop/downloadCropShared";
+import {
+  autoExcludeShortSections,
+  removeCutsInsideExcludedRanges,
+  splitHorizontalBandsForYRange,
+} from "../../downloadCrop/downloadCropShared";
 
 describe("Crop Section Exclusion & Threshold", () => {
   it("autoExcludeShortSections with default 600px marks short sections and preserves cut lines", () => {
@@ -134,5 +138,22 @@ describe("Crop Section Exclusion & Threshold", () => {
     expect(
       removeCutsInsideExcludedRanges([500, 1500], [{ start: 0, end: 1500 }], 3000),
     ).toEqual([1500]);
+  });
+
+  it("splitHorizontalBandsForYRange merges adjacent bands across row seams with same width", () => {
+    const rows = [
+      { top: 0, height: 1000, width: 800 },
+      { top: 1000, height: 1000, width: 800 },
+      { top: 2000, height: 1000, width: 900 },
+    ];
+    // Range crossing row 0 and row 1 (both width 800) -> merged into 1 band
+    expect(splitHorizontalBandsForYRange(800, 1500, rows, 900)).toEqual([
+      { top: 800, height: 700, left: 50, width: 800 },
+    ]);
+    // Range crossing row 1 (800) and row 2 (900) -> splits because widths differ
+    expect(splitHorizontalBandsForYRange(1500, 2500, rows, 900)).toEqual([
+      { top: 1500, height: 500, left: 50, width: 800 },
+      { top: 2000, height: 500, left: 0, width: 900 },
+    ]);
   });
 });

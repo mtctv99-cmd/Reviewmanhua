@@ -234,6 +234,34 @@ export function formatPath(path?: string | null) {
   return `${path.slice(0, 28)}...${path.slice(-36)}`;
 }
 
+export type SectionExportInfo = {
+  exportIndex: number;
+  filename: string;
+};
+
+/**
+ * Tính số thứ tự và tên file xuất (frame_0001.jpg, frame_0002.jpg...) cho các khúc được giữ lại.
+ * Bỏ qua các khúc bị loại trừ (excludedSections) hoặc chiều cao < 10px (trùng logic backend image_workflow).
+ */
+export function computeSectionExportMap(
+  sections: Array<{ index: number; height: number }>,
+  excludedSections: number[] = [],
+): Map<number, SectionExportInfo> {
+  const map = new Map<number, SectionExportInfo>();
+  let frameIdx = 1;
+  for (const sec of sections) {
+    if (excludedSections.includes(sec.index) || sec.height < 10) {
+      continue;
+    }
+    map.set(sec.index, {
+      exportIndex: frameIdx,
+      filename: `frame_${String(frameIdx).padStart(4, "0")}.jpg`,
+    });
+    frameIdx += 1;
+  }
+  return map;
+}
+
 /**
  * Xóa dao cắt nằm lọt bên trong khối LOẠI (cả 2 khúc kề dao đều bị loại).
  * Gộp khúc loại là gộp thật: không còn dao cũ nằm trong khối gộp,

@@ -1,7 +1,8 @@
-import { memo, type JSX, useCallback, useState, useEffect } from "react";
+import { memo, type JSX, useCallback, useState, useEffect, useMemo } from "react";
 import { Circle, X, CircleNotch } from "@phosphor-icons/react";
 
 import { iconSize, iconWeight } from "../../components/ui";
+import { computeSectionExportMap } from "../downloadCrop/downloadCropShared";
 
 type SectionInfo = {
   index: number;
@@ -77,6 +78,11 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
   const safeSections = Array.isArray(sections) ? sections : [];
   const safeExcluded = Array.isArray(excludedSections) ? excludedSections : [];
 
+  const exportMap = useMemo(() => {
+    return computeSectionExportMap(safeSections, safeExcluded);
+  }, [safeSections, safeExcluded]);
+  const totalKept = exportMap.size;
+
   // Gộp các khúc LOẠI kề nhau thành 1 hàng duy nhất.
   // VD: #5, #6, #7 cùng bị loại và kề nhau -> 1 hàng "#5–7 (gộp 3 khúc)".
   type DisplayItem =
@@ -142,9 +148,14 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
     <div className="crop-section-sidebar">
       <div className="crop-section-sidebar-header">
         <div style={{ display: "flex", flexDirection: "column", gap: "6px", width: "100%" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
             <span className="crop-section-sidebar-title">{oversizedOnly ? "Khúc dài" : "Danh sách khúc"}</span>
-            <span className="crop-section-sidebar-count">{showAllSections ? displayItems.length : Math.min(displayItems.length, MAX_VISIBLE)}{displayItems.length > MAX_VISIBLE ? "+" : ""}</span>
+            <span
+              className="crop-section-sidebar-count"
+              title={`Tổng ${safeSections.length} khúc: ${totalKept} khúc lấy (${totalKept > 0 ? `frame_0001.jpg → frame_${String(totalKept).padStart(4, "0")}.jpg` : "0 file"}), ${safeExcluded.length} khúc loại`}
+            >
+              Lấy: {totalKept}/{safeSections.length}
+            </span>
           </div>
           <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", cursor: "pointer", color: "var(--text-tertiary)" }}>
             <input 
@@ -288,6 +299,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
           }
           const section = item.section;
           const isExcluded = safeExcluded.includes(section.index);
+          const exportInfo = exportMap.get(section.index);
           const reason = getAiReason(section.index);
           const isShort = shortSectionThreshold > 0 && section.height < shortSectionThreshold;
           const displayReason = isExcluded
@@ -301,10 +313,21 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
               tabIndex={0}
               onClick={() => onScrollToSection(section.start, section.end)}
               onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onScrollToSection(section.start, section.end); } }}
-              title={`Nhấn để cuộn tới khúc #${section.index}${isShort ? ` (Khúc ngắn < ${shortSectionThreshold}px)` : ""}`}
+              title={
+                exportInfo
+                  ? `Khúc lấy #${exportInfo.exportIndex} (File xuất: ${exportInfo.filename}) · Cao ${section.height}px`
+                  : `Nhấn để cuộn tới khúc #${section.index}${isShort ? ` (Khúc ngắn < ${shortSectionThreshold}px)` : ""}`
+              }
             >
               <div className="crop-section-sidebar-item-main">
-                <span className="crop-section-sidebar-idx">#{section.index}</span>
+                {exportInfo ? (
+                  <span className="crop-section-sidebar-export-tag" title={`Khúc lấy #${exportInfo.exportIndex} — Tên file xuất: ${exportInfo.filename}`}>
+                    <strong className="crop-section-sidebar-export-order">#{exportInfo.exportIndex}</strong>
+                    <span>{exportInfo.filename}</span>
+                  </span>
+                ) : (
+                  <span className="crop-section-sidebar-idx">#{section.index}</span>
+                )}
                 <span
                   className="crop-section-sidebar-height"
                   style={{

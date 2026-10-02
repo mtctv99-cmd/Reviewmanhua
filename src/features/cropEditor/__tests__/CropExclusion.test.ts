@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   autoExcludeShortSections,
+  computeSectionExportMap,
   removeCutsInsideExcludedRanges,
   splitHorizontalBandsForYRange,
 } from "../../downloadCrop/downloadCropShared";
@@ -155,5 +156,26 @@ describe("Crop Section Exclusion & Threshold", () => {
       { top: 1500, height: 500, left: 50, width: 800 },
       { top: 2000, height: 500, left: 0, width: 900 },
     ]);
+  });
+
+  it("computeSectionExportMap sequentially numbers only kept sections matching backend filenames", () => {
+    const sections = [
+      { index: 0, height: 1200 },
+      { index: 1, height: 50 },  // excluded
+      { index: 2, height: 100 }, // excluded
+      { index: 3, height: 1500 },
+      { index: 4, height: 5 },   // <10px skipped
+      { index: 5, height: 800 },
+    ];
+    const excludedSections = [1, 2];
+    const map = computeSectionExportMap(sections, excludedSections);
+
+    expect(map.size).toBe(3);
+    expect(map.get(0)).toEqual({ exportIndex: 1, filename: "frame_0001.jpg" });
+    expect(map.get(1)).toBeUndefined();
+    expect(map.get(2)).toBeUndefined();
+    expect(map.get(3)).toEqual({ exportIndex: 2, filename: "frame_0002.jpg" });
+    expect(map.get(4)).toBeUndefined();
+    expect(map.get(5)).toEqual({ exportIndex: 3, filename: "frame_0003.jpg" });
   });
 });

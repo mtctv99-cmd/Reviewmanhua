@@ -94,6 +94,8 @@ import {
 
   splitHorizontalBandsForYRange,
 
+  computeSectionExportMap,
+
 } from "../downloadCrop/downloadCropShared";
 
 import { CropImportFolderModal } from "./CropImportFolderModal";
@@ -1496,6 +1498,23 @@ export function CropModal({
       ),
     );
   }, [contiguousExcludedSpans, fileLayouts, layoutCanvasW]);
+
+  // Memoized danh sách nhãn thứ tự & tên file xuất cho các khúc được lấy (render lên canvas)
+  const keptSectionBadges = useMemo(() => {
+    const exportMap = computeSectionExportMap(sections, excludedSections);
+    return sections
+      .filter((sec) => !excludedSections.includes(sec.index) && sec.height >= 10)
+      .map((sec) => {
+        const info = exportMap.get(sec.index);
+        return {
+          index: sec.index,
+          exportIndex: info?.exportIndex ?? 0,
+          filename: info?.filename ?? "",
+          top: sec.start,
+          height: sec.height,
+        };
+      });
+  }, [sections, excludedSections]);
 
 
 
@@ -2949,6 +2968,34 @@ export function CropModal({
                         }}
                       />
                     )}
+
+                    {/* Layer 2.7: Kept Section Badges (Số thứ tự & tên file xuất: #1 · frame_0001.jpg) */}
+                    <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
+                      {keptSectionBadges.map((badge) => {
+                        const topPx = badge.top * previewScale + 8;
+                        const heightPx = badge.height * previewScale;
+                        if (topPx < scrollViewport.top - 200 || topPx > scrollViewport.bottom + 200) {
+                          return null;
+                        }
+                        if (heightPx < 22) {
+                          return null;
+                        }
+                        return (
+                          <div
+                            key={`kept-badge-${badge.index}`}
+                            className="download-crop-kept-badge"
+                            style={{
+                              top: `${topPx}px`,
+                            }}
+                            title={`Khúc lấy #${badge.exportIndex} — Tên file khi xuất: ${badge.filename}`}
+                          >
+                            <span className="download-crop-kept-badge-order">#{badge.exportIndex}</span>
+                            <span className="download-crop-kept-badge-sep">·</span>
+                            <span className="download-crop-kept-badge-name">{badge.filename}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
 
                     {/* Layer 3: Excluded Overlays (Virtualization) — 1 khối LOẠI duy nhất cho mỗi range đã gộp */}
                     <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>

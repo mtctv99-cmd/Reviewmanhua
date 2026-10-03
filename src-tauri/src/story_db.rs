@@ -208,10 +208,11 @@ impl StoryDb {
         let own: Option<(i64,Option<String>)> = tx.query_row("SELECT last_frame,predecessor_project_id FROM story_project_context WHERE story_id=?1 AND project_id=?2", params![story_id,project_id], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
         let previous: Option<String> = tx.query_row("SELECT fingerprint FROM story_project_fingerprints WHERE story_id=?1 AND project_id=?2",params![story_id,project_id],|r|r.get(0)).optional()?;
         let active: Option<(String,bool)> = tx.query_row("SELECT project_id,completed FROM story_run_state WHERE story_id=?1",params![story_id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let legacy_sessions = previous.is_none() && active.is_none() && tx.query_row("SELECT EXISTS(SELECT 1 FROM story_ai_sessions WHERE story_id=?1)",params![story_id],|r|r.get::<_,bool>(0))?;
         let changed = previous.as_deref().is_some_and(|p|p!=fingerprint);
         let rewind = own.as_ref().is_some_and(|(last,_)| *last >= first_frame as i64);
         let wrong_branch = active.as_ref().is_some_and(|(a,complete)| !*complete || (a!=project_id && own.as_ref().and_then(|(_,p)|p.as_deref())!=Some(a.as_str())));
-        if changed || rewind || wrong_branch {
+        if changed || rewind || wrong_branch || legacy_sessions {
             tx.execute("INSERT INTO story_ai_session_history SELECT story_id,role,provider_id,model,session_id,unixepoch() FROM story_ai_sessions WHERE story_id=?1",params![story_id])?;
             tx.execute("DELETE FROM story_ai_sessions WHERE story_id=?1",params![story_id])?;
             if changed || rewind {
@@ -225,7 +226,7 @@ impl StoryDb {
         tx.execute("INSERT INTO story_run_state(story_id,project_id,fingerprint,completed) VALUES(?1,?2,?3,0) ON CONFLICT(story_id) DO UPDATE SET project_id=excluded.project_id,fingerprint=excluded.fingerprint,completed=0",params![story_id,project_id,fingerprint])?;
         tx.execute("INSERT INTO story_project_fingerprints VALUES(?1,?2,?3) ON CONFLICT(story_id,project_id) DO UPDATE SET fingerprint=excluded.fingerprint",params![story_id,project_id,fingerprint])?;
         tx.commit()?;
-        Ok(changed || rewind || wrong_branch)
+        Ok(changed || rewind || wrong_branch || legacy_sessions)
     }
 
     pub fn complete_narration_run(&self, story_id: &str, project_id: &str) -> Result<()> {
@@ -701,6 +702,12 @@ pub struct MemoryNote {
 #[cfg(test)]
 mod tests {
     use super::StoryDb;
+
+    #[test]
+    fn legacy_session_is_retired_on_first_upgrade_run_without_losing_past() {
+        let db=StoryDb::new(std::path::Path::new(":memory:")).unwrap();let s=db.create_story("Legacy").unwrap();db.ensure_project_lineage(&s.id,"A").unwrap();db.save_project_context(&s.id,"A","past",&[],4).unwrap();let old=db.ensure_ai_session(&s.id,"writer","p","P","m").unwrap();
+        assert!(db.prepare_narration_run(&s.id,"A",5,"fp").unwrap());assert_eq!(db.get_story_profile(&s.id).unwrap().project_contexts[0].summary,"past");assert_ne!(old,db.ensure_ai_session(&s.id,"writer","p","P","m").unwrap());
+    }
 
     #[test]
     fn rewind_restores_only_past_checkpoint_and_retires_sessions() {

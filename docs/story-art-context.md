@@ -12,7 +12,7 @@ A story owns its character profiles, writing instructions, lore, AI session regi
 - The SQLite story database is local to the machine. A .mk file links a story ID; it does not embed this database. Cross-machine transfer/export is not added in this release.
 - Existing narration text is not rewritten, and character profiles are not automatically created from uncertain AI observations.
 
-Checks in 2.0.29: 100 Rust library tests and 29 frontend tests passed; TypeScript noEmit passed; synchronized version metadata. Router mock verifies four primary attempts share a header and fallback uses a different stored header. Database checks cover lazy creation, reuse, separate roles/models, status, saved chapter context, and legacy migration.
+Checks in 2.0.29: 101 Rust library tests and 29 frontend tests passed; TypeScript noEmit passed; synchronized version metadata. Router mock verifies four primary attempts share a header and fallback uses a different stored header. Database checks cover lazy creation, reuse, separate roles/models, status, saved chapter context, and legacy migration.
 
 
 ## Audit corrections in 2.0.28

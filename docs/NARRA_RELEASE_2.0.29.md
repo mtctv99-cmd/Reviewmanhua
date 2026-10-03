@@ -2,7 +2,7 @@
 
 ## Kết quả
 
-- Regression gate: TypeScript noEmit pass; frontend 29/29; Rust library 100/100; diff check pass.
+- Regression gate: TypeScript noEmit pass; frontend 29/29; Rust library 101/101; diff check pass.
 - Lượt đầu trước các chỉnh sửa prompt/validator cuối: 50/50, 172.8s, hai session.
 - Lượt cuối cùng: 50/50 frame 67–116 của project “Chuyển chức! Pháp sư tử linh!”, 227.80s. Hai project 25+25 dùng cùng Story Art từ bản sao DB.
 - Không text trống; không kết quả có error; không dùng lời dự phòng dựng từ facts.

@@ -39,6 +39,7 @@ export type DownloadCropBlurArea = {
 export type DownloadCropDraft = {
   cuts: number[];
   excluded_sections: number[];
+  kept_ranges?: { start: number; end: number }[];
   blur_areas: DownloadCropBlurArea[];
   blur_radius: number;
   preview_zoom: number;
@@ -279,11 +280,10 @@ export function removeCutsInsideExcludedRanges(
   const points = [0, ...sortedCuts, stitchedHeight];
   const isSectionCovered = (s: number, e: number) =>
     ranges.some((r) => r.start <= s + 5 && r.end >= e - 5);
-  return sortedCuts.filter((c) => {
-    const idx = points.indexOf(c);
-    if (idx <= 0 || idx >= points.length - 1) return true;
-    const prevStart = points[idx - 1];
-    const nextEnd = points[idx + 1];
+  return sortedCuts.filter((c, idx) => {
+    const pointIdx = idx + 1;
+    const prevStart = points[pointIdx - 1];
+    const nextEnd = points[pointIdx + 1];
     const beforeCovered = isSectionCovered(prevStart, c);
     const afterCovered = isSectionCovered(c, nextEnd);
     // Cả 2 bên đều bị loại -> dao nội bộ, xóa cho hợp logic gộp
@@ -330,9 +330,7 @@ export function autoExcludeShortSections(
           continue;
         }
 
-        if (!newRanges.some((r) => r.start <= s + 5 && r.end >= e - 5)) {
-          newRanges.push({ start: s, end: e });
-        }
+        newRanges.push({ start: s, end: e });
       }
     }
   }

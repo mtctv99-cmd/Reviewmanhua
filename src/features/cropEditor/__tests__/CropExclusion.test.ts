@@ -27,6 +27,16 @@ describe("Crop Section Exclusion & Threshold", () => {
     expect(ranges).toEqual([{ start: 2800, end: 3000 }]);
   });
 
+  it("keeps a short speech bubble between dense white-row cuts", () => {
+    const cuts = [100, 102, 104, 200, 202, 204, 300];
+    const protectedContent = [{ start: 104, end: 200 }];
+    const { ranges } = autoExcludeShortSections(cuts, [], 400, 150, protectedContent);
+    expect(ranges.some((r) => r.start < 200 && r.end > 104)).toBe(false);
+    expect(ranges.some((r) => r.start === 0 && r.end >= 100)).toBe(true);
+    const reapplied = autoExcludeShortSections([100, 104, 150, 200, 300], ranges, 400, 300, protectedContent);
+    expect(reapplied.ranges.some((r) => r.start < 200 && r.end > 104)).toBe(false);
+  });
+
   it("autoExcludeShortSections preserves existing short ranges (e.g. dead spaces or watermarks)", () => {
     const existing = [{ start: 700, end: 800 }];
     const cuts = [1000, 2000];

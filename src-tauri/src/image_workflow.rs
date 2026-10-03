@@ -258,6 +258,8 @@ pub struct DownloadCropFile {
 pub struct DownloadCropDraft {
     pub cuts: Vec<f64>,
     pub excluded_sections: Vec<usize>,
+    #[serde(default)]
+    pub kept_ranges: Vec<Value>,
     pub blur_areas: Vec<Value>,
     #[serde(default)]
     pub blur_radius: f64,
@@ -533,6 +535,10 @@ impl ImageWorkflowService {
         results
     }
     pub fn compute_row_means_gray(img_path: &Path) -> Option<Vec<f32>> {
+        Self::compute_row_metrics_gray(img_path).map(|(means, _)| means)
+    }
+
+    fn compute_row_metrics_gray(img_path: &Path) -> Option<(Vec<f32>, Vec<bool>)> {
         let img = open_image_robust(img_path).ok()?.to_luma8();
         let (w, h) = img.dimensions();
         if w == 0 || h == 0 {
@@ -542,11 +548,13 @@ impl ImageWorkflowService {
         let raw = img.as_raw();
         let width = w as usize;
         let mut row_means = Vec::with_capacity(h as usize);
+        let mut white_rows = Vec::with_capacity(h as usize);
         for row in raw.chunks_exact(width) {
             let sum: u64 = row.iter().map(|&px| px as u64).sum();
             row_means.push(sum as f32 / width as f32);
+            white_rows.push(row.iter().all(|&px| px >= 245));
         }
-        Some(row_means)
+        Some((row_means, white_rows))
     }
 
     pub fn detect_background_color_type(row_means: &[f32]) -> bool {
@@ -765,35 +773,9 @@ impl ImageWorkflowService {
         files: &[DownloadCropFile],
         stitched_height: u32,
     ) -> (Vec<f64>, Vec<f64>, Vec<String>, Vec<Value>) {
-        Self::compute_heuristic_cuts_with_progress(files, stitched_height, None)
-    }
-
-    fn choose_cut_near_content(row_means: &[f32], start: usize, end: usize) -> usize {
-        if end <= start || end > row_means.len() {
-            return start;
-        }
-
-        const CONTEXT_ROWS: usize = 64;
-        let is_dark_gutter =
-            (row_means[start..end].iter().sum::<f32>() / (end - start) as f32) < 127.0;
-        let content_score = |rows: &[f32]| {
-            rows.iter()
-                .map(|&value| if is_dark_gutter { value } else { 255.0 - value })
-                .sum::<f32>()
-        };
-
-        let before_start = start.saturating_sub(CONTEXT_ROWS);
-        let after_end = end.saturating_add(CONTEXT_ROWS).min(row_means.len());
-        let before_score = content_score(&row_means[before_start..start]);
-        let after_score = content_score(&row_means[end..after_end]);
-
-        if before_score > after_score * 1.15 {
-            start
-        } else if after_score > before_score * 1.15 {
-            end
-        } else {
-            start + (end - start) / 2
-        }
+        let (cuts, confidences, reasons, excluded, _) =
+            Self::compute_heuristic_cuts_with_progress(files, stitched_height, None);
+        (cuts, confidences, reasons, excluded)
     }
 
     /// Giống compute_heuristic_cuts nhưng báo tiến độ từng file (để emit SSE) và decode đa luồng bằng Rayon.
@@ -801,9 +783,9 @@ impl ImageWorkflowService {
         files: &[DownloadCropFile],
         stitched_height: u32,
         progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
-    ) -> (Vec<f64>, Vec<f64>, Vec<String>, Vec<Value>) {
+    ) -> (Vec<f64>, Vec<f64>, Vec<String>, Vec<Value>, Vec<Value>) {
         if files.is_empty() || stitched_height == 0 {
-            return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         }
 
         use rayon::prelude::*;
@@ -813,39 +795,46 @@ impl ImageWorkflowService {
         let counter = AtomicUsize::new(0);
 
         // Decode đa luồng bằng Rayon cực nhanh trên toàn bộ CPU cores
-        let file_means: Vec<Vec<f32>> = files
+        let file_metrics: Vec<(Vec<f32>, Vec<bool>)> = files
             .par_iter()
             .map(|f| {
                 let file_path = Path::new(&f.path);
-                let means = if let Some(m) = Self::compute_row_means_gray(file_path) {
+                let metrics = if let Some(m) = Self::compute_row_metrics_gray(file_path) {
                     m
                 } else {
-                    vec![255.0; f.height as usize]
+                    // An unreadable source must never become an excluded white span.
+                    (vec![255.0; f.height as usize], vec![false; f.height as usize])
                 };
                 let done = counter.fetch_add(1, Ordering::SeqCst) + 1;
                 if let Some(cb) = progress {
                     cb(done, total_files);
                 }
-                means
+                metrics
             })
             .collect();
 
-        // Ghép mảng row_means toàn cục cho toàn bộ canvas dải ảnh
-        let mut all_row_means = Vec::with_capacity(stitched_height as usize);
-        for m in file_means {
-            all_row_means.extend(m);
+        // Ghép trạng thái trắng của từng hàng theo thứ tự ảnh trên canvas.
+        let mut all_white_rows = Vec::with_capacity(stitched_height as usize);
+        for (_, white_rows) in file_metrics {
+            all_white_rows.extend(white_rows);
         }
 
-        let total_h = all_row_means.len();
-        let (_, gaps) = Self::find_whitespace_cut_ys(&all_row_means, total_h);
-        let merged_gaps = Self::merge_excluded_ranges(gaps, 30);
-
-        // Place the cut near the content-rich edge of a gutter, such as dialogue text.
-        // Never auto-exclude the span: brightness alone cannot safely reject story content.
-        let final_cuts: Vec<f64> = merged_gaps
-            .into_iter()
-            .map(|(start, end)| Self::choose_cut_near_content(&all_row_means, start, end) as f64)
+        let total_h = all_white_rows.len();
+        // A cut sits between two completely white rows; the next probe is 2 px lower.
+        // Exclusion belongs to the user's short-section threshold in CropModal.
+        let final_cuts: Vec<f64> = (0..total_h.saturating_sub(1))
+            .step_by(2)
+            .filter(|&y| all_white_rows[y] && all_white_rows[y + 1])
+            .map(|y| (y + 1) as f64)
             .collect();
+        let mut protected_ranges = Vec::new();
+        let mut start = 0;
+        for end in final_cuts.iter().map(|&y| y as usize).chain(std::iter::once(total_h)) {
+            if all_white_rows[start..end].iter().any(|&white| !white) {
+                protected_ranges.push(serde_json::json!({ "start": start, "end": end }));
+            }
+            start = end;
+        }
         let final_confs: Vec<f64> = vec![0.98; final_cuts.len()];
         let final_reasons: Vec<String> = vec!["Đường phân khung tự động".to_string(); final_cuts.len()];
 
@@ -857,7 +846,7 @@ impl ImageWorkflowService {
             total_h
         );
 
-        (final_cuts, final_confs, final_reasons, Vec::new())
+        (final_cuts, final_confs, final_reasons, Vec::new(), protected_ranges)
     }
 
     /// Gộp các khoảng [start, end] kề nhau hoặc chênh nhau <= `tol` px thành một.
@@ -1939,7 +1928,7 @@ mod tests {
     }
 
     #[test]
-    fn heuristic_uses_one_center_cut_without_auto_excluding_gutter() {
+    fn heuristic_scans_full_width_white_rows_every_two_pixels() {
         let temp = std::env::temp_dir().join(format!("mk-crop-heuristic-{}.png", std::process::id()));
         let mut image = image::GrayImage::new(40, 400);
         for y in 0..400 {
@@ -1960,23 +1949,60 @@ mod tests {
 
         let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 400);
         let _ = std::fs::remove_file(temp);
-        assert_eq!(cuts, vec![179.0]);
+        assert_eq!(cuts, (121..240).step_by(2).map(|y| y as f64).collect::<Vec<_>>());
         assert!(excluded.is_empty());
     }
 
     #[test]
-    fn heuristic_moves_cut_toward_content_near_gutter() {
-        let mut row_means = vec![255.0; 300];
-        for y in 200..264 {
-            row_means[y] = if y % 4 == 0 { 220.0 } else { 250.0 };
+    fn heuristic_does_not_exclude_white_runs_or_cut_through_ink() {
+        let temp = std::env::temp_dir().join(format!("mk-crop-long-white-{}.png", std::process::id()));
+        let mut image = image::GrayImage::from_pixel(40, 1200, image::Luma([120]));
+        for y in 220..820 {
+            for x in 0..40 {
+                image.put_pixel(x, y, image::Luma([255]));
+            }
         }
-        assert_eq!(ImageWorkflowService::choose_cut_near_content(&row_means, 100, 200), 200);
+        image.save(&temp).unwrap();
+        let files = vec![DownloadCropFile {
+            index: 0,
+            name: "test.png".to_string(),
+            path: temp.to_string_lossy().into_owned(),
+            asset_url: String::new(),
+            width: 40,
+            height: 1200,
+        }];
+        let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 1200);
+        assert_eq!(cuts.len(), 300);
+        assert_eq!(cuts[0], 221.0);
+        assert_eq!(cuts[299], 819.0);
+        assert!(excluded.is_empty());
 
-        row_means.fill(255.0);
-        for y in 36..100 {
-            row_means[y] = if y % 4 == 0 { 220.0 } else { 250.0 };
+        // A speech bubble interrupts the white band, so neither side qualifies.
+        for y in 470..550 {
+            image.put_pixel(20, y, image::Luma([0]));
         }
-        assert_eq!(ImageWorkflowService::choose_cut_near_content(&row_means, 100, 200), 100);
+        image.save(&temp).unwrap();
+        let (cuts_with_content, _, _, excluded_with_content, protected) =
+            ImageWorkflowService::compute_heuristic_cuts_with_progress(&files, 1200, None);
+        let _ = std::fs::remove_file(temp);
+        assert!(!cuts_with_content.iter().any(|&y| (470.0..550.0).contains(&y)));
+        assert!(excluded_with_content.is_empty());
+        assert!(protected.iter().any(|range| range["start"].as_u64().unwrap() <= 470
+            && range["end"].as_u64().unwrap() >= 550));
+    }
+
+    #[test]
+    fn crop_draft_preserves_kept_ranges_and_loads_older_sessions() {
+        let draft = DownloadCropDraft {
+            kept_ranges: vec![serde_json::json!({ "start": 104, "end": 200 })],
+            ..DownloadCropDraft::default()
+        };
+        let mut saved = serde_json::to_value(&draft).unwrap();
+        let restored: DownloadCropDraft = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(restored.kept_ranges, draft.kept_ranges);
+        saved.as_object_mut().unwrap().remove("kept_ranges");
+        let legacy: DownloadCropDraft = serde_json::from_value(saved).unwrap();
+        assert!(legacy.kept_ranges.is_empty());
     }
 
     #[test]

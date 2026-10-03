@@ -1363,6 +1363,12 @@ async fn save_workflow_draft(
         s.crop_draft = Some(DownloadCropDraft {
             cuts,
             excluded_sections: excluded,
+            kept_ranges: body["kept_ranges"].as_array().into_iter().flatten().filter(|r| {
+                match (r["start"].as_f64(), r["end"].as_f64()) {
+                    (Some(start), Some(end)) => start >= 0.0 && end > start && end <= s.stitched_height as f64,
+                    _ => false,
+                }
+            }).cloned().collect(),
             blur_areas,
             blur_radius: body["blur_radius"].as_f64().unwrap_or(0.0),
             preview_zoom: body["preview_zoom"].as_f64().unwrap_or(0.20),
@@ -1424,7 +1430,7 @@ async fn suggest_workflow_crop(
     })
     .await;
 
-    let (cuts, confidences, reasons, excluded_ranges) = match compute_result {
+    let (cuts, confidences, reasons, excluded_ranges, protected_ranges) = match compute_result {
         Ok(result) => result,
         Err(e) => {
             return Json(ApiResponse::error(&format!(
@@ -1441,6 +1447,7 @@ async fn suggest_workflow_crop(
         "cuts": cuts,
         "excluded_sections": excluded_sections,
         "excluded_ranges": excluded_ranges,
+        "protected_ranges": protected_ranges,
         "confidence_scores": confidences,
         "reasons": reasons,
         "unsure_indices": [],

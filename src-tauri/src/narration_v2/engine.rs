@@ -19,7 +19,7 @@ use super::types::{AnalystOutput, FrameEvidence, FrameRef, FrameResult, Narratio
 
 const STOP_MARKER: &str = "[CẦN XÁC NHẬN]";
 const ROLLING_SUMMARY_MAX_CHARS: usize = 5000;
-const RECENT_NARRATIONS_KEEP: usize = 12;
+const RECENT_NARRATIONS_KEEP: usize = 20;
 const VISUAL_EVENT_SNIPPET_CHARS: usize = 50;
 
 /// Cấu hình động nạp lại giữa các batch (hỗ trợ hot-reload khi user đổi model trong Settings)
@@ -371,6 +371,7 @@ impl TwoCallNarrationEngine {
 
         // ── CALL 2: Narrator ──
         let tracker_ref = &self.health_tracker;
+        let mut fallback_reason = None;
         let scripts = match self
             .call_with_retry("narrator", first_fid_i32, || {
                 narrator.write_batch(
@@ -388,6 +389,7 @@ impl TwoCallNarrationEngine {
         {
             Ok(s) => {
                 if s.is_empty() {
+                    fallback_reason = Some("Writer trả script rỗng".to_string());
                     warn!("v2.engine.narrator_empty → tự chữa lành trích thoại trần");
                     fallback_scripts(&facts)
                 } else {
@@ -395,6 +397,7 @@ impl TwoCallNarrationEngine {
                 }
             }
             Err(e) => {
+                fallback_reason = Some(e.to_string());
                 warn!("v2.engine.narrator_all_tiers_failed err={e} → tự chữa lành batch từ facts");
                 let fallback = fallback_scripts(&facts);
                 // Kiểm tra nghiêm ngặt: TẤT CẢ frame trong batch đều phải có text hợp lệ
@@ -418,6 +421,9 @@ impl TwoCallNarrationEngine {
         };
 
         // ── Gate deterministic ──
+        if let (Some(reason), Some(notify)) = (fallback_reason.as_deref(), on_fallback) {
+            notify("Writer AI", "Lời kể dự phòng từ dữ kiện ảnh", reason);
+        }
         let prev_script = state.narrations.last().cloned().unwrap_or_default();
         let (final_scripts, warnings) =
             apply_gate(&scripts, &facts, &prev_script, self.cfg.max_script_chars);
@@ -469,7 +475,11 @@ impl TwoCallNarrationEngine {
                 state.push_visual(fid, &ev.visual_event);
             }
             summary_events.push(format_frame_event(fid, &script, ev));
-            batch_results.push(build_frame_result(fid, &script, ev));
+            let mut result = build_frame_result(fid, &script, ev);
+            if let Some(reason) = &fallback_reason {
+                result.error = format!("Writer fallback từ dữ kiện: {reason}");
+            }
+            batch_results.push(result);
         }
         state.compact_summary(&summary_events);
 
@@ -497,6 +507,7 @@ impl TwoCallNarrationEngine {
             vision_history: state.vision_history.clone(),
             banned_openings: state.banned_openings(),
             max_script_chars: self.cfg.max_script_chars,
+            session_window_size: ctx.session_window_size,
         }
     }
 

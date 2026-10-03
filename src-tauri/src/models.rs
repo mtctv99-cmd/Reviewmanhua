@@ -13,6 +13,8 @@ pub struct Project {
     pub story_id: Option<String>,
     #[serde(default)]
     pub story_arc_name: Option<String>,
+    #[serde(default = "default_session_window_size")]
+    pub session_window_size: usize,
     pub created_at: u64,
     pub updated_at: u64,
     #[serde(default)]
@@ -33,6 +35,7 @@ impl Default for Project {
             title: String::new(),
             story_id: None,
             story_arc_name: None,
+            session_window_size: default_session_window_size(),
             created_at: now,
             updated_at: now,
             settings: RenderSettings::default(),
@@ -40,6 +43,8 @@ impl Default for Project {
         }
     }
 }
+
+pub fn default_session_window_size() -> usize { 10 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -1223,6 +1228,16 @@ impl<T: Serialize> ApiResponse<T> {
 #[cfg(test)]
 mod ai_settings_tests {
     use super::*;
+
+    #[test]
+    fn old_project_keeps_story_link_and_gets_context_default() {
+        let mut value = serde_json::to_value(Project::default()).unwrap();
+        value.as_object_mut().unwrap().remove("session_window_size");
+        value["story_id"] = serde_json::json!("story-1");
+        let project: Project = serde_json::from_value(value).unwrap();
+        assert_eq!(project.story_id.as_deref(), Some("story-1"));
+        assert_eq!(project.session_window_size, 10);
+    }
 
     /// Payload y hệt những gì FE gửi từ handleSaveAISettings — cố tình THIẾU
     /// preset / prompt_versions / narration_pipeline. Trước khi có

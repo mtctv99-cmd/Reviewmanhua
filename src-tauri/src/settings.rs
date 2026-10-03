@@ -130,6 +130,7 @@ pub fn migrate_v1_project(content: &str) -> Option<Project> {
         title: name.clone(),
         story_id,
         story_arc_name,
+        session_window_size: crate::models::default_session_window_size(),
         created_at: created,
         updated_at: now,
         settings: render_settings,
@@ -489,6 +490,15 @@ impl ProjectManager {
         Ok(proj.clone())
     }
 
+    pub fn set_project_session_window_size(&self, size: usize) -> Result<Project> {
+        let mut guard = self.current_project.lock().unwrap();
+        let proj = guard.as_mut().ok_or_else(|| anyhow!("Chưa mở dự án"))?;
+        proj.session_window_size = size.clamp(1, 20);
+        proj.updated_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        Ok(proj.clone())
+    }
+
     pub fn load_project(&self, path: &Path) -> Result<Project> {
         let mut content = fs::read_to_string(path).unwrap_or_default();
         if content.trim().is_empty() {
@@ -834,6 +844,20 @@ impl ProjectManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_window_update_preserves_story_link() {
+        let settings = std::sync::Arc::new(SettingsManager {
+            settings_dir: PathBuf::new(),
+            settings: Mutex::new(GlobalSettings::default()),
+        });
+        let projects = ProjectManager::new(settings);
+        projects.new_project("example", Some("story-1".into()), Some("arc-1".into()));
+        let project = projects.set_project_session_window_size(7).unwrap();
+        assert_eq!(project.story_id.as_deref(), Some("story-1"));
+        assert_eq!(project.story_arc_name.as_deref(), Some("arc-1"));
+        assert_eq!(project.session_window_size, 7);
+    }
 
     // Mô phỏng đúng cấu trúc file .mk V1 (row dạng 5 phần tử có null, và row chỉ 3 phần tử).
     const V1_JSON: &str = r#"{

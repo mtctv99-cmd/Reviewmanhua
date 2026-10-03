@@ -334,6 +334,7 @@ where
                         let err_str = e.to_string();
                         if err_str.contains("does not support image inputs")
                             || err_str.contains("unsupported_capability")
+                            || err_str.contains("no_available_credential")
                             || (idx + 1 < ordered_targets.len()
                                 && call_started.elapsed() >= timeout.min(remaining))
                         {

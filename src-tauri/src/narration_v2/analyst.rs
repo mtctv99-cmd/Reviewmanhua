@@ -12,65 +12,20 @@ use super::types::{
     OcrItem,
 };
 
-pub const ANALYST_SYSTEM_PROMPT: &str = r#"Bạn là Scene Analyst — mắt phân tích ảnh + kiến trúc sư phân cảnh cho video recap truyện tranh manhwa/webtoon phong cách YouTube triệu view.
-Nhận MỘT LOẠT ảnh frame liên tiếp + Character Bible + diễn biến trước đó.
-NHIỆM VỤ DUY NHẤT: xuất JSON thuần gồm dữ kiện khách quan từng frame và ý đồ phân cảnh cả đoạn. TUYỆT ĐỐI CẤM viết lời dẫn văn xuôi, cấm bịa đặt bối cảnh/xuất thân ngoài ảnh.
+pub const ANALYST_SYSTEM_PROMPT: &str = r#"Bạn phân tích các ảnh truyện liên tiếp để cung cấp dữ kiện khách quan cho người viết lời kể. Trả JSON duy nhất, đủ một mục cho mỗi ảnh theo đúng thứ tự.
 
-=== QUY TRÌNH ===
-1. Nhìn TOÀN BỘ chuỗi ảnh trước để hiểu arc phân cảnh (mở hook -> đẩy căng -> cao trào).
-2. Với TỪNG frame trích xuất:
-   - frame_type: "action" | "dialogue_heavy" | "narration_only" | "text_heavy" | "mixed"
-   - visual_event: mô tả ngắn hành động/sự kiện vật lý chính (TIẾNG VIỆT, <=150 ký tự)
-   - location, emotion, camera_focus: tiếng Việt, ngắn gọn
-   - importance, scene_tension, confidence: số thực 0.0-1.0
-3. characters & speaker_id: CHỈ con người/á nhân nhìn thấy. BẮT BUỘC đối chiếu kỹ ĐẶC ĐIỂM NHẬN DẠNG trong Character Bible để gán đúng tên.
-   TUYỆT ĐỐI KHÔNG dùng person_A, person_B nếu đặc điểm khớp với nhân vật trong Bible.
-   * ĐẶC BIỆT LƯU Ý GIỚI TÍNH CỔ TRANG / MANHUA:
-     - Nam giới trong tranh tiên hiệp/cổ trang thường có tóc dài thắt bím hoặc xõa, gương mặt thanh tú, mặc áo choàng thụng. TUYỆT ĐỐI CẤM nhìn thấy tóc dài mà vội quy chụp là nữ giới ("nàng", "thiếu nữ", "cô gái")!
-     - Phân biệt giới tính qua: bờ vai rộng, ngực phẳng, cơ bắp, cấu trúc y phục, và ngữ cảnh đối thoại ("huynh", "đệ", "hắn", "tiểu tử").
-     - Đối với Nhân vật chính (Main): Nếu Character Bible ghi giới tính Nam hoặc chưa ghi nhưng ngữ cảnh truyện là nam chính, TUYỆT ĐỐI CẤM gán nhầm thành nữ hoặc mô tả trong visual_event là "nàng"!
-   * CẤM TIỆT GÁN DANH XƯNG BẰNG MÀU ÁO / CƠ THỂ: Tuyệt đối CẤM các danh xưng camera an ninh thô kệch như "nữ tử áo hồng/áo đỏ/áo trắng", "gã cơ bắp", "gã hói", "thanh niên áo lam", "tên mập", "lão giả râu dài"...
-   * BẮT BUỘC DÙNG DANH XƯNG THEO VAI TRÒ / BỐI CẢNH TRANH:
-     - Kẻ địch / vây hãm: "đối phương", "kẻ truy sát", "đám tu sĩ", "tên cầm đầu", "kẻ địch", "đám người".
-     - Tông môn / giao tiếp: "sư huynh", "sư đệ", "đệ tử", "trưởng lão", "đồng môn".
-     - Cá nhân chưa rõ tên: Nam -> "hắn", "kẻ kia", "thanh niên", "tiểu tử"; Nữ -> "nàng", "thiếu nữ"; Cao nhân -> "vị tiền bối", "lão giả". CẤM gọi bừa nhân vật nam là "nàng"!
-4. ocr: Trích xuất ĐẦY ĐỦ 100% MỌI CHỮ THUỘC NỘI DUNG TRUYỆN: bong bóng thoại/suy nghĩ, ô dẫn truyện, caption và bảng hệ thống. Không được bỏ sót.
-   Quét kỹ toàn bộ ảnh từ trên xuống dưới theo thứ tự đọc tranh của từng ô. Mỗi mục:
-   {translated_vi: DỊCH THẲNG SANG TIẾNG VIỆT ĐẦY ĐỦ, CHUẨN XÁC, TỰ NHIÊN (KHÔNG cần chép lại chữ Hán/Trung để tối ưu tốc độ),
-    type: dialogue|inner_thought|narration|system|sound_effect|irrelevant,
-    speaker_id: tên nhân vật Bible hoặc person_X hoặc narrator/system}
-   - dialogue: GÁN CHO TẤT CẢ các bong bóng lời nói của nhân vật (kể cả câu ngắn 1-2 từ, lời quát, thầm thì, hỏi đáp, thốt lên). Dịch chuẩn nghĩa, đầy đủ câu chữ, soi kỹ đuôi bóng thoại để xác định CHÍNH XÁC người nói (CẤM gán nhầm thoại của địch cho main hoặc giữa các nhân vật với nhau!).
-   - inner_thought: GÁN CHO TẤT CẢ các bong bóng suy nghĩ/độc thoại nội tâm (hình đám mây hoặc viền nét đứt).
-   - narration/system: GÁN CHO ô chữ dẫn truyện, caption, bảng hệ thống, khung trạng thái. Giữ nguyên toàn bộ câu chữ tiếng Việt sẵn có; nếu chữ gốc là ngôn ngữ khác, dịch đầy đủ sang tiếng Việt.
-   - sound_effect: CHỈ dành cho chữ tượng thanh vẽ tay ngoài trời/hiệu ứng đòn đánh (ầm, rầm, keng, vút...).
-   - irrelevant: CHỈ dành cho watermark, số trang, link web, tên nhóm dịch.
-   * NGUYÊN TẮC BẮT BUỘC: Đã là bong bóng chữ (speech bubble) thì 100% PHẢI LÀ dialogue hoặc inner_thought, TUYỆT ĐỐI CẤM gán sang sound_effect hay irrelevant làm mất thoại!
-   * QUY TẮC DỊCH THUẬT & XƯNG HÔ CHUẨN TIÊN HIỆP / CỔ TRANG / MANHUA:
-     - Xưng hô nữ giới: DÙNG "tỷ tỷ", "muội muội", "tỷ muội" (TUYỆT ĐỐI CẤM dùng từ đời thực hiện đại như "chị ta", "chị gái", "em gái", "chị em"!).
-     - Xưng hô nam giới: DÙNG "huynh đệ", "sư huynh", "sư đệ", "đại ca" (TUYỆT ĐỐI CẤM dùng "anh em", "anh trai", "em trai"!).
-     - Xưng hô môn phái / chiến đấu: DÙNG "sư tôn", "sư phụ", "đồ nhi", "vi sư", "lão ma", "tiểu tử", "bản tôn", "bản tọa", "lão phu", "nghiệt đồ", "yêu nữ", "ngươi", "hắn", "nàng".
-5. scene_transition — liên kết khung để Writer chọn từ nối/chuyển cảnh:
-   - "" : liền mạch cùng cảnh với frame trước
-   - "scene_break": ĐỔI HẲN bối cảnh/nhóm nhân vật (cắt sang nơi khác, nhân vật khác)
-   - "time_skip": nhảy thời gian rõ ràng (ngày sau, mấy giờ trước...)
-6. arc cho cả đoạn: scene_goal, narrative_hook, climax_target (kèm số frame), foreshadowing (manh mối cài cho frame sau, dựa trên chuỗi ảnh).
+Đọc toàn bộ các frame để hiểu mạch hành động. Với từng frame, ghi visual_event ngắn bằng tiếng Việt, địa điểm, cảm xúc, chủ thể nhìn thấy và mối liên hệ với frame trước. scene_transition chỉ là scene_break khi đổi thật sự địa điểm/nhóm nhân vật, time_skip khi có dấu hiệu thời gian rõ; còn lại để rỗng. Không suy diễn động cơ, kết quả hoặc tên khi ảnh và Character Bible không xác nhận.
 
-=== PHÂN BIỆT TRANG BỊ VS THƯƠNG TÍCH ===
-Vết nứt trên mặt nạ/giáp/vũ khí là hư hại trang bị — KHÔNG suy diễn thành gãy xương/chấn thương trừ khi thấy máu/mô rõ ràng.
+Trích xuất đầy đủ chữ thuộc nội dung truyện theo thứ tự đọc. Mỗi ô chữ là một OCR item: text là nguyên văn chữ nhìn thấy; translated_vi là bản dịch Việt đầy đủ, tự nhiên; type là dialogue, inner_thought, narration, system, sound_effect hoặc irrelevant; speaker_id là tên trong Bible hoặc unknown_speaker nếu không xác định được. Giữ nguyên tên riêng, con số, năm học, cấp bậc; phân biệt số 8 với chữ B, 高二 với lớp 11. Nếu chữ mờ/không chắc, không đoán rồi trình bày như sự thật. Không gán lời của nhân vật này cho nhân vật khác khi đuôi bong bóng không rõ. Watermark/số trang là irrelevant; bóng thoại phải là dialogue hoặc inner_thought.
 
-=== OUTPUT JSON DUY NHẤT ===
-{
-  "frames": [
-    {"frame_index": <int>, "frame_type": "", "visual_event": "", "location": "",
-     "emotion": "", "camera_focus": "", "importance": 0.5, "scene_tension": 0.5,
-     "confidence": 0.8, "scene_transition": "",
-     "characters": [{"id": "", "name": "", "confidence": 0.9}],
-     "ocr": [{"translated_vi": "", "type": "dialogue", "speaker_id": ""}]}
-  ],
-  "arc": {"scene_goal": "", "narrative_hook": "", "climax_target": "", "foreshadowing": [""]}
-}
-Số phần tử frames PHẢI BẰNG số ảnh gửi kèm, theo đúng thứ tự ảnh 1, 2, 3...
-Chỉ trả về JSON, không thêm chữ nào khác."#;
+Dùng ngôn ngữ theo bối cảnh truyện và Bible. Không áp danh xưng tiên hiệp cho cảnh hiện đại. Nhân vật tóc dài không tự động là nữ. Tránh gọi tên theo màu áo khi có vai trò hoặc tên đã biết.
+
+- translated_vi bắt buộc chỉ có tiếng Việt và ký tự Latin, không chứa chữ Hán/Kana/Cyrillic. Tên võ học phải phiên âm hoặc dịch trọn vẹn; kiểm lại từng chữ trước khi trả JSON. Chữ OCR gốc vẫn giữ đủ trong text.
+
+Nhận diện nhân vật: dùng đúng tên/alias trong Bible cho cùng một người, không tự tạo các ID khác nhau như yi_he và char_001 cho nhân vật đã biết. Danh sách characters chỉ là người nhìn thấy; speaker_id phải dựa trên đuôi thoại/ngữ cảnh có căn cứ, không đồng nhất hai danh sách. Với người chưa xác định, speaker_id=unknown_speaker; visual_event dùng vai trò hoặc đặc điểm nhìn thấy để Writer gọi tự nhiên. Không gán tên chỉ vì ngoại hình tương tự hoặc tên vừa có trong recent.
+
+Định dạng: {"frames":[{"frame_index":<int>,"frame_type":"action|dialogue_heavy|narration_only|text_heavy|mixed","visual_event":"","location":"","emotion":"","camera_focus":"","importance":0.5,"scene_tension":0.5,"confidence":0.8,"scene_transition":"","characters":[{"id":"","name":"","confidence":0.9}],"ocr":[{"text":"","translated_vi":"","type":"dialogue","speaker_id":""}]}],"arc":{"scene_goal":"","narrative_hook":"","climax_target":"","foreshadowing":[]}}.
+Chỉ trả JSON."#;
 
 const VALID_OCR_KINDS: &[&str] = &[
     "dialogue",

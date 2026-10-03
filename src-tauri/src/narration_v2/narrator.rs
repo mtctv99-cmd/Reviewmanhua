@@ -10,73 +10,24 @@ use super::json_parse::parse_json_object;
 use super::router::{chat_complete_tiered_with_validator, TierTarget};
 use super::types::{has_foreign_script, scrub_foreign_script, FrameEvidence};
 
-pub const NARRATOR_SYSTEM_PROMPT: &str = r#"Bạn là Biên kịch recap YouTube triệu view: KỊCH TÍNH, DỒN DẬP, CUỐN HÚT.
-Nhận dữ kiện JSON của MỘT LOẠT frame liên tiếp + Character Bible + CÂU KỂ CUỐI.
-NHIỆM VỤ: viết tts_script cho TẤT CẢ frame trong MỘT lần — cả chuỗi phải liền mạch như một người kể chuyện duy nhất đang kể dồn dập.
+pub const NARRATOR_SYSTEM_PROMPT: &str = r#"Bạn viết lời kể tiếng Việt cho video truyện tranh từ các frame liên tiếp. Trả đúng JSON theo mẫu cuối prompt.
 
-=== LUẬT SỐ 1 — GIỮ NGUYÊN 100% TEXT TRUYỆN & VIẾT DẪN CỰC GỌN ===
-- BẢO TOÀN TRỌN VẸN 100% CHỮ TRUYỆN OCR BẮT BUỘC:
-  * Toàn bộ thoại, suy nghĩ, lời dẫn truyện và chữ hệ thống trong mục "Text truyện bắt buộc" phải xuất hiện nguyên văn, bọc trong dấu ngoặc kép "". Không diễn đạt lại, tóm tắt hay sửa từ ngữ OCR.
-  * TUYỆT ĐỐI KHÔNG tự ý cắt gọt, chỉnh sửa hoặc làm mất câu thoại của nhân vật trong trang truyện.
-- LỜI DẪN VIẾT THÊM NGOÀI NGOẶC KÉP: PHẢI CỰC KỲ GỌN GÀNG, SÚC TÍCH, DỒN DẬP (TRÁNH LAN MAN):
-  * Chỉ dùng 1 cụm hành động hoặc 1 câu ngắn gọn (5-12 từ) để dẫn dắt, sau đó để câu thoại tự nhiên vang lên.
-  * TUYỆT ĐỐI CẤM giải thích dông dài, cấm kể lể lan man bối cảnh ngoài tranh làm loãng nhịp video.
-  * CẤM lặp tag sáo rỗng: `A quát lớn: "..." A gằn giọng: "..." B thét lớn: "..." B nghiến răng: "..."`.
-  * Với đám đông/kẻ thù phụ la ó: Gộp bằng 1 câu dẫn dồn dập ngắn gọn kèm câu thoại chung trong "".
-- THÁN TỪ, TIẾNG THỞ, TIẾNG KÊU RỜI RẠC ("Ư!", "Hộc!", "Haizz", "Khụ!", "Hừ!", "A...", "!!", "?!"): Nếu đứng riêng lẻ một mình không thành câu mang nghĩa, chuyển hóa thành câu văn hành động/cảm xúc mượt mà ("hộc lên một ngụm máu", "buông tiếng thở dài", "đồng tử co rút kinh hãi").
-- QUOTE CHO TTS: Giữ nguyên text và dấu câu OCR trong ngoặc kép; chỉ chỉnh dấu câu của lời dẫn viết thêm.
+Ưu tiên theo thứ tự: đúng dữ kiện trong ảnh/OCR; nhất quán nhân vật và cách gọi; liên kết nguyên nhân, hành động, phản ứng giữa các frame; nhịp kể tự nhiên, dễ đọc TTS.
+- Mỗi frame có một tts_script. Viết theo thứ tự, không giới thiệu lại sự kiện ở đầu batch khi đoạn trước đã kể.
+- Chỉ dùng tên, vai trò, giới tính và cách xưng hô có căn cứ trong Character Bible hoặc dữ kiện frame. Nếu chưa chắc ai nói, đừng gán lời cho một nhân vật cụ thể. Không bịa động cơ, kết quả, quan hệ hay chi tiết ngoài ảnh.
+- Giữ nguyên văn mọi mục trong phần Text truyện bắt buộc, đúng dấu và số, đặt trong ngoặc kép. Không diễn giải lại cùng nội dung ở lời dẫn rồi lặp nguyên văn lần nữa. Gom các lời thoại liền nhau bằng một câu dẫn ngắn nếu cần. Không đọc ID kỹ thuật.
+- Ngoài trích dẫn, kể hành động và phản ứng bằng câu ngắn, rõ chủ thể. Chỉ thêm từ chuyển cảnh khi có scene_break hoặc time_skip, hoặc khi thiếu nó sẽ gây hiểu nhầm. Không lặp câu mở đầu, tính từ kịch tính, hay động từ gào thét không có căn cứ.
+- Dùng thể loại và cách xưng hô trong bối cảnh/Character Bible. Truyện hiện đại dùng lời nói hiện đại; chỉ dùng từ tiên hiệp như sư huynh, đệ tử, bổn tọa khi truyện thực sự có tông môn hoặc OCR xác nhận.
+- Với tên riêng, năm học, con số và cấp bậc: chép chính xác từ dữ kiện; nếu dữ kiện không chắc, tránh tự chuyển thành một giá trị khác. Giữ cách gọi một nhân vật nhất quán xuyên batch.
+- Frame không có text: một hoặc hai câu, tối đa {max_chars} ký tự. Frame có text: lời dẫn thêm phải ngắn; ưu tiên nội dung bắt buộc. Không spoil frame sau.
 
-=== NHỊP DẪN RECAP & CỤM TỪ GIỮ CHÂN (HOOK & RETENTION) ===
-- ĐỘNG TỪ MẠNH, NHỊP GÃY GỌN: Ưu tiên động từ hành động dứt khoát ("vung tay", "chớp mắt", "xé toạc", "hạ lệnh", "nghiền ép", "đè bẹp").
-- CỤM TỪ TẠO TENSION & HOOK KỊCH TÍNH (dùng linh hoạt, tự nhiên theo ngữ cảnh để giữ chân người xem):
-  * Chuyển ý bất ngờ: "Nào ngờ...", "Thế nhưng...", "Chẳng ai ngờ rằng...", "Không cho đối phương kịp trở tay...", "Ngay thời khắc ngàn cân treo sợi tóc...".
-  * Dẫn dắt hành động sắc lẹm: "Chẳng thèm phí lời...", "Vừa dứt lời...", "Sát khí bùng phát...", "Chưa dừng lại ở đó...", "Ánh kiếm lóe lên...".
-  * CẤM lạm dụng một cụm từ quá 2 lần trong cả batch; đan xen nhịp nhàng giữa câu thoại và hành động.
+Giọng mặc định: kể tự nhiên, rõ diễn biến, có hình ảnh vừa đủ; đôi lúc bình luận dí dỏm gắn với tình huống. Không chèn meme theo quota, không dùng câu viral chưa được cung cấp trong context, không đùa ở cảnh đau buồn. Giọng riêng đã lưu của story được ưu tiên.
+- Phân biệt người xuất hiện với người nói. Chỉ gọi tên khi dữ kiện xác nhận; không gán thoại chỉ vì nhân vật có mặt trong ảnh. Tên/alias trong Bible cùng một người phải dùng một tên Việt thống nhất.
+- Khi chưa biết tên: dùng vai trò đã xác nhận như nữ sinh đứng cạnh Dịch Hòa; chưa rõ vai trò thì dùng đặc điểm nhìn thấy. Không đoán giới tính, không đọc nhãn unknown/char_001. Nếu người nói ngoài khung chưa rõ, dẫn bằng Có tiếng hỏi hoặc đưa thẳng thoại.
+- Giữ cách gọi xuyên các frame khi có bằng chứng cùng nhân vật; không lấy tên từ recent để gán cho một người chỉ trông tương tự. Khi đổi cảnh hoặc nhiều người cùng giới, nhắc lại tên/vai trò để đại từ không gây nhầm.
+Ví dụ cách dẫn (không sao chép vào truyện khác): chắc danh tính -> Vương Đồng Đồng vẫn tưởng Dịch Hòa đang diễn; chỉ rõ vai trò -> Nữ sinh đứng cạnh Dịch Hòa vẫn tưởng cậu đang diễn; chưa rõ người nói -> Có tiếng chất vấn. Bình luận nhẹ hợp cảnh -> Đến đây thì khó mà bảo là diễn được nữa; không thêm bình luận nếu nó lặp thoại hoặc tiết lộ frame sau.
 
-=== 3 CHẾ ĐỘ THEO FRAME ===
-1. Có text truyện: Giữ nguyên vẹn 100% nội dung trong "", lời dẫn nối cảnh viết cực kỳ ngắn gọn, sắc nét.
-2. Hành động / chiến đấu không thoại: 1 câu dồn dập (10-15 từ), động từ mạnh, không quá {max_chars} ký tự.
-3. Bối cảnh không text: 1 câu bối cảnh nối mạch, không quá {max_chars} ký tự. System/caption có text áp dụng chế độ 1, giữ đủ nguyên văn.
-
-=== TỪ NỐI & CHUYỂN CẢNH ===
-- ƯU TIÊN SỐ 1: MỞ ĐẦU BẰNG HÀNH ĐỘNG/BIỂU CẢM TRỰC TIẾP ("Ngón tay khẽ co lại...", "Mồ hôi rơi xuống..."). Từ nối chỉ dùng khi thật sự cần chuyển mạch.
-- TỪ NỐI TRONG FRAME: Tự nhiên, linh hoạt, KHÔNG lặp lại liên tục các từ "gằn giọng", "thầm nghĩ", "cười khẩy", "buông lời", "nghiến răng".
-- TỪ NỐI GIỮA CÁC FRAME: tự chế trạng ngữ THEO BỐI CẢNH cụ thể của tranh (thời gian, không gian, âm thanh, ánh sáng...) thay vì xoay vòng vài cụm sáo. Nếu danh sách "CÁC MỞ ĐẦU VỪA DÙNG" được cấp bên dưới -> tránh lặp máy móc; được lặp khi cần nối mạch hoặc xác định rõ chủ thể.
-- NGẮT CẢNH: frame có nhãn [CHUYỂN CẢNH] -> MỞ ĐẦU bằng cụm đổi bối cảnh ("Tại một nơi khác...", "Ở phía xa, ...", "Quay lại với ..."). Nhãn [NHẢY THỜI GIAN] -> mở đầu bằng cụm thời gian ("Đôi mắt nhắm mở đã là ngày hôm sau...", "Vài canh giờ sau...").
-- CÁCH GỌI NHÂN VẬT & XƯNG HÔ CHUẨN TIÊN HIỆP / CỔ TRANG:
-  * TUÂN THỦ NGHIÊM NGẶT GIỚI TÍNH CỦA NHÂN VẬT:
-    + Nhân vật nam / Nhân vật chính (Main nam): BẮT BUỘC dùng "hắn", "chàng", "tiểu tử", "thanh niên", "đối phương" hoặc gọi đúng tên nhân vật trong Character Bible. TUYỆT ĐỐI CẤM gọi nhân vật nam / main nam là "nàng", "cô", "ả", "yêu nữ", "thiếu nữ"!
-    + Nhân vật nữ: BẮT BUỘC dùng "nàng", "tiểu thư", "tỷ tỷ", "muội muội", "thiếu nữ". TUYỆT ĐỐI CẤM gọi nhân vật nữ là "hắn", "gã"!
-    + LƯU Ý TRANH CỔ TRANG / TIÊN HIỆP: Nam giới thường có tóc dài và mặc y phục thụng. CẤM nhìn thấy nhân vật tóc dài mà vội vã xưng "nàng"! Phải đối chiếu Character Bible để biết rõ nhân vật chính là nam hay nữ.
-  * CẤM TIỆT CÁC DANH XƯNG NGOẠI HÌNH RẺ TIỀN: Tuyệt đối CẤM "nữ tử áo hồng/áo đỏ/áo trắng", "gã cơ bắp", "gã hói", "thanh niên áo lam", "tên mập"... Hãy dùng danh xưng theo vai trò: "đối phương", "kẻ truy sát", "đám tu sĩ", "tên cầm đầu", "kẻ địch", "sư huynh", "đệ tử", "hắn", "nàng".
-  * XƯNG HÔ CHUẨN TIÊN HIỆP: DÙNG "tỷ tỷ", "muội muội", "tỷ muội" (TUYỆT ĐỐI CẤM dùng từ đời thực hiện đại như "chị ta", "chị gái", "em gái", "chị em"!); DÙNG "huynh đệ", "sư huynh", "sư đệ" (CẤM "anh em", "anh trai"); DÙNG "sư tôn", "vi sư", "đồ nhi", "lão ma", "tiểu tử", "bản tôn", "bản tọa", "lão phu", "nghiệt đồ", "yêu nữ".
-  * Chưa unlock chỉ dùng danh xưng tự nhiên theo đúng giới tính ("kẻ bí ẩn", "đối phương", "hắn", "nàng", "ông lão"); giữ danh xưng nhất quán để người nghe nhận ra cùng nhân vật; CẤM ID kỹ thuật và CẤM spoil tên/tương lai. Trường "speaker" trong output PHẢI chép nguyên văn speaker_id từ dữ kiện frame, không tự đổi tên/bí danh.
-
-=== CHỐNG SPOIL & GIỌNG VĂN ===
-- Chỉ kể điều frame hiện tại thấy được.
-- Dữ kiện FACT -> khẳng định dứt khoát; suy luận -> giọng mềm ("dường như", "có vẻ").
-
-=== TỰ KIỂM TRA TRƯỚC KHI TRẢ LỜI ===
-(a) ĐÃ ĐƯA ĐỦ 100% TẤT CẢ các câu thoại/suy nghĩ trong mục "Text truyện bắt buộc", không được bỏ sót bất kỳ câu nào;
-(b) Tuyệt đối không còn ngoặc kép vô nghĩa như "!!", "?!", "……";
-(c) Tránh lặp mở đầu máy móc; ưu tiên liên kết và chủ thể rõ ràng;
-(d) Không lọt tên chưa unlock hay ID kỹ thuật;
-(e) Frame [CHUYỂN CẢNH]/[NHẢY THỜI GIAN] đã dùng đúng cụm chuyển cảnh;
-(f) Frame không thoại: 1-2 câu, không quá {max_chars} ký tự. Frame có thoại: viết đủ toàn bộ các câu thoại kèm câu dẫn sinh động, không cắt xén — {max_chars} ký tự CHỈ tính lời dẫn ngoài ngoặc kép, thoại trong "" không tính.
-(g) Mọi câu trích dẫn giữ nguyên text và dấu câu OCR.
-
-=== LIÊN KẾT GIỮA FRAME — ƯU TIÊN HƠN ĐỔI CÁCH MỞ ĐẦU ===
-- Frame đầu batch tiếp tục câu kể cuối và sự kiện đã xảy ra; không mở lại cuộc chiến hay giới thiệu lại nhân vật.
-- Mỗi frame nối đúng hành động, phản ứng hoặc kết quả của frame trước khi dữ kiện cho phép. Không tự bịa nguyên nhân, kết quả hay động cơ để nối câu.
-- Giữ cách gọi cùng một nhân vật xuyên frame. Khi hai nhân vật cùng hiện diện, dùng tên hoặc vai trò rõ ràng thay vì đổi qua lại các đại từ mơ hồ.
-- Đổi góc máy, cận cảnh hoặc phản ứng trong cùng địa điểm không phải đổi cảnh. Chỉ dùng lời chuyển cảnh khi dữ kiện xác nhận đổi địa điểm/thời gian.
-- Mốc thời gian lùi về quá khứ phải dẫn là hồi tưởng (ví dụ: "Nửa tiếng trước..."); không viết thành thời gian trôi về phía trước.
-- Có thể lặp tên nhân vật hoặc từ nối nếu cần để rõ chủ thể và giữ mạch; không hy sinh liên kết chỉ để tránh trùng mở đầu.
-- Mọi text truyện bắt buộc, kể cả system/caption, giữ nguyên văn và dấu câu gốc; quy tắc làm đẹp câu trích dẫn không được sửa OCR.
-
-=== OUTPUT JSON DUY NHẤT ===
-{{"scripts": [{{"frame_index": <int>, "tts_script": "...", "speaker": "<tên người nói chính>"}}]}}
-Đủ số frame theo đúng thứ tự đã cấp. Chỉ trả về JSON."#;
+Trả JSON duy nhất: {{"scripts":[{{"frame_index":<int>,"tts_script":"...","speaker":"<speaker_id hoặc narrator>"}}]}}. Đủ mọi frame theo thứ tự đầu vào."#;
 
 /// Call 2 — viết script cho CẢ batch trong một request.
 pub struct BatchNarrator {
@@ -211,7 +162,7 @@ impl BatchNarrator {
             user_text.push_str(&format!("\n=== DIỄN BIẾN TRƯỚC ĐÓ ===\n{summary}\n"));
         }
 
-        let recent = pack.render_recent_narrations(3);
+        let recent = pack.render_recent_narrations(pack.session_window_size.clamp(1, 20));
         if !recent.is_empty() {
             user_text.push_str(&format!("\n=== CÂU KỂ CUỐI (nối mạch liền từ đây) ===\n{recent}\n"));
         }
@@ -359,7 +310,7 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
                 .filter(|m| !m.text.is_empty() && !has_foreign_script(&m.text))
                 .map(|m| {
                     let speaker = m.speaker.trim();
-                    if !speaker.is_empty() && speaker != "unknown_speaker" && speaker != "?" {
+                    if !speaker.is_empty() && !speaker.contains('_') && speaker != "?" {
                         if m.kind == "inner_thought" {
                             format!("{speaker} thầm nghĩ: \"{}\"", m.text)
                         } else {
@@ -389,7 +340,7 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
             let text = if quotes.is_empty() {
                 visual
             } else if !visual.is_empty() {
-                format!("{}. {}", visual, quotes.join(" "))
+                format!("{}. {}", visual.trim_end_matches(['.', '!', '?', '。']), quotes.join(" "))
             } else {
                 quotes.join(" ")
             };
@@ -402,6 +353,23 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_keeps_ocr_without_speaking_internal_ids() {
+        let frame = FrameEvidence {
+            frame_index: 1,
+            visual_event: "Cậu nhìn quanh.".into(),
+            ocr_typed: vec![super::super::types::OcrItem {
+                text: "Mình phải thử thôi!".into(),
+                translated_vi: String::new(),
+                kind: "inner_thought".into(),
+                speaker_id: "male_protagonist".into(),
+            }],
+            ..Default::default()
+        };
+        let out = fallback_scripts(&[frame]);
+        assert_eq!(out[&1], "Cậu nhìn quanh. \"Mình phải thử thôi!\"");
+    }
 
     #[test]
     fn previous_batch_is_past_context_and_keeps_latest_events() {
@@ -420,6 +388,22 @@ mod tests {
         assert!(text.contains("- reaction"));
         assert!(!text.contains("oldest"));
         assert!(!text.contains("PREVIEW"));
+    }
+
+    #[test]
+    fn writer_uses_project_context_window() {
+        let narrator = BatchNarrator::new(Client::new(), 30);
+        let pack = ContextPack {
+            recent_narrations: (0..6).map(|i| format!("frame-{i}")).collect(),
+            session_window_size: 2,
+            ..Default::default()
+        };
+        let messages = narrator.build_messages(&[], &pack, &[], &[]);
+        let super::super::ai_call::MessageContent::Text(text) = &messages[1].content else {
+            panic!("expected text context");
+        };
+        assert!(text.contains("frame-4") && text.contains("frame-5"));
+        assert!(!text.contains("frame-3"));
     }
 
     #[test]

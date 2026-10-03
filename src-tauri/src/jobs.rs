@@ -76,9 +76,15 @@ impl JobManager {
         story_brain: &StoryBrainService,
         story_db: Option<&Arc<StoryDb>>,
         story_id_opt: Option<&str>,
+        session_window_size: usize,
     ) -> crate::narration_v2::context_pack::StoryPromptContext {
         use crate::narration_v2::context_pack::{cap_text, format_character_bible};
-        let story_ctx = story_brain.get_context();
+        // Runtime Brain is global; never feed another project's notes into a story-linked run.
+        let story_ctx = if story_db.is_some() && story_id_opt.is_some() {
+            crate::models::StoryContext::default()
+        } else {
+            story_brain.get_context()
+        };
         let mut summary = story_ctx.summary_so_far.clone();
         let mut bible = format_character_bible(&story_ctx.characters);
         let world_notes = story_ctx.world_notes.clone();
@@ -133,6 +139,7 @@ impl JobManager {
             style_guide,
             world_notes,
             lore_digest,
+            session_window_size,
         }
     }
 
@@ -342,14 +349,11 @@ impl JobManager {
         let jid = job_id.clone();
         let event_hub = self.event_hub.clone();
 
-        let story_id_for_ctx = project
-            .story_id
-            .clone()
-            .unwrap_or_else(|| project.project_id.clone());
         let prompt_ctx = Self::build_prompt_ctx(
             &self.story_brain,
             self.story_db.as_ref(),
-            Some(&story_id_for_ctx),
+            project.story_id.as_deref(),
+            project.session_window_size,
         );
 
         if let Some(chapter) = project.chapters.first_mut() {
@@ -844,6 +848,8 @@ impl JobManager {
             let story_brain = self.story_brain.clone();
             let story_db = self.story_db.clone();
             let story_id_clone = story_id_for_stream.clone();
+            let linked_story_id = project.story_id.clone();
+            let session_window_size = project.session_window_size;
             let chapter_idx_clone = chapter_idx_for_stream;
             let settings = settings.clone();
             let settings_manager = self.settings_manager.clone();
@@ -958,7 +964,8 @@ impl JobManager {
                 let prompt_ctx = Self::build_prompt_ctx(
                     &story_brain,
                     story_db.as_ref(),
-                    Some(&story_id_clone),
+                    linked_story_id.as_deref(),
+                    session_window_size,
                 );
 
                 let seed_recent: Vec<String> = scenes

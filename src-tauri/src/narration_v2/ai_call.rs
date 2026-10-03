@@ -7,7 +7,7 @@ use std::io::Cursor;
 use std::path::Path;
 use std::time::Duration;
 
-const MAX_IMAGE_LONG_SIDE: u32 = 768;
+const MAX_IMAGE_LONG_SIDE: u32 = 1280;
 
 /// Chat message for API calls
 #[derive(Debug, Clone)]
@@ -88,7 +88,7 @@ impl ChatMessage {
     }
 }
 
-/// Nén và resize ảnh về max side 768px + JPEG quality 75% trước khi encode Base64
+/// Resize ảnh về cạnh dài tối đa 1280px trước khi encode JPEG Base64.
 /// Giúp tránh lỗi "400 Bad Request: http: request body too large" khi gửi batch nhiều ảnh.
 pub fn encode_image_base64(path: &str) -> Option<(String, String)> {
     let p = Path::new(path);
@@ -300,66 +300,32 @@ pub fn looks_like_openai_sse(text: &str) -> bool {
 /// Gộp các chunk SSE OpenAI-style (choices[].delta.content) thành chuỗi text hoàn chỉnh.
 /// Port từ adapter v1 để hỗ trợ các proxy tự động trả về stream.
 pub fn parse_sse_openai_chat_completion(body: &str) -> Option<String> {
-    let mut parts = Vec::new();
-
+    let content_text = |value: &serde_json::Value| -> Option<String> {
+        if let Some(text) = value.as_str() { return Some(text.to_string()); }
+        value.as_array().map(|parts| parts.iter()
+            .filter_map(|part| part.get("text").and_then(|v| v.as_str()))
+            .collect::<String>())
+    };
+    let mut output = String::new();
     for line in body.lines() {
-        let line = line.trim();
-        if !line.starts_with("data:") {
-            continue;
-        }
-        let payload = line["data:".len()..].trim();
-        if payload.is_empty() || payload == "[DONE]" {
-            continue;
-        }
-
-        let Ok(chunk) = serde_json::from_str::<serde_json::Value>(payload) else {
-            continue;
-        };
-
-        if let Some(choices) = chunk.get("choices").and_then(|v| v.as_array()) {
-            if let Some(ch0) = choices.first() {
-                // 1. Kiểm tra delta (streaming chuẩn)
-                if let Some(delta) = ch0.get("delta") {
-                    if let Some(c) = delta.get("content").and_then(|v| v.as_str()) {
-                        parts.push(c.to_string());
-                    } else if let Some(arr) = delta.get("content").and_then(|v| v.as_array()) {
-                        for block in arr {
-                            if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
-                                parts.push(t.to_string());
-                            }
-                        }
-                    }
-                }
-                // 2. Kiểm tra message (non-standard streaming)
-                if let Some(msg) = ch0.get("message") {
-                    if let Some(c) = msg.get("content").and_then(|v| v.as_str()) {
-                        parts.push(c.to_string());
-                    } else if let Some(arr) = msg.get("content").and_then(|v| v.as_array()) {
-                        for block in arr {
-                            if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
-                                parts.push(t.to_string());
-                            }
-                        }
-                    }
-                }
-                // 3. Text field trần
-                if let Some(t) = ch0.get("text").and_then(|v| v.as_str()) {
-                    parts.push(t.to_string());
-                }
-            }
+        let Some(payload) = line.trim().strip_prefix("data:") else { continue; };
+        let Ok(chunk) = serde_json::from_str::<serde_json::Value>(payload.trim()) else { continue; };
+        let Some(choice) = chunk.get("choices").and_then(|v| v.as_array()).and_then(|a| a.first()) else { continue; };
+        // message is a complete snapshot; appending it to deltas duplicates the JSON.
+        if let Some(text) = choice.get("message").and_then(|v| v.get("content")).and_then(&content_text) {
+            if !text.is_empty() { output = text; }
+        } else if let Some(text) = choice.get("delta").and_then(|v| v.get("content")).and_then(&content_text) {
+            output.push_str(&text);
+        } else if let Some(text) = choice.get("text").and_then(|v| v.as_str()) {
+            output.push_str(text);
         }
     }
-
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(""))
-    }
+    (!output.is_empty()).then_some(output)
 }
 
 fn truncate_err(s: &str) -> String {
-    if s.len() > 300 {
-        format!("{}...", &s[..300])
+    if s.chars().count() > 300 {
+        format!("{}...", s.chars().take(300).collect::<String>())
     } else {
         s.to_string()
     }
@@ -392,5 +358,11 @@ data: [DONE]
     fn test_parse_sse_openai_chat_completion_empty() {
         let sse_body = "data: [DONE]\n\n";
         assert_eq!(parse_sse_openai_chat_completion(sse_body), None);
+    }
+
+    #[test]
+    fn sse_final_message_replaces_partial_deltas() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\ndata: {\"choices\":[{\"message\":{\"content\":\"complete JSON\"}}]}\ndata: [DONE]";
+        assert_eq!(parse_sse_openai_chat_completion(body).as_deref(), Some("complete JSON"));
     }
 }

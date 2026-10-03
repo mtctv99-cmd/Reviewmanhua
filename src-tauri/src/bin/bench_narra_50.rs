@@ -1,6 +1,7 @@
-use mk_studio_lib::models::GlobalSettings;
-use mk_studio_lib::narration_v2::context_pack::StoryPromptContext;
+use mk_studio_lib::models::{CharacterMemory, GlobalSettings};
+use mk_studio_lib::narration_v2::context_pack::{format_character_bible, StoryPromptContext};
 use mk_studio_lib::narration_v2::{FrameRef, NarrationRunStopped, TwoCallNarrationEngine};
+use mk_studio_lib::story_db::StoryDb;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -8,6 +9,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
     let input_dir = std::env::var_os("NARRA_BENCH_INPUT_DIR")
         .map(PathBuf::from)
@@ -18,14 +20,14 @@ async fn main() -> anyhow::Result<()> {
         .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jpg")))
         .collect::<Vec<_>>();
     all_paths.sort();
+    if let Some(limit) = std::env::var("NARRA_BENCH_FRAME_LIMIT").ok().and_then(|s| s.parse::<usize>().ok()) {
+        all_paths.truncate(limit);
+    }
     let mut hashes = std::collections::HashSet::new();
-    let mut paths = all_paths.into_iter().filter(|path| {
+    let paths = all_paths.into_iter().filter(|path| {
         let Ok(bytes) = std::fs::read(path) else { return false; };
         hashes.insert(bytes)
     }).collect::<Vec<_>>();
-    if let Some(limit) = std::env::var("NARRA_BENCH_FRAME_LIMIT").ok().and_then(|s| s.parse::<usize>().ok()) {
-        paths.truncate(limit);
-    }
     eprintln!("Benchmarking {} unique frames (deduplicated exact file contents).", paths.len());
     anyhow::ensure!(!paths.is_empty(), "No unique input frames found");
 
@@ -43,13 +45,20 @@ async fn main() -> anyhow::Result<()> {
     hub.unwrap().base_url = endpoint.clone();
     let analyst_model = std::env::var("NARRA_BENCH_ANALYST_MODEL").unwrap_or_else(|_| "gemini-3.8-flash".into());
     let writer_model = std::env::var("NARRA_BENCH_WRITER_MODEL").unwrap_or_else(|_| "gemini-3.8-flash".into());
+    let analyst_provider = std::env::var("NARRA_BENCH_ANALYST_PROVIDER").unwrap_or_else(|_| "server_hub_cloud".into());
+    anyhow::ensure!(ai.providers.iter().any(|p| p.id == analyst_provider && p.enabled), "Analyst provider is missing or disabled");
     let use_sessions = std::env::var("NARRA_BENCH_USE_SESSIONS").is_ok_and(|s| s == "1");
     ai.narration_engine_v2.analyst.tiers = vec![mk_studio_lib::models::NarrationTier {
-        provider_id: "server_hub_cloud".to_string(), model: analyst_model.clone(),
+        provider_id: analyst_provider, model: analyst_model.clone(),
     }];
     ai.narration_engine_v2.narrator.tiers = vec![mk_studio_lib::models::NarrationTier {
         provider_id: "server_hub_cloud".to_string(), model: writer_model.clone(),
     }];
+    if let Ok(model) = std::env::var("NARRA_BENCH_WRITER_FALLBACK_MODEL") {
+        ai.narration_engine_v2.narrator.tiers.push(mk_studio_lib::models::NarrationTier {
+            provider_id: "server_hub_cloud".into(), model,
+        });
+    }
     let engine = TwoCallNarrationEngine::new(
         ai.api_key.clone(),
         ai.base_url.clone(),
@@ -72,28 +81,45 @@ async fn main() -> anyhow::Result<()> {
     let on_step = |step: &str, first: usize, last: usize| {
         let now = Instant::now();
         let mut starts = stage_starts.lock().unwrap();
-        if let Some((prev_step, prev_first, prev_last, prev_at)) = starts.last() {
-            println!("[BENCH] {prev_step} frames {prev_first}..={prev_last} finished in {:.2}s", now.duration_since(*prev_at).as_secs_f64());
-        }
         println!("[BENCH] starting {step} frames {first}..={last}");
         starts.push((step.to_string(), first, last, now));
     };
     let started = Instant::now();
-    let benchmark_story_id = format!(
+    let benchmark_story_id = std::env::var("NARRA_BENCH_SESSION_ID").unwrap_or_else(|_| format!(
         "benchmark-50-{}",
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
-    );
+    ));
+    let tier_fallbacks = Mutex::new(Vec::new());
+    let on_fallback = |from: &str, to: &str, reason: &str| {
+        tier_fallbacks.lock().unwrap().push(json!({"from":from,"to":to,"reason":reason}));
+    };
+    let source_story_id = std::env::var("NARRA_BENCH_STORY_ID").ok();
+    let mut context = StoryPromptContext::default();
+    if let Some(sid) = source_story_id.as_deref() {
+        let db = StoryDb::new(&PathBuf::from(std::env::var("APPDATA")?).join("mk-studio-v2/story_context.db"))?;
+        let profile = db.get_story_profile(sid)?;
+        context.story_summary = profile.summary;
+        context.tone = profile.tone;
+        context.style_guide = format!("{}\n{}", profile.style_guide, profile.narration_notes);
+        let chars: Vec<CharacterMemory> = db.list_characters(sid)?.into_iter().map(|c| CharacterMemory {
+            name: c.canonical_name, aliases: c.aliases, gender: c.gender,
+            role: c.role, appearance: c.appearance, speech_style: c.speech_style,
+            description: c.description,
+        }).collect();
+        context.bible_digest = format_character_bible(&chars);
+        context.session_window_size = 10;
+    }
     let result = engine
         .run(
             &frames,
             &benchmark_story_id,
             0,
-            &StoryPromptContext::default(),
+            &context,
             Vec::new(),
             None,
             None,
             Some(&on_step),
-            None,
+            Some(&on_fallback),
             None,
         )
         .await;
@@ -106,19 +132,13 @@ async fn main() -> anyhow::Result<()> {
         },
     };
     let calls = stage_starts.into_inner().unwrap();
-    let mut analyst_secs = 0.0;
-    let mut writer_secs = 0.0;
-    for (i, (stage, _, _, at)) in calls.iter().enumerate() {
-        let end = calls.get(i + 1).map(|next| next.3).unwrap_or_else(Instant::now);
-        let seconds = end.duration_since(*at).as_secs_f64();
-        if stage == "analyst" { analyst_secs += seconds; } else { writer_secs += seconds; }
-    }
     let completed = results.len();
     let frames_per_sec = completed as f64 / elapsed.as_secs_f64();
     let report = json!({
         "benchmark": format!("Narration V2, {} unique frames, {}", frames.len(), if use_sessions { "session" } else { "stateless" }),
         "timestamp_unix": chrono_free_utc(),
         "story_id": benchmark_story_id,
+        "source_story_id": source_story_id,
         "input_dir": input_dir,
         "endpoint": endpoint,
         "use_sessions": use_sessions,
@@ -127,13 +147,16 @@ async fn main() -> anyhow::Result<()> {
         "configured_batch_size": batch_size,
         "analyst_model_tier_1": ai.narration_engine_v2.analyst.tiers.first().map(|t| format!("{}/{}", t.provider_id, t.model)),
         "writer_model_tier_1": ai.narration_engine_v2.narrator.tiers.first().map(|t| format!("{}/{}", t.provider_id, t.model)),
+        "writer_tiers": ai.narration_engine_v2.narrator.tiers,
+        "tier_fallbacks": tier_fallbacks.into_inner().unwrap(),
         "elapsed_sec": elapsed.as_secs_f64(),
-        "analyst_sec": analyst_secs,
-        "writer_sec": writer_secs,
+        "stage_start_count": calls.len(),
+        "stage_timing_note": "Vision overlaps Writer; use elapsed_sec for wall-clock comparison.",
         "frames_per_sec": frames_per_sec,
         "sec_per_completed_frame": if completed > 0 { elapsed.as_secs_f64() / completed as f64 } else { 0.0 },
         "frame_count": frames.len(),
         "completed_frames": completed,
+        "writer_fallback_frames": results.iter().filter(|r| r.error.starts_with("Writer fallback")).count(),
         "failed_or_unreturned_frames": frames.len().saturating_sub(completed),
         "error": error,
         "results": results,
@@ -146,7 +169,7 @@ async fn main() -> anyhow::Result<()> {
     ));
     std::fs::write(&out_path, serde_json::to_vec_pretty(&report)?)?;
     println!("{}", serde_json::to_string_pretty(&report["benchmark"])?);
-    println!("input_frames={} batch={} completed={}/{} elapsed_sec={:.2} analyst_sec={:.2} writer_sec={:.2} fps={:.3} sec/frame={:.2}", frames.len(), batch_size, completed, frames.len(), elapsed.as_secs_f64(), analyst_secs, writer_secs, frames_per_sec, if completed > 0 { elapsed.as_secs_f64() / completed as f64 } else { 0.0 });
+    println!("input_frames={} batch={} completed={}/{} elapsed_sec={:.2} fps={:.3} sec/frame={:.2}", frames.len(), batch_size, completed, frames.len(), elapsed.as_secs_f64(), frames_per_sec, if completed > 0 { elapsed.as_secs_f64() / completed as f64 } else { 0.0 });
     println!("report={}", out_path.display());
     if let Some(error) = report["error"].as_str() { println!("error={error}"); }
     Ok(())

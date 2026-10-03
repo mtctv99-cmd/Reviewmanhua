@@ -3,7 +3,7 @@ use crate::models::CharacterMemory;
 /// Format đầy đủ thông tin nhân vật từ CharacterMemory: nhận dạng thị giác cho Vision + xưng hô cho Narrator.
 pub fn format_character_bible(chars: &[CharacterMemory]) -> String {
     if chars.is_empty() {
-        return "(Chưa có Character Bible cho bộ truyện này. LƯU Ý: Với truyện manhua/tu tiên có nhân vật chính là nam, TUYỆT ĐỐI CẤM gọi nam chính tóc dài là 'nàng'!).".to_string();
+        return "(Chưa có Character Bible. Chỉ dùng tên, giới tính và vai trò được xác nhận trong ảnh/OCR; không đoán từ tóc hay trang phục.)".to_string();
     }
 
     let mut lines = Vec::new();
@@ -22,13 +22,7 @@ pub fn format_character_bible(chars: &[CharacterMemory]) -> String {
         }
         let g = c.gender.trim().to_lowercase();
         if !g.is_empty() && g != "unknown" {
-            if g.contains("nam") || g == "male" {
-                entry.push_str(" | Giới tính: NAM (Đại từ: hắn, chàng, tiểu tử, thanh niên — TUYỆT ĐỐI CẤM gọi là 'nàng')");
-            } else if g.contains("nữ") || g == "female" {
-                entry.push_str(" | Giới tính: NỮ (Đại từ: nàng, tiểu thư, tỷ tỷ, muội muội — TUYỆT ĐỐI CẤM gọi là 'hắn/gã')");
-            } else {
-                entry.push_str(&format!(" | Giới tính: {}", c.gender.trim()));
-            }
+            entry.push_str(&format!(" | Giới tính: {}. Xưng hô theo bối cảnh và ghi chú nhân vật, không áp đặt thể loại.", c.gender.trim()));
         }
         if !c.appearance.trim().is_empty() {
             entry.push_str(&format!("\n  * ĐẶC ĐIỂM NHẬN DẠNG (soi ảnh): {}", c.appearance.trim()));
@@ -65,6 +59,7 @@ pub struct ContextPack {
     /// 3 từ đầu của các câu kể gần nhất — narrator cấm dùng lại.
     pub banned_openings: Vec<String>,
     pub max_script_chars: usize,
+    pub session_window_size: usize,
 }
 
 /// Đầu vào ngữ cảnh cấp story cho engine — gộp Brain (runtime) + DB (tone/style/lore).
@@ -77,6 +72,7 @@ pub struct StoryPromptContext {
     pub style_guide: String,
     pub world_notes: String,
     pub lore_digest: String,
+    pub session_window_size: usize,
 }
 
 /// Cắt giữ tối đa `max` ký tự (theo char), tránh cắt giữa char boundary.
@@ -87,9 +83,8 @@ pub fn cap_text(s: &str, max: usize) -> String {
     }
     let cut = s
         .char_indices()
+        .nth(max)
         .map(|(i, _)| i)
-        .filter(|&i| s[i..].chars().count() <= max)
-        .next()
         .unwrap_or(s.len());
     s[..cut].trim().to_string()
 }
@@ -235,5 +230,13 @@ mod tests {
         };
         let tail = pack.render_summary_tail(7);
         assert!(tail.chars().count() <= 7);
+    }
+
+    #[test]
+    fn cap_text_limits_prefix_by_characters() {
+        let text = "Đời sống mới".repeat(30);
+        assert_eq!(cap_text(&text, 7), "Đời sốn");
+        assert!(cap_text(&text, 20).chars().count() <= 20);
+        assert_eq!(cap_text("ngắn", 20), "ngắn");
     }
 }

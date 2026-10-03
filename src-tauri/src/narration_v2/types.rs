@@ -91,7 +91,9 @@ impl FrameEvidence {
             if !item.is_must_include() {
                 continue;
             }
-            let text = super::gate::strip_citation_markers(item.preferred_text()).trim().to_string();
+            // Outer speech uses double quotes; inner title quotes must not break that structure.
+            // Original OCR remains unchanged in ocr_typed.
+            let text = super::gate::strip_citation_markers(item.preferred_text()).trim().replace('"', "'");
             if text.is_empty() || is_pure_interjection_or_punctuation(&text) {
                 continue;
             }
@@ -271,13 +273,13 @@ impl std::error::Error for NarrationRunStopped {}
 
 /// Kiểm tra text có chứa chữ Trung/Hàn/Nhật/Cyrillic không.
 pub fn has_foreign_script(text: &str) -> bool {
-    text.chars().any(|c| matches!(c, '\u{3000}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{0400}'..='\u{04FF}'))
+    text.chars().any(|c| matches!(c, '\u{3040}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{0400}'..='\u{04FF}'))
 }
 
 /// Loại bỏ chữ CJK/Cyrillic, giữ Latin + tiếng Việt + số + dấu câu.
 pub fn scrub_foreign_script(text: &str) -> String {
     text.chars()
-        .filter(|&c| !matches!(c, '\u{3000}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{0400}'..='\u{04FF}'))
+        .filter(|&c| !matches!(c, '\u{3040}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{0400}'..='\u{04FF}'))
         .collect::<String>()
         .trim()
         .to_string()

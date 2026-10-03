@@ -65,6 +65,7 @@ export interface Project {
   title: string;
   story_id?: string | null;
   story_arc_name?: string | null;
+  session_window_size?: number;
   created_at: number;
   updated_at: number;
   settings: RenderSettings;

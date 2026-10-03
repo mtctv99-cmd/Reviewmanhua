@@ -34,7 +34,7 @@ pub fn apply_gate(
         // Restore OCR verbatim after sanitizer: OCR text is source material, not generated prose.
         let must = ev.must_include_lines();
         for line in &must {
-            if !text.contains(&line.text) {
+            if !ocr_present(&text, &line.text) {
                 let exact = format!("\"{}\"", line.text);
                 if !text.is_empty() {
                     text.push(' ');
@@ -48,7 +48,7 @@ pub fn apply_gate(
         let missing: Vec<&str> = must
             .iter()
             .map(|m| m.text.as_str())
-            .filter(|t| !text.contains(*t))
+            .filter(|t| !ocr_present(&text, t))
             .collect();
         if !missing.is_empty() {
             warnings.push(format!(
@@ -89,45 +89,6 @@ pub fn apply_gate(
 }
 
 
-/// Chuẩn hoá xưng hô đời thường sang phong cách tiên hiệp / cổ trang / manhua chuẩn mực.
-pub fn normalize_xianxia_kinship(text: &str) -> String {
-    static KINSHIP_PATTERNS: &[(&str, &str)] = &[
-        (r"\bchị ta\b", "tỷ ấy"),
-        (r"\bChị ta\b", "Tỷ ấy"),
-        (r"\bchị gái\b", "tỷ tỷ"),
-        (r"\bChị gái\b", "Tỷ tỷ"),
-        (r"\bchị em\b", "tỷ muội"),
-        (r"\bChị em\b", "Tỷ muội"),
-        (r"\bem gái\b", "muội muội"),
-        (r"\bEm gái\b", "Muội muội"),
-        (r"\banh trai\b", "huynh trưởng"),
-        (r"\bAnh trai\b", "Huynh trưởng"),
-        (r"\banh em\b", "huynh đệ"),
-        (r"\bAnh em\b", "Huynh đệ"),
-    ];
-
-    let mut result = text.to_string();
-    for (pat, repl) in KINSHIP_PATTERNS {
-        let re = Regex::new(pat).unwrap();
-        result = re.replace_all(&result, *repl).into_owned();
-    }
-    result
-}
-
-/// Tự động sửa dấu câu cho quote để TTS không bị ngắt cụt câu giữa chừng:
-/// - Đổi quote kết thúc bằng dấu phẩy hoặc chấm phẩy (,") thành (\.")
-/// - Dọn dấu chấm dư thừa ngay sau dấu ngoặc kép (\."\.) thành (\.")
-pub fn auto_fix_quote_punctuation(text: &str) -> String {
-    static RE_COMMA_QUOTE: OnceLock<Regex> = OnceLock::new();
-    let re_cq = RE_COMMA_QUOTE.get_or_init(|| Regex::new(r#"[,;]\s*""#).unwrap());
-    let mut out = re_cq.replace_all(text, ".\"").into_owned();
-
-    static RE_EXTRA_DOT: OnceLock<Regex> = OnceLock::new();
-    let re_ed = RE_EXTRA_DOT.get_or_init(|| Regex::new(r#"([.!?]")\s*\."#).unwrap());
-    out = re_ed.replace_all(&out, "$1").into_owned();
-    out
-}
-
 /// Sanitizer deterministic nhiều lớp cho một script.
 pub fn sanitize(text: &str) -> String {
     if text.is_empty() {
@@ -159,11 +120,7 @@ pub fn sanitize(text: &str) -> String {
     // Lớp 6: Xóa bỏ các ngoặc kép vô nghĩa (chỉ chứa !!, ?!, ..., thán từ âm thanh cụt)
     result = strip_garbage_quotes(&result);
 
-    // Lớp 8: Chuẩn hoá xưng hô sang phong cách tiên hiệp / cổ trang (tỷ muội, huynh đệ...)
-    result = normalize_xianxia_kinship(&result);
-
-    // Lớp 9: Tự động sửa quote cụt kết bằng dấu phẩy cho TTS
-    result = auto_fix_quote_punctuation(&result);
+    // Preserve the story's own kinship terms and quote punctuation verbatim.
 
     // Lớp 7: gọn whitespace
     collapse_whitespace(&result)
@@ -182,7 +139,7 @@ fn strip_garbage_quotes(text: &str) -> String {
     re.replace_all(text, |caps: &regex::Captures| {
         let inside = caps.get(1).map(|m| m.as_str()).unwrap_or("");
         if super::types::is_pure_interjection_or_punctuation(inside) {
-            String::new()
+            " ".to_string()
         } else {
             caps.get(0).map(|m| m.as_str()).unwrap_or("").to_string()
         }
@@ -273,6 +230,11 @@ fn normalize_for_match(s: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn ocr_present(script: &str, source: &str) -> bool {
+    format!(" {} ", normalize_for_match(script))
+        .contains(&format!(" {} ", normalize_for_match(source)))
+}
+
 // ── Lazy statics ─────────────────────────────────────────────────────────────
 
 const META_PATTERNS: &[&str] = &[
@@ -294,7 +256,7 @@ fn capitalize_first(s: &str) -> Option<String> {
 
 fn tech_id_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\b(character_\d+|char_\d{2,3}|person_[A-Z])\b").unwrap())
+    RE.get_or_init(|| Regex::new(r"\b(?:character_\d+|char_\d{2,3}|person_[A-Z]|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b").unwrap())
 }
 
 fn quote_re() -> &'static Regex {
@@ -346,15 +308,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_auto_fix_quote_punctuation_and_xianxia_kinship() {
-        let input = r#"Nàng quát: "Ngươi lừa gạt thân xác chị ta, khiến chị ta hương tiêu ngọc nát,". Rồi quay sang chị em nói: "Giết hắn!""#;
+    fn sanitize_preserves_story_terms_and_quote_punctuation() {
+        let input = "Co noi: \"Chi em minh di thoi,\"";
         let out = sanitize(input);
-        assert!(!out.contains("chị ta"), "Phải đổi 'chị ta' thành 'tỷ ấy'");
-        assert!(out.contains("tỷ ấy"), "Phải có 'tỷ ấy'");
-        assert!(!out.contains("chị em"), "Phải đổi 'chị em' thành 'tỷ muội'");
-        assert!(out.contains("tỷ muội"), "Phải có 'tỷ muội'");
-        assert!(!out.contains(r#",""#), "Không được có quote kết thúc bằng dấu phẩy");
-        assert!(out.contains(r#"nát.""#), "Dấu phẩy trong quote phải chuyển thành dấu chấm");
+        assert!(out.contains("Chi em minh"));
+        assert!(out.contains("thoi,"));
+    }
+
+    #[test]
+    fn ocr_match_accepts_list_punctuation_but_preserves_numbers_and_words() {
+        assert!(ocr_present("Võ học: 《Lan Sơn Quyền》, 《Ngạnh Khí Công》.",
+            "Võ học:\n《Lan Sơn Quyền》\n《Ngạnh Khí Công》。"));
+        assert!(!ocr_present("Thể chất: 18", "Thể chất: 8"));
+        assert!(!ocr_present("Lan Sơn Quyền", "Lan Sơn Quyền Ngạnh Khí Công"));
+    }
+
+    #[test]
+    fn gate_keeps_translated_system_text_and_avoids_newline_duplicate() {
+        use super::super::types::{FrameEvidence, OcrItem};
+        let ev = FrameEvidence {
+            frame_index: 3,
+            ocr_typed: vec![OcrItem {
+                text: "武学：《拦山拳》".into(),
+                translated_vi: "Võ học: 《Lan Sơn Quyền》".into(),
+                kind: "system".into(),
+                speaker_id: "system".into(),
+            }, OcrItem {
+                text: "夏国,\n安城一中".into(),
+                translated_vi: "Hạ Quốc,\nTrường số 1 An Thành".into(),
+                kind: "narration".into(),
+                speaker_id: "narrator".into(),
+            }],
+            ..Default::default()
+        };
+        let scripts = HashMap::from([(3, "teacher_invigilator nói: \"Võ học: 《Lan Sơn Quyền》\" \"Hạ Quốc, Trường số 1 An Thành\"".into())]);
+        let (out, _) = apply_gate(&scripts, &[ev], "", 200);
+        let text = &out[&3];
+        assert!(!text.contains("teacher_invigilator"));
+        assert!(!has_foreign_script(text));
+        assert_eq!(text.matches("Hạ Quốc").count(), 1);
+        assert_eq!(text.matches("Lan Sơn Quyền").count(), 1);
     }
 
     #[test]

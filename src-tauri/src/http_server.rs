@@ -596,14 +596,38 @@ async fn get_context_settings(State(state): State<Arc<HttpState>>) -> Json<ApiRe
     Json(ApiResponse::success(serde_json::json!({
         "story_id": p.as_ref().and_then(|x| x.story_id.clone()),
         "story_arc_name": p.as_ref().and_then(|x| x.story_arc_name.clone()),
+        "session_window_size": p.as_ref().map(|x| x.session_window_size).unwrap_or(10),
     })))
 }
 
 async fn update_context_settings(State(state): State<Arc<HttpState>>, Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
-    let story_id = body["story_id"].as_str().map(|s| s.to_string());
-    let story_arc = body["story_arc_name"].as_str().map(|s| s.to_string());
-    let _ = state.project_manager.set_project_story_arc(story_id, story_arc);
-    Json(ApiResponse::success(serde_json::json!(true)))
+    for key in ["story_id", "story_arc_name"] {
+        if body.get(key).is_some_and(|v| !v.is_null() && !v.is_string()) {
+            return Json(ApiResponse::error(&format!("{key} phải là chuỗi hoặc null")));
+        }
+    }
+    if let Some(size) = body.get("session_window_size") {
+        let Some(size) = size.as_u64().filter(|n| (1..=20).contains(n)) else {
+            return Json(ApiResponse::error("session_window_size phải từ 1 đến 20"));
+        };
+        if let Err(err) = state.project_manager.set_project_session_window_size(size as usize) {
+            return Json(ApiResponse::error(&err.to_string()));
+        }
+    }
+    if body.get("story_id").is_some() || body.get("story_arc_name").is_some() {
+        let p = state.project_manager.get_current_project();
+        let story_id = body.get("story_id").map(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| p.as_ref().and_then(|x| x.story_id.clone()));
+        let story_arc = body.get("story_arc_name").map(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| p.as_ref().and_then(|x| x.story_arc_name.clone()));
+        if let Err(err) = state.project_manager.set_project_story_arc(story_id, story_arc) {
+            return Json(ApiResponse::error(&err.to_string()));
+        }
+    }
+    if let Err(err) = state.project_manager.save_project(None) {
+        return Json(ApiResponse::error(&err.to_string()));
+    }
+    get_context_settings(State(state)).await
 }
 
 async fn create_project(State(state): State<Arc<HttpState>>, Json(body): Json<Value>) -> Json<ApiResponse<Project>> {

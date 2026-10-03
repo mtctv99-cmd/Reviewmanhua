@@ -164,7 +164,7 @@ impl SettingsManager {
         let initial_count = settings.ai.providers.len();
         settings.ai.providers.retain(|p| {
             !p.base_url.contains("gemini.maika.sbs")
-                && !p.id.starts_with("g_")
+
         });
         if settings.ai.providers.len() != initial_count {
             modified = true;
@@ -203,68 +203,8 @@ impl SettingsManager {
             modified = true;
         }
 
-        // 3. Thay thế model cũ đã ngừng hoạt động sang gemini-3.8-flash
-        let old_models = [
-            "gemini-3.6-flash",
-            "gpt-5.4",
-            "gpt-5.6-quick",
-            "",
-        ];
-        if old_models.contains(&settings.ai.models.main_model.as_str()) {
-            settings.ai.models.main_model = "gemini-3.8-flash".to_string();
-            modified = true;
-        }
-        if old_models.contains(&settings.ai.models.fallback_model.as_str()) {
-            settings.ai.models.fallback_model = "gemini-3.8-flash".to_string();
-            modified = true;
-        }
-        if old_models.contains(&settings.ai.models.crop_model.as_str()) {
-            settings.ai.models.crop_model = "gemini-3.8-flash".to_string();
-            modified = true;
-        }
-
-        // 4. Cập nhật tiers Narration V2 sang các model đang sống 100%
-        let sanitize_callsite = |callsite: &mut crate::models::NarrationCallSiteV2| -> bool {
-            let mut changed = false;
-            if callsite.tiers.is_empty() {
-                callsite.tiers = vec![
-                    crate::models::NarrationTier {
-                        provider_id: "server_hub_cloud".to_string(),
-                        model: "gemini-3.8-flash".to_string(),
-                    },
-                    crate::models::NarrationTier {
-                        provider_id: "server_hub_cloud".to_string(),
-                        model: "gemini-3.1-pro".to_string(),
-                    },
-                ];
-                return true;
-            }
-            for tier in &mut callsite.tiers {
-                if tier.provider_id.starts_with("g_")
-                    || tier.provider_id.is_empty()
-                    || tier.provider_id == "server_hub"
-                    || tier.provider_id == "server_hub_lan"
-                {
-                    tier.provider_id = "server_hub_cloud".to_string();
-                    changed = true;
-                }
-                if old_models.contains(&tier.model.as_str()) {
-                    tier.model = "gemini-3.8-flash".to_string();
-                    changed = true;
-                }
-            }
-            changed
-        };
-
-        if sanitize_callsite(&mut settings.ai.narration_engine_v2.analyst) {
-            modified = true;
-        }
-        if sanitize_callsite(&mut settings.ai.narration_engine_v2.narrator) {
-            modified = true;
-        }
-        if sanitize_callsite(&mut settings.ai.narration_engine_v2.crop_vision) {
-            modified = true;
-        }
+        // Explicit user models and tier order survive restarts. Serde supplies defaults
+        // for missing settings; an empty tier list intentionally uses the primary model.
 
         // 5. Cập nhật TTS Vbee sang hub.maika.sbs nếu chưa trỏ vào hub.maika.sbs
         let is_dead_tts = settings.vbee_tts.url.trim().is_empty() || settings.vbee_tts.url.contains("tts.maika.sbs") || settings.vbee_tts.url.contains("gemini.maika.sbs");
@@ -340,8 +280,8 @@ impl SettingsManager {
 
     pub fn update_settings(&self, settings: GlobalSettings) -> Result<()> {
         let mut s = self.settings.lock().unwrap();
+        self.save_to_disk(&settings)?;
         *s = settings;
-        self.save_to_disk(&s)?;
         Ok(())
     }
 
@@ -961,5 +901,47 @@ mod tests {
         assert_eq!(settings.ai.base_url, "http://192.168.1.117:18080/v1");
         assert_eq!(settings.ai.providers[0].base_url, settings.ai.base_url);
     }
+    #[test]
+    fn migration_preserves_explicit_tiers_models_and_custom_provider_ids() {
+        let mut settings = GlobalSettings::default();
+        settings.ai.providers.push(AiProvider {
+            id: "g_custom".into(), name: "Custom".into(),
+            base_url: "http://localhost:9999/v1".into(), api_key: "test".into(), enabled: true,
+        });
+        settings.ai.models.main_model = "gpt-5.6-quick".into();
+        settings.ai.narration_engine_v2.analyst.tiers = vec![crate::models::NarrationTier {
+            provider_id: "g_custom".into(), model: "gpt-5.6-quick".into(),
+        }];
+        settings.ai.narration_engine_v2.narrator.tiers.clear();
+        let expected = serde_json::to_value(&settings.ai.narration_engine_v2).unwrap();
+        SettingsManager::migrate_to_latest_defaults(&mut settings);
+        assert_eq!(serde_json::to_value(&settings.ai.narration_engine_v2).unwrap(), expected);
+        assert_eq!(settings.ai.models.main_model, "gpt-5.6-quick");
+        assert!(settings.ai.providers.iter().any(|p| p.id == "g_custom"));
+    }
+
+    #[test]
+    fn saved_vision_writer_tiers_survive_reopening_settings() {
+        let dir = std::env::temp_dir().join(format!("mk-tier-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manager = SettingsManager::new(&dir).unwrap();
+        let mut settings = manager.get_settings();
+        settings.ai.narration_engine_v2.analyst.tiers = vec![crate::models::NarrationTier {
+            provider_id: "server_hub_cloud".into(), model: "qwen3-vl-4b".into(),
+        }];
+        settings.ai.narration_engine_v2.narrator.tiers = vec![
+            crate::models::NarrationTier { provider_id: "server_hub_cloud".into(), model: "gpt-5.6-quick".into() },
+            crate::models::NarrationTier { provider_id: "server_hub_cloud".into(), model: "deepseek-flash".into() },
+        ];
+        let expected = serde_json::to_value(&settings.ai.narration_engine_v2).unwrap();
+        manager.update_settings(settings).unwrap();
+        drop(manager);
+        let reopened = SettingsManager::new(&dir).unwrap();
+        assert_eq!(serde_json::to_value(reopened.get_settings().ai.narration_engine_v2).unwrap(), expected);
+        drop(reopened);
+        std::fs::remove_file(dir.join(SETTINGS_FILE)).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
 }
 

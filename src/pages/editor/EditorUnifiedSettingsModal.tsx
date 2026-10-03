@@ -884,6 +884,11 @@ export function EditorUnifiedSettingsModal({
                                 style={{ width: "100%", fontSize: "12px", padding: "4px 8px" }}
                               >
                                 <option value="">— Chọn Model từ tất cả Provider —</option>
+                                {tier.model && !modelsCatalog.some(opt => opt.providerId === tier.provider_id && opt.model === tier.model) && (
+                                  <option value={tier.provider_id + ":::" + tier.model}>
+                                    [{providers.find(p => p.id === tier.provider_id)?.name || tier.provider_id || "Provider chính"}] {tier.model} (đã lưu)
+                                  </option>
+                                )}
                                 {modelsCatalog.map((opt, oi) => (
                                   <option key={site.key + "-" + ti + "-" + oi} value={opt.providerId + ":::" + opt.model}>
                                     [{opt.providerName}] {opt.model}

@@ -126,14 +126,10 @@ pub fn resolve_tiers(
         ("https://hub.maika.sbs/v1".to_string(), "sk-sp-unlimited-master-key".to_string())
     };
 
-    let effective_fallback_model = if fallback_model.is_empty()
-        || fallback_model == "gemini-3.6-flash"
-        || fallback_model == "gpt-5.4"
-        || fallback_model == "AGY"
-    {
+    let effective_fallback_model = if fallback_model.trim().is_empty() {
         "gemini-3.8-flash"
     } else {
-        fallback_model
+        fallback_model.trim()
     };
 
     let mut targets: Vec<TierTarget> = Vec::new();
@@ -163,16 +159,7 @@ pub fn resolve_tiers(
 
     for tier in tiers {
         let raw_m = tier.model.trim().to_string();
-        let model = if raw_m.is_empty()
-            || raw_m == "gemini-3.6-flash"
-            || raw_m == "gpt-5.4"
-            || raw_m == "gpt-5.6-quick"
-            || raw_m == "AGY"
-        {
-            effective_fallback_model
-        } else {
-            &raw_m
-        };
+        let model = if raw_m.is_empty() { effective_fallback_model } else { &raw_m };
 
         let target = match find_provider(&tier.provider_id) {
             Some(p) => TierTarget {
@@ -497,4 +484,17 @@ mod tests {
         assert_eq!(out[0].model, "m1");
         assert_eq!(out[1].model, "m2");
     }
+    #[test]
+    fn explicit_model_names_and_tier_order_are_not_rewritten() {
+        let p = provider("custom", "http://custom");
+        let names = ["gpt-5.6-quick", "gpt-5.4", "gemini-3.6-flash", "AGY"];
+        let tiers: Vec<_> = names.iter().map(|model| NarrationTier {
+            provider_id: "custom".into(), model: (*model).into(),
+        }).collect();
+        let out = resolve_tiers(&tiers, &[p], "http://a", "test", "gpt-5.6-quick");
+        assert_eq!(out.iter().map(|t| t.model.as_str()).collect::<Vec<_>>(), names);
+        assert!(out.iter().all(|t| t.base_url == "http://custom"));
+        assert_eq!(resolve_tiers(&[], &[], "http://a", "test", "gpt-5.6-quick")[0].model, "gpt-5.6-quick");
+    }
+
 }

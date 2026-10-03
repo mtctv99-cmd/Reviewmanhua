@@ -324,7 +324,9 @@ async fn get_ai_settings(State(state): State<Arc<HttpState>>) -> Json<ApiRespons
 async fn save_ai_settings(State(state): State<Arc<HttpState>>, Json(ai): Json<AiSettings>) -> Json<ApiResponse<AiSettings>> {
     let mut s = state.settings_manager.get_settings();
     s.ai = ai.clone();
-    let _ = state.settings_manager.update_settings(s);
+    if let Err(error) = state.settings_manager.update_settings(s) {
+        return Json(ApiResponse::error(&format!("Không lưu được cài đặt AI: {error}")));
+    }
     Json(ApiResponse::success(ai))
 }
 

@@ -370,7 +370,7 @@ impl JobManager {
                 model.clone(),
                 v2_config.clone(),
                 providers,
-            );
+            ).with_story_store(self.story_db.clone(), project.story_id.as_deref(), &project.project_id);
 
             // Chỉ sinh lời dẫn cho frame còn thiếu khi không `force` (fill-missing).
             // Hỗ trợ "Continue/Review" và Resume: frame đã có text được giữ nguyên,
@@ -849,6 +849,7 @@ impl JobManager {
             let story_db = self.story_db.clone();
             let story_id_clone = story_id_for_stream.clone();
             let linked_story_id = project.story_id.clone();
+            let context_project_id = project.project_id.clone();
             let session_window_size = project.session_window_size;
             let chapter_idx_clone = chapter_idx_for_stream;
             let settings = settings.clone();
@@ -981,7 +982,7 @@ impl JobManager {
                     model.clone(),
                     v2_config,
                     providers,
-                );
+                ).with_story_store(story_db.clone(), linked_story_id.as_deref(), &context_project_id);
 
                 let cancel_fn = {
                     let f = cancel_flag.clone();

@@ -4,6 +4,7 @@ use std::sync::Mutex;
 
 pub struct StoryDb {
     conn: Mutex<Connection>,
+    run_locks: Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl StoryDb {
@@ -77,6 +78,16 @@ impl StoryDb {
                 created_at TEXT NOT NULL
             );
         ")?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS story_ai_sessions (
+            story_id TEXT NOT NULL, role TEXT NOT NULL, provider_id TEXT NOT NULL,
+            provider_name TEXT NOT NULL, model TEXT NOT NULL, session_id TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'created', last_error TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+            PRIMARY KEY(story_id, role, provider_id, model));
+            CREATE TABLE IF NOT EXISTS story_project_context (
+            story_id TEXT NOT NULL, project_id TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '',
+            recent_json TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL,
+            PRIMARY KEY(story_id, project_id));")?;
         for (column, definition) in [
             ("narration_notes", "TEXT NOT NULL DEFAULT ''"),
             ("tts_notes", "TEXT NOT NULL DEFAULT ''"),
@@ -89,7 +100,7 @@ impl StoryDb {
                 conn.execute(&format!("ALTER TABLE stories ADD COLUMN {column} {definition}"), [])?;
             }
         }
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self { conn: Mutex::new(conn), run_locks: Mutex::new(std::collections::HashMap::new()) })
     }
 
     pub fn list_stories(&self) -> Result<Vec<StorySummary>> {
@@ -119,6 +130,8 @@ impl StoryDb {
         let mut conn = self.conn.lock().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON")?;
         let tx = conn.transaction()?;
+        tx.execute("DELETE FROM story_ai_sessions WHERE story_id = ?1", params![story_id])?;
+        tx.execute("DELETE FROM story_project_context WHERE story_id = ?1", params![story_id])?;
         tx.execute("DELETE FROM lore_docs WHERE story_id = ?1", params![story_id])?;
         tx.execute("DELETE FROM characters WHERE story_id = ?1", params![story_id])?;
         tx.execute("DELETE FROM stories WHERE id = ?1", params![story_id])?;
@@ -128,7 +141,7 @@ impl StoryDb {
 
     pub fn get_story_profile(&self, story_id: &str) -> Result<StoryProfile> {
         let conn = self.conn.lock().unwrap();
-        conn.query_row("SELECT id, name, summary, tone, style_guide, created_at, updated_at, narration_notes, tts_notes, writing_language FROM stories WHERE id = ?1", params![story_id], |row| {
+        let mut profile = conn.query_row("SELECT id, name, summary, tone, style_guide, created_at, updated_at, narration_notes, tts_notes, writing_language FROM stories WHERE id = ?1", params![story_id], |row| {
             Ok(StoryProfile {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -140,10 +153,49 @@ impl StoryDb {
                 narration_notes: row.get(7)?,
                 tts_notes: row.get(8)?,
                 writing_language: row.get(9)?,
-                vision_session_id: crate::narration_v2::engine::story_session_id(story_id, "vision"),
-                writer_session_id: crate::narration_v2::engine::story_session_id(story_id, "writer"),
+                vision_session_id: String::new(),
+                writer_session_id: String::new(),
+                sessions: Vec::new(),
+                project_contexts: Vec::new(),
             })
-        }).map_err(|e| anyhow::anyhow!("Story not found: {}", e))
+        }).map_err(|e| anyhow::anyhow!("Story not found: {}", e))?;
+        let mut stmt = conn.prepare("SELECT role, provider_id, provider_name, model, session_id, status, updated_at FROM story_ai_sessions WHERE story_id=?1 ORDER BY updated_at DESC, rowid DESC")?;
+        profile.sessions = stmt.query_map(params![story_id], |r| Ok(StoryAiSession {
+            role: r.get(0)?, provider_id: r.get(1)?, provider_name: r.get(2)?, model: r.get(3)?,
+            session_id: r.get(4)?, status: r.get(5)?, updated_at: r.get(6)?,
+        }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        profile.vision_session_id = profile.sessions.iter().find(|s| s.role == "vision").map(|s| s.session_id.clone()).unwrap_or_default();
+        profile.writer_session_id = profile.sessions.iter().find(|s| s.role == "writer").map(|s| s.session_id.clone()).unwrap_or_default();
+        let mut stmt = conn.prepare("SELECT project_id, summary, recent_json, updated_at FROM story_project_context WHERE story_id=?1 ORDER BY updated_at DESC, rowid DESC")?;
+        profile.project_contexts = stmt.query_map(params![story_id], |r| Ok(StoryProjectContext {
+            project_id: r.get(0)?, summary: r.get(1)?, recent_narrations: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(), updated_at: r.get(3)?,
+        }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(profile)
+    }
+
+    pub fn narration_lock(&self, story_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        self.run_locks.lock().unwrap().entry(story_id.to_string()).or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(()))).clone()
+    }
+
+    /// Allocate lazily only when this provider/model is actually called.
+    pub fn ensure_ai_session(&self, story_id: &str, role: &str, provider_id: &str, provider_name: &str, model: &str) -> Result<String> {
+        let conn = self.conn.lock().unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+        let id = format!("mk-studio-{}-{}", role, uuid::Uuid::new_v4().simple());
+        conn.execute("INSERT OR IGNORE INTO story_ai_sessions(story_id,role,provider_id,provider_name,model,session_id,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)", params![story_id,role,provider_id,provider_name,model,id,now])?;
+        Ok(conn.query_row("SELECT session_id FROM story_ai_sessions WHERE story_id=?1 AND role=?2 AND provider_id=?3 AND model=?4", params![story_id,role,provider_id,model], |r| r.get(0))?)
+    }
+
+    pub fn mark_ai_session(&self, session_id: &str, success: bool) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE story_ai_sessions SET status=?2, updated_at=unixepoch() WHERE session_id=?1", params![session_id, if success { "ok" } else { "failed" }])?;
+        Ok(())
+    }
+
+    pub fn save_project_context(&self, story_id: &str, project_id: &str, summary: &str, recent: &[String]) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("INSERT INTO story_project_context(story_id,project_id,summary,recent_json,updated_at) VALUES(?1,?2,?3,?4,unixepoch()) ON CONFLICT(story_id,project_id) DO UPDATE SET summary=excluded.summary,recent_json=excluded.recent_json,updated_at=excluded.updated_at", params![story_id,project_id,summary,serde_json::to_string(recent)?])?;
+        Ok(())
     }
 
     pub fn update_story_profile(&self, story_id: &str, name: &str, summary: &str, tone: &str, style_guide: &str) -> Result<()> {
@@ -489,8 +541,23 @@ pub struct StoryProfile {
     pub writing_language: String,
     pub vision_session_id: String,
     pub writer_session_id: String,
+    #[serde(default)]
+    pub sessions: Vec<StoryAiSession>,
+    #[serde(default)]
+    pub project_contexts: Vec<StoryProjectContext>,
     pub created_at: u64,
     pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StoryAiSession {
+    pub role: String, pub provider_id: String, pub provider_name: String, pub model: String,
+    pub session_id: String, pub status: String, pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StoryProjectContext {
+    pub project_id: String, pub summary: String, pub recent_narrations: Vec<String>, pub updated_at: u64,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -544,7 +611,21 @@ mod tests {
         assert_eq!(profile.summary, "Tóm tắt gốc");
         assert_eq!(profile.narration_notes, "Giữ tên nhân vật");
         assert_eq!(profile.tts_notes, "Đọc chậm");
-        assert!(profile.writer_session_id.contains("writer"));
+        assert!(profile.sessions.is_empty());
+        let primary = db.ensure_ai_session(&story.id, "writer", "hub", "Hub", "gemini").unwrap();
+        assert_eq!(primary, db.ensure_ai_session(&story.id, "writer", "hub", "Hub", "gemini").unwrap());
+        assert_eq!(db.get_story_profile(&story.id).unwrap().sessions.len(), 1);
+        let fallback = db.ensure_ai_session(&story.id, "writer", "hub", "Hub", "deepseek").unwrap();
+        let vision = db.ensure_ai_session(&story.id, "vision", "hub", "Hub", "gemini").unwrap();
+        assert_ne!(primary, fallback);
+        assert_ne!(primary, vision);
+        db.mark_ai_session(&primary, false).unwrap();
+        db.mark_ai_session(&fallback, true).unwrap();
+        db.save_project_context(&story.id, "chapter-1", "Diễn biến chap trước", &["Câu cuối".into()]).unwrap();
+        let profile = db.get_story_profile(&story.id).unwrap();
+        assert_eq!(profile.sessions.len(), 3);
+        assert_eq!(profile.project_contexts[0].recent_narrations, vec!["Câu cuối"]);
+        assert_eq!(profile.sessions.iter().find(|s| s.session_id == primary).unwrap().status, "failed");
     }
 
     #[test]

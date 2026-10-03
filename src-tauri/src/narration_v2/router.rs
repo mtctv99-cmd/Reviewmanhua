@@ -18,16 +18,37 @@ pub const DEFAULT_TIER_COOLDOWN_SECS: u64 = 60;
 /// - Khi một tầng bị lỗi, đánh dấu thời điểm lỗi và bắt đầu thời gian cooldown.
 /// - Trong thời gian cooldown, các lệnh gọi tiếp theo sẽ tự động bỏ qua tầng lỗi và dùng thẳng tầng fallback.
 /// - Sau khi hết cooldown, tầng đó tự động được hồi sinh để thử lại kết nối ("vẫn gọi lại được").
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct TierHealthTracker {
     failed_at: Arc<Mutex<HashMap<String, Instant>>>,
+    story_sessions: Option<(Arc<crate::story_db::StoryDb>, String, Vec<AiProvider>)>,
 }
 
 impl TierHealthTracker {
     pub fn new() -> Self {
         Self {
             failed_at: Arc::new(Mutex::new(HashMap::new())),
+            story_sessions: None,
         }
+    }
+
+    pub fn with_story_sessions(mut self, db: Arc<crate::story_db::StoryDb>, story_id: String, providers: Vec<AiProvider>) -> Self {
+        self.story_sessions = Some((db, story_id, providers));
+        self
+    }
+
+    fn session_for(&self, target: &TierTarget, requested: &str) -> Result<String> {
+        let Some((db, story_id, providers)) = &self.story_sessions else { return Ok(requested.to_string()); };
+        let role = if requested.contains("narra-vision-") { "vision" } else { "writer" };
+        let provider = providers.iter().find(|p| p.base_url.trim_end_matches('/') == target.base_url.trim_end_matches('/'));
+        let provider_id = provider.map(|p| p.id.as_str()).unwrap_or(&target.base_url);
+        let provider_name = provider.map(|p| p.name.as_str()).unwrap_or("Primary");
+        db.ensure_ai_session(story_id, role, provider_id, provider_name, &target.model)
+    }
+
+    fn session_result(&self, session: &str, success: bool) -> Result<()> {
+        if let Some((db, _, _)) = &self.story_sessions { db.mark_ai_session(session, success)?; }
+        Ok(())
     }
 
     /// Đánh dấu một tầng bị lỗi (bắt đầu cooldown).
@@ -256,14 +277,21 @@ where
             anyhow::ensure!(!remaining.is_zero(),
                 "AI vượt thời gian chờ toàn bước (tối đa 240 giây). Tầng cuối: {}. Lỗi cuối: {}",
                 target.label, last_err);
+            let effective_session = match session_id.filter(|s| !s.is_empty()) {
+                Some(requested) => Some(match tracker { Some(t) => t.session_for(target, requested)?, None => requested.to_string() }),
+                None => None,
+            };
             let call_started = Instant::now();
             let result = super::ai_call::chat_single(
                 client, &target.base_url, &target.api_key, &target.model,
-                messages, session_id, timeout.min(remaining), max_tokens,
+                messages, effective_session.as_deref(), timeout.min(remaining), max_tokens,
             ).await.and_then(|content| {
                 validator(&content)?;
                 Ok(content)
             });
+            if let (Some(t), Some(session)) = (tracker, effective_session.as_deref()) {
+                t.session_result(session, result.is_ok())?;
+            }
             match result {
                 Ok(content) => {
                     if let Some(t) = tracker { t.mark_success(&target.label); }
@@ -323,9 +351,13 @@ mod tests {
         use axum::{routing::post, Router, Json};
         let calls = Arc::new(Mutex::new(Vec::<String>::new()));
         let observed = calls.clone();
-        let app = Router::new().route("/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
+        let headers_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured = headers_seen.clone();
+        let app = Router::new().route("/chat/completions", post(move |headers: axum::http::HeaderMap, Json(body): Json<serde_json::Value>| {
             let observed = observed.clone();
+            let captured = captured.clone();
             async move {
+                captured.lock().unwrap().push(headers.get("X-Session-ID").unwrap().to_str().unwrap().to_string());
                 let model = body["model"].as_str().unwrap().to_string();
                 observed.lock().unwrap().push(model.clone());
                 if model == "primary" {
@@ -343,16 +375,24 @@ mod tests {
         let targets: Vec<_> = ["primary", "fallback"].iter().map(|name| TierTarget {
             label: (*name).into(), base_url: base.clone(), api_key: String::new(), model: (*name).into(),
         }).collect();
+        let db = Arc::new(crate::story_db::StoryDb::new(std::path::Path::new(":memory:")).unwrap());
+        let story = db.create_story("Session test").unwrap();
+        let tracker = TierHealthTracker::new().with_story_sessions(db.clone(), story.id.clone(), vec![provider("hub", &base)]);
         let fallback_calls = calls.clone();
         let cb = move |_: &str, _: &str, _: &str| {
             assert_eq!(fallback_calls.lock().unwrap().len(), 4);
         };
         let result = chat_complete_tiered_with_validator(
-            &Client::new(), &targets, None, Duration::ZERO,
+            &Client::new(), &targets, Some(&tracker), Duration::ZERO,
             &[super::super::ai_call::ChatMessage::user_text("test")],
-            None, 30, None, |_| Ok(()), Some(&cb),
+            Some("mk-studio-narra-writer-test"), 30, None, |_| Ok(()), Some(&cb),
         ).await.unwrap();
         server.abort();
+        let seen = headers_seen.lock().unwrap();
+        assert!(seen[..4].iter().all(|id| id == &seen[0]));
+        assert_ne!(seen[0], seen[4]);
+        assert_eq!(db.get_story_profile(&story.id).unwrap().sessions.len(), 2);
+        assert_eq!(seen[4], db.ensure_ai_session(&story.id, "writer", "hub", "hub", "fallback").unwrap());
         assert_eq!(result.1, "fallback");
         assert_eq!(*calls.lock().unwrap(), ["primary", "primary", "primary", "primary", "fallback"]);
     }

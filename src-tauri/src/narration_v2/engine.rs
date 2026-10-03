@@ -50,6 +50,7 @@ pub struct TwoCallNarrationEngine {
     health_tracker: super::router::TierHealthTracker,
     use_sessions: bool,
     vision_sessions: bool,
+    story_store: Option<(std::sync::Arc<crate::story_db::StoryDb>, String, String)>,
 }
 
 impl TwoCallNarrationEngine {
@@ -75,7 +76,17 @@ impl TwoCallNarrationEngine {
             health_tracker: super::router::TierHealthTracker::new(),
             use_sessions: true,
             vision_sessions: false,
+            story_store: None,
         }
+    }
+
+    pub fn with_story_store(mut self, db: Option<std::sync::Arc<crate::story_db::StoryDb>>, story_id: Option<&str>, project_id: &str) -> Self {
+        if let (Some(db), Some(story_id)) = (db, story_id) {
+            self.health_tracker = self.health_tracker.with_story_sessions(db.clone(), story_id.to_string(), self.providers.clone());
+            self.story_store = Some((db, story_id.to_string(), project_id.to_string()));
+            self.vision_sessions = true;
+        }
+        self
     }
 
     /// Disable upstream conversation affinity for controlled benchmarks or stateless runs.
@@ -120,12 +131,27 @@ impl TwoCallNarrationEngine {
             self.providers.len()
         );
 
+        // Two projects of the same story must not mutate the same upstream sessions concurrently.
+        let _story_run_guard = if let Some((db, sid, _)) = &self.story_store {
+            Some(db.narration_lock(sid).lock_owned().await)
+        } else { None };
+        let mut seed_recent_narrations = seed_recent_narrations;
+        let mut saved_summary = String::new();
+        if let Some((db, sid, pid)) = &self.story_store {
+            let profile = db.get_story_profile(sid)?;
+            if let Some(saved) = profile.project_contexts.iter().find(|p| p.project_id != *pid) {
+                saved_summary = saved.summary.clone();
+                if seed_recent_narrations.is_empty() { seed_recent_narrations = saved.recent_narrations.clone(); }
+            }
+        }
         // Vision reads immutable story context. Only the ordered writer updates rolling history.
+        let mut vision_state = RollingState::from_seeds(seed_recent_narrations.clone());
+        vision_state.summary = saved_summary.clone();
         let vision_pack = self.build_pack(
             story_id,
             chapter_index,
             ctx,
-            &RollingState::from_seeds(seed_recent_narrations.clone()),
+            &vision_state,
         );
         let chunks: Vec<Vec<FrameRef>> = contiguous_chunks(frames, self.cfg.batch_size)
             .map(|c| c.to_vec())
@@ -154,13 +180,9 @@ impl TwoCallNarrationEngine {
                             cb("analyst", batch[0].index, batch.last().unwrap().index);
                         }
                         let started = std::time::Instant::now();
-                        // Isolated batch sessions avoid concurrent upstream conversation mutation.
+                        // One ordered Vision conversation per story/provider/model.
                         let session = if self.use_sessions && self.vision_sessions {
-                            format!(
-                                "{}-batch-{}",
-                                story_session_id(story_id, "vision"),
-                                batch[0].index
-                            )
+                            story_session_id(story_id, "vision")
                         } else {
                             String::new()
                         };
@@ -187,7 +209,7 @@ impl TwoCallNarrationEngine {
                         (index, output, permit)
                     }
                 })
-                .buffer_unordered(5);
+                .buffer_unordered(if self.use_sessions && self.vision_sessions { 1 } else { 5 });
             loop {
                 tokio::select! {
                     _ = tx.closed() => break,
@@ -201,6 +223,7 @@ impl TwoCallNarrationEngine {
         let batches = &chunks;
         let consumer = async move {
             let mut state = RollingState::from_seeds(seed_recent_narrations);
+            state.summary = saved_summary;
             let mut results = Vec::with_capacity(frames.len());
             let mut previous_events = Vec::new();
             let mut pending = BTreeMap::new();
@@ -277,6 +300,9 @@ impl TwoCallNarrationEngine {
                 };
                 match outcome {
                     Ok(batch_results) => {
+                        if let Some((db, sid, pid)) = &self.story_store {
+                            db.save_project_context(sid, pid, &state.summary, &state.narrations)?;
+                        }
                         previous_events = batch_results
                             .iter()
                             .map(|r| format!("F{}: {}", r.frame_index, r.visual_event))

@@ -1212,6 +1212,8 @@ async fn serve_asset(
                 "image/png"
             } else if bytes.starts_with(b"RIFF") && bytes.len() >= 12 && &bytes[8..12] == b"WEBP" {
                 "image/webp"
+            } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+                "image/gif"
             } else if path_str.ends_with(".png") {
                 "image/png"
             } else if path_str.ends_with(".jpg") || path_str.ends_with(".jpeg") {

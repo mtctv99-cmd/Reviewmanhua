@@ -535,10 +535,6 @@ impl ImageWorkflowService {
         results
     }
     pub fn compute_row_means_gray(img_path: &Path) -> Option<Vec<f32>> {
-        Self::compute_row_metrics_gray(img_path).map(|(means, _)| means)
-    }
-
-    fn compute_row_metrics_gray(img_path: &Path) -> Option<(Vec<f32>, Vec<bool>)> {
         let img = open_image_robust(img_path).ok()?.to_luma8();
         let (w, h) = img.dimensions();
         if w == 0 || h == 0 {
@@ -548,13 +544,27 @@ impl ImageWorkflowService {
         let raw = img.as_raw();
         let width = w as usize;
         let mut row_means = Vec::with_capacity(h as usize);
-        let mut white_rows = Vec::with_capacity(h as usize);
         for row in raw.chunks_exact(width) {
             let sum: u64 = row.iter().map(|&px| px as u64).sum();
             row_means.push(sum as f32 / width as f32);
-            white_rows.push(row.iter().all(|&px| px >= 245));
         }
-        Some((row_means, white_rows))
+        Some(row_means)
+    }
+
+    fn compute_solid_rows_rgb(img_path: &Path) -> Option<Vec<Option<u8>>> {
+        let img = open_image_robust(img_path).ok()?.to_rgb8();
+        let (w, h) = img.dimensions();
+        if w == 0 || h == 0 {
+            return None;
+        }
+        Some(img.as_raw().chunks_exact(w as usize * 3).map(|row| {
+            let color = row[0];
+            if (color == 0 || color == 255) && row.iter().all(|&channel| channel == color) {
+                Some(color)
+            } else {
+                None
+            }
+        }).collect())
     }
 
     pub fn detect_background_color_type(row_means: &[f32]) -> bool {
@@ -793,36 +803,33 @@ impl ImageWorkflowService {
         let counter = AtomicUsize::new(0);
 
         // Decode đa luồng bằng Rayon cực nhanh trên toàn bộ CPU cores
-        let file_metrics: Vec<(Vec<f32>, Vec<bool>)> = files
+        let file_rows: Vec<Vec<Option<u8>>> = files
             .par_iter()
             .map(|f| {
                 let file_path = Path::new(&f.path);
-                let metrics = if let Some(m) = Self::compute_row_metrics_gray(file_path) {
-                    m
-                } else {
-                    // An unreadable source must never become an excluded white span.
-                    (vec![255.0; f.height as usize], vec![false; f.height as usize])
-                };
+                // An unreadable source must never be treated as a black/white gap.
+                let rows = Self::compute_solid_rows_rgb(file_path)
+                    .unwrap_or_else(|| vec![None; f.height as usize]);
                 let done = counter.fetch_add(1, Ordering::SeqCst) + 1;
                 if let Some(cb) = progress {
                     cb(done, total_files);
                 }
-                metrics
+                rows
             })
             .collect();
 
-        // Ghép trạng thái trắng của từng hàng theo thứ tự ảnh trên canvas.
-        let mut all_white_rows = Vec::with_capacity(stitched_height as usize);
-        for (_, white_rows) in file_metrics {
-            all_white_rows.extend(white_rows);
+        // Ghép màu nền tuyệt đối của từng hàng theo thứ tự ảnh trên canvas.
+        let mut all_solid_rows = Vec::with_capacity(stitched_height as usize);
+        for rows in file_rows {
+            all_solid_rows.extend(rows);
         }
 
-        let total_h = all_white_rows.len();
-        // A cut sits between two completely white rows; the next probe is 2 px lower.
+        let total_h = all_solid_rows.len();
+        // Cut between two rows of the same exact RGB black/white; probe every 2 px.
         // Exclusion belongs to the user's short-section threshold in CropModal.
         let final_cuts: Vec<f64> = (0..total_h.saturating_sub(1))
             .step_by(2)
-            .filter(|&y| all_white_rows[y] && all_white_rows[y + 1])
+            .filter(|&y| all_solid_rows[y].is_some() && all_solid_rows[y] == all_solid_rows[y + 1])
             .map(|y| (y + 1) as f64)
             .collect();
         let final_confs: Vec<f64> = vec![0.98; final_cuts.len()];
@@ -1913,8 +1920,41 @@ mod tests {
         ];
 
         let (cuts, confs, reasons, _) = ImageWorkflowService::compute_heuristic_cuts(&files, 1200);
+        assert!(cuts.is_empty());
         assert_eq!(cuts.len(), confs.len());
         assert_eq!(cuts.len(), reasons.len());
+    }
+
+    #[test]
+    fn heuristic_requires_exact_rgb_black_or_white_across_the_entire_row() {
+        let temp = std::env::temp_dir().join(format!("mk-crop-exact-rgb-{}.png", std::process::id()));
+        let mut image = image::RgbImage::from_pixel(40, 24, image::Rgb([80, 90, 100]));
+        for (start, end, color) in [
+            (2, 6, [255, 255, 255]),
+            (8, 12, [0, 0, 0]),
+            (12, 14, [254, 254, 254]),
+            (14, 16, [1, 1, 1]),
+            (16, 18, [255, 255, 254]),
+            (18, 20, [0, 0, 1]),
+            (20, 24, [255, 255, 255]),
+        ] {
+            for y in start..end {
+                for x in 0..40 {
+                    image.put_pixel(x, y, image::Rgb(color));
+                }
+            }
+        }
+        image.put_pixel(39, 21, image::Rgb([255, 255, 254]));
+        image.put_pixel(0, 23, image::Rgb([0, 0, 0]));
+        image.save(&temp).unwrap();
+        let files = vec![DownloadCropFile {
+            index: 0, name: "test.png".to_string(), path: temp.to_string_lossy().into_owned(),
+            asset_url: String::new(), width: 40, height: 24,
+        }];
+        let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 24);
+        let _ = std::fs::remove_file(temp);
+        assert_eq!(cuts, vec![3.0, 5.0, 9.0, 11.0]);
+        assert!(excluded.is_empty());
     }
 
     #[test]

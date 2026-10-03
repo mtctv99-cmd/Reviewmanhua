@@ -22,9 +22,10 @@ Dùng ngôn ngữ theo bối cảnh truyện và Bible. Không áp danh xưng ti
 
 - translated_vi bắt buộc chỉ có tiếng Việt và ký tự Latin, không chứa chữ Hán/Kana/Cyrillic. Tên võ học phải phiên âm hoặc dịch trọn vẹn; kiểm lại từng chữ trước khi trả JSON. Chữ OCR gốc vẫn giữ đủ trong text.
 
+Không dùng main/thanh niên/tóc đen làm ID chung cho nhiều người. Mỗi người có ID riêng; name là tên chuẩn khi có căn cứ, confidence phản ánh độ chắc chắn. Khi một frame có nhiều người, xác định riêng từng đuôi thoại và hành động; không gộp lời của họ cho người nổi bật nhất.
 Nhận diện nhân vật: dùng đúng tên/alias trong Bible cho cùng một người, không tự tạo các ID khác nhau như yi_he và char_001 cho nhân vật đã biết. Danh sách characters chỉ là người nhìn thấy; speaker_id phải dựa trên đuôi thoại/ngữ cảnh có căn cứ, không đồng nhất hai danh sách. Với người chưa xác định, speaker_id=unknown_speaker; visual_event dùng vai trò hoặc đặc điểm nhìn thấy để Writer gọi tự nhiên. Không gán tên chỉ vì ngoại hình tương tự hoặc tên vừa có trong recent.
 
-Định dạng: {"frames":[{"frame_index":<int>,"frame_type":"action|dialogue_heavy|narration_only|text_heavy|mixed","visual_event":"","location":"","emotion":"","camera_focus":"","importance":0.5,"scene_tension":0.5,"confidence":0.8,"scene_transition":"","characters":[{"id":"","name":"","confidence":0.9}],"ocr":[{"text":"","translated_vi":"","type":"dialogue","speaker_id":""}]}],"arc":{"scene_goal":"","narrative_hook":"","climax_target":"","foreshadowing":[]}}.
+Định dạng: {"frames":[{"frame_index":<int>,"frame_type":"action|dialogue_heavy|narration_only|text_heavy|mixed","visual_event":"","location":"","emotion":"","camera_focus":"","importance":0.5,"scene_tension":0.5,"confidence":0.8,"scene_transition":"","characters":[{"id":"","name":"","confidence":0.9,"appearance":""}],"ocr":[{"text":"","translated_vi":"","type":"dialogue","speaker_id":""}]}],"arc":{"scene_goal":"","narrative_hook":"","climax_target":"","foreshadowing":[]}}.
 Chỉ trả JSON."#;
 
 const VALID_OCR_KINDS: &[&str] = &[
@@ -99,7 +100,7 @@ impl SceneAnalyst {
         }
 
         // Lọc bỏ các model text-only không hỗ trợ multimodal để tránh lỗi 400 Bad Request
-        let mut vision_targets: Vec<TierTarget> = targets
+        let vision_targets: Vec<TierTarget> = targets
             .iter()
             .filter(|t| {
                 if is_known_non_vision_target(t) {
@@ -115,15 +116,7 @@ impl SceneAnalyst {
             .cloned()
             .collect();
 
-        if vision_targets.is_empty() {
-            log::warn!("v2.analyst: Tất cả các model cấu hình cho Analyst đều là text-only. Tự động fallback sang server_hub_cloud/gemini-3.8-flash (Vision)");
-            vision_targets.push(TierTarget {
-                label: "server_hub_cloud/gemini-3.8-flash".to_string(),
-                base_url: "http://192.168.1.117:18080/v1".to_string(),
-                api_key: "sk-sp-unlimited-master-key".to_string(),
-                model: "gemini-3.8-flash".to_string(),
-            });
-        }
+        anyhow::ensure!(!vision_targets.is_empty(), "Các tier Vision đã chọn đều là model chỉ nhận text. Hãy chọn model hỗ trợ ảnh trong thiết lập Vision.");
 
         let messages = self.build_messages(frames, pack).await?;
         let dynamic_max_tokens = (frames.len() * 1200).max(6000).min(16000) as u32;
@@ -158,7 +151,7 @@ impl SceneAnalyst {
                                 == Some(f.index)
                         });
                         // Cho phép map theo thứ tự nếu model không sinh frame_index nhưng có đủ số phần tử
-                        if !has_frame && arr.len() != batch_len {
+                        if !has_frame {
                             return Err(anyhow!("Thiếu phân tích cho frame_index {}", f.index));
                         }
                     }
@@ -212,6 +205,10 @@ impl SceneAnalyst {
             user_text.push_str(&format!("\n=== DIỄN BIẾN TRƯỚC ĐÓ (ROLLING SUMMARY) ===\n{summary}\n"));
         }
 
+        let recent = pack.render_recent_narrations(pack.session_window_size.clamp(1,20));
+        if !recent.is_empty() {
+            user_text.push_str(&format!("\n=== CÂU KỂ GẦN NHẤT (để theo mạch cảnh; không gán tên chỉ vì được nhắc ở đây) ===\n{recent}\n"));
+        }
         let history = pack.render_vision_history(9);
         if !history.is_empty() {
             user_text.push_str(&format!("\n=== DIỄN BIẾN VISUAL CÁC FRAME TRƯỚC ===\n{history}\n"));
@@ -262,8 +259,7 @@ impl SceneAnalyst {
 
         let parsed: Vec<FrameEvidence> = frames
             .iter()
-            .enumerate()
-            .map(|(i, f_ref)| {
+            .map(|f_ref| {
                 let matching = raw_frames.iter().find(|rf| {
                     rf.get("frame_index")
                         .or_else(|| rf.get("frame"))
@@ -274,7 +270,7 @@ impl SceneAnalyst {
                                 .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
                         })
                         == Some(f_ref.index)
-                }).or_else(|| raw_frames.get(i));
+                });
                 coerce_frame(matching, f_ref.index)
             })
             .collect();
@@ -381,21 +377,21 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
         }
     }
 
-    let characters_visible: Vec<String> = raw
-        .get("characters")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|c| {
-                    c.get("id")
-                        .or_else(|| c.get("name"))
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let characters: Vec<super::types::FrameCharacter> = raw.get("characters").and_then(|v| v.as_array()).map(|arr| arr.iter().map(|c| super::types::FrameCharacter {
+        id: c.get("id").and_then(|v| v.as_str()).unwrap_or_default().trim().to_string(),
+        name: c.get("name").and_then(|v| v.as_str()).unwrap_or_default().trim().to_string(),
+        confidence: c.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0,1.0) as f32,
+        appearance: c.get("appearance").and_then(|v| v.as_str()).unwrap_or_default().trim().to_string(),
+    }).collect()).unwrap_or_default();
+    let characters_visible = characters.iter().filter_map(|c| {
+        if c.confidence >= 0.85 && !c.name.is_empty() { Some(c.name.clone()) }
+        else if !c.appearance.is_empty() { Some(c.appearance.clone()) } else { None }
+    }).collect::<Vec<_>>();
+    for ocr in &mut ocr_typed {
+        if let Some(character) = characters.iter().find(|c| c.id == ocr.speaker_id || (!c.name.is_empty() && c.name == ocr.speaker_id)) {
+            ocr.speaker_id = if character.confidence >= 0.85 && !character.name.is_empty() { character.name.clone() } else { "unknown_speaker".to_string() };
+        }
+    }
 
     let mut visual_event = scrub_foreign_script(&str_field(&["visual_event", "visual"]));
     let location = scrub_foreign_script(&str_field(&["location", "scene"]));
@@ -447,6 +443,7 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
         extraction_failed,
         ocr_typed,
         characters_visible,
+        characters,
     }
 }
 
@@ -461,6 +458,19 @@ fn normalize_transition(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_identity_and_rejects_uncertain_speaker_mapping() {
+        let frame = coerce_frame(Some(&serde_json::json!({"visual_event":"Hai người trao đổi", "characters":[
+            {"id":"char_001","name":"Lâm Mặc Ngữ","confidence":0.97,"appearance":"áo trắng"},
+            {"id":"char_002","name":"Cao Dương","confidence":0.4,"appearance":"tóc vàng"}],
+            "ocr":[{"text":"Thu hồi!","type":"dialogue","speaker_id":"char_001"},
+                {"text":"Tôi đi trước!","type":"dialogue","speaker_id":"char_002"}]})), 75);
+        assert_eq!(frame.characters.len(), 2);
+        assert_eq!(frame.characters_visible, vec!["Lâm Mặc Ngữ", "tóc vàng"]);
+        assert_eq!(frame.ocr_typed[0].speaker_id, "Lâm Mặc Ngữ");
+        assert_eq!(frame.ocr_typed[1].speaker_id, "unknown_speaker");
+    }
 
     #[test]
     fn empty_visual_evidence_is_not_replaced_with_generic_story_text() {

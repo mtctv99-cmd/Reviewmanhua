@@ -41,6 +41,14 @@ impl OcrItem {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FrameCharacter {
+    #[serde(default)] pub id: String,
+    #[serde(default)] pub name: String,
+    #[serde(default)] pub confidence: f32,
+    #[serde(default)] pub appearance: String,
+}
+
 /// Dữ kiện khách quan của một frame (output của Analyst).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FrameEvidence {
@@ -70,6 +78,8 @@ pub struct FrameEvidence {
     pub ocr_typed: Vec<OcrItem>,
     #[serde(default)]
     pub characters_visible: Vec<String>,
+    #[serde(default)]
+    pub characters: Vec<FrameCharacter>,
 }
 
 impl FrameEvidence {

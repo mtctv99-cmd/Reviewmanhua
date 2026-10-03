@@ -87,7 +87,12 @@ impl StoryDb {
             CREATE TABLE IF NOT EXISTS story_project_context (
             story_id TEXT NOT NULL, project_id TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '',
             recent_json TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL,
+            predecessor_project_id TEXT, last_frame INTEGER NOT NULL DEFAULT -1,
             PRIMARY KEY(story_id, project_id));")?;
+        for (column, definition) in [("predecessor_project_id", "TEXT"), ("last_frame", "INTEGER NOT NULL DEFAULT -1")] {
+            let exists = conn.prepare("PRAGMA table_info(story_project_context)")?.query_map([], |r| r.get::<_, String>(1))?.any(|n| n.is_ok_and(|n| n == column));
+            if !exists { conn.execute(&format!("ALTER TABLE story_project_context ADD COLUMN {column} {definition}"), [])?; }
+        }
         for (column, definition) in [
             ("narration_notes", "TEXT NOT NULL DEFAULT ''"),
             ("tts_notes", "TEXT NOT NULL DEFAULT ''"),
@@ -166,9 +171,9 @@ impl StoryDb {
         }))?.collect::<rusqlite::Result<Vec<_>>>()?;
         profile.vision_session_id = profile.sessions.iter().find(|s| s.role == "vision").map(|s| s.session_id.clone()).unwrap_or_default();
         profile.writer_session_id = profile.sessions.iter().find(|s| s.role == "writer").map(|s| s.session_id.clone()).unwrap_or_default();
-        let mut stmt = conn.prepare("SELECT project_id, summary, recent_json, updated_at FROM story_project_context WHERE story_id=?1 ORDER BY updated_at DESC, rowid DESC")?;
+        let mut stmt = conn.prepare("SELECT project_id, summary, recent_json, updated_at, predecessor_project_id, last_frame FROM story_project_context WHERE story_id=?1 ORDER BY updated_at DESC, rowid DESC")?;
         profile.project_contexts = stmt.query_map(params![story_id], |r| Ok(StoryProjectContext {
-            project_id: r.get(0)?, summary: r.get(1)?, recent_narrations: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(), updated_at: r.get(3)?,
+            project_id: r.get(0)?, summary: r.get(1)?, recent_narrations: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(), updated_at: r.get(3)?, predecessor_project_id: r.get(4)?, last_frame: r.get(5)?,
         }))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(profile)
     }
@@ -192,9 +197,16 @@ impl StoryDb {
         Ok(())
     }
 
-    pub fn save_project_context(&self, story_id: &str, project_id: &str, summary: &str, recent: &[String]) -> Result<()> {
+    /// Pin a predecessor once; later reruns must not inherit from a newer chapter.
+    pub fn ensure_project_lineage(&self, story_id: &str, project_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("INSERT INTO story_project_context(story_id,project_id,summary,recent_json,updated_at) VALUES(?1,?2,?3,?4,unixepoch()) ON CONFLICT(story_id,project_id) DO UPDATE SET summary=excluded.summary,recent_json=excluded.recent_json,updated_at=excluded.updated_at", params![story_id,project_id,summary,serde_json::to_string(recent)?])?;
+        conn.execute("INSERT OR IGNORE INTO story_project_context(story_id,project_id,predecessor_project_id,updated_at) VALUES(?1,?2,(SELECT project_id FROM story_project_context WHERE story_id=?1 AND project_id<>?2 AND last_frame>=0 ORDER BY updated_at DESC, rowid DESC LIMIT 1),unixepoch())", params![story_id,project_id])?;
+        Ok(())
+    }
+
+    pub fn save_project_context(&self, story_id: &str, project_id: &str, summary: &str, recent: &[String], last_frame: usize) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("INSERT INTO story_project_context(story_id,project_id,summary,recent_json,updated_at,last_frame) VALUES(?1,?2,?3,?4,unixepoch(),?5) ON CONFLICT(story_id,project_id) DO UPDATE SET summary=excluded.summary,recent_json=excluded.recent_json,updated_at=excluded.updated_at,last_frame=excluded.last_frame", params![story_id,project_id,summary,serde_json::to_string(recent)?,last_frame as i64])?;
         Ok(())
     }
 
@@ -558,6 +570,8 @@ pub struct StoryAiSession {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StoryProjectContext {
     pub project_id: String, pub summary: String, pub recent_narrations: Vec<String>, pub updated_at: u64,
+    #[serde(default)] pub predecessor_project_id: Option<String>,
+    #[serde(default)] pub last_frame: i64,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -599,6 +613,27 @@ mod tests {
     use super::StoryDb;
 
     #[test]
+    fn chapter_predecessor_is_pinned_and_survives_reopening() {
+        let path = std::env::temp_dir().join(format!("mk_lineage_{}.db", uuid::Uuid::new_v4()));
+        let db = StoryDb::new(&path).unwrap();
+        let story = db.create_story("Lineage").unwrap();
+        db.ensure_project_lineage(&story.id, "A").unwrap();
+        db.save_project_context(&story.id,"A","A summary",&["A end".into()],24).unwrap();
+        db.ensure_project_lineage(&story.id,"B").unwrap();
+        db.save_project_context(&story.id,"B","B summary",&["B end".into()],24).unwrap();
+        db.ensure_project_lineage(&story.id,"C").unwrap();
+        db.save_project_context(&story.id,"C","C summary",&["C end".into()],24).unwrap();
+        let session = db.ensure_ai_session(&story.id,"writer","hub","Hub","gemini").unwrap();
+        drop(db);
+        let db = StoryDb::new(&path).unwrap();
+        db.ensure_project_lineage(&story.id,"B").unwrap();
+        let profile = db.get_story_profile(&story.id).unwrap();
+        assert_eq!(profile.project_contexts.iter().find(|p| p.project_id=="B").unwrap().predecessor_project_id.as_deref(), Some("A"));
+        assert_eq!(session, db.ensure_ai_session(&story.id,"writer","hub","Hub","gemini").unwrap());
+        drop(db); std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn patch_profile_preserves_identity_and_saves_notes() {
         let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
         let story = db.create_story("Tên truyện").unwrap();
@@ -621,7 +656,7 @@ mod tests {
         assert_ne!(primary, vision);
         db.mark_ai_session(&primary, false).unwrap();
         db.mark_ai_session(&fallback, true).unwrap();
-        db.save_project_context(&story.id, "chapter-1", "Diễn biến chap trước", &["Câu cuối".into()]).unwrap();
+        db.save_project_context(&story.id, "chapter-1", "Diễn biến chap trước", &["Câu cuối".into()], 9).unwrap();
         let profile = db.get_story_profile(&story.id).unwrap();
         assert_eq!(profile.sessions.len(), 3);
         assert_eq!(profile.project_contexts[0].recent_narrations, vec!["Câu cuối"]);

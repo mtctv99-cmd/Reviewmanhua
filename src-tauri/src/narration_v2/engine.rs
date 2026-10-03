@@ -50,6 +50,7 @@ pub struct TwoCallNarrationEngine {
     health_tracker: super::router::TierHealthTracker,
     use_sessions: bool,
     vision_sessions: bool,
+    source_narrations: Vec<(usize, String)>,
     story_store: Option<(std::sync::Arc<crate::story_db::StoryDb>, String, String)>,
 }
 
@@ -77,6 +78,7 @@ impl TwoCallNarrationEngine {
             use_sessions: true,
             vision_sessions: false,
             story_store: None,
+            source_narrations: Vec::new(),
         }
     }
 
@@ -86,6 +88,11 @@ impl TwoCallNarrationEngine {
             self.story_store = Some((db, story_id.to_string(), project_id.to_string()));
             self.vision_sessions = true;
         }
+        self
+    }
+
+    pub fn with_source_narrations(mut self, narrations: Vec<(usize, String)>) -> Self {
+        self.source_narrations = narrations;
         self
     }
 
@@ -133,13 +140,27 @@ impl TwoCallNarrationEngine {
 
         // Two projects of the same story must not mutate the same upstream sessions concurrently.
         let _story_run_guard = if let Some((db, sid, _)) = &self.story_store {
-            Some(db.narration_lock(sid).lock_owned().await)
+            let lock = db.narration_lock(sid);
+            let acquire = lock.lock_owned();
+            tokio::pin!(acquire);
+            loop {
+                tokio::select! {
+                    guard = &mut acquire => break Some(guard),
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
+                        if is_cancelled(cancel_check) { return Ok(vec![]); }
+                    }
+                }
+            }
         } else { None };
         let mut seed_recent_narrations = seed_recent_narrations;
         let mut saved_summary = String::new();
         if let Some((db, sid, pid)) = &self.story_store {
+            db.ensure_project_lineage(sid, pid)?;
             let profile = db.get_story_profile(sid)?;
-            if let Some(saved) = profile.project_contexts.iter().find(|p| p.project_id != *pid) {
+            let own = profile.project_contexts.iter().find(|p| p.project_id == *pid);
+            let saved = own.filter(|p| p.last_frame >= 0 && p.last_frame < frames[0].index as i64)
+                .or_else(|| own.and_then(|p| p.predecessor_project_id.as_ref()).and_then(|parent| profile.project_contexts.iter().find(|p| &p.project_id == parent)));
+            if let Some(saved) = saved {
                 saved_summary = saved.summary.clone();
                 if seed_recent_narrations.is_empty() { seed_recent_narrations = saved.recent_narrations.clone(); }
             }
@@ -153,6 +174,7 @@ impl TwoCallNarrationEngine {
             ctx,
             &vision_state,
         );
+        let shared_vision_state = std::sync::Arc::new(std::sync::Mutex::new(vision_state.clone()));
         let chunks: Vec<Vec<FrameRef>> = contiguous_chunks(frames, self.cfg.batch_size)
             .map(|c| c.to_vec())
             .collect();
@@ -163,6 +185,7 @@ impl TwoCallNarrationEngine {
             let mut analyses = stream::iter(chunks.clone().into_iter().enumerate())
                 .map(|(index, batch)| {
                     let window = window.clone();
+                    let shared_vision_state = shared_vision_state.clone();
                     let pack = &vision_pack;
                     async move {
                         let permit = window.acquire_owned().await.unwrap();
@@ -174,11 +197,21 @@ impl TwoCallNarrationEngine {
                             &cfg.api_key,
                             &cfg.model,
                         );
+                        let tracker = self.health_tracker.clone().with_current_providers(cfg.providers.clone()).with_role("vision");
                         let analyst =
                             SceneAnalyst::new(self.client.clone(), cfg.cfg.analyst_timeout_secs);
                         if let Some(cb) = on_step {
                             cb("analyst", batch[0].index, batch.last().unwrap().index);
                         }
+                        let mut current_vision_state = shared_vision_state.lock().unwrap().clone();
+                        let source_recent: Vec<_> = self.source_narrations.iter().filter(|(i,_)| *i < batch[0].index).map(|(_,text)| text.clone()).collect();
+                        if self.source_narrations.iter().any(|(i,_)| *i + 1 == batch[0].index) {
+                            let summary = current_vision_state.summary.clone();
+                            current_vision_state = RollingState::from_seeds(source_recent);
+                            current_vision_state.summary = summary;
+                        }
+                        let current_pack = self.build_pack(story_id, chapter_index, ctx, &current_vision_state);
+                        let pack = if self.use_sessions && self.vision_sessions { &current_pack } else { pack };
                         let started = std::time::Instant::now();
                         // One ordered Vision conversation per story/provider/model.
                         let session = if self.use_sessions && self.vision_sessions {
@@ -190,7 +223,7 @@ impl TwoCallNarrationEngine {
                             .call_with_retry("analyst", batch[0].index as i32, || {
                                 analyst.analyze(
                                     &targets,
-                                    Some(&self.health_tracker),
+                                    Some(&tracker),
                                     &batch,
                                     pack,
                                     &session,
@@ -221,6 +254,7 @@ impl TwoCallNarrationEngine {
             }
         };
         let batches = &chunks;
+        let consumer_vision_state = shared_vision_state.clone();
         let consumer = async move {
             let mut state = RollingState::from_seeds(seed_recent_narrations);
             state.summary = saved_summary;
@@ -231,7 +265,14 @@ impl TwoCallNarrationEngine {
                 .use_sessions
                 .then(|| story_session_id(story_id, "writer"))
                 .unwrap_or_default();
+            let mut last_written_frame = frames[0].index.saturating_sub(1);
             for (index, batch) in batches.iter().map(Vec::as_slice).enumerate() {
+                if index > 0 && batch[0].index > last_written_frame + 1 {
+                    let gap: Vec<_> = self.source_narrations.iter().filter(|(i,_)| *i > last_written_frame && *i < batch[0].index).map(|(_,text)| text.clone()).collect();
+                    for text in &gap { state.push_narration(text.clone()); }
+                    state.compact_summary(&gap);
+                    *consumer_vision_state.lock().unwrap() = state.clone();
+                }
                 if is_cancelled(cancel_check) {
                     return Ok(results);
                 }
@@ -261,6 +302,7 @@ impl TwoCallNarrationEngine {
                             &cfg.api_key,
                             &cfg.model,
                         );
+                        let tracker = self.health_tracker.clone().with_current_providers(cfg.providers.clone()).with_role("writer");
                         let narrator =
                             BatchNarrator::new(self.client.clone(), cfg.cfg.narrator_timeout_secs);
                         let started = std::time::Instant::now();
@@ -268,6 +310,8 @@ impl TwoCallNarrationEngine {
                             .process_batch(
                                 &narrator,
                                 &targets,
+                                &tracker,
+                                cfg.cfg.max_script_chars,
                                 batch,
                                 analyst_out,
                                 story_id,
@@ -300,15 +344,20 @@ impl TwoCallNarrationEngine {
                 };
                 match outcome {
                     Ok(batch_results) => {
-                        if let Some((db, sid, pid)) = &self.story_store {
-                            db.save_project_context(sid, pid, &state.summary, &state.narrations)?;
-                        }
+
                         previous_events = batch_results
                             .iter()
                             .map(|r| format!("F{}: {}", r.frame_index, r.visual_event))
                             .collect();
                         if let Some(cb) = on_batch_done {
                             cb(&batch_results);
+                        }
+                        last_written_frame = batch.last().unwrap().index;
+                        *consumer_vision_state.lock().unwrap() = state.clone();
+                        if let Some((db, sid, pid)) = &self.story_store {
+                            if let Err(error) = db.save_project_context(sid, pid, &state.summary, &state.narrations, last_written_frame) {
+                                warn!("Không lưu được ngữ cảnh Story Art: {error}");
+                            }
                         }
                         results.extend(batch_results);
                     }
@@ -349,6 +398,8 @@ impl TwoCallNarrationEngine {
         &self,
         narrator: &BatchNarrator,
         narrator_targets: &[TierTarget],
+        tracker: &super::router::TierHealthTracker,
+        max_script_chars: usize,
         batch: &[FrameRef],
         analyst_out: AnalystOutput,
         story_id: &str,
@@ -360,13 +411,14 @@ impl TwoCallNarrationEngine {
         on_step: Option<&(dyn Fn(&str, usize, usize) + Send + Sync)>,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
     ) -> Result<Vec<FrameResult>> {
-        let pack = self.build_pack(story_id, chapter_index, ctx, state);
+        let mut pack = self.build_pack(story_id, chapter_index, ctx, state);
+        pack.max_script_chars = max_script_chars;
 
         let first_fid = batch[0].index;
         let last_fid = batch.last().map(|f| f.index).unwrap_or(first_fid);
 
         let first_fid_i32 = first_fid as i32;
-        let facts: Vec<FrameEvidence> = if analyst_out.frames.is_empty() {
+        let mut facts: Vec<FrameEvidence> = if analyst_out.frames.is_empty() {
             batch
                 .iter()
                 .map(|f| FrameEvidence::failed(f.index))
@@ -374,6 +426,18 @@ impl TwoCallNarrationEngine {
         } else {
             analyst_out.frames
         };
+        for ev in &mut facts {
+            ev.visual_event = super::narrator::normalize_names_outside_quotes(&ev.visual_event, &ctx.name_aliases);
+            for c in &mut ev.characters {
+                c.name = super::narrator::normalize_names_outside_quotes(&c.name, &ctx.name_aliases);
+            }
+            for name in &mut ev.characters_visible {
+                *name = super::narrator::normalize_names_outside_quotes(name, &ctx.name_aliases);
+            }
+            for ocr in &mut ev.ocr_typed {
+                ocr.speaker_id = super::narrator::normalize_names_outside_quotes(&ocr.speaker_id, &ctx.name_aliases);
+            }
+        }
         if let Some(frame) = batch.iter().find(|f| {
             !facts
                 .iter()
@@ -396,7 +460,7 @@ impl TwoCallNarrationEngine {
         }
 
         // ── CALL 2: Narrator ──
-        let tracker_ref = &self.health_tracker;
+        let tracker_ref = tracker;
         let mut fallback_reason = None;
         let scripts = match self
             .call_with_retry("narrator", first_fid_i32, || {
@@ -450,9 +514,10 @@ impl TwoCallNarrationEngine {
         if let (Some(reason), Some(notify)) = (fallback_reason.as_deref(), on_fallback) {
             notify("Writer AI", "Lời kể dự phòng từ dữ kiện ảnh", reason);
         }
+        let scripts = scripts.into_iter().map(|(i,text)| (i,super::narrator::normalize_names_outside_quotes(&text, &ctx.name_aliases))).collect();
         let prev_script = state.narrations.last().cloned().unwrap_or_default();
         let (final_scripts, warnings) =
-            apply_gate(&scripts, &facts, &prev_script, self.cfg.max_script_chars);
+            apply_gate(&scripts, &facts, &prev_script, max_script_chars);
         for w in &warnings {
             info!("v2.gate {w}");
         }
@@ -524,6 +589,7 @@ impl TwoCallNarrationEngine {
             chapter_index,
             story_summary: ctx.story_summary.clone(),
             bible_digest: ctx.bible_digest.clone(),
+            name_aliases: ctx.name_aliases.clone(),
             tone: ctx.tone.clone(),
             style_guide: ctx.style_guide.clone(),
             world_notes: ctx.world_notes.clone(),
@@ -628,7 +694,7 @@ fn build_frame_result(frame_index: usize, script: &str, ev: Option<&FrameEvidenc
 }
 
 /// Trạng thái rolling xuyên batch: tóm tắt + câu kể gần nhất + history visual.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct RollingState {
     summary: String,
     narrations: Vec<String>,
@@ -698,14 +764,17 @@ mod tests {
             written: Vec<usize>,
             first_writer_ready: usize,
             fail_frame: Option<usize>,
+            writer_messages: Vec<String>,
+            session_headers: Vec<(bool,String)>,
         }
         let observed = Arc::new(Mutex::new(Observed::default()));
         let state = observed.clone();
-        let app = Router::new().route("/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
+        let app = Router::new().route("/chat/completions", post(move |headers: axum::http::HeaderMap, Json(body): Json<serde_json::Value>| {
             let state = state.clone();
             async move {
                 let vision = body["model"] == "test-vision";
                 let messages = body["messages"].to_string();
+                if let Some(id)=headers.get("X-Session-ID") { state.lock().unwrap().session_headers.push((vision,id.to_str().unwrap().to_string())); }
                 let marker = if vision { "Frame " } else { "--- FRAME " };
                 let tail = messages.split(marker).last().unwrap();
                 let fid: usize = tail.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap();
@@ -717,7 +786,7 @@ mod tests {
                     serde_json::json!({"frames":[{"frame_index":fid,"visual_event":event,
                         "frame_type":"action","confidence":0.9,"ocr":[]}],"arc":{}})
                 } else {
-                    { let mut s = state.lock().unwrap(); if s.written.is_empty() { s.first_writer_ready = s.finished.len(); } s.written.push(fid); }
+                    { let mut s = state.lock().unwrap(); if s.written.is_empty() { s.first_writer_ready = s.finished.len(); } s.written.push(fid); s.writer_messages.push(messages.clone()); }
                     tokio::time::sleep(std::time::Duration::from_millis(60)).await;
                     serde_json::json!({"scripts":[{"frame_index":fid,"tts_script":format!("Hắn tiến về phía cổng ở khung {}.",fid)}]})
                 };
@@ -841,6 +910,28 @@ mod tests {
         assert_eq!(stopped.frame_index, 2);
         assert_eq!(stopped.partial_results.len(), 2);
         assert_eq!(observed.lock().unwrap().written, vec![0, 1]);
+        // Linked story: ordered shared sessions, source text between holes, and reuse in a new project.
+        *observed.lock().unwrap() = Observed::default();
+        let db=Arc::new(crate::story_db::StoryDb::new(std::path::Path::new(":memory:")).unwrap());
+        let story=db.create_story("Linked").unwrap();
+        let linked=TwoCallNarrationEngine::new(engine.api_key.clone(),engine.base_url.clone(),engine.model.clone(),engine.cfg.clone(),engine.providers.clone())
+            .with_story_store(Some(db.clone()),Some(&story.id),"chapter-A")
+            .with_source_narrations(vec![(1,"Nhân vật phụ vừa rời sân.".into())]);
+        let holes=vec![frames[0].clone(),frames[2].clone()];
+        let result=linked.run(&holes,&story.id,0,&StoryPromptContext::default(),vec![],None,None,None,None,None).await.unwrap();
+        assert_eq!(result.len(),2);
+        { let s=observed.lock().unwrap(); assert_eq!(s.peak,1); assert_eq!(s.finished,vec![0,2]); assert!(s.writer_messages[1].contains("Nhân vật phụ vừa rời sân.")); }
+        let next=TwoCallNarrationEngine::new(engine.api_key.clone(),engine.base_url.clone(),engine.model.clone(),engine.cfg.clone(),engine.providers.clone())
+            .with_story_store(Some(db.clone()),Some(&story.id),"chapter-B");
+        next.run(&frames[..1],&story.id,0,&StoryPromptContext::default(),vec![],None,None,None,None,None).await.unwrap();
+        let profile=db.get_story_profile(&story.id).unwrap();
+        assert_eq!(profile.sessions.len(),2);
+        assert_eq!(profile.project_contexts.iter().find(|p|p.project_id=="chapter-B").unwrap().predecessor_project_id.as_deref(),Some("chapter-A"));
+        { let s=observed.lock().unwrap(); let visions:Vec<_>=s.session_headers.iter().filter(|(v,_)|*v).map(|(_,id)|id).collect(); let writers:Vec<_>=s.session_headers.iter().filter(|(v,_)|!*v).map(|(_,id)|id).collect(); assert!(visions.iter().all(|id|*id==visions[0]));assert!(writers.iter().all(|id|*id==writers[0]));assert_ne!(visions[0],writers[0]); }
+        let guard=db.narration_lock(&story.id).lock_owned().await;
+        let cancelled=||true;
+        let stopped=tokio::time::timeout(std::time::Duration::from_secs(1),next.run(&frames[..1],&story.id,0,&StoryPromptContext::default(),vec![],Some(&cancelled),None,None,None,None)).await.unwrap().unwrap();
+        assert!(stopped.is_empty());drop(guard);
         server.abort();
         std::fs::remove_dir_all(dir).unwrap();
     }

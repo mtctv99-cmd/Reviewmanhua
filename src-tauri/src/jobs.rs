@@ -87,6 +87,7 @@ impl JobManager {
         };
         let mut summary = story_ctx.summary_so_far.clone();
         let mut bible = format_character_bible(&story_ctx.characters);
+        let mut name_aliases: Vec<(String,String)> = story_ctx.characters.iter().flat_map(|c| c.aliases.iter().map(|a| (a.clone(),c.name.clone()))).collect();
         let world_notes = story_ctx.world_notes.clone();
         let mut tone = String::new();
         let mut style_guide = String::new();
@@ -119,6 +120,7 @@ impl JobManager {
                             })
                             .collect();
                         bible = format_character_bible(&mems);
+                        name_aliases = mems.iter().flat_map(|c| c.aliases.iter().map(|a| (a.clone(),c.name.clone()))).collect();
                     }
                 }
             }
@@ -135,6 +137,7 @@ impl JobManager {
         crate::narration_v2::context_pack::StoryPromptContext {
             story_summary: summary,
             bible_digest: bible,
+            name_aliases,
             tone,
             style_guide,
             world_notes,
@@ -358,6 +361,7 @@ impl JobManager {
 
         if let Some(chapter) = project.chapters.first_mut() {
             let total_frames = chapter.scenes.len();
+            let source_narrations = chapter.scenes.iter().enumerate().filter(|(_,s)| !s.narration_text.trim().is_empty()).map(|(i,s)| (i,s.narration_text.clone())).collect();
             let scenes_slice = if start_idx < total_frames {
                 &mut chapter.scenes[start_idx..]
             } else {
@@ -370,7 +374,8 @@ impl JobManager {
                 model.clone(),
                 v2_config.clone(),
                 providers,
-            ).with_story_store(self.story_db.clone(), project.story_id.as_deref(), &project.project_id);
+            ).with_story_store(self.story_db.clone(), project.story_id.as_deref(), &project.project_id)
+                .with_source_narrations(source_narrations);
 
             // Chỉ sinh lời dẫn cho frame còn thiếu khi không `force` (fill-missing).
             // Hỗ trợ "Continue/Review" và Resume: frame đã có text được giữ nguyên,
@@ -982,7 +987,8 @@ impl JobManager {
                     model.clone(),
                     v2_config,
                     providers,
-                ).with_story_store(story_db.clone(), linked_story_id.as_deref(), &context_project_id);
+                ).with_story_store(story_db.clone(), linked_story_id.as_deref(), &context_project_id)
+                    .with_source_narrations(scenes.iter().enumerate().filter(|(_,s)| !s.narration_text.trim().is_empty()).map(|(i,s)| (i,s.narration_text.clone())).collect());
 
                 let cancel_fn = {
                     let f = cancel_flag.clone();

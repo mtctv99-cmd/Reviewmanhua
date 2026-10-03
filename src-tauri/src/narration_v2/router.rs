@@ -20,6 +20,7 @@ pub const DEFAULT_TIER_COOLDOWN_SECS: u64 = 60;
 /// - Sau khi hết cooldown, tầng đó tự động được hồi sinh để thử lại kết nối ("vẫn gọi lại được").
 #[derive(Clone, Default)]
 pub struct TierHealthTracker {
+    role: String,
     failed_at: Arc<Mutex<HashMap<String, Instant>>>,
     story_sessions: Option<(Arc<crate::story_db::StoryDb>, String, Vec<AiProvider>)>,
 }
@@ -27,6 +28,7 @@ pub struct TierHealthTracker {
 impl TierHealthTracker {
     pub fn new() -> Self {
         Self {
+            role: String::new(),
             failed_at: Arc::new(Mutex::new(HashMap::new())),
             story_sessions: None,
         }
@@ -34,6 +36,14 @@ impl TierHealthTracker {
 
     pub fn with_story_sessions(mut self, db: Arc<crate::story_db::StoryDb>, story_id: String, providers: Vec<AiProvider>) -> Self {
         self.story_sessions = Some((db, story_id, providers));
+        self
+    }
+
+    pub fn with_role(mut self, role: &str) -> Self { self.role = role.to_string(); self }
+    fn health_key(&self, label: &str) -> String { format!("{}:{}",self.role,label) }
+
+    pub fn with_current_providers(mut self, providers: Vec<AiProvider>) -> Self {
+        if let Some((_, _, current)) = &mut self.story_sessions { *current = providers; }
         self
     }
 
@@ -54,21 +64,21 @@ impl TierHealthTracker {
     /// Đánh dấu một tầng bị lỗi (bắt đầu cooldown).
     pub fn mark_failed(&self, label: &str) {
         if let Ok(mut map) = self.failed_at.lock() {
-            map.insert(label.to_string(), Instant::now());
+            map.insert(self.health_key(label), Instant::now());
         }
     }
 
     /// Đánh dấu một tầng thành công (xóa khỏi danh sách lỗi, hồi sinh hoàn toàn).
     pub fn mark_success(&self, label: &str) {
         if let Ok(mut map) = self.failed_at.lock() {
-            map.remove(label);
+            map.remove(&self.health_key(label));
         }
     }
 
     /// Kiểm tra xem tầng có đang trong thời gian cooldown hay không.
     pub fn is_in_cooldown(&self, label: &str, cooldown: Duration) -> bool {
         if let Ok(map) = self.failed_at.lock() {
-            if let Some(&failed_time) = map.get(label) {
+            if let Some(&failed_time) = map.get(&self.health_key(label)) {
                 if failed_time.elapsed() < cooldown {
                     return true;
                 }

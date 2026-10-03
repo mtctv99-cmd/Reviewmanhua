@@ -1372,7 +1372,8 @@ impl ImageWorkflowService {
                                                 let lower = src_str.to_lowercase();
                                                 
                                                 // Lọc bỏ icon, avatar, tracking pixel, cover gợi ý ở footer, QR app
-                                                if lower.contains("icon") || lower.contains("logo") || lower.contains("avatar") || lower.contains("/cover/") || lower.contains("recommend") || lower.contains("qr") || lower.contains("/assets/") {
+                                                // bp.blogspot.com = meme/emoji reaction trong khung bình luận (truyenggvn, truyenvua...) — ảnh truyện không bao giờ nằm ở domain này
+                                                if lower.contains("icon") || lower.contains("logo") || lower.contains("avatar") || lower.contains("/cover/") || lower.contains("recommend") || lower.contains("qr") || lower.contains("/assets/") || lower.contains("bp.blogspot.com") || lower.contains("comment") {
                                                     continue;
                                                 }
                                                 // Match định dạng ảnh (kể cả có query string phía sau)

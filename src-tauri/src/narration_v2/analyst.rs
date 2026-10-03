@@ -140,10 +140,14 @@ impl SceneAnalyst {
                     if arr.is_empty() {
                         return Err(anyhow!("Mảng 'frames' rỗng"));
                     }
-                    if arr.len() < batch_len {
+                    if arr.len() != batch_len {
                         return Err(anyhow!("Mảng 'frames' chỉ có {}/{} frame (bị cụt)", arr.len(), batch_len));
                     }
                     for f in frames {
+                        let raw_frame = arr.iter().find(|item| item.get("frame_index").and_then(|v|v.as_u64()).map(|v|v as usize)==Some(f.index));
+                        anyhow::ensure!(!coerce_frame(raw_frame,f.index).extraction_failed, "Vision không có dữ kiện hợp lệ cho frame {}",f.index);
+                        let evidence=coerce_frame(raw_frame,f.index);
+                        anyhow::ensure!(evidence.ocr_typed.iter().filter(|o|o.is_must_include()).all(|o|!has_foreign_script(o.preferred_text())),"Vision chưa dịch đầy đủ text truyện ở frame {}",f.index);
                         let has_frame = arr.iter().any(|item| {
                             item.get("frame_index")
                                 .and_then(|v| v.as_u64())
@@ -536,7 +540,7 @@ mod tests {
         assert!(!is_known_non_vision_model("gpt-4o"));
 
         // AGY trên hub.maika.sbs là text-only, nhưng trên 9router là vision
-        let hub_agy = TierTarget {
+        let hub_agy = TierTarget { provider_id: String::new(),
             label: "hub/agy".to_string(),
             base_url: "https://hub.maika.sbs/v1".to_string(),
             api_key: "".to_string(),
@@ -544,7 +548,7 @@ mod tests {
         };
         assert!(is_known_non_vision_target(&hub_agy));
 
-        let local_agy = TierTarget {
+        let local_agy = TierTarget { provider_id: String::new(),
             label: "9router/agy".to_string(),
             base_url: "http://192.168.1.117:20128/v1".to_string(),
             api_key: "".to_string(),

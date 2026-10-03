@@ -124,6 +124,12 @@ async function dispatchIpcRoute(path: string, init?: any): Promise<Response | nu
       const data = await invoke("create_story", { name: body?.name || body?.title || "" });
       return mockJsonResponse(data);
     }
+    const profileRoute = cleanPath.match(/^\/story\/stories\/([^/]+)\/profile$/);
+    if (profileRoute) {
+      const storyId = decodeURIComponent(profileRoute[1]);
+      if (method === "GET") return mockJsonResponse(await invoke("get_story_profile", {storyId}));
+      if (method === "PATCH") { await invoke("patch_story_profile", {storyId, body}); return mockJsonResponse(true); }
+    }
     if (cleanPath.startsWith("/story/stories/") && method === "DELETE") {
       const storyId = cleanPath.replace("/story/stories/", "");
       await invoke("delete_story", { storyId });

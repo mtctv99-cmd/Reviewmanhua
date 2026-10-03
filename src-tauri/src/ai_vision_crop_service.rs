@@ -97,7 +97,7 @@ impl AiVisionCropService {
 
     pub fn new(api_url: String, api_key: String, model: String) -> Self {
         let label = format!("primary/{}", if model.is_empty() { "gemini-2.0-flash" } else { &model });
-        let target = TierTarget {
+        let target = TierTarget { provider_id: String::new(),
             label,
             base_url: api_url,
             api_key,

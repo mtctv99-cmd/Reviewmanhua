@@ -75,6 +75,7 @@ export function StoryMemoryModal({
   const [storyContexts, setStoryContexts] = useState<StoryContextOption[]>([]);
   const [storyContextsLoading, setStoryContextsLoading] = useState(false);
   const [currentProjectName, setCurrentProjectName] = useState("");
+  const [contextProjectId, setContextProjectId] = useState("");
   const [activeStoryId, setActiveStoryId] = useState("");
   const [activeStoryName, setActiveStoryName] = useState("");
   const [storyActionId, setStoryActionId] = useState<string | null>(null);
@@ -93,7 +94,7 @@ export function StoryMemoryModal({
     vision_session_id: string;
     writer_session_id: string;
     sessions: Array<{ role: string; provider_id: string; provider_name: string; model: string; session_id: string; status: string }>;
-    project_contexts: Array<{ project_id: string; summary: string; recent_narrations: string[] }>;
+    project_contexts: Array<{ project_id: string; summary: string; recent_narrations: string[]; predecessor_project_id?: string | null }>;
   } | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [profileLoadedStoryId, setProfileLoadedStoryId] = useState("");
@@ -268,6 +269,10 @@ export function StoryMemoryModal({
   async function loadStoryProfile(force = false) {
     if (!activeStoryId || (!force && profileLoaded && profileLoadedStoryId === activeStoryId)) return;
     try {
+      if (shouldUseCurrentProject) {
+        const current = await fetchJson<ApiResponse<{project_id: string}>>("/projects/current");
+        if (current.ok && current.data) setContextProjectId(current.data.project_id);
+      }
       const res = await fetchJson<ApiResponse<any>>(`/story/stories/${activeStoryId}/profile`);
       if (res.ok && res.data) {
         setStoryProfile({
@@ -288,6 +293,15 @@ export function StoryMemoryModal({
     } catch (_err) {
       showToast.error("Không tải được hồ sơ truyện.");
     }
+  }
+
+  async function savePredecessor(projectId: string, predecessor: string) {
+    try {
+      const res = await fetchJson<ApiResponse<boolean>>(`/story/stories/${activeStoryId}/profile`, { method: "PATCH", body: JSON.stringify({context_project_id: projectId, predecessor_project_id: predecessor || null}) });
+      if (!res.ok) throw new Error(res.error || "Không lưu được chương tiền nhiệm");
+      showToast.success("Đã lưu chương tiền nhiệm. Lần chạy tiếp theo dùng ngữ cảnh đã chọn.");
+      await loadStoryProfile(true);
+    } catch (error) { showToast.error(error instanceof Error ? error.message : "Không lưu được chương tiền nhiệm"); }
   }
 
   async function loadCharacters(force = false) {
@@ -1006,6 +1020,14 @@ export function StoryMemoryModal({
                     <input className="modern-input" readOnly value={session.session_id} />
                   </div>
                 ))}
+                {contextProjectId && <>
+                  <label className="input-label">Chương tiền nhiệm của project đang mở</label>
+                  <select className="modern-input" value={storyProfile.project_contexts.find(c => c.project_id === contextProjectId)?.predecessor_project_id || ""} onChange={e => void savePredecessor(contextProjectId, e.target.value)}>
+                    <option value="">Bắt đầu độc lập / không kế thừa chương trước</option>
+                    {storyProfile.project_contexts.filter(c => c.project_id !== contextProjectId).map(c => <option key={c.project_id} value={c.project_id}>{availableProjects.find(p => p.id === c.project_id)?.name || c.project_id}</option>)}
+                  </select>
+                  <p className="memory-overview-text">Chọn chương trước khi tiếp tục truyện. App không tự lấy project vừa sửa gần nhất.</p>
+                </>}
                 <label className="input-label">Ngữ cảnh từ các project / chap</label>
                 {storyProfile.project_contexts.length === 0 ? <p className="memory-overview-text">Chưa có diễn biến được lưu từ Narra.</p> : storyProfile.project_contexts.map((context) => (
                   <details key={context.project_id}>
@@ -1019,10 +1041,10 @@ export function StoryMemoryModal({
                 <TextArea rows={3} value={storyProfile.style_guide} onChange={(e) => setStoryProfile((p) => p ? { ...p, style_guide: e.target.value } : p)} />
                 <label className="input-label">Narration notes</label>
                 <TextArea rows={2} value={storyProfile.narration_notes} onChange={(e) => setStoryProfile((p) => p ? { ...p, narration_notes: e.target.value } : p)} />
-                <label className="input-label">TTS notes</label>
+                <label className="input-label">Ghi chú chuẩn bị lời đọc (không thay thiết lập giọng TTS)</label>
                 <TextArea rows={2} value={storyProfile.tts_notes} onChange={(e) => setStoryProfile((p) => p ? { ...p, tts_notes: e.target.value } : p)} />
                 <label className="input-label">Writing language</label>
-                <input className="modern-input" value={storyProfile.writing_language} onChange={(e) => setStoryProfile((p) => p ? { ...p, writing_language: e.target.value } : p)} />
+                <select className="modern-input" value="vi" onChange={() => setStoryProfile(p => p ? {...p, writing_language: "vi"} : p)}><option value="vi">Tiếng Việt</option></select>
                 <Button variant="primary" size="sm" loading={profileSaving} onClick={() => void handleSaveProfile()}>
                   Lưu hồ sơ
                 </Button>

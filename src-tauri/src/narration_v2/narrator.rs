@@ -22,6 +22,9 @@ pub const NARRATOR_SYSTEM_PROMPT: &str = r#"Bạn viết lời kể tiếng Vi�
 - Với tên riêng, năm học, con số và cấp bậc: chép chính xác từ dữ kiện; nếu dữ kiện không chắc, tránh tự chuyển thành một giá trị khác. Giữ cách gọi một nhân vật nhất quán xuyên batch.
 - Frame không có text: một hoặc hai câu, tối đa {max_chars} ký tự. Frame có text: lời dẫn thêm phải ngắn; ưu tiên nội dung bắt buộc. Không spoil frame sau.
 
+- Text loại sound_effect là âm thanh của hành động/đồ vật, không phải người nói. Ví dụ tia sáng phát tiếng “Vút!” → Tia sáng lao tới kèm tiếng “Vút!”; không viết Lão giả lên tiếng: “Vút!”.
+- Không thêm một người, đối thủ, áp lực hay nguyên nhân để nối câu nếu facts không xác nhận. Khi chỉ thấy một người đang suy nghĩ, kể đúng suy nghĩ của người đó; không dựng thêm vị cao thủ đối diện.
+
 Giọng mặc định: kể tự nhiên, rõ diễn biến, có hình ảnh vừa đủ; đôi lúc bình luận dí dỏm gắn với tình huống. Không chèn meme theo quota, không dùng câu viral chưa được cung cấp trong context, không đùa ở cảnh đau buồn. Giọng riêng đã lưu của story được ưu tiên.
 - Phân biệt người xuất hiện với người nói. Chỉ gọi tên khi dữ kiện xác nhận; không gán thoại chỉ vì nhân vật có mặt trong ảnh. Tên/alias trong Bible cùng một người phải dùng một tên Việt thống nhất.
 - Khi chưa biết tên: dùng vai trò đã xác nhận như nữ sinh đứng cạnh Dịch Hòa; chưa rõ vai trò thì dùng đặc điểm nhìn thấy. Không đoán giới tính, không đọc nhãn unknown/char_001. Nếu người nói ngoài khung chưa rõ, dẫn bằng Có tiếng hỏi hoặc đưa thẳng thoại.
@@ -55,9 +58,9 @@ impl BatchNarrator {
         previous_events: &[String],
         session_id: &str,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
-    ) -> Result<HashMap<usize, String>> {
+    ) -> Result<(HashMap<usize, String>, String)> {
         if frames.is_empty() {
-            return Ok(HashMap::new());
+            return Ok((HashMap::new(), String::new()));
         }
 
         let messages = self.build_messages(frames, pack, arc_guidance, previous_events);
@@ -74,12 +77,23 @@ impl BatchNarrator {
             self.timeout.as_secs(),
             Some(dynamic_max_tokens),
             |raw| {
+                let data=parse_json_object(raw).ok_or_else(||anyhow!("Writer không trả JSON"))?;
+                let items=data.get("scripts").and_then(|v|v.as_array()).or_else(||data.as_array()).ok_or_else(||anyhow!("Writer thiếu scripts"))?;
+                anyhow::ensure!(items.len()==batch_len,"Writer trả thừa/thiếu phần tử script");
                 let scripts = parse_scripts(raw);
                 if scripts.is_empty() {
                     return Err(anyhow!("Narrator trả về JSON rỗng hoặc không parse được"));
                 }
                 if scripts.len() != batch_len || frames.iter().any(|f| !scripts.contains_key(&f.frame_index)) {
                     return Err(anyhow!("Narrator thiếu hoặc sai frame_index: cần {} frame theo đúng ID đầu vào", batch_len));
+                }
+                anyhow::ensure!(scripts.values().all(|s|!super::gate::sanitize(s).is_empty()),"Writer trả text không hợp lệ sau sanitizer");
+                for frame in frames {
+                    let text=&scripts[&frame.frame_index];
+                    for item in frame.ocr_typed.iter().filter(|o|o.kind=="sound_effect") {
+                        let pattern=format!(r#"(?i)(?:nói|lên tiếng|hỏi|đáp|thốt lên)\s*:?\s*["“]{}["”]"#,regex::escape(item.preferred_text()));
+                        anyhow::ensure!(!regex::Regex::new(&pattern)?.is_match(text),"Writer gán âm thanh thành lời nói ở frame {}",frame.frame_index);
+                    }
                 }
                 Ok(())
             },
@@ -91,7 +105,7 @@ impl BatchNarrator {
 
         let scripts = parse_scripts(&raw);
 
-        Ok(scripts)
+        Ok((scripts, tier))
     }
 
     fn build_messages(
@@ -199,7 +213,7 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
     if !ev.characters.is_empty() {
         block.push_str("Danh tính từ Vision (tên có confidence thấp chưa được xác nhận; không tự nâng thành tên chắc chắn):\n");
         for c in &ev.characters {
-            block.push_str(&format!("- ID={} | Tên={} | Độ chắc chắn={:.2} | Ngoại hình={}\n", c.id, c.name, c.confidence, c.appearance));
+            block.push_str(&format!("- ID={} | Tên={} | Độ chắc chắn={:.2} | Ngoại hình={}\n", c.id, if c.confidence >= 0.85 { c.name.as_str() } else { "chưa xác nhận" }, c.confidence, c.appearance));
         }
     }
     let must = ev.must_include_lines();
@@ -213,9 +227,10 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
                 "inner_thought" => "Suy nghĩ",
                 "narration" => "Lời dẫn truyện",
                 "system" => "Chữ hệ thống",
+                "sound_effect" => "Âm thanh trong truyện",
                 _ => "Thoại",
             };
-            let speaker = if m.speaker.is_empty() { "?" } else { &m.speaker };
+            let speaker = if m.kind == "sound_effect" { "âm thanh, không gán người nói" } else if m.speaker.is_empty() { "?" } else { &m.speaker };
             block.push_str(&format!("  {}. {tag} [{speaker}]: \"{}\"\n", i + 1, m.text));
         }
     }
@@ -225,7 +240,9 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
 
 /// Normalize only explicit Bible aliases in generated prose; quoted source text stays intact.
 pub fn normalize_names_outside_quotes(text: &str, aliases: &[(String,String)]) -> String {
-    let mut aliases = aliases.to_vec();
+    let mut choices: HashMap<String,std::collections::HashSet<String>>=HashMap::new();
+    for (alias,name) in aliases { choices.entry(alias.to_lowercase()).or_default().insert(name.clone()); }
+    let mut aliases:Vec<_> = aliases.iter().filter(|(alias,_)|choices.get(&alias.to_lowercase()).is_some_and(|names|names.len()==1)).cloned().collect();
     aliases.sort_by_key(|(a,_)| std::cmp::Reverse(a.len()));
     let normalize = |part: &str| {
         let mut result = part.to_string();
@@ -360,6 +377,12 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_alias_is_not_assigned_to_either_character() {
+        let aliases=vec![("Main".into(),"A".into()),("main".into(),"B".into())];
+        assert_eq!(normalize_names_outside_quotes("Main bước tới.",&aliases),"Main bước tới.");
+    }
 
     #[test]
     fn canonicalizes_explicit_alias_without_modifying_quotes() {

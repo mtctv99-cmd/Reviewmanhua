@@ -84,9 +84,11 @@ impl TtsService {
     pub async fn synthesize_batch(&self, items: &[(&str, &Path)], settings: &GlobalSettings) -> Result<()> {
         self.synthesize_batch_files(items, settings).await?;
         // Validate for every caller, including the Tauri command.
-        for (index, (_, path)) in items.iter().enumerate() {
+        for (index, (text, path)) in items.iter().enumerate() {
             self.get_audio_duration(&settings.system.hardware.ffprobe_bin, path).await
                 .map_err(|e| anyhow!("Batch TTS mục {} không có audio hợp lệ: {}", index + 1, e))?;
+            let hash=Self::calculate_hash(&Self::preprocess_text_for_tts(text),&settings.render_profile.tts.engine,&settings.render_profile.tts.voice_id);
+            fs::write(path.with_extension("meta"),hash)?;
         }
         Ok(())
     }
@@ -287,7 +289,7 @@ impl TtsService {
             return Err(e);
         }
 
-        let _ = fs::write(meta_path, hash);
+        fs::write(meta_path, hash)?;
         Ok(())
     }
 

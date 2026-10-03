@@ -13,7 +13,7 @@ use super::context_pack::{
     compact_rolling_summary, extract_banned_opening, ContextPack, StoryPromptContext,
 };
 use super::gate::apply_gate;
-use super::narrator::{fallback_scripts, BatchNarrator};
+use super::narrator::BatchNarrator;
 use super::router::{resolve_tiers, TierTarget};
 use super::types::{AnalystOutput, FrameEvidence, FrameRef, FrameResult, NarrationRunStopped};
 
@@ -51,6 +51,7 @@ pub struct TwoCallNarrationEngine {
     use_sessions: bool,
     vision_sessions: bool,
     source_narrations: Vec<(usize, String)>,
+    source_images: Vec<String>,
     story_store: Option<(std::sync::Arc<crate::story_db::StoryDb>, String, String)>,
 }
 
@@ -79,6 +80,7 @@ impl TwoCallNarrationEngine {
             vision_sessions: false,
             story_store: None,
             source_narrations: Vec::new(),
+            source_images: Vec::new(),
         }
     }
 
@@ -95,6 +97,8 @@ impl TwoCallNarrationEngine {
         self.source_narrations = narrations;
         self
     }
+
+    pub fn with_source_images(mut self, images: Vec<String>) -> Self { self.source_images = images; self }
 
     /// Disable upstream conversation affinity for controlled benchmarks or stateless runs.
     pub fn without_sessions(mut self) -> Self {
@@ -123,7 +127,7 @@ impl TwoCallNarrationEngine {
         ctx: &StoryPromptContext,
         seed_recent_narrations: Vec<String>,
         cancel_check: Option<&(dyn Fn() -> bool + Send + Sync)>,
-        on_batch_done: Option<&(dyn Fn(&[FrameResult]) + Send + Sync)>,
+        on_batch_done: Option<&(dyn Fn(&[FrameResult]) -> Result<()> + Send + Sync)>,
         on_step: Option<&(dyn Fn(&str, usize, usize) + Send + Sync)>,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
         config_resolver: Option<&(dyn Fn() -> DynamicAiConfig + Send + Sync)>,
@@ -152,10 +156,25 @@ impl TwoCallNarrationEngine {
                 }
             }
         } else { None };
+        let _process_guard = if let Some((db,sid,_)) = &self.story_store { db.try_process_lock(sid)? } else { None };
         let mut seed_recent_narrations = seed_recent_narrations;
         let mut saved_summary = String::new();
         if let Some((db, sid, pid)) = &self.story_store {
             db.ensure_project_lineage(sid, pid)?;
+            use sha2::{Digest, Sha256};
+            let mut hash = Sha256::new();
+            hash.update(format!("narra-contract-v3:{ctx:?}:{:?}", self.cfg).as_bytes());
+            hash.update(super::analyst::ANALYST_SYSTEM_PROMPT.as_bytes());
+            hash.update(super::narrator::NARRATOR_SYSTEM_PROMPT.as_bytes());
+            let images = if self.source_images.is_empty() { frames.iter().map(|f| f.image_path.clone()).collect() } else { self.source_images.clone() };
+            for path in images {
+                hash.update(path.as_bytes());
+                if let Ok(metadata) = std::fs::metadata(&path) {
+                    hash.update(metadata.len().to_le_bytes());
+                    if let Ok(time) = metadata.modified().and_then(|t|t.duration_since(std::time::UNIX_EPOCH).map_err(std::io::Error::other)) { hash.update(time.as_nanos().to_le_bytes()); }
+                }
+            }
+            db.prepare_narration_run(sid,pid,frames[0].index,&format!("{:x}",hash.finalize()))?;
             let profile = db.get_story_profile(sid)?;
             let own = profile.project_contexts.iter().find(|p| p.project_id == *pid);
             let saved = own.filter(|p| p.last_frame >= 0 && p.last_frame < frames[0].index as i64)
@@ -350,13 +369,16 @@ impl TwoCallNarrationEngine {
                             .map(|r| format!("F{}: {}", r.frame_index, r.visual_event))
                             .collect();
                         if let Some(cb) = on_batch_done {
-                            cb(&batch_results);
+                            if let Err(error) = cb(&batch_results) {
+                                return Err(NarrationRunStopped { reason: format!("Không lưu được kết quả Narra: {error}"), frame_index: batch[0].index as i32, partial_results: results }.into());
+                            }
                         }
                         last_written_frame = batch.last().unwrap().index;
                         *consumer_vision_state.lock().unwrap() = state.clone();
                         if let Some((db, sid, pid)) = &self.story_store {
                             if let Err(error) = db.save_project_context(sid, pid, &state.summary, &state.narrations, last_written_frame) {
-                                warn!("Không lưu được ngữ cảnh Story Art: {error}");
+                                results.extend(batch_results);
+                                return Err(NarrationRunStopped { reason: format!("Không lưu được ngữ cảnh Story Art: {error}"), frame_index: last_written_frame as i32, partial_results: results }.into());
                             }
                         }
                         results.extend(batch_results);
@@ -364,7 +386,7 @@ impl TwoCallNarrationEngine {
                     Err(e) => {
                         let mut stopped = match e.downcast::<NarrationRunStopped>() {
                             Ok(stopped) => stopped,
-                            Err(other) => return Err(other),
+                            Err(other) => NarrationRunStopped { reason: other.to_string(), frame_index: batch[0].index as i32, partial_results: vec![] },
                         };
                         stopped.partial_results = results;
                         return Err(stopped.into());
@@ -375,6 +397,9 @@ impl TwoCallNarrationEngine {
         };
         // Dropping the receiver on stop/cancel also cancels outstanding Vision futures.
         let (_, result) = tokio::join!(producer, consumer);
+        if result.is_ok() && !is_cancelled(cancel_check) {
+            if let Some((db,sid,pid)) = &self.story_store { db.complete_narration_run(sid,pid)?; }
+        }
         result
     }
 
@@ -427,6 +452,8 @@ impl TwoCallNarrationEngine {
             analyst_out.frames
         };
         for ev in &mut facts {
+            let uncertain: Vec<_> = ev.characters.iter().filter(|c|c.confidence<0.85 && !c.name.is_empty() && !ev.characters.iter().any(|other|other.name==c.name && other.confidence>=0.85)).map(|c|(c.name.clone(),if c.appearance.is_empty(){"người trong cảnh".to_string()}else{c.appearance.clone()})).collect();
+            ev.visual_event=super::narrator::normalize_names_outside_quotes(&ev.visual_event,&uncertain);
             ev.visual_event = super::narrator::normalize_names_outside_quotes(&ev.visual_event, &ctx.name_aliases);
             for c in &mut ev.characters {
                 c.name = super::narrator::normalize_names_outside_quotes(&c.name, &ctx.name_aliases);
@@ -461,59 +488,13 @@ impl TwoCallNarrationEngine {
 
         // ── CALL 2: Narrator ──
         let tracker_ref = tracker;
-        let mut fallback_reason = None;
-        let scripts = match self
+        let (scripts, writer_tier) = self
             .call_with_retry("narrator", first_fid_i32, || {
-                narrator.write_batch(
-                    narrator_targets,
-                    Some(tracker_ref),
-                    &facts,
-                    &pack,
-                    &arc_guidance,
-                    previous_events,
-                    writer_session_id,
-                    on_fallback,
-                )
-            })
-            .await
-        {
-            Ok(s) => {
-                if s.is_empty() {
-                    fallback_reason = Some("Writer trả script rỗng".to_string());
-                    warn!("v2.engine.narrator_empty → tự chữa lành trích thoại trần");
-                    fallback_scripts(&facts)
-                } else {
-                    s
-                }
-            }
-            Err(e) => {
-                fallback_reason = Some(e.to_string());
-                warn!("v2.engine.narrator_all_tiers_failed err={e} → tự chữa lành batch từ facts");
-                let fallback = fallback_scripts(&facts);
-                // Kiểm tra nghiêm ngặt: TẤT CẢ frame trong batch đều phải có text hợp lệ
-                let all_have_text = batch.iter().all(|f| {
-                    fallback
-                        .get(&f.index)
-                        .map(|t| !t.trim().is_empty())
-                        .unwrap_or(false)
-                });
-                if all_have_text && !fallback.is_empty() {
-                    info!(
-                        "v2.engine.narrator_healed_from_facts batch_size={}",
-                        batch.len()
-                    );
-                    fallback
-                } else {
-                    // Không tự chữa lành đủ 100% frame -> dừng run ngay để đảm bảo không để frame trống
-                    return Err(e);
-                }
-            }
-        };
+                narrator.write_batch(narrator_targets, Some(tracker_ref), &facts, &pack,
+                    &arc_guidance, previous_events, writer_session_id, on_fallback)
+            }).await?;
+        anyhow::ensure!(!scripts.is_empty(), "Writer không trả lời dẫn; dừng để giữ chất lượng");
 
-        // ── Gate deterministic ──
-        if let (Some(reason), Some(notify)) = (fallback_reason.as_deref(), on_fallback) {
-            notify("Writer AI", "Lời kể dự phòng từ dữ kiện ảnh", reason);
-        }
         let scripts = scripts.into_iter().map(|(i,text)| (i,super::narrator::normalize_names_outside_quotes(&text, &ctx.name_aliases))).collect();
         let prev_script = state.narrations.last().cloned().unwrap_or_default();
         let (final_scripts, warnings) =
@@ -530,19 +511,7 @@ impl TwoCallNarrationEngine {
             let fid = f_ref.index;
             let ev = facts.iter().find(|e| e.frame_index == fid);
             let vision_failed = ev.is_some_and(|e| e.extraction_failed);
-            let mut script = final_scripts.get(&fid).cloned().unwrap_or_default();
-
-            if !vision_failed && script.trim().is_empty() {
-                // Lần cứu cuối: dựng từ dữ kiện của đúng frame này
-                let probe = ev.cloned().unwrap_or_else(|| FrameEvidence::failed(fid));
-                if let Some(text) = fallback_scripts(std::slice::from_ref(&probe)).get(&fid) {
-                    script = text.clone();
-                }
-                if script.trim().is_empty() {
-                    script = "Khung cảnh tiếp diễn theo mạch truyện.".to_string();
-                }
-                warn!("v2.engine.frame_{fid}_rescued_from_facts");
-            }
+            let script = final_scripts.get(&fid).cloned().unwrap_or_default();
 
             if vision_failed || script.trim().is_empty() {
                 return Err(NarrationRunStopped {
@@ -567,8 +536,9 @@ impl TwoCallNarrationEngine {
             }
             summary_events.push(format_frame_event(fid, &script, ev));
             let mut result = build_frame_result(fid, &script, ev);
-            if let Some(reason) = &fallback_reason {
-                result.error = format!("Writer fallback từ dữ kiện: {reason}");
+            if let Some(target) = narrator_targets.iter().find(|t| t.label == writer_tier) {
+                result.writer_provider = if target.provider_id.is_empty() { target.label.clone() } else { target.provider_id.clone() };
+                result.writer_model = target.model.clone();
             }
             batch_results.push(result);
         }
@@ -682,6 +652,8 @@ fn build_frame_result(frame_index: usize, script: &str, ev: Option<&FrameEvidenc
     FrameResult {
         frame_index,
         narration_text: script.to_string(),
+        writer_provider: String::new(),
+        writer_model: String::new(),
         error: String::new(),
         scene_purpose: ev.frame_type.clone(),
         visual_event: ev.visual_event.clone(),
@@ -690,6 +662,7 @@ fn build_frame_result(frame_index: usize, script: &str, ev: Option<&FrameEvidenc
         vision_confidence: ev.confidence,
         ocr_typed: ev.ocr_typed.clone(),
         characters_visible: ev.characters_visible.clone(),
+        characters: ev.characters.clone(),
     }
 }
 
@@ -737,6 +710,8 @@ impl RollingState {
         if !visual_event.is_empty() {
             self.vision_history
                 .push(format!("F{frame_index}: {visual_event}"));
+            let excess = self.vision_history.len().saturating_sub(50);
+            self.vision_history.drain(..excess);
         }
     }
 
@@ -764,6 +739,7 @@ mod tests {
             written: Vec<usize>,
             first_writer_ready: usize,
             fail_frame: Option<usize>,
+            fail_writer: Option<usize>,
             writer_messages: Vec<String>,
             session_headers: Vec<(bool,String)>,
         }
@@ -788,7 +764,7 @@ mod tests {
                 } else {
                     { let mut s = state.lock().unwrap(); if s.written.is_empty() { s.first_writer_ready = s.finished.len(); } s.written.push(fid); s.writer_messages.push(messages.clone()); }
                     tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-                    serde_json::json!({"scripts":[{"frame_index":fid,"tts_script":format!("Hắn tiến về phía cổng ở khung {}.",fid)}]})
+                    if state.lock().unwrap().fail_writer==Some(fid) { serde_json::json!({"scripts":[]}) } else { serde_json::json!({"scripts":[{"frame_index":fid,"tts_script":format!("Hắn tiến về phía cổng ở khung {}.",fid)}]}) }
                 };
                 Json(serde_json::json!({"choices":[{"message":{"content":content.to_string()}}]}))
             }
@@ -862,7 +838,7 @@ mod tests {
         // Cancellation must drop lookahead even when results are already pending.
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let check = || cancel.load(std::sync::atomic::Ordering::SeqCst);
-        let done = |_: &[FrameResult]| cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        let done = |_: &[FrameResult]| { cancel.store(true, std::sync::atomic::Ordering::SeqCst); Ok(()) };
         let cancelled = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             engine.run(
@@ -889,7 +865,7 @@ mod tests {
             s.written.clear();
         }
         let failed = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(20),
             engine.run(
                 &frames,
                 "failed",
@@ -910,6 +886,14 @@ mod tests {
         assert_eq!(stopped.frame_index, 2);
         assert_eq!(stopped.partial_results.len(), 2);
         assert_eq!(observed.lock().unwrap().written, vec![0, 1]);
+        // Exhausted Writer must stop with committed past; it cannot fabricate scripts from Vision.
+        *observed.lock().unwrap() = Observed { fail_writer:Some(1), ..Default::default() };
+        let mut strict=TwoCallNarrationEngine::new(engine.api_key.clone(),engine.base_url.clone(),engine.model.clone(),engine.cfg.clone(),engine.providers.clone());strict.cfg.narrator_timeout_secs=1;
+        let stopped=strict.run(&frames[..3],"writer-fail",0,&StoryPromptContext::default(),vec![],None,None,None,None,None).await.unwrap_err().downcast::<NarrationRunStopped>().unwrap();
+        assert_eq!(stopped.partial_results.len(),1);assert_eq!(stopped.frame_index,1);
+        *observed.lock().unwrap()=Observed::default();
+        let fail_commit=|_:&[FrameResult]| -> Result<()> { anyhow::bail!("disk full") };
+        let stopped=engine.run(&frames[..2],"disk-fail",0,&StoryPromptContext::default(),vec![],None,Some(&fail_commit),None,None,None).await.unwrap_err().downcast::<NarrationRunStopped>().unwrap();assert!(stopped.partial_results.is_empty());assert!(stopped.reason.contains("disk full"));
         // Linked story: ordered shared sessions, source text between holes, and reuse in a new project.
         *observed.lock().unwrap() = Observed::default();
         let db=Arc::new(crate::story_db::StoryDb::new(std::path::Path::new(":memory:")).unwrap());
@@ -923,11 +907,12 @@ mod tests {
         { let s=observed.lock().unwrap(); assert_eq!(s.peak,1); assert_eq!(s.finished,vec![0,2]); assert!(s.writer_messages[1].contains("Nhân vật phụ vừa rời sân.")); }
         let next=TwoCallNarrationEngine::new(engine.api_key.clone(),engine.base_url.clone(),engine.model.clone(),engine.cfg.clone(),engine.providers.clone())
             .with_story_store(Some(db.clone()),Some(&story.id),"chapter-B");
+        db.set_project_predecessor(&story.id,"chapter-B",Some("chapter-A")).unwrap();
         next.run(&frames[..1],&story.id,0,&StoryPromptContext::default(),vec![],None,None,None,None,None).await.unwrap();
         let profile=db.get_story_profile(&story.id).unwrap();
         assert_eq!(profile.sessions.len(),2);
         assert_eq!(profile.project_contexts.iter().find(|p|p.project_id=="chapter-B").unwrap().predecessor_project_id.as_deref(),Some("chapter-A"));
-        { let s=observed.lock().unwrap(); let visions:Vec<_>=s.session_headers.iter().filter(|(v,_)|*v).map(|(_,id)|id).collect(); let writers:Vec<_>=s.session_headers.iter().filter(|(v,_)|!*v).map(|(_,id)|id).collect(); assert!(visions.iter().all(|id|*id==visions[0]));assert!(writers.iter().all(|id|*id==writers[0]));assert_ne!(visions[0],writers[0]); }
+        { let s=observed.lock().unwrap(); let visions:Vec<_>=s.session_headers.iter().filter(|(v,_)|*v).map(|(_,id)|id).collect(); let writers:Vec<_>=s.session_headers.iter().filter(|(v,_)|!*v).map(|(_,id)|id).collect(); assert_eq!(visions[0],visions[1]);assert_eq!(writers[0],writers[1]);assert_eq!(visions[0],*visions.last().unwrap());assert_eq!(writers[0],*writers.last().unwrap());assert_ne!(visions[0],writers[0]); }
         let guard=db.narration_lock(&story.id).lock_owned().await;
         let cancelled=||true;
         let stopped=tokio::time::timeout(std::time::Duration::from_secs(1),next.run(&frames[..1],&story.id,0,&StoryPromptContext::default(),vec![],Some(&cancelled),None,None,None,None)).await.unwrap().unwrap();

@@ -22,7 +22,7 @@ pub struct MustIncludeLine {
     pub kind: String, // dialogue | inner_thought | narration | system
 }
 
-pub const INCLUDE_OCR_KINDS: &[&str] = &["dialogue", "inner_thought", "narration", "system"];
+pub const INCLUDE_OCR_KINDS: &[&str] = &["dialogue", "inner_thought", "narration", "system", "sound_effect"];
 
 impl OcrItem {
     pub fn is_must_include(&self) -> bool {
@@ -104,7 +104,7 @@ impl FrameEvidence {
             // Outer speech uses double quotes; inner title quotes must not break that structure.
             // Original OCR remains unchanged in ocr_typed.
             let text = super::gate::strip_citation_markers(item.preferred_text()).trim().replace('"', "'");
-            if text.is_empty() || is_pure_interjection_or_punctuation(&text) {
+            if text.is_empty() {
                 continue;
             }
             let key = format!("{}:{}", item.kind, text.to_lowercase());
@@ -237,6 +237,12 @@ pub struct FrameRef {
 /// Kết quả narration của một frame.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FrameResult {
+    #[serde(default)]
+    pub characters: Vec<FrameCharacter>,
+    #[serde(default)]
+    pub writer_provider: String,
+    #[serde(default)]
+    pub writer_model: String,
     pub frame_index: usize,
     pub narration_text: String,
     #[serde(default)]

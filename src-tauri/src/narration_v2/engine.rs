@@ -511,7 +511,7 @@ impl TwoCallNarrationEngine {
         }
     }
 
-    /// Retry ngay 1 lần sau 3s; vẫn fail → `NarrationRunStopped` (dừng run).
+    /// Router handles tier retries; exhausted tiers become `NarrationRunStopped`.
     async fn call_with_retry<F, Fut, T>(&self, what: &str, frame_index: i32, f: F) -> Result<T>
     where
         F: Fn() -> Fut,

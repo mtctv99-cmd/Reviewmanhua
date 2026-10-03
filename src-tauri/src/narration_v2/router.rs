@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crate::models::{AiProvider, NarrationTier};
 
 const RETRY_DELAY_SECS: u64 = 3;
+const MAX_TIER_RETRIES: u32 = 3;
 
 
 /// Thời gian tạm ngưng (cooldown) mặc định khi một tầng bị lỗi (60 giây).
@@ -202,7 +203,7 @@ pub fn resolve_tiers(
     targets
 }
 
-/// Gọi API lần lượt qua các tầng: mỗi tầng retry 1 lần sau 3s; tầng sau khi tầng trước hỏng.
+/// Gọi API lần lượt qua các tầng: mỗi tầng retry tối đa 3 lần sau 3s; tầng sau khi tầng trước hỏng.
 /// Trả về (content, label tầng thành công). Hết tầng → Err tổng hợp.
 pub async fn chat_complete_tiered(
     client: &Client,
@@ -239,142 +240,53 @@ where
     let stage_deadline = tokio::time::Instant::now()
         + Duration::from_secs(timeout_secs.saturating_mul(2).saturating_add(RETRY_DELAY_SECS).clamp(1, 240));
     let mut last_err = String::new();
-    const MAX_TIER_CYCLES: usize = 3;
+    let ordered_targets: Vec<&TierTarget> = match tracker {
+        Some(t) => t.prioritize_targets(targets, cooldown),
+        None => targets.iter().collect(),
+    };
 
-    for cycle in 1..=MAX_TIER_CYCLES {
-        if cycle > 1 {
-            let cycle_delay = 4;
-            warn!(
-                "v2.router: Tất cả các tầng đều lỗi ở vòng {}/{}. Tạm ngưng {}s trước khi thử lại toàn bộ danh sách tầng...",
-                cycle - 1, MAX_TIER_CYCLES, cycle_delay
-            );
-            tokio::time::sleep_until(stage_deadline.min(
-                tokio::time::Instant::now() + Duration::from_secs(cycle_delay)
-            )).await;
+    for (idx, target) in ordered_targets.iter().enumerate() {
+        for attempt in 0..=MAX_TIER_RETRIES {
+            if attempt > 0 {
+                tokio::time::sleep_until(stage_deadline.min(
+                    tokio::time::Instant::now() + Duration::from_secs(RETRY_DELAY_SECS)
+                )).await;
+            }
+            let remaining = stage_deadline.saturating_duration_since(tokio::time::Instant::now());
+            anyhow::ensure!(!remaining.is_zero(),
+                "AI vượt thời gian chờ toàn bước (tối đa 240 giây). Tầng cuối: {}. Lỗi cuối: {}",
+                target.label, last_err);
+            let call_started = Instant::now();
+            let result = super::ai_call::chat_single(
+                client, &target.base_url, &target.api_key, &target.model,
+                messages, session_id, timeout.min(remaining), max_tokens,
+            ).await.and_then(|content| {
+                validator(&content)?;
+                Ok(content)
+            });
+            match result {
+                Ok(content) => {
+                    if let Some(t) = tracker { t.mark_success(&target.label); }
+                    info!("v2.router ok tier={}/{} ({}) attempt={}/{} elapsed_ms={}",
+                        idx + 1, ordered_targets.len(), target.label,
+                        attempt + 1, MAX_TIER_RETRIES + 1, call_started.elapsed().as_millis());
+                    return Ok((content, target.label.clone()));
+                }
+                Err(error) => {
+                    last_err = error.to_string();
+                    warn!("v2.router fail tier={}/{} ({}) attempt={}/{} elapsed_ms={} err={}",
+                        idx + 1, ordered_targets.len(), target.label,
+                        attempt + 1, MAX_TIER_RETRIES + 1, call_started.elapsed().as_millis(), last_err);
+                }
+            }
         }
-
-        let ordered_targets: Vec<&TierTarget> = match tracker {
-            Some(t) => t.prioritize_targets(targets, cooldown),
-            None => targets.iter().collect(),
-        };
-
-        for (idx, target) in ordered_targets.iter().enumerate() {
-            let mut skip_next_attempt = false;
-
-            for attempt in 0..=1u32 {
-                if attempt > 0 {
-                    if skip_next_attempt {
-                        break;
-                    }
-                    tokio::time::sleep_until(stage_deadline.min(
-                        tokio::time::Instant::now() + Duration::from_secs(RETRY_DELAY_SECS)
-                    )).await;
-                }
-
-                let call_started = Instant::now();
-                let remaining = stage_deadline.saturating_duration_since(tokio::time::Instant::now());
-                anyhow::ensure!(!remaining.is_zero(),
-                    "AI vượt thời gian chờ toàn bước (tối đa 240 giây). Tầng cuối: {}. Lỗi cuối: {}",
-                    target.label, last_err);
-                match super::ai_call::chat_single(
-                    client,
-                    &target.base_url,
-                    &target.api_key,
-                    &target.model,
-                    messages,
-                    session_id,
-                    timeout.min(remaining),
-                    max_tokens,
-                )
-                .await
-                {
-                    Ok(content) => {
-                        match validator(&content) {
-                            Ok(()) => {
-                                if let Some(t) = tracker {
-                                    t.mark_success(&target.label);
-                                }
-                                info!(
-                                    "v2.router ok cycle={}/{} tier={}/{} ({}) attempt={} elapsed_ms={}",
-                                    cycle, MAX_TIER_CYCLES, idx + 1, ordered_targets.len(), target.label,
-                                    attempt + 1, call_started.elapsed().as_millis()
-                                );
-                                return Ok((content, target.label.clone()));
-                            }
-                            Err(val_err) => {
-                                warn!(
-                                    "v2.router validation_fail cycle={}/{} tier={}/{} ({}) attempt={} elapsed_ms={} err={}",
-                                    cycle,
-                                    MAX_TIER_CYCLES,
-                                    idx + 1,
-                                    ordered_targets.len(),
-                                    target.label,
-                                    attempt + 1,
-                                    call_started.elapsed().as_millis(),
-                                    val_err
-                                );
-                                last_err = format!("Validation fail: {val_err}");
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let err_str = e.to_string();
-                        if err_str.contains("does not support image inputs")
-                            || err_str.contains("unsupported_capability")
-                            || err_str.contains("no_available_credential")
-                            || (idx + 1 < ordered_targets.len()
-                                && call_started.elapsed() >= timeout.min(remaining))
-                        {
-                            skip_next_attempt = true;
-                        }
-                        warn!(
-                            "v2.router fail cycle={}/{} tier={}/{} ({}) attempt={} elapsed_ms={} err={}",
-                            cycle,
-                            MAX_TIER_CYCLES,
-                            idx + 1,
-                            ordered_targets.len(),
-                            target.label,
-                            attempt + 1,
-                            call_started.elapsed().as_millis(),
-                            err_str
-                        );
-                        last_err = err_str;
-                    }
-                }
-            }
-
-            // Tầng này thất bại cả 2 attempt -> đánh dấu vào tracker để tránh gọi lại trong cooldown
-            if let Some(t) = tracker {
-                t.mark_failed(&target.label);
-            }
-
-            // Nếu còn tầng tiếp theo trong cùng vòng -> gọi callback thông báo chuyển tầng fallback
-            if idx + 1 < ordered_targets.len() {
-                let next_target = ordered_targets[idx + 1];
-                if let Some(cb) = on_fallback {
-                    cb(&target.label, &next_target.label, &last_err);
-                }
-            } else if cycle < MAX_TIER_CYCLES {
-                // Hết các tầng ở vòng này nhưng còn vòng tiếp theo -> thông báo thử lại từ đầu
-                if let Some(first_target) = ordered_targets.first() {
-                    if let Some(cb) = on_fallback {
-                        cb(
-                            &target.label,
-                            &first_target.label,
-                            &format!("Hết vòng {}, bắt đầu thử lại vòng {}/{}", cycle, cycle + 1, MAX_TIER_CYCLES),
-                        );
-                    }
-                }
-            }
+        if let Some(t) = tracker { t.mark_failed(&target.label); }
+        if let Some(next) = ordered_targets.get(idx + 1) {
+            if let Some(cb) = on_fallback { cb(&target.label, &next.label, &last_err); }
         }
     }
-
-    Err(anyhow!(
-        "Tất cả {} tầng AI đều thất bại sau {} vòng thử lại. Lỗi cuối: {}",
-        targets.len(),
-        MAX_TIER_CYCLES,
-        last_err
-    ))
+    Err(anyhow!("Tất cả {} tầng AI đều thất bại sau tối đa 1 lần gọi + {} lần retry mỗi tầng. Lỗi cuối: {}",
+        targets.len(), MAX_TIER_RETRIES, last_err))
 }
 
 #[cfg(test)]
@@ -404,6 +316,45 @@ mod tests {
         server.abort();
         assert!(result.unwrap_err().to_string().contains("thời gian chờ toàn bước"));
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn retries_three_times_before_fallback_without_restarting_tiers() {
+        use axum::{routing::post, Router, Json};
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed = calls.clone();
+        let app = Router::new().route("/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
+            let observed = observed.clone();
+            async move {
+                let model = body["model"].as_str().unwrap().to_string();
+                observed.lock().unwrap().push(model.clone());
+                if model == "primary" {
+                    (axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                     Json(serde_json::json!({"error":{"code":"no_available_credential"}})))
+                } else {
+                    (axum::http::StatusCode::OK,
+                     Json(serde_json::json!({"choices":[{"message":{"content":"valid"}}]})))
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let targets: Vec<_> = ["primary", "fallback"].iter().map(|name| TierTarget {
+            label: (*name).into(), base_url: base.clone(), api_key: String::new(), model: (*name).into(),
+        }).collect();
+        let fallback_calls = calls.clone();
+        let cb = move |_: &str, _: &str, _: &str| {
+            assert_eq!(fallback_calls.lock().unwrap().len(), 4);
+        };
+        let result = chat_complete_tiered_with_validator(
+            &Client::new(), &targets, None, Duration::ZERO,
+            &[super::super::ai_call::ChatMessage::user_text("test")],
+            None, 30, None, |_| Ok(()), Some(&cb),
+        ).await.unwrap();
+        server.abort();
+        assert_eq!(result.1, "fallback");
+        assert_eq!(*calls.lock().unwrap(), ["primary", "primary", "primary", "primary", "fallback"]);
     }
 
     fn provider(id: &str, base: &str) -> AiProvider {

@@ -27,14 +27,15 @@ describe("Crop Section Exclusion & Threshold", () => {
     expect(ranges).toEqual([{ start: 2800, end: 3000 }]);
   });
 
-  it("keeps a short speech bubble between dense white-row cuts", () => {
+  it("applies the pixel threshold to every short section between suggested cuts", () => {
     const cuts = [100, 102, 104, 200, 202, 204, 300];
-    const protectedContent = [{ start: 104, end: 200 }];
-    const { ranges } = autoExcludeShortSections(cuts, [], 400, 150, protectedContent);
-    expect(ranges.some((r) => r.start < 200 && r.end > 104)).toBe(false);
-    expect(ranges.some((r) => r.start === 0 && r.end >= 100)).toBe(true);
-    const reapplied = autoExcludeShortSections([100, 104, 150, 200, 300], ranges, 400, 300, protectedContent);
-    expect(reapplied.ranges.some((r) => r.start < 200 && r.end > 104)).toBe(false);
+    const result = autoExcludeShortSections(cuts, [], 400, 150);
+    expect(result.ranges).toEqual([{ start: 0, end: 400 }]);
+    expect(result.cuts).toEqual([]);
+    expect(autoExcludeShortSections([200, 650], [], 1100, 450).ranges)
+      .toEqual([{ start: 0, end: 200 }]);
+    expect(autoExcludeShortSections([200, 650], [], 1100, 451).ranges)
+      .toEqual([{ start: 0, end: 1100 }]);
   });
 
   it("autoExcludeShortSections preserves existing short ranges (e.g. dead spaces or watermarks)", () => {

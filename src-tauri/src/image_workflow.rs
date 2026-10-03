@@ -259,7 +259,7 @@ pub struct DownloadCropDraft {
     pub cuts: Vec<f64>,
     pub excluded_sections: Vec<usize>,
     #[serde(default)]
-    pub kept_ranges: Vec<Value>,
+    pub manual_kept_ranges: Vec<Value>,
     pub blur_areas: Vec<Value>,
     #[serde(default)]
     pub blur_radius: f64,
@@ -773,9 +773,7 @@ impl ImageWorkflowService {
         files: &[DownloadCropFile],
         stitched_height: u32,
     ) -> (Vec<f64>, Vec<f64>, Vec<String>, Vec<Value>) {
-        let (cuts, confidences, reasons, excluded, _) =
-            Self::compute_heuristic_cuts_with_progress(files, stitched_height, None);
-        (cuts, confidences, reasons, excluded)
+        Self::compute_heuristic_cuts_with_progress(files, stitched_height, None)
     }
 
     /// Giống compute_heuristic_cuts nhưng báo tiến độ từng file (để emit SSE) và decode đa luồng bằng Rayon.
@@ -783,9 +781,9 @@ impl ImageWorkflowService {
         files: &[DownloadCropFile],
         stitched_height: u32,
         progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
-    ) -> (Vec<f64>, Vec<f64>, Vec<String>, Vec<Value>, Vec<Value>) {
+    ) -> (Vec<f64>, Vec<f64>, Vec<String>, Vec<Value>) {
         if files.is_empty() || stitched_height == 0 {
-            return (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         }
 
         use rayon::prelude::*;
@@ -827,14 +825,6 @@ impl ImageWorkflowService {
             .filter(|&y| all_white_rows[y] && all_white_rows[y + 1])
             .map(|y| (y + 1) as f64)
             .collect();
-        let mut protected_ranges = Vec::new();
-        let mut start = 0;
-        for end in final_cuts.iter().map(|&y| y as usize).chain(std::iter::once(total_h)) {
-            if all_white_rows[start..end].iter().any(|&white| !white) {
-                protected_ranges.push(serde_json::json!({ "start": start, "end": end }));
-            }
-            start = end;
-        }
         let final_confs: Vec<f64> = vec![0.98; final_cuts.len()];
         let final_reasons: Vec<String> = vec!["Đường phân khung tự động".to_string(); final_cuts.len()];
 
@@ -846,7 +836,7 @@ impl ImageWorkflowService {
             total_h
         );
 
-        (final_cuts, final_confs, final_reasons, Vec::new(), protected_ranges)
+        (final_cuts, final_confs, final_reasons, Vec::new())
     }
 
     /// Gộp các khoảng [start, end] kề nhau hoặc chênh nhau <= `tol` px thành một.
@@ -1982,27 +1972,27 @@ mod tests {
             image.put_pixel(20, y, image::Luma([0]));
         }
         image.save(&temp).unwrap();
-        let (cuts_with_content, _, _, excluded_with_content, protected) =
+        let (cuts_with_content, _, _, excluded_with_content) =
             ImageWorkflowService::compute_heuristic_cuts_with_progress(&files, 1200, None);
         let _ = std::fs::remove_file(temp);
         assert!(!cuts_with_content.iter().any(|&y| (470.0..550.0).contains(&y)));
         assert!(excluded_with_content.is_empty());
-        assert!(protected.iter().any(|range| range["start"].as_u64().unwrap() <= 470
-            && range["end"].as_u64().unwrap() >= 550));
     }
 
     #[test]
     fn crop_draft_preserves_kept_ranges_and_loads_older_sessions() {
         let draft = DownloadCropDraft {
-            kept_ranges: vec![serde_json::json!({ "start": 104, "end": 200 })],
+            manual_kept_ranges: vec![serde_json::json!({ "start": 104, "end": 200 })],
             ..DownloadCropDraft::default()
         };
         let mut saved = serde_json::to_value(&draft).unwrap();
         let restored: DownloadCropDraft = serde_json::from_value(saved.clone()).unwrap();
-        assert_eq!(restored.kept_ranges, draft.kept_ranges);
-        saved.as_object_mut().unwrap().remove("kept_ranges");
+        assert_eq!(restored.manual_kept_ranges, draft.manual_kept_ranges);
+        saved.as_object_mut().unwrap().remove("manual_kept_ranges");
+        // Version 2.0.19 mixed automatic content protection into kept_ranges.
+        saved["kept_ranges"] = serde_json::json!([{ "start": 0, "end": 1200 }]);
         let legacy: DownloadCropDraft = serde_json::from_value(saved).unwrap();
-        assert!(legacy.kept_ranges.is_empty());
+        assert!(legacy.manual_kept_ranges.is_empty());
     }
 
     #[test]

@@ -39,7 +39,7 @@ export type DownloadCropBlurArea = {
 export type DownloadCropDraft = {
   cuts: number[];
   excluded_sections: number[];
-  kept_ranges?: { start: number; end: number }[];
+  manual_kept_ranges?: { start: number; end: number }[];
   blur_areas: DownloadCropBlurArea[];
   blur_radius: number;
   preview_zoom: number;

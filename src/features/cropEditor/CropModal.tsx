@@ -729,22 +729,13 @@ export function CropModal({
         end: points[idx + 1],
       })).filter(r => r.start !== undefined && r.end !== undefined);
 
-      const initialKept = (draft.kept_ranges || []).filter((r) =>
+      const initialKept = (draft.manual_kept_ranges || []).filter((r) =>
         Number.isFinite(r.start) && Number.isFinite(r.end) && r.start >= 0 && r.end <= h && r.end > r.start);
-      if (Array.isArray(draft.excluded_sections) && draft.cuts?.length) {
-        for (let i = 0; i < points.length - 1; i++) {
-          const s = points[i];
-          const e = points[i + 1];
-          if (e - s < shortSectionThresholdRef.current && !draftEx.includes(i)) {
-            initialKept.push({ start: s, end: e });
-          }
-        }
-      }
       manualKeptRangesRef.current = initialKept;
       setManualKeptRanges(initialKept);
 
       if (shortSectionThresholdRef.current > 0 && h > 0) {
-        if (!draft.excluded_sections || draftEx.length === 0) {
+        if (!Array.isArray(draft.excluded_sections)) {
           const filtered = autoExcludeShortSections(draft.cuts || [], ranges, h, shortSectionThresholdRef.current, initialKept);
           ranges = filtered.ranges;
         }
@@ -1037,7 +1028,7 @@ export function CropModal({
     const draftPayload = {
       cuts: normalizedCuts,
       excluded_sections: excludedSections,
-      kept_ranges: manualKeptRanges,
+      manual_kept_ranges: manualKeptRanges,
       blur_areas: [],
       blur_radius: DEFAULT_BLUR_RADIUS,
       preview_zoom: previewZoomRef.current,
@@ -1123,7 +1114,7 @@ export function CropModal({
       const draftPayload = {
         cuts: normalizeCuts(cutsRef.current, h),
         excluded_sections: excludedSectionsRef.current,
-        kept_ranges: manualKeptRangesRef.current,
+        manual_kept_ranges: manualKeptRangesRef.current,
         blur_areas: [],
         blur_radius: DEFAULT_BLUR_RADIUS,
         preview_zoom: previewZoomRef.current,
@@ -1774,16 +1765,11 @@ export function CropModal({
 
       let cuts = localResult.cuts || [];
       let ranges = localResult.excluded_ranges || [];
-      const protectedRanges = (localResult.protected_ranges || []) as { start: number; end: number }[];
-      const keptRanges = [...manualKeptRangesRef.current, ...protectedRanges.filter((r) =>
-        !manualKeptRangesRef.current.some((k) => k.start === r.start && k.end === r.end))];
-      manualKeptRangesRef.current = keptRanges;
-      setManualKeptRanges(keptRanges);
 
       // Tự động loại bỏ các khúc < shortSectionThreshold theo mặc định
       const h = session.stitched_height || localResult.stitched_height || 0;
       if (h > 0 && shortSectionThresholdRef.current > 0) {
-        const filtered = autoExcludeShortSections(cuts, ranges, h, shortSectionThresholdRef.current, keptRanges);
+        const filtered = autoExcludeShortSections(cuts, ranges, h, shortSectionThresholdRef.current, manualKeptRangesRef.current);
         cuts = filtered.cuts;
         ranges = filtered.ranges;
       }

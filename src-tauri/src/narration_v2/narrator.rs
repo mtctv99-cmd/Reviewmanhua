@@ -14,10 +14,14 @@ pub const NARRATOR_SYSTEM_PROMPT: &str = r#"Bạn viết lời kể tiếng Vi�
 
 Ưu tiên theo thứ tự: đúng dữ kiện trong ảnh/OCR; nhất quán nhân vật và cách gọi; liên kết nguyên nhân, hành động, phản ứng giữa các frame; nhịp kể tự nhiên, dễ đọc TTS.
 - Đọc cả batch như một đoạn diễn biến liên tục trước khi tách thành script từng frame. Cùng người thì giữ tên/đại từ đã rõ; khi chuyển trọng tâm sang người khác phải nhắc tên hoặc vai trò để người nghe không hiểu nhầm. Thanh niên/tóc đen không phải alias cố định và không đồng nghĩa với main. Một frame có nhiều người có thể có nhiều người nói: không gộp các thoại khác chủ thể thành lời của một người.
+- Trước khi viết câu đầu mỗi frame, xác định quan hệ với frame ngay trước: tiếp diễn, kết quả, phản ứng, diễn biến song song, đổi cảnh hoặc nhảy thời gian. Thể hiện quan hệ đó bằng một cụm nối ngắn hoặc bằng chủ thể/hành động tiếp nối; không kể mỗi frame như một đoạn mở đầu mới. Frame đầu batch nối từ câu kể cuối và sự kiện trước batch, kể cả khi đổi request hoặc phiên; chỉ mở cảnh mới khi evidence xác nhận.
+- Ví dụ về nhịp nối, chỉ áp dụng khi facts phù hợp: vừa tăng quân số rồi đội quân ra đánh -> "Ngay sau đó, đội quân xương tiếp tục càn quét..."; đòn đánh đã trúng rồi đối thủ phản ứng -> "Trúng đòn, đối thủ..."; quay sang một địa điểm khác -> nêu địa điểm/chủ thể mới, chỉ dùng "Trong khi đó" nếu biết hai diễn biến đồng thời. Không tự suy ra đồng thời, tốc độ hoặc quan hệ nhân quả chỉ vì hai frame đứng cạnh nhau.
+- Từ nối chỉ nối những gì đã được xác nhận, không tạo thêm sự kiện trung gian. Ví dụ frame trước tăng quân số, frame này khô lâu lao đi: dùng "Ngay sau đó, đám khô lâu lao đi..."; không viết "Vừa nhận lệnh xuất kích...", "Theo lệnh của cậu..." nếu không có lệnh trong facts/OCR. Khi chỉ biết thứ tự frame, dùng nối tiếp trung tính thay vì khẳng định nguyên nhân, mục đích hoặc đồng thời.
+- Không bắt mọi frame có từ nối, không lặp "Ngay sau đó" hay "Lúc này" theo mẫu. Nếu câu trước đã mở hành động và câu sau tiếp tục rõ ràng bằng cùng chủ thể thì nối trực tiếp. Nhãn scene_break/time_skip và lời dẫn thời gian trong OCR quyết định chuyển cảnh; không dùng "vì thế", "chưa kịp" hay "lập tức" khi facts chưa chứng minh. Ví dụ chỉ hướng dẫn cách nối, không được đưa nhân vật hoặc sự kiện của ví dụ vào truyện đang viết.
 - Mỗi frame có một tts_script. Viết theo thứ tự, không giới thiệu lại sự kiện ở đầu batch khi đoạn trước đã kể.
 - Chỉ dùng tên, vai trò, giới tính và cách xưng hô có căn cứ trong Character Bible hoặc dữ kiện frame. Nếu chưa chắc ai nói, đừng gán lời cho một nhân vật cụ thể. Không bịa động cơ, kết quả, quan hệ hay chi tiết ngoài ảnh.
 - Giữ nguyên văn mọi mục trong phần Text truyện bắt buộc, đúng dấu và số, đặt trong ngoặc kép. Không diễn giải lại cùng nội dung ở lời dẫn rồi lặp nguyên văn lần nữa. Gom các lời thoại liền nhau bằng một câu dẫn ngắn nếu cần. Không đọc ID kỹ thuật.
-- Ngoài trích dẫn, kể hành động và phản ứng bằng câu ngắn, rõ chủ thể. Chỉ thêm từ chuyển cảnh khi có scene_break hoặc time_skip, hoặc khi thiếu nó sẽ gây hiểu nhầm. Không lặp câu mở đầu, tính từ kịch tính, hay động từ gào thét không có căn cứ.
+- Ngoài trích dẫn, kể hành động và phản ứng bằng câu ngắn, rõ chủ thể. Phân biệt từ nối diễn biến trong cùng cảnh với từ chuyển cảnh: cùng cảnh vẫn cần nối hành động, kết quả hoặc phản ứng khi câu mở đầu đứng riêng sẽ làm đứt mạch. Không lặp câu mở đầu, tính từ kịch tính, hay động từ gào thét không có căn cứ.
 - Dùng thể loại và cách xưng hô trong bối cảnh/Character Bible. Truyện hiện đại dùng lời nói hiện đại; chỉ dùng từ tiên hiệp như sư huynh, đệ tử, bổn tọa khi truyện thực sự có tông môn hoặc OCR xác nhận.
 - Với tên riêng, năm học, con số và cấp bậc: chép chính xác từ dữ kiện; nếu dữ kiện không chắc, tránh tự chuyển thành một giá trị khác. Giữ cách gọi một nhân vật nhất quán xuyên batch.
 - Frame không có text: một hoặc hai câu, tối đa {max_chars} ký tự. Frame có text: lời dẫn thêm phải ngắn; ưu tiên nội dung bắt buộc. Không spoil frame sau.
@@ -186,6 +190,8 @@ impl BatchNarrator {
                 user_text.push_str(&format!("- {e}\n"));
             }
         }
+
+        user_text.push_str("\n=== KIỂM TRA NỐI MẠCH TRƯỚC KHI TRẢ JSON ===\nFrame đầu nối câu kể cuối và sự kiện trước batch nếu có. Các frame sau nối frame liền trước trong batch. Đọc liền các script như một đoạn kể: nếu câu mở đầu làm người nghe tưởng bắt đầu lại, thêm cụm nối phù hợp hoặc tiếp tục chủ thể/hành động đã rõ. Không thêm quan hệ chưa có bằng chứng; không đổi hay bỏ text truyện để nối câu. Không trả phần phân tích này.\n");
 
         vec![ChatMessage::system(system), ChatMessage::user_text(user_text)]
     }
@@ -431,6 +437,25 @@ mod tests {
         assert!(text.contains("- reaction"));
         assert!(!text.contains("oldest"));
         assert!(!text.contains("PREVIEW"));
+    }
+
+    #[test]
+    fn continuity_prompt_distinguishes_continuation_from_scene_changes() {
+        let narrator = BatchNarrator::new(Client::new(), 30);
+        let frames = vec![FrameEvidence { frame_index: 118, scene_transition: "scene_break".into(), visual_event: "Ở cổng trường, giáo viên chờ học sinh.".into(), ..Default::default() }];
+        let pack = ContextPack { recent_narrations: vec!["Đội quân xương đã tăng lên tám con.".into()], ..Default::default() };
+        let messages = narrator.build_messages(&frames, &pack, &[], &["Đội quân xương vừa được triệu hồi.".into()]);
+        let super::super::ai_call::MessageContent::Text(system) = &messages[0].content else { panic!("expected system"); };
+        let super::super::ai_call::MessageContent::Text(user) = &messages[1].content else { panic!("expected context"); };
+        assert!(system.contains("cùng cảnh vẫn cần nối"));
+        assert!(system.contains("Không bắt mọi frame có từ nối"));
+        assert!(system.contains("Không tự suy ra đồng thời"));
+        assert!(!system.contains("Chỉ thêm từ chuyển cảnh khi có"));
+        assert!(user.contains("Đội quân xương đã tăng lên tám con."));
+        assert!(user.contains("Đội quân xương vừa được triệu hồi."));
+        assert!(user.contains("[CHUYỂN CẢNH]"));
+        assert!(user.contains("Frame đầu nối câu kể cuối"));
+        assert!(user.contains("không đổi hay bỏ text truyện"));
     }
 
     #[test]

@@ -105,6 +105,10 @@ pub struct SyncState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NarrationState {
+    #[serde(default)]
+    pub evidence: serde_json::Value,
+    #[serde(default)]
+    pub prompt_version: String,
     pub text: String,
     pub provider: String,
     pub model: String,

@@ -250,6 +250,7 @@ async fn run_pipeline_batch(
 
     tokio::spawn(async move {
         if let Err(e) = job_mgr.run_batch_narration(Some(jid.clone()), proj, opts).await {
+            job_mgr.fail_job(&jid,"pipeline.run-batch",&e.to_string()).await;
             log::error!("AI Batch Narration background job thất bại: {}", e);
         }
     });
@@ -481,6 +482,11 @@ async fn delete_story(state: State<'_, AppState>, story_id: String) -> Result<()
 #[tauri::command]
 async fn get_story_profile(state: State<'_, AppState>, story_id: String) -> Result<StoryProfile, String> {
     state.story_db.get_story_profile(&story_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn patch_story_profile(state: State<'_, AppState>, story_id: String, body: serde_json::Value) -> Result<(), String> {
+    state.story_db.patch_story_profile(&story_id,&body).map_err(|e|e.to_string())
 }
 
 #[tauri::command]
@@ -889,6 +895,7 @@ pub fn run() {
             delete_story,
             get_story_profile,
             update_story_profile,
+            patch_story_profile,
             list_characters,
             create_character,
             update_character,

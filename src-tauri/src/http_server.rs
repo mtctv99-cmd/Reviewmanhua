@@ -579,6 +579,7 @@ async fn get_current_project(State(state): State<Arc<HttpState>>) -> Json<ApiRes
             let total = proj.chapters.get(0).map(|c| c.scenes.len()).unwrap_or(0);
             Json(ApiResponse::success(Some(serde_json::json!({
                 "name": proj.title,
+                "project_id": proj.project_id,
                 "path": state.project_manager.get_current_path().map(|p| p.to_string_lossy().to_string()),
                 "has_project": true,
                 "frame_count": total,
@@ -1003,6 +1004,7 @@ async fn run_pipeline_batch(State(state): State<Arc<HttpState>>, Json(body): Jso
 
     tokio::spawn(async move {
         if let Err(e) = job_mgr.run_batch_narration(Some(jid.clone()), proj, opts).await {
+            job_mgr.fail_job(&jid,"pipeline.run-batch",&e.to_string()).await;
             log::error!("AI Batch Narration background job thất bại: {}", e);
         }
     });

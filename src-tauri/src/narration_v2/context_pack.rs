@@ -45,6 +45,7 @@ pub struct ContextPack {
     pub chapter_index: usize,
     pub story_summary: String,
     pub bible_digest: String,
+    pub name_aliases: Vec<(String, String)>,
     /// Giọng văn tổng thể của bộ truyện (DB stories.tone).
     pub tone: String,
     /// Hướng dẫn phong cách kể (DB stories.style_guide).
@@ -68,6 +69,7 @@ pub struct ContextPack {
 pub struct StoryPromptContext {
     pub story_summary: String,
     pub bible_digest: String,
+    pub name_aliases: Vec<(String, String)>,
     pub tone: String,
     pub style_guide: String,
     pub world_notes: String,

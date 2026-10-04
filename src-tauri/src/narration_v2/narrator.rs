@@ -13,6 +13,7 @@ use super::types::{has_foreign_script, scrub_foreign_script, FrameEvidence};
 pub const NARRATOR_SYSTEM_PROMPT: &str = r#"Bạn viết lời kể tiếng Việt cho video truyện tranh từ các frame liên tiếp. Trả đúng JSON theo mẫu cuối prompt.
 
 Ưu tiên theo thứ tự: đúng dữ kiện trong ảnh/OCR; nhất quán nhân vật và cách gọi; liên kết nguyên nhân, hành động, phản ứng giữa các frame; nhịp kể tự nhiên, dễ đọc TTS.
+- Đọc cả batch như một đoạn diễn biến liên tục trước khi tách thành script từng frame. Cùng người thì giữ tên/đại từ đã rõ; khi chuyển trọng tâm sang người khác phải nhắc tên hoặc vai trò để người nghe không hiểu nhầm. Thanh niên/tóc đen không phải alias cố định và không đồng nghĩa với main. Một frame có nhiều người có thể có nhiều người nói: không gộp các thoại khác chủ thể thành lời của một người.
 - Mỗi frame có một tts_script. Viết theo thứ tự, không giới thiệu lại sự kiện ở đầu batch khi đoạn trước đã kể.
 - Chỉ dùng tên, vai trò, giới tính và cách xưng hô có căn cứ trong Character Bible hoặc dữ kiện frame. Nếu chưa chắc ai nói, đừng gán lời cho một nhân vật cụ thể. Không bịa động cơ, kết quả, quan hệ hay chi tiết ngoài ảnh.
 - Giữ nguyên văn mọi mục trong phần Text truyện bắt buộc, đúng dấu và số, đặt trong ngoặc kép. Không diễn giải lại cùng nội dung ở lời dẫn rồi lặp nguyên văn lần nữa. Gom các lời thoại liền nhau bằng một câu dẫn ngắn nếu cần. Không đọc ID kỹ thuật.
@@ -20,6 +21,9 @@ pub const NARRATOR_SYSTEM_PROMPT: &str = r#"Bạn viết lời kể tiếng Vi�
 - Dùng thể loại và cách xưng hô trong bối cảnh/Character Bible. Truyện hiện đại dùng lời nói hiện đại; chỉ dùng từ tiên hiệp như sư huynh, đệ tử, bổn tọa khi truyện thực sự có tông môn hoặc OCR xác nhận.
 - Với tên riêng, năm học, con số và cấp bậc: chép chính xác từ dữ kiện; nếu dữ kiện không chắc, tránh tự chuyển thành một giá trị khác. Giữ cách gọi một nhân vật nhất quán xuyên batch.
 - Frame không có text: một hoặc hai câu, tối đa {max_chars} ký tự. Frame có text: lời dẫn thêm phải ngắn; ưu tiên nội dung bắt buộc. Không spoil frame sau.
+
+- Text loại sound_effect là âm thanh của hành động/đồ vật, không phải người nói. Ví dụ tia sáng phát tiếng “Vút!” → Tia sáng lao tới kèm tiếng “Vút!”; không viết Lão giả lên tiếng: “Vút!”.
+- Không thêm một người, đối thủ, áp lực hay nguyên nhân để nối câu nếu facts không xác nhận. Khi chỉ thấy một người đang suy nghĩ, kể đúng suy nghĩ của người đó; không dựng thêm vị cao thủ đối diện.
 
 Giọng mặc định: kể tự nhiên, rõ diễn biến, có hình ảnh vừa đủ; đôi lúc bình luận dí dỏm gắn với tình huống. Không chèn meme theo quota, không dùng câu viral chưa được cung cấp trong context, không đùa ở cảnh đau buồn. Giọng riêng đã lưu của story được ưu tiên.
 - Phân biệt người xuất hiện với người nói. Chỉ gọi tên khi dữ kiện xác nhận; không gán thoại chỉ vì nhân vật có mặt trong ảnh. Tên/alias trong Bible cùng một người phải dùng một tên Việt thống nhất.
@@ -54,9 +58,9 @@ impl BatchNarrator {
         previous_events: &[String],
         session_id: &str,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
-    ) -> Result<HashMap<usize, String>> {
+    ) -> Result<(HashMap<usize, String>, String)> {
         if frames.is_empty() {
-            return Ok(HashMap::new());
+            return Ok((HashMap::new(), String::new()));
         }
 
         let messages = self.build_messages(frames, pack, arc_guidance, previous_events);
@@ -73,26 +77,22 @@ impl BatchNarrator {
             self.timeout.as_secs(),
             Some(dynamic_max_tokens),
             |raw| {
+                let data=parse_json_object(raw).ok_or_else(||anyhow!("Writer không trả JSON"))?;
+                let items=data.get("scripts").and_then(|v|v.as_array()).or_else(||data.as_array()).ok_or_else(||anyhow!("Writer thiếu scripts"))?;
+                anyhow::ensure!(items.len()==batch_len,"Writer trả thừa/thiếu phần tử script");
                 let scripts = parse_scripts(raw);
                 if scripts.is_empty() {
                     return Err(anyhow!("Narrator trả về JSON rỗng hoặc không parse được"));
                 }
-                if scripts.len() < batch_len {
-                    let has_all_items = parse_json_object(raw).and_then(|d| {
-                        d.get("scripts").and_then(|v| v.as_array()).map(|a| a.len()).or_else(|| d.as_array().map(|a| a.len()))
-                    }).unwrap_or(0);
-                    if has_all_items < batch_len {
-                        return Err(anyhow!("Narrator chỉ viết được {}/{} frame (bị cụt)", scripts.len(), batch_len));
-                    }
+                if scripts.len() != batch_len || frames.iter().any(|f| !scripts.contains_key(&f.frame_index)) {
+                    return Err(anyhow!("Narrator thiếu hoặc sai frame_index: cần {} frame theo đúng ID đầu vào", batch_len));
                 }
-                for f in frames {
-                    if !scripts.contains_key(&f.frame_index) {
-                        let has_all_items = parse_json_object(raw).and_then(|d| {
-                            d.get("scripts").and_then(|v| v.as_array()).map(|a| a.len()).or_else(|| d.as_array().map(|a| a.len()))
-                        }).unwrap_or(0);
-                        if has_all_items != batch_len {
-                            return Err(anyhow!("Narrator thiếu lời kể cho frame_index {}", f.frame_index));
-                        }
+                anyhow::ensure!(scripts.values().all(|s|!super::gate::sanitize(s).is_empty()),"Writer trả text không hợp lệ sau sanitizer");
+                for frame in frames {
+                    let text=&scripts[&frame.frame_index];
+                    for item in frame.ocr_typed.iter().filter(|o|o.kind=="sound_effect") {
+                        let pattern=format!(r#"(?i)(?:nói|lên tiếng|hỏi|đáp|thốt lên)\s*:?\s*["“]{}["”]"#,regex::escape(item.preferred_text()));
+                        anyhow::ensure!(!regex::Regex::new(&pattern)?.is_match(text),"Writer gán âm thanh thành lời nói ở frame {}",frame.frame_index);
                     }
                 }
                 Ok(())
@@ -103,24 +103,9 @@ impl BatchNarrator {
 
         log::info!("v2.narrator.completed batch={} tier={}", frames.len(), tier);
 
-        let mut scripts = parse_scripts(&raw);
-        if frames.iter().any(|f| !scripts.contains_key(&f.frame_index)) {
-            if let Some(data) = parse_json_object(&raw) {
-                let raw_arr = data.get("scripts").and_then(|v| v.as_array()).or_else(|| data.as_array());
-                if let Some(arr) = raw_arr {
-                    if arr.len() == frames.len() {
-                        for (i, f) in frames.iter().enumerate() {
-                            let text = extract_script(&arr[i]);
-                            if !text.is_empty() {
-                                scripts.insert(f.frame_index, text);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let scripts = parse_scripts(&raw);
 
-        Ok(scripts)
+        Ok((scripts, tier))
     }
 
     fn build_messages(
@@ -225,6 +210,12 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
         ));
     }
 
+    if !ev.characters.is_empty() {
+        block.push_str("Danh tính từ Vision (tên có confidence thấp chưa được xác nhận; không tự nâng thành tên chắc chắn):\n");
+        for c in &ev.characters {
+            block.push_str(&format!("- ID={} | Tên={} | Độ chắc chắn={:.2} | Ngoại hình={}\n", c.id, if c.confidence >= 0.85 { c.name.as_str() } else { "chưa xác nhận" }, c.confidence, c.appearance));
+        }
+    }
     let must = ev.must_include_lines();
     if !must.is_empty() {
         block.push_str(&format!(
@@ -236,14 +227,47 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
                 "inner_thought" => "Suy nghĩ",
                 "narration" => "Lời dẫn truyện",
                 "system" => "Chữ hệ thống",
+                "sound_effect" => "Âm thanh trong truyện",
                 _ => "Thoại",
             };
-            let speaker = if m.speaker.is_empty() { "?" } else { &m.speaker };
+            let speaker = if m.kind == "sound_effect" { "âm thanh, không gán người nói" } else if m.speaker.is_empty() { "?" } else { &m.speaker };
             block.push_str(&format!("  {}. {tag} [{speaker}]: \"{}\"\n", i + 1, m.text));
         }
     }
 
     block
+}
+
+/// Normalize only explicit Bible aliases in generated prose; quoted source text stays intact.
+pub fn normalize_names_outside_quotes(text: &str, aliases: &[(String,String)]) -> String {
+    let mut choices: HashMap<String,std::collections::HashSet<String>>=HashMap::new();
+    for (alias,name) in aliases { choices.entry(alias.to_lowercase()).or_default().insert(name.clone()); }
+    let mut aliases:Vec<_> = aliases.iter().filter(|(alias,_)|choices.get(&alias.to_lowercase()).is_some_and(|names|names.len()==1)).cloned().collect();
+    aliases.sort_by_key(|(a,_)| std::cmp::Reverse(a.len()));
+    let normalize = |part: &str| {
+        let mut result = part.to_string();
+        for (alias,name) in &aliases {
+            if alias.trim().is_empty() || alias == name { continue; }
+            if let Ok(re) = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(alias))) {
+                result = re.replace_all(&result, regex::NoExpand(name)).into_owned();
+            }
+        }
+        result
+    };
+    let mut output = String::new();
+    let mut prose = String::new();
+    let mut quote_end: Option<char> = None;
+    for ch in text.chars() {
+        if let Some(end) = quote_end {
+            output.push(ch);
+            if ch == end { quote_end = None; }
+        } else if ch == '"' || ch == '“' {
+            output.push_str(&normalize(&prose)); prose.clear();
+            output.push(ch); quote_end = Some(if ch == '“' { '”' } else { '"' });
+        } else { prose.push(ch); }
+    }
+    output.push_str(&normalize(&prose));
+    output
 }
 
 fn extract_fid(item: &serde_json::Value) -> Option<usize> {
@@ -353,6 +377,19 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_alias_is_not_assigned_to_either_character() {
+        let aliases=vec![("Main".into(),"A".into()),("main".into(),"B".into())];
+        assert_eq!(normalize_names_outside_quotes("Main bước tới.",&aliases),"Main bước tới.");
+    }
+
+    #[test]
+    fn canonicalizes_explicit_alias_without_modifying_quotes() {
+        let aliases=vec![("Lin Moyu".into(),"Lâm Mặc Ngữ".into()),("Lâm Moyu".into(),"Lâm Mặc Ngữ".into())];
+        let text="Lâm Moyu nói: \"Lin Moyu\" rồi Lin Moyu quay đi. “Lin Moyu!”";
+        assert_eq!(normalize_names_outside_quotes(text,&aliases),"Lâm Mặc Ngữ nói: \"Lin Moyu\" rồi Lâm Mặc Ngữ quay đi. “Lin Moyu!”");
+    }
 
     #[test]
     fn fallback_keeps_ocr_without_speaking_internal_ids() {

@@ -322,6 +322,7 @@ impl SettingsManager {
 // ============================================================
 
 pub struct ProjectManager {
+    job_locks: Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     current_project: Mutex<Option<Project>>,
     current_path: Mutex<Option<PathBuf>>,
     undo_stack: Mutex<VecDeque<Project>>,
@@ -337,6 +338,7 @@ const MAX_UNDO_STACK: usize = 50;
 impl ProjectManager {
     pub fn new(settings_manager: std::sync::Arc<SettingsManager>) -> Self {
         Self {
+            job_locks: Mutex::new(std::collections::HashMap::new()),
             current_project: Mutex::new(None),
             current_path: Mutex::new(None),
             undo_stack: Mutex::new(VecDeque::new()),
@@ -400,8 +402,7 @@ impl ProjectManager {
             }
         }
 
-        *self.current_project.lock().unwrap() = Some(proj.clone());
-        *self.current_path.lock().unwrap() = resolved_path;
+        { let mut current=self.current_project.lock().unwrap(); let mut path=self.current_path.lock().unwrap(); *current=Some(proj.clone()); *path=resolved_path; }
         self.undo_stack.lock().unwrap().clear();
         self.redo_stack.lock().unwrap().clear();
         *self.modified.lock().unwrap() = false;
@@ -465,8 +466,7 @@ impl ProjectManager {
             })?,
         };
 
-        *self.current_project.lock().unwrap() = Some(p.clone());
-        *self.current_path.lock().unwrap() = Some(path.to_path_buf());
+        { let mut current=self.current_project.lock().unwrap(); let mut current_path=self.current_path.lock().unwrap(); *current=Some(p.clone()); *current_path=Some(path.to_path_buf()); }
         self.undo_stack.lock().unwrap().clear();
         self.redo_stack.lock().unwrap().clear();
         *self.modified.lock().unwrap() = false;
@@ -545,9 +545,9 @@ impl ProjectManager {
         }
 
         // Đổi tên file tạm thành file chính (chống mất dữ liệu khi app bị ngắt)
-        if let Err(_) = fs::rename(&tmp_path, &save_path) {
-            let _ = fs::copy(&tmp_path, &save_path);
-            let _ = fs::remove_file(&tmp_path);
+        if fs::rename(&tmp_path, &save_path).is_err() {
+            fs::copy(&tmp_path, &save_path)?;
+            fs::remove_file(&tmp_path)?;
         }
 
         *self.current_path.lock().unwrap() = Some(save_path.clone());
@@ -759,6 +759,34 @@ impl ProjectManager {
         self.current_project.lock().unwrap().clone()
     }
 
+    pub fn try_job_lock(&self, project_id: &str) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        let lock=self.job_locks.lock().unwrap().entry(project_id.to_string()).or_insert_with(||std::sync::Arc::new(tokio::sync::Mutex::new(()))).clone();
+        lock.try_lock_owned().map_err(|_|anyhow!("Dự án này đang có tác vụ Narra/render. Dừng hoặc chờ tác vụ hiện tại."))
+    }
+
+    /// Commit a job batch while holding project identity and path stable.
+    /// Never overwrite another project or a scene that was reordered/replaced during a job.
+    pub fn commit_job_update<F>(&self, expected: &Project, update: F) -> Result<()>
+    where F: FnOnce(&mut Project) -> Result<()> {
+        let mut guard = self.current_project.lock().unwrap();
+        let current = guard.as_mut().ok_or_else(|| anyhow!("Dự án đã đóng; dừng tác vụ"))?;
+        anyhow::ensure!(current.project_id == expected.project_id && current.story_id == expected.story_id, "Dự án đang mở đã thay đổi; dừng tác vụ để tránh ghi nhầm");
+        let actual: Vec<_> = current.chapters.iter().flat_map(|c| c.scenes.iter().map(move |s| (&c.id, &s.id, &s.image_path))).collect();
+        let original: Vec<_> = expected.chapters.iter().flat_map(|c| c.scenes.iter().map(move |s| (&c.id, &s.id, &s.image_path))).collect();
+        anyhow::ensure!(actual == original, "Danh sách frame đã thay đổi; dừng tác vụ để tránh ghi sai scene");
+        let mut candidate = current.clone();
+        update(&mut candidate)?;
+        candidate.updated_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        let path = self.current_path.lock().unwrap().clone().ok_or_else(|| anyhow!("Hãy lưu dự án trước khi chạy Narra/render"))?;
+        let tmp = path.with_extension("mk.tmp");
+        fs::write(&tmp, serde_json::to_vec_pretty(&candidate)?)?;
+        if path.exists() { fs::copy(&path, path.with_extension("mk.bak"))?; }
+        if fs::rename(&tmp, &path).is_err() { fs::copy(&tmp, &path)?; fs::remove_file(&tmp)?; }
+        *current = candidate;
+        *self.modified.lock().unwrap() = false;
+        Ok(())
+    }
+
     pub fn get_current_path(&self) -> Option<PathBuf> {
         self.current_path.lock().unwrap().clone()
     }
@@ -773,8 +801,7 @@ impl ProjectManager {
     }
 
     pub fn close_project(&self) {
-        *self.current_project.lock().unwrap() = None;
-        *self.current_path.lock().unwrap() = None;
+        { let mut current=self.current_project.lock().unwrap(); let mut path=self.current_path.lock().unwrap(); *current=None; *path=None; }
         self.undo_stack.lock().unwrap().clear();
         self.redo_stack.lock().unwrap().clear();
         *self.modified.lock().unwrap() = false;
@@ -784,6 +811,32 @@ impl ProjectManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job_commit_checks_identity_mapping_and_disk_before_publish() {
+        let dir = std::env::temp_dir().join(format!("mk-job-{}",uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let settings=std::sync::Arc::new(SettingsManager { settings_dir: dir.clone(), settings: Mutex::new(GlobalSettings::default()) });
+        let manager=ProjectManager::new(settings);
+        let mut a=manager.new_project_with_path("A",None,None,Some(&dir.join("a.mk")));
+        a.chapters[0].scenes=vec![Scene {id:"s1".into(),image_path:"a.jpg".into(),..Default::default()}];
+        a.chapters.push(Chapter {id:"ch2".into(),chapter_number:2,title:"2".into(),scenes:vec![Scene {id:"s2".into(),image_path:"b.jpg".into(),..Default::default()}]});
+        manager.update_current_project(a.clone());manager.save_project(None).unwrap();
+        manager.commit_job_update(&a,|p|{p.chapters.iter_mut().flat_map(|c|c.scenes.iter_mut()).nth(1).unwrap().narration_text="Đúng chương hai".into();Ok(())}).unwrap();
+        let disk:Project=serde_json::from_slice(&fs::read(dir.join("a.mk")).unwrap()).unwrap();
+        assert_eq!(disk.chapters[1].scenes[0].narration_text,"Đúng chương hai");
+        assert!(disk.chapters[0].scenes[0].narration_text.is_empty());
+        let b=manager.new_project("B",None,None);
+        assert!(manager.commit_job_update(&a,|_|panic!("must not update B")).is_err());
+        assert_eq!(manager.get_current_project().unwrap().project_id,b.project_id);
+        manager.update_current_project(a.clone());
+        let mut reordered=a.clone();reordered.chapters[0].scenes[0].image_path="replaced.jpg".into();manager.update_current_project(reordered);
+        assert!(manager.commit_job_update(&a,|_|panic!("must not update replaced scene")).is_err());
+        manager.update_current_project(a.clone());*manager.current_path.lock().unwrap()=Some(dir.join("missing/a.mk"));
+        assert!(manager.commit_job_update(&a,|p|{p.title="not durable".into();Ok(())}).is_err());
+        assert_eq!(manager.get_current_project().unwrap().title,"A");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn context_window_update_preserves_story_link() {

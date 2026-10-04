@@ -77,7 +77,7 @@ impl JobManager {
         story_db: Option<&Arc<StoryDb>>,
         story_id_opt: Option<&str>,
         session_window_size: usize,
-    ) -> crate::narration_v2::context_pack::StoryPromptContext {
+    ) -> Result<crate::narration_v2::context_pack::StoryPromptContext> {
         use crate::narration_v2::context_pack::{cap_text, format_character_bible};
         // Runtime Brain is global; never feed another project's notes into a story-linked run.
         let story_ctx = if story_db.is_some() && story_id_opt.is_some() {
@@ -87,24 +87,29 @@ impl JobManager {
         };
         let mut summary = story_ctx.summary_so_far.clone();
         let mut bible = format_character_bible(&story_ctx.characters);
+        let mut name_aliases: Vec<(String,String)> = story_ctx.characters.iter().flat_map(|c| c.aliases.iter().map(|a| (a.clone(),c.name.clone()))).collect();
         let world_notes = story_ctx.world_notes.clone();
         let mut tone = String::new();
         let mut style_guide = String::new();
         let mut lore_digest = String::new();
         if let (Some(db), Some(sid)) = (story_db, story_id_opt) {
-            if let Ok(profile) = db.get_story_profile(sid) {
+            { let profile = db.get_story_profile(sid)?;
                 if summary.trim().is_empty() {
                     summary = profile.summary.clone();
                 }
                 tone = profile.tone.clone();
-                style_guide = profile.style_guide.clone();
+                if !profile.tts_notes.trim().is_empty() {
+                    style_guide.push_str(&format!("\nGhi chú chuẩn bị lời đọc TTS (không đổi nội dung thoại gốc): {}", profile.tts_notes));
+                }
+                if !style_guide.is_empty() { style_guide.push('\n'); }
+                style_guide.push_str(&profile.style_guide);
                 if !profile.narration_notes.trim().is_empty() {
                     if !style_guide.is_empty() { style_guide.push('\n'); }
                     style_guide.push_str(profile.narration_notes.trim());
                 }
             }
             if story_ctx.characters.is_empty() {
-                if let Ok(chars) = db.list_characters(sid) {
+                { let chars = db.list_characters(sid)?;
                     if !chars.is_empty() {
                         let mems: Vec<crate::models::CharacterMemory> = chars
                             .into_iter()
@@ -119,10 +124,11 @@ impl JobManager {
                             })
                             .collect();
                         bible = format_character_bible(&mems);
+                        name_aliases = mems.iter().flat_map(|c| c.aliases.iter().map(|a| (a.clone(),c.name.clone()))).collect();
                     }
                 }
             }
-            if let Ok(docs) = db.list_lore_docs(sid) {
+            { let docs = db.list_lore_docs(sid)?;
                 let joined = docs
                     .iter()
                     .filter(|d| !d.content.trim().is_empty())
@@ -132,15 +138,16 @@ impl JobManager {
                 lore_digest = cap_text(&joined, 1200);
             }
         }
-        crate::narration_v2::context_pack::StoryPromptContext {
+        Ok(crate::narration_v2::context_pack::StoryPromptContext {
             story_summary: summary,
             bible_digest: bible,
+            name_aliases,
             tone,
             style_guide,
             world_notes,
             lore_digest,
             session_window_size,
-        }
+        })
     }
 
     pub fn get_project_manager(&self) -> Arc<ProjectManager> {
@@ -305,7 +312,7 @@ impl JobManager {
     pub async fn run_batch_narration(
         &self,
         job_id_override: Option<String>,
-        mut project: Project,
+        project: Project,
         opts: BatchRunOptions,
     ) -> Result<String> {
         let is_subjob = job_id_override.is_some();
@@ -321,6 +328,10 @@ impl JobManager {
             self.register_job_if_absent(initial_job).await;
         }
         let cancel_flag = self.get_or_create_cancel_flag(&job_id).await;
+        let _project_job_guard = match self.project_manager.try_job_lock(&project.project_id) {
+            Ok(guard) => guard,
+            Err(error) => { self.fail_job(&job_id,"pipeline.run-batch",&error.to_string()).await; return Err(error); }
+        };
 
         self.event_hub.emit(
             "job.updated",
@@ -333,7 +344,7 @@ impl JobManager {
                 "progress_detail": {
                     "phase": "text",
                     "current": 0,
-                    "total_frames": project.chapters.first().map(|c| c.scenes.len()).unwrap_or(0),
+                    "total_frames": project.chapters.iter().map(|c| c.scenes.len()).sum::<usize>(),
                 }
             }),
         );
@@ -354,14 +365,18 @@ impl JobManager {
             self.story_db.as_ref(),
             project.story_id.as_deref(),
             project.session_window_size,
-        );
+        )?;
 
-        if let Some(chapter) = project.chapters.first_mut() {
+        let job_project = project.clone();
+        let mut combined_chapter = crate::models::Chapter { id: "job".into(), chapter_number: 1, title: String::new(), scenes: project.chapters.iter().flat_map(|c| c.scenes.clone()).collect() };
+        if !project.chapters.is_empty() {
+            let chapter = &mut combined_chapter;
             let total_frames = chapter.scenes.len();
+            let source_narrations = chapter.scenes.iter().enumerate().filter(|(_,s)| !s.narration_text.trim().is_empty()).map(|(i,s)| (i,s.narration_text.clone())).collect();
             let scenes_slice = if start_idx < total_frames {
-                &mut chapter.scenes[start_idx..]
+                &chapter.scenes[start_idx..]
             } else {
-                &mut chapter.scenes[..0]
+                &chapter.scenes[..0]
             };
 
             let v2_engine = crate::narration_v2::engine::TwoCallNarrationEngine::new(
@@ -370,7 +385,9 @@ impl JobManager {
                 model.clone(),
                 v2_config.clone(),
                 providers,
-            );
+            ).with_story_store(self.story_db.clone(), project.story_id.as_deref(), &project.project_id)
+                .with_source_narrations(source_narrations)
+                .with_source_images(chapter.scenes.iter().map(|s|s.image_path.clone()).collect());
 
             // Chỉ sinh lời dẫn cho frame còn thiếu khi không `force` (fill-missing).
             // Hỗ trợ "Continue/Review" và Resume: frame đã có text được giữ nguyên,
@@ -415,47 +432,32 @@ impl JobManager {
                 let jid_clone = jid.clone();
                 let event_hub_clone = event_hub.clone();
                 let project_manager_clone = self.project_manager.clone();
-                let settings_manager_for_cb = self.settings_manager.clone();
-                let model_clone = model.clone();
+
+
+                let expected_project = job_project.clone();
 
                 let on_batch_cb = {
                     let jid_clone = jid_clone.clone();
                     let event_hub_clone = event_hub_clone.clone();
                     let project_manager_clone = project_manager_clone.clone();
-                    let settings_manager_for_cb = settings_manager_for_cb.clone();
-                    let model_clone = model_clone.clone();
+
+
                     move |batch_results: &[crate::narration_v2::types::FrameResult]| {
-                        let cur_settings = settings_manager_for_cb.get_settings();
-                        let active_model = if cur_settings.ai.models.main_model.trim().is_empty() {
-                            model_clone.clone()
-                        } else {
-                            cur_settings.ai.models.main_model.clone()
-                        };
 
                         // 1. Cập nhật state trong ProjectManager realtime
-                        if let Some(mut cur_proj) = project_manager_clone.get_current_project() {
-                            if let Some(ch) = cur_proj.chapters.first_mut() {
-                                for res in batch_results {
-                                    if res.frame_index < ch.scenes.len() {
-                                        let sc = &mut ch.scenes[res.frame_index];
-                                        sc.narration_text = res.narration_text.clone();
-                                        if let Some(ref mut pst) = sc.pipeline_state {
-                                            pst.narration = Some(crate::models::NarrationState {
-                                                text: res.narration_text.clone(),
-                                                provider: "v2".to_string(),
-                                                model: active_model.clone(),
-                                                generated_at: std::time::SystemTime::now()
-                                                    .duration_since(std::time::UNIX_EPOCH)
-                                                    .unwrap()
-                                                    .as_secs(),
-                                            });
-                                        }
-                                    }
+                        project_manager_clone.commit_job_update(&expected_project, |cur_proj| {
+                            let mut flat: Vec<_> = cur_proj.chapters.iter_mut().flat_map(|c| c.scenes.iter_mut()).collect();
+                            for res in batch_results {
+                                let sc = flat.get_mut(res.frame_index).ok_or_else(|| anyhow::anyhow!("Frame index không hợp lệ"))?;
+                                sc.narration_text = res.narration_text.clone();
+                                sc.audio_path = None;
+                                let pst = sc.pipeline_state.get_or_insert_with(Default::default);
+                                {
+                                    pst.narration = Some(crate::models::NarrationState { evidence: serde_json::to_value(res)?, prompt_version: "narra-contract-v3".into(), text: res.narration_text.clone(), provider: res.writer_provider.clone(), model: res.writer_model.clone(), generated_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() });
                                 }
                             }
-                            project_manager_clone.update_current_project(cur_proj);
-                            let _ = project_manager_clone.save_project(None);
-                        }
+                            Ok(())
+                        })?;
 
                         // 2. Bắn SSE event từng frame realtime cho UI
                         for res in batch_results {
@@ -506,6 +508,7 @@ impl JobManager {
                                 }),
                             );
                         }
+                        Ok(())
                     }
                 };
 
@@ -568,12 +571,7 @@ impl JobManager {
                 }
             };
 
-            // Đảm bảo sync lại project state và lưu file sau toàn bộ quá trình
-            if self.project_manager.get_current_project().is_some() {
-                if let Err(e) = self.project_manager.save_project(None) {
-                    log::warn!("Không thể tự động lưu dự án sau khi hoàn tất AI batch: {}", e);
-                }
-            }
+
         }
 
         // Terminal: nếu bị huỷ giữa chừng (có thể đã lưu partial text) => báo cancelled, không phải completed.
@@ -684,6 +682,10 @@ impl JobManager {
             }),
         );
         let cancel_flag = self.get_or_create_cancel_flag(&job_id).await;
+        let _project_job_guard = match self.project_manager.try_job_lock(&project.project_id) {
+            Ok(guard) => guard,
+            Err(error) => { self.fail_job(&job_id,"render.full",&error.to_string()).await; return Err(error); }
+        };
 
         if !output_dir.exists() {
             std::fs::create_dir_all(&output_dir)?;
@@ -849,6 +851,8 @@ impl JobManager {
             let story_db = self.story_db.clone();
             let story_id_clone = story_id_for_stream.clone();
             let linked_story_id = project.story_id.clone();
+            let context_project_id = project.project_id.clone();
+            let expected_project = project.clone();
             let session_window_size = project.session_window_size;
             let chapter_idx_clone = chapter_idx_for_stream;
             let settings = settings.clone();
@@ -896,37 +900,16 @@ impl JobManager {
                         }
                     }
                 }
-                let scenes_shared = Arc::new(std::sync::Mutex::new(scenes_init));
+                let scenes_shared = Arc::new(std::sync::Mutex::new(scenes_init.clone()));
 
                 // Đồng bộ ngay project_manager khi force_text/force_tts để UI và file .mk không còn dữ liệu cũ.
-                if (force_text || force_tts) && start_idx < usize::MAX {
-                    if let Some(mut cur_proj) = project_manager.get_current_project() {
-                        if let Some(ch) = cur_proj.chapters.first_mut() {
-                            let mut touched = false;
-                            for (idx, sc) in ch.scenes.iter_mut().enumerate() {
-                                if idx < start_idx {
-                                    continue;
-                                }
-                                if force_text {
-                                    if !sc.narration_text.is_empty() {
-                                        sc.narration_text.clear();
-                                        touched = true;
-                                    }
-                                    if sc.audio_path.is_some() {
-                                        sc.audio_path = None;
-                                        touched = true;
-                                    }
-                                } else if force_tts && sc.audio_path.is_some() {
-                                    sc.audio_path = None;
-                                    touched = true;
-                                }
-                            }
-                            if touched {
-                                project_manager.update_current_project(cur_proj);
-                                let _ = project_manager.save_project(None);
-                            }
+                if force_text || force_tts {
+                    project_manager.commit_job_update(&expected_project, |cur_proj| {
+                        for (idx, sc) in cur_proj.chapters.iter_mut().flat_map(|c| c.scenes.iter_mut()).enumerate() {
+                            if idx >= start_idx { if force_text { sc.narration_text.clear(); } sc.audio_path = None; }
                         }
-                    }
+                        Ok(())
+                    })?;
                 }
 
                 let flush_stream_scenes = |streamed_up_to: &std::sync::Mutex<usize>,
@@ -966,7 +949,7 @@ impl JobManager {
                     story_db.as_ref(),
                     linked_story_id.as_deref(),
                     session_window_size,
-                );
+                )?;
 
                 let seed_recent: Vec<String> = scenes
                     .iter()
@@ -981,7 +964,9 @@ impl JobManager {
                     model.clone(),
                     v2_config,
                     providers,
-                );
+                ).with_story_store(story_db.clone(), linked_story_id.as_deref(), &context_project_id)
+                    .with_source_narrations(scenes_init.iter().enumerate().filter(|(_,s)| !s.narration_text.trim().is_empty()).map(|(i,s)| (i,s.narration_text.clone())).collect())
+                    .with_source_images(scenes.iter().map(|s|s.image_path.clone()).collect());
 
                 let cancel_fn = {
                     let f = cancel_flag.clone();
@@ -992,8 +977,8 @@ impl JobManager {
                     let jid_clone = jid.clone();
                     let event_hub_clone = event_hub.clone();
                     let project_manager_clone = project_manager.clone();
-                    let settings_manager_for_cb = settings_manager.clone();
-                    let model_clone = model.clone();
+
+
                     let text_ctr = text_ctr.clone();
                     let emit_progress = emit_progress.clone();
                     let narration_tx = narration_tx.clone();
@@ -1002,36 +987,20 @@ impl JobManager {
                     let streamed_up_to_clone = streamed_up_to.clone();
 
                     move |batch_results: &[crate::narration_v2::types::FrameResult]| {
-                        let cur_settings = settings_manager_for_cb.get_settings();
-                        let active_model = if cur_settings.ai.models.main_model.trim().is_empty() {
-                            model_clone.clone()
-                        } else {
-                            cur_settings.ai.models.main_model.clone()
-                        };
 
-                        if let Some(mut cur_proj) = project_manager_clone.get_current_project() {
-                            if let Some(ch) = cur_proj.chapters.first_mut() {
-                                for res in batch_results {
-                                    if res.frame_index < ch.scenes.len() {
-                                        let sc = &mut ch.scenes[res.frame_index];
-                                        sc.narration_text = res.narration_text.clone();
-                                        if let Some(ref mut pst) = sc.pipeline_state {
-                                            pst.narration = Some(crate::models::NarrationState {
-                                                text: res.narration_text.clone(),
-                                                provider: "v2".to_string(),
-                                                model: active_model.clone(),
-                                                generated_at: std::time::SystemTime::now()
-                                                    .duration_since(std::time::UNIX_EPOCH)
-                                                    .unwrap()
-                                                    .as_secs(),
-                                            });
-                                        }
-                                    }
+                        project_manager_clone.commit_job_update(&expected_project, |cur_proj| {
+                            let mut flat: Vec<_> = cur_proj.chapters.iter_mut().flat_map(|c| c.scenes.iter_mut()).collect();
+                            for res in batch_results {
+                                let sc = flat.get_mut(res.frame_index).ok_or_else(|| anyhow::anyhow!("Frame index không hợp lệ"))?;
+                                sc.narration_text = res.narration_text.clone();
+                                sc.audio_path = None;
+                                let pst = sc.pipeline_state.get_or_insert_with(Default::default);
+                                {
+                                    pst.narration = Some(crate::models::NarrationState { evidence: serde_json::to_value(res)?, prompt_version: "narra-contract-v3".into(), text: res.narration_text.clone(), provider: res.writer_provider.clone(), model: res.writer_model.clone(), generated_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() });
                                 }
                             }
-                            project_manager_clone.update_current_project(cur_proj);
-                            let _ = project_manager_clone.save_project(None);
-                        }
+                            Ok(())
+                        })?;
 
                         // Cập nhật text vào scenes_shared
                         if let Ok(mut scs) = scenes_shared_clone.lock() {
@@ -1084,6 +1053,7 @@ impl JobManager {
 
                         let cur_txt = text_ctr.load(Ordering::SeqCst);
                         emit_progress("text", format!("Đang tạo lời dẫn AI ({}/{})", cur_txt, total_scenes));
+                        Ok(())
                     }
                 };
 
@@ -1156,6 +1126,7 @@ impl JobManager {
             let final_scenes_for_tts = final_scenes_for_tts.clone();
             let project_root_tts = project_root.clone();
             let project_manager_for_tts = self.project_manager.clone();
+            let expected_project = project.clone();
 
             tokio::spawn(async move {
                 let semaphore = Arc::new(Semaphore::new(3));
@@ -1201,18 +1172,14 @@ impl JobManager {
                         res = join_set.join_next(), if !join_set.is_empty() => {
                             match res.unwrap() {
                                 Ok(Ok(batch_scenes)) => {
-                                    if let Some(mut cur_proj) = project_manager_for_tts.get_current_project() {
-                                        if let Some(ch) = cur_proj.chapters.first_mut() {
-                                            for (idx, sc) in &batch_scenes {
-                                                if *idx < ch.scenes.len() {
-                                                    ch.scenes[*idx].audio_path = sc.audio_path.clone();
-                                                    ch.scenes[*idx].duration_sec = sc.duration_sec;
-                                                }
-                                            }
+                                    project_manager_for_tts.commit_job_update(&expected_project, |cur_proj| {
+                                        let mut flat: Vec<_> = cur_proj.chapters.iter_mut().flat_map(|c| c.scenes.iter_mut()).collect();
+                                        for (idx, sc) in &batch_scenes {
+                                            let target = flat.get_mut(*idx).ok_or_else(|| anyhow::anyhow!("Frame TTS không hợp lệ"))?;
+                                            target.audio_path = sc.audio_path.clone(); target.duration_sec = sc.duration_sec;
                                         }
-                                        project_manager_for_tts.update_current_project(cur_proj);
-                                        let _ = project_manager_for_tts.save_project(None);
-                                    }
+                                        Ok(())
+                                    })?;
                                     for (idx, scene) in batch_scenes {
                                         if let Ok(mut scs) = final_scenes_for_tts.lock() {
                                             if let Some(s) = scs.get_mut(idx) {
@@ -1265,7 +1232,9 @@ impl JobManager {
                                             let path = PathBuf::from(p);
                                             if path.is_relative() { project_root_tts.join(path) } else { path }
                                         });
-                                        let existing_duration = if !force_tts {
+                                        let cleaned_text = crate::tts::TtsService::preprocess_text_for_tts(&item_scene.narration_text);
+                                        let expected_hash = crate::tts::TtsService::calculate_hash(&cleaned_text, &settings.render_profile.tts.engine, &settings.render_profile.tts.voice_id);
+                                        let existing_duration = if !force_tts && existing_audio.as_ref().is_some_and(|p|crate::tts::TtsService::is_cache_valid(p,&p.with_extension("meta"),&expected_hash)) {
                                             if let Some(path) = existing_audio.as_ref() {
                                                 tts_service.get_audio_duration(&settings.system.hardware.ffprobe_bin, path).await.ok()
                                             } else { None }
@@ -1287,7 +1256,7 @@ impl JobManager {
                                             return Err(anyhow::anyhow!("Khung {} thiếu lời dẫn; không thể tạo audio TTS", item_idx + 1));
                                         } else {
                                             let audio_file = out_dir.join(format!("tts_idx_{:05}_{}.mp3", item_idx, item_scene.id));
-                                            let cached_duration = if !force_tts {
+                                            let cached_duration = if !force_tts && crate::tts::TtsService::is_cache_valid(&audio_file,&audio_file.with_extension("meta"),&expected_hash) {
                                                 tts_service.get_audio_duration(&settings.system.hardware.ffprobe_bin, &audio_file).await.ok()
                                             } else { None };
 

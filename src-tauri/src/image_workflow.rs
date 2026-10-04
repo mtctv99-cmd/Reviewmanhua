@@ -11,6 +11,28 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
 
+fn reader_chapter_identity(url: &str) -> Option<(String, String)> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    if !(host == "truyenggvn.com" || host.ends_with(".truyenggvn.com")
+        || host == "truyenvua.com" || host.ends_with(".truyenvua.com")) {
+        return None;
+    }
+    let regex = Regex::new(r"-(\d+)-chap-(\d+)\.html$").ok()?;
+    let captures = regex.captures(parsed.path())?;
+    Some((captures[1].to_string(), captures[2].to_string()))
+}
+
+fn increment_chapter_url(url: &str) -> Option<String> {
+    let regex = Regex::new(r"(?i)(?:_|/|chap(?:ter)?[-_/]?)(\d+)(?:\.html)?$").ok()?;
+    let captures = regex.captures(url)?;
+    let number = captures.get(1)?;
+    let next = number.as_str().parse::<u64>().ok()?.checked_add(1)?;
+    Some(format!("{}{}{}", &url[..number.start()], next, &url[number.end()..]))
+}
+
+
+
 /// Kích thước dự phòng khi không đọc được dimension thật của ảnh.
 pub const FALLBACK_IMAGE_WIDTH: u32 = 800;
 pub const FALLBACK_IMAGE_HEIGHT: u32 = 1200;
@@ -1529,6 +1551,22 @@ impl ImageWorkflowService {
             }
         }
 
+        // TruyenGGVN/TruyenVua: only accept image URLs belonging to this chapter.
+        // Invalid chapter URLs can return the homepage with unrelated cover thumbnails.
+        if let Some((series, chapter)) = reader_chapter_identity(url) {
+            let prefix = format!("/{}/{}/", series, chapter);
+            image_urls.retain(|image_url| {
+                reqwest::Url::parse(image_url)
+                    .map(|parsed| parsed.path().starts_with(&prefix))
+                    .unwrap_or(false)
+            });
+            if image_urls.is_empty() {
+                return Err(anyhow!("Trang không có ảnh nội dung của chương đang tải: {}. Đã chặn ảnh bìa/thumbnail.", url));
+            }
+            let expected = increment_chapter_url(url);
+            next_url = expected.filter(|next| allow_url_increment || next_url.as_ref() == Some(next));
+        }
+
         // 3. Fallback sang Webview2 ẩn nếu không cào được bằng reqwest
         if image_urls.is_empty() {
             let app_h_opt = self.app_handle.read().await.clone();
@@ -1555,9 +1593,8 @@ impl ImageWorkflowService {
                 if let Some(m) = cap.get(1) {
                     if let Ok(cur_num) = m.as_str().parse::<u64>() {
                         let next_num = cur_num + 1;
-                        let old_str = m.as_str();
                         let new_str = next_num.to_string();
-                        let auto_next = url.replacen(old_str, &new_str, 1);
+                        let auto_next = format!("{}{}{}", &url[..m.start()], new_str, &url[m.end()..]);
                         if auto_next != url {
                             next_url = Some(auto_next);
                         }
@@ -1778,6 +1815,14 @@ pub struct ImageInfo {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chapter_increment_preserves_series_id() {
+        let url = "https://truyenggvn.com/truyen-tranh/thuc-tinh-toan-chuc-18865-chap-1.html";
+        assert_eq!(super::increment_chapter_url(url).unwrap(), "https://truyenggvn.com/truyen-tranh/thuc-tinh-toan-chuc-18865-chap-2.html");
+        assert_eq!(super::reader_chapter_identity(url), Some(("18865".into(), "1".into())));
+        assert_eq!(super::increment_chapter_url("https://example.com/111/chapter-11.html").unwrap(), "https://example.com/111/chapter-12.html");
+    }
+
     use super::*;
 
     #[test]

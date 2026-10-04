@@ -24,11 +24,9 @@ pub fn apply_gate(
 
         // Script rỗng → dựng lại từ facts
         if text.is_empty() {
-            text = sanitize(&rebuild_from_facts(ev));
-            if text.is_empty() {
-                text = "Khung cảnh tiếp diễn theo diễn biến câu chuyện.".to_string();
-            }
-            warnings.push(format!("frame {fid}: script rỗng, dựng fallback từ facts"));
+            cleaned.insert(fid,String::new());
+            warnings.push(format!("frame {fid}: Writer trả text không hợp lệ sau sanitizer"));
+            continue;
         }
 
         // Restore OCR verbatim after sanitizer: OCR text is source material, not generated prose.
@@ -147,51 +145,6 @@ fn strip_garbage_quotes(text: &str) -> String {
     .into_owned()
 }
 
-fn rebuild_from_facts(ev: &FrameEvidence) -> String {
-    let must = ev.must_include_lines();
-    let quotes: Vec<String> = must
-        .iter()
-        .filter(|m| !m.text.is_empty() && !has_foreign_script(&m.text))
-        .map(|m| {
-            let speaker = m.speaker.trim();
-            if !speaker.is_empty() && speaker != "unknown_speaker" && speaker != "?" {
-                if m.kind == "narration" || m.kind == "system" {
-                    format!("\"{}\"", m.text)
-                } else if m.kind == "inner_thought" {
-                    format!("{speaker} thầm nghĩ: \"{}\"", m.text)
-                } else {
-                    format!("{speaker} nói: \"{}\"", m.text)
-                }
-            } else {
-                format!("\"{}\"", m.text)
-            }
-        })
-        .collect();
-
-    let mut visual = scrub_foreign_script(ev.visual_event.trim());
-    if visual.is_empty() {
-        let loc = scrub_foreign_script(ev.location.trim());
-        let emo = scrub_foreign_script(ev.emotion.trim());
-        if !loc.is_empty() {
-            visual = format!("Khung cảnh tại {}", loc);
-        } else if !emo.is_empty() {
-            visual = format!("Bầu không khí {}", emo);
-        } else if !ev.characters_visible.is_empty() {
-            visual = format!("Sự xuất hiện của {}", ev.characters_visible.join(", "));
-        } else {
-            visual = "Khung cảnh tiếp diễn phân đoạn truyện.".to_string();
-        }
-    }
-
-    if quotes.is_empty() {
-        visual
-    } else if !visual.is_empty() {
-        format!("{}. {}", visual, quotes.join(" "))
-    } else {
-        quotes.join(" ")
-    }
-}
-
 /// So khớp thoại có mặt trong narration: exact hoặc fuzzy ≥70% từ khớp.
 pub fn dialogue_present(narration: &str, dialogue: &str) -> bool {
     let norm_dial = normalize_for_match(dialogue);
@@ -306,6 +259,14 @@ fn incomplete_quotes(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_story_interjections_and_sound_effects_without_generic_rescue() {
+        use super::super::types::OcrItem;
+        let ev=FrameEvidence {frame_index:0,ocr_typed:vec![OcrItem {text:"Hả?".into(),translated_vi:"Hả?".into(),kind:"dialogue".into(),speaker_id:"unknown_speaker".into()},OcrItem {text:"Rầm!".into(),translated_vi:"Rầm!".into(),kind:"sound_effect".into(),speaker_id:String::new()}],..Default::default()};
+        let (out,_)=apply_gate(&HashMap::from([(0,"Anh ta giật mình.".into())]),&[ev.clone()],"",180);assert!(out[&0].contains("Hả?"));assert!(out[&0].contains("Rầm!"));
+        let (empty,_)=apply_gate(&HashMap::new(),&[ev],"",180);assert!(empty[&0].is_empty());
+    }
 
     #[test]
     fn sanitize_preserves_story_terms_and_quote_punctuation() {

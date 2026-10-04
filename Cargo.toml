@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["src-tauri"]
+
+[profile.dev]
+incremental = false
+debug = 1
+
+[profile.test]
+incremental = false
+debug = 1

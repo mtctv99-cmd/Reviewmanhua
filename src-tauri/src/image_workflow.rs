@@ -218,31 +218,31 @@ pub struct CroppedFrame {
 
 /// Kiểm tra nhanh magic bytes: chỉ chấp nhận JPEG / PNG / WebP / GIF / AVIF.
 /// Lọc bỏ trang HTML lỗi (403, hotlink protection) trước đây bị lưu thành .jpg hỏng.
-fn is_supported_image_bytes(bytes: &[u8]) -> bool {
+fn supported_image_extension(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() < 12 {
-        return false;
+        return None;
     }
     // JPEG: FF D8 FF
     if bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
-        return true;
+        return Some("jpg");
     }
     // PNG: 89 50 4E 47 0D 0A 1A 0A
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        return true;
+        return Some("png");
     }
     // WebP: "RIFF"...."WEBP"
     if bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        return true;
+        return Some("webp");
     }
     // GIF: GIF87a / GIF89a
     if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return true;
+        return Some("gif");
     }
     // AVIF: ....ftypavif / avis / mif1
     if bytes.len() >= 16 && &bytes[4..8] == b"ftyp" && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis" || &bytes[8..12] == b"mif1") {
-        return true;
+        return Some("avif");
     }
-    false
+    None
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1581,18 +1581,12 @@ impl ImageWorkflowService {
             // ponytail: đặt tên tạm theo magic bytes sau download sẽ chuẩn hơn đoán từ URL
             // (guazimanhua URL đuôi .webp nhưng ruột JPEG). Giữ đoán URL cho đơn giản vì
             // probe_image_dimensions đọc nội dung thật nên sai đuôi không hỏng render.
-            let file_ext = if img_url.to_lowercase().contains(".png") {
-                "png"
-            } else {
-                "jpg"
-            };
-            let filename = format!("{:04}.{}", global_idx, file_ext);
-            let file_path = output_dir.join(&filename);
             let c = Arc::clone(&client_arc);
             let u = img_url.clone();
             let ref_hdr = referer.clone();
             let cookie_hdr = Arc::clone(&cookie_arc);
             let sem = Arc::clone(&semaphore);
+            let output_dir = output_dir.to_path_buf();
             tasks.push(tokio::spawn(async move {
                 let _permit = sem.acquire_owned().await.ok()?;
                 // Tự động thử lại tối đa 3 lần nếu gặp sự cố mạng/CDN, đảm bảo không rớt ảnh
@@ -1609,11 +1603,11 @@ impl ImageWorkflowService {
                     if let Ok(img_resp) = req.send().await {
                         if img_resp.status().is_success() {
                             if let Ok(bytes) = img_resp.bytes().await {
-                                if !bytes.is_empty()
-                                    && is_supported_image_bytes(&bytes)
-                                    && tokio::fs::write(&file_path, &bytes).await.is_ok()
-                                {
-                                    return Some((global_idx, file_path.to_string_lossy().to_string()));
+                                if let Some(file_ext) = supported_image_extension(&bytes) {
+                                    let file_path = output_dir.join(format!("{:04}.{}", global_idx, file_ext));
+                                    if tokio::fs::write(&file_path, &bytes).await.is_ok() {
+                                        return Some((global_idx, file_path.to_string_lossy().to_string()));
+                                    }
                                 }
                             }
                         }
@@ -1630,8 +1624,30 @@ impl ImageWorkflowService {
             }
         }
         results.sort_by_key(|(idx, _)| *idx);
-        let saved_paths = results.into_iter().map(|(_, p)| p).collect();
-        Ok((saved_paths, next_url))
+
+        // Lọc trùng theo NỘI DUNG (SHA-256) — mạng lưới truyenvua/truyenggvn có lỗi dữ liệu:
+        // slot ảnh cuối chap trỏ về file chứa y ảnh bìa (khác URL, khác tên file nhưng cùng byte),
+        // ví dụ chap 483: ảnh 5 = bản sao ảnh 1. Lọc theo tên file không bắt được loại này.
+        let mut seen_hashes: std::collections::HashSet<[u8; 32]> = std::collections::HashSet::new();
+        let mut deduped: Vec<String> = Vec::with_capacity(results.len());
+        for (_idx, path) in results {
+            let is_dup = match std::fs::read(&path) {
+                Ok(bytes) => {
+                    use sha2::{Digest, Sha256};
+                    let hash: [u8; 32] = Sha256::digest(&bytes).into();
+                    !seen_hashes.insert(hash)
+                }
+                Err(_) => false,
+            };
+            if is_dup {
+                log::info!("[ImageWorkflow] Bỏ ảnh trùng nội dung (SHA-256) trong chap: {}", path);
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            deduped.push(path);
+        }
+
+        Ok((deduped, next_url))
     }
     pub fn ensure_jpeg(&self, ffmpeg_bin: &str, input_path: &Path, output_jpeg: &Path) -> Result<()> {
         if !input_path.exists() {

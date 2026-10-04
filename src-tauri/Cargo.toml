@@ -1,6 +1,6 @@
 [package]
 name = "mk-studio-v2"
-version = "2.0.23"
+version = "2.0.25"
 description = "MK Studio v2 High-Performance Video Rendering Engine"
 authors = ["MK Studio"]
 edition = "2021"
@@ -23,7 +23,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 rayon = "1.10"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 wgpu = "24.0"
 pollster = "0.3"
 bytemuck = { version = "1.14", features = ["derive"] }
@@ -40,15 +40,8 @@ rfd = "0.15"
 base64 = "0.23.1"
 aes = "0.8"
 cbc = { version = "0.1", features = ["std"] }
+sha2 = "0.10"
 axum = "0.8.9"
 futures-util = "0.3"
 tower-http = { version = "0.7.0", features = ["cors"] }
-
-[profile.dev]
-incremental = false
-debug = 1
-
-[profile.test]
-incremental = false
-debug = 1
 

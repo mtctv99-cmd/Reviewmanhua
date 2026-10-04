@@ -20,7 +20,7 @@ pub fn apply_gate(
 
     for ev in frames {
         let fid = ev.frame_index;
-        let mut text = sanitize(scripts.get(&fid).map(|s| s.as_str()).unwrap_or(""));
+        let mut text = sanitize_with_evidence(scripts.get(&fid).map(|s| s.as_str()).unwrap_or(""), ev);
 
         // Script rỗng → dựng lại từ facts
         if text.is_empty() {
@@ -89,6 +89,15 @@ pub fn apply_gate(
 
 /// Sanitizer deterministic nhiều lớp cho một script.
 pub fn sanitize(text: &str) -> String {
+    sanitize_preserving_quotes(text, &[])
+}
+
+pub fn sanitize_with_evidence(text: &str, frame: &FrameEvidence) -> String {
+    let source_quotes = frame.must_include_lines().into_iter().map(|line|line.text).collect::<Vec<_>>();
+    sanitize_preserving_quotes(text, &source_quotes)
+}
+
+fn sanitize_preserving_quotes(text: &str, source_quotes: &[String]) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -116,7 +125,7 @@ pub fn sanitize(text: &str) -> String {
     result = result.replace("Người này", "người đó");
 
     // Lớp 6: Xóa bỏ các ngoặc kép vô nghĩa (chỉ chứa !!, ?!, ..., thán từ âm thanh cụt)
-    result = strip_garbage_quotes(&result);
+    result = strip_garbage_quotes(&result, source_quotes);
 
     // Preserve the story's own kinship terms and quote punctuation verbatim.
 
@@ -131,12 +140,12 @@ pub fn strip_citation_markers(text: &str) -> String {
         .into_owned()
 }
 
-fn strip_garbage_quotes(text: &str) -> String {
+fn strip_garbage_quotes(text: &str, source_quotes: &[String]) -> String {
     static RE_QUOTES: OnceLock<Regex> = OnceLock::new();
     let re = RE_QUOTES.get_or_init(|| Regex::new(r#""([^"]*)""#).unwrap());
     re.replace_all(text, |caps: &regex::Captures| {
         let inside = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        if super::types::is_pure_interjection_or_punctuation(inside) {
+        if !source_quotes.iter().any(|q| q.trim() == inside.trim()) && super::types::is_pure_interjection_or_punctuation(inside) {
             " ".to_string()
         } else {
             caps.get(0).map(|m| m.as_str()).unwrap_or("").to_string()
@@ -326,6 +335,15 @@ mod tests {
         assert_eq!(out2, "Hắn đưa tay thở dài");
         let out3 = sanitize(r#"Hắn quát: "Đứng lại!""#);
         assert_eq!(out3, r#"Hắn quát: "Đứng lại!""#);
+    }
+    #[test]
+    fn source_sound_effect_stays_in_place_without_dangling_prose() {
+        let frame = FrameEvidence { frame_index: 0, ocr_typed: vec![super::super::types::OcrItem { text: "呼——".into(), translated_vi: "Phù...".into(), kind: "sound_effect".into(), speaker_id: "unknown_speaker".into() }], ..Default::default() };
+        let input = "Cậu thở phào kèm tiếng \"Phù...\".";
+        let (scripts, _) = apply_gate(&HashMap::from([(0,input.into())]), &[frame.clone()], "", 500);
+        assert_eq!(scripts[&0], input);
+        assert_eq!(sanitize_with_evidence("\"Phù...\"", &frame), "\"Phù...\"");
+        assert_eq!(sanitize("\"Haizz.\""), "");
     }
 
     #[test]

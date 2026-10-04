@@ -36,6 +36,7 @@ function mockErrorResponse(error: string, status = 400): Response {
 async function dispatchIpcRoute(path: string, init?: any): Promise<Response | null> {
   const method = (init?.method || "GET").toUpperCase();
   const cleanPath = path.split("?")[0];
+  const query = new URLSearchParams(path.split("?")[1] || "");
   let body: any = undefined;
   if (init?.body) {
     try {
@@ -130,39 +131,66 @@ async function dispatchIpcRoute(path: string, init?: any): Promise<Response | nu
       if (method === "GET") return mockJsonResponse(await invoke("get_story_profile", {storyId}));
       if (method === "PATCH") { await invoke("patch_story_profile", {storyId, body}); return mockJsonResponse(true); }
     }
-    if (cleanPath.startsWith("/story/stories/") && method === "DELETE") {
-      const storyId = cleanPath.replace("/story/stories/", "");
-      await invoke("delete_story", { storyId });
+    const memoryStateRoute = cleanPath.match(/^\/story\/stories\/([^/]+)\/memory-state$/);
+    if (memoryStateRoute && method === "GET") {
+      const beforeFrame = query.has("before_frame") ? Number(query.get("before_frame")) : null;
+      if (beforeFrame !== null && (!/^\d+$/.test(query.get("before_frame") || "") || !Number.isSafeInteger(beforeFrame))) {
+        return mockErrorResponse("before_frame phải là số nguyên không âm");
+      }
+      return mockJsonResponse(await invoke("get_story_memory_state", {
+        storyId: decodeURIComponent(memoryStateRoute[1]), projectId: query.get("project_id"),
+        beforeFrame,
+      }));
+    }
+    if (memoryStateRoute && method === "PATCH") {
+      await invoke("review_story_memory", { storyId: decodeURIComponent(memoryStateRoute[1]), body });
       return mockJsonResponse(true);
     }
+    const characterRoute = cleanPath.match(/^\/story\/stories\/([^/]+)\/characters(?:\/([^/]+))?$/);
+    if (characterRoute) {
+      const storyId = decodeURIComponent(characterRoute[1]);
+      const charId = characterRoute[2] ? decodeURIComponent(characterRoute[2]) : undefined;
+      if (!charId && method === "GET") return mockJsonResponse(await invoke("list_characters", { storyId }));
+      if (!charId && method === "POST") return mockJsonResponse(await invoke("create_character", {
+        storyId, name: body?.canonical_name || "", gender: body?.gender || "unknown", role: body?.role || "secondary",
+        appearance: body?.appearance || "", speechStyle: body?.speech_style || "", description: body?.description || "",
+      }));
+      if (charId && method === "DELETE") { await invoke("delete_character", { storyId, charId }); return mockJsonResponse(true); }
+      if (charId && method === "PATCH") { await invoke("patch_story_character", { storyId, charId, body }); return mockJsonResponse(true); }
+    }
+    const loreRoute = cleanPath.match(/^\/story\/stories\/([^/]+)\/lore-docs(?:\/([^/]+))?$/);
+    if (loreRoute) {
+      const storyId = decodeURIComponent(loreRoute[1]);
+      const docId = loreRoute[2] ? decodeURIComponent(loreRoute[2]) : undefined;
+      if (!docId && method === "GET") return mockJsonResponse(await invoke("list_lore_docs", { storyId }));
+      if (!docId && method === "POST") return mockJsonResponse(await invoke("create_lore_doc", {
+        storyId, docType: body?.doc_type || "fact", title: body?.title || "", content: body?.content || "",
+        tags: body?.tags || [], priority: body?.priority || 0,
+      }));
+      if (docId && method === "DELETE") { await invoke("delete_lore_doc", { storyId, docId }); return mockJsonResponse(true); }
+    }
+    const storyRoute = cleanPath.match(/^\/story\/stories\/([^/]+)$/);
+    if (storyRoute && method === "DELETE") {
+      await invoke("delete_story", { storyId: decodeURIComponent(storyRoute[1]) });
+      return mockJsonResponse(true);
+    }
+    const scope = { storyId: body?.story_id ?? query.get("story_id"), projectId: body?.project_id ?? query.get("project_id") };
     if (cleanPath === "/memory/list" && method === "GET") {
-      const data = await invoke("list_memories");
-      return mockJsonResponse(data);
+      return mockJsonResponse(await invoke("list_memories", scope));
     }
     if (cleanPath === "/memory/add" && method === "POST") {
-      const data = await invoke("add_memory", {
-        content: body?.content || "",
-        category: body?.category || "general",
-        tags: body?.tags || [],
-      });
-      return mockJsonResponse(data);
+      return mockJsonResponse(await invoke("add_memory", { ...scope, content: body?.content || "", category: body?.category || "general", tags: body?.tags || [] }));
     }
-    if (cleanPath === "/memory/update" && method === "POST") {
-      await invoke("update_memory", {
-        memId: body?.id,
-        content: body?.content || "",
-        category: body?.category || "general",
-        tags: body?.tags || [],
-      });
+    if (cleanPath === "/memory/update" && (method === "POST" || method === "PATCH")) {
+      await invoke("update_memory", { ...scope, memId: body?.id, content: body?.content || "", category: body?.category || "general", tags: body?.tags || [] });
       return mockJsonResponse(true);
     }
-    if (cleanPath === "/memory/delete" && method === "POST") {
-      await invoke("delete_memory", { memId: body?.id });
+    if (cleanPath === "/memory/delete" && (method === "POST" || method === "DELETE")) {
+      await invoke("delete_memory", { ...scope, memId: body?.id });
       return mockJsonResponse(true);
     }
     if (cleanPath === "/memory/clear" && method === "POST") {
-      await invoke("clear_memories");
-      return mockJsonResponse(true);
+      return mockJsonResponse(await invoke("clear_memories", scope));
     }
 
     // Route không nằm trong danh mục IPC (ví dụ /assets, /workflows/download-crop, /events/stream)

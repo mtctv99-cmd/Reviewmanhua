@@ -225,6 +225,7 @@ impl ArcPlan {
 pub struct AnalystOutput {
     pub frames: Vec<FrameEvidence>,
     pub arc: ArcPlan,
+    pub memory_proposals: Vec<crate::story_memory::MemoryProposal>,
 }
 
 /// Frame input cho engine.
@@ -237,6 +238,13 @@ pub struct FrameRef {
 /// Kết quả narration của một frame.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FrameResult {
+    #[serde(default)] pub chapter_id: String,
+    #[serde(default)] pub scene_id: String,
+    #[serde(default)] pub chapter_number: usize,
+    #[serde(default)] pub memory_revision: u64,
+    #[serde(default)] pub memory_proposals: Vec<crate::story_memory::MemoryProposal>,
+    #[serde(default)] pub location: String,
+    #[serde(default)] pub scene_transition: String,
     #[serde(default)]
     pub characters: Vec<FrameCharacter>,
     #[serde(default)]

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PencilSimple, Trash, X } from "@phosphor-icons/react";
 
-import { fetchJson } from "../../api/client";
+import { fetchJson, getBackendUrl } from "../../api/client";
 import "./StoryMemoryModal.css";
+import { localApiTokenQuery } from "../../api/localApiAuth";
 import {
   Button,
   ConfirmModal,
@@ -16,8 +17,21 @@ import {
 type StoryMemoryItem = {
   id: string;
   memory: string;
+  category: string;
+  tags: string[];
   created_at?: string;
   metadata?: Record<string, unknown>;
+};
+
+type LiveMemorySnapshot = {
+  story_id: string;
+  revision: number;
+  last_project: string;
+  last_frame: number | null;
+  entities: Array<{ id: string; name: string; appearance: string; status: string; source_project: string; source_frame: number; user_locked: boolean }>;
+  facts: Array<{ kind: string; key: string; value: string; status: string; source_project: string; source_frame: number; source_quote: string }>;
+  conflicts: string[];
+  session_revisions?: Record<string, number>;
 };
 
 type ProjectContextSettings = {
@@ -78,6 +92,11 @@ export function StoryMemoryModal({
   const [contextProjectId, setContextProjectId] = useState("");
   const [activeStoryId, setActiveStoryId] = useState("");
   const [activeStoryName, setActiveStoryName] = useState("");
+  const [liveMemory, setLiveMemory] = useState<LiveMemorySnapshot | null>(null);
+  const [entityNames, setEntityNames] = useState<Record<string, string>>({});
+  const [factValues, setFactValues] = useState<Record<string, string>>({});
+  const [mergeTargets, setMergeTargets] = useState<Record<string, string>>({});
+  const [entitySaving, setEntitySaving] = useState<string | null>(null);
   const [storyActionId, setStoryActionId] = useState<string | null>(null);
 
   // Tab state
@@ -119,7 +138,7 @@ export function StoryMemoryModal({
 
   // Lore docs tab state
   const [loreDocs, setLoreDocs] = useState<Array<{
-    doc_id: number;
+    doc_id: string;
     doc_type: string;
     content: string;
     tags: string[];
@@ -161,6 +180,9 @@ export function StoryMemoryModal({
   const hasTargetProject = shouldUseCurrentProject || Boolean(selectedProjectId);
   const canEditContextWindow = shouldUseCurrentProject;
   const canManageActiveStory = shouldUseCurrentProject;
+  const scopeKey = `${open}:${shouldUseCurrentProject}:${activeStoryId}:${selectedProjectId}`;
+  const latestScope = useRef(scopeKey);
+  latestScope.current = scopeKey;
 
   function normalizeMemoryItem(item: any): StoryMemoryItem {
     const metadata =
@@ -170,9 +192,13 @@ export function StoryMemoryModal({
     return {
       id: String(item?.id ?? item?.memory_id ?? ""),
       memory: String(item?.memory ?? item?.text ?? item?.content ?? ""),
+      category: item?.category ?? "general",
+      tags: Array.isArray(item?.tags) ? item.tags : [],
       created_at:
         typeof item?.created_at === "string"
           ? item.created_at
+          : typeof item?.created_at === "number"
+            ? new Date(item.created_at * 1000).toISOString()
           : typeof item?.updated_at === "string"
             ? item.updated_at
             : fallbackTimestamp,
@@ -180,19 +206,34 @@ export function StoryMemoryModal({
     };
   }
 
+  function memoryScope(): Record<string, string> {
+    return shouldUseCurrentProject
+      ? (activeStoryId ? { story_id: activeStoryId } : {})
+      : { project_id: selectedProjectId };
+  }
+
+  async function loadLiveMemory() {
+    if (!activeStoryId) { setLiveMemory(null); return; }
+    const requestedScope = scopeKey;
+    try {
+      const res = await fetchJson<ApiResponse<LiveMemorySnapshot>>(`/story/stories/${encodeURIComponent(activeStoryId)}/memory-state`);
+      if (res.ok && latestScope.current === requestedScope) setLiveMemory(res.data ?? null);
+    } catch { /* Snapshot is optional while the engine module is being integrated. */ }
+  }
+
   async function loadMemories() {
-    if (!hasTargetProject) {
+    if (!hasTargetProject || (shouldUseCurrentProject && !activeStoryId)) {
       setMemories([]);
+      setIsLoading(false);
       return;
     }
 
+    const requestedScope = scopeKey;
     setIsLoading(true);
     try {
-      const query =
-        !shouldUseCurrentProject && selectedProjectId
-          ? `?project_id=${encodeURIComponent(selectedProjectId)}`
-          : "";
-      const res = await fetchJson<ApiResponse<any[]>>(`/memory/list${query}`);
+      const query = new URLSearchParams(memoryScope()).toString();
+      const res = await fetchJson<ApiResponse<any[]>>(`/memory/list?${query}`);
+      if (latestScope.current !== requestedScope) return;
       if (!res.ok) {
         throw new Error(res.error || "Không tải được context");
       }
@@ -202,9 +243,11 @@ export function StoryMemoryModal({
           : [],
       );
     } catch (_err) {
-      showToast.error("Không tải được dữ liệu context.");
+      if (latestScope.current !== requestedScope) return;
+      setMemories([]);
+      showToast.error(_err instanceof Error ? _err.message : "Không tải được dữ liệu context.");
     } finally {
-      setIsLoading(false);
+      if (latestScope.current === requestedScope) setIsLoading(false);
     }
   }
 
@@ -323,7 +366,7 @@ export function StoryMemoryModal({
     try {
       const res = await fetchJson<ApiResponse<any[]>>(`/story/stories/${activeStoryId}/lore-docs`);
       if (res.ok && Array.isArray(res.data)) {
-        setLoreDocs(res.data);
+        setLoreDocs(res.data.map((doc) => ({ ...doc, doc_id: String(doc.id ?? doc.doc_id) })));
         setLoreLoaded(true);
         setLoreLoadedStoryId(activeStoryId);
       }
@@ -410,7 +453,7 @@ export function StoryMemoryModal({
     }
   }
 
-  async function handleDeleteLoreDoc(docId: number) {
+  async function handleDeleteLoreDoc(docId: string) {
     if (!await askConfirm("Xóa lore doc", "Xóa lore doc này?")) return;
     try {
       const res = await fetchJson<ApiResponse<any>>(`/story/stories/${activeStoryId}/lore-docs/${docId}`, {
@@ -428,7 +471,6 @@ export function StoryMemoryModal({
     if (!open) {
       return;
     }
-    void loadMemories();
     void loadContextSettings();
     void loadStoryContexts();
   }, [open, selectedProjectId, shouldUseCurrentProject]);
@@ -446,7 +488,14 @@ export function StoryMemoryModal({
     setNewCharName("");
     setNewCharRole("");
     setNewLoreContent("");
-  }, [activeStoryId]);
+    setEditingId(null);
+    setEditValue("");
+    setMemories([]);
+    setLiveMemory(null);
+    setEntityNames({});
+    setFactValues({});
+    setMergeTargets({});
+  }, [activeStoryId, selectedProjectId]);
 
   useEffect(() => {
     if (!open || !activeStoryId) return;
@@ -461,18 +510,58 @@ export function StoryMemoryModal({
     }
   }, [preselectedProjectId]);
 
+  useEffect(() => {
+    if (!open) return;
+    void loadMemories();
+    void loadLiveMemory();
+  }, [open, activeStoryId, selectedProjectId, shouldUseCurrentProject]);
+
+  useEffect(() => {
+    if (!open || !activeStoryId) return;
+    const reload = (payload: { story_id?: string }) => {
+      if (payload.story_id !== activeStoryId) return;
+      void loadMemories();
+      void loadLiveMemory();
+      void loadStoryProfile(true);
+      void loadCharacters(true);
+      void loadLoreDocs(true);
+    };
+    const onUpdated = (event: Event) => reload((event as CustomEvent).detail ?? {});
+    window.addEventListener("mkstudio.story-memory.updated", onUpdated);
+    window.addEventListener("story-memory.updated", onUpdated);
+    // Subscribe here so the modal also works outside the editor's event stream.
+    const source = typeof EventSource !== "undefined" ? new EventSource(`${getBackendUrl()}/events/stream${localApiTokenQuery()}`) : null;
+    source?.addEventListener("story-memory.updated", (event) => {
+      try { window.dispatchEvent(new CustomEvent("story-memory.updated", { detail: JSON.parse((event as MessageEvent).data) })); } catch { /* Ignore malformed events. */ }
+    });
+    return () => { window.removeEventListener("mkstudio.story-memory.updated", onUpdated); window.removeEventListener("story-memory.updated", onUpdated); source?.close(); };
+  }, [open, activeStoryId, selectedProjectId]);
+
+  async function reviewMemory(kind: "entity" | "fact" | "merge", key: string, value: string, appearance?: string) {
+    if (!value.trim() || !activeStoryId) { showToast.error("Nhập nội dung đã kiểm chứng trước khi lưu."); return; }
+    setEntitySaving(key);
+    try {
+      const body = { kind, key, value: value.trim(), ...(appearance !== undefined ? { appearance } : {}) };
+      const res = await fetchJson<ApiResponse<boolean>>(`/story/stories/${encodeURIComponent(activeStoryId)}/memory-state`, {
+        method: "PATCH", body: JSON.stringify(body),
+      });
+      if (!res.ok) throw new Error(res.error || "Không lưu được xác nhận");
+      await loadLiveMemory();
+      showToast.success("Đã lưu và khóa xác nhận của người dùng.");
+    } catch (error) { showToast.error(error instanceof Error ? error.message : "Không lưu được xác nhận"); }
+    finally { setEntitySaving(null); }
+  }
+
   async function handleAddMemory() {
     const trimmed = newMemoryValue.trim();
+    if (shouldUseCurrentProject && !activeStoryId) { showToast.error("Dự án chưa gắn truyện."); return; }
     if (!trimmed) {
       showToast.error("Nhập context trước khi thêm.");
       return;
     }
     setIsSubmitting(true);
     try {
-      const body: Record<string, string> = { memory_text: trimmed };
-      if (!shouldUseCurrentProject && selectedProjectId) {
-        body.project_id = selectedProjectId;
-      }
+      const body = { ...memoryScope(), content: trimmed, category: "general", tags: [] };
       const res = await fetchJson<ApiResponse<any>>("/memory/add", {
         method: "POST",
         body: JSON.stringify(body),
@@ -496,10 +585,7 @@ export function StoryMemoryModal({
     }
 
     try {
-      const body: Record<string, string> = { memory_id: id };
-      if (!shouldUseCurrentProject && selectedProjectId) {
-        body.project_id = selectedProjectId;
-      }
+      const body = { ...memoryScope(), id };
       const res = await fetchJson<ApiResponse<any>>("/memory/delete", {
         method: "DELETE",
         body: JSON.stringify(body),
@@ -520,13 +606,8 @@ export function StoryMemoryModal({
     }
 
     try {
-      const body: Record<string, string> = {
-        memory_id: editingId,
-        new_text: editValue.trim(),
-      };
-      if (!shouldUseCurrentProject && selectedProjectId) {
-        body.project_id = selectedProjectId;
-      }
+      const existing = memories.find((m) => m.id === editingId);
+      const body = { ...memoryScope(), id: editingId, content: editValue.trim(), category: existing?.category ?? "general", tags: existing?.tags ?? [] };
       const res = await fetchJson<ApiResponse<any>>("/memory/update", {
         method: "PATCH",
         body: JSON.stringify(body),
@@ -551,7 +632,7 @@ export function StoryMemoryModal({
     if (!hasTargetProject) {
       return;
     }
-    if (!await askConfirm("Xóa toàn bộ context", "Xóa toàn bộ context của project này? AI sẽ quên các fact đã lưu.")) {
+    if (!await askConfirm("Xóa toàn bộ context", "Xóa toàn bộ bộ nhớ thủ công của truyện này? AI sẽ quên các fact đã lưu.")) {
       return;
     }
     setIsClearing(true);
@@ -559,7 +640,7 @@ export function StoryMemoryModal({
       const res = await fetchJson<ApiResponse<any>>("/memory/clear", {
         method: "POST",
         body: JSON.stringify(
-          shouldUseCurrentProject ? {} : { project_id: selectedProjectId },
+          memoryScope(),
         ),
       });
       if (!res.ok) {
@@ -696,6 +777,40 @@ export function StoryMemoryModal({
             );
           })}
         </div>
+
+        {liveMemory && (
+          <section className="memory-overview-card" aria-label="Bộ nhớ truyện đang dùng">
+            <p className="memory-overview-title">Bộ nhớ truyện đang dùng · Phiên bản {liveMemory.revision}</p>
+            <p>Cập nhật cuối: {liveMemory.last_frame === null ? "Chưa có frame" : `Frame ${liveMemory.last_frame + 1}`} {liveMemory.last_project && `· ${liveMemory.last_project}`}</p>
+            {(liveMemory.entities ?? []).map((entity) => (
+              <div key={entity.id} className="ui-surface-row">
+                <small>ID: {entity.id}</small>
+                <p>{entity.name || "Nhân vật chưa rõ tên"} · {entity.status === "confirmed" ? "Đã xác nhận" : "Chờ xác nhận"}{entity.user_locked ? " · Người dùng khóa" : ""}</p>
+                <p>{entity.appearance}</p>
+                <small>Nguồn: {entity.source_project} · Frame {entity.source_frame + 1}</small>
+                {(
+                  <div>
+                    <input aria-label={`Tên xác nhận ${entity.id}`} placeholder="Tên đã kiểm chứng" value={entityNames[entity.id] ?? entity.name} onChange={(event) => setEntityNames((names) => ({ ...names, [entity.id]: event.target.value }))} />
+                    <Button size="sm" disabled={entitySaving !== null || !(entityNames[entity.id] ?? entity.name).trim()} onClick={() => void reviewMemory("entity", entity.id, entityNames[entity.id] ?? entity.name, entity.appearance)}>{entity.user_locked ? "Lưu chỉnh sửa" : "Xác nhận"}</Button>
+                    <input aria-label={`ID gộp ${entity.id}`} placeholder="ID nhân vật đích (nếu gộp)" value={mergeTargets[entity.id] ?? ""} onChange={(event) => setMergeTargets((targets) => ({ ...targets, [entity.id]: event.target.value }))} />
+                    <Button size="sm" disabled={entitySaving !== null || !mergeTargets[entity.id]?.trim() || mergeTargets[entity.id]?.trim() === entity.id} onClick={() => void reviewMemory("merge", entity.id, mergeTargets[entity.id])}>Gộp nhân vật</Button>
+                  </div>
+                )}
+              </div>
+            ))}
+            {(liveMemory.facts ?? []).map((fact, index) => (
+              <div key={`${fact.kind}:${fact.key}:${index}`} className="ui-surface-row">
+                <p>{fact.key}: {fact.value} · {fact.status === "confirmed" ? "Đã xác nhận" : fact.status === "observed" ? "Đã quan sát" : "Chờ xác nhận"}</p>
+                <small>Nguồn: {fact.source_project} · Frame {fact.source_frame + 1}{fact.source_quote && ` · ${fact.source_quote}`}</small>
+                <div>
+                  <input aria-label={`Xác nhận dữ kiện ${fact.kind}:${fact.key}`} value={factValues[`${fact.kind}:${fact.key}`] ?? fact.value} onChange={(event) => setFactValues((values) => ({ ...values, [`${fact.kind}:${fact.key}`]: event.target.value }))} />
+                  <Button size="sm" disabled={entitySaving !== null || !(factValues[`${fact.kind}:${fact.key}`] ?? fact.value).trim()} onClick={() => void reviewMemory("fact", `${fact.kind}:${fact.key}`, factValues[`${fact.kind}:${fact.key}`] ?? fact.value)}>Xác nhận dữ kiện</Button>
+                </div>
+              </div>
+            ))}
+            {(liveMemory.conflicts ?? []).length > 0 && <div role="status"><p>Mâu thuẫn cần xem lại</p>{liveMemory.conflicts.map((conflict, index) => <p key={index}>{conflict}</p>)}</div>}
+          </section>
+        )}
 
         {activeTab === "memory" && (<>
         <div className="memory-overview-card">
@@ -867,7 +982,9 @@ export function StoryMemoryModal({
         {hasTargetProject && (
           <div className="memory-composer">
             <div className="memory-section-copy">
-              <p className="memory-overview-title">Bộ nhớ thủ công</p>
+              <p className="memory-overview-title">Bộ nhớ thủ công của truyện</p>
+              {liveMemory?.revision !== undefined && <p>Phiên bản bộ nhớ: {liveMemory.revision}</p>}
+              {shouldUseCurrentProject && !activeStoryId && <p>Dự án chưa gắn truyện. Chọn truyện trước khi thêm bộ nhớ.</p>}
               <p className="memory-overview-text">
                 Thêm các fact cố định để AI bám lore, quan hệ nhân vật và chi tiết
                 cần nhớ xuyên suốt.
@@ -906,6 +1023,7 @@ export function StoryMemoryModal({
                 size="sm"
                 onClick={() => void handleAddMemory()}
                 loading={isSubmitting}
+                disabled={shouldUseCurrentProject && !activeStoryId}
               >
                 Thêm context
               </Button>
@@ -1018,6 +1136,7 @@ export function StoryMemoryModal({
                   <div key={session.session_id}>
                     <label className="input-label">{session.role === "writer" ? "Writer" : "Vision"} · {session.provider_name} · {session.model} · {session.status === "ok" ? "Thành công" : session.status === "failed" ? "Lần gọi cuối lỗi" : "Đã tạo"}</label>
                     <input className="modern-input" readOnly value={session.session_id} />
+                    <small>Bộ nhớ đã nạp: {liveMemory?.session_revisions?.[session.session_id] === undefined ? "Chưa có lần nạp thành công" : `Phiên bản ${liveMemory.session_revisions[session.session_id]}`}</small>
                   </div>
                 ))}
                 {contextProjectId && <>

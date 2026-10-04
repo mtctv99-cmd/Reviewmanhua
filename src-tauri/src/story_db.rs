@@ -3,7 +3,7 @@ use anyhow::Result;
 use std::sync::Mutex;
 
 pub struct StoryDb {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
     db_path: std::path::PathBuf,
     run_locks: Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -98,6 +98,7 @@ impl StoryDb {
             ("narration_notes", "TEXT NOT NULL DEFAULT ''"),
             ("tts_notes", "TEXT NOT NULL DEFAULT ''"),
             ("writing_language", "TEXT NOT NULL DEFAULT 'vi'"),
+            ("forbidden_patterns", "TEXT NOT NULL DEFAULT '[]'"),
         ] {
             let exists = conn.prepare("PRAGMA table_info(stories)")?
                 .query_map([], |row| row.get::<_, String>(1))?
@@ -112,7 +113,12 @@ impl StoryDb {
             CREATE TABLE IF NOT EXISTS story_ai_session_history(story_id TEXT, role TEXT, provider_id TEXT, model TEXT, session_id TEXT, retired_at INTEGER);")?;
         let has_completed = conn.prepare("PRAGMA table_info(story_run_state)")?.query_map([],|r|r.get::<_,String>(1))?.any(|n|n.is_ok_and(|n|n=="completed"));
         if !has_completed { conn.execute("ALTER TABLE story_run_state ADD COLUMN completed INTEGER NOT NULL DEFAULT 0",[])?; }
-        Ok(Self { conn: Mutex::new(conn), db_path: db_path.to_path_buf(), run_locks: Mutex::new(std::collections::HashMap::new()) })
+        let has_story_id = conn.prepare("PRAGMA table_info(memories)")?.query_map([], |r| r.get::<_, String>(1))?.any(|n| n.is_ok_and(|n| n == "story_id"));
+        if !has_story_id { conn.execute("ALTER TABLE memories ADD COLUMN story_id TEXT", [])?; }
+        conn.execute("CREATE INDEX IF NOT EXISTS memories_story_id ON memories(story_id)", [])?;
+        let db = Self { conn: Mutex::new(conn), db_path: db_path.to_path_buf(), run_locks: Mutex::new(std::collections::HashMap::new()) };
+        db.initialize_story_memory()?;
+        Ok(db)
     }
 
     pub fn list_stories(&self) -> Result<Vec<StorySummary>> {
@@ -142,19 +148,24 @@ impl StoryDb {
         let mut conn = self.conn.lock().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON")?;
         let tx = conn.transaction()?;
+        tx.execute("DELETE FROM story_memory_session_revisions WHERE session_id IN (SELECT session_id FROM story_ai_sessions WHERE story_id=?1 UNION SELECT session_id FROM story_ai_session_history WHERE story_id=?1)", params![story_id])?;
+        tx.execute("DELETE FROM story_memory_batches WHERE story_id=?1", params![story_id])?;
+        tx.execute("DELETE FROM story_memory_overrides WHERE story_id=?1", params![story_id])?;
         tx.execute("DELETE FROM story_ai_sessions WHERE story_id = ?1", params![story_id])?;
         tx.execute("DELETE FROM story_project_context WHERE story_id = ?1", params![story_id])?;
         for table in ["story_run_state","story_project_fingerprints","story_ai_session_history","story_context_checkpoints"] { tx.execute(&format!("DELETE FROM {table} WHERE story_id=?1"),params![story_id])?; }
         tx.execute("DELETE FROM lore_docs WHERE story_id = ?1", params![story_id])?;
         tx.execute("DELETE FROM characters WHERE story_id = ?1", params![story_id])?;
-        tx.execute("DELETE FROM stories WHERE id = ?1", params![story_id])?;
+        tx.execute("DELETE FROM memories WHERE story_id = ?1", params![story_id])?;
+        tx.execute("DELETE FROM story_memory_versions WHERE story_id=?1",params![story_id])?;
+        anyhow::ensure!(tx.execute("DELETE FROM stories WHERE id = ?1", params![story_id])? == 1, "Không tìm thấy truyện");
         tx.commit()?;
         Ok(())
     }
 
     pub fn get_story_profile(&self, story_id: &str) -> Result<StoryProfile> {
         let conn = self.conn.lock().unwrap();
-        let mut profile = conn.query_row("SELECT id, name, summary, tone, style_guide, created_at, updated_at, narration_notes, tts_notes, writing_language FROM stories WHERE id = ?1", params![story_id], |row| {
+        let mut profile = conn.query_row("SELECT id, name, summary, tone, style_guide, created_at, updated_at, narration_notes, tts_notes, writing_language, forbidden_patterns FROM stories WHERE id = ?1", params![story_id], |row| {
             Ok(StoryProfile {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -166,6 +177,7 @@ impl StoryDb {
                 narration_notes: row.get(7)?,
                 tts_notes: row.get(8)?,
                 writing_language: row.get(9)?,
+                forbidden_patterns: serde_json::from_str(&row.get::<_, String>(10)?).map_err(|e| rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(e)))?,
                 vision_session_id: String::new(),
                 writer_session_id: String::new(),
                 sessions: Vec::new(),
@@ -251,6 +263,7 @@ impl StoryDb {
         }
         tx.execute("INSERT INTO story_project_context(story_id,project_id,predecessor_project_id,updated_at) VALUES(?1,?2,?3,unixepoch()) ON CONFLICT(story_id,project_id) DO UPDATE SET predecessor_project_id=excluded.predecessor_project_id,summary='',recent_json='[]',last_frame=-1",params![story_id,project_id,predecessor])?;
         tx.execute("DELETE FROM story_context_checkpoints WHERE story_id=?1 AND project_id=?2",params![story_id,project_id])?;
+        tx.execute("DELETE FROM story_memory_batches WHERE story_id=?1 AND project_id=?2",params![story_id,project_id])?;
         let used: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM story_run_state WHERE story_id=?1 AND project_id=?2)",params![story_id,project_id],|r|r.get(0))?;
         if used {
             tx.execute("DELETE FROM story_run_state WHERE story_id=?1",params![story_id])?;
@@ -309,11 +322,16 @@ impl StoryDb {
         if let Some(language) = body.get("writing_language") {
             anyhow::ensure!(language.as_str().is_some_and(|s|matches!(s,"vi"|"vi-VN"|"Tiếng Việt")), "Narra hiện hỗ trợ lời đọc tiếng Việt; chọn vi");
         }
+        let forbidden_patterns = if let Some(value) = body.get("forbidden_patterns") {
+            let patterns: Vec<String> = serde_json::from_value(value.clone())?;
+            anyhow::ensure!(patterns.iter().all(|p| !p.trim().is_empty()), "Forbidden patterns must not be empty");
+            Some(serde_json::to_string(&patterns)?)
+        } else { None };
         let conn = self.conn.lock().unwrap();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
         let changed = conn.execute(
-            "UPDATE stories SET name=COALESCE(?1,name), summary=COALESCE(?2,summary), tone=COALESCE(?3,tone), style_guide=COALESCE(?4,style_guide), narration_notes=COALESCE(?5,narration_notes), tts_notes=COALESCE(?6,tts_notes), writing_language=COALESCE(?7,writing_language), updated_at=?8 WHERE id=?9",
-            params![body["name"].as_str(), body["summary"].as_str(), body["tone"].as_str(), body["style_guide"].as_str(), body["narration_notes"].as_str(), body["tts_notes"].as_str(), body["writing_language"].as_str(), now, story_id],
+            "UPDATE stories SET name=COALESCE(?1,name), summary=COALESCE(?2,summary), tone=COALESCE(?3,tone), style_guide=COALESCE(?4,style_guide), narration_notes=COALESCE(?5,narration_notes), tts_notes=COALESCE(?6,tts_notes), writing_language=COALESCE(?7,writing_language), forbidden_patterns=COALESCE(?10,forbidden_patterns), updated_at=?8 WHERE id=?9",
+            params![body["name"].as_str(), body["summary"].as_str(), body["tone"].as_str(), body["style_guide"].as_str(), body["narration_notes"].as_str(), body["tts_notes"].as_str(), body["writing_language"].as_str(), now, story_id, forbidden_patterns],
         )?;
         anyhow::ensure!(changed == 1, "Story not found: {story_id}");
         Ok(())
@@ -423,12 +441,13 @@ impl StoryDb {
 
     pub fn list_memories(&self) -> Result<Vec<MemoryNote>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT id, content, category, tags, created_at, updated_at FROM memories ORDER BY updated_at DESC")?;
+        let mut stmt = conn.prepare("SELECT id, content, category, tags, created_at, updated_at, story_id FROM memories ORDER BY updated_at DESC")?;
         let rows = stmt.query_map([], |row| {
             let tags_str: String = row.get(3)?;
             let tags: Vec<String> = serde_json::from_str(&tags_str).unwrap_or_default();
             Ok(MemoryNote {
                 id: row.get(0)?,
+                story_id: row.get(6)?,
                 content: row.get(1)?,
                 category: row.get(2)?,
                 tags,
@@ -440,31 +459,112 @@ impl StoryDb {
     }
 
     pub fn add_memory(&self, content: &str, category: &str, tags: &[String]) -> Result<MemoryNote> {
+        anyhow::ensure!(!content.trim().is_empty(), "Memory content must not be empty");
         let conn = self.conn.lock().unwrap();
         let id = format!("mem_{}", uuid::Uuid::new_v4().simple());
         let tags_json = serde_json::to_string(tags)?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         conn.execute("INSERT INTO memories (id, content, category, tags, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![id, content, category, tags_json, now, now])?;
-        Ok(MemoryNote { id, content: content.to_string(), category: category.to_string(), tags: tags.to_vec(), created_at: now, updated_at: now })
+        Ok(MemoryNote { id, story_id: None, content: content.to_string(), category: category.to_string(), tags: tags.to_vec(), created_at: now, updated_at: now })
     }
 
     pub fn update_memory(&self, mem_id: &str, content: &str, category: &str, tags: &[String]) -> Result<()> {
+        anyhow::ensure!(!content.trim().is_empty(), "Memory content must not be empty");
         let conn = self.conn.lock().unwrap();
         let tags_json = serde_json::to_string(tags)?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-        conn.execute("UPDATE memories SET content=?1, category=?2, tags=?3, updated_at=?4 WHERE id=?5", params![content, category, tags_json, now, mem_id])?;
+        anyhow::ensure!(conn.execute("UPDATE memories SET content=?1, category=?2, tags=?3, updated_at=?4 WHERE id=?5", params![content, category, tags_json, now, mem_id])? == 1, "Memory not found");
         Ok(())
     }
 
     pub fn delete_memory(&self, mem_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM memories WHERE id = ?1", params![mem_id])?;
+        anyhow::ensure!(conn.execute("DELETE FROM memories WHERE id = ?1", params![mem_id])? == 1, "Memory not found");
         Ok(())
     }
 
     pub fn clear_memories(&self) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM memories", [])?;
+        Ok(())
+    }
+
+    /// Manual facts belonging to one story. Legacy unassigned notes stay outside this view.
+    pub fn list_story_memories(&self, story_id: &str) -> Result<Vec<MemoryNote>> {
+        let conn = self.conn.lock().unwrap();
+        Self::require_story(&conn, story_id)?;
+        let mut stmt = conn.prepare("SELECT id, content, category, tags, created_at, updated_at FROM memories WHERE story_id=?1 ORDER BY updated_at DESC, rowid DESC")?;
+        let rows = stmt.query_map(params![story_id], |r| Ok(MemoryNote {
+            id: r.get(0)?, story_id: Some(story_id.to_string()), content: r.get(1)?, category: r.get(2)?,
+            tags: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(), created_at: r.get(4)?, updated_at: r.get(5)?,
+        }))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn require_story(conn: &Connection, story_id: &str) -> Result<()> {
+        anyhow::ensure!(!story_id.trim().is_empty(), "Chưa chọn truyện");
+        anyhow::ensure!(conn.query_row("SELECT EXISTS(SELECT 1 FROM stories WHERE id=?1)", params![story_id], |r| r.get::<_, bool>(0))?, "Không tìm thấy truyện");
+        Ok(())
+    }
+
+    pub fn add_story_memory(&self, story_id: &str, content: &str, category: &str, tags: &[String]) -> Result<MemoryNote> {
+        anyhow::ensure!(!content.trim().is_empty(), "Nội dung bộ nhớ không được trống");
+        let conn = self.conn.lock().unwrap();
+        Self::require_story(&conn, story_id)?;
+        let id = format!("mem_{}", uuid::Uuid::new_v4().simple());
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        anyhow::ensure!(conn.execute("INSERT INTO memories(id,story_id,content,category,tags,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)", params![id,story_id,content.trim(),category,serde_json::to_string(tags)?,now])? == 1, "Không thêm được bộ nhớ");
+        Ok(MemoryNote { id, story_id: Some(story_id.to_string()), content: content.trim().to_string(), category: category.to_string(), tags: tags.to_vec(), created_at: now, updated_at: now })
+    }
+
+    pub fn update_story_memory(&self, story_id: &str, mem_id: &str, content: &str, category: &str, tags: &[String]) -> Result<()> {
+        anyhow::ensure!(!content.trim().is_empty(), "Nội dung bộ nhớ không được trống");
+        let conn = self.conn.lock().unwrap();
+        Self::require_story(&conn, story_id)?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        anyhow::ensure!(conn.execute("UPDATE memories SET content=?1,category=?2,tags=?3,updated_at=?4 WHERE id=?5 AND story_id=?6", params![content.trim(),category,serde_json::to_string(tags)?,now,mem_id,story_id])? == 1, "Không tìm thấy bộ nhớ trong truyện này");
+        Ok(())
+    }
+
+    pub fn delete_story_memory(&self, story_id: &str, mem_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        Self::require_story(&conn, story_id)?;
+        anyhow::ensure!(conn.execute("DELETE FROM memories WHERE id=?1 AND story_id=?2", params![mem_id,story_id])? == 1, "Không tìm thấy bộ nhớ trong truyện này");
+        Ok(())
+    }
+
+    pub fn clear_story_memories(&self, story_id: &str) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        Self::require_story(&conn, story_id)?;
+        Ok(conn.execute("DELETE FROM memories WHERE story_id=?1", params![story_id])?)
+    }
+
+    pub fn patch_story_character(&self, story_id: &str, char_id: &str, body: &serde_json::Value) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        Self::require_story(&conn, story_id)?;
+        let fields = ["canonical_name", "gender", "role", "appearance", "speech_style", "description"];
+        let mut values = conn.query_row("SELECT canonical_name,gender,role,appearance,speech_style,description FROM characters WHERE id=?1 AND story_id=?2", params![char_id,story_id], |r| {
+            (0..6).map(|i| r.get::<_, String>(i)).collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        for (index, field) in fields.iter().enumerate() {
+            if let Some(value) = body.get(*field) { values[index] = value.as_str().ok_or_else(|| anyhow::anyhow!("Invalid character field: {field}"))?.to_string(); }
+        }
+        anyhow::ensure!(!values[0].trim().is_empty(), "Character name must not be empty");
+        anyhow::ensure!(conn.execute("UPDATE characters SET canonical_name=?1,gender=?2,role=?3,appearance=?4,speech_style=?5,description=?6 WHERE id=?7 AND story_id=?8", params![values[0],values[1],values[2],values[3],values[4],values[5],char_id,story_id])? == 1, "Character not found in story");
+        Ok(())
+    }
+
+    pub fn delete_story_character(&self, story_id: &str, char_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        Self::require_story(&conn, story_id)?;
+        anyhow::ensure!(conn.execute("DELETE FROM characters WHERE id=?1 AND story_id=?2", params![char_id,story_id])? == 1, "Không tìm thấy nhân vật trong truyện này");
+        Ok(())
+    }
+
+    pub fn delete_story_lore_doc(&self, story_id: &str, doc_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        Self::require_story(&conn, story_id)?;
+        anyhow::ensure!(conn.execute("DELETE FROM lore_docs WHERE id=?1 AND story_id=?2", params![doc_id,story_id])? == 1, "Không tìm thấy tài liệu trong truyện này");
         Ok(())
     }
 
@@ -642,6 +742,8 @@ pub struct StoryProfile {
     pub narration_notes: String,
     pub tts_notes: String,
     pub writing_language: String,
+    #[serde(default)]
+    pub forbidden_patterns: Vec<String>,
     pub vision_session_id: String,
     pub writer_session_id: String,
     #[serde(default)]
@@ -692,6 +794,8 @@ pub struct LoreDoc {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MemoryNote {
     pub id: String,
+    #[serde(default)]
+    pub story_id: Option<String>,
     pub content: String,
     pub category: String,
     pub tags: Vec<String>,
@@ -702,6 +806,114 @@ pub struct MemoryNote {
 #[cfg(test)]
 mod tests {
     use super::StoryDb;
+
+    #[test]
+    fn profile_forbidden_patterns_roundtrip_and_validation() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("S").unwrap();
+        assert!(db.get_story_profile(&story.id).unwrap().forbidden_patterns.is_empty());
+        db.patch_story_profile(&story.id, &serde_json::json!({"forbidden_patterns": ["rule"]})).unwrap();
+        db.patch_story_profile(&story.id, &serde_json::json!({"tone": "quiet"})).unwrap();
+        assert_eq!(db.get_story_profile(&story.id).unwrap().forbidden_patterns, vec!["rule"]);
+        for value in [serde_json::json!(null), serde_json::json!("bad"), serde_json::json!([1]), serde_json::json!([" "])] {
+            assert!(db.patch_story_profile(&story.id, &serde_json::json!({"forbidden_patterns": value})).is_err());
+        }
+        db.patch_story_profile(&story.id, &serde_json::json!({"forbidden_patterns": []})).unwrap();
+        assert!(db.get_story_profile(&story.id).unwrap().forbidden_patterns.is_empty());
+    }
+
+    #[test]
+    fn delete_story_and_change_lineage_clean_live_memory_only_in_scope() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let a = db.create_story("A").unwrap(); let b = db.create_story("B").unwrap();
+        let session = db.ensure_ai_session(&a.id, "writer", "p", "P", "m").unwrap();
+        let other_session = db.ensure_ai_session(&b.id, "writer", "p", "P", "m").unwrap();
+        db.mark_session_memory_revision(&session, 1).unwrap();
+        db.mark_session_memory_revision(&other_session, 2).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            for (story,project) in [(&a.id,"chapter"), (&a.id,"other"), (&b.id,"chapter")] {
+                conn.execute("INSERT INTO story_memory_batches(story_id,project_id,first_frame,last_frame,fingerprint,payload,status) VALUES(?1,?2,0,1,'fp','{}','committed')", rusqlite::params![story,project]).unwrap();
+            }
+        }
+        db.set_project_predecessor(&a.id,"chapter",None).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(conn.query_row("SELECT COUNT(*) FROM story_memory_batches WHERE story_id=?1", rusqlite::params![a.id], |r| r.get::<_,usize>(0)).unwrap(), 1);
+        }
+        db.add_story_memory(&a.id,"fact","general",&[]).unwrap();
+        db.delete_story(&a.id).unwrap();
+        assert!(db.session_memory_revision(&session).unwrap().is_none());
+        assert_eq!(db.session_memory_revision(&other_session).unwrap(), Some(2));
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM story_memory_batches WHERE story_id=?1",rusqlite::params![a.id],|r|r.get::<_,usize>(0)).unwrap(),0);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM story_memory_batches WHERE story_id=?1",rusqlite::params![b.id],|r|r.get::<_,usize>(0)).unwrap(),1);
+    }
+
+    #[test]
+    fn manual_facts_crud_is_scoped_and_validates_rows() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let a = db.create_story("A").unwrap();
+        let b = db.create_story("B").unwrap();
+        let legacy = db.add_memory("legacy", "general", &[]).unwrap();
+        let ma = db.add_story_memory(&a.id, " fact A ", "canon", &["tag".into()]).unwrap();
+        let mb = db.add_story_memory(&b.id, "fact B", "general", &[]).unwrap();
+        assert_eq!(ma.content, "fact A");
+        assert_eq!(db.list_story_memories(&a.id).unwrap().len(), 1);
+        assert!(db.update_story_memory(&b.id, &ma.id, "wrong", "general", &[]).is_err());
+        assert!(db.delete_story_memory(&b.id, &ma.id).is_err());
+        assert!(db.delete_story_memory(&a.id, &legacy.id).is_err());
+        assert!(db.add_story_memory(&a.id, "  ", "general", &[]).is_err());
+        assert!(db.update_story_memory(&a.id, &ma.id, "  ", "general", &[]).is_err());
+        assert!(db.list_story_memories("missing").is_err());
+        assert!(db.add_story_memory("missing", "fact", "general", &[]).is_err());
+        db.update_story_memory(&a.id, &ma.id, "edited", "canon", &["kept".into()]).unwrap();
+        assert_eq!(db.list_story_memories(&a.id).unwrap()[0].content, "edited");
+        assert_eq!(db.clear_story_memories(&a.id).unwrap(), 1);
+        assert_eq!(db.clear_story_memories(&a.id).unwrap(), 0);
+        assert_eq!(db.list_story_memories(&b.id).unwrap()[0].id, mb.id);
+        assert!(db.list_memories().unwrap().iter().any(|m| m.id == legacy.id && m.story_id.is_none()));
+        db.delete_story_memory(&b.id, &mb.id).unwrap();
+        assert!(db.delete_story_memory(&b.id, &mb.id).is_err());
+    }
+
+    #[test]
+    fn manual_facts_migration_preserves_unassigned_data() {
+        let path = std::env::temp_dir().join(format!("mk-memory-{}.db", uuid::Uuid::new_v4()));
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE memories(id TEXT PRIMARY KEY,content TEXT NOT NULL,category TEXT,tags TEXT,created_at INTEGER,updated_at INTEGER); INSERT INTO memories VALUES('old','past','general','[]',1,1);").unwrap();
+        }
+        {
+            let db = StoryDb::new(&path).unwrap();
+            let story = db.create_story("New").unwrap();
+            assert!(db.list_story_memories(&story.id).unwrap().is_empty());
+            let legacy = db.list_memories().unwrap();
+            assert_eq!(legacy[0].content, "past");
+            assert!(legacy[0].story_id.is_none());
+            db.clear_story_memories(&story.id).unwrap();
+            assert_eq!(db.list_memories().unwrap().len(), 1);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn nested_story_deletes_and_character_patch_preserve_scope() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let a = db.create_story("A").unwrap(); let b = db.create_story("B").unwrap();
+        let c = db.create_character(&a.id, "Name", "old", "main", "appearance", "speech", "description").unwrap();
+        let lore = db.create_lore_doc(&a.id, "fact", "Title", "Content", &[], 0).unwrap();
+        assert!(db.delete_story_character(&b.id, &c.id).is_err());
+        assert!(db.delete_story_lore_doc(&b.id, &lore.id).is_err());
+        assert!(db.patch_story_character(&b.id, &c.id, &serde_json::json!({"gender":"new"})).is_err());
+        db.patch_story_character(&a.id, &c.id, &serde_json::json!({"gender":"new"})).unwrap();
+        let updated = db.list_characters(&a.id).unwrap();
+        assert_eq!(updated[0].canonical_name, "Name"); assert_eq!(updated[0].appearance, "appearance");
+        db.delete_story_character(&a.id, &c.id).unwrap(); db.delete_story_lore_doc(&a.id, &lore.id).unwrap();
+        assert!(db.get_story_profile(&a.id).is_ok());
+        assert!(db.delete_story_character(&a.id, &c.id).is_err());
+        db.delete_story(&a.id).unwrap(); assert!(db.delete_story(&a.id).is_err());
+    }
 
     #[test]
     fn legacy_session_is_retired_on_first_upgrade_run_without_losing_past() {

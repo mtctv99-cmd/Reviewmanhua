@@ -52,6 +52,9 @@ pub struct TwoCallNarrationEngine {
     vision_sessions: bool,
     source_narrations: Vec<(usize, String)>,
     source_images: Vec<String>,
+    source_evidence: Vec<FrameResult>,
+    source_identity: BTreeMap<usize,(String,String,usize)>,
+    event_hub: Option<crate::events::SharedEventHub>,
     story_store: Option<(std::sync::Arc<crate::story_db::StoryDb>, String, String)>,
 }
 
@@ -81,6 +84,9 @@ impl TwoCallNarrationEngine {
             story_store: None,
             source_narrations: Vec::new(),
             source_images: Vec::new(),
+            source_evidence: Vec::new(),
+            source_identity: BTreeMap::new(),
+            event_hub: None,
         }
     }
 
@@ -99,6 +105,9 @@ impl TwoCallNarrationEngine {
     }
 
     pub fn with_source_images(mut self, images: Vec<String>) -> Self { self.source_images = images; self }
+    pub fn with_source_evidence(mut self,evidence:Vec<FrameResult>)->Self {self.source_evidence=evidence;self}
+    pub fn with_source_identity(mut self, identity:BTreeMap<usize,(String,String,usize)>)->Self {self.source_identity=identity;self}
+    pub fn with_event_hub(mut self, hub:crate::events::SharedEventHub)->Self {self.event_hub=Some(hub);self}
 
     /// Disable upstream conversation affinity for controlled benchmarks or stateless runs.
     pub fn without_sessions(mut self) -> Self {
@@ -159,11 +168,14 @@ impl TwoCallNarrationEngine {
         let _process_guard = if let Some((db,sid,_)) = &self.story_store { db.try_process_lock(sid)? } else { None };
         let mut seed_recent_narrations = seed_recent_narrations;
         let mut saved_summary = String::new();
+        let mut run_fingerprint = String::new();
         if let Some((db, sid, pid)) = &self.story_store {
             db.ensure_project_lineage(sid, pid)?;
+            db.recover_story_batches(sid, pid, &self.source_narrations)?;
             use sha2::{Digest, Sha256};
             let mut hash = Sha256::new();
-            hash.update(format!("narra-contract-v3:{ctx:?}:{:?}", self.cfg).as_bytes());
+            // Learned memory and style edits are revisions, not source changes.
+            hash.update(b"narra-story-memory-v1");
             hash.update(super::analyst::ANALYST_SYSTEM_PROMPT.as_bytes());
             hash.update(super::narrator::NARRATOR_SYSTEM_PROMPT.as_bytes());
             let images = if self.source_images.is_empty() { frames.iter().map(|f| f.image_path.clone()).collect() } else { self.source_images.clone() };
@@ -174,7 +186,10 @@ impl TwoCallNarrationEngine {
                     if let Ok(time) = metadata.modified().and_then(|t|t.duration_since(std::time::UNIX_EPOCH).map_err(std::io::Error::other)) { hash.update(time.as_nanos().to_le_bytes()); }
                 }
             }
-            db.prepare_narration_run(sid,pid,frames[0].index,&format!("{:x}",hash.finalize()))?;
+            run_fingerprint=format!("{:x}",hash.finalize());
+            db.prepare_narration_run(sid,pid,frames[0].index,&run_fingerprint)?;
+            db.prepare_story_memory(sid,pid,frames[0].index,&run_fingerprint)?;
+            db.import_prior_evidence(sid,pid,frames[0].index,&run_fingerprint,&self.source_evidence,&self.source_narrations)?;
             let profile = db.get_story_profile(sid)?;
             let own = profile.project_contexts.iter().find(|p| p.project_id == *pid);
             let saved = own.filter(|p| p.last_frame >= 0 && p.last_frame < frames[0].index as i64)
@@ -194,9 +209,11 @@ impl TwoCallNarrationEngine {
             &vision_state,
         );
         let shared_vision_state = std::sync::Arc::new(std::sync::Mutex::new(vision_state.clone()));
-        let chunks: Vec<Vec<FrameRef>> = contiguous_chunks(frames, self.cfg.batch_size)
-            .map(|c| c.to_vec())
-            .collect();
+        let mut chunks:Vec<Vec<FrameRef>>=Vec::new();
+        for frame in frames {
+            let new_chunk=chunks.last().is_none_or(|c|c.len()>=self.cfg.batch_size.max(1) || c.last().unwrap().index+1!=frame.index || self.source_identity.get(&c.last().unwrap().index).map(|i|&i.0)!=self.source_identity.get(&frame.index).map(|i|&i.0));
+            if new_chunk {chunks.push(Vec::new());}chunks.last_mut().unwrap().push(frame.clone());
+        }
         let (tx, mut rx) = tokio::sync::mpsc::channel(5);
         // Bound completed + in-flight lookahead, including an unusually slow first batch.
         let window = std::sync::Arc::new(tokio::sync::Semaphore::new(10));
@@ -229,8 +246,8 @@ impl TwoCallNarrationEngine {
                             current_vision_state = RollingState::from_seeds(source_recent);
                             current_vision_state.summary = summary;
                         }
-                        let current_pack = self.build_pack(story_id, chapter_index, ctx, &current_vision_state);
-                        let pack = if self.use_sessions && self.vision_sessions { &current_pack } else { pack };
+                        let current_pack = self.live_pack(story_id,chapter_index,ctx,&current_vision_state,batch[0].index,"");
+                        let _initial_pack = pack;
                         let started = std::time::Instant::now();
                         // One ordered Vision conversation per story/provider/model.
                         let session = if self.use_sessions && self.vision_sessions {
@@ -240,6 +257,8 @@ impl TwoCallNarrationEngine {
                         };
                         let output = self
                             .call_with_retry("analyst", batch[0].index as i32, || {
+                                async {
+                                let pack=current_pack.as_ref().map_err(|e|anyhow::anyhow!(e.to_string()))?;
                                 analyst.analyze(
                                     &targets,
                                     Some(&tracker),
@@ -248,6 +267,8 @@ impl TwoCallNarrationEngine {
                                     &session,
                                     on_fallback,
                                 )
+                                .await
+                                }
                             })
                             .await;
                         info!(
@@ -368,6 +389,10 @@ impl TwoCallNarrationEngine {
                             .iter()
                             .map(|r| format!("F{}: {}", r.frame_index, r.visual_event))
                             .collect();
+                        let journal = if let Some((_, sid, pid)) = &self.story_store {
+                            Some(crate::story_memory::StoryBatchCommit{story_id:sid.clone(),project_id:pid.clone(),fingerprint:run_fingerprint.clone(),proposals:batch_results.iter().flat_map(|r|r.memory_proposals.clone()).collect(),results:batch_results.clone(),summary:state.summary.clone(),recent:state.narrations.clone()})
+                        } else {None};
+                        if let (Some((db,_,_)),Some(journal))=(&self.story_store,&journal) {if let Err(error)=db.stage_story_batch(journal){return Err(NarrationRunStopped{reason:format!("Không chuẩn bị được journal Story Art: {error}"),frame_index:batch[0].index as i32,partial_results:results}.into());}}
                         if let Some(cb) = on_batch_done {
                             if let Err(error) = cb(&batch_results) {
                                 return Err(NarrationRunStopped { reason: format!("Không lưu được kết quả Narra: {error}"), frame_index: batch[0].index as i32, partial_results: results }.into());
@@ -375,11 +400,12 @@ impl TwoCallNarrationEngine {
                         }
                         last_written_frame = batch.last().unwrap().index;
                         *consumer_vision_state.lock().unwrap() = state.clone();
-                        if let Some((db, sid, pid)) = &self.story_store {
-                            if let Err(error) = db.save_project_context(sid, pid, &state.summary, &state.narrations, last_written_frame) {
+                        if let (Some((db, _, _)),Some(journal)) = (&self.story_store,&journal) {
+                            if let Err(error) = db.commit_story_batch(journal) {
                                 results.extend(batch_results);
                                 return Err(NarrationRunStopped { reason: format!("Không lưu được ngữ cảnh Story Art: {error}"), frame_index: last_written_frame as i32, partial_results: results }.into());
                             }
+                            if let Some(hub)=&self.event_hub {let snapshot=db.story_memory_snapshot(&journal.story_id,Some(&journal.project_id),None)?;hub.emit("story-memory.updated",serde_json::json!({"story_id":journal.story_id,"project_id":journal.project_id,"revision":snapshot.revision,"last_frame":last_written_frame}));}
                         }
                         results.extend(batch_results);
                     }
@@ -436,7 +462,8 @@ impl TwoCallNarrationEngine {
         on_step: Option<&(dyn Fn(&str, usize, usize) + Send + Sync)>,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
     ) -> Result<Vec<FrameResult>> {
-        let mut pack = self.build_pack(story_id, chapter_index, ctx, state);
+        let topic=analyst_out.frames.iter().map(|f|format!("{} {}",f.visual_event,f.characters_visible.join(" "))).collect::<Vec<_>>().join(" ");
+        let mut pack = self.live_pack(story_id,chapter_index,ctx,state,batch[0].index,&topic)?;
         pack.max_script_chars = max_script_chars;
 
         let first_fid = batch[0].index;
@@ -451,18 +478,25 @@ impl TwoCallNarrationEngine {
         } else {
             analyst_out.frames
         };
+        let mut memory_proposals=analyst_out.memory_proposals;
+        if let Some((db,sid,pid))=&self.story_store {
+            let mut preview=db.story_memory_snapshot(sid,Some(pid),Some(first_fid))?;
+            preview.observe(pid,&facts,&memory_proposals);
+            preview.resolve_frames(pid,&mut facts);
+            pack.live_memory=preview.render(&topic);
+        }
         for ev in &mut facts {
             let uncertain: Vec<_> = ev.characters.iter().filter(|c|c.confidence<0.85 && !c.name.is_empty() && !ev.characters.iter().any(|other|other.name==c.name && other.confidence>=0.85)).map(|c|(c.name.clone(),if c.appearance.is_empty(){"người trong cảnh".to_string()}else{c.appearance.clone()})).collect();
             ev.visual_event=super::narrator::normalize_names_outside_quotes(&ev.visual_event,&uncertain);
-            ev.visual_event = super::narrator::normalize_names_outside_quotes(&ev.visual_event, &ctx.name_aliases);
+            ev.visual_event = super::narrator::normalize_names_outside_quotes(&ev.visual_event, &pack.name_aliases);
             for c in &mut ev.characters {
-                c.name = super::narrator::normalize_names_outside_quotes(&c.name, &ctx.name_aliases);
+                c.name = super::narrator::normalize_names_outside_quotes(&c.name, &pack.name_aliases);
             }
             for name in &mut ev.characters_visible {
-                *name = super::narrator::normalize_names_outside_quotes(name, &ctx.name_aliases);
+                *name = super::narrator::normalize_names_outside_quotes(name, &pack.name_aliases);
             }
             for ocr in &mut ev.ocr_typed {
-                ocr.speaker_id = super::narrator::normalize_names_outside_quotes(&ocr.speaker_id, &ctx.name_aliases);
+                ocr.speaker_id = super::narrator::normalize_names_outside_quotes(&ocr.speaker_id, &pack.name_aliases);
             }
         }
         if let Some(frame) = batch.iter().find(|f| {
@@ -488,14 +522,15 @@ impl TwoCallNarrationEngine {
 
         // ── CALL 2: Narrator ──
         let tracker_ref = tracker;
-        let (scripts, writer_tier) = self
+        let (scripts, writer_tier, writer_proposals) = self
             .call_with_retry("narrator", first_fid_i32, || {
                 narrator.write_batch(narrator_targets, Some(tracker_ref), &facts, &pack,
                     &arc_guidance, previous_events, writer_session_id, on_fallback)
             }).await?;
+        memory_proposals.extend(writer_proposals);
         anyhow::ensure!(!scripts.is_empty(), "Writer không trả lời dẫn; dừng để giữ chất lượng");
 
-        let scripts = scripts.into_iter().map(|(i,text)| (i,super::narrator::normalize_names_outside_quotes(&text, &ctx.name_aliases))).collect();
+        let scripts = scripts.into_iter().map(|(i,text)| (i,super::narrator::normalize_names_outside_quotes(&text, &pack.name_aliases))).collect();
         let prev_script = state.narrations.last().cloned().unwrap_or_default();
         let (final_scripts, warnings) =
             apply_gate(&scripts, &facts, &prev_script, max_script_chars);
@@ -536,6 +571,9 @@ impl TwoCallNarrationEngine {
             }
             summary_events.push(format_frame_event(fid, &script, ev));
             let mut result = build_frame_result(fid, &script, ev);
+            result.memory_revision=pack.memory_revision;
+            if let Some((chapter,scene,number))=self.source_identity.get(&fid){result.chapter_id=chapter.clone();result.scene_id=scene.clone();result.chapter_number=*number;}
+            result.memory_proposals=memory_proposals.iter().filter(|p|p.source_frame==fid).cloned().collect();
             if let Some(target) = narrator_targets.iter().find(|t| t.label == writer_tier) {
                 result.writer_provider = if target.provider_id.is_empty() { target.label.clone() } else { target.provider_id.clone() };
                 result.writer_model = target.model.clone();
@@ -555,6 +593,8 @@ impl TwoCallNarrationEngine {
         state: &RollingState,
     ) -> ContextPack {
         ContextPack {
+            live_memory: String::new(),
+            memory_revision: 0,
             story_id: story_id.to_string(),
             chapter_index,
             story_summary: ctx.story_summary.clone(),
@@ -571,6 +611,26 @@ impl TwoCallNarrationEngine {
             max_script_chars: self.cfg.max_script_chars,
             session_window_size: ctx.session_window_size,
         }
+    }
+
+    fn live_pack(&self,story:&str,chapter:usize,ctx:&StoryPromptContext,state:&RollingState,before:usize,topic:&str)->Result<ContextPack> {
+        let mut pack=self.build_pack(story,chapter,ctx,state);
+        if let Some((_,_,number))=self.source_identity.get(&before){pack.chapter_index=*number;}
+        if let Some((db,sid,pid))=&self.story_store {
+            let profile=db.get_story_profile(sid)?;
+            let chars=db.list_characters(sid)?;
+            let memories=chars.iter().map(|c|crate::models::CharacterMemory{name:c.canonical_name.clone(),aliases:c.aliases.clone(),gender:c.gender.clone(),role:c.role.clone(),appearance:c.appearance.clone(),speech_style:c.speech_style.clone(),description:c.description.clone()}).collect::<Vec<_>>();
+            pack.bible_digest=super::context_pack::format_character_bible(&memories);
+            pack.name_aliases=chars.iter().flat_map(|c|c.aliases.iter().map(|a|(a.clone(),c.canonical_name.clone()))).collect();
+            pack.story_summary=profile.summary;pack.tone=profile.tone;
+            pack.style_guide=format!("{}\n{}\nGhi chú chuẩn bị TTS: {}\nTránh các mẫu: {}",profile.style_guide,profile.narration_notes,profile.tts_notes,profile.forbidden_patterns.join("; "));
+            pack.lore_digest=super::context_pack::cap_text(&db.list_lore_docs(sid)?.iter().map(|d|format!("{}: {}",d.title,d.content)).collect::<Vec<_>>().join("\n"),2400);
+            let snapshot=db.story_memory_snapshot(sid,Some(pid),Some(before))?;
+            pack.name_aliases.extend(snapshot.facts.iter().filter(|f|f.kind=="glossary" && f.status=="confirmed" && f.key.chars().count()>=3 && f.key!=f.value).map(|f|(f.key.clone(),f.value.clone())));
+            pack.memory_revision=snapshot.revision;pack.live_memory=snapshot.render(topic);
+            log::info!("narra.memory.prompt story={} project={} before={} revision={} entities={} facts={}",sid,pid,before,snapshot.revision,snapshot.entities.len(),snapshot.facts.len());
+        }
+        Ok(pack)
     }
 
     /// Router handles tier retries; exhausted tiers become `NarrationRunStopped`.
@@ -612,25 +672,6 @@ pub fn story_session_id(story_id: &str, role: &str) -> String {
 /// Tách frame thành batch TUẦN TỰ, mỗi batch KHÔNG vượt qua gap index.
 /// Tránh gộp các frame rời rạc cách xa nhau (khi fill-missing) thành 1 batch,
 /// khiến AI hiểu sai mạch truyện.
-fn contiguous_chunks<'a>(
-    frames: &'a [FrameRef],
-    max_size: usize,
-) -> impl Iterator<Item = &'a [FrameRef]> {
-    let mut chunks = Vec::new();
-    let max_size = max_size.max(1);
-    let mut start = 0;
-    for i in 1..frames.len() {
-        if i - start >= max_size || frames[i].index != frames[i - 1].index + 1 {
-            chunks.push(&frames[start..i]);
-            start = i;
-        }
-    }
-    if start < frames.len() {
-        chunks.push(&frames[start..]);
-    }
-    chunks.into_iter()
-}
-
 fn format_frame_event(frame_index: usize, script: &str, ev: Option<&FrameEvidence>) -> String {
     let snippet: String = ev
         .map(|e| e.visual_event.as_str())
@@ -650,6 +691,11 @@ fn build_frame_result(frame_index: usize, script: &str, ev: Option<&FrameEvidenc
     let empty = FrameEvidence::default();
     let ev = ev.unwrap_or(&empty);
     FrameResult {
+        chapter_id: String::new(),scene_id:String::new(),chapter_number:0,
+        memory_revision: 0,
+        memory_proposals: Vec::new(),
+        location: ev.location.clone(),
+        scene_transition: ev.scene_transition.clone(),
         frame_index,
         narration_text: script.to_string(),
         writer_provider: String::new(),

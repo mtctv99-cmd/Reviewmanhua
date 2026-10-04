@@ -28,6 +28,22 @@ type StoryContextOption = {
   profileCount: number;
 };
 
+type StoryCreationMode = "" | "new" | "existing" | "standalone";
+type ChapterContext = {
+  project_id: string;
+  summary: string;
+  recent_narrations: string[];
+  updated_at: number;
+  last_frame?: number;
+};
+type CreationStoryProfile = {
+  summary?: string;
+  tone?: string;
+  style_guide?: string;
+  narration_notes?: string;
+  project_contexts: ChapterContext[];
+};
+
 type StartScreenProps = {
   onOpenEditor: () => void;
   onOpenDownload: () => void;
@@ -143,7 +159,15 @@ export function StartScreenPage({
   const [showNewDialog, setShowNewDialog] = useState(false);
   const [storyContexts, setStoryContexts] = useState<StoryContextOption[]>([]);
   const [selectedStoryContextId, setSelectedStoryContextId] = useState("");
-  const [showInlineContextCreate, setShowInlineContextCreate] = useState(false);
+  const [storyMode, setStoryMode] = useState<StoryCreationMode>("");
+  const [storyProfile, setStoryProfile] = useState<CreationStoryProfile | null>(null);
+  const [profileStoryId, setProfileStoryId] = useState("");
+  const [profileError, setProfileError] = useState("");
+  const [profileRetry, setProfileRetry] = useState(0);
+  // null means the user has not yet chosen; "" explicitly means no predecessor.
+  const [predecessorId, setPredecessorId] = useState<string | null>(null);
+  const [creationError, setCreationError] = useState("");
+  const [pendingProjectId, setPendingProjectId] = useState<string | null>(null);
   const [newStoryContextName, setNewStoryContextName] = useState("");
   const [showMemoryModal, setShowMemoryModal] = useState(false);
   const [recentLoading, setRecentLoading] = useState(true);
@@ -308,17 +332,18 @@ export function StartScreenPage({
         if (cancelled) {
           return;
         }
+        if (!res.ok) throw new Error(res.error || "Không tải được danh sách truyện.");
         const list = res.data ?? [];
         setStoryContexts(list);
         setSelectedStoryContextId((prev) => {
           if (prev && list.some((x) => x.id === prev)) {
             return prev;
           }
-          return list[0]?.id ?? "";
+          return "";
         });
       } catch {
         if (!cancelled) {
-          showToast.error("Không tải được danh sách story arc.");
+          showToast.error("Không tải được danh sách truyện.");
         }
       }
     })();
@@ -327,54 +352,107 @@ export function StartScreenPage({
     };
   }, [showNewDialog]);
 
+  useEffect(() => {
+    if (!showNewDialog || storyMode !== "existing" || !selectedStoryContextId) return;
+    let cancelled = false;
+    setStoryProfile(null);
+    setProfileStoryId("");
+    setProfileError("");
+    void (async () => {
+      try {
+        const res = await fetchJson<ApiResponse<CreationStoryProfile>>(
+          `/story/stories/${encodeURIComponent(selectedStoryContextId)}/profile`
+        );
+        if (!res.ok || !res.data) throw new Error(res.error || "Hồ sơ truyện không hợp lệ.");
+        if (!cancelled) {
+          setStoryProfile({ ...res.data, project_contexts: res.data.project_contexts ?? [] });
+          setProfileStoryId(selectedStoryContextId);
+        }
+      } catch (reason) {
+        if (!cancelled) setProfileError(reason instanceof Error ? reason.message : "Không tải được hồ sơ truyện.");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [showNewDialog, storyMode, selectedStoryContextId, profileRetry]);
+
+  function changeStoryChoice(mode: StoryCreationMode, id = "") {
+    setStoryMode(mode);
+    setSelectedStoryContextId(id);
+    setPredecessorId(null);
+    setStoryProfile(null);
+    setProfileStoryId("");
+    setProfileError("");
+    setCreationError("");
+  }
+
   async function handleCreate() {
-    if (creatingProject || isOpeningProject) {
-      return;
-    }
+    if (creatingProject || creatingStoryContext || isOpeningProject) return;
     const nameError = validateProjectName(createName);
-    if (nameError) {
-      showToast.error(nameError);
+    const selectedArc = storyContexts.find((c) => c.id === selectedStoryContextId);
+    const choiceError = !storyMode ? "Chọn truyện mới, truyện có sẵn hoặc dự án độc lập."
+      : storyMode !== "standalone" && !selectedArc ? "Chọn hoặc tạo truyện trước khi tạo dự án."
+      : storyMode === "existing" && (profileStoryId !== selectedStoryContextId || !storyProfile || profileError)
+        ? "Cần tải hồ sơ truyện thành công trước khi tạo dự án."
+      : storyMode === "existing" && predecessorId === null ? "Chọn chương tiền nhiệm hoặc không kế thừa."
+      : storyMode === "existing" && predecessorId && !storyProfile?.project_contexts.some(c => c.project_id === predecessorId)
+        ? "Chương tiền nhiệm không thuộc truyện đã chọn." : "";
+    const validationError = nameError || (!createPath.trim() ? "Chọn thư mục lưu." : "") || choiceError;
+    if (validationError) {
+      setCreationError(validationError);
+      showToast.error(validationError);
       return;
     }
-    if (!createPath.trim()) {
-      showToast.error("Chọn thư mục lưu.");
-      return;
-    }
-
     setCreatingProject(true);
-
+    setCreationError("");
+    let createdId = pendingProjectId;
     try {
-      const selectedArc = storyContexts.find((c) => c.id === selectedStoryContextId.trim());
-      await fetchJson<ApiResponse<unknown>>("/projects/create", {
-        method: "POST",
-        body: JSON.stringify({
-          name: createName.trim(),
-          path: createPath.trim(),
-          ...(selectedStoryContextId.trim()
-            ? {
-                story_id: selectedStoryContextId.trim(),
-                story_arc_name: selectedArc?.name ?? selectedStoryContextId.trim(),
-              }
-            : {}),
-        }),
-      });
+      if (!createdId) {
+        const res = await fetchJson<ApiResponse<{ project_id: string }>>("/projects/create", {
+          method: "POST",
+          body: JSON.stringify({
+            name: createName.trim(), path: createPath.trim(),
+            ...(storyMode !== "standalone" && selectedArc
+              ? { story_id: selectedArc.id, story_arc_name: selectedArc.name } : {}),
+          }),
+        });
+        if (!res.ok || !res.data?.project_id) throw new Error(res.error || "Không nhận được ID dự án đã tạo.");
+        createdId = res.data.project_id;
+        setPendingProjectId(createdId);
+      }
+      if (storyMode !== "standalone" && selectedArc) {
+        const res = await fetchJson<ApiResponse<boolean>>(
+          `/story/stories/${encodeURIComponent(selectedArc.id)}/profile`, {
+            method: "PATCH",
+            body: JSON.stringify({ context_project_id: createdId, predecessor_project_id: predecessorId || null }),
+          }
+        );
+        if (!res.ok || res.data !== true) throw new Error(res.error || "Không lưu được liên kết Story Art.");
+      }
       await maximizeDesktopWindow();
       showToast.success("Đã tạo dự án.");
       onOpenEditor();
+      setShowNewDialog(false);
+      setPendingProjectId(null);
+      changeStoryChoice("");
     } catch (reason) {
-      const errorMsg = reason instanceof Error ? reason.message : "Không tạo được dự án.";
-      showToast.error(errorMsg);
+      const detail = reason instanceof Error ? reason.message : "Không tạo được dự án.";
+      const message = createdId
+        ? `Dự án đã tạo (${createdId}) nhưng chưa hoàn tất liên kết/mở dự án. ${detail} Nhấn Thử lại để tiếp tục trên dự án này.`
+        : detail;
+      setCreationError(message);
+      showToast.error(message);
+    } finally {
       setCreatingProject(false);
     }
   }
 
   async function handleCreateStoryContext() {
-    if (creatingStoryContext) {
+    if (creatingStoryContext || creatingProject || pendingProjectId) {
       return;
     }
     const trimmed = newStoryContextName.trim();
     if (!trimmed) {
-      showToast.error("Nhập tên story arc.");
+      showToast.error("Nhập tên truyện.");
       return;
     }
 
@@ -384,6 +462,7 @@ export function StartScreenPage({
         method: "POST",
         body: JSON.stringify({ name: trimmed }),
       });
+      if (!res.ok || !res.data?.id) throw new Error(res.error || "Không tạo được truyện.");
       if (res.data) {
         setStoryContexts((current) => {
           if (current.some((c) => c.id === res.data!.id)) {
@@ -394,10 +473,10 @@ export function StartScreenPage({
         setSelectedStoryContextId(res.data.id);
       }
       setNewStoryContextName("");
-      setShowInlineContextCreate(false);
-      showToast.success("Đã thêm story arc.");
+      setPredecessorId("");
+      showToast.success("Đã thêm truyện.");
     } catch (reason) {
-      showToast.error(reason instanceof Error ? reason.message : "Không tạo được story arc.");
+      showToast.error(reason instanceof Error ? reason.message : "Không tạo được truyện.");
     } finally {
       setCreatingStoryContext(false);
     }
@@ -627,7 +706,7 @@ export function StartScreenPage({
 
         <Modal
           open={showNewDialog}
-          onClose={() => setShowNewDialog(false)}
+          onClose={() => { if (!creatingProject && !creatingStoryContext && !pendingProjectId) setShowNewDialog(false); }}
           panelClassName="modern-popup"
           ariaLabelledBy="new-project-title"
         >
@@ -636,6 +715,7 @@ export function StartScreenPage({
             <button
               type="button"
               className="close-btn modal-close"
+              disabled={creatingProject || creatingStoryContext || !!pendingProjectId}
               onClick={() => setShowNewDialog(false)}
               aria-label="Đóng"
             >
@@ -644,6 +724,7 @@ export function StartScreenPage({
           </div>
 
           <div className="modal-body">
+            <fieldset disabled={creatingProject || creatingStoryContext || !!pendingProjectId} style={{ border: 0, padding: 0, margin: 0, minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
             <Input
               label="Tên dự án"
               placeholder="Nhập tên dự án…"
@@ -669,71 +750,73 @@ export function StartScreenPage({
               </Button>
             </div>
 
-            <div className="input-with-action context-picker-row">
-              <div className="ui-field-span">
-                <label htmlFor="project-story-context" className="input-label">
-                  Story arc
-                </label>
-                <select
-                  id="project-story-context"
-                  className="modern-select"
-                  value={selectedStoryContextId}
-                  onChange={(event) => setSelectedStoryContextId(event.target.value)}
-                >
-                  <option value="">Chọn story arc có sẵn…</option>
-                  {storyContexts.map((context) => (
-                    <option key={context.id} value={context.id}>
-                      {context.name}
-                      {context.profileCount > 0 ? ` (${context.profileCount} hồ sơ)` : ""}
-                    </option>
-                  ))}
-                </select>
-                <span className="input-hint">
-                  Dự án sẽ dùng story arc này từ giờ trở đi.
-                </span>
-              </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                className="ui-inline-action"
-                onClick={() => {
-                  setShowInlineContextCreate((current) => !current);
-                }}
-              >
-                Mới
-              </Button>
+            <div className="ui-field-span">
+              <label htmlFor="project-story-mode" className="input-label">Story Art</label>
+              <select id="project-story-mode" className="modern-select" value={storyMode}
+                onChange={event => changeStoryChoice(event.target.value as StoryCreationMode)}>
+                <option value="">Chọn cách dùng truyện…</option>
+                <option value="new">Truyện mới</option>
+                <option value="existing">Truyện có sẵn</option>
+                <option value="standalone">Dự án độc lập</option>
+              </select>
             </div>
-
-            {showInlineContextCreate && (
-              <div className="context-inline-create">
-                <div className="input-with-action">
-                  <Input
-                    label="Tên story arc mới"
-                    id="new-story-context-name"
-                    placeholder="Ví dụ: Tên bộ truyện"
-                    value={newStoryContextName}
-                    onChange={(event) => setNewStoryContextName(event.target.value)}
-                  />
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    className="ui-inline-action"
-                    loading={creatingStoryContext}
-                    onClick={() => void handleCreateStoryContext()}
-                  >
-                    Thêm
-                  </Button>
-                </div>
+            {storyMode === "standalone" && <p className="input-hint">Dự án độc lập, không dùng bộ nhớ truyện.</p>}
+            {storyMode === "new" && (selectedStoryContextId
+              ? <p className="input-hint">Truyện mới: {storyContexts.find(c => c.id === selectedStoryContextId)?.name}. Chưa có bộ nhớ chương.</p>
+              : <div className="input-with-action">
+                  <Input label="Tên truyện mới" id="new-story-context-name" value={newStoryContextName}
+                    onChange={event => setNewStoryContextName(event.target.value)} />
+                  <Button variant="secondary" size="sm" className="ui-inline-action" loading={creatingStoryContext}
+                    onClick={() => void handleCreateStoryContext()}>Thêm truyện</Button>
+                </div>)}
+            {storyMode === "existing" && <>
+              <div className="ui-field-span">
+                <label htmlFor="project-story-context" className="input-label">Truyện có sẵn</label>
+                <select id="project-story-context" className="modern-select" value={selectedStoryContextId}
+                  onChange={event => changeStoryChoice("existing", event.target.value)}>
+                  <option value="">Chọn truyện…</option>
+                  {storyContexts.map(context => <option key={context.id} value={context.id}>{context.name}</option>)}
+                </select>
               </div>
-            )}
+              {selectedStoryContextId && !storyProfile && !profileError && <p role="status" className="input-hint">Đang tải bộ nhớ truyện…</p>}
+              {profileError && <div role="alert"><p>{profileError}</p>
+                <Button variant="secondary" size="sm" onClick={() => setProfileRetry(value => value + 1)}>Tải lại hồ sơ</Button>
+              </div>}
+              {storyProfile && profileStoryId === selectedStoryContextId && <>
+                <p className="input-hint">Hồ sơ: {[storyProfile.summary, storyProfile.tone, storyProfile.style_guide, storyProfile.narration_notes].filter(value => value?.trim()).length}/4 mục
+                  (tóm tắt, giọng kể, phong cách, ghi chú). Đã lưu {storyProfile.project_contexts.length} chương.</p>
+                <div className="ui-field-span">
+                  <label htmlFor="project-predecessor" className="input-label">Chương tiền nhiệm</label>
+                  <select id="project-predecessor" className="modern-select" value={predecessorId ?? "__choose__"}
+                    onChange={event => setPredecessorId(event.target.value === "__choose__" ? null : event.target.value)}>
+                    <option value="__choose__">Chọn chương hoặc không kế thừa…</option>
+                    <option value="">Không kế thừa chương trước</option>
+                    {storyProfile.project_contexts.map(context => <option key={context.project_id} value={context.project_id}>
+                      {recentProjects.find(project => project.id === context.project_id)?.name || context.project_id}
+                    </option>)}
+                  </select>
+                </div>
+                {(() => {
+                  const latest = [...storyProfile.project_contexts].sort((a, b) => b.updated_at - a.updated_at)[0];
+                  const context = predecessorId ? storyProfile.project_contexts.find(c => c.project_id === predecessorId) : latest;
+                  return context ? <div className="input-hint">
+                    <p>{predecessorId ? "Chương đã chọn" : "Chương cập nhật gần nhất"}: {recentProjects.find(p => p.id === context.project_id)?.name || context.project_id}</p>
+                    <p style={{ maxHeight: 96, overflowY: "auto", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{context.summary?.trim() || "Chưa có tóm tắt chương."}</p>
+                    {typeof context.last_frame === "number" && context.last_frame >= 0 && <p>Đã lưu đến khung {context.last_frame + 1}.</p>}
+                  </div> : <p className="input-hint">Chưa có bộ nhớ chương. Chọn không kế thừa để bắt đầu.</p>;
+                })()}
+              </>}
+            </>}
+            </fieldset>
+            {creationError && <p role="alert">{creationError}</p>}
           </div>
 
           <div className="modal-footer">
-            <Button variant="ghost" onClick={() => setShowNewDialog(false)} disabled={creatingProject}>
+            <Button variant="ghost" onClick={() => setShowNewDialog(false)} disabled={creatingProject || creatingStoryContext || !!pendingProjectId}>
               Hủy
             </Button>
-            <Button variant="primary" loading={creatingProject} onClick={() => void handleCreate()}>
-              Tạo
+            <Button variant="primary" loading={creatingProject} disabled={creatingStoryContext} onClick={() => void handleCreate()}>
+              {pendingProjectId ? "Thử lại" : "Tạo"}
             </Button>
           </div>
         </Modal>

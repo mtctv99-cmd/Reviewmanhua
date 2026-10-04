@@ -17,6 +17,7 @@ pub mod settings;
 pub mod static_frame;
 pub mod story_brain;
 pub mod story_db;
+pub mod story_memory;
 pub mod system;
 pub mod tts;
 pub mod watermark_service;
@@ -510,8 +511,14 @@ async fn update_character(state: State<'_, AppState>, char_id: String, name: Str
 }
 
 #[tauri::command]
-async fn delete_character(state: State<'_, AppState>, char_id: String) -> Result<(), String> {
-    state.story_db.delete_character(&char_id).map_err(|e| e.to_string())
+async fn patch_story_character(state: State<'_, AppState>, story_id: String, char_id: String, body: serde_json::Value) -> Result<(), String> {
+    state.story_db.patch_story_character(&story_id, &char_id, &body).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_character(state: State<'_, AppState>, char_id: String, story_id: Option<String>) -> Result<(), String> {
+    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), None).map_err(|e| e.to_string())?;
+    state.story_db.delete_story_character(&id, &char_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -525,8 +532,9 @@ async fn create_lore_doc(state: State<'_, AppState>, story_id: String, doc_type:
 }
 
 #[tauri::command]
-async fn delete_lore_doc(state: State<'_, AppState>, doc_id: String) -> Result<(), String> {
-    state.story_db.delete_lore_doc(&doc_id).map_err(|e| e.to_string())
+async fn delete_lore_doc(state: State<'_, AppState>, doc_id: String, story_id: Option<String>) -> Result<(), String> {
+    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), None).map_err(|e| e.to_string())?;
+    state.story_db.delete_story_lore_doc(&id, &doc_id).map_err(|e| e.to_string())
 }
 
 // ============================================================
@@ -534,26 +542,46 @@ async fn delete_lore_doc(state: State<'_, AppState>, doc_id: String) -> Result<(
 // ============================================================
 
 #[tauri::command]
-async fn list_memories(state: State<'_, AppState>) -> Result<Vec<MemoryNote>, String> {
-    state.story_db.list_memories().map_err(|e| e.to_string())
+async fn get_story_memory_state(state: State<'_, AppState>, story_id: String, project_id: Option<String>, before_frame: Option<usize>) -> Result<crate::story_memory::StoryMemorySnapshot, String> {
+    state.story_db.story_memory_snapshot(&story_id, project_id.as_deref(), before_frame).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn add_memory(state: State<'_, AppState>, content: String, category: String, tags: Vec<String>) -> Result<MemoryNote, String> {
-    state.story_db.add_memory(&content, &category, &tags).map_err(|e| e.to_string())
+async fn review_story_memory(state: State<'_, AppState>, story_id: String, body: serde_json::Value) -> Result<(), String> {
+    state.story_db.review_story_memory(&story_id, &body).map_err(|e| e.to_string())?;
+    state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": story_id}));
+    Ok(())
 }
 
 #[tauri::command]
-async fn update_memory(state: State<'_, AppState>, mem_id: String, content: String, category: String, tags: Vec<String>) -> Result<(), String> {
-    state.story_db.update_memory(&mem_id, &content, &category, &tags).map_err(|e| e.to_string())
+async fn list_memories(state: State<'_, AppState>, story_id: Option<String>, project_id: Option<String>) -> Result<Vec<MemoryNote>, String> {
+    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), project_id.as_deref()).map_err(|e| e.to_string())?;
+    state.story_db.list_story_memories(&id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn delete_memory(state: State<'_, AppState>, mem_id: String) -> Result<(), String> {
-    state.story_db.delete_memory(&mem_id).map_err(|e| e.to_string())
+async fn add_memory(state: State<'_, AppState>, content: String, category: String, tags: Vec<String>, story_id: Option<String>, project_id: Option<String>) -> Result<MemoryNote, String> {
+    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), project_id.as_deref()).map_err(|e| e.to_string())?;
+    let note = state.story_db.add_story_memory(&id, &content, &category, &tags).map_err(|e| e.to_string())?;
+    state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": id}));
+    Ok(note)
 }
 
+#[tauri::command]
+async fn update_memory(state: State<'_, AppState>, mem_id: String, content: String, category: String, tags: Vec<String>, story_id: Option<String>, project_id: Option<String>) -> Result<(), String> {
+    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), project_id.as_deref()).map_err(|e| e.to_string())?;
+    state.story_db.update_story_memory(&id, &mem_id, &content, &category, &tags).map_err(|e| e.to_string())?;
+    state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": id}));
+    Ok(())
+}
 
+#[tauri::command]
+async fn delete_memory(state: State<'_, AppState>, mem_id: String, story_id: Option<String>, project_id: Option<String>) -> Result<(), String> {
+    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), project_id.as_deref()).map_err(|e| e.to_string())?;
+    state.story_db.delete_story_memory(&id, &mem_id).map_err(|e| e.to_string())?;
+    state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": id}));
+    Ok(())
+}
 
 #[tauri::command]
 async fn open_in_explorer(path: String) -> Result<(), String> {
@@ -725,8 +753,11 @@ async fn open_merge_tool_window(app_handle: tauri::AppHandle) -> Result<(), Stri
 }
 
 #[tauri::command]
-async fn clear_memories(state: State<'_, AppState>) -> Result<(), String> {
-    state.story_db.clear_memories().map_err(|e| e.to_string())
+async fn clear_memories(state: State<'_, AppState>, story_id: Option<String>, project_id: Option<String>) -> Result<usize, String> {
+    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), project_id.as_deref()).map_err(|e| e.to_string())?;
+    let count = state.story_db.clear_story_memories(&id).map_err(|e| e.to_string())?;
+    state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": id}));
+    Ok(count)
 }
 
 
@@ -899,10 +930,13 @@ pub fn run() {
             list_characters,
             create_character,
             update_character,
+            patch_story_character,
             delete_character,
             list_lore_docs,
             create_lore_doc,
             delete_lore_doc,
+            get_story_memory_state,
+            review_story_memory,
             list_memories,
             add_memory,
             update_memory,

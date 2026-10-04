@@ -386,6 +386,9 @@ impl JobManager {
                 v2_config.clone(),
                 providers,
             ).with_story_store(self.story_db.clone(), project.story_id.as_deref(), &project.project_id)
+                .with_event_hub(self.event_hub.clone())
+                .with_source_evidence(project.chapters.iter().flat_map(|c|c.scenes.iter()).filter_map(|s|s.pipeline_state.as_ref()?.narration.as_ref().and_then(|n|serde_json::from_value(n.evidence.clone()).ok())).collect())
+                .with_source_identity(project.chapters.iter().flat_map(|c|c.scenes.iter().map(move|s|(c.id.clone(),s.id.clone(),c.chapter_number as usize))).enumerate().collect())
                 .with_source_narrations(source_narrations)
                 .with_source_images(chapter.scenes.iter().map(|s|s.image_path.clone()).collect());
 
@@ -965,6 +968,9 @@ impl JobManager {
                     v2_config,
                     providers,
                 ).with_story_store(story_db.clone(), linked_story_id.as_deref(), &context_project_id)
+                    .with_event_hub(event_hub.clone())
+                    .with_source_evidence(expected_project.chapters.iter().flat_map(|c|c.scenes.iter()).filter_map(|s|s.pipeline_state.as_ref()?.narration.as_ref().and_then(|n|serde_json::from_value(n.evidence.clone()).ok())).collect())
+                    .with_source_identity(expected_project.chapters.iter().flat_map(|c|c.scenes.iter().map(move|s|(c.id.clone(),s.id.clone(),c.chapter_number as usize))).enumerate().collect())
                     .with_source_narrations(scenes_init.iter().enumerate().filter(|(_,s)| !s.narration_text.trim().is_empty()).map(|(i,s)| (i,s.narration_text.clone())).collect())
                     .with_source_images(scenes.iter().map(|s|s.image_path.clone()).collect());
 

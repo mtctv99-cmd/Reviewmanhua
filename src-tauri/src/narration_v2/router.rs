@@ -292,6 +292,19 @@ where
             });
             if let (Some(t), Some(session)) = (tracker, effective_session.as_deref()) {
                 t.session_result(session, result.is_ok())?;
+                // Every request carries the current authoritative snapshot. This
+                // also bootstraps a fallback/new/expired upstream conversation.
+                if result.is_ok() {
+                    if let Some((db,_,_))=&t.story_sessions {
+                        let serialized=messages.iter().flat_map(|m| match &m.content {
+                            super::ai_call::MessageContent::Text(t)=>vec![t.as_str()],
+                            super::ai_call::MessageContent::Parts(parts)=>parts.iter().filter_map(|p|match p {super::ai_call::ContentPart::Text(t)=>Some(t.as_str()),_=>None}).collect(),
+                        }).collect::<Vec<_>>().join("\n");
+                        if let Some(capture)=regex::Regex::new(r"revision=(\d+)")?.captures(&serialized) {
+                            if let Ok(revision)=capture[1].parse::<u64>() {db.mark_session_memory_revision(session,revision)?;}
+                        }
+                    }
+                }
             }
             match result {
                 Ok(content) => {

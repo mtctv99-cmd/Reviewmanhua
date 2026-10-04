@@ -41,6 +41,8 @@ pub fn format_character_bible(chars: &[CharacterMemory]) -> String {
 /// Gói bối cảnh KHÓA THEO story_id — mọi call AI chỉ được nạp đúng bộ truyện hiện tại.
 #[derive(Debug, Clone, Default)]
 pub struct ContextPack {
+    pub live_memory: String,
+    pub memory_revision: u64,
     pub story_id: String,
     pub chapter_index: usize,
     pub story_summary: String,

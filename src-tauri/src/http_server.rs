@@ -8,7 +8,7 @@ use crate::system::SystemProbe;
 use crate::story_brain::StoryBrainService;
 use crate::story_db::{CharacterProfile, LoreDoc, MemoryNote, StoryDb, StoryProfile, StorySummary};
 use axum::{
-    extract::{Path as AxPath, Request, State},
+    extract::{Path as AxPath, Query, Request, State},
     http::{header, HeaderName, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{
@@ -188,6 +188,7 @@ pub async fn start_http_server(state: Arc<HttpState>, port: u16) {
         .route("/projects/current/frames/{index}", get(get_single_frame).patch(update_frame))
         .route("/projects/current/frames/{index}/delete", post(delete_frame))
         .route("/story/stories", get(list_stories).post(create_story))
+        .route("/story/stories/{id}/memory-state", get(get_story_memory_state).patch(review_story_memory))
         .route("/story/stories/{id}/profile", get(get_story_profile).patch(update_story_profile))
         .route("/story/stories/{id}/characters", get(list_characters).post(create_character))
         .route("/story/stories/{id}/characters/{cid}", patch(update_character).delete(delete_character))
@@ -196,8 +197,8 @@ pub async fn start_http_server(state: Arc<HttpState>, port: u16) {
         .route("/story/stories/{id}", delete(delete_story))
         .route("/memory/list", get(list_memories))
         .route("/memory/add", post(add_memory))
-        .route("/memory/update", post(update_memory))
-        .route("/memory/delete", post(delete_memory))
+        .route("/memory/update", post(update_memory).patch(update_memory))
+        .route("/memory/delete", post(delete_memory).delete(delete_memory))
         .route("/memory/clear", post(clear_memories))
         .route("/jobs/{id}", get(get_job_status))
         .route("/pipeline/run-batch", post(run_pipeline_batch))
@@ -870,22 +871,15 @@ async fn create_character(State(state): State<Arc<HttpState>>, AxPath(story_id):
     }
 }
 
-async fn update_character(State(state): State<Arc<HttpState>>, AxPath((_story_id, cid)): AxPath<(String, String)>, Json(body): Json<Value>) -> Json<ApiResponse<bool>> {
-    let name = body["canonical_name"].as_str().unwrap_or("");
-    let gender = body["gender"].as_str().unwrap_or("unknown");
-    let role = body["role"].as_str().unwrap_or("secondary");
-    let appearance = body["appearance"].as_str().unwrap_or("");
-    let speech_style = body["speech_style"].as_str().unwrap_or("");
-    let description = body["description"].as_str().unwrap_or("");
-
-    match state.story_db.update_character(&cid, name, gender, role, appearance, speech_style, description) {
+async fn update_character(State(state): State<Arc<HttpState>>, AxPath((story_id, cid)): AxPath<(String, String)>, Json(body): Json<Value>) -> Json<ApiResponse<bool>> {
+    match state.story_db.patch_story_character(&story_id, &cid, &body) {
         Ok(_) => Json(ApiResponse::success(true)),
         Err(e) => Json(ApiResponse::error(&e.to_string())),
     }
 }
 
-async fn delete_character(State(state): State<Arc<HttpState>>, AxPath((_story_id, cid)): AxPath<(String, String)>) -> Json<ApiResponse<bool>> {
-    match state.story_db.delete_character(&cid) {
+async fn delete_character(State(state): State<Arc<HttpState>>, AxPath((story_id, cid)): AxPath<(String, String)>) -> Json<ApiResponse<bool>> {
+    match state.story_db.delete_story_character(&story_id, &cid) {
         Ok(_) => Json(ApiResponse::success(true)),
         Err(e) => Json(ApiResponse::error(&e.to_string())),
     }
@@ -918,55 +912,173 @@ async fn create_lore_doc(State(state): State<Arc<HttpState>>, AxPath(story_id): 
     }
 }
 
-async fn delete_lore_doc(State(state): State<Arc<HttpState>>, AxPath((_story_id, doc_id)): AxPath<(String, String)>) -> Json<ApiResponse<bool>> {
-    match state.story_db.delete_lore_doc(&doc_id) {
+async fn delete_lore_doc(State(state): State<Arc<HttpState>>, AxPath((story_id, doc_id)): AxPath<(String, String)>) -> Json<ApiResponse<bool>> {
+    match state.story_db.delete_story_lore_doc(&story_id, &doc_id) {
         Ok(_) => Json(ApiResponse::success(true)),
         Err(e) => Json(ApiResponse::error(&e.to_string())),
     }
 }
 
-async fn list_memories(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<Vec<MemoryNote>>> {
-    match state.story_db.list_memories() {
-        Ok(mem) => Json(ApiResponse::success(mem)),
+/// IPC and HTTP share the same scope resolution. An explicit project must be open;
+/// never guess a story from list order or silently fall back for another project.
+pub(crate) fn resolve_memory_story(project_manager: &ProjectManager, db: &StoryDb, story_id: Option<&str>, project_id: Option<&str>) -> anyhow::Result<String> {
+    let current = project_manager.get_current_project();
+    if let Some(project_id) = project_id {
+        let project = current.as_ref().filter(|p| p.project_id == project_id)
+            .ok_or_else(|| anyhow::anyhow!("Dự án được chọn chưa mở; hãy mở dự án trước khi sửa bộ nhớ"))?;
+        let linked = project.story_id.as_deref().filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Dự án chưa gắn truyện"))?;
+        anyhow::ensure!(story_id.is_none_or(|s| s == linked), "Truyện không khớp với dự án");
+        db.get_story_profile(linked)?;
+        return Ok(linked.to_string());
+    }
+    let resolved = story_id.or_else(|| current.as_ref().and_then(|p| p.story_id.as_deref()))
+        .filter(|s| !s.trim().is_empty()).ok_or_else(|| anyhow::anyhow!("Chưa chọn truyện hoặc dự án chưa gắn truyện"))?;
+    db.get_story_profile(resolved)?;
+    Ok(resolved.to_string())
+}
+
+async fn get_story_memory_state(State(state): State<Arc<HttpState>>, AxPath(story_id): AxPath<String>, Query(query): Query<std::collections::HashMap<String, String>>) -> Json<ApiResponse<crate::story_memory::StoryMemorySnapshot>> {
+    let result = (|| -> anyhow::Result<_> {
+        let before_frame = query.get("before_frame").map(|v| v.parse::<usize>()).transpose()?;
+        state.story_db.story_memory_snapshot(&story_id, query.get("project_id").map(String::as_str), before_frame)
+    })();
+    match result { Ok(snapshot) => Json(ApiResponse::success(snapshot)), Err(e) => Json(ApiResponse::error(&e.to_string())) }
+}
+
+async fn review_story_memory(State(state): State<Arc<HttpState>>, AxPath(story_id): AxPath<String>, Json(body): Json<Value>) -> Json<ApiResponse<bool>> {
+    match state.story_db.review_story_memory(&story_id, &body) {
+        Ok(()) => {
+            state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": story_id}));
+            Json(ApiResponse::success(true))
+        }
         Err(e) => Json(ApiResponse::error(&e.to_string())),
     }
+}
+
+async fn list_memories(State(state): State<Arc<HttpState>>, Query(query): Query<std::collections::HashMap<String, String>>) -> Json<ApiResponse<Vec<MemoryNote>>> {
+    let result = resolve_memory_story(&state.project_manager, &state.story_db, query.get("story_id").map(String::as_str), query.get("project_id").map(String::as_str))
+        .and_then(|id| state.story_db.list_story_memories(&id));
+    match result { Ok(mem) => Json(ApiResponse::success(mem)), Err(e) => Json(ApiResponse::error(&e.to_string())) }
 }
 
 async fn add_memory(State(state): State<Arc<HttpState>>, Json(body): Json<Value>) -> Json<ApiResponse<MemoryNote>> {
-    let content = body["content"].as_str().unwrap_or("");
-    let category = body["category"].as_str().unwrap_or("general");
-    let tags: Vec<String> = body["tags"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-
-    match state.story_db.add_memory(content, category, &tags) {
-        Ok(m) => Json(ApiResponse::success(m)),
-        Err(e) => Json(ApiResponse::error(&e.to_string())),
-    }
+    let result = (|| -> anyhow::Result<_> {
+        let story_id = resolve_memory_story(&state.project_manager, &state.story_db, body["story_id"].as_str(), body["project_id"].as_str())?;
+        let content = body["content"].as_str().unwrap_or("");
+        let tags: Vec<String> = serde_json::from_value(body.get("tags").cloned().unwrap_or(serde_json::json!([])))?;
+        let note = state.story_db.add_story_memory(&story_id, content, body["category"].as_str().unwrap_or("general"), &tags)?;
+        state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": story_id}));
+        Ok(note)
+    })();
+    match result { Ok(note) => Json(ApiResponse::success(note)), Err(e) => Json(ApiResponse::error(&e.to_string())) }
 }
 
 async fn update_memory(State(state): State<Arc<HttpState>>, Json(body): Json<Value>) -> Json<ApiResponse<bool>> {
-    let id = body["id"].as_str().unwrap_or("");
-    let content = body["content"].as_str().unwrap_or("");
-    let category = body["category"].as_str().unwrap_or("general");
-    let tags: Vec<String> = body["tags"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-
-    match state.story_db.update_memory(id, content, category, &tags) {
-        Ok(_) => Json(ApiResponse::success(true)),
-        Err(e) => Json(ApiResponse::error(&e.to_string())),
-    }
+    let result = (|| -> anyhow::Result<_> {
+        let story_id = resolve_memory_story(&state.project_manager, &state.story_db, body["story_id"].as_str(), body["project_id"].as_str())?;
+        let tags: Vec<String> = serde_json::from_value(body.get("tags").cloned().unwrap_or(serde_json::json!([])))?;
+        state.story_db.update_story_memory(&story_id, body["id"].as_str().unwrap_or(""), body["content"].as_str().unwrap_or(""), body["category"].as_str().unwrap_or("general"), &tags)?;
+        state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": story_id}));
+        Ok(true)
+    })();
+    match result { Ok(ok) => Json(ApiResponse::success(ok)), Err(e) => Json(ApiResponse::error(&e.to_string())) }
 }
 
 async fn delete_memory(State(state): State<Arc<HttpState>>, Json(body): Json<Value>) -> Json<ApiResponse<bool>> {
-    let id = body["id"].as_str().unwrap_or("");
-    match state.story_db.delete_memory(id) {
-        Ok(_) => Json(ApiResponse::success(true)),
-        Err(e) => Json(ApiResponse::error(&e.to_string())),
-    }
+    let result = (|| -> anyhow::Result<_> {
+        let story_id = resolve_memory_story(&state.project_manager, &state.story_db, body["story_id"].as_str(), body["project_id"].as_str())?;
+        state.story_db.delete_story_memory(&story_id, body["id"].as_str().unwrap_or(""))?;
+        state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": story_id}));
+        Ok(true)
+    })();
+    match result { Ok(ok) => Json(ApiResponse::success(ok)), Err(e) => Json(ApiResponse::error(&e.to_string())) }
 }
 
-async fn clear_memories(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<bool>> {
-    match state.story_db.clear_memories() {
-        Ok(_) => Json(ApiResponse::success(true)),
-        Err(e) => Json(ApiResponse::error(&e.to_string())),
+async fn clear_memories(State(state): State<Arc<HttpState>>, Json(body): Json<Value>) -> Json<ApiResponse<usize>> {
+    let result = (|| -> anyhow::Result<_> {
+        let story_id = resolve_memory_story(&state.project_manager, &state.story_db, body["story_id"].as_str(), body["project_id"].as_str())?;
+        let count = state.story_db.clear_story_memories(&story_id)?;
+        state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": story_id}));
+        Ok(count)
+    })();
+    match result { Ok(count) => Json(ApiResponse::success(count)), Err(e) => Json(ApiResponse::error(&e.to_string())) }
+}
+
+#[cfg(test)]
+mod story_memory_contract_tests {
+    use super::*;
+
+    fn fixture() -> (Arc<HttpState>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mk-memory-http-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings_manager = Arc::new(SettingsManager::new(&dir).unwrap());
+        let project_manager = Arc::new(ProjectManager::new(settings_manager.clone()));
+        let story_brain = Arc::new(StoryBrainService::new());
+        let event_hub = Arc::new(EventHub::new(16));
+        let story_db = Arc::new(StoryDb::new(std::path::Path::new(":memory:")).unwrap());
+        let job_manager = Arc::new(crate::jobs::JobManager::new(
+            Arc::new(crate::render_engine::RenderEngine::new()), Arc::new(crate::tts::TtsService::new()),
+            story_brain.clone(), settings_manager.clone(), project_manager.clone(), event_hub.clone(),
+        ));
+        (Arc::new(HttpState { settings_manager, project_manager, story_brain, story_db, event_hub,
+            image_service: Arc::new(ImageWorkflowService::new()), job_manager, api_token: Arc::new("test".into()),
+            scraper_tasks: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+        }), dir)
+    }
+
+    #[tokio::test]
+    async fn http_manual_facts_contract_is_scoped_and_emits_updates() {
+        let (state, dir) = fixture();
+        let a = state.story_db.create_story("A").unwrap();
+        let b = state.story_db.create_story("B").unwrap();
+        let mut events = state.event_hub.subscribe();
+        let legacy = state.story_db.add_memory("unassigned", "general", &[]).unwrap();
+        let Json(empty) = list_memories(State(state.clone()), Query(Default::default())).await;
+        assert!(!empty.ok);
+        let Json(bad) = add_memory(State(state.clone()), Json(serde_json::json!({"story_id":a.id,"memory_text":"wrong contract"}))).await;
+        assert!(!bad.ok);
+        let Json(added) = add_memory(State(state.clone()), Json(serde_json::json!({"story_id":a.id,"content":"fact","category":"canon","tags":["tag"]}))).await;
+        assert!(added.ok);
+        let note = added.data.unwrap();
+        assert_eq!(note.story_id.as_deref(), Some(a.id.as_str()));
+        assert_eq!(events.try_recv().unwrap().event, "story-memory.updated");
+        let Json(wrong) = update_memory(State(state.clone()), Json(serde_json::json!({"story_id":b.id,"id":note.id,"content":"wrong"}))).await;
+        assert!(!wrong.ok);
+        let Json(updated) = update_memory(State(state.clone()), Json(serde_json::json!({"story_id":a.id,"id":note.id,"content":"edited","category":"canon","tags":["tag"]}))).await;
+        assert!(updated.ok);
+        let Json(list) = list_memories(State(state.clone()), Query(std::collections::HashMap::from([("story_id".into(),a.id.clone())]))).await;
+        assert_eq!(list.data.unwrap()[0].content,"edited");
+        let Json(wrong_delete) = delete_memory(State(state.clone()), Json(serde_json::json!({"story_id":b.id,"id":note.id}))).await;
+        assert!(!wrong_delete.ok);
+        let Json(cleared) = clear_memories(State(state.clone()), Json(serde_json::json!({"story_id":a.id}))).await;
+        assert_eq!(cleared.data, Some(1));
+        assert!(state.story_db.list_memories().unwrap().iter().any(|m| m.id == legacy.id));
+        let Json(missing) = delete_memory(State(state.clone()), Json(serde_json::json!({"story_id":a.id,"id":note.id}))).await;
+        assert!(!missing.ok);
+        state.project_manager.new_project("P",Some(b.id.clone()),None);
+        assert_eq!(resolve_memory_story(&state.project_manager,&state.story_db,None,None).unwrap(),b.id);
+        assert!(resolve_memory_story(&state.project_manager,&state.story_db,None,Some("unopened")).is_err());
+        let project = state.project_manager.get_current_project().unwrap();
+        assert!(resolve_memory_story(&state.project_manager,&state.story_db,Some(&a.id),Some(&project.project_id)).is_err());
+        let Json(snapshot) = get_story_memory_state(State(state.clone()), AxPath(b.id.clone()), Query(Default::default())).await;
+        assert!(snapshot.ok);
+        assert_eq!(snapshot.data.unwrap().story_id,b.id);
+        let character = state.story_db.create_character(&b.id,"Old","unknown","secondary","blue coat","","").unwrap();
+        let Json(reviewed) = review_story_memory(State(state.clone()), AxPath(b.id.clone()), Json(serde_json::json!({"kind":"entity","key":character.id,"value":"Confirmed"}))).await;
+        assert!(reviewed.ok);
+        let reviewed_snapshot = state.story_db.story_memory_snapshot(&b.id,None,None).unwrap();
+        assert!(reviewed_snapshot.entities.iter().any(|e| e.id == character.id && e.name == "Confirmed" && e.user_locked));
+        let lore = state.story_db.create_lore_doc(&b.id,"fact","title","text",&[],0).unwrap();
+        let Json(wrong_character) = delete_character(State(state.clone()),AxPath((a.id.clone(),character.id.clone()))).await;
+        assert!(!wrong_character.ok);
+        let Json(deleted_character) = delete_character(State(state.clone()),AxPath((b.id.clone(),character.id))).await;
+        assert!(deleted_character.ok);
+        let Json(deleted_lore) = delete_lore_doc(State(state.clone()),AxPath((b.id.clone(),lore.id))).await;
+        assert!(deleted_lore.ok);
+        assert!(state.story_db.get_story_profile(&b.id).is_ok());
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

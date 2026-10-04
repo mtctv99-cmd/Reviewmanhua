@@ -31,7 +31,9 @@ Giọng mặc định: kể tự nhiên, rõ diễn biến, có hình ảnh vừ
 - Giữ cách gọi xuyên các frame khi có bằng chứng cùng nhân vật; không lấy tên từ recent để gán cho một người chỉ trông tương tự. Khi đổi cảnh hoặc nhiều người cùng giới, nhắc lại tên/vai trò để đại từ không gây nhầm.
 Ví dụ cách dẫn (không sao chép vào truyện khác): chắc danh tính -> Vương Đồng Đồng vẫn tưởng Dịch Hòa đang diễn; chỉ rõ vai trò -> Nữ sinh đứng cạnh Dịch Hòa vẫn tưởng cậu đang diễn; chưa rõ người nói -> Có tiếng chất vấn. Bình luận nhẹ hợp cảnh -> Đến đây thì khó mà bảo là diễn được nữa; không thêm bình luận nếu nó lặp thoại hoặc tiết lộ frame sau.
 
-Trả JSON duy nhất: {{"scripts":[{{"frame_index":<int>,"tts_script":"...","speaker":"<speaker_id hoặc narrator>"}}]}}. Đủ mọi frame theo thứ tự đầu vào."#;
+Cấp độ, số lượng, vị trí hoặc tình trạng đang thay đổi dùng kind=state với key ổn định theo tên nhân vật + thuộc tính. Không coi mỗi mốc mới là mâu thuẫn của một fact bất biến. Tiếng "Phù" không tự chứng minh có gió: chỉ mô tả nguồn âm thanh khi facts xác nhận; nếu chưa rõ, giữ text âm thanh mà không bịa nguồn.
+Trả JSON duy nhất: {{"scripts":[{{"frame_index":<int>,"tts_script":"...","speaker":"<speaker_id hoặc narrator>"}}],"memory_updates":[]}}. Đủ mọi frame theo thứ tự đầu vào.
+memory_updates chứa cập nhật mới có bằng chứng: kind (reference|glossary|thread|state|fact|relation|goal), key, value, source_frame, source_quote, confidence. key ghi rõ chủ thể/thuộc tính. value phải chép nguyên một đoạn liên tục trong visual_event hoặc translated_vi của frame đầu vào; source_quote chép nguyên OCR hoặc đoạn Việt hóa chứng minh value. Không lấy lời bình, lời dẫn hoặc suy diễn trong script làm kiến thức. Với glossary, key là thuật ngữ gốc và value là cách Việt hóa đã có trong OCR; không tạo thêm bản dịch. Ví dụ facts chứa "Cao Dương rời khỏi sân trường" thì state có key="Cao Dương: hành động", value="rời khỏi sân trường", source_quote="Cao Dương rời khỏi sân trường". Khi chỉ có lời tự xưng, ghi rõ lời tự xưng ở key. Không có điều mới thì trả []."#;
 
 /// Call 2 — viết script cho CẢ batch trong một request.
 pub struct BatchNarrator {
@@ -58,9 +60,9 @@ impl BatchNarrator {
         previous_events: &[String],
         session_id: &str,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
-    ) -> Result<(HashMap<usize, String>, String)> {
+    ) -> Result<(HashMap<usize, String>, String, Vec<crate::story_memory::MemoryProposal>)> {
         if frames.is_empty() {
-            return Ok((HashMap::new(), String::new()));
+            return Ok((HashMap::new(), String::new(), Vec::new()));
         }
 
         let messages = self.build_messages(frames, pack, arc_guidance, previous_events);
@@ -87,7 +89,7 @@ impl BatchNarrator {
                 if scripts.len() != batch_len || frames.iter().any(|f| !scripts.contains_key(&f.frame_index)) {
                     return Err(anyhow!("Narrator thiếu hoặc sai frame_index: cần {} frame theo đúng ID đầu vào", batch_len));
                 }
-                anyhow::ensure!(scripts.values().all(|s|!super::gate::sanitize(s).is_empty()),"Writer trả text không hợp lệ sau sanitizer");
+                anyhow::ensure!(frames.iter().all(|f|!super::gate::sanitize_with_evidence(&scripts[&f.frame_index], f).is_empty()),"Writer trả text không hợp lệ sau sanitizer");
                 for frame in frames {
                     let text=&scripts[&frame.frame_index];
                     for item in frame.ocr_typed.iter().filter(|o|o.kind=="sound_effect") {
@@ -105,7 +107,8 @@ impl BatchNarrator {
 
         let scripts = parse_scripts(&raw);
 
-        Ok((scripts, tier))
+        let proposals = parse_json_object(&raw).and_then(|data|data.get("memory_updates").cloned()).and_then(|v|serde_json::from_value(v).ok()).unwrap_or_default();
+        Ok((scripts, tier, proposals))
     }
 
     fn build_messages(
@@ -119,6 +122,9 @@ impl BatchNarrator {
             NARRATOR_SYSTEM_PROMPT.replace("{max_chars}", &pack.max_script_chars.to_string());
 
         let mut user_text = String::new();
+        user_text.push_str(&format!("=== STORY ART ĐANG HOẠT ĐỘNG ===\n{}\n", pack.live_memory));
+        user_text.push_str("Có thể trả thêm memory_updates: [{kind: reference|glossary|thread|state, key, value, source_frame, source_quote, confidence}]. Trích source_quote từ facts/OCR đang được cung cấp. Không lấy câu bình luận hay suy diễn của chính bạn thành kiến thức truyện. candidate chưa xác nhận không được kể thành fact. Dùng tên/thuật ngữ confirmed nhất quán; giữ nguyên text trích từ ảnh.\n");
+        user_text.push_str("Recent và rolling lời kể chỉ giúp nối nhịp văn, không xác nhận tri thức mới. Khi mâu thuẫn, ưu tiên facts người dùng và evidence hiện tại; không biến lỗi trong câu kể cũ thành canon.\n");
 
         let story_summary = pack.render_story_summary();
         if !story_summary.is_empty() {

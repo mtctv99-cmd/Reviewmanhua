@@ -26,7 +26,10 @@ Không dùng main/thanh niên/tóc đen làm ID chung cho nhiều người. Mỗ
 Nhận diện nhân vật: dùng đúng tên/alias trong Bible cho cùng một người, không tự tạo các ID khác nhau như yi_he và char_001 cho nhân vật đã biết. Danh sách characters chỉ là người nhìn thấy; speaker_id phải dựa trên đuôi thoại/ngữ cảnh có căn cứ, không đồng nhất hai danh sách. Với người chưa xác định, speaker_id=unknown_speaker; visual_event dùng vai trò hoặc đặc điểm nhìn thấy để Writer gọi tự nhiên. Không gán tên chỉ vì ngoại hình tương tự hoặc tên vừa có trong recent.
 
 Định dạng: {"frames":[{"frame_index":<int>,"frame_type":"action|dialogue_heavy|narration_only|text_heavy|mixed","visual_event":"","location":"","emotion":"","camera_focus":"","importance":0.5,"scene_tension":0.5,"confidence":0.8,"scene_transition":"","characters":[{"id":"","name":"","confidence":0.9,"appearance":""}],"ocr":[{"text":"","translated_vi":"","type":"dialogue","speaker_id":""}]}],"arc":{"scene_goal":"","narrative_hook":"","climax_target":"","foreshadowing":[]}}.
-Chỉ trả JSON."#;
+memory_updates là danh sách cập nhật Story Art trong cùng JSON gốc (ngoài frames và arc). Mỗi mục gồm kind, key, value, source_frame, source_quote, confidence. kind là fact, relation, glossary, goal, thread hoặc state. key ghi rõ chủ thể và thuộc tính, tránh main/thanh niên chung chung. value phải CHÉP NGUYÊN một đoạn liên tục trong translated_vi hoặc visual_event của chính source_frame, không viết lại thành câu tổng kết. source_quote phải CHÉP NGUYÊN đoạn OCR gốc hoặc đoạn Việt hóa chứng minh value. Một lời tự xưng chỉ chứng minh điều người đó nói, không tự xác nhận chân lý. Không có dữ kiện mới thì memory_updates=[].
+Ví dụ OCR text="老夫可是52级的职业者", translated_vi="Lão phu là chức nghiệp giả cấp 52!": cập nhật {"kind":"fact","key":"lão giả: lời tự xưng cấp bậc","value":"chức nghiệp giả cấp 52","source_frame":<chỉ số frame đó>,"source_quote":"老夫可是52级的职业者","confidence":0.9}. Không tự thêm tên cho lão giả. Với glossary, key chép thuật ngữ gốc, value chép đúng thuật ngữ Việt hóa tương ứng trong translated_vi; không chọn một cách dịch khác. Dùng lại thuật ngữ confirmed từ Story Art ngay khi dịch OCR mới.
+Cấp độ, số lượng, vị trí và trạng thái đang thay đổi phải dùng kind=state, key giữ ổn định theo tên nhân vật + thuộc tính; không ghi mỗi mốc thành fact bất biến. Text 呼/呼—— có thể là thở/phù, không tự coi là gió nếu hình ảnh không xác nhận; khi chưa rõ, chỉ ghi tiếng âm thanh và giữ người phát tiếng chưa xác định.
+Chỉ trả JSON với frames, arc và memory_updates."#;
 
 const VALID_OCR_KINDS: &[&str] = &[
     "dialogue",
@@ -181,6 +184,8 @@ impl SceneAnalyst {
             frames.len(),
             indices.join(", ")
         );
+        user_text.push_str(&format!("\n=== STORY ART ĐANG HOẠT ĐỘNG ===\n{}\n", pack.live_memory));
+        user_text.push_str("\nCập nhật bộ nhớ trong JSON memory_updates: [{kind: fact|relation|glossary|goal|thread|state, key, value, source_frame, source_quote, confidence}]. source_quote phải chép từ OCR/visual_event của frame đang đọc. Không coi suy diễn là fact. Nhân vật dùng ID bền vững trong Story Art; người chưa biết tên giữ ID, không đoán tên hay main. Chỉ đề xuất điều mới có bằng chứng; không cần lặp mọi dữ kiện.\n");
 
         let story_summary = pack.render_story_summary();
         if !story_summary.is_empty() {
@@ -252,6 +257,7 @@ impl SceneAnalyst {
             return AnalystOutput {
                 frames: frames.iter().map(|f| FrameEvidence::failed(f.index)).collect(),
                 arc: ArcPlan::default(),
+                memory_proposals: Vec::new(),
             };
         };
 
@@ -289,7 +295,8 @@ impl SceneAnalyst {
             arc.to_guidance_lines().len()
         );
 
-        AnalystOutput { frames: parsed, arc }
+        let memory_proposals = data.get("memory_updates").and_then(|v|serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        AnalystOutput { frames: parsed, arc, memory_proposals }
     }
 }
 

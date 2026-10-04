@@ -10,3 +10,5 @@ pub mod types;
 
 pub use engine::{DynamicAiConfig, TwoCallNarrationEngine};
 pub use types::{FrameRef, FrameResult, NarrationRunStopped};
+#[cfg(test)]
+mod memory_e2e_tests;

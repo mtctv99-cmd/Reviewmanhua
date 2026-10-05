@@ -412,9 +412,28 @@ impl StoryMemorySnapshot {
             ));
         }
         out.push_str("TRẠNG THÁI CẢNH:\n");
-        for (k, v) in &self.scene_state {
-            out.push_str(&format!("- {k}: {v}\n"));
+        // The durable ledger keeps every state. The prompt is a bounded view of
+        // current/relevant/recent states, not an ever-growing transcript.
+        let mut latest_state = std::collections::HashMap::new();
+        for fact in self.facts.iter().filter(|f| f.kind == "state" && f.status == "confirmed") {
+            let entry=latest_state.entry(fact.key.as_str()).or_insert((fact.source_project.as_str(),fact.source_frame));
+            if (fact.source_project==self.last_project,fact.source_frame) > (entry.0==self.last_project,entry.1) { *entry=(fact.source_project.as_str(),fact.source_frame); }
         }
+        let mut states = self.scene_state.iter().collect::<Vec<_>>();
+        states.sort_by_key(|(name, value)| {
+            let pinned = matches!(name.as_str(), "location" | "visible" | "last_event");
+            let (project, frame) = latest_state.get(name.as_str()).copied().unwrap_or(("", 0));
+            let related = !topic.is_empty() && (topic.contains(&key(name)) || topic.split_whitespace().filter(|w| w.chars().count() >= 4).any(|w| key(value).contains(w)));
+            (!pinned, project != self.last_project, !related, std::cmp::Reverse(frame), (*name).clone())
+        });
+        let mut state_chars = 0;
+        for (name, value) in states.into_iter().take(24) {
+            let line = format!("- {}: {}\n", crate::narration_v2::context_pack::cap_text(name, 160), crate::narration_v2::context_pack::cap_text(value, 400));
+            if state_chars + line.chars().count() > 6000 { break; }
+            state_chars += line.chars().count();
+            out.push_str(&line);
+        }
+        out.push_str("Trạng thái khác vẫn được lưu trong Story Art; phần trên chỉ là ngữ cảnh chọn cho batch hiện tại.\n");
         out.push_str("TRI THỨC CÓ NGUỒN:\n");
         let mut facts = self
             .facts
@@ -968,6 +987,19 @@ mod tests {
             scene_transition: String::new(),
         }
     }
+    #[test]
+    fn prompt_state_budget_preserves_durable_memory_and_current_scene() {
+        let mut snapshot=StoryMemorySnapshot{last_project:"A".into(),..Default::default()};
+        snapshot.scene_state.insert("location".into(),"Chiến Trường Số 3".into());
+        snapshot.scene_state.insert("visible".into(),"Lâm Mặc Ngữ, Ninh Y Y".into());
+        snapshot.scene_state.insert("last_event".into(),"quái vật xuất hiện".into());
+        for n in 0..2000 {let name=format!("old-state-{n}");snapshot.scene_state.insert(name.clone(),"v".repeat(500));snapshot.facts.push(MemoryFact{kind:"state".into(),key:name,value:"v".into(),status:"confirmed".into(),source_project:"A".into(),source_frame:n,..Default::default()});}
+        let original=serde_json::to_string(&snapshot).unwrap();let text=snapshot.render("quái vật");
+        let state=text.split("TRẠNG THÁI CẢNH:").nth(1).unwrap().split("TRI THỨC CÓ NGUỒN:").next().unwrap();
+        assert!(state.chars().count()<6200);assert!(state.contains("Chiến Trường Số 3"));assert!(state.contains("old-state-1999"));assert!(!state.contains("old-state-0:"));
+        assert_eq!(original,serde_json::to_string(&snapshot).unwrap());
+    }
+
     #[test]
     fn grounded_entity_promotion_and_unproven_name_stays_unknown() {
         let mut s = StoryMemorySnapshot {

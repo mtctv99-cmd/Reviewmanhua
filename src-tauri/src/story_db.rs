@@ -294,6 +294,18 @@ impl StoryDb {
         Ok(id)
     }
 
+    /// Retire only the failed Hub conversation; rehydrate the replacement from Story Art.
+    pub fn rotate_shared_gemini_session(&self, story_id: &str, role: &str, provider_id: &str, failed_session: &str, reason: &str) -> Result<bool> {
+        let mut conn=self.conn.lock().unwrap();let tx=conn.transaction()?;
+        let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM story_ai_sessions WHERE story_id=?1 AND role=?2 AND provider_id=?3 AND session_id=?4 AND model LIKE 'gemini-%')",params![story_id,role,provider_id,failed_session],|r|r.get(0))?;
+        if !current {return Ok(false);}
+        tx.execute("INSERT INTO story_ai_session_history(story_id,role,provider_id,model,session_id,retired_at) SELECT story_id,role,provider_id,model,session_id,unixepoch() FROM story_ai_sessions WHERE story_id=?1 AND role=?2 AND provider_id=?3 AND model LIKE 'gemini-%'",params![story_id,role,provider_id])?;
+        log::warn!("narra.session.retired role={} provider={} reason={}",role,provider_id,reason.chars().take(400).collect::<String>());
+        let replacement=format!("mk-studio-{}-{}",role,uuid::Uuid::new_v4().simple());
+        let changed=tx.execute("UPDATE story_ai_sessions SET session_id=?5,status='created',last_error='',created_at=unixepoch(),updated_at=unixepoch() WHERE story_id=?1 AND role=?2 AND provider_id=?3 AND model LIKE 'gemini-%'",params![story_id,role,provider_id,failed_session,replacement])?;
+        tx.commit()?;Ok(changed>0)
+    }
+
     pub fn mark_ai_session(&self, session_id: &str, success: bool) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("UPDATE story_ai_sessions SET status=?2, updated_at=unixepoch() WHERE session_id=?1", params![session_id, if success { "ok" } else { "failed" }])?;
@@ -817,6 +829,21 @@ pub struct MemoryNote {
 #[cfg(test)]
 mod tests {
     use super::StoryDb;
+
+    #[test]
+    fn failed_shared_session_rotates_atomically_without_crossing_roles() {
+        let db=StoryDb::new(std::path::Path::new(":memory:")).unwrap();let story=db.create_story("Rotate").unwrap();
+        let old=db.ensure_shared_gemini_session(&story.id,"writer","hub","Hub","gemini-3.1-pro").unwrap();
+        assert_eq!(old,db.ensure_shared_gemini_session(&story.id,"writer","hub","Hub","gemini-3.8-flash").unwrap());
+        let vision=db.ensure_shared_gemini_session(&story.id,"vision","hub","Hub","gemini-3.8-flash").unwrap();
+        assert!(db.rotate_shared_gemini_session(&story.id,"writer","hub",&old,"timeout").unwrap());
+        let new=db.ensure_shared_gemini_session(&story.id,"writer","hub","Hub","gemini-3.1-pro").unwrap();assert_ne!(old,new);
+        assert_eq!(new,db.ensure_shared_gemini_session(&story.id,"writer","hub","Hub","gemini-3.8-flash").unwrap());
+        assert_eq!(vision,db.ensure_shared_gemini_session(&story.id,"vision","hub","Hub","gemini-3.8-flash").unwrap());
+        assert!(!db.rotate_shared_gemini_session(&story.id,"writer","hub",&old,"stale parallel failure").unwrap());
+        let history:i64=db.conn.lock().unwrap().query_row("SELECT count(*) FROM story_ai_session_history",[],|r|r.get(0)).unwrap();assert_eq!(history,2);
+        db.delete_story(&story.id).unwrap();let history:i64=db.conn.lock().unwrap().query_row("SELECT count(*) FROM story_ai_session_history",[],|r|r.get(0)).unwrap();assert_eq!(history,0);
+    }
 
     #[test]
     fn profile_forbidden_patterns_roundtrip_and_validation() {

@@ -63,6 +63,15 @@ impl TierHealthTracker {
         }
     }
 
+    fn retire_failed_hub_session(&self, target: &TierTarget, requested: &str, failed_session: &str, reason: &str) -> Result<bool> {
+        let Some((db,story,providers))=&self.story_sessions else {return Ok(false);};
+        let host=reqwest::Url::parse(&target.base_url).ok().and_then(|u|u.host_str().map(str::to_owned));
+        if !target.model.starts_with("gemini-") || !matches!(host.as_deref(),Some("hub.maika.sbs"|"192.168.1.117")) {return Ok(false);}
+        let role=if requested.contains("narra-vision-"){"vision"}else{"writer"};
+        let provider=providers.iter().find(|p|if target.provider_id.is_empty(){p.base_url.trim_end_matches('/')==target.base_url.trim_end_matches('/')}else{p.id==target.provider_id});
+        db.rotate_shared_gemini_session(story,role,provider.map(|p|p.id.as_str()).unwrap_or(&target.base_url),failed_session,reason)
+    }
+
     fn session_result(&self, session: &str, success: bool) -> Result<()> {
         if let Some((db, _, _)) = &self.story_sessions { db.mark_ai_session(session, success)?; }
         Ok(())
@@ -244,11 +253,12 @@ pub fn resolve_tiers(
 enum FailureKind { Quota, Permanent, RateLimit, Transport, Transient, Output }
 fn failure_kind(error: &anyhow::Error) -> FailureKind {
     let detail = error.to_string().to_lowercase();
-    if detail.contains("monthly usage limit") || detail.contains("insufficient_quota") || detail.contains("usage credits") || detail.contains("quota exhausted") { return FailureKind::Quota; }
+    if detail.contains("monthly usage limit") || detail.contains("insufficient_quota") || detail.contains("usage credits") || detail.contains("reached the free usage limit") || detail.contains("quota exhausted") { return FailureKind::Quota; }
     if let Some(api) = error.downcast_ref::<super::ai_call::ApiFailure>() {
         if api.status == 429 || detail.contains("[429]") { return FailureKind::RateLimit; }
         return if matches!(api.status, 401 | 403 | 404 | 400 | 422) { FailureKind::Permanent } else { FailureKind::Transient };
     }
+    if detail.starts_with("empty upstream response") { return FailureKind::Transient; }
     if error.downcast_ref::<reqwest::Error>().is_some() || detail.contains("lỗi đọc dữ liệu") || detail.contains("request timeout") { FailureKind::Transport } else { FailureKind::Output }
 }
 fn failure_delay(error: &anyhow::Error, attempt: u32) -> Duration {
@@ -304,6 +314,7 @@ where
     let mut history = Vec::new();
     let mut excluded = HashSet::new();
     let mut recoverable = HashSet::new();
+    let mut rotated_providers = HashSet::new();
     let mut not_before = HashMap::<String, tokio::time::Instant>::new();
     let ordered_targets: Vec<&TierTarget> = match tracker {
         Some(t) => t.prioritize_targets(targets, cooldown),
@@ -389,6 +400,16 @@ where
                 Err(error) => {
                     last_err = error.to_string();
                     let kind = failure_kind(&error);
+                    let scope=format!("{}:{}",target.provider_id,target.base_url);
+                    let drift=kind==FailureKind::Output && attempt>=1 && (last_err.contains("frame_index") || last_err.contains("ID") || last_err.contains("thiếu script"));
+                    if (kind==FailureKind::Transport || drift) && !rotated_providers.contains(&scope) {
+                        if let (Some(t),Some(requested),Some(failed))=(tracker,session_id,effective_session.as_deref()) {
+                            if t.retire_failed_hub_session(target,requested,failed,&last_err)? {
+                                rotated_providers.insert(scope);
+                                warn!("v2.router retired failed Hub session; next attempt rehydrates authoritative Story Art");
+                            }
+                        }
+                    }
                     history.push(format!("vòng {} / {} / lần {} / {}ms / {:?}: {}", recovery_round + 1, target.label, attempt + 1, call_started.elapsed().as_millis(), kind, last_err));
                     match kind {
                         FailureKind::Quota | FailureKind::Permanent => {
@@ -596,6 +617,26 @@ mod tests {
         let target=TierTarget{provider_id:String::new(),label:"hub".into(),base_url:base,api_key:String::new(),model:"pro".into()};
         let result=chat_complete_tiered_with_validator(&Client::new(),&[target],None,Duration::ZERO,&[super::super::ai_call::ChatMessage::user_text("current batch")],Some("same-session"),30,None,|_|Ok(()),None).await.unwrap();server.abort();
         assert_eq!(result.0,"recovered");assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst),5);
+    }
+
+    #[tokio::test]
+    async fn repeated_wrong_batch_rehydrates_a_new_hub_session_once() {
+        use axum::{routing::post,Router,Json};
+        let seen=Arc::new(Mutex::new(Vec::<String>::new()));let captured=seen.clone();
+        let app=Router::new().route("/chat/completions",post(move |headers:axum::http::HeaderMap|{let captured=captured.clone();async move{
+            let session=headers.get("X-Session-ID").unwrap().to_str().unwrap().to_string();
+            let mut calls=captured.lock().unwrap();let valid=calls.first().is_some_and(|old|old!=&session);calls.push(session);
+            Json(serde_json::json!({"choices":[{"message":{"content":if valid{"valid"}else{"wrong batch"}}}]}))
+        }}));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let address=listener.local_addr().unwrap();
+        let base=format!("http://hub.maika.sbs:{}",address.port());let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap();});
+        let client=Client::builder().no_proxy().resolve("hub.maika.sbs",address).build().unwrap();
+        let db=Arc::new(crate::story_db::StoryDb::new(std::path::Path::new(":memory:")).unwrap());let story=db.create_story("Recovery").unwrap();
+        let tracker=TierHealthTracker::new().with_story_sessions(db.clone(),story.id.clone(),vec![provider("hub",&base)]);
+        let target=TierTarget{provider_id:"hub".into(),label:"Hub/Pro".into(),base_url:base,api_key:String::new(),model:"gemini-3.1-pro".into()};
+        let result=chat_complete_tiered_with_validator(&client,&[target],Some(&tracker),Duration::ZERO,&[super::super::ai_call::ChatMessage::user_text("authoritative current batch [4743,4744,4745]")],Some("narra-writer-test"),30,None,|text|{anyhow::ensure!(text=="valid","Writer trả thừa/thiếu script: cần ID [4743,4744,4745]");Ok(())},None).await.unwrap();server.abort();
+        assert_eq!(result.0,"valid");let calls=seen.lock().unwrap();assert_eq!(calls.len(),3);assert_eq!(calls[0],calls[1]);assert_ne!(calls[1],calls[2]);
+        assert_eq!(db.get_story_profile(&story.id).unwrap().sessions.len(),1);
     }
 
     #[test]

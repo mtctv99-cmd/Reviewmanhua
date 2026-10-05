@@ -236,6 +236,7 @@ pub async fn chat_single(
         let mut failure = api_failure(&resp, "");
         let err_text = resp.text().await.unwrap_or_default();
         failure.detail = truncate_err(&err_text);
+        if failure.retry_after.is_none() { failure.retry_after = reset_delay(&err_text); }
         // Fallback nếu provider cũ không hỗ trợ tham số response_format
         if err_text.contains("response_format") || err_text.contains("json_object") {
             if let Some(map) = body.as_object_mut() {
@@ -245,7 +246,9 @@ pub async fn chat_single(
             status = resp.status();
             if !status.is_success() {
                 let mut failure = api_failure(&resp, "");
-                failure.detail = truncate_err(&resp.text().await.unwrap_or_default());
+                let detail=resp.text().await.unwrap_or_default();
+                failure.detail = truncate_err(&detail);
+                if failure.retry_after.is_none() {failure.retry_after=reset_delay(&detail);}
                 return Err(failure.into());
             }
         } else {
@@ -304,7 +307,7 @@ pub async fn chat_single(
         if let Some(t) = res_json["choices"][0]["text"].as_str() {
             text = t.to_string();
         } else {
-            return Err(anyhow!("Không tìm thấy nội dung phản hồi trong JSON: {:?}", res_json));
+            return Err(anyhow!("empty upstream response: model={} finish_reason={} prompt_tokens={} completion_tokens={}",res_json["model"],res_json["choices"][0]["finish_reason"],res_json["usage"]["prompt_tokens"],res_json["usage"]["completion_tokens"]));
         }
     }
 
@@ -349,6 +352,14 @@ pub fn parse_sse_openai_chat_completion(body: &str) -> Option<String> {
     (!output.is_empty()).then_some(output)
 }
 
+fn reset_delay(detail: &str) -> Option<Duration> {
+    let pattern=regex::Regex::new(r"reset after\s+(?:(\d+)m\s*)?(\d+)s").ok()?;
+    let captures=pattern.captures(detail)?;
+    let minutes=captures.get(1).and_then(|v|v.as_str().parse::<u64>().ok()).unwrap_or(0);
+    let seconds=captures[2].parse::<u64>().ok()?;
+    Some(Duration::from_secs(minutes.saturating_mul(60).saturating_add(seconds).min(86400)))
+}
+
 fn truncate_err(s: &str) -> String {
     if s.chars().count() > 300 {
         format!("{}...", s.chars().take(300).collect::<String>())
@@ -360,6 +371,13 @@ fn truncate_err(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_delay_is_retained_before_error_display_truncation() {
+        let detail=format!("{} (reset after 4m 16s)","x".repeat(500));
+        assert_eq!(reset_delay(&detail),Some(Duration::from_secs(256)));
+        assert!(!truncate_err(&detail).contains("reset after"));
+    }
 
     #[test]
     fn test_looks_like_openai_sse() {

@@ -71,7 +71,6 @@ impl BatchNarrator {
 
         let messages = self.build_messages(frames, pack, arc_guidance, previous_events);
         let dynamic_max_tokens = (frames.len() * 1000).max(5000).min(16000) as u32;
-        let batch_len = frames.len();
 
         let (raw, tier) = chat_complete_tiered_with_validator(
             &self.client,
@@ -83,25 +82,14 @@ impl BatchNarrator {
             self.timeout.as_secs(),
             Some(dynamic_max_tokens),
             |raw| {
-                let data=parse_json_object(raw).ok_or_else(||anyhow!("Writer không trả JSON"))?;
-                let items=data.get("scripts").and_then(|v|v.as_array()).or_else(||data.as_array()).ok_or_else(||anyhow!("Writer thiếu scripts"))?;
-                anyhow::ensure!(items.len()==batch_len,"Writer trả thừa/thiếu phần tử script");
-                let scripts = parse_scripts(raw);
-                if scripts.is_empty() {
-                    return Err(anyhow!("Narrator trả về JSON rỗng hoặc không parse được"));
-                }
-                if scripts.len() != batch_len || frames.iter().any(|f| !scripts.contains_key(&f.frame_index)) {
-                    return Err(anyhow!("Narrator thiếu hoặc sai frame_index: cần {} frame theo đúng ID đầu vào", batch_len));
-                }
-                anyhow::ensure!(frames.iter().all(|f|!super::gate::sanitize_with_evidence(&scripts[&f.frame_index], f).is_empty()),"Writer trả text không hợp lệ sau sanitizer");
-                for frame in frames {
-                    let text=&scripts[&frame.frame_index];
-                    for item in frame.ocr_typed.iter().filter(|o|o.kind=="sound_effect") {
-                        let pattern=format!(r#"(?i)(?:nói|lên tiếng|hỏi|đáp|thốt lên)\s*:?\s*["“]{}["”]"#,regex::escape(item.preferred_text()));
-                        anyhow::ensure!(!regex::Regex::new(&pattern)?.is_match(text),"Writer gán âm thanh thành lời nói ở frame {}",frame.frame_index);
-                    }
-                }
-                Ok(())
+                let validation=(|| -> Result<()> {
+                validate_writer_scripts(raw,frames)
+                })();
+                validation.map_err(|error| {
+                    if let Some(path)=save_writer_failure(raw,frames,&error.to_string()) {
+                        anyhow!("{}; Chẩn đoán Writer: {}",error,path.display())
+                    } else {error}
+                })
             },
             on_fallback,
         )
@@ -111,7 +99,7 @@ impl BatchNarrator {
 
         let scripts = parse_scripts(&raw);
 
-        let proposals = parse_json_object(&raw).and_then(|data|data.get("memory_updates").cloned()).and_then(|v|serde_json::from_value(v).ok()).unwrap_or_default();
+        let proposals = parse_json_object(&raw).and_then(|data|data.get("memory_updates").and_then(|v|v.as_array()).cloned()).unwrap_or_default().into_iter().filter_map(|v|serde_json::from_value::<crate::story_memory::MemoryProposal>(v).ok()).filter(|p|frames.iter().any(|f|f.frame_index==p.source_frame)).collect();
         Ok((scripts, tier, proposals))
     }
 
@@ -122,10 +110,11 @@ impl BatchNarrator {
         arc_guidance: &[String],
         previous_events: &[String],
     ) -> Vec<ChatMessage> {
-        let system =
-            NARRATOR_SYSTEM_PROMPT.replace("{max_chars}", &pack.max_script_chars.to_string());
+        let system = format!("HỢP ĐỒNG ĐẦU RA: chỉ trả một JSON object hợp lệ, không Markdown hay phân tích. scripts chỉ chứa các ID trong BATCH HIỆN TẠI, mỗi ID đúng một lần. Không viết script cho frame trong Story Art, recent hoặc ví dụ. Escape dấu ngoặc kép trong tts_script. memory_updates là mảng, source_frame là số nguyên của frame hiện tại; không có cập nhật có nguồn thì [].\n{}", NARRATOR_SYSTEM_PROMPT.replace("{max_chars}", &pack.max_script_chars.to_string()));
 
-        let mut user_text = String::new();
+        let expected_ids = frames.iter().map(|f| f.frame_index).collect::<Vec<_>>();
+        let manifest = format!("BATCH HIỆN TẠI: cần đúng {} script, frame_index theo thứ tự {:?}. Chỉ các frame này được viết. Mọi F/FRAME/ID trong bộ nhớ và recent bên dưới là tham chiếu, không phải danh sách cần trả.\n", frames.len(), expected_ids);
+        let mut user_text = manifest.clone();
         user_text.push_str(&format!("=== STORY ART ĐANG HOẠT ĐỘNG ===\n{}\n", pack.live_memory));
         user_text.push_str("Có thể trả thêm memory_updates: [{kind: reference|glossary|thread|state, key, value, source_frame, source_quote, confidence}]. Trích source_quote từ facts/OCR đang được cung cấp. Không lấy câu bình luận hay suy diễn của chính bạn thành kiến thức truyện. candidate chưa xác nhận không được kể thành fact. Dùng tên/thuật ngữ confirmed nhất quán; giữ nguyên text trích từ ảnh.\n");
         user_text.push_str("Recent và rolling lời kể chỉ giúp nối nhịp văn, không xác nhận tri thức mới. Khi mâu thuẫn, ưu tiên facts người dùng và evidence hiện tại; không biến lỗi trong câu kể cũ thành canon.\n");
@@ -193,8 +182,54 @@ impl BatchNarrator {
 
         user_text.push_str("\n=== KIỂM TRA NỐI MẠCH TRƯỚC KHI TRẢ JSON ===\nFrame đầu nối câu kể cuối và sự kiện trước batch nếu có. Các frame sau nối frame liền trước trong batch. Đọc liền các script như một đoạn kể: nếu câu mở đầu làm người nghe tưởng bắt đầu lại, thêm cụm nối phù hợp hoặc tiếp tục chủ thể/hành động đã rõ. Không thêm quan hệ chưa có bằng chứng; không đổi hay bỏ text truyện để nối câu. Không trả phần phân tích này.\n");
 
+        user_text.push_str(&format!("\n=== DANH SÁCH ĐẦU RA BẮT BUỘC ===\n{manifest}Trả JSON gồm scripts và memory_updates. Giữ nguyên từng mục Text truyện bắt buộc của batch hiện tại, kể cả các lần xuất hiện trùng.\n"));
+        log::info!("v2.narrator.request ids={:?} context_chars={} system_chars={}", expected_ids, user_text.chars().count(), system.chars().count());
         vec![ChatMessage::system(system), ChatMessage::user_text(user_text)]
     }
+}
+
+fn validate_writer_scripts(raw: &str, frames: &[FrameEvidence]) -> Result<()> {
+    let batch_len=frames.len();
+                let data=parse_json_object(raw).ok_or_else(||anyhow!("Writer không trả JSON"))?;
+                let items=data.get("scripts").and_then(|v|v.as_array()).or_else(||data.as_array()).ok_or_else(||anyhow!("Writer thiếu scripts"))?;
+                let expected_ids=frames.iter().map(|f|f.frame_index).collect::<Vec<_>>();
+                let received_ids=items.iter().map(extract_fid).collect::<Vec<_>>();
+                anyhow::ensure!(items.len()==batch_len,"Writer trả thừa/thiếu script: cần {} với ID {:?}; nhận {} với ID {:?}",batch_len,expected_ids,items.len(),received_ids);
+                anyhow::ensure!(received_ids.iter().copied().collect::<std::collections::HashSet<_>>().len()==batch_len,"Writer trùng ID: cần {:?}; nhận {:?}",expected_ids,received_ids);
+                let scripts = parse_scripts(raw);
+                if scripts.is_empty() {
+                    return Err(anyhow!("Narrator trả về JSON rỗng hoặc không parse được"));
+                }
+                if scripts.len() != batch_len || frames.iter().any(|f| !scripts.contains_key(&f.frame_index)) {
+                    return Err(anyhow!("Narrator thiếu hoặc sai frame_index: cần {} frame theo đúng ID đầu vào", batch_len));
+                }
+                anyhow::ensure!(frames.iter().all(|f|!super::gate::sanitize_with_evidence(&scripts[&f.frame_index], f).is_empty()),"Writer trả text không hợp lệ sau sanitizer");
+                for frame in frames {
+                    let text=&scripts[&frame.frame_index];
+                    for item in frame.ocr_typed.iter().filter(|o|o.kind=="sound_effect") {
+                        let pattern=format!(r#"(?i)(?:nói|lên tiếng|hỏi|đáp|thốt lên)\s*:?\s*["“]{}["”]"#,regex::escape(item.preferred_text()));
+                        anyhow::ensure!(!regex::Regex::new(&pattern)?.is_match(text),"Writer gán âm thanh thành lời nói ở frame {}",frame.frame_index);
+                    }
+                }
+                Ok(())
+}
+
+#[cfg(test)]
+fn save_writer_failure(_: &str, _: &[FrameEvidence], _: &str) -> Option<std::path::PathBuf> {None}
+
+#[cfg(not(test))]
+fn save_writer_failure(raw: &str, frames: &[FrameEvidence], reason: &str) -> Option<std::path::PathBuf> {
+    let folder=dirs::config_dir()?.join("mk-studio-v2").join("diagnostics").join("writer");
+    std::fs::create_dir_all(&folder).ok()?;
+    let path=folder.join(format!("writer-failure-{}.json",uuid::Uuid::new_v4().simple()));
+    let raw=raw.chars().take(100_000).collect::<String>();
+    let payload=serde_json::json!({"expected_ids":frames.iter().map(|f|f.frame_index).collect::<Vec<_>>(),"reason":reason,"raw_response":raw});
+    std::fs::write(&path,serde_json::to_vec_pretty(&payload).ok()?).ok()?;
+    let mut files=std::fs::read_dir(&folder).ok()?.filter_map(|e|e.ok()).filter(|e|e.file_name().to_string_lossy().starts_with("writer-failure-") && e.path().extension().is_some_and(|s|s=="json")).collect::<Vec<_>>();
+    files.sort_by_key(|e|e.metadata().and_then(|m|m.modified()).ok());
+    let extra=files.len().saturating_sub(20);
+    for old in files.into_iter().take(extra) {let _=std::fs::remove_file(old.path());}
+    Some(path)
 }
 
 fn render_frame_block(ev: &FrameEvidence) -> String {
@@ -389,6 +424,27 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_batch_manifest_is_explicit_despite_historical_ids() {
+        let narrator=BatchNarrator::new(Client::new(),30);
+        let frames=vec![FrameEvidence{frame_index:2928,..Default::default()},FrameEvidence{frame_index:2929,..Default::default()},FrameEvidence{frame_index:2930,..Default::default()}];
+        let pack=ContextPack{live_memory:"historical FRAME 100 and F200".into(),recent_narrations:vec!["FRAME 2927".into()],..Default::default()};
+        let messages=narrator.build_messages(&frames,&pack,&[],&[]);
+        let super::super::ai_call::MessageContent::Text(text)=&messages[1].content else{panic!()};
+        assert!(text.starts_with("BATCH HIỆN TẠI: cần đúng 3 script"));
+        assert_eq!(text.matches("frame_index theo thứ tự [2928, 2929, 2930]").count(),2);
+        assert!(text.contains("historical FRAME 100"));
+    }
+
+    #[test]
+    fn invalid_batch_reports_expected_and_received_ids_and_rejects_duplicates() {
+        let frames=vec![FrameEvidence{frame_index:2928,..Default::default()},FrameEvidence{frame_index:2929,..Default::default()}];
+        let error=validate_writer_scripts(r#"{"scripts":[{"frame_index":0,"tts_script":"text"}]}"#,&frames).unwrap_err().to_string();
+        assert!(error.contains("[2928, 2929]"));assert!(error.contains("Some(0)"));
+        let error=validate_writer_scripts(r#"{"scripts":[{"frame_index":2928,"tts_script":"A"},{"frame_index":2928,"tts_script":"B"}]}"#,&frames).unwrap_err().to_string();
+        assert!(error.contains("trùng ID"));
+    }
 
     #[test]
     fn ambiguous_alias_is_not_assigned_to_either_character() {

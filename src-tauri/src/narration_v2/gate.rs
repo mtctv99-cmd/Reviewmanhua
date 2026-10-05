@@ -193,6 +193,10 @@ fn normalize_for_match(s: &str) -> String {
 }
 
 fn ocr_present(script: &str, source: &str) -> bool {
+    if normalize_for_match(source).is_empty() {
+        let source = source.trim();
+        return !source.is_empty() && (script.contains(&format!("\"{source}\"")) || script.contains(&format!("“{source}”")));
+    }
     format!(" {} ", normalize_for_match(script))
         .contains(&format!(" {} ", normalize_for_match(source)))
 }
@@ -268,6 +272,18 @@ fn incomplete_quotes(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn punctuation_ocr_is_recognized_after_restore_without_duplicate_warning() {
+        use super::super::types::OcrItem;
+        let frame=FrameEvidence {frame_index:2930,ocr_typed:vec![OcrItem{text:"!".into(),translated_vi:String::new(),kind:"sound_effect".into(),speaker_id:String::new()}],..Default::default()};
+        assert!(!ocr_present("Con quái vật gầm!", "!"));
+        let (out,warnings)=apply_gate(&HashMap::from([(2930,"Con quái vật gầm!".into())]),&[frame.clone()],"",500);
+        assert_eq!(out[&2930].matches("\"!\"").count(),1);
+        assert!(!warnings.iter().any(|w|w.contains("thiếu hoặc")));
+        let (again,warnings)=apply_gate(&out,&[frame],"",500);
+        assert_eq!(again,out);assert!(warnings.is_empty());
+    }
 
     #[test]
     fn preserves_story_interjections_and_sound_effects_without_generic_rescue() {

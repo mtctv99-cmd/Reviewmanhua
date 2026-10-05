@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Result};
 use log::{info, warn};
 use reqwest::Client;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,7 @@ pub const DEFAULT_TIER_COOLDOWN_SECS: u64 = 60;
 pub struct TierHealthTracker {
     role: String,
     failed_at: Arc<Mutex<HashMap<String, Instant>>>,
+    unavailable_until: Arc<Mutex<HashMap<String, Instant>>>,
     story_sessions: Option<(Arc<crate::story_db::StoryDb>, String, Vec<AiProvider>)>,
 }
 
@@ -30,6 +31,7 @@ impl TierHealthTracker {
         Self {
             role: String::new(),
             failed_at: Arc::new(Mutex::new(HashMap::new())),
+            unavailable_until: Arc::new(Mutex::new(HashMap::new())),
             story_sessions: None,
         }
     }
@@ -53,7 +55,12 @@ impl TierHealthTracker {
         let provider = providers.iter().find(|p| if target.provider_id.is_empty() { p.base_url.trim_end_matches('/') == target.base_url.trim_end_matches('/') } else { p.id == target.provider_id });
         let provider_id = provider.map(|p| p.id.as_str()).unwrap_or(&target.base_url);
         let provider_name = provider.map(|p| p.name.as_str()).unwrap_or("Primary");
-        db.ensure_ai_session(story_id, role, provider_id, provider_name, &target.model)
+        let host = reqwest::Url::parse(&target.base_url).ok().and_then(|u| u.host_str().map(str::to_owned));
+        if target.model.starts_with("gemini-") && matches!(host.as_deref(), Some("hub.maika.sbs" | "192.168.1.117")) {
+            db.ensure_shared_gemini_session(story_id, role, provider_id, provider_name, &target.model)
+        } else {
+            db.ensure_ai_session(story_id, role, provider_id, provider_name, &target.model)
+        }
     }
 
     fn session_result(&self, session: &str, success: bool) -> Result<()> {
@@ -68,8 +75,15 @@ impl TierHealthTracker {
         }
     }
 
+    fn mark_unavailable(&self, label: &str, delay: Duration) {
+        if let Ok(mut map) = self.unavailable_until.lock() {
+            map.insert(self.health_key(label), Instant::now() + delay);
+        }
+    }
+
     /// Đánh dấu một tầng thành công (xóa khỏi danh sách lỗi, hồi sinh hoàn toàn).
     pub fn mark_success(&self, label: &str) {
+        if let Ok(mut map) = self.unavailable_until.lock() { map.remove(&self.health_key(label)); }
         if let Ok(mut map) = self.failed_at.lock() {
             map.remove(&self.health_key(label));
         }
@@ -95,6 +109,7 @@ impl TierHealthTracker {
         let mut in_cooldown = Vec::new();
 
         for target in targets {
+            if self.unavailable_until.lock().ok().and_then(|m| m.get(&self.health_key(&target.label)).copied()).is_some_and(|until| until > Instant::now()) { continue; }
             if self.is_in_cooldown(&target.label, cooldown) {
                 in_cooldown.push(target);
             } else {
@@ -103,7 +118,7 @@ impl TierHealthTracker {
         }
 
         if ready.is_empty() {
-            targets.iter().collect()
+            in_cooldown
         } else {
             ready.extend(in_cooldown);
             ready
@@ -225,6 +240,30 @@ pub fn resolve_tiers(
     targets
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureKind { Quota, Permanent, RateLimit, Transport, Transient, Output }
+fn failure_kind(error: &anyhow::Error) -> FailureKind {
+    let detail = error.to_string().to_lowercase();
+    if detail.contains("monthly usage limit") || detail.contains("insufficient_quota") || detail.contains("usage credits") || detail.contains("quota exhausted") { return FailureKind::Quota; }
+    if let Some(api) = error.downcast_ref::<super::ai_call::ApiFailure>() {
+        if api.status == 429 || detail.contains("[429]") { return FailureKind::RateLimit; }
+        return if matches!(api.status, 401 | 403 | 404 | 400 | 422) { FailureKind::Permanent } else { FailureKind::Transient };
+    }
+    if error.downcast_ref::<reqwest::Error>().is_some() || detail.contains("lỗi đọc dữ liệu") || detail.contains("request timeout") { FailureKind::Transport } else { FailureKind::Output }
+}
+fn failure_delay(error: &anyhow::Error, attempt: u32) -> Duration {
+    if let Some(delay) = error.downcast_ref::<super::ai_call::ApiFailure>().and_then(|e| e.retry_after) { return delay; }
+    let detail = error.to_string();
+    if let Ok(pattern) = regex::Regex::new(r"reset after\s+(?:(\d+)m\s*)?(\d+)s") {
+        if let Some(c) = pattern.captures(&detail) {
+            let minutes = c.get(1).and_then(|v| v.as_str().parse::<u64>().ok()).unwrap_or(0);
+            let seconds = c[2].parse::<u64>().unwrap_or(0);
+            return Duration::from_secs(minutes.saturating_mul(60).saturating_add(seconds));
+        }
+    }
+    Duration::from_secs(RETRY_DELAY_SECS * (1 << attempt.min(3)))
+}
+
 /// Gọi API lần lượt qua các tầng: mỗi tầng retry tối đa 3 lần sau 3s; tầng sau khi tầng trước hỏng.
 /// Trả về (content, label tầng thành công). Hết tầng → Err tổng hợp.
 pub async fn chat_complete_tiered(
@@ -260,33 +299,66 @@ where
     let timeout = Duration::from_secs(timeout_secs);
     // Bound the whole stage, including all tiers/retries, before Render's 10-minute watchdog.
     let stage_deadline = tokio::time::Instant::now()
-        + Duration::from_secs(timeout_secs.saturating_mul(2).saturating_add(RETRY_DELAY_SECS).clamp(1, 240));
+        + Duration::from_secs(timeout_secs.saturating_mul(4).saturating_add(RETRY_DELAY_SECS).clamp(1, 480));
     let mut last_err = String::new();
+    let mut history = Vec::new();
+    let mut excluded = HashSet::new();
+    let mut recoverable = HashSet::new();
+    let mut not_before = HashMap::<String, tokio::time::Instant>::new();
     let ordered_targets: Vec<&TierTarget> = match tracker {
         Some(t) => t.prioritize_targets(targets, cooldown),
         None => targets.iter().collect(),
     };
 
-    for (idx, target) in ordered_targets.iter().enumerate() {
+    for recovery_round in 0..2 {
+    if recovery_round == 1 {
+        if recoverable.is_empty() { break; }
+        info!("v2.router chờ provider hồi phục trước vòng thử cuối");
+        if let (Some(cb), Some(target)) = (on_fallback, ordered_targets.first()) {
+            cb(&target.label, &target.label, "Provider tạm thời chưa phản hồi; chờ 15 giây rồi thử hồi phục, giữ batch hiện tại.");
+        }
+        let now = tokio::time::Instant::now();
+        let earliest = ordered_targets.iter().filter(|t| recoverable.contains(&t.label) && !excluded.contains(&t.label))
+            .map(|t| not_before.get(&t.label).copied().unwrap_or(now + Duration::from_secs(15))).min().unwrap_or(now);
+        tokio::time::sleep_until(stage_deadline.min(earliest.max(now + Duration::from_secs(15)))).await;
+    }
+    let round_targets: Vec<_> = ordered_targets.iter().copied().filter(|t| !excluded.contains(&t.label) && (recovery_round == 0 || recoverable.contains(&t.label))).collect();
+    let round_remaining = stage_deadline.saturating_duration_since(tokio::time::Instant::now());
+    let round_budget = if recovery_round == 0 { round_remaining / 2 } else { round_remaining };
+    let round_deadline = tokio::time::Instant::now() + round_budget;
+    for (idx, target) in round_targets.iter().enumerate() {
+        let tier_remaining = round_deadline.saturating_duration_since(tokio::time::Instant::now());
+        let tier_deadline = tokio::time::Instant::now() + tier_remaining / (round_targets.len() - idx) as u32;
+        let mut feedback = None;
         for attempt in 0..=MAX_TIER_RETRIES {
+            if let Some(until) = not_before.get(&target.label) {
+                if *until >= tier_deadline { break; }
+                tokio::time::sleep_until(*until).await;
+            }
             if attempt > 0 {
-                tokio::time::sleep_until(stage_deadline.min(
+                tokio::time::sleep_until(tier_deadline.min(
                     tokio::time::Instant::now() + Duration::from_secs(RETRY_DELAY_SECS)
                 )).await;
             }
-            let remaining = stage_deadline.saturating_duration_since(tokio::time::Instant::now());
-            anyhow::ensure!(!remaining.is_zero(),
-                "AI vượt thời gian chờ toàn bước (tối đa 240 giây). Tầng cuối: {}. Lỗi cuối: {}",
-                target.label, last_err);
+            let remaining = tier_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() { break; }
             let effective_session = match session_id.filter(|s| !s.is_empty()) {
                 Some(requested) => Some(match tracker { Some(t) => t.session_for(target, requested)?, None => requested.to_string() }),
                 None => None,
             };
+            let mut retry_messages = messages.to_vec();
+            if let Some(ref detail) = feedback {
+                retry_messages.push(super::ai_call::ChatMessage::user_text(format!("Phản hồi trước không đạt kiểm tra: {detail}. Trả lại JSON đầy đủ cho đúng batch và ID gốc, giữ đủ OCR. Không đổi dữ kiện, không giải thích ngoài JSON.")));
+            }
             let call_started = Instant::now();
-            let result = super::ai_call::chat_single(
+            // Also bound response-format negotiation and body reads, not just each HTTP send.
+            let result = match tokio::time::timeout(remaining, super::ai_call::chat_single(
                 client, &target.base_url, &target.api_key, &target.model,
-                messages, effective_session.as_deref(), timeout.min(remaining), max_tokens,
-            ).await.and_then(|content| {
+                &retry_messages, effective_session.as_deref(), timeout.min(remaining), max_tokens,
+            )).await {
+                Ok(result) => result,
+                Err(_) => Err(anyhow!("request timeout: tầng {} đã dùng hết phần thời gian được cấp", target.label)),
+            }.and_then(|content| {
                 validator(&content)?;
                 Ok(content)
             });
@@ -316,19 +388,38 @@ where
                 }
                 Err(error) => {
                     last_err = error.to_string();
+                    let kind = failure_kind(&error);
+                    history.push(format!("vòng {} / {} / lần {} / {}ms / {:?}: {}", recovery_round + 1, target.label, attempt + 1, call_started.elapsed().as_millis(), kind, last_err));
+                    match kind {
+                        FailureKind::Quota | FailureKind::Permanent => {
+                            excluded.insert(target.label.clone());
+                            if let Some(t) = tracker { t.mark_unavailable(&target.label, Duration::from_secs(3600)); }
+                        }
+                        FailureKind::RateLimit => {
+                            let delay = failure_delay(&error, attempt);
+                            not_before.insert(target.label.clone(), tokio::time::Instant::now() + delay);
+                            recoverable.insert(target.label.clone());
+                            if let Some(t) = tracker { t.mark_unavailable(&target.label, delay); }
+                        }
+                        FailureKind::Transport | FailureKind::Transient => { recoverable.insert(target.label.clone()); }
+                        FailureKind::Output => { feedback = Some(last_err.chars().take(400).collect::<String>()); }
+                    }
                     warn!("v2.router fail tier={}/{} ({}) attempt={}/{} elapsed_ms={} err={}",
                         idx + 1, ordered_targets.len(), target.label,
                         attempt + 1, MAX_TIER_RETRIES + 1, call_started.elapsed().as_millis(), last_err);
+                    if matches!(kind, FailureKind::Quota | FailureKind::Permanent) { break; }
                 }
             }
         }
         if let Some(t) = tracker { t.mark_failed(&target.label); }
-        if let Some(next) = ordered_targets.get(idx + 1) {
+        if let Some(next) = round_targets.get(idx + 1) {
             if let Some(cb) = on_fallback { cb(&target.label, &next.label, &last_err); }
         }
     }
-    Err(anyhow!("Tất cả {} tầng AI đều thất bại sau tối đa 1 lần gọi + {} lần retry mỗi tầng. Lỗi cuối: {}",
-        targets.len(), MAX_TIER_RETRIES, last_err))
+    }
+    Err(anyhow!("AI chưa khả dụng sau fallback và hồi phục có giới hạn (ngân sách tối đa 480 giây; tối đa 3 retry/tầng/vòng). Giữ kết quả đã hoàn thành để tiếp tục. {} tầng cấu hình. {}\nChi tiết từng lần gọi:\n{}",
+        targets.len(), if stage_deadline <= tokio::time::Instant::now() { "Đã hết thời gian chờ toàn bước." } else { "" },
+        if history.is_empty() { "Các tầng đang tạm ngưng do quota hoặc giới hạn tốc độ.".into() } else { history.join("\n") }))
 }
 
 #[cfg(test)]
@@ -427,6 +518,84 @@ mod tests {
         let targets=resolve_tiers(&[NarrationTier {provider_id:"a".into(),model:"m".into()},NarrationTier {provider_id:"b".into(),model:"m".into()}],&providers,"http://same","","m");assert_eq!(targets.len(),2);
         let tracker=TierHealthTracker::new().with_story_sessions(db.clone(),s.id.clone(),providers);
         let first=tracker.session_for(&targets[0],"narra-writer-test").unwrap();let second=tracker.session_for(&targets[1],"narra-writer-test").unwrap();assert_ne!(first,second);assert_eq!(db.get_story_profile(&s.id).unwrap().sessions.len(),2);
+    }
+
+    #[test]
+    fn hub_gemini_switch_keeps_session_and_separates_roles() {
+        let db = Arc::new(crate::story_db::StoryDb::new(std::path::Path::new(":memory:")).unwrap());
+        let story = db.create_story("Hub").unwrap();
+        let tracker = TierHealthTracker::new().with_story_sessions(db, story.id, vec![provider("hub", "http://192.168.1.117:18080/v1")]);
+        let target = |model: &str| TierTarget { provider_id: "hub".into(), label: model.into(), base_url: "http://192.168.1.117:18080/v1".into(), api_key: String::new(), model: model.into() };
+        let pro = tracker.session_for(&target("gemini-3.1-pro"), "narra-writer-test").unwrap();
+        let flash = tracker.session_for(&target("gemini-3.8-flash"), "narra-writer-test").unwrap();
+        assert_eq!(pro, flash);
+        assert_eq!(pro, tracker.session_for(&target("gemini-3.1-pro"), "narra-writer-test").unwrap());
+        assert_ne!(pro, tracker.session_for(&target("gemini-3.8-flash"), "narra-vision-test").unwrap());
+    }
+
+    #[test]
+    fn monthly_quota_is_not_a_transient_503() {
+        let error: anyhow::Error = super::super::ai_call::ApiFailure { status: 503, retry_after: None, detail: "[429] reached your monthly usage limit".into() }.into();
+        assert_eq!(failure_kind(&error), FailureKind::Quota);
+        let error: anyhow::Error = super::super::ai_call::ApiFailure { status: 429, retry_after: Some(Duration::from_secs(120)), detail: "busy".into() }.into();
+        assert_eq!(failure_kind(&error), FailureKind::RateLimit);
+        assert_eq!(failure_delay(&error, 0), Duration::from_secs(120));
+    }
+
+    #[tokio::test]
+    async fn quota_skips_retry_and_output_retry_receives_feedback() {
+        use axum::{routing::post, Router, Json};
+        let calls = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let observed = calls.clone();
+        let app = Router::new().route("/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
+            let observed = observed.clone();
+            async move {
+                let model = body["model"].as_str().unwrap();
+                let feedback = body["messages"].as_array().unwrap().len() > 1;
+                observed.lock().unwrap().push(body.clone());
+                if model == "quota" { (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error":"reached your monthly usage limit"}))) }
+                else { (axum::http::StatusCode::OK, Json(serde_json::json!({"choices":[{"message":{"content":if feedback {"valid"} else {"invalid"}}}]}))) }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let targets: Vec<_> = ["quota", "fallback"].iter().map(|m| TierTarget {provider_id:String::new(), label:(*m).into(),base_url:base.clone(),api_key:String::new(),model:(*m).into()}).collect();
+        let tracker=TierHealthTracker::new();
+        let result=chat_complete_tiered_with_validator(&Client::new(),&targets,Some(&tracker),Duration::ZERO,&[super::super::ai_call::ChatMessage::user_text("facts")],None,30,None,|text| {anyhow::ensure!(text=="valid","missing frame ID");Ok(())},None).await.unwrap();
+        server.abort();
+        assert_eq!(result.1,"fallback");
+        let calls=calls.lock().unwrap();assert_eq!(calls.len(),3);
+        assert!(calls[2]["messages"][1]["content"].as_str().unwrap().contains("missing frame ID"));
+        assert!(!tracker.prioritize_targets(&targets,Duration::ZERO).iter().any(|t|t.label=="quota"));
+    }
+
+    #[tokio::test]
+    async fn slow_primary_leaves_time_for_fallback() {
+        use axum::{routing::post, Router, Json};
+        let app = Router::new().route("/chat/completions", post(|Json(body): Json<serde_json::Value>| async move {
+            if body["model"]=="slow" {tokio::time::sleep(Duration::from_secs(10)).await;}
+            Json(serde_json::json!({"choices":[{"message":{"content":"valid"}}]}))
+        }));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let base=format!("http://{}",listener.local_addr().unwrap());
+        let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap();});
+        let targets:Vec<_>=["slow","fast"].iter().map(|m|TierTarget{provider_id:String::new(),label:(*m).into(),base_url:base.clone(),api_key:String::new(),model:(*m).into()}).collect();
+        let result=chat_complete_tiered_with_validator(&Client::new(),&targets,None,Duration::ZERO,&[super::super::ai_call::ChatMessage::user_text("facts")],None,1,None,|_|Ok(()),None).await.unwrap();server.abort();assert_eq!(result.1,"fast");
+    }
+
+    #[tokio::test]
+    async fn transient_outage_recovers_without_losing_current_batch() {
+        use axum::{routing::post, Router, Json};
+        let calls=Arc::new(std::sync::atomic::AtomicUsize::new(0));let seen=calls.clone();
+        let app=Router::new().route("/chat/completions",post(move |Json(body):Json<serde_json::Value>| {let seen=seen.clone();async move {
+            assert_eq!(body["messages"][0]["content"],"current batch");
+            if seen.fetch_add(1,std::sync::atomic::Ordering::SeqCst)<4 {(axum::http::StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"temporary upstream unavailable"})))}
+            else {(axum::http::StatusCode::OK,Json(serde_json::json!({"choices":[{"message":{"content":"recovered"}}]})))}
+        }}));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let base=format!("http://{}",listener.local_addr().unwrap());let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap();});
+        let target=TierTarget{provider_id:String::new(),label:"hub".into(),base_url:base,api_key:String::new(),model:"pro".into()};
+        let result=chat_complete_tiered_with_validator(&Client::new(),&[target],None,Duration::ZERO,&[super::super::ai_call::ChatMessage::user_text("current batch")],Some("same-session"),30,None,|_|Ok(()),None).await.unwrap();server.abort();
+        assert_eq!(result.0,"recovered");assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst),5);
     }
 
     #[test]

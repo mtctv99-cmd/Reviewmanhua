@@ -38,12 +38,14 @@ async fn test_ai_crop_batch_evaluation() {
     let fallback_model = std::env::var("MK_STUDIO_AI_CROP_FALLBACK_MODEL").unwrap_or_else(|_| model.clone());
     let targets = vec![
         TierTarget {
+            provider_id: String::new(),
             label: format!("primary/{model}"),
             base_url: base_url.clone(),
             api_key: api_key.clone(),
             model,
         },
         TierTarget {
+            provider_id: String::new(),
             label: format!("fallback/{fallback_model}"),
             base_url,
             api_key,

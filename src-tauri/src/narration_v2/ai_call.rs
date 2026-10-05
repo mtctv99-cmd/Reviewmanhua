@@ -9,6 +9,29 @@ use std::time::Duration;
 
 const MAX_IMAGE_LONG_SIDE: u32 = 1280;
 
+/// Preserve HTTP status and Retry-After for the router, including nested upstream errors.
+#[derive(Debug)]
+pub struct ApiFailure {
+    pub status: u16,
+    pub retry_after: Option<Duration>,
+    pub detail: String,
+}
+impl std::fmt::Display for ApiFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "API error {}: {}", self.status, self.detail)
+    }
+}
+impl std::error::Error for ApiFailure {}
+fn api_failure(response: &reqwest::Response, detail: &str) -> ApiFailure {
+    ApiFailure {
+        status: response.status().as_u16(),
+        retry_after: response.headers().get("retry-after").and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok()).map(Duration::from_secs),
+        detail: truncate_err(detail),
+    }
+}
+
+
 /// Chat message for API calls
 #[derive(Debug, Clone)]
 pub struct ChatMessage {
@@ -210,7 +233,9 @@ pub async fn chat_single(
 
     let mut status = resp.status();
     if !status.is_success() {
+        let mut failure = api_failure(&resp, "");
         let err_text = resp.text().await.unwrap_or_default();
+        failure.detail = truncate_err(&err_text);
         // Fallback nếu provider cũ không hỗ trợ tham số response_format
         if err_text.contains("response_format") || err_text.contains("json_object") {
             if let Some(map) = body.as_object_mut() {
@@ -219,11 +244,12 @@ pub async fn chat_single(
             resp = make_req(&body, &url).send().await?;
             status = resp.status();
             if !status.is_success() {
-                let err2 = resp.text().await.unwrap_or_default();
-                return Err(anyhow!("API error {}: {}", status, truncate_err(&err2)));
+                let mut failure = api_failure(&resp, "");
+                failure.detail = truncate_err(&resp.text().await.unwrap_or_default());
+                return Err(failure.into());
             }
         } else {
-            return Err(anyhow!("API error {}: {}", status, truncate_err(&err_text)));
+            return Err(failure.into());
         }
     }
 

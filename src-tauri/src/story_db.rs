@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params, OptionalExtension};
 use anyhow::Result;
 use std::sync::Mutex;
 
@@ -281,6 +281,17 @@ impl StoryDb {
         let id = format!("mk-studio-{}-{}", role, uuid::Uuid::new_v4().simple());
         conn.execute("INSERT OR IGNORE INTO story_ai_sessions(story_id,role,provider_id,provider_name,model,session_id,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)", params![story_id,role,provider_id,provider_name,model,id,now])?;
         Ok(conn.query_row("SELECT session_id FROM story_ai_sessions WHERE story_id=?1 AND role=?2 AND provider_id=?3 AND model=?4", params![story_id,role,provider_id,model], |r| r.get(0))?)
+    }
+
+    /// Hub Gemini can switch models in the same conversation. Keep roles/providers separate.
+    pub fn ensure_shared_gemini_session(&self, story_id: &str, role: &str, provider_id: &str, provider_name: &str, model: &str) -> Result<String> {
+        let conn = self.conn.lock().unwrap();
+        let session: Option<String> = conn.query_row(
+            "SELECT session_id FROM story_ai_sessions WHERE story_id=?1 AND role=?2 AND provider_id=?3 AND model LIKE 'gemini-%' ORDER BY created_at ASC, model ASC LIMIT 1",
+            params![story_id, role, provider_id], |r| r.get(0)).optional()?;
+        let id = session.unwrap_or_else(|| format!("mk-studio-{}-{}", role, uuid::Uuid::new_v4().simple()));
+        conn.execute("INSERT INTO story_ai_sessions(story_id,role,provider_id,provider_name,model,session_id,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,unixepoch(),unixepoch()) ON CONFLICT(story_id,role,provider_id,model) DO UPDATE SET session_id=excluded.session_id,updated_at=excluded.updated_at", params![story_id,role,provider_id,provider_name,model,id])?;
+        Ok(id)
     }
 
     pub fn mark_ai_session(&self, session_id: &str, success: bool) -> Result<()> {

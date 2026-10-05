@@ -1133,7 +1133,7 @@ export function StoryMemoryModal({
                 <p className="memory-overview-text">Phiên được lưu theo truyện, vai trò và provider/model đã gọi. Chọn lại truyện cho chap mới để tiếp tục dùng hồ sơ và ngữ cảnh đã lưu.</p>
                 <label className="input-label">Các phiên AI đã sử dụng</label>
                 {storyProfile.sessions.length === 0 ? <p className="memory-overview-text">Chưa gọi AI bằng phiên của truyện này.</p> : storyProfile.sessions.map((session) => (
-                  <div key={session.session_id}>
+                  <div key={`${session.role}:${session.provider_id}:${session.model}`}>
                     <label className="input-label">{session.role === "writer" ? "Writer" : "Vision"} · {session.provider_name} · {session.model} · {session.status === "ok" ? "Thành công" : session.status === "failed" ? "Lần gọi cuối lỗi" : "Đã tạo"}</label>
                     <input className="modern-input" readOnly value={session.session_id} />
                     <small>Bộ nhớ đã nạp: {liveMemory?.session_revisions?.[session.session_id] === undefined ? "Chưa có lần nạp thành công" : `Phiên bản ${liveMemory.session_revisions[session.session_id]}`}</small>

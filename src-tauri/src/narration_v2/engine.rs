@@ -71,6 +71,12 @@ impl TwoCallNarrationEngine {
             .build()
             .unwrap_or_else(|_| Client::new());
 
+        let hub_endpoint = |id: &str, base: &str| {
+            let parsed=reqwest::Url::parse(base).ok();
+            id.starts_with("server_hub") || parsed.as_ref().is_some_and(|url|
+                url.host_str()==Some("hub.maika.sbs") || (url.host_str()==Some("192.168.1.117") && url.port_or_known_default()==Some(18080)))
+        };
+        let vision_sessions=hub_endpoint("",&base_url) || providers.iter().any(|p|p.enabled && hub_endpoint(&p.id,&p.base_url));
         Self {
             client,
             api_key,
@@ -80,7 +86,7 @@ impl TwoCallNarrationEngine {
             providers,
             health_tracker: super::router::TierHealthTracker::new(),
             use_sessions: true,
-            vision_sessions: false,
+            vision_sessions,
             story_store: None,
             source_narrations: Vec::new(),
             source_images: Vec::new(),

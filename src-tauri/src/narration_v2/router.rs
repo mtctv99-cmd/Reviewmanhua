@@ -7,6 +7,12 @@ use std::time::{Duration, Instant};
 
 use crate::models::{AiProvider, NarrationTier};
 
+fn is_hub_target(target: &TierTarget) -> bool {
+    let parsed=reqwest::Url::parse(&target.base_url).ok();
+    target.provider_id.starts_with("server_hub") || parsed.as_ref().is_some_and(|url|
+        url.host_str()==Some("hub.maika.sbs") || (url.host_str()==Some("192.168.1.117") && url.port_or_known_default()==Some(18080)))
+}
+
 const RETRY_DELAY_SECS: u64 = 3;
 const MAX_TIER_RETRIES: u32 = 3;
 
@@ -23,6 +29,7 @@ pub struct TierHealthTracker {
     role: String,
     failed_at: Arc<Mutex<HashMap<String, Instant>>>,
     unavailable_until: Arc<Mutex<HashMap<String, Instant>>>,
+    session_failures: Arc<Mutex<HashMap<String, u32>>>,
     story_sessions: Option<(Arc<crate::story_db::StoryDb>, String, Vec<AiProvider>)>,
 }
 
@@ -32,6 +39,7 @@ impl TierHealthTracker {
             role: String::new(),
             failed_at: Arc::new(Mutex::new(HashMap::new())),
             unavailable_until: Arc::new(Mutex::new(HashMap::new())),
+            session_failures: Arc::new(Mutex::new(HashMap::new())),
             story_sessions: None,
         }
     }
@@ -55,8 +63,7 @@ impl TierHealthTracker {
         let provider = providers.iter().find(|p| if target.provider_id.is_empty() { p.base_url.trim_end_matches('/') == target.base_url.trim_end_matches('/') } else { p.id == target.provider_id });
         let provider_id = provider.map(|p| p.id.as_str()).unwrap_or(&target.base_url);
         let provider_name = provider.map(|p| p.name.as_str()).unwrap_or("Primary");
-        let host = reqwest::Url::parse(&target.base_url).ok().and_then(|u| u.host_str().map(str::to_owned));
-        if target.model.starts_with("gemini-") && matches!(host.as_deref(), Some("hub.maika.sbs" | "192.168.1.117")) {
+        if target.model.starts_with("gemini-") && is_hub_target(target) {
             db.ensure_shared_gemini_session(story_id, role, provider_id, provider_name, &target.model)
         } else {
             db.ensure_ai_session(story_id, role, provider_id, provider_name, &target.model)
@@ -65,11 +72,18 @@ impl TierHealthTracker {
 
     fn retire_failed_hub_session(&self, target: &TierTarget, requested: &str, failed_session: &str, reason: &str) -> Result<bool> {
         let Some((db,story,providers))=&self.story_sessions else {return Ok(false);};
-        let host=reqwest::Url::parse(&target.base_url).ok().and_then(|u|u.host_str().map(str::to_owned));
-        if !target.model.starts_with("gemini-") || !matches!(host.as_deref(),Some("hub.maika.sbs"|"192.168.1.117")) {return Ok(false);}
+        if !is_hub_target(target) {return Ok(false);}
         let role=if requested.contains("narra-vision-"){"vision"}else{"writer"};
         let provider=providers.iter().find(|p|if target.provider_id.is_empty(){p.base_url.trim_end_matches('/')==target.base_url.trim_end_matches('/')}else{p.id==target.provider_id});
-        db.rotate_shared_gemini_session(story,role,provider.map(|p|p.id.as_str()).unwrap_or(&target.base_url),failed_session,reason)
+        db.rotate_ai_session(story,role,provider.map(|p|p.id.as_str()).unwrap_or(&target.base_url),failed_session,reason)
+    }
+
+    fn record_session_attempt(&self, session: &str, success: bool) -> Result<u32> {
+        if let Some((db,_,_))=&self.story_sessions { return db.record_session_attempt(session,success); }
+        let mut counts=self.session_failures.lock().unwrap();
+        let count=counts.entry(session.to_string()).or_default();
+        if success {*count=0;} else {*count+=1;}
+        Ok(*count)
     }
 
     fn session_result(&self, session: &str, success: bool) -> Result<()> {
@@ -314,7 +328,7 @@ where
     let mut history = Vec::new();
     let mut excluded = HashSet::new();
     let mut recoverable = HashSet::new();
-    let mut rotated_providers = HashSet::new();
+
     let mut not_before = HashMap::<String, tokio::time::Instant>::new();
     let ordered_targets: Vec<&TierTarget> = match tracker {
         Some(t) => t.prioritize_targets(targets, cooldown),
@@ -361,11 +375,15 @@ where
             if let Some(ref detail) = feedback {
                 retry_messages.push(super::ai_call::ChatMessage::user_text(format!("Phản hồi trước không đạt kiểm tra: {detail}. Trả lại JSON đầy đủ cho đúng batch và ID gốc, giữ đủ OCR. Không đổi dữ kiện, không giải thích ngoài JSON.")));
             }
+            // Reserve time for one stateless recovery even if the session request stalls.
+            let call_budget = if is_hub_target(target) && effective_session.is_some() {
+                timeout.min(remaining / 2)
+            } else { timeout.min(remaining) };
             let call_started = Instant::now();
             // Also bound response-format negotiation and body reads, not just each HTTP send.
-            let result = match tokio::time::timeout(remaining, super::ai_call::chat_single(
+            let mut result = match tokio::time::timeout(call_budget, super::ai_call::chat_single(
                 client, &target.base_url, &target.api_key, &target.model,
-                &retry_messages, effective_session.as_deref(), timeout.min(remaining), max_tokens,
+                &retry_messages, effective_session.as_deref(), call_budget, max_tokens,
             )).await {
                 Ok(result) => result,
                 Err(_) => Err(anyhow!("request timeout: tầng {} đã dùng hết phần thời gian được cấp", target.label)),
@@ -373,11 +391,36 @@ where
                 validator(&content)?;
                 Ok(content)
             });
+            let session_succeeded = result.is_ok();
+            if is_hub_target(target) {
+                if let Some(session)=effective_session.as_deref() {
+                    let failures=match tracker {Some(t)=>t.record_session_attempt(session,session_succeeded)?,None=>0};
+                    if !session_succeeded {
+                        let session_error=result.as_ref().err().unwrap().to_string();
+                        history.push(format!("vòng {} / {} / lần {} / session / {}ms / {}",recovery_round+1,target.label,attempt+1,call_started.elapsed().as_millis(),session_error));
+                        let remaining=tier_deadline.saturating_duration_since(tokio::time::Instant::now());
+                        if !remaining.is_zero() {
+                            let stateless_started=Instant::now();
+                            result=match tokio::time::timeout(remaining,super::ai_call::chat_single(client,&target.base_url,&target.api_key,&target.model,&retry_messages,None,timeout.min(remaining),max_tokens)).await {
+                                Ok(result)=>result,
+                                Err(_)=>Err(anyhow!("request timeout: stateless recovery exhausted tier budget")),
+                            }.and_then(|content| {validator(&content)?;Ok(content)});
+                            history.push(format!("vòng {} / {} / lần {} / không session / {}ms / {}",recovery_round+1,target.label,attempt+1,stateless_started.elapsed().as_millis(),match &result {Ok(_)=>"ok".to_string(),Err(e)=>e.to_string()}));
+                            info!("v2.router stateless_recovery tier={} success={} elapsed_ms={}",target.label,result.is_ok(),stateless_started.elapsed().as_millis());
+                        }
+                        if failures>=3 {
+                            if let (Some(t),Some(requested))=(tracker,session_id) {
+                                t.retire_failed_hub_session(target,requested,session,&session_error)?;
+                            }
+                        }
+                    }
+                }
+            }
             if let (Some(t), Some(session)) = (tracker, effective_session.as_deref()) {
-                t.session_result(session, result.is_ok())?;
+                t.session_result(session, session_succeeded)?;
                 // Every request carries the current authoritative snapshot. This
                 // also bootstraps a fallback/new/expired upstream conversation.
-                if result.is_ok() {
+                if session_succeeded {
                     if let Some((db,_,_))=&t.story_sessions {
                         let serialized=messages.iter().flat_map(|m| match &m.content {
                             super::ai_call::MessageContent::Text(t)=>vec![t.as_str()],
@@ -400,16 +443,6 @@ where
                 Err(error) => {
                     last_err = error.to_string();
                     let kind = failure_kind(&error);
-                    let scope=format!("{}:{}",target.provider_id,target.base_url);
-                    let drift=kind==FailureKind::Output && attempt>=1 && (last_err.contains("frame_index") || last_err.contains("ID") || last_err.contains("thiếu script"));
-                    if (kind==FailureKind::Transport || drift) && !rotated_providers.contains(&scope) {
-                        if let (Some(t),Some(requested),Some(failed))=(tracker,session_id,effective_session.as_deref()) {
-                            if t.retire_failed_hub_session(target,requested,failed,&last_err)? {
-                                rotated_providers.insert(scope);
-                                warn!("v2.router retired failed Hub session; next attempt rehydrates authoritative Story Art");
-                            }
-                        }
-                    }
                     history.push(format!("vòng {} / {} / lần {} / {}ms / {:?}: {}", recovery_round + 1, target.label, attempt + 1, call_started.elapsed().as_millis(), kind, last_err));
                     match kind {
                         FailureKind::Quota | FailureKind::Permanent => {
@@ -555,6 +588,24 @@ mod tests {
     }
 
     #[test]
+    fn session_failure_streak_resets_and_rotates_non_gemini_hub_only() {
+        let db=Arc::new(crate::story_db::StoryDb::new(std::path::Path::new(":memory:")).unwrap());
+        let story=db.create_story("Session recovery").unwrap();
+        let base="http://192.168.1.117:18080/v1";
+        let tracker=TierHealthTracker::new().with_story_sessions(db.clone(),story.id.clone(),vec![provider("server_hub_cloud",base)]);
+        let target=TierTarget{provider_id:"server_hub_cloud".into(),label:"Hub/Deepseek".into(),base_url:base.into(),api_key:String::new(),model:"deepseek".into()};
+        let session=tracker.session_for(&target,"mk-studio-narra-writer-test").unwrap();
+        assert_eq!(tracker.record_session_attempt(&session,false).unwrap(),1);
+        assert_eq!(tracker.record_session_attempt(&session,true).unwrap(),0);
+        for count in 1..=3 {assert_eq!(tracker.record_session_attempt(&session,false).unwrap(),count);}
+        assert!(tracker.retire_failed_hub_session(&target,"mk-studio-narra-writer-test",&session,"three failures").unwrap());
+        let new=tracker.session_for(&target,"mk-studio-narra-writer-test").unwrap();assert_ne!(new,session);
+        assert_eq!(db.get_story_profile(&story.id).unwrap().sessions[0].session_id,new);
+        let router=TierTarget{provider_id:"9router".into(),base_url:"http://192.168.1.117:20128/v1".into(),..target};
+        assert!(!is_hub_target(&router));
+    }
+
+    #[test]
     fn monthly_quota_is_not_a_transient_503() {
         let error: anyhow::Error = super::super::ai_call::ApiFailure { status: 503, retry_after: None, detail: "[429] reached your monthly usage limit".into() }.into();
         assert_eq!(failure_kind(&error), FailureKind::Quota);
@@ -624,8 +675,8 @@ mod tests {
         use axum::{routing::post,Router,Json};
         let seen=Arc::new(Mutex::new(Vec::<String>::new()));let captured=seen.clone();
         let app=Router::new().route("/chat/completions",post(move |headers:axum::http::HeaderMap|{let captured=captured.clone();async move{
-            let session=headers.get("X-Session-ID").unwrap().to_str().unwrap().to_string();
-            let mut calls=captured.lock().unwrap();let valid=calls.first().is_some_and(|old|old!=&session);calls.push(session);
+            let session=headers.get("X-Session-ID").map(|h|h.to_str().unwrap().to_string()).unwrap_or_default();
+            let mut calls=captured.lock().unwrap();let valid=session.is_empty() || calls.first().is_some_and(|old|old!=&session);calls.push(session);
             Json(serde_json::json!({"choices":[{"message":{"content":if valid{"valid"}else{"wrong batch"}}}]}))
         }}));
         let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let address=listener.local_addr().unwrap();
@@ -634,8 +685,9 @@ mod tests {
         let db=Arc::new(crate::story_db::StoryDb::new(std::path::Path::new(":memory:")).unwrap());let story=db.create_story("Recovery").unwrap();
         let tracker=TierHealthTracker::new().with_story_sessions(db.clone(),story.id.clone(),vec![provider("hub",&base)]);
         let target=TierTarget{provider_id:"hub".into(),label:"Hub/Pro".into(),base_url:base,api_key:String::new(),model:"gemini-3.1-pro".into()};
-        let result=chat_complete_tiered_with_validator(&client,&[target],Some(&tracker),Duration::ZERO,&[super::super::ai_call::ChatMessage::user_text("authoritative current batch [4743,4744,4745]")],Some("narra-writer-test"),30,None,|text|{anyhow::ensure!(text=="valid","Writer trả thừa/thiếu script: cần ID [4743,4744,4745]");Ok(())},None).await.unwrap();server.abort();
-        assert_eq!(result.0,"valid");let calls=seen.lock().unwrap();assert_eq!(calls.len(),3);assert_eq!(calls[0],calls[1]);assert_ne!(calls[1],calls[2]);
+        let mut result=None;
+        for _ in 0..4 { result=Some(chat_complete_tiered_with_validator(&client,&[target.clone()],Some(&tracker),Duration::ZERO,&[super::super::ai_call::ChatMessage::user_text("authoritative current batch [4743,4744,4745]")],Some("narra-writer-test"),30,None,|text|{anyhow::ensure!(text=="valid","Writer trả thừa/thiếu script: cần ID [4743,4744,4745]");Ok(())},None).await.unwrap()); } server.abort();
+        assert_eq!(result.unwrap().0,"valid");let calls=seen.lock().unwrap();assert_eq!(calls.len(),7);assert_eq!(calls[0],calls[2]);assert_eq!(calls[2],calls[4]);assert!(calls[1].is_empty() && calls[3].is_empty() && calls[5].is_empty());assert_ne!(calls[4],calls[6]);
         assert_eq!(db.get_story_profile(&story.id).unwrap().sessions.len(),1);
     }
 

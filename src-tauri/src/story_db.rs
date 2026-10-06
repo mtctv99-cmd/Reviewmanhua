@@ -306,6 +306,28 @@ impl StoryDb {
         tx.commit()?;Ok(changed>0)
     }
 
+    /// Persist consecutive session-bearing failures across resumed runs.
+    pub fn record_session_attempt(&self, session: &str, success: bool) -> Result<u32> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS story_ai_session_failures(session_id TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0)")?;
+        tx.execute("INSERT INTO story_ai_session_failures(session_id,failures) VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET failures=CASE WHEN ?2=0 THEN 0 ELSE failures+1 END", params![session, if success {0} else {1}])?;
+        let count = tx.query_row("SELECT failures FROM story_ai_session_failures WHERE session_id=?1", params![session], |r|r.get::<_,u32>(0))?;
+        tx.commit()?;
+        Ok(count)
+    }
+
+    /// Replace only mappings pointing to the failed session, retaining the audit history.
+    pub fn rotate_ai_session(&self, story: &str, role: &str, provider: &str, failed: &str, reason: &str) -> Result<bool> {
+        let mut conn=self.conn.lock().unwrap(); let tx=conn.transaction()?;
+        tx.execute("INSERT INTO story_ai_session_history(story_id,role,provider_id,model,session_id,retired_at) SELECT story_id,role,provider_id,model,session_id,unixepoch() FROM story_ai_sessions WHERE story_id=?1 AND role=?2 AND provider_id=?3 AND session_id=?4",params![story,role,provider,failed])?;
+        let replacement=format!("mk-studio-{}-{}",role,uuid::Uuid::new_v4().simple());
+        let count=tx.execute("UPDATE story_ai_sessions SET session_id=?5,status='created',last_error='',created_at=unixepoch(),updated_at=unixepoch() WHERE story_id=?1 AND role=?2 AND provider_id=?3 AND session_id=?4",params![story,role,provider,failed,replacement])?;
+        tx.commit()?;
+        if count>0 {log::warn!("narra.session.rotated role={} provider={} reason={}",role,provider,reason.chars().take(200).collect::<String>());}
+        Ok(count>0)
+    }
+
     pub fn mark_ai_session(&self, session_id: &str, success: bool) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("UPDATE story_ai_sessions SET status=?2, updated_at=unixepoch() WHERE session_id=?1", params![session_id, if success { "ok" } else { "failed" }])?;

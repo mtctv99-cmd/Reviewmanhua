@@ -166,6 +166,14 @@ pub fn encode_image_base64(path: &str) -> Option<(String, String)> {
 
 /// Gọi MỘT đích AI duy nhất (không retry) — tầng fallback do `router` lo.
 #[allow(clippy::too_many_arguments)]
+fn transport_error(phase: &str, error: reqwest::Error) -> anyhow::Error {
+    let mut causes=vec![error.to_string()];
+    let mut source=std::error::Error::source(&error);
+    while let Some(cause)=source {causes.push(cause.to_string());source=cause.source();}
+    let detail=format!("request transport phase={} timeout={} connect={} body={} request={}; cause={:#}",phase,error.is_timeout(),error.is_connect(),error.is_body(),error.is_request(),causes.join(" -> "));
+    anyhow::Error::new(error).context(detail)
+}
+
 pub async fn chat_single(
     client: &Client,
     base_url: &str,
@@ -229,7 +237,7 @@ pub async fn chat_single(
         req
     };
 
-    let mut resp = make_req(&body, &url).send().await?;
+    let mut resp = make_req(&body, &url).send().await.map_err(|e| transport_error("send", e))?;
 
     let mut status = resp.status();
     if !status.is_success() {
@@ -242,7 +250,7 @@ pub async fn chat_single(
             if let Some(map) = body.as_object_mut() {
                 map.remove("response_format");
             }
-            resp = make_req(&body, &url).send().await?;
+            resp = make_req(&body, &url).send().await.map_err(|e| transport_error("send", e))?;
             status = resp.status();
             if !status.is_success() {
                 let mut failure = api_failure(&resp, "");
@@ -259,7 +267,7 @@ pub async fn chat_single(
     let resp_bytes = resp
         .bytes()
         .await
-        .map_err(|e| anyhow!("Lỗi đọc dữ liệu phản hồi từ server: {}", e))?;
+        .map_err(|e| transport_error("body", e))?;
 
     let raw_text = String::from_utf8_lossy(&resp_bytes);
 

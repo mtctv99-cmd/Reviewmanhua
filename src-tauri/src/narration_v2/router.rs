@@ -273,7 +273,7 @@ fn failure_kind(error: &anyhow::Error) -> FailureKind {
         return if matches!(api.status, 401 | 403 | 404 | 400 | 422) { FailureKind::Permanent } else { FailureKind::Transient };
     }
     if detail.starts_with("empty upstream response") { return FailureKind::Transient; }
-    if error.downcast_ref::<reqwest::Error>().is_some() || detail.contains("lỗi đọc dữ liệu") || detail.contains("request timeout") { FailureKind::Transport } else { FailureKind::Output }
+    if error.downcast_ref::<reqwest::Error>().is_some() || detail.contains("lỗi đọc dữ liệu") || detail.contains("request timeout") || detail.contains("request transport") { FailureKind::Transport } else { FailureKind::Output }
 }
 fn failure_delay(error: &anyhow::Error, attempt: u32) -> Duration {
     if let Some(delay) = error.downcast_ref::<super::ai_call::ApiFailure>().and_then(|e| e.retry_after) { return delay; }
@@ -357,7 +357,10 @@ where
         let mut feedback = None;
         for attempt in 0..=MAX_TIER_RETRIES {
             if let Some(until) = not_before.get(&target.label) {
-                if *until >= tier_deadline { break; }
+                if *until >= tier_deadline {
+                    history.push(format!("vòng {} / {} / bỏ qua retry: cooldown={}ms vượt thời gian tầng còn={}ms; bước còn={}ms",recovery_round+1,target.label,until.saturating_duration_since(tokio::time::Instant::now()).as_millis(),tier_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis(),stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
+                    break;
+                }
                 tokio::time::sleep_until(*until).await;
             }
             if attempt > 0 {
@@ -366,7 +369,10 @@ where
                 )).await;
             }
             let remaining = tier_deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() { break; }
+            if remaining.is_zero() {
+                history.push(format!("vòng {} / {} / bỏ qua retry lần {}: tầng còn=0ms; bước còn={}ms",recovery_round+1,target.label,attempt+1,stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
+                break;
+            }
             let effective_session = match session_id.filter(|s| !s.is_empty()) {
                 Some(requested) => Some(match tracker { Some(t) => t.session_for(target, requested)?, None => requested.to_string() }),
                 None => None,
@@ -379,6 +385,7 @@ where
             let call_budget = if is_hub_target(target) && effective_session.is_some() {
                 timeout.min(remaining / 2)
             } else { timeout.min(remaining) };
+            history.push(format!("vòng {} / {} / lần {} / budget: tầng còn={}ms; session có={}; request tối đa={}ms; dự phòng không session={}ms; bước còn={}ms",recovery_round+1,target.label,attempt+1,remaining.as_millis(),effective_session.is_some(),call_budget.as_millis(),if is_hub_target(target)&&effective_session.is_some(){remaining.saturating_sub(call_budget).as_millis()}else{0},stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
             let call_started = Instant::now();
             // Also bound response-format negotiation and body reads, not just each HTTP send.
             let mut result = match tokio::time::timeout(call_budget, super::ai_call::chat_single(
@@ -396,7 +403,7 @@ where
                 if let Some(session)=effective_session.as_deref() {
                     let failures=match tracker {Some(t)=>t.record_session_attempt(session,session_succeeded)?,None=>0};
                     if !session_succeeded {
-                        let session_error=result.as_ref().err().unwrap().to_string();
+                        let session_error=format!("{:#}",result.as_ref().err().unwrap());
                         history.push(format!("vòng {} / {} / lần {} / session / {}ms / {}",recovery_round+1,target.label,attempt+1,call_started.elapsed().as_millis(),session_error));
                         let remaining=tier_deadline.saturating_duration_since(tokio::time::Instant::now());
                         if !remaining.is_zero() {
@@ -405,8 +412,11 @@ where
                                 Ok(result)=>result,
                                 Err(_)=>Err(anyhow!("request timeout: stateless recovery exhausted tier budget")),
                             }.and_then(|content| {validator(&content)?;Ok(content)});
-                            history.push(format!("vòng {} / {} / lần {} / không session / {}ms / {}",recovery_round+1,target.label,attempt+1,stateless_started.elapsed().as_millis(),match &result {Ok(_)=>"ok".to_string(),Err(e)=>e.to_string()}));
+                            history.push(format!("vòng {} / {} / lần {} / không session / {}ms / {}",recovery_round+1,target.label,attempt+1,stateless_started.elapsed().as_millis(),match &result {Ok(_)=>"ok".to_string(),Err(e)=>format!("{e:#}")}));
                             info!("v2.router stateless_recovery tier={} success={} elapsed_ms={}",target.label,result.is_ok(),stateless_started.elapsed().as_millis());
+                        }
+                        if remaining.is_zero() {
+                            history.push(format!("{} / bỏ qua không session: tầng còn=0ms; bước còn={}ms",target.label,stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
                         }
                         if failures>=3 {
                             if let (Some(t),Some(requested))=(tracker,session_id) {
@@ -441,7 +451,7 @@ where
                     return Ok((content, target.label.clone()));
                 }
                 Err(error) => {
-                    last_err = error.to_string();
+                    last_err = format!("{error:#}");
                     let kind = failure_kind(&error);
                     history.push(format!("vòng {} / {} / lần {} / {}ms / {:?}: {}", recovery_round + 1, target.label, attempt + 1, call_started.elapsed().as_millis(), kind, last_err));
                     match kind {
@@ -461,7 +471,10 @@ where
                     warn!("v2.router fail tier={}/{} ({}) attempt={}/{} elapsed_ms={} err={}",
                         idx + 1, ordered_targets.len(), target.label,
                         attempt + 1, MAX_TIER_RETRIES + 1, call_started.elapsed().as_millis(), last_err);
-                    if matches!(kind, FailureKind::Quota | FailureKind::Permanent) { break; }
+                    if matches!(kind, FailureKind::Quota | FailureKind::Permanent) {
+                        history.push(format!("{} / bỏ qua retry: {:?}; tầng còn={}ms; bước còn={}ms",target.label,kind,tier_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis(),stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
+                        break;
+                    }
                 }
             }
         }
@@ -603,6 +616,22 @@ mod tests {
         assert_eq!(db.get_story_profile(&story.id).unwrap().sessions[0].session_id,new);
         let router=TierTarget{provider_id:"9router".into(),base_url:"http://192.168.1.117:20128/v1".into(),..target};
         assert!(!is_hub_target(&router));
+    }
+
+    #[tokio::test]
+    async fn hung_session_keeps_budget_for_stateless_recovery() {
+        use axum::{routing::post, Router, Json};
+        let modes=Arc::new(Mutex::new(Vec::<bool>::new()));let captured=modes.clone();
+        let app=Router::new().route("/chat/completions",post(move |headers:axum::http::HeaderMap|{let captured=captured.clone();async move{
+            let session=headers.contains_key("X-Session-ID");captured.lock().unwrap().push(session);
+            if session {tokio::time::sleep(Duration::from_secs(3)).await;}
+            Json(serde_json::json!({"choices":[{"message":{"content":"valid"}}]}))
+        }}));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let base=format!("http://{}",listener.local_addr().unwrap());
+        let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap();});
+        let target=TierTarget{provider_id:"server_hub_cloud".into(),label:"Hub".into(),base_url:base,api_key:String::new(),model:"model".into()};
+        let started=Instant::now();let out=chat_complete_tiered_with_validator(&Client::new(),&[target],None,Duration::ZERO,&[super::super::ai_call::ChatMessage::user_text("batch")],Some("session"),1,None,|text|{anyhow::ensure!(text=="valid");Ok(())},None).await.unwrap();
+        assert_eq!(out.0,"valid");assert_eq!(*modes.lock().unwrap(),vec![true,false]);assert!(started.elapsed()<Duration::from_secs(3));server.abort();
     }
 
     #[test]

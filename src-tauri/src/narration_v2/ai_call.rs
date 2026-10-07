@@ -205,10 +205,12 @@ pub async fn chat_single(
         api_key.trim()
     };
 
-    let model_name = if model.is_empty() || model == "gpt-5.4" || model == "gemini-3.6-flash" || model == "AGY" {
+    // Provider aliases/combinations (for example 9router AGY) must reach that
+    // provider unchanged. Rewriting an explicit model can bypass its routing.
+    let model_name = if model.trim().is_empty() {
         "gemini-3.8-flash"
     } else {
-        model
+        model.trim()
     };
 
     let mut body = serde_json::json!({
@@ -243,7 +245,7 @@ pub async fn chat_single(
     if !status.is_success() {
         let mut failure = api_failure(&resp, "");
         let err_text = resp.text().await.unwrap_or_default();
-        failure.detail = truncate_err(&err_text);
+        failure.detail = api_error_detail(&err_text);
         if failure.retry_after.is_none() { failure.retry_after = reset_delay(&err_text); }
         // Fallback nếu provider cũ không hỗ trợ tham số response_format
         if err_text.contains("response_format") || err_text.contains("json_object") {
@@ -255,7 +257,7 @@ pub async fn chat_single(
             if !status.is_success() {
                 let mut failure = api_failure(&resp, "");
                 let detail=resp.text().await.unwrap_or_default();
-                failure.detail = truncate_err(&detail);
+                failure.detail = api_error_detail(&detail);
                 if failure.retry_after.is_none() {failure.retry_after=reset_delay(&detail);}
                 return Err(failure.into());
             }
@@ -361,11 +363,30 @@ pub fn parse_sse_openai_chat_completion(body: &str) -> Option<String> {
 }
 
 fn reset_delay(detail: &str) -> Option<Duration> {
+    // Routers can wrap Google's RetryInfo inside an escaped error.message.
+    // Prefer the upstream delay over the shorter router cooldown.
+    let decoded = serde_json::from_str::<serde_json::Value>(detail).ok().and_then(|v| v.pointer("/error/message").and_then(|v|v.as_str()).map(str::to_owned)).unwrap_or_else(||detail.to_owned());
+    let normalized = decoded.replace("\\\"", "\"");
+    if let Some(seconds) = regex::Regex::new(r#""retryDelay"\s*:\s*"(\d+)(?:\.\d+)?s""#).ok().and_then(|p|p.captures(&normalized)).and_then(|c|c[1].parse::<u64>().ok()) {
+        return Some(Duration::from_secs(seconds.min(86400)));
+    }
     let pattern=regex::Regex::new(r"reset after\s+(?:(\d+)m\s*)?(\d+)s").ok()?;
     let captures=pattern.captures(detail)?;
     let minutes=captures.get(1).and_then(|v|v.as_str().parse::<u64>().ok()).unwrap_or(0);
     let seconds=captures[2].parse::<u64>().ok()?;
     Some(Duration::from_secs(minutes.saturating_mul(60).saturating_add(seconds).min(86400)))
+}
+
+fn api_error_detail(raw: &str) -> String {
+    // Keep classification evidence even when the display prefix is truncated.
+    let mut detail = truncate_err(raw);
+    let lower = raw.to_lowercase();
+    for marker in ["generaterequestsperdayperprojectpermodel", "insufficient_quota", "monthly usage limit", "quota exhausted", "reached the free usage limit"] {
+        if lower.contains(marker) && !detail.to_lowercase().contains(marker) {
+            detail.push_str(&format!(" [upstream: {marker}]"));
+        }
+    }
+    detail
 }
 
 fn truncate_err(s: &str) -> String {
@@ -379,6 +400,32 @@ fn truncate_err(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn configured_provider_alias_and_session_reach_http_unchanged() {
+        use axum::{routing::post, Json, Router};
+        let app = Router::new().route("/chat/completions", post(|headers: axum::http::HeaderMap, Json(body): Json<serde_json::Value>| async move {
+            assert_eq!(headers.get("X-Session-ID").unwrap(), "diagnostic-session");
+            let model = body["model"].as_str().unwrap();
+            assert!(["AGY", "gpt-5.4", "gemini-3.6-flash"].contains(&model));
+            Json(serde_json::json!({"choices":[{"message":{"content":model}}]}))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap()).replace("/v1", "");
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        for model in ["AGY", "gpt-5.4", "gemini-3.6-flash"] {
+            assert_eq!(chat_single(&Client::new(), &url, "", model, &[ChatMessage::user_text("test")], Some("diagnostic-session"), Duration::from_secs(2), None).await.unwrap(), model);
+        }
+        server.abort();
+    }
+
+    #[test]
+    fn nested_daily_quota_and_upstream_delay_survive_display_truncation() {
+        let upstream = format!("{} {{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\",\"retryDelay\":\"39907s\"}} (reset after 4m 59s)", "x".repeat(500));
+        let raw = serde_json::json!({"error":{"message":upstream}}).to_string();
+        assert_eq!(reset_delay(&raw), Some(Duration::from_secs(39907)));
+        assert!(api_error_detail(&raw).contains("generaterequestsperdayperprojectpermodel"));
+    }
 
     #[test]
     fn reset_delay_is_retained_before_error_display_truncation() {

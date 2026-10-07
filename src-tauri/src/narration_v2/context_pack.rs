@@ -127,18 +127,11 @@ impl ContextPack {
     /// Cắt giữ phần đuôi `max` ký tự của summary.
     pub fn render_summary_tail(&self, max: usize) -> String {
         let summary = self.render_summary();
-        if summary.len() <= max {
+        let count = summary.chars().count();
+        if count <= max {
             summary
         } else {
-            let start = summary.len() - max;
-            // Tránh cắt giữa char boundary
-            let start = summary
-                .char_indices()
-                .map(|(i, _)| i)
-                .filter(|&i| i >= start)
-                .next()
-                .unwrap_or(start);
-            summary[start..].to_string()
+            summary.chars().skip(count - max).collect()
         }
     }
 
@@ -233,7 +226,7 @@ mod tests {
             ..Default::default()
         };
         let tail = pack.render_summary_tail(7);
-        assert!(tail.chars().count() <= 7);
+        assert_eq!(tail.chars().count(), 7);
     }
 
     #[test]

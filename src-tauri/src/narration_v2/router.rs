@@ -267,7 +267,7 @@ pub fn resolve_tiers(
 enum FailureKind { Quota, Permanent, RateLimit, Transport, Transient, Output }
 fn failure_kind(error: &anyhow::Error) -> FailureKind {
     let detail = error.to_string().to_lowercase();
-    if detail.contains("monthly usage limit") || detail.contains("insufficient_quota") || detail.contains("usage credits") || detail.contains("reached the free usage limit") || detail.contains("quota exhausted") { return FailureKind::Quota; }
+    if detail.contains("monthly usage limit") || detail.contains("insufficient_quota") || detail.contains("usage credits") || detail.contains("reached the free usage limit") || detail.contains("quota exhausted") || detail.contains("generaterequestsperdayperprojectpermodel") { return FailureKind::Quota; }
     if let Some(api) = error.downcast_ref::<super::ai_call::ApiFailure>() {
         if api.status == 429 || detail.contains("[429]") { return FailureKind::RateLimit; }
         return if matches!(api.status, 401 | 403 | 404 | 400 | 422) { FailureKind::Permanent } else { FailureKind::Transient };
@@ -457,7 +457,9 @@ where
                     match kind {
                         FailureKind::Quota | FailureKind::Permanent => {
                             excluded.insert(target.label.clone());
-                            if let Some(t) = tracker { t.mark_unavailable(&target.label, Duration::from_secs(3600)); }
+                            let delay = error.downcast_ref::<super::ai_call::ApiFailure>().and_then(|failure| failure.retry_after).unwrap_or(Duration::from_secs(3600));
+                            history.push(format!("{} / tạm ngưng {:?}: chờ={}ms; bước còn={}ms", target.label, kind, delay.as_millis(), stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
+                            if let Some(t) = tracker { t.mark_unavailable(&target.label, delay); }
                         }
                         FailureKind::RateLimit => {
                             let delay = failure_delay(&error, attempt);
@@ -636,6 +638,8 @@ mod tests {
 
     #[test]
     fn monthly_quota_is_not_a_transient_503() {
+        let daily: anyhow::Error = super::super::ai_call::ApiFailure { status: 503, retry_after: Some(Duration::from_secs(39907)), detail: "[429] [upstream: generaterequestsperdayperprojectpermodel]".into() }.into();
+        assert_eq!(failure_kind(&daily), FailureKind::Quota);
         let error: anyhow::Error = super::super::ai_call::ApiFailure { status: 503, retry_after: None, detail: "[429] reached your monthly usage limit".into() }.into();
         assert_eq!(failure_kind(&error), FailureKind::Quota);
         let error: anyhow::Error = super::super::ai_call::ApiFailure { status: 429, retry_after: Some(Duration::from_secs(120)), detail: "busy".into() }.into();

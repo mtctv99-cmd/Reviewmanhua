@@ -13,6 +13,9 @@ use super::types::{has_foreign_script, scrub_foreign_script, FrameEvidence};
 pub const NARRATOR_SYSTEM_PROMPT: &str = r#"Bạn viết lời kể tiếng Việt cho video truyện tranh từ các frame liên tiếp. Trả đúng JSON theo mẫu cuối prompt.
 
 Ưu tiên theo thứ tự: đúng dữ kiện trong ảnh/OCR; nhất quán nhân vật và cách gọi; liên kết nguyên nhân, hành động, phản ứng giữa các frame; nhịp kể tự nhiên, dễ đọc TTS.
+- Lời đọc kể diễn biến truyện, không mô tả góc máy. Ngoài trích dẫn text truyện, không dùng "cận cảnh", "góc máy", "góc nhìn tập trung", "khung hình cho thấy". Nếu visual_event có kiểu mô tả này, chỉ lấy hành động/trạng thái có bằng chứng, không chép cách mở đầu.
+- Cùng chủ thể đã rõ thì giữ tên/cách gọi ngắn phù hợp; không giới thiệu lại ngoại hình ở mỗi frame. Frame chỉ tiếp tục trạng thái: viết một câu ngắn, không lặp toàn bộ sự kiện trước hoặc thêm tiếng động, kết quả, động cơ. Chỉ dùng "vẫn"/"tiếp tục" khi dữ kiện xác nhận; không tự thay tên bằng đại từ nếu nhiều chủ thể gây nhầm.
+- Ví dụ qua ranh giới batch (không dùng facts ví dụ cho truyện khác): câu trước "Con quái thú co mình trong lớp khiên"; facts hiện tại "cùng quái thú giữ khiên, không thấy thay đổi" -> "Con quái thú vẫn giữ thế phòng thủ." Sai: "Cận cảnh sinh vật mai rùa đầu rắn xuất hiện...". Frame tiếp theo facts "khiên xuất hiện vết nứt" -> "Lớp khiên của nó xuất hiện vết nứt." Không thêm "bị đánh vỡ" khi facts chỉ xác nhận nứt. Frame sau có thoại thì nối chủ thể đã rõ và giữ nguyên thoại, không kể lại hai frame trước.
 - Đọc cả batch như một đoạn diễn biến liên tục trước khi tách thành script từng frame. Cùng người thì giữ tên/đại từ đã rõ; khi chuyển trọng tâm sang người khác phải nhắc tên hoặc vai trò để người nghe không hiểu nhầm. Thanh niên/tóc đen không phải alias cố định và không đồng nghĩa với main. Một frame có nhiều người có thể có nhiều người nói: không gộp các thoại khác chủ thể thành lời của một người.
 - Trước khi viết câu đầu mỗi frame, xác định quan hệ với frame ngay trước: tiếp diễn, kết quả, phản ứng, diễn biến song song, đổi cảnh hoặc nhảy thời gian. Thể hiện quan hệ đó bằng một cụm nối ngắn hoặc bằng chủ thể/hành động tiếp nối; không kể mỗi frame như một đoạn mở đầu mới. Frame đầu batch nối từ câu kể cuối và sự kiện trước batch, kể cả khi đổi request hoặc phiên; chỉ mở cảnh mới khi evidence xác nhận.
 - Ví dụ về nhịp nối, chỉ áp dụng khi facts phù hợp: vừa tăng quân số rồi đội quân ra đánh -> "Ngay sau đó, đội quân xương tiếp tục càn quét..."; đòn đánh đã trúng rồi đối thủ phản ứng -> "Trúng đòn, đối thủ..."; quay sang một địa điểm khác -> nêu địa điểm/chủ thể mới, chỉ dùng "Trong khi đó" nếu biết hai diễn biến đồng thời. Không tự suy ra đồng thời, tốc độ hoặc quan hệ nhân quả chỉ vì hai frame đứng cạnh nhau.
@@ -116,7 +119,7 @@ impl BatchNarrator {
         let manifest = format!("BATCH HIỆN TẠI: cần đúng {} script, frame_index theo thứ tự {:?}. Chỉ các frame này được viết. Mọi F/FRAME/ID trong bộ nhớ và recent bên dưới là tham chiếu, không phải danh sách cần trả.\n", frames.len(), expected_ids);
         let mut user_text = manifest.clone();
         user_text.push_str(&format!("=== STORY ART ĐANG HOẠT ĐỘNG ===\n{}\n", pack.live_memory));
-        user_text.push_str("Có thể trả thêm memory_updates: [{kind: reference|glossary|thread|state, key, value, source_frame, source_quote, confidence}]. Trích source_quote từ facts/OCR đang được cung cấp. Không lấy câu bình luận hay suy diễn của chính bạn thành kiến thức truyện. candidate chưa xác nhận không được kể thành fact. Dùng tên/thuật ngữ confirmed nhất quán; giữ nguyên text trích từ ảnh.\n");
+        user_text.push_str("memory_updates dùng schema trong system prompt; không có dữ kiện mới có nguồn thì []. candidate chưa xác nhận không được kể thành fact. Dùng tên/thuật ngữ confirmed nhất quán; giữ nguyên text trích từ ảnh.\n");
         user_text.push_str("Recent và rolling lời kể chỉ giúp nối nhịp văn, không xác nhận tri thức mới. Khi mâu thuẫn, ưu tiên facts người dùng và evidence hiện tại; không biến lỗi trong câu kể cũ thành canon.\n");
 
         let story_summary = pack.render_story_summary();
@@ -206,6 +209,12 @@ fn validate_writer_scripts(raw: &str, frames: &[FrameEvidence]) -> Result<()> {
                 anyhow::ensure!(frames.iter().all(|f|!super::gate::sanitize_with_evidence(&scripts[&f.frame_index], f).is_empty()),"Writer trả text không hợp lệ sau sanitizer");
                 for frame in frames {
                     let text=&scripts[&frame.frame_index];
+                    let mut prose = text.clone();
+                    for line in frame.must_include_lines() {
+                        prose = prose.replace(&line.text, "");
+                    }
+                    let prose = prose.to_lowercase();
+                    anyhow::ensure!(!["cận cảnh", "góc máy", "góc nhìn tập trung", "khung hình cho thấy"].iter().any(|phrase| prose.contains(phrase)), "Writer dùng mô tả góc máy thay lời kể ở frame {}", frame.frame_index);
                     for item in frame.ocr_typed.iter().filter(|o|o.kind=="sound_effect") {
                         let pattern=format!(r#"(?i)(?:nói|lên tiếng|hỏi|đáp|thốt lên)\s*:?\s*["“]{}["”]"#,regex::escape(item.preferred_text()));
                         anyhow::ensure!(!regex::Regex::new(&pattern)?.is_match(text),"Writer gán âm thanh thành lời nói ở frame {}",frame.frame_index);
@@ -424,6 +433,14 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_prose_is_rejected_but_source_dialogue_is_preserved() {
+        let frame = FrameEvidence { frame_index: 10, ..Default::default() };
+        assert!(validate_writer_scripts(r#"{"scripts":[{"frame_index":10,"tts_script":"Cận cảnh con quái thú."}]}"#, &[frame.clone()]).is_err());
+        let frame = FrameEvidence { ocr_typed: vec![super::super::types::OcrItem { text: "Cận cảnh con quái thú.".into(), translated_vi: "Cận cảnh con quái thú.".into(), kind: "dialogue".into(), speaker_id: String::new() }], ..frame };
+        assert!(validate_writer_scripts(r#"{"scripts":[{"frame_index":10,"tts_script":"Cậu nói: \"Cận cảnh con quái thú.\""}]}"#, &[frame]).is_ok());
+    }
 
     #[test]
     fn current_batch_manifest_is_explicit_despite_historical_ids() {

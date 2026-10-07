@@ -815,9 +815,11 @@ impl StoryDb {
         story: &str,
         project: &str,
         first: usize,
-        fingerprint: &str,
+        _fingerprint: &str,
     ) -> Result<()> {
-        self.conn.lock().unwrap().execute("DELETE FROM story_memory_batches WHERE story_id=?1 AND project_id=?2 AND (last_frame>=?3 OR fingerprint<>?4)",params![story,project,first as i64,fingerprint])?;
+        // Prompt changes rotate upstream sessions, not already committed evidence.
+        // The explicit regeneration boundary is authoritative for memory rewind.
+        self.conn.lock().unwrap().execute("DELETE FROM story_memory_batches WHERE story_id=?1 AND project_id=?2 AND last_frame>=?3",params![story,project,first as i64])?;
         Ok(())
     }
     pub fn stage_story_batch(&self, batch: &StoryBatchCommit) -> Result<()> {
@@ -1122,6 +1124,10 @@ mod tests {
         assert!(snapshot
             .render("chiếc túi")
             .contains("[fact] chiếc túi = trao túi"));
+        db.prepare_story_memory(&s.id, "A", 100, "new-prompt-fingerprint").unwrap();
+        let preserved = db.story_memory_snapshot(&s.id, Some("A"), Some(100)).unwrap();
+        assert!(preserved.render("chiếc túi").contains("[fact] chiếc túi = trao túi"));
+        assert_eq!(preserved.timeline.len(), snapshot.timeline.len());
         let id = &snapshot.entities[0].id;
         db.review_story_memory(&s.id,&serde_json::json!({"kind":"entity","key":id,"value":"Tên người dùng khóa","appearance":"áo xanh cổ trắng mang túi vải đỏ"})).unwrap();
         db.review_story_memory(

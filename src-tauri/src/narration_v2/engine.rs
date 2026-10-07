@@ -207,6 +207,9 @@ impl TwoCallNarrationEngine {
         }
         // Vision reads immutable story context. Only the ordered writer updates rolling history.
         let mut vision_state = RollingState::from_seeds(seed_recent_narrations.clone());
+        for evidence in self.source_evidence.iter().filter(|e| e.frame_index < frames[0].index) {
+            vision_state.push_visual(evidence.frame_index, &evidence.visual_event);
+        }
         vision_state.summary = saved_summary.clone();
         let vision_pack = self.build_pack(
             story_id,
@@ -246,11 +249,14 @@ impl TwoCallNarrationEngine {
                             cb("analyst", batch[0].index, batch.last().unwrap().index);
                         }
                         let mut current_vision_state = shared_vision_state.lock().unwrap().clone();
+                        current_vision_state.vision_history.retain(|line| line.split(':').next().and_then(|id| id.strip_prefix('F')).and_then(|id| id.parse::<usize>().ok()).is_some_and(|id| id < batch[0].index));
                         let source_recent: Vec<_> = self.source_narrations.iter().filter(|(i,_)| *i < batch[0].index).map(|(_,text)| text.clone()).collect();
                         if self.source_narrations.iter().any(|(i,_)| *i + 1 == batch[0].index) {
                             let summary = current_vision_state.summary.clone();
+                            let history = current_vision_state.vision_history.clone();
                             current_vision_state = RollingState::from_seeds(source_recent);
                             current_vision_state.summary = summary;
+                            current_vision_state.vision_history = history;
                         }
                         let current_pack = self.live_pack(story_id,chapter_index,ctx,&current_vision_state,batch[0].index,"");
                         let _initial_pack = pack;
@@ -277,6 +283,16 @@ impl TwoCallNarrationEngine {
                                 }
                             })
                             .await;
+                        // Publish observations before starting the next Vision request.
+                        // This transient history never commits proposals or narration to Story Art.
+                        if let Ok(ref analysis) = output {
+                            let mut history = shared_vision_state.lock().unwrap();
+                            for frame in &analysis.frames {
+                                if !frame.extraction_failed {
+                                    history.push_visual(frame.frame_index, &frame.visual_event);
+                                }
+                            }
+                        }
                         info!(
                             "v2.vision batch={} frames={}-{} elapsed_ms={} ok={}",
                             index,
@@ -314,10 +330,11 @@ impl TwoCallNarrationEngine {
             let mut last_written_frame = frames[0].index.saturating_sub(1);
             for (index, batch) in batches.iter().map(Vec::as_slice).enumerate() {
                 if index > 0 && batch[0].index > last_written_frame + 1 {
+                    previous_events.clear();
                     let gap: Vec<_> = self.source_narrations.iter().filter(|(i,_)| *i > last_written_frame && *i < batch[0].index).map(|(_,text)| text.clone()).collect();
                     for text in &gap { state.push_narration(text.clone()); }
                     state.compact_summary(&gap);
-                    *consumer_vision_state.lock().unwrap() = state.clone();
+                    consumer_vision_state.lock().unwrap().update_written_context(&state);
                 }
                 if is_cancelled(cancel_check) {
                     return Ok(results);
@@ -405,7 +422,7 @@ impl TwoCallNarrationEngine {
                             }
                         }
                         last_written_frame = batch.last().unwrap().index;
-                        *consumer_vision_state.lock().unwrap() = state.clone();
+                        consumer_vision_state.lock().unwrap().update_written_context(&state);
                         if let (Some((db, _, _)),Some(journal)) = (&self.story_store,&journal) {
                             if let Err(error) = db.commit_story_batch(journal) {
                                 results.extend(batch_results);
@@ -727,6 +744,11 @@ struct RollingState {
 }
 
 impl RollingState {
+    fn update_written_context(&mut self, written: &Self) {
+        self.summary = written.summary.clone();
+        self.narrations = written.narrations.clone();
+        // Vision can be ahead of Writer: do not replace its observation history.
+    }
     /// Seed từ text có sẵn (resume / fill-holes) — chỉ giữ 12 câu mới nhất.
     fn from_seeds(seeds: Vec<String>) -> Self {
         let narrations: Vec<String> = seeds
@@ -760,8 +782,11 @@ impl RollingState {
 
     fn push_visual(&mut self, frame_index: usize, visual_event: &str) {
         if !visual_event.is_empty() {
+            let prefix = format!("F{frame_index}: ");
+            self.vision_history.retain(|line| !line.starts_with(&prefix));
             self.vision_history
                 .push(format!("F{frame_index}: {visual_event}"));
+            self.vision_history.sort_by_key(|line| line.split(':').next().and_then(|id| id.strip_prefix('F')).and_then(|id| id.parse::<usize>().ok()).unwrap_or(0));
             let excess = self.vision_history.len().saturating_sub(50);
             self.vision_history.drain(..excess);
         }
@@ -778,6 +803,20 @@ impl RollingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writer_updates_do_not_erase_vision_lookahead() {
+        let mut vision = RollingState::default();
+        vision.push_visual(12, "Khiên xuất hiện vết nứt");
+        vision.push_visual(9, "Quái thú giữ khiên");
+        vision.push_visual(9, "Quái thú vẫn giữ khiên");
+        let written = RollingState::from_seeds(vec!["Con quái thú vẫn phòng thủ.".into()]);
+        vision.update_written_context(&written);
+        assert_eq!(vision.vision_history.len(), 2);
+        assert!(vision.vision_history[0].starts_with("F9:"));
+        assert!(vision.vision_history[1].starts_with("F12:"));
+        assert_eq!(vision.narrations, written.narrations);
+    }
 
     #[tokio::test]
     async fn vision_prefetch_is_bounded_continuous_and_writer_is_ordered() {

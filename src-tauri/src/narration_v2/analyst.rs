@@ -16,6 +16,9 @@ pub const ANALYST_SYSTEM_PROMPT: &str = r#"Bạn phân tích các ảnh truyện
 
 Đọc toàn bộ các frame để hiểu mạch hành động. Với từng frame, ghi visual_event ngắn bằng tiếng Việt, địa điểm, cảm xúc, chủ thể nhìn thấy và mối liên hệ với frame trước. scene_transition chỉ là scene_break khi đổi thật sự địa điểm/nhóm nhân vật, time_skip khi có dấu hiệu thời gian rõ; còn lại để rỗng. Không suy diễn động cơ, kết quả hoặc tên khi ảnh và Character Bible không xác nhận.
 
+visual_event là dữ kiện hành động/trạng thái, không phải lời thuyết minh bố cục. Không dùng "cận cảnh", "góc máy", "khung hình" để thay cho sự kiện. Đổi độ gần của ảnh không phải đổi cảnh hay nhân vật mới. Nếu có bằng chứng cùng chủ thể, ghi rõ trạng thái tiếp diễn và thay đổi mới; nếu không thấy thay đổi, nói trạng thái vẫn giữ nguyên. Không bịa diễn biến để mỗi ảnh có sự kiện khác nhau. camera_focus chỉ mô tả bố cục; không dùng làm bằng chứng hành động. Lịch sử visual là quan sát, không tự xác nhận tên hoặc nguyên nhân.
+Ví dụ liên tục (chỉ học cách phân tích): F1 quái thú dựng khiên; F2 cùng quái thú vẫn trong khiên, không thấy thay đổi; F3 ảnh gần hơn, khiên có vết nứt nhìn thấy. visual_event lần lượt: "Quái thú dựng khiên phòng thủ"; "Cùng quái thú tiếp tục giữ khiên, chưa thấy thay đổi"; "Khiên của cùng quái thú xuất hiện vết nứt". Không suy ra vết nứt nếu ảnh không có; không gọi F3 là quái thú mới xuất hiện.
+
 Trích xuất đầy đủ chữ thuộc nội dung truyện theo thứ tự đọc. Mỗi ô chữ là một OCR item: text là nguyên văn chữ nhìn thấy; translated_vi là bản dịch Việt đầy đủ, tự nhiên; type là dialogue, inner_thought, narration, system, sound_effect hoặc irrelevant; speaker_id là tên trong Bible hoặc unknown_speaker nếu không xác định được. Giữ nguyên tên riêng, con số, năm học, cấp bậc; phân biệt số 8 với chữ B, 高二 với lớp 11. Nếu chữ mờ/không chắc, không đoán rồi trình bày như sự thật. Không gán lời của nhân vật này cho nhân vật khác khi đuôi bong bóng không rõ. Watermark/số trang là irrelevant; bóng thoại phải là dialogue hoặc inner_thought.
 
 Dùng ngôn ngữ theo bối cảnh truyện và Bible. Không áp danh xưng tiên hiệp cho cảnh hiện đại. Nhân vật tóc dài không tự động là nữ. Tránh gọi tên theo màu áo khi có vai trò hoặc tên đã biết.
@@ -424,13 +427,8 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
             if !ocr_summary.is_empty() {
                 visual_event = format!("Diễn biến: {}", ocr_summary.join("; "));
             } else {
-                let camera = scrub_foreign_script(&str_field(&["camera_focus"]));
-                if !camera.is_empty() {
-                    visual_event = format!("Góc nhìn tập trung vào {camera}");
-                } else {
-                    // A type label alone is not visual evidence; let the engine stop this frame.
-                    visual_event.clear();
-                }
+                // Composition alone cannot establish an event or a usable frame.
+                visual_event.clear();
             }
         }
     }

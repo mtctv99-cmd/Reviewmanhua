@@ -56,6 +56,7 @@ pub struct TwoCallNarrationEngine {
     source_identity: BTreeMap<usize,(String,String,usize)>,
     event_hub: Option<crate::events::SharedEventHub>,
     story_store: Option<(std::sync::Arc<crate::story_db::StoryDb>, String, String)>,
+    correlation_id: String,
 }
 
 impl TwoCallNarrationEngine {
@@ -93,7 +94,13 @@ impl TwoCallNarrationEngine {
             source_evidence: Vec::new(),
             source_identity: BTreeMap::new(),
             event_hub: None,
+            correlation_id: uuid::Uuid::new_v4().simple().to_string(),
         }
+    }
+
+    pub fn with_correlation_id(mut self, id: impl Into<String>) -> Self {
+        self.correlation_id = id.into();
+        self
     }
 
     pub fn with_story_store(mut self, db: Option<std::sync::Arc<crate::story_db::StoryDb>>, story_id: Option<&str>, project_id: &str) -> Self {
@@ -151,7 +158,8 @@ impl TwoCallNarrationEngine {
             return Ok(vec![]);
         }
         info!(
-            "v2.engine.run frames={} batch={} providers={}",
+            "v2.engine.run correlation_id={} frames={} batch={} providers={}",
+            self.correlation_id,
             frames.len(),
             self.cfg.batch_size,
             self.providers.len()
@@ -278,6 +286,7 @@ impl TwoCallNarrationEngine {
                                     pack,
                                     &session,
                                     on_fallback,
+                                    Some(&self.correlation_id),
                                 )
                                 .await
                                 }
@@ -294,7 +303,8 @@ impl TwoCallNarrationEngine {
                             }
                         }
                         info!(
-                            "v2.vision batch={} frames={}-{} elapsed_ms={} ok={}",
+                            "v2.vision correlation_id={} batch={} frames={}-{} elapsed_ms={} ok={}",
+                            self.correlation_id,
                             index,
                             batch[0].index,
                             batch.last().unwrap().index,
@@ -385,11 +395,15 @@ impl TwoCallNarrationEngine {
                                 &mut state,
                                 on_step,
                                 on_fallback,
+                                &self.correlation_id,
                             )
                             .await;
                         info!(
-                            "v2.writer batch={} elapsed_ms={} ok={}",
+                            "v2.writer correlation_id={} batch={} frames={}-{} elapsed_ms={} ok={}",
+                            self.correlation_id,
                             index,
+                            batch[0].index,
+                            batch.last().unwrap().index,
                             started.elapsed().as_millis(),
                             result.is_ok()
                         );
@@ -484,6 +498,7 @@ impl TwoCallNarrationEngine {
         state: &mut RollingState,
         on_step: Option<&(dyn Fn(&str, usize, usize) + Send + Sync)>,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
+        correlation_id: &str,
     ) -> Result<Vec<FrameResult>> {
         let topic=analyst_out.frames.iter().map(|f|format!("{} {}",f.visual_event,f.characters_visible.join(" "))).collect::<Vec<_>>().join(" ");
         let mut pack = self.live_pack(story_id,chapter_index,ctx,state,batch[0].index,&topic)?;
@@ -548,7 +563,7 @@ impl TwoCallNarrationEngine {
         let (scripts, writer_tier, writer_proposals) = self
             .call_with_retry("narrator", first_fid_i32, || {
                 narrator.write_batch(narrator_targets, Some(tracker_ref), &facts, &pack,
-                    &arc_guidance, previous_events, writer_session_id, on_fallback)
+                    &arc_guidance, previous_events, writer_session_id, on_fallback, Some(correlation_id))
             }).await?;
         memory_proposals.extend(writer_proposals);
         anyhow::ensure!(!scripts.is_empty(), "Writer không trả lời dẫn; dừng để giữ chất lượng");

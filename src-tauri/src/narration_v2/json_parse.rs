@@ -268,7 +268,22 @@ mod tests {
     fn test_parse_fenced_json() {
         let text = "```json\n{\"key\": \"value\"}\n```";
         let result = parse_json_object(text);
-        assert!(result.is_some());
+        assert_eq!(result.unwrap()["key"], "value");
+    }
+
+    #[test]
+    fn test_parse_truncated_fenced_json_response() {
+        let text = "```json\n{\"scripts\":[{\"frame_index\":6456,\"text\":\"Lời kể\"}]";
+        let result = parse_json_object(text).expect("recover complete object from truncated fence");
+        assert_eq!(result["scripts"][0]["frame_index"], 6456);
+        assert_eq!(result["scripts"][0]["text"], "Lời kể");
+    }
+
+    #[test]
+    fn test_parse_fenced_json_with_prose() {
+        let text = "Kết quả:\n```json\n{\"key\": \"value\"}\n```\nHoàn tất.";
+        let result = parse_json_object(text).expect("extract JSON from prose and fence");
+        assert_eq!(result["key"], "value");
     }
 
     #[test]

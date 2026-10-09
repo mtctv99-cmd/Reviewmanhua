@@ -67,6 +67,7 @@ impl BatchNarrator {
         previous_events: &[String],
         session_id: &str,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
+        correlation_id: Option<&str>,
     ) -> Result<(HashMap<usize, String>, String, Vec<crate::story_memory::MemoryProposal>)> {
         if frames.is_empty() {
             return Ok((HashMap::new(), String::new(), Vec::new()));
@@ -95,10 +96,11 @@ impl BatchNarrator {
                 })
             },
             on_fallback,
+            correlation_id,
         )
         .await?;
 
-        log::info!("v2.narrator.completed batch={} tier={}", frames.len(), tier);
+        log::info!("v2.narrator.completed correlation_id={} batch={} tier={}", correlation_id.unwrap_or("-"), frames.len(), tier);
 
         let scripts = parse_scripts(&raw);
 

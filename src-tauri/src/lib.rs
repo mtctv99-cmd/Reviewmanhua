@@ -765,28 +765,78 @@ async fn clear_memories(state: State<'_, AppState>, story_id: Option<String>, pr
 // APP ENTRY
 // ============================================================
 
+struct AppLogWriter {
+    file: std::fs::File,
+}
+
+impl std::io::Write for AppLogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.file.write_all(bytes)?;
+        let _ = std::io::stdout().write_all(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = std::io::stdout().flush();
+        self.file.flush()
+    }
+}
+
+fn initialize_app_logger(app_dir: &std::path::Path) -> std::io::Result<()> {
+    use std::fs::OpenOptions;
+
+    let log_dir = app_dir.join("logs");
+    std::fs::create_dir_all(&log_dir)?;
+    let log_file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_dir.join("mk-studio-v2.log"))?;
+    let mut builder = env_logger::Builder::new();
+    builder
+        .filter_level(log::LevelFilter::Info)
+        .target(env_logger::Target::Pipe(Box::new(AppLogWriter { file: log_file })))
+        .format(|buf, record| {
+            writeln!(buf, "{} [{}] {}", buf.timestamp_millis(), record.level(), record.args())
+        })
+        .parse_default_env();
+    builder.try_init().map_err(std::io::Error::other)
+}
+
+#[cfg(test)]
+mod app_logger_tests {
+    use super::AppLogWriter;
+    use std::io::Write;
+
+    #[test]
+    fn app_log_writer_writes_complete_record_to_file() {
+        let path = std::env::temp_dir().join(format!("mk-studio-log-{}.log", uuid::Uuid::new_v4()));
+        {
+            let file = std::fs::File::create(&path).unwrap();
+            let mut writer = AppLogWriter { file };
+            writer.write_all(b"2026-10-09T00:00:00.000Z [INFO] correlation_id=job_test\n").unwrap();
+            writer.flush().unwrap();
+        }
+        let contents = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(contents.contains(".000Z [INFO] correlation_id=job_test"));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let _ = env_logger::Builder::new()
-        .filter_level(log::LevelFilter::Info)
-        .target(env_logger::Target::Stdout)
-        .format(|buf, record| {
-            let res = writeln!(buf, "[{}] {}", record.level(), record.args());
-            let _ = std::io::stdout().flush();
-            res
-        })
-        .parse_default_env()
-        .try_init();
-
     let Some(config_dir) = dirs::config_dir() else {
-        log::error!("Không xác định được thư mục cấu hình hệ thống; dừng khởi động an toàn");
+        eprintln!("Không xác định được thư mục cấu hình hệ thống; dừng khởi động an toàn");
         return;
     };
     let app_dir = config_dir.join("mk-studio-v2");
 
     if let Err(e) = std::fs::create_dir_all(&app_dir) {
-        log::error!("Không tạo được thư mục dữ liệu {:?}: {}; dừng khởi động", app_dir, e);
+        eprintln!("Không tạo được thư mục dữ liệu {:?}: {}; dừng khởi động", app_dir, e);
         return;
+    }
+
+    if let Err(e) = initialize_app_logger(&app_dir) {
+        eprintln!("Không khởi tạo được file log; tiếp tục ghi stdout: {e}");
     }
 
     let settings_manager = match SettingsManager::new(&app_dir) {

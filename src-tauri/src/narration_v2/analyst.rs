@@ -100,6 +100,7 @@ impl SceneAnalyst {
         pack: &ContextPack,
         session_id: &str,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
+        correlation_id: Option<&str>,
     ) -> Result<AnalystOutput> {
         if frames.is_empty() {
             return Ok(AnalystOutput::default());
@@ -171,6 +172,7 @@ impl SceneAnalyst {
                 Ok(())
             },
             on_fallback,
+            correlation_id,
         )
         .await?;
 

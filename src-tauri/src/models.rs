@@ -657,13 +657,14 @@ impl Default for HardwareSettings {
             ffmpeg_bin: "ffmpeg".to_string(),
             ffprobe_bin: "ffprobe".to_string(),
             encoder: "auto".to_string(),
+            // ponytail: truyện tranh 720p frame tĩnh nên trần 800k đủ nét; tăng khi cần 1080p/60fps.
             extra_args: vec![
                 "-b:v".to_string(),
-                "2500k".to_string(),
+                "800k".to_string(),
                 "-maxrate".to_string(),
-                "3500k".to_string(),
+                "1500k".to_string(),
                 "-bufsize".to_string(),
-                "5000k".to_string(),
+                "3000k".to_string(),
             ],
         }
     }
@@ -843,7 +844,7 @@ impl Default for OutputProfile {
         Self {
             resolution: "720p".to_string(),
             fps: 30,
-            quality_preset: "balanced".to_string(),
+            quality_preset: "fast".to_string(),
         }
     }
 }
@@ -974,7 +975,8 @@ pub struct AntiCopyrightProfile {
 fn default_true() -> bool { true }
 fn default_false() -> bool { false }
 fn default_ac_preset() -> String { "aggressive".to_string() }
-fn default_grain_strength() -> u32 { 18 }
+// ponytail: bong bóng overlay đủ kháng bản quyền; mặc định grain=0 để H.264 nén nhẹ và nét chữ.
+fn default_grain_strength() -> u32 { 0 }
 fn default_crop_percent() -> u32 { 8 }
 fn default_running_text() -> String { "@maikastudio".to_string() }
 fn default_running_opacity() -> u32 { 30 }
@@ -990,7 +992,7 @@ impl Default for AntiCopyrightProfile {
         Self {
             enabled: true,
             preset: "aggressive".to_string(),
-            grain_strength: 18,
+            grain_strength: 0,
             crop_percent: 8,
             color_shift: true,
             hue_shift: true,

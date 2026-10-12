@@ -39,7 +39,7 @@ export function OutputTab({ store }: TabProps) {
             store.setOutputField("quality_preset", e.target.value as QualityPreset)
           }
         >
-          <option value="fast">Nhanh</option>
+          <option value="fast">Nhanh (CRF 26, truyện 720p)</option>
           <option value="balanced">Cân bằng</option>
           <option value="high">Cao</option>
         </select>

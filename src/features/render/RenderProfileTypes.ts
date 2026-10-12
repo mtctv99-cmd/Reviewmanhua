@@ -161,7 +161,7 @@ export function createDefaultRenderProfile(): RenderProfile {
       margin_px: 16,
       max_width_pct: 12,
     },
-    output: { resolution: "720p", fps: 30, quality_preset: "balanced" },
+    output: { resolution: "720p", fps: 30, quality_preset: "fast" },
     subtitle: {
       enabled: false,
       font: "",
@@ -179,7 +179,8 @@ export function createDefaultRenderProfile(): RenderProfile {
     anti_copyright: {
       enabled: true,
       preset: "aggressive",
-      grain_strength: 18,
+      // ponytail: bong bóng overlay đủ kháng bản quyền; mặc định grain=0 để H.264 nén nhẹ và nét chữ
+      grain_strength: 0,
       crop_percent: 8,
       color_shift: true,
       hue_shift: true,

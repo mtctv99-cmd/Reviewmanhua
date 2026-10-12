@@ -16,10 +16,11 @@ describe("createDefaultRenderProfile", () => {
     expect(p.logo.file_path).toBe("builtin:isekai");
     expect(p.logo.position).toBe("br");
     expect(p.output.resolution).toBe("720p");
+    expect(p.output.quality_preset).toBe("fast");
     expect(p.aspect.ratio).toBe("16:9");
     expect(p.anti_copyright.enabled).toBe(true);
     expect(p.anti_copyright.preset).toBe("aggressive");
-    expect(p.anti_copyright.grain_strength).toBe(18);
+    expect(p.anti_copyright.grain_strength).toBe(0);
     expect(p.anti_copyright.crop_percent).toBe(8);
     expect(p.anti_copyright.color_shift).toBe(true);
     expect(p.anti_copyright.hue_shift).toBe(true);

@@ -6,6 +6,7 @@ pub struct StoryDb {
     pub(crate) conn: Mutex<Connection>,
     db_path: std::path::PathBuf,
     run_locks: Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    pub(crate) snapshot_cache: Mutex<std::collections::HashMap<(String, Option<String>, Option<usize>), (u64, crate::story_memory::StoryMemorySnapshot)>>,
 }
 
 impl StoryDb {
@@ -116,7 +117,7 @@ impl StoryDb {
         let has_story_id = conn.prepare("PRAGMA table_info(memories)")?.query_map([], |r| r.get::<_, String>(1))?.any(|n| n.is_ok_and(|n| n == "story_id"));
         if !has_story_id { conn.execute("ALTER TABLE memories ADD COLUMN story_id TEXT", [])?; }
         conn.execute("CREATE INDEX IF NOT EXISTS memories_story_id ON memories(story_id)", [])?;
-        let db = Self { conn: Mutex::new(conn), db_path: db_path.to_path_buf(), run_locks: Mutex::new(std::collections::HashMap::new()) };
+        let db = Self { conn: Mutex::new(conn), db_path: db_path.to_path_buf(), run_locks: Mutex::new(std::collections::HashMap::new()), snapshot_cache: Mutex::new(std::collections::HashMap::new()) };
         db.initialize_story_memory()?;
         Ok(db)
     }

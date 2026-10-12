@@ -1734,12 +1734,12 @@ impl RenderEngine {
             }
         }
 
-        // Video overlay (Green screen / Bong bóng / Nhân vật) tăng tốc (mặc định 1.2x), tự động loop
+        // Video overlay (Green screen / Bong bóng / Nhân vật) tự động loop
         if let Some(ovl_idx) = overlay_video_idx {
             let speed = profile.anti_copyright.overlay_video_speed.clamp(0.2, 5.0);
             let mut ovl_filters: Vec<String> = Vec::new();
 
-            // 1. Tăng tốc video overlay (mặc định 1.2x)
+            // 1. Tăng tốc video overlay (asset bubbles mới đã nhanh sẵn nên mặc định 1.0x)
             ovl_filters.push(format!("setpts=PTS/{:.4}", speed));
 
             // 2. Xóa phông xanh (Chroma Key) nếu có chỉ định màu

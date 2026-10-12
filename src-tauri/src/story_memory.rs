@@ -75,6 +75,22 @@ pub struct StoryBatchCommit {
     pub recent: Vec<String>,
 }
 
+fn key_eq(a: &str, b: &str) -> bool {
+    let mut it_a = a.split_whitespace();
+    let mut it_b = b.split_whitespace();
+    loop {
+        match (it_a.next(), it_b.next()) {
+            (None, None) => return true,
+            (Some(wa), Some(wb)) => {
+                if !wa.chars().flat_map(char::to_lowercase).eq(wb.chars().flat_map(char::to_lowercase)) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
 fn key(text: &str) -> String {
     text.to_lowercase()
         .split_whitespace()
@@ -116,7 +132,7 @@ impl StoryMemorySnapshot {
                     continue;
                 }
                 let k = format!("{project}:{}:{}:{}", frame.frame_index, ocr.kind, ocr.text);
-                if !self.source_text.iter().any(|f| f.key == k) {
+                if !self.source_text.iter().rev().any(|f| f.key == k) {
                     self.source_text.push(MemoryFact {
                         kind: ocr.kind.clone(),
                         key: k,
@@ -136,7 +152,7 @@ impl StoryMemorySnapshot {
                 .join("\n");
             for c in &frame.characters {
                 let known = self.entities.iter().position(|e| {
-                    !c.name.is_empty() && key(&e.name) == key(&c.name) && e.status == "confirmed"
+                    !c.name.is_empty() && key_eq(&e.name, &c.name) && e.status == "confirmed"
                 });
                 let grounded = c.confidence >= 0.85
                     && c.name.chars().count() >= 2
@@ -157,7 +173,7 @@ impl StoryMemorySnapshot {
                     !e.user_locked
                         && e.status == "candidate"
                         && !c.appearance.is_empty()
-                        && key(&e.appearance) == key(&c.appearance)
+                        && key_eq(&e.appearance, &c.appearance)
                         && c.appearance.split_whitespace().count() >= 6
                 });
                 let existing = known
@@ -197,7 +213,7 @@ impl StoryMemorySnapshot {
                     source_frame: frame.frame_index,
                     source_quote: frame.visual_event.clone(),
                 };
-                if !self.timeline.iter().any(|e| e.key == event.key) {
+                if !self.timeline.iter().rev().any(|e| e.key == event.key) {
                     self.timeline.push(event);
                 }
             }
@@ -234,37 +250,41 @@ impl StoryMemorySnapshot {
                 )
                 .collect::<Vec<_>>()
                 .join("\n");
-            if p.source_quote.chars().count() < 3 || !key(&sources).contains(&key(&p.source_quote))
+            let p_quote_norm = key(&p.source_quote);
+            if p.source_quote.chars().count() < 3 || !key(&sources).contains(&p_quote_norm)
             {
                 continue;
             }
+            let p_val_norm = key(&p.value);
+            let p_key_norm = key(&p.key);
+            let f_ve_norm = key(&f.visual_event);
             // Grounding validates the cited evidence, not arbitrary model inference.
             // Confirm only a copied fact/value. Relations, naming and translations
             // with new words remain proposals until reviewed by the user.
-            let grounded_pair = (p.kind != "glossary" && key(&f.visual_event).contains(&key(&p.source_quote))
-                && key(&f.visual_event).contains(&key(&p.value)))
+            let grounded_pair = (p.kind != "glossary" && f_ve_norm.contains(&p_quote_norm)
+                && f_ve_norm.contains(&p_val_norm))
                 || f.ocr_typed.iter().any(|o| {
-                    let quoted = key(&o.text).contains(&key(&p.source_quote))
-                        || key(o.preferred_text()).contains(&key(&p.source_quote));
-                    quoted && key(o.preferred_text()).contains(&key(&p.value))
-                        && (p.kind != "glossary" || key(&o.text).contains(&key(&p.key)))
+                    let quoted = key(&o.text).contains(&p_quote_norm)
+                        || key(o.preferred_text()).contains(&p_quote_norm);
+                    quoted && key(o.preferred_text()).contains(&p_val_norm)
+                        && (p.kind != "glossary" || key(&o.text).contains(&p_key_norm))
                 });
             let confirmed = p.confidence >= 0.85 && grounded_pair;
             let status = if confirmed { "confirmed" } else { "candidate" };
             if p.kind == "state"
                 && confirmed
                 && !self.facts.iter().any(|f| {
-                    f.kind == p.kind && key(&f.key) == key(&p.key) && f.source_project == "user"
+                    f.kind == p.kind && key_eq(&f.key, &p.key) && f.source_project == "user"
                 })
             {
                 self.facts
-                    .retain(|f| !(f.kind == p.kind && key(&f.key) == key(&p.key)));
+                    .retain(|f| !(f.kind == p.kind && key_eq(&f.key, &p.key)));
             }
             if let Some(old) = self.facts.iter().find(|f| {
                 f.kind == p.kind
-                    && key(&f.key) == key(&p.key)
+                    && key_eq(&f.key, &p.key)
                     && f.status == "confirmed"
-                    && key(&f.value) != key(&p.value)
+                    && !key_eq(&f.value, &p.value)
             }) {
                 let conflict = format!(
                     "{}: {} <> {} ({} F{})",
@@ -276,7 +296,7 @@ impl StoryMemorySnapshot {
                 continue;
             }
             if let Some(existing) = self.facts.iter_mut().find(|f| {
-                f.kind == p.kind && key(&f.key) == key(&p.key) && key(&f.value) == key(&p.value)
+                f.kind == p.kind && key_eq(&f.key, &p.key) && key_eq(&f.value, &p.value)
             }) {
                 if confirmed && existing.status == "candidate" && existing.source_project != "user" {
                     existing.status = "confirmed".into();
@@ -285,7 +305,7 @@ impl StoryMemorySnapshot {
                     existing.source_quote = p.source_quote.clone();
                 }
             } else if !self.facts.iter().any(|f| {
-                f.kind == p.kind && key(&f.key) == key(&p.key) && key(&f.value) == key(&p.value)
+                f.kind == p.kind && key_eq(&f.key, &p.key) && key_eq(&f.value, &p.value)
             }) {
                 self.facts.push(MemoryFact {
                     kind: p.kind.clone(),
@@ -322,9 +342,9 @@ impl StoryMemorySnapshot {
                         || (c.confidence >= 0.85
                             && e.status == "confirmed"
                             && !c.name.is_empty()
-                            && key(&e.name) == key(&c.name))
+                            && key_eq(&e.name, &c.name))
                         || (c.appearance.split_whitespace().count() >= 6
-                            && key(&e.appearance) == key(&c.appearance))
+                            && key_eq(&e.appearance, &c.appearance))
                 });
                 if let Some(e) = matched {
                     let old = c.id.clone();
@@ -490,19 +510,20 @@ impl StoryMemorySnapshot {
                         .filter(|w| value.split_whitespace().any(|v| v == **w))
                         .count()
             };
-            let mut history = self
+            let mut history: Vec<(usize, &MemoryFact)> = self
                 .timeline
                 .iter()
-                .filter(|f| score(f) > 0)
-                .collect::<Vec<_>>();
-            history.sort_by_key(|f| {
+                .map(|f| (score(f), f))
+                .filter(|(s, _)| *s > 0)
+                .collect();
+            history.sort_by_key(|(s, f)| {
                 (
-                    std::cmp::Reverse(score(f)),
+                    std::cmp::Reverse(*s),
                     std::cmp::Reverse(f.source_frame),
                 )
             });
             out.push_str("DIỄN BIẾN XA CÓ LIÊN QUAN (không tự bịa mối nối):\n");
-            for f in history.into_iter().take(6) {
+            for (_, f) in history.into_iter().take(6) {
                 out.push_str(&format!(
                     "- {} F{}: {}\n",
                     f.source_project, f.source_frame, f.value
@@ -572,13 +593,30 @@ impl StoryDb {
         project_id: Option<&str>,
         before_frame: Option<usize>,
     ) -> Result<StoryMemorySnapshot> {
+        let cache_key = (
+            story_id.to_string(),
+            project_id.map(str::to_string),
+            before_frame,
+        );
         for _ in 0..3 {
             let before = self.conn.lock().unwrap().query_row(
                 "SELECT version FROM story_memory_versions WHERE story_id=?1", params![story_id],
                 |row| row.get::<_, u64>(0),
             ).optional()?.unwrap_or(0);
+
+            if let Some((cached_ver, cached_snap)) = self.snapshot_cache.lock().unwrap().get(&cache_key) {
+                if *cached_ver == before {
+                    return Ok(cached_snap.clone());
+                }
+            }
+
             let snapshot = self.story_memory_snapshot_inner(story_id, project_id, before_frame)?;
             if snapshot.revision == before {
+                let mut cache = self.snapshot_cache.lock().unwrap();
+                if cache.len() > 32 {
+                    cache.clear();
+                }
+                cache.insert(cache_key, (before, snapshot.clone()));
                 return Ok(snapshot);
             }
         }
@@ -684,7 +722,7 @@ impl StoryDb {
                     let (kind, k) = k.split_once(':').unwrap_or(("fact", k.as_str()));
                     snapshot
                         .facts
-                        .retain(|f| !(f.kind == kind && key(&f.key) == key(k)));
+                        .retain(|f| !(f.kind == kind && key_eq(&f.key, k)));
                     snapshot.facts.push(MemoryFact {
                         kind: kind.into(),
                         key: k.into(),
@@ -820,6 +858,7 @@ impl StoryDb {
         // Prompt changes rotate upstream sessions, not already committed evidence.
         // The explicit regeneration boundary is authoritative for memory rewind.
         self.conn.lock().unwrap().execute("DELETE FROM story_memory_batches WHERE story_id=?1 AND project_id=?2 AND last_frame>=?3",params![story,project,first as i64])?;
+        self.snapshot_cache.lock().unwrap().clear();
         Ok(())
     }
     pub fn stage_story_batch(&self, batch: &StoryBatchCommit) -> Result<()> {
@@ -893,6 +932,7 @@ impl StoryDb {
             params![batch.story_id],
         )?;
         tx.commit()?;
+        self.snapshot_cache.lock().unwrap().clear();
         Ok(())
     }
     pub fn recover_story_batches(
@@ -1178,6 +1218,14 @@ mod tests {
         assert_eq!(s.conflicts.len(), 1);
     }
     #[test]
+    fn key_eq_is_case_and_space_insensitive() {
+        assert!(key_eq("Cao Duong", "cao  duong"));
+        assert!(key_eq("Fakta", "fakta"));
+        assert!(!key_eq("Cao", "Cao Duong"));
+        assert!(!key_eq("abc", "def"));
+    }
+
+#[test]
     fn durable_learning_lineage_rewind_and_journal_recovery() {
         let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
         let story = db.create_story("S").unwrap();

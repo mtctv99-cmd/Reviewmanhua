@@ -30,13 +30,13 @@ describe("createDefaultRenderProfile", () => {
     expect(p.anti_copyright.running_watermark).toBe(true);
     expect(p.anti_copyright.running_opacity).toBe(30);
     expect(p.anti_copyright.watermark_motion).toBe("jump");
-    expect(p.anti_copyright.overlay_border).toBe(true);
+    expect(p.anti_copyright.overlay_border).toBe(false);
     expect(p.anti_copyright.border_style).toBe("neon_flush");
     expect(p.anti_copyright.overlay_video).toBe(true);
     expect(p.anti_copyright.overlay_video_path).toBe("builtin:bubbles");
-    expect(p.anti_copyright.overlay_video_speed).toBe(1.2);
+    expect(p.anti_copyright.overlay_video_speed).toBe(1.0);
     expect(p.anti_copyright.overlay_video_chromakey).toBe("#2BBF80");
-    expect(p.anti_copyright.overlay_video_opacity).toBe(100);
+    expect(p.anti_copyright.overlay_video_opacity).toBe(80);
   });
 
   it("instances doc lap (deep clone)", () => {

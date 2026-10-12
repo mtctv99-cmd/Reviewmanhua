@@ -955,7 +955,7 @@ pub struct AntiCopyrightProfile {
     pub running_opacity: u32,
     #[serde(default = "default_watermark_motion")]
     pub watermark_motion: String,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub overlay_border: bool,
     #[serde(default = "default_border_style")]
     pub border_style: String,
@@ -972,6 +972,7 @@ pub struct AntiCopyrightProfile {
 }
 
 fn default_true() -> bool { true }
+fn default_false() -> bool { false }
 fn default_ac_preset() -> String { "aggressive".to_string() }
 fn default_grain_strength() -> u32 { 18 }
 fn default_crop_percent() -> u32 { 8 }
@@ -980,9 +981,9 @@ fn default_running_opacity() -> u32 { 30 }
 fn default_watermark_motion() -> String { "jump".to_string() }
 fn default_border_style() -> String { "neon_flush".to_string() }
 fn default_overlay_video_path() -> String { "builtin:bubbles".to_string() }
-fn default_overlay_video_speed() -> f32 { 1.2 }
+fn default_overlay_video_speed() -> f32 { 1.0 }
 fn default_overlay_video_chromakey() -> String { "#2BBF80".to_string() }
-fn default_overlay_video_opacity() -> u32 { 100 }
+fn default_overlay_video_opacity() -> u32 { 80 }
 
 impl Default for AntiCopyrightProfile {
     fn default() -> Self {
@@ -1000,13 +1001,13 @@ impl Default for AntiCopyrightProfile {
             running_watermark: true,
             running_opacity: 30,
             watermark_motion: "jump".to_string(),
-            overlay_border: true,
+            overlay_border: false,
             border_style: "neon_flush".to_string(),
             overlay_video: true,
             overlay_video_path: default_overlay_video_path(),
-            overlay_video_speed: 1.2,
+            overlay_video_speed: 1.0,
             overlay_video_chromakey: default_overlay_video_chromakey(),
-            overlay_video_opacity: 100,
+            overlay_video_opacity: 80,
         }
     }
 }

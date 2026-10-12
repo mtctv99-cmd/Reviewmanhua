@@ -9,13 +9,13 @@ use crate::models::{AiProvider, NarrationTier};
 
 fn is_hub_target(target: &TierTarget) -> bool {
     let parsed=reqwest::Url::parse(&target.base_url).ok();
-    target.provider_id.starts_with("server_hub") || parsed.as_ref().is_some_and(|url|
-        url.host_str()==Some("hub.maika.sbs") || (url.host_str()==Some("192.168.1.117") && url.port_or_known_default()==Some(18080)))
+    target.provider_id.starts_with("server_hub") || target.provider_id.starts_with("9router") || parsed.as_ref().is_some_and(|url|
+        url.host_str()==Some("hub.maika.sbs") || (url.host_str()==Some("192.168.1.117") && matches!(url.port_or_known_default(), Some(18080) | Some(20128))))
 }
 
 const RETRY_DELAY_SECS: u64 = 3;
 const MAX_TIER_RETRIES: u32 = 3;
-const MAX_STAGE_BUDGET_SECS: u64 = 90;
+const MAX_STAGE_BUDGET_SECS: u64 = 480;
 
 
 /// Thời gian tạm ngưng (cooldown) mặc định khi một tầng bị lỗi (60 giây).
@@ -401,9 +401,16 @@ where
             if let Some(ref detail) = feedback {
                 retry_messages.push(super::ai_call::ChatMessage::user_text(format!("Phản hồi trước không đạt kiểm tra: {detail}. Trả lại JSON đầy đủ cho đúng batch và ID gốc, giữ đủ OCR. Không đổi dữ kiện, không giải thích ngoài JSON.")));
             }
-            // Reserve time for one stateless recovery even if the session request stalls.
+            // Reserve time for one stateless recovery even if the session request stalls,
+            // but keep at least 30s floor when remaining permits so multimodal calls don't starve.
             let call_budget = if is_hub_target(target) && effective_session.is_some() {
-                timeout.min(remaining / 2)
+                if remaining >= Duration::from_secs(60) {
+                    timeout.min(remaining / 2)
+                } else if remaining >= Duration::from_secs(30) {
+                    timeout.min(Duration::from_secs(30))
+                } else {
+                    timeout.min(remaining)
+                }
             } else { timeout.min(remaining) };
             history.push(format!("correlation_id={} / vòng {} / {} / lần {} / budget: tầng còn={}ms; session có={}; request tối đa={}ms; dự phòng không session={}ms; bước còn={}ms",correlation_id.unwrap_or("-"),recovery_round+1,target.label,attempt+1,remaining.as_millis(),effective_session.is_some(),call_budget.as_millis(),if is_hub_target(target)&&effective_session.is_some(){remaining.saturating_sub(call_budget).as_millis()}else{0},stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
             let call_started = Instant::now();
@@ -434,6 +441,11 @@ where
                             }.and_then(|content| {validator(&content)?;Ok(content)});
                             history.push(format!("vòng {} / {} / lần {} / không session / {}ms / {}",recovery_round+1,target.label,attempt+1,stateless_started.elapsed().as_millis(),match &result {Ok(_)=>"ok".to_string(),Err(e)=>format!("{e:#}")}));
                             info!("v2.router stateless_recovery correlation_id={} tier={} success={} elapsed_ms={}",correlation_id.unwrap_or("-"),target.label,result.is_ok(),stateless_started.elapsed().as_millis());
+                            if result.is_ok() {
+                                if let (Some(t), Some(requested)) = (tracker, session_id) {
+                                    let _ = t.retire_failed_hub_session(target, requested, session, "stateless recovery succeeded while session failed");
+                                }
+                            }
                         }
                         if remaining.is_zero() {
                             history.push(format!("{} / bỏ qua không session: tầng còn=0ms; bước còn={}ms",target.label,stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
@@ -516,7 +528,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn whole_stage_budget_is_capped_at_ninety_seconds() {
+    fn whole_stage_budget_is_capped() {
         let budget = |timeout_secs: u64| {
             Duration::from_secs(
                 timeout_secs
@@ -525,8 +537,8 @@ mod tests {
                     .clamp(1, MAX_STAGE_BUDGET_SECS),
             )
         };
-        assert_eq!(budget(180), Duration::from_secs(90));
-        assert_eq!(budget(120), Duration::from_secs(90));
+        assert_eq!(budget(180), Duration::from_secs(480));
+        assert_eq!(budget(120), Duration::from_secs(480));
         assert_eq!(budget(1), Duration::from_secs(7));
     }
 
@@ -653,7 +665,7 @@ mod tests {
         let new=tracker.session_for(&target,"mk-studio-narra-writer-test").unwrap();assert_ne!(new,session);
         assert_eq!(db.get_story_profile(&story.id).unwrap().sessions[0].session_id,new);
         let router=TierTarget{provider_id:"9router".into(),base_url:"http://192.168.1.117:20128/v1".into(),..target};
-        assert!(!is_hub_target(&router));
+        assert!(is_hub_target(&router));
     }
 
     #[tokio::test]
@@ -756,7 +768,7 @@ mod tests {
         let target=TierTarget{provider_id:"hub".into(),label:"Hub/Pro".into(),base_url:base,api_key:String::new(),model:"gemini-3.1-pro".into()};
         let mut result=None;
         for _ in 0..4 { result=Some(chat_complete_tiered_with_validator(&client,&[target.clone()],Some(&tracker),Duration::ZERO,&[super::super::ai_call::ChatMessage::user_text("authoritative current batch [4743,4744,4745]")],Some("narra-writer-test"),30,None,|text|{anyhow::ensure!(text=="valid","Writer trả thừa/thiếu script: cần ID [4743,4744,4745]");Ok(())},None,None).await.unwrap()); } server.abort();
-        assert_eq!(result.unwrap().0,"valid");let calls=seen.lock().unwrap();assert_eq!(calls.len(),7);assert_eq!(calls[0],calls[2]);assert_eq!(calls[2],calls[4]);assert!(calls[1].is_empty() && calls[3].is_empty() && calls[5].is_empty());assert_ne!(calls[4],calls[6]);
+        assert_eq!(result.unwrap().0,"valid");let calls=seen.lock().unwrap();assert_eq!(calls.len(),5);assert!(calls[1].is_empty());assert_ne!(calls[0],calls[2]);assert_eq!(calls[2],calls[3]);assert_eq!(calls[3],calls[4]);
         assert_eq!(db.get_story_profile(&story.id).unwrap().sessions.len(),1);
     }
 

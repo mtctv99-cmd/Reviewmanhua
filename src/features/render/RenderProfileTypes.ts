@@ -190,13 +190,13 @@ export function createDefaultRenderProfile(): RenderProfile {
       running_watermark: true,
       running_opacity: 30,
       watermark_motion: "jump",
-      overlay_border: true,
+      overlay_border: false,
       border_style: "neon_flush",
       overlay_video: true,
       overlay_video_path: "builtin:bubbles",
-      overlay_video_speed: 1.2,
+      overlay_video_speed: 1.0,
       overlay_video_chromakey: "#2BBF80",
-      overlay_video_opacity: 100,
+      overlay_video_opacity: 80,
     },
   };
 }

@@ -325,7 +325,7 @@ export function AntiCopyrightTab({ store }: TabProps) {
                 <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "4px" }}>
                   <span style={{ fontSize: "12px", color: "var(--color-text-secondary, #aaa)" }}>Tốc độ video overlay:</span>
                   <Slider
-                    value={Math.round((ac.overlay_video_speed || 1.2) * 10)}
+                    value={Math.round((ac.overlay_video_speed || 1.0) * 10)}
                     min={5}
                     max={30}
                     step={1}
@@ -361,7 +361,7 @@ export function AntiCopyrightTab({ store }: TabProps) {
               <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                 <span style={{ fontSize: "12px", color: "var(--color-text-secondary, #aaa)" }}>Độ trong suốt overlay:</span>
                 <Slider
-                  value={ac.overlay_video_opacity ?? 100}
+                  value={ac.overlay_video_opacity ?? 80}
                   min={10}
                   max={100}
                   step={5}

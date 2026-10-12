@@ -848,6 +848,7 @@ impl JobManager {
             .unwrap_or(0);
         let narration_task = {
             let cancel_flag = cancel_flag.clone();
+            let dynamic_notify_for_narration = dynamic_notify.clone();
             let jid = job_id.clone();
             let event_hub = self.event_hub.clone();
             let project_manager = self.project_manager.clone();
@@ -981,6 +982,7 @@ impl JobManager {
                     move || f.load(Ordering::SeqCst)
                 };
 
+                let dynamic_notify_for_batch = dynamic_notify_for_narration.clone();
                 let on_batch_cb = {
                     let jid_clone = jid.clone();
                     let event_hub_clone = event_hub.clone();
@@ -1058,6 +1060,7 @@ impl JobManager {
 
                         // Flush tất cả frame liên tục từ streamed_up_to đã có text vào TTS
                         flush_stream_scenes(&streamed_up_to_clone, &scenes_shared_clone, &narration_tx);
+                        dynamic_notify_for_batch.notify_waiters();
 
                         let cur_txt = text_ctr.load(Ordering::SeqCst);
                         emit_progress("text", format!("Đang tạo lời dẫn AI ({}/{})", cur_txt, total_scenes));
@@ -1066,7 +1069,9 @@ impl JobManager {
                 };
 
                 let emit_progress_step = emit_progress.clone();
+                let dynamic_notify_for_step = dynamic_notify_for_narration.clone();
                 let on_step_cb = move |stage: &str, f_start: usize, f_end: usize| {
+                    dynamic_notify_for_step.notify_waiters();
                     let s_txt = if stage == "analyst" {
                         format!("Đang phân tích hình ảnh AI khung {}-{} / {}", f_start + 1, f_end + 1, total_scenes)
                     } else {
@@ -1076,7 +1081,9 @@ impl JobManager {
                 };
 
                 let emit_progress_fallback = emit_progress.clone();
+                let dynamic_notify_for_fallback = dynamic_notify_for_narration.clone();
                 let on_fallback_cb = move |from_tier: &str, to_tier: &str, reason: &str| {
+                    dynamic_notify_for_fallback.notify_waiters();
                     log::warn!("AI Fallback: Tầng '{}' gặp sự cố ({}), tự động chuyển sang Tầng '{}' (tạm ngưng thử lại trong 60s)", from_tier, reason, to_tier);
                     emit_progress_fallback("text", format!("Tầng {} lỗi, chuyển sang dự phòng {}", from_tier, to_tier));
                 };
@@ -1576,9 +1583,9 @@ impl JobManager {
                                 break;
                             }
                         }
-                        // ponytail: watchdog 10 phút không tiến triển (không chunk xong, không scene mới)
+                        // ponytail: watchdog 15 phút không tiến triển (không chunk xong, không scene mới, không AI heartbeat)
                         // thì fail-fast thay vì treo UI ở 63% vô hạn.
-                        const WATCHDOG_SECS: u64 = 600;
+                        const WATCHDOG_SECS: u64 = 900;
                         tokio::select! {
                             _ = dynamic_notify.notified() => {
                                 last_progress_at = std::time::Instant::now();
@@ -1589,7 +1596,7 @@ impl JobManager {
                                     let text_ready = text_ctr_chunks.load(Ordering::SeqCst);
                                     let audio_ready = tts_ctr_chunks.load(Ordering::SeqCst);
                                     return Err(anyhow::anyhow!(
-                                        "Pipeline không tiến triển trong 10 phút: text {}/{}, TTS {}/{}, hàng đợi Render {} scene. {}",
+                                        "Pipeline không tiến triển trong 15 phút: text {}/{}, TTS {}/{}, hàng đợi Render {} scene. {}",
                                         text_ready, total_scenes, audio_ready, total_scenes, q_len,
                                         if text_ready < total_scenes && audio_ready >= text_ready {
                                             "Narra chưa cung cấp text tiếp theo; kiểm tra kết nối/provider AI trên máy này."
@@ -1624,10 +1631,10 @@ impl JobManager {
                             }
                         }
                         _ = tokio::time::sleep(tokio::time::Duration::from_secs(30)) => {
-                            const WATCHDOG_SECS: u64 = 600;
+                            const WATCHDOG_SECS: u64 = 900;
                             if last_progress_at.elapsed().as_secs() >= WATCHDOG_SECS {
                                 return Err(anyhow::anyhow!(
-                                    "Render kẹt: 10 phút không có chunk hoàn tất. Kiểm tra FFmpeg hoặc tài nguyên máy."
+                                    "Render kẹt: 15 phút không có chunk hoàn tất. Kiểm tra FFmpeg hoặc tài nguyên máy."
                                 ));
                             }
                         }

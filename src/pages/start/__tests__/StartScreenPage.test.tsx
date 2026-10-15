@@ -48,6 +48,8 @@ afterEach(cleanup);
 function select(id: string, value: string) { fireEvent.change(document.getElementById(id)!, { target: { value } }); }
 const creations = () => mocks.fetch.mock.calls.filter(([url]) => url === "/projects/create");
 const patches = () => mocks.fetch.mock.calls.filter(([, options]) => options?.method === "PATCH");
+const storyCreations = () => mocks.fetch.mock.calls.filter(([url, options]) => url === "/story/stories" && options?.method === "POST");
+
 async function start() {
   render(<StartScreenPage onOpenEditor={mocks.open} onOpenDownload={vi.fn()} onOpenCrop={vi.fn()} />);
   fireEvent.click(document.querySelector(".primary-btn")!);
@@ -58,72 +60,95 @@ async function start() {
   await waitFor(() => expect((document.getElementById("project-path") as HTMLInputElement).value).toBe("C:/Projects"));
 }
 function create() { fireEvent.click(screen.getByRole("dialog").querySelector(".modal-footer button:last-child")!); }
-async function chooseExisting() {
-  select("project-story-mode", "existing"); select("project-story-context", "story-a");
-  await screen.findByLabelText("Chương tiền nhiệm");
-}
 
 describe("StartScreen Story Art creation", () => {
-  it("requires an explicit mode and never selects the first story", async () => {
-    await start(); create(); expect(creations()).toHaveLength(0);
-    select("project-story-mode", "existing");
-    expect((document.getElementById("project-story-context") as HTMLSelectElement).value).toBe("");
-    create(); expect(creations()).toHaveLength(0); expect(mocks.open).not.toHaveBeenCalled();
-  });
-  it("loads completeness/latest summary and pins the explicitly selected older chapter", async () => {
-    await start(); await chooseExisting();
-    expect(screen.getByText(/Hồ sơ:/).textContent).toContain("1/4");
-    expect(screen.getByText("Tóm tắt gần nhất")).toBeDefined();
-    create(); expect(creations()).toHaveLength(0);
-    select("project-predecessor", "chapter-old"); create();
-    await waitFor(() => expect(mocks.open).toHaveBeenCalledOnce());
-    expect(JSON.parse(creations()[0][1].body)).toMatchObject({ story_id: "story-a" });
-    expect(JSON.parse(patches()[0][1].body)).toEqual({ context_project_id: "created-project", predecessor_project_id: "chapter-old" });
-  });
-  it("saves an explicit no-predecessor choice as null", async () => {
-    await start(); await chooseExisting(); select("project-predecessor", ""); create();
-    await waitFor(() => expect(mocks.open).toHaveBeenCalledOnce());
-    expect(JSON.parse(patches()[0][1].body).predecessor_project_id).toBeNull();
-  });
-  it("creates standalone without a story or lineage request", async () => {
-    await start(); select("project-story-mode", "standalone"); create();
+  it("creates standalone project without a story or lineage request by default", async () => {
+    await start();
+    create();
     await waitFor(() => expect(mocks.open).toHaveBeenCalledOnce());
     expect(JSON.parse(creations()[0][1].body)).toEqual({ name: "Chương mới", path: "C:/Projects" });
     expect(patches()).toHaveLength(0);
   });
-  it("creates a new story then links its project with no predecessor", async () => {
-    await start(); select("project-story-mode", "new"); create(); expect(creations()).toHaveLength(0);
-    select("new-story-context-name", "Truyện mới của tôi");
-    fireEvent.click(screen.getByText("Thêm truyện"));
-    await screen.findByText(/Truyện mới: Truyện mới của tôi/); create();
+
+  it("creates project with an existing story and links SQLite profile", async () => {
+    await start();
+    select("project-story-context", "story-a");
+    await screen.findByLabelText("Nối tiếp chương (tùy chọn)");
+    create();
     await waitFor(() => expect(mocks.open).toHaveBeenCalledOnce());
+    expect(JSON.parse(creations()[0][1].body)).toMatchObject({ story_id: "story-a" });
+    expect(JSON.parse(patches()[0][1].body)).toEqual({
+      context_project_id: "created-project",
+      predecessor_project_id: "chapter-latest",
+    });
+  });
+
+  it("supports explicit no-predecessor choice for existing story", async () => {
+    await start();
+    select("project-story-context", "story-a");
+    await screen.findByLabelText("Nối tiếp chương (tùy chọn)");
+    select("project-predecessor", "");
+    create();
+    await waitFor(() => expect(mocks.open).toHaveBeenCalledOnce());
+    expect(JSON.parse(patches()[0][1].body).predecessor_project_id).toBeNull();
+  });
+
+  it("supports selecting an older predecessor chapter", async () => {
+    await start();
+    select("project-story-context", "story-a");
+    await screen.findByLabelText("Nối tiếp chương (tùy chọn)");
+    select("project-predecessor", "chapter-old");
+    create();
+    await waitFor(() => expect(mocks.open).toHaveBeenCalledOnce());
+    expect(JSON.parse(patches()[0][1].body)).toEqual({
+      context_project_id: "created-project",
+      predecessor_project_id: "chapter-old",
+    });
+  });
+
+  it("automatically creates a new story when entering name and clicking Create", async () => {
+    await start();
+    fireEvent.click(screen.getByText("+ Mới"));
+    const storyInput = screen.getByLabelText("Tên Story Art mới");
+    fireEvent.change(storyInput, { target: { value: "Truyện mới của tôi" } });
+    create();
+    await waitFor(() => expect(mocks.open).toHaveBeenCalledOnce());
+    expect(storyCreations()).toHaveLength(1);
+    expect(JSON.parse(storyCreations()[0][1].body)).toEqual({ name: "Truyện mới của tôi" });
     expect(JSON.parse(creations()[0][1].body).story_id).toBe("new-story");
     expect(JSON.parse(patches()[0][1].body).predecessor_project_id).toBeNull();
   });
+
+  it("validates empty name when creating new story", async () => {
+    await start();
+    fireEvent.click(screen.getByText("+ Mới"));
+    create();
+    expect(creations()).toHaveLength(0);
+    expect(mocks.open).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("Nhập tên Story Art mới");
+  });
+
+  it("allows cancelling inline new story to return to dropdown", async () => {
+  await start();
+  fireEvent.click(screen.getByText("+ Mới"));
+  expect(screen.getByLabelText("Tên Story Art mới")).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Hủy tạo mới" }));
+  expect(screen.queryByLabelText("Tên Story Art mới")).toBeNull();
+  expect(screen.getByLabelText("Story Art")).toBeDefined();
+});
+
   it("blocks opening on a failed PATCH and retries without recreating the project", async () => {
-    await start(); await chooseExisting(); select("project-predecessor", "chapter-old"); patchFails = true; create();
-    await screen.findByText(/Dự án đã tạo/); expect(mocks.open).not.toHaveBeenCalled();
-    expect((document.getElementById("project-story-mode")!.closest("fieldset") as HTMLFieldSetElement).disabled).toBe(true);
-    patchFails = false; fireEvent.click(screen.getByText("Thử lại"));
+    await start();
+    select("project-story-context", "story-a");
+    await screen.findByLabelText("Nối tiếp chương (tùy chọn)");
+    patchFails = true;
+    create();
+    await screen.findByText(/Dự án đã tạo/);
+    expect(mocks.open).not.toHaveBeenCalled();
+    patchFails = false;
+    fireEvent.click(screen.getByText("Thử lại"));
     await waitFor(() => expect(mocks.open).toHaveBeenCalledOnce());
-    expect(creations()).toHaveLength(1); expect(patches()).toHaveLength(2);
-  });
-  it("blocks failed profile loads and supports retry", async () => {
-    await start(); profileFails = true;
-    select("project-story-mode", "existing"); select("project-story-context", "story-a");
-    await screen.findByText("Lỗi tải hồ sơ"); create(); expect(creations()).toHaveLength(0);
-    profileFails = false; fireEvent.click(screen.getByText("Tải lại hồ sơ"));
-    await screen.findByLabelText("Chương tiền nhiệm");
-  });
-  it("ignores a stale profile response after changing stories and clears predecessor", async () => {
-    await start(); let resolve!: (value: unknown) => void;
-    slowProfile = new Promise(r => { resolve = r; });
-    select("project-story-mode", "existing"); select("project-story-context", "story-a");
-    select("project-story-context", "story-b");
-    await screen.findByLabelText("Chương tiền nhiệm"); select("project-predecessor", "chapter-old");
-    await act(async () => { resolve(ok({ project_contexts: [{ project_id: "wrong-chapter", updated_at: 99, summary: "Sai truyện" }] })); });
-    await waitFor(() => expect(screen.queryByText("Sai truyện")).toBeNull());
-    select("project-story-context", ""); expect(screen.queryByLabelText("Chương tiền nhiệm")).toBeNull();
-    create(); expect(creations()).toHaveLength(0);
+    expect(creations()).toHaveLength(1);
+    expect(patches()).toHaveLength(2);
   });
 });

@@ -92,6 +92,7 @@ export const EMPTY_AI_SETTINGS: AISettings = {
     },
     narrator: {
       tiers: [
+        { provider_id: "server_hub_cloud", model: "deepseek-chat" },
         { provider_id: "server_hub_cloud", model: "gemini-3.8-flash" },
         { provider_id: "server_hub_cloud", model: "gemini-3.1-pro" },
       ],

@@ -154,6 +154,47 @@ pub fn get_or_extract_overlay_video(custom_path: &str) -> Option<PathBuf> {
     None
 }
 
+const EMBEDDED_CAT_GIF: &[u8] = include_bytes!("../assets/overlays/cat_240x240.gif");
+
+pub fn get_or_extract_cat_gif() -> Option<PathBuf> {
+    for candidate in [
+        PathBuf::from("src-tauri/assets/overlays/cat_240x240.gif"),
+        PathBuf::from("assets/overlays/cat_240x240.gif"),
+        PathBuf::from("../assets/overlays/cat_240x240.gif"),
+    ] {
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(parent) = exe_path.parent() {
+            let p1 = parent.join("assets").join("overlays").join("cat_240x240.gif");
+            if p1.exists() {
+                return Some(p1);
+            }
+            let p2 = parent.join("cat_240x240.gif");
+            if p2.exists() {
+                return Some(p2);
+            }
+        }
+    }
+
+    let temp_cat = std::env::temp_dir().join("mk_studio_cat_240x240.gif");
+    if temp_cat.exists() {
+        if let Ok(meta) = std::fs::metadata(&temp_cat) {
+            if meta.len() == EMBEDDED_CAT_GIF.len() as u64 {
+                return Some(temp_cat);
+            }
+        }
+    }
+    if std::fs::write(&temp_cat, EMBEDDED_CAT_GIF).is_ok() {
+        return Some(temp_cat);
+    }
+
+    None
+}
+
 impl RenderEngine {
     pub fn new() -> Self {
         let gpu = crate::gpu_render::GpuRenderer::try_new();
@@ -431,11 +472,31 @@ impl RenderEngine {
             cmd.args(["-i", audio]);
         }
 
+        let cat_gif_path = get_or_extract_cat_gif();
+        let cat_input_idx = if let Some(ref cat_p) = cat_gif_path {
+            let idx = if audio_path.is_some() { 2 } else { 1 };
+            cmd.args(["-ignore_loop", "0", "-i", cat_p.to_str().unwrap_or_default()]);
+            Some(idx)
+        } else {
+            None
+        };
+
         cmd.args(["-t", &format!("{total_dur:.6}")]);
 
-        let scale_filter = format!(
-            "[0:v]scale={out_w}:{out_h},fps={fps}[vout]"
+        let mut scale_filter = format!(
+            "[0:v]scale={out_w}:{out_h},fps={fps}[vbase]"
         );
+        let mut final_video_label = "vbase".to_string();
+
+        if let Some(c_idx) = cat_input_idx {
+            let cat_w = if out_w >= 1000 { 240 } else { ((out_w as f32 * 0.22).max(80.0)) as u32 };
+            let cat_h = cat_w;
+            let margin = 20;
+            scale_filter.push_str(&format!(
+                ";[{c_idx}:v]scale={cat_w}:{cat_h}[catgif];[{final_video_label}][catgif]overlay=main_w-overlay_w-{margin}:main_h-overlay_h-{margin}:shortest=1[vcat]"
+            ));
+            final_video_label = "vcat".to_string();
+        }
 
         if let Some(_) = audio_path {
             let dur_f = (total_dur - silence_f).max(0.01);
@@ -443,9 +504,9 @@ impl RenderEngine {
                 "[1:a]atrim=start=0:duration={dur_f:.6},asetpts=PTS-STARTPTS,apad=pad_dur={silence_f:.6},atrim=duration={total_dur:.6}[aout]"
             );
             let filter = format!("{scale_filter};{audio_filter}");
-            cmd.args(["-filter_complex", &filter, "-map", "[vout]", "-map", "[aout]"]);
+            cmd.args(["-filter_complex", &filter, "-map", &format!("[{final_video_label}]"), "-map", "[aout]"]);
         } else {
-            cmd.args(["-filter_complex", &scale_filter, "-map", "[vout]"]);
+            cmd.args(["-filter_complex", &scale_filter, "-map", &format!("[{final_video_label}]")]);
         }
 
         let enc_args = Self::build_encoder_args(encoder, profile, extra_args);
@@ -830,7 +891,16 @@ impl RenderEngine {
         };
         let overlay_idx = overlay_path.as_ref().map(|path| {
             let idx = next_input_idx;
+            next_input_idx += 1;
             cmd.args(["-stream_loop", "-1", "-i", path.to_str().unwrap_or_default()]);
+            idx
+        });
+
+        let cat_gif_path = get_or_extract_cat_gif();
+        let cat_gif_idx = cat_gif_path.as_ref().map(|path| {
+            let idx = next_input_idx;
+            next_input_idx += 1;
+            cmd.args(["-ignore_loop", "0", "-i", path.to_str().unwrap_or_default()]);
             idx
         });
 
@@ -929,6 +999,17 @@ impl RenderEngine {
             filter_parts.push(format!("[{idx}:v]scale={out_w}:{out_h}[border]"));
             filter_parts.push(format!("[{video_label}][border]overlay=0:0[vfinal]"));
             video_label = "vfinal".to_string();
+        }
+
+        if let Some(idx) = cat_gif_idx {
+            let cat_w = if out_w >= 1000 { 240 } else { ((out_w as f32 * 0.22).max(80.0)) as u32 };
+            let cat_h = cat_w;
+            let margin = 20;
+            filter_parts.push(format!("[{idx}:v]scale={cat_w}:{cat_h}[catgif]"));
+            filter_parts.push(format!(
+                "[{video_label}][catgif]overlay=main_w-overlay_w-{margin}:main_h-overlay_h-{margin}:shortest=1[vcat]"
+            ));
+            video_label = "vcat".to_string();
         }
 
         cmd.args([

@@ -1668,6 +1668,7 @@ impl JobManager {
         let mut tts_task = tts_task;
         let mut render_chunks_task = render_chunks_task;
         let mut narration_done = false;
+        let mut narration_err: Option<anyhow::Error> = None;
         let mut tts_done = false;
         let mut chunks_indexed: Option<Vec<(usize, PathBuf)>> = None;
         loop {
@@ -1679,13 +1680,9 @@ impl JobManager {
                     match res.map_err(|e| anyhow::anyhow!("Task narration panic: {:?}", e))? {
                         Ok(()) => narration_done = true,
                         Err(e) => {
-                            log::error!("{}", e);
-                            cancel_flag.store(true, Ordering::SeqCst);
-                            tts_task.abort();
-                            render_chunks_task.abort();
-                            dynamic_notify.notify_waiters();
-                            self.fail_job(&job_id, "render.full", &e.to_string()).await;
-                            return Err(e);
+                            log::warn!("AI Narration gặp lỗi, chờ TTS và Render hoàn tất các frame/chunk hiện có: {}", e);
+                            narration_done = true;
+                            narration_err = Some(e);
                         }
                     }
                 }
@@ -1723,6 +1720,12 @@ impl JobManager {
         if cancel_flag.load(Ordering::SeqCst) {
             self.mark_job_cancelled(&job_id, "render.full").await;
             return Ok(job_id);
+        }
+
+        if let Some(e) = narration_err {
+            log::error!("AI Narration thất bại: {}", e);
+            self.fail_job(&job_id, "render.full", &e.to_string()).await;
+            return Err(e);
         }
 
         // Sắp xếp đúng thứ tự chunk index

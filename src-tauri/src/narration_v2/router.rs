@@ -363,11 +363,17 @@ where
     }
     let round_targets: Vec<_> = ordered_targets.iter().copied().filter(|t| !excluded.contains(&t.label) && (recovery_round == 0 || recoverable.contains(&t.label))).collect();
     let round_remaining = stage_deadline.saturating_duration_since(tokio::time::Instant::now());
-    let round_budget = if recovery_round == 0 { round_remaining / 2 } else { round_remaining };
+    let round_budget = round_remaining;
     let round_deadline = tokio::time::Instant::now() + round_budget;
     for (idx, target) in round_targets.iter().enumerate() {
         let tier_remaining = round_deadline.saturating_duration_since(tokio::time::Instant::now());
-        let tier_deadline = tokio::time::Instant::now() + tier_remaining / (round_targets.len() - idx) as u32;
+        let calculated = tier_remaining / (round_targets.len() - idx) as u32;
+        let tier_budget = if round_remaining >= Duration::from_secs(45) {
+            calculated.max(Duration::from_secs(45)).min(tier_remaining)
+        } else {
+            calculated
+        };
+        let tier_deadline = tokio::time::Instant::now() + tier_budget;
         let mut feedback = None;
         for attempt in 0..=MAX_TIER_RETRIES {
             if tokio::time::Instant::now() >= tier_deadline {

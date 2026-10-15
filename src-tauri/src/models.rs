@@ -464,6 +464,10 @@ impl Default for NarrationEngineV2 {
                 tiers: vec![
                     NarrationTier {
                         provider_id: "server_hub_cloud".to_string(),
+                        model: "deepseek-chat".to_string(),
+                    },
+                    NarrationTier {
+                        provider_id: "server_hub_cloud".to_string(),
                         model: "gemini-3.8-flash".to_string(),
                     },
                     NarrationTier {

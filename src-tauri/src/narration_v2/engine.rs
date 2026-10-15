@@ -72,12 +72,7 @@ impl TwoCallNarrationEngine {
             .build()
             .unwrap_or_else(|_| Client::new());
 
-        let hub_endpoint = |id: &str, base: &str| {
-            let parsed=reqwest::Url::parse(base).ok();
-            id.starts_with("server_hub") || parsed.as_ref().is_some_and(|url|
-                url.host_str()==Some("hub.maika.sbs") || (url.host_str()==Some("192.168.1.117") && url.port_or_known_default()==Some(18080)))
-        };
-        let vision_sessions=hub_endpoint("",&base_url) || providers.iter().any(|p|p.enabled && hub_endpoint(&p.id,&p.base_url));
+        let vision_sessions = false;
         Self {
             client,
             api_key,
@@ -333,12 +328,17 @@ impl TwoCallNarrationEngine {
             let mut results = Vec::with_capacity(frames.len());
             let mut previous_events = Vec::new();
             let mut pending = BTreeMap::new();
-            let writer_session = self
+            let base_writer_session = self
                 .use_sessions
                 .then(|| story_session_id(story_id, "writer"))
                 .unwrap_or_default();
             let mut last_written_frame = frames[0].index.saturating_sub(1);
             for (index, batch) in batches.iter().map(Vec::as_slice).enumerate() {
+                let writer_session = if base_writer_session.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}_wchunk_{}", base_writer_session, index / 8)
+                };
                 if index > 0 && batch[0].index > last_written_frame + 1 {
                     previous_events.clear();
                     let gap: Vec<_> = self.source_narrations.iter().filter(|(i,_)| *i > last_written_frame && *i < batch[0].index).map(|(_,text)| text.clone()).collect();

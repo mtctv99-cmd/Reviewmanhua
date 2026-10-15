@@ -568,6 +568,16 @@ impl StoryDb {
             CREATE TABLE IF NOT EXISTS story_memory_session_revisions(session_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,updated_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS story_memory_overrides(story_id TEXT NOT NULL,kind TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,appearance TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL,PRIMARY KEY(story_id,kind,key));
             CREATE TABLE IF NOT EXISTS story_memory_versions(story_id TEXT PRIMARY KEY,version INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS story_memory_checkpoints(
+                story_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                last_frame INTEGER NOT NULL,
+                snapshot_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT(unixepoch()),
+                PRIMARY KEY(story_id, project_id, revision)
+            );
+            CREATE INDEX IF NOT EXISTS idx_story_memory_checkpoints ON story_memory_checkpoints(story_id, project_id, last_frame);
             CREATE INDEX IF NOT EXISTS story_memory_lookup ON story_memory_batches(story_id,project_id,status,last_frame);")?;
         conn.execute_batch("INSERT OR IGNORE INTO story_memory_versions(story_id,version) SELECT story_id,MAX(revision) FROM story_memory_batches WHERE status='committed' GROUP BY story_id;")?;
         for table in [
@@ -646,23 +656,62 @@ impl StoryDb {
                     .and_then(|c| c.predecessor_project_id.clone());
             }
         }
-        let mut snapshot = StoryMemorySnapshot {
-            story_id: story_id.into(),
-            manual_facts: manual.into_iter().map(|m| m.content).collect(),
-            ..Default::default()
-        };
-        for c in chars {
-            snapshot.entities.push(StoryEntity {
-                id: c.id,
-                name: c.canonical_name,
-                appearance: c.appearance,
-                status: "confirmed".into(),
-                user_locked: true,
+        let manual_facts_list: Vec<String> = manual.into_iter().map(|m| m.content).collect();
+        let make_empty_snap = |chars: &[crate::story_db::CharacterProfile]| {
+            let mut snap = StoryMemorySnapshot {
+                story_id: story_id.into(),
+                manual_facts: manual_facts_list.clone(),
                 ..Default::default()
-            });
-        }
-        let mut stmt=conn.prepare("SELECT revision,project_id,last_frame,payload FROM story_memory_batches WHERE story_id=?1 AND status='committed' ORDER BY revision")?;
-        let batches = stmt.query_map(params![story_id], |r| {
+            };
+            for c in chars {
+                snap.entities.push(StoryEntity {
+                    id: c.id.clone(),
+                    name: c.canonical_name.clone(),
+                    appearance: c.appearance.clone(),
+                    status: "confirmed".into(),
+                    user_locked: true,
+                    ..Default::default()
+                });
+            }
+            snap
+        };
+
+        let ckpt_row: Option<(u64, usize, String)> = if let Some(project) = project_id {
+            conn.query_row(
+                "SELECT revision, last_frame, snapshot_json FROM story_memory_checkpoints WHERE story_id=?1 AND project_id=?2 AND (?3 IS NULL OR last_frame < ?3) ORDER BY revision DESC LIMIT 1",
+                params![story_id, project, before_frame.map(|f| f as i64)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).optional()?
+        } else {
+            None
+        };
+
+        let (mut snapshot, ckpt_rev) = if let Some((rev, _last_frame, snap_json)) = ckpt_row {
+            if let Ok(mut snap) = serde_json::from_str::<StoryMemorySnapshot>(&snap_json) {
+                snap.manual_facts = manual_facts_list;
+                for c in &chars {
+                    if !snap.entities.iter().any(|e| e.id == c.id) {
+                        snap.entities.push(StoryEntity {
+                            id: c.id.clone(),
+                            name: c.canonical_name.clone(),
+                            appearance: c.appearance.clone(),
+                            status: "confirmed".into(),
+                            user_locked: true,
+                            ..Default::default()
+                        });
+                    }
+                }
+                (snap, Some(rev))
+            } else {
+                (make_empty_snap(&chars), None)
+            }
+        } else {
+            (make_empty_snap(&chars), None)
+        };
+
+        let min_rev = ckpt_rev.unwrap_or(0);
+        let mut stmt = conn.prepare("SELECT revision,project_id,last_frame,payload FROM story_memory_batches WHERE story_id=?1 AND status='committed' AND revision > ?2 ORDER BY revision")?;
+        let batches = stmt.query_map(params![story_id, min_rev as i64], |r| {
             Ok((
                 r.get::<_, u64>(0)?,
                 r.get::<_, String>(1)?,
@@ -670,6 +719,7 @@ impl StoryDb {
                 r.get::<_, String>(3)?,
             ))
         })?;
+        let mut processed_batches = 0usize;
         for row in batches {
             let (rev, p, last, payload) = row?;
             if project_id.is_some() && !allowed.contains(&p) {
@@ -685,6 +735,19 @@ impl StoryDb {
                 &batch.proposals,
             );
             snapshot.revision = rev;
+            processed_batches += 1;
+        }
+
+        if let Some(project) = project_id {
+            if (processed_batches >= 50 || before_frame.is_none()) && processed_batches > 0 {
+                let last_frame = snapshot.last_frame.unwrap_or(0);
+                if let Ok(snap_json) = serde_json::to_string(&snapshot) {
+                    let _ = conn.execute(
+                        "INSERT OR REPLACE INTO story_memory_checkpoints(story_id,project_id,revision,last_frame,snapshot_json) VALUES(?1,?2,?3,?4,?5)",
+                        params![story_id, project, snapshot.revision as i64, last_frame as i64, snap_json],
+                    );
+                }
+            }
         }
         let mut overrides=conn.prepare("SELECT kind,key,value,appearance FROM story_memory_overrides WHERE story_id=?1 ORDER BY CASE WHEN kind='merge' THEN 1 ELSE 0 END,updated_at,key")?;
         let rows = overrides.query_map(params![story_id], |r| {
@@ -857,7 +920,9 @@ impl StoryDb {
     ) -> Result<()> {
         // Prompt changes rotate upstream sessions, not already committed evidence.
         // The explicit regeneration boundary is authoritative for memory rewind.
-        self.conn.lock().unwrap().execute("DELETE FROM story_memory_batches WHERE story_id=?1 AND project_id=?2 AND last_frame>=?3",params![story,project,first as i64])?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM story_memory_batches WHERE story_id=?1 AND project_id=?2 AND last_frame>=?3",params![story,project,first as i64])?;
+        conn.execute("DELETE FROM story_memory_checkpoints WHERE story_id=?1 AND project_id=?2 AND last_frame>=?3",params![story,project,first as i64])?;
         self.snapshot_cache.lock().unwrap().clear();
         Ok(())
     }
@@ -915,24 +980,43 @@ impl StoryDb {
         Ok(())
     }
     pub fn commit_story_batch(&self, batch: &StoryBatchCommit) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
         let first = batch
             .results
             .first()
             .ok_or_else(|| anyhow::anyhow!("Batch rỗng"))?
             .frame_index;
         let last = batch.results.last().unwrap().frame_index;
-        let changed=tx.execute("UPDATE story_memory_batches SET status='committed' WHERE story_id=?1 AND project_id=?2 AND first_frame=?3 AND last_frame=?4 AND fingerprint=?5",params![batch.story_id,batch.project_id,first as i64,last as i64,batch.fingerprint])?;
-        ensure!(changed == 1, "Không tìm thấy batch journal");
-        tx.execute("UPDATE story_project_context SET summary=?3,recent_json=?4,last_frame=?5,updated_at=unixepoch() WHERE story_id=?1 AND project_id=?2",params![batch.story_id,batch.project_id,batch.summary,serde_json::to_string(&batch.recent)?,last as i64])?;
-        tx.execute("INSERT OR REPLACE INTO story_context_checkpoints(story_id,project_id,last_frame,summary,recent_json,fingerprint) VALUES(?1,?2,?3,?4,?5,?6)",params![batch.story_id,batch.project_id,last as i64,batch.summary,serde_json::to_string(&batch.recent)?,batch.fingerprint])?;
-        tx.execute(
-            "UPDATE stories SET updated_at=unixepoch() WHERE id=?1",
-            params![batch.story_id],
-        )?;
-        tx.commit()?;
-        self.snapshot_cache.lock().unwrap().clear();
+        let batch_rev: u64 = {
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction()?;
+            let changed=tx.execute("UPDATE story_memory_batches SET status='committed' WHERE story_id=?1 AND project_id=?2 AND first_frame=?3 AND last_frame=?4 AND fingerprint=?5",params![batch.story_id,batch.project_id,first as i64,last as i64,batch.fingerprint])?;
+            ensure!(changed == 1, "Không tìm thấy batch journal");
+            let rev: u64 = tx.query_row(
+                "SELECT revision FROM story_memory_batches WHERE story_id=?1 AND project_id=?2 AND first_frame=?3 AND last_frame=?4",
+                params![batch.story_id, batch.project_id, first as i64, last as i64],
+                |r| r.get(0),
+            )?;
+            tx.execute("UPDATE story_project_context SET summary=?3,recent_json=?4,last_frame=?5,updated_at=unixepoch() WHERE story_id=?1 AND project_id=?2",params![batch.story_id,batch.project_id,batch.summary,serde_json::to_string(&batch.recent)?,last as i64])?;
+            tx.execute("INSERT OR REPLACE INTO story_context_checkpoints(story_id,project_id,last_frame,summary,recent_json,fingerprint) VALUES(?1,?2,?3,?4,?5,?6)",params![batch.story_id,batch.project_id,last as i64,batch.summary,serde_json::to_string(&batch.recent)?,batch.fingerprint])?;
+            tx.execute(
+                "UPDATE stories SET updated_at=unixepoch() WHERE id=?1",
+                params![batch.story_id],
+            )?;
+            tx.commit()?;
+            rev
+        };
+
+        if last % 50 == 0 {
+            if let Ok(mut snap) = self.story_memory_snapshot(&batch.story_id, Some(&batch.project_id), Some(last + 1)) {
+                snap.revision = batch_rev;
+                if let Ok(snap_json) = serde_json::to_string(&snap) {
+                    let _ = self.conn.lock().unwrap().execute(
+                        "INSERT OR REPLACE INTO story_memory_checkpoints(story_id,project_id,revision,last_frame,snapshot_json) VALUES(?1,?2,?3,?4,?5)",
+                        params![batch.story_id, batch.project_id, batch_rev as i64, last as i64, snap_json],
+                    );
+                }
+            }
+        }
         Ok(())
     }
     pub fn recover_story_batches(
@@ -1278,5 +1362,42 @@ mod tests {
             .unwrap()
             .timeline
             .is_empty());
+    }
+
+    #[test]
+    fn test_story_memory_checkpoint_creation_and_rewind_invalidation() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("CheckpointTest").unwrap();
+        db.ensure_project_lineage(&story.id, "P1").unwrap();
+
+        let b0 = StoryBatchCommit {
+            story_id: story.id.clone(),
+            project_id: "P1".into(),
+            fingerprint: "fp0".into(),
+            results: vec![result(0)],
+            proposals: vec![],
+            summary: "summary0".into(),
+            recent: vec![],
+        };
+        db.stage_story_batch(&b0).unwrap();
+        db.commit_story_batch(&b0).unwrap();
+
+        let ckpt_count: i64 = db.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM story_memory_checkpoints WHERE story_id=?1 AND project_id='P1'",
+            params![story.id],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(ckpt_count, 1);
+
+        let snap = db.story_memory_snapshot(&story.id, Some("P1"), None).unwrap();
+        assert_eq!(snap.entities.len(), 1);
+
+        db.prepare_story_memory(&story.id, "P1", 0, "fp_rewind").unwrap();
+        let ckpt_count_after: i64 = db.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM story_memory_checkpoints WHERE story_id=?1 AND project_id='P1'",
+            params![story.id],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(ckpt_count_after, 0);
     }
 }

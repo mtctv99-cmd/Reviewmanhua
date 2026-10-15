@@ -1,13 +1,13 @@
 use anyhow::{anyhow, Result};
 use base64::Engine;
+use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::GenericImageView;
 use reqwest::Client;
-use std::io::Cursor;
 use std::path::Path;
 use std::time::Duration;
 
-const MAX_IMAGE_LONG_SIDE: u32 = 1280;
+const MAX_IMAGE_LONG_SIDE: u32 = 960;
 
 /// Preserve HTTP status and Retry-After for the router, including nested upstream errors.
 #[derive(Debug)]
@@ -111,7 +111,7 @@ impl ChatMessage {
     }
 }
 
-/// Resize ảnh về cạnh dài tối đa 1280px trước khi encode JPEG Base64.
+/// Resize ảnh về cạnh dài tối đa 960px trước khi encode JPEG chất lượng 75 Base64.
 /// Giúp tránh lỗi "400 Bad Request: http: request body too large" khi gửi batch nhiều ảnh.
 pub fn encode_image_base64(path: &str) -> Option<(String, String)> {
     let p = Path::new(path);
@@ -122,14 +122,9 @@ pub fn encode_image_base64(path: &str) -> Option<(String, String)> {
     // Mở ảnh và kiểm tra kích thước
     let img = match image::open(p) {
         Ok(i) => i,
-        Err(_) => {
-            // Fallback đọc raw bytes nếu crate image không đọc được
-            let bytes = std::fs::read(p).ok()?;
-            if bytes.is_empty() {
-                return None;
-            }
-            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            return Some(("image/jpeg".to_string(), encoded));
+        Err(e) => {
+            log::warn!("encode_image_base64 không thể mở ảnh {:?}: {}", p, e);
+            return None;
         }
     };
 
@@ -148,20 +143,20 @@ pub fn encode_image_base64(path: &str) -> Option<(String, String)> {
         img
     };
 
-    let mut buf = Cursor::new(Vec::new());
-    if resized
-        .to_rgb8()
-        .write_to(&mut buf, image::ImageFormat::Jpeg)
-        .is_ok()
-    {
-        let data = buf.into_inner();
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&data);
-        Some(("image/jpeg".to_string(), encoded))
-    } else {
-        let bytes = std::fs::read(p).ok()?;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        Some(("image/jpeg".to_string(), encoded))
+    let rgb = resized.to_rgb8();
+    let mut buf = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut buf, 75);
+    if let Err(e) = encoder.encode(
+        rgb.as_raw(),
+        rgb.width(),
+        rgb.height(),
+        image::ExtendedColorType::Rgb8,
+    ) {
+        log::warn!("encode_image_base64 encode JPEG thất bại cho {:?}: {}", p, e);
+        return None;
     }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&buf);
+    Some(("image/jpeg".to_string(), encoded))
 }
 
 /// Gọi MỘT đích AI duy nhất (không retry) — tầng fallback do `router` lo.

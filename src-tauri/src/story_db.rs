@@ -265,6 +265,17 @@ impl StoryDb {
         tx.execute("INSERT INTO story_project_context(story_id,project_id,predecessor_project_id,updated_at) VALUES(?1,?2,?3,unixepoch()) ON CONFLICT(story_id,project_id) DO UPDATE SET predecessor_project_id=excluded.predecessor_project_id,summary='',recent_json='[]',last_frame=-1",params![story_id,project_id,predecessor])?;
         tx.execute("DELETE FROM story_context_checkpoints WHERE story_id=?1 AND project_id=?2",params![story_id,project_id])?;
         tx.execute("DELETE FROM story_memory_batches WHERE story_id=?1 AND project_id=?2",params![story_id,project_id])?;
+        // A saved snapshot can embed evidence from the old predecessor chain.
+        // Rebuilding the selected project also invalidates snapshots of its descendants.
+        tx.execute("WITH RECURSIVE affected(project_id) AS (
+            SELECT ?2
+            UNION
+            SELECT child.project_id FROM story_project_context child
+            JOIN affected parent ON child.predecessor_project_id=parent.project_id
+            WHERE child.story_id=?1
+        ) DELETE FROM story_memory_checkpoints WHERE story_id=?1
+            AND project_id IN (SELECT project_id FROM affected)",
+            params![story_id,project_id])?;
         let used: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM story_run_state WHERE story_id=?1 AND project_id=?2)",params![story_id,project_id],|r|r.get(0))?;
         if used {
             tx.execute("DELETE FROM story_run_state WHERE story_id=?1",params![story_id])?;
@@ -272,6 +283,7 @@ impl StoryDb {
             tx.execute("DELETE FROM story_ai_sessions WHERE story_id=?1",params![story_id])?;
         }
         tx.commit()?;
+        self.snapshot_cache.lock().unwrap().clear();
         Ok(())
     }
 

@@ -355,7 +355,10 @@ where
         let now = tokio::time::Instant::now();
         let earliest = ordered_targets.iter().filter(|t| recoverable.contains(&t.label) && !excluded.contains(&t.label))
             .map(|t| not_before.get(&t.label).copied().unwrap_or(now + Duration::from_secs(15))).min().unwrap_or(now);
-        let recovery_deadline = stage_deadline.min(earliest.max(now + Duration::from_secs(15)));
+        // Retain enough of the remaining stage budget for at least one actual
+        // recovery call. Short stages cannot afford the full 15-second wait.
+        let recovery_deadline = earliest.max(now + Duration::from_secs(15))
+            .min(now + stage_deadline.saturating_duration_since(now) / 2);
         tokio::time::sleep_until(recovery_deadline).await;
         if tokio::time::Instant::now() >= stage_deadline {
             break;
@@ -363,16 +366,19 @@ where
     }
     let round_targets: Vec<_> = ordered_targets.iter().copied().filter(|t| !excluded.contains(&t.label) && (recovery_round == 0 || recoverable.contains(&t.label))).collect();
     let round_remaining = stage_deadline.saturating_duration_since(tokio::time::Instant::now());
-    let round_budget = round_remaining;
+    // The initial pass cannot consume the entire stage: a stalled last tier
+    // must leave time for an earlier, transiently failed provider to recover.
+    let round_budget = if recovery_round == 0 {
+        round_remaining - round_remaining / 4
+    } else {
+        round_remaining
+    };
     let round_deadline = tokio::time::Instant::now() + round_budget;
     for (idx, target) in round_targets.iter().enumerate() {
         let tier_remaining = round_deadline.saturating_duration_since(tokio::time::Instant::now());
         let calculated = tier_remaining / (round_targets.len() - idx) as u32;
-        let tier_budget = if round_remaining >= Duration::from_secs(45) {
-            calculated.max(Duration::from_secs(45)).min(tier_remaining)
-        } else {
-            calculated
-        };
+        // Fair shares prevent the 45s floor from starving later providers.
+        let tier_budget = calculated;
         let tier_deadline = tokio::time::Instant::now() + tier_budget;
         let mut feedback = None;
         for attempt in 0..=MAX_TIER_RETRIES {
@@ -572,6 +578,47 @@ mod tests {
         assert!(result.unwrap_err().to_string().contains("thời gian chờ toàn bước"));
         assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(started.elapsed().as_secs(), 7);
+    }
+
+    #[tokio::test]
+    async fn stalled_fallback_keeps_time_for_recovered_primary() {
+        use axum::{routing::post, Router, Json};
+        let started = Instant::now();
+        let primary_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = primary_calls.clone();
+        let app = Router::new().route("/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
+            let observed = observed.clone();
+            async move {
+                if body["model"] == "fallback-stall" {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                }
+                if body["model"] == "recover-primary" {
+                    observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if started.elapsed() < Duration::from_secs(5) {
+                        return (axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            Json(serde_json::json!({"error":"temporary upstream unavailable"})));
+                    }
+                }
+                (axum::http::StatusCode::OK,
+                    Json(serde_json::json!({"choices":[{"message":{"content":"recovered"}}]})))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let targets: Vec<_> = ["recover-primary", "fallback-stall"].iter().map(|model| TierTarget {
+            provider_id: String::new(), label: (*model).into(), base_url: base.clone(),
+            api_key: String::new(), model: (*model).into(),
+        }).collect();
+        let outcome = chat_complete_tiered_with_validator(
+            &Client::new(), &targets, None, Duration::ZERO,
+            &[super::super::ai_call::ChatMessage::user_text("same batch")],
+            None, 1, None, |text| { anyhow::ensure!(text == "recovered"); Ok(()) }, None, None,
+        ).await;
+        server.abort();
+        assert_eq!(outcome.unwrap().1, "recover-primary");
+        assert!(primary_calls.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        assert!(started.elapsed() < Duration::from_secs(8));
     }
 
     #[tokio::test]

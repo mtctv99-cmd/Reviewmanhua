@@ -7,7 +7,7 @@ use super::types::{has_foreign_script, scrub_foreign_script, FrameEvidence};
 
 /// Áp gate deterministic (0 LLM call) lên script của batch.
 /// Trả về (script đã sạch, danh sách cảnh báo).
-/// `max_chars` CHỈ áp cho lời dẫn thêm — thoại gốc trong "" không tính.
+/// `max_chars` CHỈ áp cho lời dẫn thêm — OCR bắt buộc trích nguyên văn không tính.
 pub fn apply_gate(
     scripts: &HashMap<usize, String>,
     frames: &[FrameEvidence],
@@ -61,12 +61,12 @@ pub fn apply_gate(
             warnings.push(format!("frame {fid}: quote cụt cho TTS ({q})"));
         }
 
-        // max_chars CHỈ tính lời dẫn thêm — strip mọi nội dung trong "" (thoại gốc) rồi mới đo
-        let narration_only: String = quote_re().replace_all(&text, "").into_owned();
-        let narration_len = narration_only.chars().filter(|c| !c.is_whitespace()).count();
+        // Only evidenced OCR is exempt; Writer prose in unrelated quotes still counts.
+        let source_quotes = must.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
+        let narration_len = narration_chars_excluding_ocr(&text, &source_quotes);
         if max_chars > 0 && narration_len > max_chars {
             warnings.push(format!(
-                "frame {fid}: lời dẫn thêm {narration_len} ký tự vượt {max_chars} (thoại gốc không tính)"
+                "frame {fid}: lời dẫn thêm {narration_len} ký tự vượt {max_chars} (OCR gốc không tính)"
             ));
         }
 
@@ -228,6 +228,31 @@ fn tech_id_re() -> &'static Regex {
 fn quote_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r#""[^"]*""#).unwrap())
+}
+
+fn narration_chars_excluding_ocr(script: &str, source_quotes: &[String]) -> usize {
+    let mut allowed = HashMap::<&str, usize>::new();
+    for quote in source_quotes {
+        *allowed.entry(quote.as_str()).or_default() += 1;
+    }
+    let mut narration = String::with_capacity(script.len());
+    let mut cursor = 0;
+    for quoted in quote_re().find_iter(script) {
+        narration.push_str(&script[cursor..quoted.start()]);
+        let contents = &script[quoted.start() + 1..quoted.end() - 1];
+        if let Some(remaining) = allowed.get_mut(contents) {
+            if *remaining > 0 {
+                *remaining -= 1;
+            } else {
+                narration.push_str(contents);
+            }
+        } else {
+            narration.push_str(contents);
+        }
+        cursor = quoted.end();
+    }
+    narration.push_str(&script[cursor..]);
+    narration.chars().filter(|c| !c.is_whitespace()).count()
 }
 
 fn uuid_re() -> &'static Regex {
@@ -398,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn test_max_chars_ignores_quoted_dialogue() {
+    fn test_max_chars_counts_quoted_prose_without_ocr_evidence() {
         use std::collections::HashMap;
         use super::super::types::FrameEvidence;
         let ev = FrameEvidence {
@@ -406,14 +431,37 @@ mod tests {
             ..Default::default()
         };
         let mut scripts = HashMap::new();
-        // Thoại gốc dài trong "" + lời dẫn ngắn → không warning vượt giới hạn
+        // Không có OCR làm bằng chứng: nội dung tự viết trong ngoặc kép vẫn tính.
         scripts.insert(0, "Hắn quát: \"Ngươi thoát được sao, Chu Lão Ma, hôm nay ngươi phải chết ở đây!\"".to_string());
         let (_, warnings) = apply_gate(&scripts, std::slice::from_ref(&ev), "", 10);
-        assert!(!warnings.iter().any(|w| w.contains("vượt")), "thoại gốc không tính vào max_chars: {warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("vượt")), "quote không có bằng chứng OCR vẫn tính vào max_chars: {warnings:?}");
         // Lời dẫn dài ngoài quote → warning
         scripts.insert(0, "Hắn gằn giọng với ánh mắt đầy căm phẫn và sát khí ngút trời: \"Đứng lại!\"".to_string());
         let (_, warnings) = apply_gate(&scripts, std::slice::from_ref(&ev), "", 10);
         assert!(warnings.iter().any(|w| w.contains("vượt")), "lời dẫn dài phải warning: {warnings:?}");
+    }
+
+    #[test]
+    fn max_chars_excludes_mandatory_ocr_but_counts_unrelated_quotes() {
+        use super::super::types::OcrItem;
+        let ocr = "Lời thoại gốc rất dài cần giữ nguyên toàn bộ!";
+        let frame = FrameEvidence {
+            frame_index: 5,
+            ocr_typed: vec![OcrItem {
+                text: ocr.into(), translated_vi: ocr.into(),
+                kind: "dialogue".into(), speaker_id: "hero".into(),
+            }],
+            ..Default::default()
+        };
+        let only_ocr = HashMap::from([(5, format!("Nói: \"{ocr}\""))]);
+        let (_, warnings) = apply_gate(&only_ocr, std::slice::from_ref(&frame), "", 5);
+        assert!(!warnings.iter().any(|w| w.contains("vượt")), "{warnings:?}");
+
+        let with_added_quote = HashMap::from([(
+            5, format!("Nói: \"{ocr}\" \"Một đoạn lời kể tự thêm quá dài!\""),
+        )]);
+        let (_, warnings) = apply_gate(&with_added_quote, &[frame], "", 5);
+        assert!(warnings.iter().any(|w| w.contains("vượt")), "{warnings:?}");
     }
 
     #[test]

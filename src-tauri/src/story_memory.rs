@@ -689,18 +689,6 @@ impl StoryDb {
         let (mut snapshot, ckpt_rev) = if let Some((rev, _last_frame, snap_json)) = ckpt_row {
             if let Ok(mut snap) = serde_json::from_str::<StoryMemorySnapshot>(&snap_json) {
                 snap.manual_facts = manual_facts_list;
-                for c in &chars {
-                    if !snap.entities.iter().any(|e| e.id == c.id) {
-                        snap.entities.push(StoryEntity {
-                            id: c.id.clone(),
-                            name: c.canonical_name.clone(),
-                            appearance: c.appearance.clone(),
-                            status: "confirmed".into(),
-                            user_locked: true,
-                            ..Default::default()
-                        });
-                    }
-                }
                 (snap, Some(rev))
             } else {
                 (make_empty_snap(&chars), None)
@@ -736,6 +724,26 @@ impl StoryDb {
             );
             snapshot.revision = rev;
             processed_batches += 1;
+        }
+
+        // A checkpoint may predate Character Bible edits. The Bible is canon
+        // for these IDs; preserve learned observations and apply user overrides below.
+        for c in &chars {
+            if let Some(entity) = snapshot.entities.iter_mut().find(|e| e.id == c.id) {
+                entity.name = c.canonical_name.clone();
+                entity.appearance = c.appearance.clone();
+                entity.status = "confirmed".into();
+                entity.user_locked = true;
+            } else {
+                snapshot.entities.push(StoryEntity {
+                    id: c.id.clone(),
+                    name: c.canonical_name.clone(),
+                    appearance: c.appearance.clone(),
+                    status: "confirmed".into(),
+                    user_locked: true,
+                    ..Default::default()
+                });
+            }
         }
 
         if let Some(project) = project_id {
@@ -921,8 +929,20 @@ impl StoryDb {
         // Prompt changes rotate upstream sessions, not already committed evidence.
         // The explicit regeneration boundary is authoritative for memory rewind.
         let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM story_memory_batches WHERE story_id=?1 AND project_id=?2 AND last_frame>=?3",params![story,project,first as i64])?;
-        conn.execute("DELETE FROM story_memory_checkpoints WHERE story_id=?1 AND project_id=?2 AND last_frame>=?3",params![story,project,first as i64])?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM story_memory_batches WHERE story_id=?1 AND project_id=?2 AND last_frame>=?3",params![story,project,first as i64])?;
+        tx.execute("DELETE FROM story_memory_checkpoints WHERE story_id=?1 AND project_id=?2 AND last_frame>=?3",params![story,project,first as i64])?;
+        // Descendant checkpoints embed ancestor evidence, even when their own
+        // frame ranges are older than the rewound frame. Invalidate all of them.
+        tx.execute("WITH RECURSIVE descendants(project_id) AS (
+            SELECT project_id FROM story_project_context WHERE story_id=?1 AND predecessor_project_id=?2
+            UNION
+            SELECT child.project_id FROM story_project_context child
+            JOIN descendants parent ON child.predecessor_project_id=parent.project_id
+            WHERE child.story_id=?1
+        ) DELETE FROM story_memory_checkpoints WHERE story_id=?1
+            AND project_id IN (SELECT project_id FROM descendants)", params![story,project])?;
+        tx.commit()?;
         self.snapshot_cache.lock().unwrap().clear();
         Ok(())
     }
@@ -1399,5 +1419,82 @@ mod tests {
             |r| r.get(0),
         ).unwrap();
         assert_eq!(ckpt_count_after, 0);
+    }
+
+    #[test]
+    fn ancestor_rewind_invalidates_descendant_checkpoints_but_keeps_their_evidence() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("Lineage checkpoints").unwrap();
+        db.ensure_project_lineage(&story.id, "A").unwrap();
+        db.set_project_predecessor(&story.id, "B", Some("A")).unwrap();
+        db.set_project_predecessor(&story.id, "C", Some("B")).unwrap();
+        for (project, frame) in [("A", 0), ("B", 1), ("C", 2)] {
+            let batch = StoryBatchCommit {
+                story_id: story.id.clone(), project_id: project.into(), fingerprint: "fp".into(),
+                results: vec![result(frame)], proposals: vec![], summary: String::new(), recent: vec![],
+            };
+            db.stage_story_batch(&batch).unwrap();
+            db.commit_story_batch(&batch).unwrap();
+        }
+        let before = db.story_memory_snapshot(&story.id, Some("C"), None).unwrap();
+        assert_eq!(before.timeline.len(), 3);
+        let count: i64 = db.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM story_memory_checkpoints WHERE story_id=?1 AND project_id='C'",
+            params![story.id], |row| row.get(0),
+        ).unwrap();
+        assert!(count > 0);
+
+        db.prepare_story_memory(&story.id, "A", 0, "new-fp").unwrap();
+        let after = db.story_memory_snapshot(&story.id, Some("C"), None).unwrap();
+        assert!(!after.timeline.iter().any(|entry| entry.source_project == "A"));
+        assert_eq!(after.timeline.iter().map(|entry| entry.source_project.as_str()).collect::<Vec<_>>(), vec!["B", "C"]);
+    }
+
+    #[test]
+    fn character_bible_edit_reconciles_existing_checkpoint_entity() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("Bible checkpoint").unwrap();
+        db.ensure_project_lineage(&story.id, "A").unwrap();
+        let char_bible = db.create_character(&story.id, "Old name", "", "", "Old appearance", "", "").unwrap();
+        let batch = StoryBatchCommit {
+            story_id: story.id.clone(), project_id: "A".into(), fingerprint: "fp".into(),
+            results: vec![result(0)], proposals: vec![], summary: String::new(), recent: vec![],
+        };
+        db.stage_story_batch(&batch).unwrap();
+        db.commit_story_batch(&batch).unwrap();
+        assert!(db.story_memory_snapshot(&story.id, Some("A"), None).unwrap().entities.iter().any(|e| e.id == char_bible.id && e.name == "Old name"));
+
+        db.update_character(&char_bible.id, "New name", "", "", "New appearance", "", "").unwrap();
+        let restored = db.story_memory_snapshot(&story.id, Some("A"), None).unwrap();
+        let entity = restored.entities.iter().find(|e| e.id == char_bible.id).unwrap();
+        assert_eq!(entity.name, "New name");
+        assert_eq!(entity.appearance, "New appearance");
+        assert!(entity.user_locked);
+    }
+
+    #[test]
+    fn changing_predecessor_invalidates_current_and_descendant_snapshots() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("Reparent checkpoints").unwrap();
+        db.ensure_project_lineage(&story.id, "A").unwrap();
+        db.set_project_predecessor(&story.id, "B", Some("A")).unwrap();
+        db.set_project_predecessor(&story.id, "C", Some("B")).unwrap();
+        for (project, frame) in [("A", 0), ("B", 1), ("C", 2)] {
+            let batch = StoryBatchCommit {
+                story_id: story.id.clone(), project_id: project.into(), fingerprint: "fp".into(),
+                results: vec![result(frame)], proposals: vec![], summary: String::new(), recent: vec![],
+            };
+            db.stage_story_batch(&batch).unwrap();
+            db.commit_story_batch(&batch).unwrap();
+        }
+        assert_eq!(db.story_memory_snapshot(&story.id, Some("C"), None).unwrap().timeline.len(), 3);
+        db.set_project_predecessor(&story.id, "B", None).unwrap();
+        let snapshot = db.story_memory_snapshot(&story.id, Some("C"), None).unwrap();
+        assert_eq!(snapshot.timeline.iter().map(|e| e.source_project.as_str()).collect::<Vec<_>>(), vec!["C"]);
+        let checkpoints: i64 = db.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM story_memory_checkpoints WHERE story_id=?1 AND project_id='B'",
+            params![story.id], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(checkpoints, 0);
     }
 }

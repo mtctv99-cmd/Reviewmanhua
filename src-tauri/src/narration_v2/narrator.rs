@@ -20,7 +20,7 @@ NGUYÊN TẮC TRUNG THÀNH VỚI DỮ KIỆN (CHỐNG ẢO GIÁC TRONG SẢN XU�
 - Lời thoại: giữ nguyên chính xác nội dung được yêu cầu trong ngoặc kép.
 - Lời dẫn: kể hành động và phản ứng có bằng chứng từ visual_event, không phỏng đoán tâm lý ngoài dữ kiện.
 - Chữ hệ thống, biển báo, bảng hiệu (loại system): chỉ đọc thành lời khi cần thiết cho mạch truyện, không tự biến thành lời nói của nhân vật.
-5. Mỗi frame tối đa {max_chars} ký tự. Không bắt buộc mỗi frame phải có câu dẫn dài dòng; khi frame chỉ tiếp nối hành động hoặc lời thoại, dùng câu ngắn, ngắt nhịp dễ nghe cho giọng đọc TTS.
+5. Mỗi frame tối đa {max_chars} ký tự LỜI DẪN VIẾT THÊM. Chỉ text OCR/thoại truyện bắt buộc từ dữ kiện gốc được miễn giới hạn; phải giữ nguyên trong dấu ngoặc kép, dù dài hơn {max_chars} ký tự vẫn phải giữ đủ, không cắt hay viết lại. Lời tự viết thêm dù đặt trong ngoặc kép vẫn tính vào giới hạn. Khi frame chỉ tiếp nối hành động hoặc lời thoại, dùng lời dẫn ngắn, ngắt nhịp dễ nghe cho giọng đọc TTS.
 
 Quy tắc hành văn và mạch truyện:
 - Lời đọc kể diễn biến truyện, không mô tả góc máy. Ngoài trích dẫn text truyện, không dùng "cận cảnh", "góc máy", "góc nhìn tập trung", "khung hình cho thấy". Nếu visual_event có kiểu mô tả này, chỉ lấy hành động/trạng thái có bằng chứng.

@@ -21,7 +21,7 @@ pub struct MustIncludeLine {
     pub kind: String, // dialogue | inner_thought | narration | system
 }
 
-pub const INCLUDE_OCR_KINDS: &[&str] = &["dialogue", "inner_thought", "narration", "system", "sound_effect"];
+pub const INCLUDE_OCR_KINDS: &[&str] = &["dialogue", "inner_thought", "narration", "system"];
 
 impl OcrItem {
     pub fn is_must_include(&self) -> bool {

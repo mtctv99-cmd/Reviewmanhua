@@ -562,10 +562,11 @@ mod tests {
     }
 
     #[test]
-    fn source_sfx_quote_is_preserved_with_prose_limits() {
+    fn sfx_is_not_mandatory_and_gate_does_not_force_restore() {
         let frame = ocr_frame(&[("Vút!", "sound_effect", "")]);
-        let (out, _) = apply_gate(&HashMap::from([(7, "Tia sáng lao tới với âm thanh \"Vút!\".".into())]), &[frame], "", 3);
-        assert_eq!(ocr_quote_count(&out[&7], "Vút!"), 1);
+        let (out, warnings) = apply_gate(&HashMap::from([(7, "Tia sáng lao tới xé toạc không khí.".into())]), &[frame], "", 100);
+        assert_eq!(out[&7], "Tia sáng lao tới xé toạc không khí.");
+        assert!(warnings.is_empty());
     }
 
     #[test]
@@ -579,7 +580,7 @@ mod tests {
     #[test]
     fn punctuation_ocr_is_recognized_after_restore_without_duplicate_warning() {
         use super::super::types::OcrItem;
-        let frame=FrameEvidence {frame_index:2930,ocr_typed:vec![OcrItem{text:"!".into(),translated_vi:String::new(),kind:"sound_effect".into(),speaker_id:String::new()}],..Default::default()};
+        let frame=FrameEvidence {frame_index:2930,ocr_typed:vec![OcrItem{text:"!".into(),translated_vi:String::new(),kind:"dialogue".into(),speaker_id:String::new()}],..Default::default()};
         assert!(!ocr_present("Con quái vật gầm!", "!"));
         let (out,warnings)=apply_gate(&HashMap::from([(2930,"Con quái vật gầm!".into())]),&[frame.clone()],"",500);
         assert_eq!(out[&2930].matches("\"!\"").count(),1);
@@ -589,11 +590,15 @@ mod tests {
     }
 
     #[test]
-    fn preserves_story_interjections_and_sound_effects_without_generic_rescue() {
+    fn preserves_story_interjections_and_omits_sfx_from_mandatory_restore() {
         use super::super::types::OcrItem;
         let ev=FrameEvidence {frame_index:0,ocr_typed:vec![OcrItem {text:"Hả?".into(),translated_vi:"Hả?".into(),kind:"dialogue".into(),speaker_id:"unknown_speaker".into()},OcrItem {text:"Rầm!".into(),translated_vi:"Rầm!".into(),kind:"sound_effect".into(),speaker_id:String::new()}],..Default::default()};
-        let (out,_)=apply_gate(&HashMap::from([(0,"Anh ta giật mình.".into())]),&[ev.clone()],"",180);assert!(out[&0].contains("Hả?"));assert!(out[&0].contains("Rầm!"));
-        let (empty,_)=apply_gate(&HashMap::new(),&[ev],"",180);assert!(empty[&0].is_empty());
+        let (out,_)=apply_gate(&HashMap::from([(0,"Anh ta giật mình.".into())]),&[ev.clone()],"",180);
+        assert!(out[&0].contains("Hả?"));
+        // Sound effect "Rầm!" không bắt buộc, gate không tự ý nhồi ép vào script khi writer đã mô tả bằng lời
+        assert!(!out[&0].contains("Rầm!"));
+        let (empty,_)=apply_gate(&HashMap::new(),&[ev],"",180);
+        assert!(empty[&0].is_empty());
     }
 
     #[test]
@@ -657,12 +662,11 @@ mod tests {
         assert_eq!(out3, r#"Hắn quát: "Đứng lại!""#);
     }
     #[test]
-    fn source_sound_effect_stays_in_place_without_dangling_prose() {
+    fn source_sound_effect_interjection_quote_is_sanitized_if_not_in_prose() {
         let frame = FrameEvidence { frame_index: 0, ocr_typed: vec![super::super::types::OcrItem { text: "呼——".into(), translated_vi: "Phù...".into(), kind: "sound_effect".into(), speaker_id: "unknown_speaker".into() }], ..Default::default() };
-        let input = "Cậu thở phào kèm tiếng \"Phù...\".";
-        let (scripts, _) = apply_gate(&HashMap::from([(0,input.into())]), &[frame.clone()], "", 500);
+        let input = "Cậu thở phào nhẹ nhõm.";
+        let (scripts, _) = apply_gate(&HashMap::from([(0, input.into())]), &[frame], "", 500);
         assert_eq!(scripts[&0], input);
-        assert_eq!(sanitize_with_evidence("\"Phù...\"", &frame), "\"Phù...\"");
         assert_eq!(sanitize("\"Haizz.\""), "");
     }
 

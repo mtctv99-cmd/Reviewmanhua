@@ -30,14 +30,14 @@ Quy tắc hành văn và mạch truyện:
 - Nối câu bằng chủ thể hoặc hành động tiếp diễn khi quan hệ đã rõ. Không bắt mọi câu có từ nối. Nếu quan hệ với frame trước không có bằng chứng, mở câu trực tiếp bằng sự kiện hiện tại; đừng chèn "Lúc này", "Ngay sau đó" hay lời đệm để giả tạo mạch nối.
 - Phần lời dẫn thêm phải có ích: nêu thay đổi nhìn thấy được hoặc làm rõ chủ thể. Không nhắc lại OCR bằng lời dẫn, không kể lại toàn bộ sự kiện trước, không thêm động cơ/kết quả/tiếng động chưa được chứng minh. Nếu OCR đã đủ ý hoặc frame chỉ có OCR, đọc OCR một lần và dừng.
 - Trong cùng cảnh, nối hành động hoặc phản ứng chỉ khi evidence xác nhận. scene_break mở cảnh độc lập, không nối nhân quả với cảnh trước. time_skip không chứng minh được khoảng thời gian cụ thể; không đoán thời lượng.
-- sound_effect là âm thanh của hành động/vật thể, không phải người nói. Có thể ghép ngắn vào sự kiện cùng frame nếu quan hệ đó rõ; không gán âm thanh cho nhân vật.
+- sound_effect là âm thanh của hành động/vật thể, không phải lời nói. Dùng sound_effect để miêu tả hành động trong lời kể, TUYỆT ĐỐI KHÔNG đọc thành lời hay trích nguyên văn sound_effect vào script.
 Giọng mặc định: kể tự nhiên, rõ diễn biến, có hình ảnh vừa đủ; đôi lúc bình luận dí dỏm gắn với tình huống. Không chèn meme theo quota, không dùng câu viral chưa được cung cấp trong context, không đùa ở cảnh đau buồn. Giọng riêng đã lưu của story được ưu tiên.
 
 Trả JSON duy nhất: {"scripts":[{"frame_index":<int>,"tts_script":"...","speaker":"<speaker_id hoặc narrator>"}]}. Đủ mọi frame theo thứ tự đầu vào. Chỉ Analyst được đề xuất cập nhật Story Art."#;
 
 /// Cùng chính sách được kiểm chứng trong gate, validator và OCR fallback.
 pub const NARRATOR_POLICY: &str = r#"HỢP ĐỒNG BẮT BUỘC:
-- Mỗi mục OCR thuộc dialogue, inner_thought, narration, system, sound_effect đều phải giữ đúng số lần, đúng thứ tự, trích nguyên văn bản Việt hóa chuẩn hóa đã cấp trong dấu ngoặc kép. Hai người nói cùng câu vẫn là hai mục. Chỉ lời dẫn AI viết thêm chịu max_chars; OCR bắt buộc dài bao nhiêu cũng giữ đủ.
+- Mỗi mục OCR thuộc dialogue, inner_thought, narration, system đều phải giữ đúng số lần, đúng thứ tự, trích nguyên văn bản Việt hóa chuẩn hóa đã cấp trong dấu ngoặc kép. Tuyệt đối KHÔNG đọc thành lời hay trích dẫn nguyên văn sound_effect (SFX); SFX chỉ là gợi ý âm thanh để miêu tả hành động trong lời kể. Hai người nói cùng câu vẫn là hai mục. Chỉ lời dẫn AI viết thêm chịu max_chars; OCR bắt buộc dài bao nhiêu cũng giữ đủ.
 - dialogue là thoại, inner_thought là suy nghĩ, narration là chữ dẫn truyện, system là chữ hệ thống/bảng hiệu, sound_effect là tiếng động. Không biến system hoặc sound_effect thành lời nói của nhân vật; không gán speaker khi chưa có bằng chứng.
 - Frame chỉ có OCR: chỉ đọc OCR một lần, không tạo diễn biến hình ảnh giả rồi kể lại văn bản.
 - scene_break: mở cảnh độc lập, không gán quan hệ nhân quả với cảnh trước. time_skip không cho biết khoảng thời gian cụ thể trừ khi ảnh/OCR nói rõ.
@@ -332,6 +332,17 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
             block.push_str(&format!("- ID={} | Tên={} | Độ chắc chắn={:.2} | Ngoại hình={}\n", c.id, if c.confidence >= 0.85 { c.name.as_str() } else { "chưa xác nhận" }, c.confidence, c.appearance));
         }
     }
+    let sfx_items: Vec<_> = ev
+        .ocr_typed
+        .iter()
+        .filter(|o| o.kind == "sound_effect" && !o.preferred_text().trim().is_empty())
+        .collect();
+    if !sfx_items.is_empty() {
+        block.push_str("Gợi ý âm thanh/SFX (CHỈ dùng để miêu tả hành động trong lời dẫn, CẤM trích dẫn nguyên văn thành lời đọc): ");
+        let texts: Vec<_> = sfx_items.iter().map(|o| o.preferred_text()).collect();
+        block.push_str(&texts.join(", "));
+        block.push('\n');
+    }
     let must = ev.must_include_lines();
     if !must.is_empty() {
         block.push_str(&format!(
@@ -343,10 +354,9 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
                 "inner_thought" => "Suy nghĩ",
                 "narration" => "Lời dẫn truyện",
                 "system" => "Chữ hệ thống",
-                "sound_effect" => "Âm thanh trong truyện",
                 _ => "Thoại",
             };
-            let speaker = if m.kind == "sound_effect" { "âm thanh, không gán người nói" } else if m.speaker.is_empty() { "?" } else { &m.speaker };
+            let speaker = if m.speaker.is_empty() { "?" } else { &m.speaker };
             block.push_str(&format!("  {}. {tag} [{speaker}]: \"{}\"\n", i + 1, m.text));
         }
     }
@@ -455,7 +465,7 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
                     match m.kind.as_str() {
                         "dialogue" if known => format!("{speaker} nói: \"{}\"", m.text),
                         "inner_thought" if known => format!("{speaker} thầm nghĩ: \"{}\"", m.text),
-                        "narration" | "system" | "sound_effect" => format!("\"{}\"", m.text),
+                        "narration" | "system" => format!("\"{}\"", m.text),
                         _ => format!("\"{}\"", m.text),
                     }
                 })

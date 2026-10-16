@@ -422,7 +422,7 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
     // They do not prove an action happened; OCR-only panels have no visual event.
 
     let extraction_failed = raw.is_null() || (visual_event.is_empty()
-        && !ocr_typed.iter().any(|o| o.is_must_include()
+        && !ocr_typed.iter().any(|o| (o.is_must_include() || o.kind == "sound_effect")
             && !o.preferred_text().trim().is_empty()));
 
     FrameEvidence {

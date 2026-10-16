@@ -908,11 +908,13 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
-                let app_state = window.state::<AppState>();
-                let jm = app_state.job_manager.clone();
-                tauri::async_runtime::block_on(async move {
-                    jm.cancel_all_jobs().await;
-                });
+                if window.label() == "main" {
+                    let app_state = window.state::<AppState>();
+                    let jm = app_state.job_manager.clone();
+                    tauri::async_runtime::spawn(async move {
+                        jm.cancel_all_jobs().await;
+                    });
+                }
             }
         })
         .manage(AppState {

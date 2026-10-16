@@ -361,7 +361,7 @@ export function AntiCopyrightTab({ store }: TabProps) {
               <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                 <span style={{ fontSize: "12px", color: "var(--color-text-secondary, #aaa)" }}>Độ trong suốt overlay:</span>
                 <Slider
-                  value={ac.overlay_video_opacity ?? 80}
+                  value={ac.overlay_video_opacity ?? 45}
                   min={10}
                   max={100}
                   step={5}

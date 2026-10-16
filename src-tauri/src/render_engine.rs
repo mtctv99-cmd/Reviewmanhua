@@ -489,9 +489,9 @@ impl RenderEngine {
         let mut final_video_label = "vbase".to_string();
 
         if let Some(c_idx) = cat_input_idx {
-            let cat_w = if out_w >= 1000 { 240 } else { ((out_w as f32 * 0.22).max(80.0)) as u32 };
+            let cat_w = if out_w >= 1000 { 192 } else { ((out_w as f32 * 0.176).max(64.0)) as u32 };
             let cat_h = cat_w;
-            let margin = 20;
+            let margin = 4;
             scale_filter.push_str(&format!(
                 ";[{c_idx}:v]scale={cat_w}:{cat_h}[catgif];[{final_video_label}][catgif]overlay=main_w-overlay_w-{margin}:main_h-overlay_h-{margin}:shortest=1[vcat]"
             ));
@@ -1002,9 +1002,9 @@ impl RenderEngine {
         }
 
         if let Some(idx) = cat_gif_idx {
-            let cat_w = if out_w >= 1000 { 240 } else { ((out_w as f32 * 0.22).max(80.0)) as u32 };
+            let cat_w = if out_w >= 1000 { 192 } else { ((out_w as f32 * 0.176).max(64.0)) as u32 };
             let cat_h = cat_w;
-            let margin = 20;
+            let margin = 4;
             filter_parts.push(format!("[{idx}:v]scale={cat_w}:{cat_h}[catgif]"));
             filter_parts.push(format!(
                 "[{video_label}][catgif]overlay=main_w-overlay_w-{margin}:main_h-overlay_h-{margin}:shortest=1[vcat]"

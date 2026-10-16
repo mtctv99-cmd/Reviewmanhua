@@ -38,13 +38,13 @@ pub fn kill_process_tree(pid: u32) {
     {
         let _ = std_cmd("taskkill")
             .args(["/F", "/T", "/PID", &pid.to_string()])
-            .output();
+            .spawn();
     }
     #[cfg(not(windows))]
     {
         let _ = std_cmd("kill")
             .args(["-9", &format!("-{}", pid)])
-            .output();
+            .spawn();
     }
 }
 
@@ -78,6 +78,12 @@ impl ProcessRegistry {
                     map.remove(job_id);
                 }
             }
+        }
+    }
+
+    pub fn clear_job(&self, job_id: &str) {
+        if let Ok(mut map) = self.job_pids.lock() {
+            map.remove(job_id);
         }
     }
 

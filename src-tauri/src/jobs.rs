@@ -254,6 +254,7 @@ impl JobManager {
             }),
         );
         self.clear_cancel_flag(job_id).await;
+        self.process_registry.clear_job(job_id);
     }
 
     /// Đánh dấu job là cancelled (status + terminal event) khi đang chạy bị huỷ.
@@ -280,6 +281,7 @@ impl JobManager {
             }),
         );
         self.clear_cancel_flag(job_id).await;
+        self.process_registry.clear_job(job_id);
     }
 
     pub async fn fail_job(&self, job_id: &str, job_type: &str, error_msg: &str) {
@@ -307,6 +309,7 @@ impl JobManager {
             }),
         );
         self.clear_cancel_flag(job_id).await;
+        self.process_registry.clear_job(job_id);
     }
 
     pub async fn run_batch_narration(
@@ -1516,13 +1519,18 @@ impl JobManager {
                         let c_flag = cancel_flag.clone();
                         let p_reg_task = p_reg.clone();
                         let j_id = jid_chunks.clone();
+                        let chunk_pid = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+                        let chunk_pid_setter = chunk_pid.clone();
+                        let p_reg_cb = p_reg_task.clone();
+                        let j_id_cb = j_id.clone();
                         let on_pid: Option<Arc<dyn Fn(u32) + Send + Sync>> = Some(Arc::new(move |pid| {
-                            p_reg_task.register(&j_id, pid);
+                            chunk_pid_setter.store(pid, Ordering::SeqCst);
+                            p_reg_cb.register(&j_id_cb, pid);
                         }));
 
                         join_set.spawn(async move {
                             let _permit = permit;
-                            tokio::task::spawn_blocking(move || {
+                            let block_res = tokio::task::spawn_blocking(move || {
                                 let render_res = engine.render_chunk_single_pass(
                                     &scs,
                                     &p_settings,
@@ -1558,8 +1566,13 @@ impl JobManager {
                                 }
                                 Ok(())
                             })
-                            .await
-                            .map_err(|e| anyhow::anyhow!("Task panic chunk {}: {:?}", chunk_idx, e))??;
+                            .await;
+                            let spawned_pid = chunk_pid.load(Ordering::SeqCst);
+                            if spawned_pid > 0 {
+                                p_reg_task.unregister(&j_id, spawned_pid);
+                            }
+                            block_res
+                                .map_err(|e| anyhow::anyhow!("Task panic chunk {}: {:?}", chunk_idx, e))??;
                             FrameSync::save_chunk_manifest(&manifest_clone, &c_hash_clone);
                             Ok((chunk_idx, chunk_mp4_for_ret, chunk_len, c_hash_clone, manifest_clone))
                         });

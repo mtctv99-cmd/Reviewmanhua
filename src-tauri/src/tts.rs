@@ -39,6 +39,40 @@ pub struct TtsService {
     client: reqwest::Client,
 }
 
+fn direct_v1_tts_url(base_url: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    if base.ends_with("/v1") {
+        format!("{base}/tts")
+    } else {
+        format!("{base}/v1/tts")
+    }
+}
+
+fn has_speakable_tts_content(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
+}
+
+fn silent_wav_bytes() -> Vec<u8> {
+    const SAMPLE_RATE: u32 = 22_050;
+    const DURATION_MS: u32 = 200;
+    let data_len = SAMPLE_RATE * 2 * DURATION_MS / 1_000;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    wav.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(44 + data_len as usize, 0);
+    wav
+}
+
 impl TtsService {
     pub fn new() -> Self {
         Self {
@@ -82,7 +116,18 @@ impl TtsService {
     /// Batch TTS API: POST https://hub.maika.sbs/v1/audio/speech/batch
     /// Tối đa 100 câu / mẻ. Tự động chia chunks 100 câu.
     pub async fn synthesize_batch(&self, items: &[(&str, &Path)], settings: &GlobalSettings) -> Result<()> {
-        self.synthesize_batch_files(items, settings).await?;
+        let mut items_with_speech = Vec::with_capacity(items.len());
+        for (text, path) in items {
+            let cleaned = Self::preprocess_text_for_tts(text);
+            if has_speakable_tts_content(&cleaned) {
+                items_with_speech.push((*text, *path));
+            } else {
+                // Punctuation-only scripts have no phonemes for Piper. Keep
+                // their frame timeline valid without sending a doomed request.
+                self.synthesize(text, path, settings, true).await?;
+            }
+        }
+        self.synthesize_batch_files(&items_with_speech, settings).await?;
         // Validate for every caller, including the Tauri command.
         for (index, (text, path)) in items.iter().enumerate() {
             self.get_audio_duration(&settings.system.hardware.ffprobe_bin, path).await
@@ -256,6 +301,12 @@ impl TtsService {
 
         if let Some(parent) = output_path.parent() {
             let _ = std::fs::create_dir_all(parent);
+        }
+
+        if !has_speakable_tts_content(&cleaned) {
+            tokio::fs::write(output_path, silent_wav_bytes()).await?;
+            fs::write(meta_path, hash)?;
+            return Ok(());
         }
 
         let result = match engine.as_str() {
@@ -522,7 +573,7 @@ impl TtsService {
         }
 
         // 2. Fallback: Direct endpoint /v1/tts hoặc /api/tts
-        let direct_url = format!("{}/v1/tts", base_url);
+        let direct_url = direct_v1_tts_url(base_url);
         let direct_body = serde_json::json!({
             "text": text,
             "voice": voice_id,
@@ -702,6 +753,43 @@ impl TtsService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_tts_url_does_not_duplicate_v1_prefix() {
+        assert_eq!(
+            direct_v1_tts_url("https://hub.maika.sbs/v1"),
+            "https://hub.maika.sbs/v1/tts"
+        );
+        assert_eq!(
+            direct_v1_tts_url("https://hub.maika.sbs/v1/"),
+            "https://hub.maika.sbs/v1/tts"
+        );
+        assert_eq!(
+            direct_v1_tts_url("https://hub.maika.sbs"),
+            "https://hub.maika.sbs/v1/tts"
+        );
+    }
+
+    #[tokio::test]
+    async fn punctuation_only_tts_writes_valid_silence_without_hub_request() {
+        let dir = std::env::temp_dir().join(format!("tts-punctuation-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let output = dir.join("punctuation.mp3");
+        let mut settings = GlobalSettings::default();
+        settings.vbee_tts.url = "http://127.0.0.1:1/v1".into();
+        let service = TtsService::new();
+
+        service
+            .synthesize_batch(&[(".....", output.as_path())], &settings)
+            .await
+            .unwrap();
+
+        let probe = crate::ffmpeg_locator::FfmpegLocator::locate_ffprobe();
+        let duration = service.get_audio_duration(&probe, &output).await.unwrap();
+        assert!((duration - 0.2).abs() < 0.01);
+        assert!(output.with_extension("meta").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn audio_probe_accepts_pcm_and_rejects_corrupt_file() {

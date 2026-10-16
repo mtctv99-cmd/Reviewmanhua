@@ -444,7 +444,7 @@ pub struct NarrationEngineV2 {
 impl Default for NarrationEngineV2 {
     fn default() -> Self {
         Self {
-            batch_size: 3,
+            batch_size: 4,
             analyst_timeout_secs: 180,
             narrator_timeout_secs: 120,
             max_script_chars: 180,

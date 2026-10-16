@@ -29,25 +29,26 @@ pub fn apply_gate(
             continue;
         }
 
-        // Restore OCR verbatim after sanitizer: OCR text is source material, not generated prose.
+        // If a required source quote is missing, rebuild from ordered Analyst
+        // evidence. Appending it at the end can change chronology or speaker.
         let must = ev.must_include_lines();
-        for line in &must {
-            if !ocr_present(&text, &line.text) {
-                let exact = format!("\"{}\"", line.text);
-                if !text.is_empty() {
-                    text.push(' ');
-                }
-                text.push_str(&exact);
-                warnings.push(format!("frame {fid}: OCR {} được khôi phục nguyên văn", line.kind));
+        let source_quotes = must.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
+        let missing_required = !ocr_sequence_matches(&text, &source_quotes);
+        if missing_required {
+            let fallback = super::narrator::fallback_scripts(std::slice::from_ref(ev));
+            if let Some(safe_text) = fallback.get(&fid) {
+                text = sanitize_with_evidence(safe_text, ev);
             }
+            warnings.push(format!("frame {fid}: OCR thiếu hoặc sai thứ tự, dựng lại từ evidence theo thứ tự nguồn"));
         }
 
         // Chữ truyện bắt buộc thiếu → warning; OCR text không được paraphrase.
-        let missing: Vec<&str> = must
-            .iter()
-            .map(|m| m.text.as_str())
-            .filter(|t| !ocr_present(&text, t))
-            .collect();
+        let mut verified = HashMap::<String, usize>::new();
+        let missing: Vec<&str> = must.iter().filter_map(|m| {
+            let count = verified.entry(m.text.clone()).or_default();
+            *count += 1;
+            (ocr_quote_count(&text, &m.text) < *count).then_some(m.text.as_str())
+        }).collect();
         if !missing.is_empty() {
             warnings.push(format!(
                 "frame {fid}: thiếu hoặc đã sửa nguyên văn {} mục text truyện ({})",
@@ -62,12 +63,12 @@ pub fn apply_gate(
         }
 
         // Only evidenced OCR is exempt; Writer prose in unrelated quotes still counts.
-        let source_quotes = must.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
         let narration_len = narration_chars_excluding_ocr(&text, &source_quotes);
         if max_chars > 0 && narration_len > max_chars {
             warnings.push(format!(
                 "frame {fid}: lời dẫn thêm {narration_len} ký tự vượt {max_chars} (OCR gốc không tính)"
             ));
+            text = limit_prose_preserving_ocr(&text, &source_quotes, max_chars);
         }
 
         // Cảnh báo lặp mở đầu với frame trước (chỉ log — narrator lo đa dạng)
@@ -102,7 +103,36 @@ fn sanitize_preserving_quotes(text: &str, source_quotes: &[String]) -> String {
         return String::new();
     }
 
-    let mut result = strip_citation_markers(text);
+    let mut result = text.to_string();
+    // Mask OCR trước các phép xóa meta/ID và chuẩn hóa whitespace. Nếu chính
+    // OCR chứa những chuỗi đó thì sanitizer cũng không được sửa nội dung nguồn.
+    let mut allowed = HashMap::<&str, usize>::new();
+    for source in source_quotes {
+        *allowed.entry(source.as_str()).or_default() += 1;
+    }
+    let mut preserved = Vec::<String>::new();
+    // Never choose a marker that is already present in user/provider text.
+    // The nonce is deterministic for repeatable gate output and cannot collide
+    // with a technical ID or any of the quotes being protected.
+    let mut nonce = 0usize;
+    while result.contains(&format!("MKPRESERVEDOCR{nonce}MARK")) {
+        nonce += 1;
+    }
+    result = quote_re().replace_all(&result, |caps: &regex::Captures| {
+        let content = caps.get(0).unwrap().as_str();
+        let canonical = super::types::canonical_ocr_quote(&content[1..content.len()-1]);
+        if let Some(remaining) = allowed.get_mut(canonical.as_str()) {
+            if *remaining > 0 {
+                *remaining -= 1;
+                let id = preserved.len();
+                preserved.push(format!("\"{canonical}\""));
+                return format!("MKPRESERVEDOCR{nonce}MARK{id}END");
+            }
+        }
+        content.to_string()
+    }).into_owned();
+    // Citations are generated metadata only when outside protected source OCR.
+    result = strip_citation_markers(&result);
 
     // Lớp 1: scrub chữ CJK/Cyrillic
     if has_foreign_script(&result) {
@@ -130,7 +160,11 @@ fn sanitize_preserving_quotes(text: &str, source_quotes: &[String]) -> String {
     // Preserve the story's own kinship terms and quote punctuation verbatim.
 
     // Lớp 7: gọn whitespace
-    collapse_whitespace(&result)
+    let mut result = collapse_whitespace(&result);
+    for (id, quote) in preserved.iter().enumerate() {
+        result = result.replace(&format!("MKPRESERVEDOCR{nonce}MARK{id}END"), quote);
+    }
+    result
 }
 
 pub fn strip_citation_markers(text: &str) -> String {
@@ -192,13 +226,128 @@ fn normalize_for_match(s: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+#[allow(dead_code)]
 fn ocr_present(script: &str, source: &str) -> bool {
-    if normalize_for_match(source).is_empty() {
-        let source = source.trim();
-        return !source.is_empty() && (script.contains(&format!("\"{source}\"")) || script.contains(&format!("“{source}”")));
+    ocr_quote_count(script, source) > 0
+}
+
+/// Only an exact quoted source line is preserved. Prose mentions are not OCR.
+/// Repeated occurrences matter, including identical lines by distinct speakers.
+fn ocr_quote_count(script: &str, source: &str) -> usize {
+    if source.is_empty() {
+        return 0;
     }
-    format!(" {} ", normalize_for_match(script))
-        .contains(&format!(" {} ", normalize_for_match(source)))
+    quote_re().find_iter(script)
+        .filter(|q| &script[q.start() + 1..q.end() - 1] == source)
+        .count()
+}
+
+/// Check an ordered multiset, including repeated OCR from different speakers.
+/// The repair itself uses an evidence-based fallback to avoid shifting a quote
+/// under the wrong speaker label in the Writer's surrounding prose.
+fn ocr_sequence_matches(script: &str, required: &[String]) -> bool {
+    if required.is_empty() { return true; }
+    let mut quotas = HashMap::<&str, usize>::new();
+    for item in required { *quotas.entry(item.as_str()).or_default() += 1; }
+    let mut observed = Vec::new();
+    for quoted in quote_re().find_iter(script) {
+        let inside = &script[quoted.start() + 1..quoted.end() - 1];
+        if let Some(count) = quotas.get_mut(inside) {
+            if *count > 0 {
+                *count -= 1;
+                observed.push(inside);
+            }
+        }
+    }
+    observed.iter().copied().eq(required.iter().map(String::as_str))
+}
+
+/// Reject scripts whose mandatory OCR occurs in the wrong order or count.
+pub(super) fn validate_ocr_sequence(script: &str, frame: &FrameEvidence) -> bool {
+    ocr_sequence_matches(
+        script,
+        &frame.must_include_lines().into_iter().map(|line| line.text).collect::<Vec<_>>(),
+    )
+}
+
+/// Remove only the mandatory OCR occurrences from generated prose validation.
+/// A repeated source line is removed at most as often as it appeared in Vision.
+pub(super) fn prose_without_evidenced_ocr(script: &str, frame: &FrameEvidence) -> String {
+    let required = frame.must_include_lines().into_iter().map(|m| m.text).collect::<Vec<_>>();
+    let mut quotas = HashMap::<&str, usize>::new();
+    for item in &required { *quotas.entry(item.as_str()).or_default() += 1; }
+    let mut out = String::new();
+    let mut cursor = 0;
+    for quoted in quote_re().find_iter(script) {
+        out.push_str(&script[cursor..quoted.start()]);
+        let inside = &script[quoted.start() + 1..quoted.end() - 1];
+        if let Some(count) = quotas.get_mut(inside) {
+            if *count > 0 { *count -= 1; } else { out.push_str(quoted.as_str()); }
+        } else { out.push_str(quoted.as_str()); }
+        cursor = quoted.end();
+    }
+    out.push_str(&script[cursor..]);
+    out
+}
+
+/// Limit only generated prose, retaining all mandatory quotes and their multiplicity.
+/// Text is budgeted by non-whitespace characters, matching the gate counter.
+fn limit_prose_preserving_ocr(script: &str, source_quotes: &[String], limit: usize) -> String {
+    let mut allowed = HashMap::<&str, usize>::new();
+    for quote in source_quotes {
+        *allowed.entry(quote.as_str()).or_default() += 1;
+    }
+    let mut remaining = limit;
+    let mut out = String::new();
+    let mut cursor = 0;
+    for quoted in quote_re().find_iter(script) {
+        append_budgeted_prose(&mut out, &script[cursor..quoted.start()], &mut remaining);
+        let inside = &script[quoted.start() + 1..quoted.end() - 1];
+        if let Some(count) = allowed.get_mut(inside) {
+            if *count > 0 {
+                *count -= 1;
+                out.push_str(quoted.as_str());
+            } else if inside.chars().filter(|c| !c.is_whitespace()).count() <= remaining {
+                out.push_str(quoted.as_str());
+                remaining -= inside.chars().filter(|c| !c.is_whitespace()).count();
+            }
+        } else if inside.chars().filter(|c| !c.is_whitespace()).count() <= remaining {
+            out.push_str(quoted.as_str());
+            remaining -= inside.chars().filter(|c| !c.is_whitespace()).count();
+        }
+        cursor = quoted.end();
+    }
+    append_budgeted_prose(&mut out, &script[cursor..], &mut remaining);
+    collapse_whitespace(out.trim())
+}
+
+fn append_budgeted_prose(out: &mut String, chunk: &str, remaining: &mut usize) {
+    if *remaining == 0 { return; }
+    let cost = chunk.chars().filter(|c| !c.is_whitespace()).count();
+    if cost <= *remaining {
+        out.push_str(chunk);
+        *remaining -= cost;
+        return;
+    }
+    let mut copied = String::new();
+    for ch in chunk.chars() {
+        if !ch.is_whitespace() {
+            if *remaining == 0 { break; }
+            *remaining -= 1;
+        }
+        copied.push(ch);
+    }
+    // Prefer a complete sentence for TTS. Otherwise keep complete words only;
+    // a very long first word is omitted instead of being spoken half-cut.
+    if let Some(end) = copied.rfind(&['.', '!', '?'][..]) {
+        copied.truncate(end + 1);
+    } else if let Some(end) = copied.rfind(char::is_whitespace) {
+        copied.truncate(end);
+    } else {
+        copied.clear();
+    }
+    out.push_str(copied.trim_end());
+    out.push(' ');
 }
 
 // ── Lazy statics ─────────────────────────────────────────────────────────────
@@ -298,6 +447,135 @@ fn incomplete_quotes(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn ocr_frame(lines: &[(&str, &str, &str)]) -> FrameEvidence {
+        FrameEvidence {
+            frame_index: 7,
+            ocr_typed: lines.iter().map(|(text, kind, speaker)| super::super::types::OcrItem {
+                text: (*text).into(), translated_vi: (*text).into(),
+                kind: (*kind).into(), speaker_id: (*speaker).into(),
+            }).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn identical_ocr_from_two_speakers_is_not_deduplicated() {
+        let frame = ocr_frame(&[("Đi thôi!", "dialogue", "Lan"), ("Đi thôi!", "dialogue", "Mai")]);
+        assert_eq!(frame.must_include_lines().len(), 2);
+        let (out, _) = apply_gate(&HashMap::from([(7, "Lan nói: \"Đi thôi!\"".into())]), &[frame], "", 10);
+        assert_eq!(ocr_quote_count(&out[&7], "Đi thôi!"), 2);
+    }
+
+    #[test]
+    fn missing_ocr_quote_is_restored_even_when_mentioned_in_prose() {
+        let frame = ocr_frame(&[("Tạm biệt", "dialogue", "Lan")]);
+        let (out, _) = apply_gate(&HashMap::from([(7, "Lan nói Tạm biệt rồi đi.".into())]), &[frame], "", 100);
+        assert_eq!(ocr_quote_count(&out[&7], "Tạm biệt"), 1);
+    }
+
+    #[test]
+    fn missing_middle_ocr_rebuilds_in_source_order_with_speaker_labels() {
+        let frame = ocr_frame(&[
+            ("Mở cửa!", "dialogue", "Lan"),
+            ("Đến đây!", "dialogue", "Mai"),
+            ("Cẩn thận!", "dialogue", "Lan"),
+        ]);
+        let scripts = HashMap::from([(7,
+            "Lan nói: \"Mở cửa!\" Rồi Lan quay lại. Lan nói: \"Cẩn thận!\"".into())]);
+
+        let (out, warnings) = apply_gate(&scripts, &[frame], "", 180);
+        let result = &out[&7];
+        assert!(result.find("Lan nói: \"Mở cửa!\"").unwrap()
+            < result.find("Mai nói: \"Đến đây!\"").unwrap());
+        assert!(result.find("Mai nói: \"Đến đây!\"").unwrap()
+            < result.find("Lan nói: \"Cẩn thận!\"").unwrap());
+        assert!(!result.contains("Lan nói: \"Đến đây!\""));
+        assert!(warnings.iter().any(|warning| warning.contains("dựng lại")));
+    }
+
+    #[test]
+    fn out_of_order_ocr_is_reordered_by_gate() {
+        let frame = ocr_frame(&[("Đầu tiên", "narration", ""), ("Sau đó", "dialogue", "Lan")]);
+        let (out, warnings) = apply_gate(&HashMap::from([(7, "\"Sau đó\" \"Đầu tiên\"".into())]), &[frame], "", 50);
+        assert!(out[&7].find("\"Đầu tiên\"").unwrap() < out[&7].find("\"Sau đó\"").unwrap());
+        assert!(out[&7].contains("Lan nói: \"Sau đó\""));
+        assert!(warnings.iter().any(|w| w.contains("thứ tự")));
+    }
+
+    #[test]
+    fn wrong_order_with_two_speakers_cannot_swap_their_lines() {
+        let frame = ocr_frame(&[("Mở cửa!", "dialogue", "Lan"), ("Đi thôi!", "dialogue", "Mai")]);
+        let (out, _) = apply_gate(&HashMap::from([(7,
+            "Lan nói: \"Đi thôi!\" Mai nói: \"Mở cửa!\"".into())]), &[frame], "", 150);
+        assert!(out[&7].contains("Lan nói: \"Mở cửa!\""));
+        assert!(out[&7].contains("Mai nói: \"Đi thôi!\""));
+        assert!(!out[&7].contains("Lan nói: \"Đi thôi!\""));
+    }
+
+    #[test]
+    fn existing_placeholder_like_text_does_not_corrupt_ocr_quote() {
+        let frame = ocr_frame(&[("Bí mật", "dialogue", "Lan")]);
+        let raw = "MKPRESERVEDOCR0MARK0END Lan nói: \"Bí mật\"";
+        assert_eq!(sanitize_with_evidence(raw, &frame), raw);
+    }
+
+    #[test]
+    fn trimming_long_prose_keeps_complete_sentences_for_tts() {
+        let mut output = String::new();
+        let mut left = 19;
+        append_budgeted_prose(&mut output, "Cậu tới nơi. Một cuộc chiến lớn đang chờ.", &mut left);
+        assert_eq!(output.trim(), "Cậu tới nơi.");
+    }
+
+    #[test]
+    fn budget_drops_generated_prose_but_preserves_long_ocr() {
+        let quote = "Đây là câu thoại rất dài bắt buộc đọc nguyên văn dù vượt giới hạn.";
+        let frame = ocr_frame(&[(quote, "dialogue", "Lan")]);
+        let text = format!("Lời tự viết quá dài ở phía trước. \"{quote}\" Phần thừa phía sau.");
+        let (out, warnings) = apply_gate(&HashMap::from([(7, text)]), &[frame.clone()], "", 9);
+        let req = frame.must_include_lines().into_iter().map(|m| m.text).collect::<Vec<_>>();
+        assert_eq!(ocr_quote_count(&out[&7], quote), 1);
+        assert!(narration_chars_excluding_ocr(&out[&7], &req) <= 9);
+        assert!(warnings.iter().any(|w| w.contains("vượt")));
+    }
+
+    #[test]
+    fn ocr_technical_id_citation_and_internal_quotes_survive_sanitizer() {
+        let frame = ocr_frame(&[("character_001 [cite: 12] gọi \"Lan\"", "system", "system")]);
+        let canonical = frame.must_include_lines()[0].text.clone();
+        let raw = format!("Thông báo: \"{canonical}\"");
+        assert_eq!(sanitize_with_evidence(&raw, &frame), raw);
+        assert!(canonical.contains("character_001"));
+        assert!(canonical.contains("'Lan'"));
+        assert!(!canonical.contains("[cite:"));
+    }
+
+    #[test]
+    fn unrelated_quotes_count_as_prose_and_duplicate_ocr_is_stable() {
+        let frame = ocr_frame(&[("Có!", "system", ""), ("Có!", "system", "")]);
+        let scripts = HashMap::from([(7, "\"Có!\" \"Có!\" \"Câu tự viết thêm này dài\"".into())]);
+        let (out, _) = apply_gate(&scripts, &[frame.clone()], "", 2);
+        assert_eq!(ocr_quote_count(&out[&7], "Có!"), 2);
+        assert!(!out[&7].contains("Câu tự viết"));
+        let (again, _) = apply_gate(&out, &[frame], "", 2);
+        assert_eq!(again, out);
+    }
+
+    #[test]
+    fn source_sfx_quote_is_preserved_with_prose_limits() {
+        let frame = ocr_frame(&[("Vút!", "sound_effect", "")]);
+        let (out, _) = apply_gate(&HashMap::from([(7, "Tia sáng lao tới với âm thanh \"Vút!\".".into())]), &[frame], "", 3);
+        assert_eq!(ocr_quote_count(&out[&7], "Vút!"), 1);
+    }
+
+    #[test]
+    fn ocr_sequence_validator_requires_all_occurrences_in_order() {
+        let frame = ocr_frame(&[("Đầu", "narration", ""), ("Cuối", "dialogue", "Lan")]);
+        assert!(validate_ocr_sequence("Lời dẫn: \"Đầu\" Lan nói: \"Cuối\"", &frame));
+        assert!(!validate_ocr_sequence("Lan nói: \"Cuối\" Lời dẫn: \"Đầu\"", &frame));
+        assert!(!validate_ocr_sequence("Lời dẫn: \"Đầu\"", &frame));
+    }
+
     #[test]
     fn punctuation_ocr_is_recognized_after_restore_without_duplicate_warning() {
         use super::super::types::OcrItem;
@@ -305,7 +583,7 @@ mod tests {
         assert!(!ocr_present("Con quái vật gầm!", "!"));
         let (out,warnings)=apply_gate(&HashMap::from([(2930,"Con quái vật gầm!".into())]),&[frame.clone()],"",500);
         assert_eq!(out[&2930].matches("\"!\"").count(),1);
-        assert!(!warnings.iter().any(|w|w.contains("thiếu hoặc")));
+        assert!(warnings.iter().any(|w|w.contains("dựng lại từ evidence")));
         let (again,warnings)=apply_gate(&out,&[frame],"",500);
         assert_eq!(again,out);assert!(warnings.is_empty());
     }
@@ -327,11 +605,12 @@ mod tests {
     }
 
     #[test]
-    fn ocr_match_accepts_list_punctuation_but_preserves_numbers_and_words() {
-        assert!(ocr_present("Võ học: 《Lan Sơn Quyền》, 《Ngạnh Khí Công》.",
-            "Võ học:\n《Lan Sơn Quyền》\n《Ngạnh Khí Công》。"));
-        assert!(!ocr_present("Thể chất: 18", "Thể chất: 8"));
-        assert!(!ocr_present("Lan Sơn Quyền", "Lan Sơn Quyền Ngạnh Khí Công"));
+    fn ocr_presence_requires_exact_quote_even_for_multiline_ocr() {
+        let source = super::super::types::canonical_ocr_quote("Võ học:\n《Lan Sơn Quyền》\n《Ngạnh Khí Công》。");
+        assert!(ocr_present(&format!("Thông báo: \"{source}\""), &source));
+        assert!(!ocr_present(&format!("Thông báo: {source}"), &source));
+        assert!(!ocr_present("\"Thể chất: 18\"", "Thể chất: 8"));
+        assert!(!ocr_present("\"Lan Sơn Quyền\"", "Lan Sơn Quyền Ngạnh Khí Công"));
     }
 
     #[test]
@@ -465,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn gate_restores_narration_and_system_ocr_verbatim() {
+    fn gate_rebuilds_missing_narration_and_system_ocr_from_evidence() {
         use super::super::types::{FrameEvidence, OcrItem};
         let ev = FrameEvidence {
             frame_index: 21,
@@ -480,7 +759,7 @@ mod tests {
         let text = out.get(&21).unwrap();
         assert!(text.contains("\"Mọi người đều gọi ông ta là lão ma\""));
         assert!(text.contains("\"Cảnh báo: phong ấn đã vỡ\""));
-        assert!(warnings.iter().any(|w| w.contains("được khôi phục nguyên văn")));
+        assert!(warnings.iter().any(|w| w.contains("dựng lại từ evidence")));
     }
 
     #[test]

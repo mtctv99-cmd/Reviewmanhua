@@ -53,7 +53,6 @@ function isTextOnlyModel(modelName: string): boolean {
   const m = modelName.toLowerCase();
   return (
     m.startsWith("deepseek") ||
-    m === "gpt-5.6" ||
     m.startsWith("gpt-3.5") ||
     m.startsWith("o1-mini") ||
     m.startsWith("o1-preview") ||

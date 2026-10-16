@@ -358,10 +358,12 @@ async fn load_ai_models(Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
     }
 
     let mut fetched_models: Vec<String> = Vec::new();
+    let mut fetch_error: Option<String> = None;
 
-    if let Ok(resp) = req.send().await {
-        if resp.status().is_success() {
-            if let Ok(val) = resp.json::<Value>().await {
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => {
+            match resp.json::<Value>().await {
+                Ok(val) => {
                 if let Some(list) = val.get("data").and_then(|d| d.as_array()) {
                     for item in list {
                         if let Some(id) = item.get("id").and_then(|i| i.as_str()) {
@@ -384,8 +386,12 @@ async fn load_ai_models(Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
                         }
                     }
                 }
+                }
+                Err(_) => fetch_error = Some("Provider trả về JSON không hợp lệ tại /models".to_string()),
             }
         }
+        Ok(resp) => fetch_error = Some(format!("Provider /models trả HTTP {}", resp.status())),
+        Err(error) => fetch_error = Some(format!("Không kết nối được endpoint /models: {error}")),
     }
 
     // Nếu base_url chứa gemini hoặc maika và chưa lấy được -> thử endpoint v1beta/models
@@ -405,7 +411,7 @@ async fn load_ai_models(Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
     }
 
     if !fetched_models.is_empty() {
-        fetched_models.retain(|m| !m.starts_with("piper:") && !m.starts_with("tiktok:"));
+        fetched_models.retain(|m| !m.starts_with("piper:") && !m.starts_with("tiktok:") && !m.to_lowercase().contains("tts"));
         fetched_models.sort();
         fetched_models.dedup();
         let priority = ["gemini-3.8-flash", "gemini-3.1-pro", "gemini-3.5-flash-lite"];
@@ -421,20 +427,8 @@ async fn load_ai_models(Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
         })));
     }
 
-    // Default fallback phong phú nếu server không hỗ trợ endpoint /models
-    Json(ApiResponse::success(serde_json::json!({
-        "models": [
-            "gemini-3.8-flash",
-            "gemini-3.1-pro",
-            "gemini-3.5-flash-lite",
-            "deepseek-chat",
-            "deepseek-reasoner",
-            "deepseek-flash",
-            "deepseek-v4-flash",
-            "gpt-5.6"
-        ],
-        "count": 8
-    })))
+    Json(ApiResponse::error(fetch_error.as_deref().unwrap_or(
+        "Provider không trả về model nào tại endpoint /models")))
 }
 
 async fn get_vbee_settings(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<Value>> {

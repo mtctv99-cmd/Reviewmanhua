@@ -82,7 +82,6 @@ function isTextOnlyModel(modelName: string): boolean {
   const m = modelName.toLowerCase();
   return (
     m.startsWith("deepseek") ||
-    m === "gpt-5.6" ||
     m.startsWith("gpt-3.5") ||
     m.startsWith("o1-mini") ||
     m.startsWith("o1-preview") ||
@@ -120,6 +119,8 @@ export function EditorUnifiedSettingsModal({
   const [newKey, setNewKey] = useState("");
   const [addingLoading, setAddingLoading] = useState(false);
   const [providerModelsCache, setProviderModelsCache] = useState<Record<string, string[]>>({});
+  const [providerModelsError, setProviderModelsError] = useState<Record<string, string>>({});
+  const [providerModelsLoading, setProviderModelsLoading] = useState<Record<string, boolean>>({});
   const [providerSubTab, setProviderSubTab] = useState<"ai_provider" | "tts_server">("ai_provider");
 
   function slugify(name: string, index: number): string {
@@ -196,8 +197,14 @@ export function EditorUnifiedSettingsModal({
   const [loadingProviderId, setLoadingProviderId] = useState<string | null>(null);
 
   const handleFetchProviderModels = useCallback(async (provider: AiProvider) => {
-    if (!provider.base_url) return;
+    if (!provider.base_url || providerModelsLoading[provider.id]) return;
     setLoadingProviderId(provider.id);
+    setProviderModelsLoading((prev) => ({ ...prev, [provider.id]: true }));
+    setProviderModelsError((prev) => {
+      const next = { ...prev };
+      delete next[provider.id];
+      return next;
+    });
     try {
       const resp = await fetchJson<ApiResponse<{ models: string[] }>>(
         "/settings/ai/load-models",
@@ -211,38 +218,41 @@ export function EditorUnifiedSettingsModal({
           ...prev,
           [provider.id]: resp.data!.models,
         }));
+        setProviderModelsError((prev) => {
+          const next = { ...prev };
+          delete next[provider.id];
+          return next;
+        });
       } else {
-        const url = provider.base_url.endsWith("/models") ? provider.base_url : provider.base_url.replace(/\/+$/, "") + "/models";
-        const headers: Record<string, string> = {};
-        if (provider.api_key) headers["Authorization"] = "Bearer " + provider.api_key;
-        const directRes = await fetch(url, { headers });
-        if (directRes.ok) {
-          const data = await directRes.json();
-          const list = data.data || data.models || (Array.isArray(data) ? data : []);
-          const models = list.map((item: any) => item.id || item.name || item).filter(Boolean);
-          if (models.length > 0) {
-            setProviderModelsCache((prev) => ({
-              ...prev,
-              [provider.id]: models,
-            }));
-          }
-        }
+        throw new Error("Provider không trả về danh sách model.");
       }
     } catch (err) {
       console.error("Failed to load models for provider", provider.id, err);
+      setProviderModelsError((prev) => ({
+        ...prev,
+        [provider.id]: err instanceof Error ? err.message : "Không tải được danh sách model.",
+      }));
     } finally {
+      setProviderModelsLoading((prev) => ({ ...prev, [provider.id]: false }));
       setLoadingProviderId(null);
     }
-  }, []);
+  }, [providerModelsLoading]);
 
   useEffect(() => {
     if (!open || providers.length === 0) return;
 
     providers.forEach((provider) => {
-      if (!provider.base_url || providerModelsCache[provider.id]) return;
-      handleFetchProviderModels(provider);
+      if (!provider.base_url || providerModelsLoading[provider.id]) return;
+      void handleFetchProviderModels(provider);
     });
-  }, [open, providers, providerModelsCache, handleFetchProviderModels]);
+  }, [open, providers, providerModelsLoading, handleFetchProviderModels]);
+
+  useEffect(() => {
+    if (!open) {
+      setProviderModelsCache({});
+      setProviderModelsError({});
+    }
+  }, [open]);
 
 
     
@@ -255,10 +265,7 @@ export function EditorUnifiedSettingsModal({
       if (cached.length > 0) {
         cached.forEach(m => list.push({ providerId: p.id, providerName: p.name, model: m }));
       } else {
-        // Fallback models cho provider này
-        ["gemini-3.8-flash", "gemini-3.1-pro", "gemini-3.5-flash-lite"].forEach(m => {
-          list.push({ providerId: p.id, providerName: p.name, model: m });
-        });
+        // Không bịa model cho provider; hiển thị lựa chọn tạm khi chưa tải được.
       }
     });
     return list;
@@ -276,7 +283,6 @@ export function EditorUnifiedSettingsModal({
     Object.values(providerModelsCache).forEach((list) => {
       list.forEach((m) => m && set.add(m));
     });
-    ["gemini-3.8-flash", "gemini-3.1-pro", "gemini-3.5-flash-lite", "deepseek-chat", "gpt-5.6"].forEach((m) => set.add(m));
     return Array.from(set);
   }, [availableModels, providerModelsCache]);
 
@@ -700,6 +706,11 @@ export function EditorUnifiedSettingsModal({
                             <Trash size={12} color="var(--error)" />
                           </Button>
                         </div>
+                        {providerModelsError[p.id] && (
+                          <span role="status" style={{ color: "var(--danger, #ff4d4f)", fontSize: "10px", marginLeft: "6px" }}>
+                            {providerModelsError[p.id]}
+                          </span>
+                        )}
                       </div>
                     ))}
                   </div>

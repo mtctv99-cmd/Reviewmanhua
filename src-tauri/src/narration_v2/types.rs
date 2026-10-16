@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 
 /// Một mục OCR mà Analyst trích xuất từ frame.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,24 +90,19 @@ impl FrameEvidence {
         }
     }
 
-    /// Các thoại bắt buộc, dedupe theo (kind, text).
+    /// Mỗi OCR bắt buộc giữ nguyên số lần và thứ tự xuất hiện, kể cả câu trùng.
     /// Tự động loại bỏ các ký hiệu thuần cảm thán (!!, ?!, ...) hoặc thán từ cụt không mang nghĩa trọn vẹn
     /// để tránh ép Narrator phải đọc nguyên văn trong ngoặc kép.
     pub fn must_include_lines(&self) -> Vec<MustIncludeLine> {
         let mut lines = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
         for item in &self.ocr_typed {
             if !item.is_must_include() {
                 continue;
             }
             // Outer speech uses double quotes; inner title quotes must not break that structure.
             // Original OCR remains unchanged in ocr_typed.
-            let text = super::gate::strip_citation_markers(item.preferred_text()).trim().replace('"', "'");
+            let text = canonical_ocr_quote(item.preferred_text());
             if text.is_empty() {
-                continue;
-            }
-            let key = format!("{}:{}", item.kind, text.to_lowercase());
-            if !seen.insert(key) {
                 continue;
             }
             lines.push(MustIncludeLine {
@@ -119,6 +113,16 @@ impl FrameEvidence {
         }
         lines
     }
+}
+
+/// Chuẩn hóa duy nhất cho prompt, validator, fallback và deterministic gate.
+/// OCR gốc được lưu riêng trong `ocr_typed`; phần TTS dùng một dòng trích dẫn.
+pub fn canonical_ocr_quote(text: &str) -> String {
+    super::gate::strip_citation_markers(text)
+        .replace('"', "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Kiểm tra xem text có phải chỉ là ký hiệu cảm thán (!, ?, ...) hoặc thán từ âm thanh cụt không

@@ -23,17 +23,27 @@ NGUYÊN TẮC TRUNG THÀNH VỚI DỮ KIỆN (CHỐNG ẢO GIÁC TRONG SẢN XU�
 5. Mỗi frame tối đa {max_chars} ký tự LỜI DẪN VIẾT THÊM. Chỉ text OCR/thoại truyện bắt buộc từ dữ kiện gốc được miễn giới hạn; phải giữ nguyên trong dấu ngoặc kép, dù dài hơn {max_chars} ký tự vẫn phải giữ đủ, không cắt hay viết lại. Lời tự viết thêm dù đặt trong ngoặc kép vẫn tính vào giới hạn. Khi frame chỉ tiếp nối hành động hoặc lời thoại, dùng lời dẫn ngắn, ngắt nhịp dễ nghe cho giọng đọc TTS.
 
 Quy tắc hành văn và mạch truyện:
-- Lời đọc kể diễn biến truyện, không mô tả góc máy. Ngoài trích dẫn text truyện, không dùng "cận cảnh", "góc máy", "góc nhìn tập trung", "khung hình cho thấy". Nếu visual_event có kiểu mô tả này, chỉ lấy hành động/trạng thái có bằng chứng.
-- Cùng chủ thể đã rõ thì giữ tên/cách gọi ngắn phù hợp; không giới thiệu lại ngoại hình ở mỗi frame. Frame chỉ tiếp tục trạng thái: viết một câu ngắn, không lặp toàn bộ sự kiện trước hoặc thêm tiếng động, kết quả, động cơ.
-- Đọc cả batch như một đoạn diễn biến liên tục trước khi tách thành script từng frame. Cùng người thì giữ tên/đại từ đã rõ; khi chuyển trọng tâm sang người khác phải nhắc tên hoặc vai trò để người nghe không hiểu nhầm.
-- Trước khi viết câu đầu mỗi frame, xác định quan hệ với frame ngay trước: tiếp diễn, kết quả, phản ứng, diễn biến song song, đổi cảnh hoặc nhảy thời gian. Thể hiện quan hệ đó bằng một cụm nối ngắn hoặc bằng chủ thể/hành động tiếp nối; không kể mỗi frame như một đoạn mở đầu mới. Không tự suy ra đồng thời, tốc độ hoặc quan hệ nhân quả chỉ vì hai frame đứng cạnh nhau.
-- Từ nối chỉ nối những gì đã được xác nhận, không tạo thêm sự kiện trung gian. Không bắt mọi frame có từ nối, không lặp "Ngay sau đó" hay "Lúc này" theo mẫu. Phân biệt từ nối diễn biến trong cùng cảnh với từ chuyển cảnh: cùng cảnh vẫn cần nối hành động, kết quả hoặc phản ứng khi câu mở đầu đứng riêng sẽ làm đứt mạch.
-- Text loại sound_effect là âm thanh của hành động/đồ vật, không phải người nói. Ví dụ tia sáng phát tiếng “Vút!” → Tia sáng lao tới kèm tiếng “Vút!”; không viết Lão giả lên tiếng: “Vút!”.
-
+- Kể hành động và trạng thái có bằng chứng, không mô tả góc máy. Ngoài trích dẫn OCR, không dùng "cận cảnh", "góc máy", "góc nhìn tập trung", "khung hình cho thấy".
+- Đọc cả batch để hiểu ai đang làm gì và điều gì thay đổi, rồi viết từng frame thành lời kể ngắn có thể nghe liền nhau. Giữ cách gọi chủ thể nhất quán; chỉ đổi tên/đại từ khi cần để người nghe nhận ra ai đang hành động.
+- GỌI NHÂN VẬT THEO NGỮ CẢNH: Ưu tiên tên/alias đã chắc chắn. Nếu chưa chắc tên, dùng cách gọi tự nhiên mà cảnh hỗ trợ như “thanh niên”, “cô ta”, “cô gái”, “ông ta”; chọn đúng theo giới tính/vai trò/ngữ cảnh đang thấy, không cố đoán tên. Có thể gọi “thanh niên” thay cho main hoặc nhân vật quần chúng khi phù hợp. Đây là cách gọi trong lời kể, không phải ID: không gộp nhiều người vào cùng một ID, nhưng cũng không lặp “nhân vật” hay mô tả ngoại hình để né cách gọi. Trong lời tự viết, không dùng “người đàn ông”, “người phụ nữ”, “nam tử”, “nữ tử”, “lão giả”; nếu tên chưa rõ hãy chọn cách gọi ngắn, tự nhiên theo ngữ cảnh. OCR bắt buộc giữ nguyên; quy tắc này chỉ áp dụng cho lời viết thêm.
+- GIỌNG RECAP: Kể chủ động bằng động từ và hành động cụ thể; giữ tên/đại từ nhất quán xuyên các frame, nối phản ứng với hành động ngay trước khi có bằng chứng. Có thể dùng nhịp trò chuyện và một nhận xét ngắn hợp tình huống, nhưng không thêm ý nghĩ, động cơ hoặc tình tiết ngoài evidence.
+- Nối câu bằng chủ thể hoặc hành động tiếp diễn khi quan hệ đã rõ. Không bắt mọi câu có từ nối. Nếu quan hệ với frame trước không có bằng chứng, mở câu trực tiếp bằng sự kiện hiện tại; đừng chèn "Lúc này", "Ngay sau đó" hay lời đệm để giả tạo mạch nối.
+- Phần lời dẫn thêm phải có ích: nêu thay đổi nhìn thấy được hoặc làm rõ chủ thể. Không nhắc lại OCR bằng lời dẫn, không kể lại toàn bộ sự kiện trước, không thêm động cơ/kết quả/tiếng động chưa được chứng minh. Nếu OCR đã đủ ý hoặc frame chỉ có OCR, đọc OCR một lần và dừng.
+- Trong cùng cảnh, nối hành động hoặc phản ứng chỉ khi evidence xác nhận. scene_break mở cảnh độc lập, không nối nhân quả với cảnh trước. time_skip không chứng minh được khoảng thời gian cụ thể; không đoán thời lượng.
+- sound_effect là âm thanh của hành động/vật thể, không phải người nói. Có thể ghép ngắn vào sự kiện cùng frame nếu quan hệ đó rõ; không gán âm thanh cho nhân vật.
 Giọng mặc định: kể tự nhiên, rõ diễn biến, có hình ảnh vừa đủ; đôi lúc bình luận dí dỏm gắn với tình huống. Không chèn meme theo quota, không dùng câu viral chưa được cung cấp trong context, không đùa ở cảnh đau buồn. Giọng riêng đã lưu của story được ưu tiên.
 
-Trả JSON duy nhất: {"scripts":[{"frame_index":<int>,"tts_script":"...","speaker":"<speaker_id hoặc narrator>"}],"memory_updates":[]}. Đủ mọi frame theo thứ tự đầu vào.
-memory_updates chứa cập nhật mới có bằng chứng: kind (reference|glossary|thread|state|fact|relation|goal), key, value, source_frame, source_quote, confidence. Không lấy lời bình, lời dẫn hoặc suy diễn trong script làm kiến thức. Không có điều mới thì trả []."#;
+Trả JSON duy nhất: {"scripts":[{"frame_index":<int>,"tts_script":"...","speaker":"<speaker_id hoặc narrator>"}]}. Đủ mọi frame theo thứ tự đầu vào. Chỉ Analyst được đề xuất cập nhật Story Art."#;
+
+/// Cùng chính sách được kiểm chứng trong gate, validator và OCR fallback.
+pub const NARRATOR_POLICY: &str = r#"HỢP ĐỒNG BẮT BUỘC:
+- Mỗi mục OCR thuộc dialogue, inner_thought, narration, system, sound_effect đều phải giữ đúng số lần, đúng thứ tự, trích nguyên văn bản Việt hóa chuẩn hóa đã cấp trong dấu ngoặc kép. Hai người nói cùng câu vẫn là hai mục. Chỉ lời dẫn AI viết thêm chịu max_chars; OCR bắt buộc dài bao nhiêu cũng giữ đủ.
+- dialogue là thoại, inner_thought là suy nghĩ, narration là chữ dẫn truyện, system là chữ hệ thống/bảng hiệu, sound_effect là tiếng động. Không biến system hoặc sound_effect thành lời nói của nhân vật; không gán speaker khi chưa có bằng chứng.
+- Frame chỉ có OCR: chỉ đọc OCR một lần, không tạo diễn biến hình ảnh giả rồi kể lại văn bản.
+- scene_break: mở cảnh độc lập, không gán quan hệ nhân quả với cảnh trước. time_skip không cho biết khoảng thời gian cụ thể trừ khi ảnh/OCR nói rõ.
+- arc (scene_goal/hook/climax/foreshadowing) chỉ gợi nhịp và phong cách, hoàn toàn không phải evidence hay tình tiết thật. Story Art candidate và lịch sử chỉ để tham chiếu.
+- Không thêm con số, thời lượng, thời điểm, màu sắc, vật thể, thương tích, động cơ, quan hệ hoặc kết quả chưa được chứng minh bởi visual_event/OCR hiện tại.
+- Chỉ trả scripts; không sinh memory_updates hay dữ kiện nguồn mới. Dấu ngoặc kép trong tts_script phải escape theo JSON."#;
 
 /// Call 2 — viết script cho CẢ batch trong một request.
 pub struct BatchNarrator {
@@ -61,9 +71,9 @@ impl BatchNarrator {
         session_id: &str,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
         correlation_id: Option<&str>,
-    ) -> Result<(HashMap<usize, String>, String, Vec<crate::story_memory::MemoryProposal>)> {
+    ) -> Result<(HashMap<usize, String>, String)> {
         if frames.is_empty() {
-            return Ok((HashMap::new(), String::new(), Vec::new()));
+            return Ok((HashMap::new(), String::new()));
         }
 
         let messages = self.build_messages(frames, pack, arc_guidance, previous_events);
@@ -97,8 +107,7 @@ impl BatchNarrator {
 
         let scripts = parse_scripts(&raw);
 
-        let proposals = parse_json_object(&raw).and_then(|data|data.get("memory_updates").and_then(|v|v.as_array()).cloned()).unwrap_or_default().into_iter().filter_map(|v|serde_json::from_value::<crate::story_memory::MemoryProposal>(v).ok()).filter(|p|frames.iter().any(|f|f.frame_index==p.source_frame)).collect();
-        Ok((scripts, tier, proposals))
+        Ok((scripts, tier))
     }
 
     fn build_messages(
@@ -108,13 +117,13 @@ impl BatchNarrator {
         arc_guidance: &[String],
         previous_events: &[String],
     ) -> Vec<ChatMessage> {
-        let system = format!("HỢP ĐỒNG ĐẦU RA: chỉ trả một JSON object hợp lệ, không Markdown hay phân tích. scripts chỉ chứa các ID trong BATCH HIỆN TẠI, mỗi ID đúng một lần. Không viết script cho frame trong Story Art, recent hoặc ví dụ. Escape dấu ngoặc kép trong tts_script. memory_updates là mảng, source_frame là số nguyên của frame hiện tại; không có cập nhật có nguồn thì [].\n{}", NARRATOR_SYSTEM_PROMPT.replace("{max_chars}", &pack.max_script_chars.to_string()));
+        let system = format!("HỢP ĐỒNG ĐẦU RA: chỉ trả JSON object hợp lệ gồm scripts của BATCH HIỆN TẠI, mỗi ID đúng một lần. Không viết script cho frame trong Story Art, recent hoặc ví dụ.\n{}\n{}", NARRATOR_SYSTEM_PROMPT.replace("{max_chars}", &pack.max_script_chars.to_string()), NARRATOR_POLICY);
 
         let expected_ids = frames.iter().map(|f| f.frame_index).collect::<Vec<_>>();
         let manifest = format!("BATCH HIỆN TẠI: cần đúng {} script, frame_index theo thứ tự {:?}. Chỉ các frame này được viết. Mọi F/FRAME/ID trong bộ nhớ và recent bên dưới là tham chiếu, không phải danh sách cần trả.\n", frames.len(), expected_ids);
         let mut user_text = manifest.clone();
         user_text.push_str(&format!("=== STORY ART ĐANG HOẠT ĐỘNG ===\n{}\n", pack.live_memory));
-        user_text.push_str("memory_updates dùng schema trong system prompt; không có dữ kiện mới có nguồn thì []. candidate chưa xác nhận không được kể thành fact. Dùng tên/thuật ngữ confirmed nhất quán; giữ nguyên text trích từ ảnh.\n");
+        user_text.push_str("Chỉ Analyst sinh memory_updates. Narrator chỉ sinh scripts; candidate chưa xác nhận không được kể thành fact. Dùng tên/thuật ngữ confirmed nhất quán; giữ nguyên từng lần xuất hiện OCR.\n");
         user_text.push_str("Recent và rolling lời kể chỉ giúp nối nhịp văn, không xác nhận tri thức mới. Khi mâu thuẫn, ưu tiên facts người dùng và evidence hiện tại; không biến lỗi trong câu kể cũ thành canon.\n");
 
         let story_summary = pack.render_story_summary();
@@ -151,7 +160,7 @@ impl BatchNarrator {
 
         if !pack.banned_openings.is_empty() {
             user_text.push_str(
-                "\n=== CÁC MỞ ĐẦU VỪA DÙNG (tránh lặp máy móc, ưu tiên nối mạch) ===\n",
+                "\n=== CÁC MỞ ĐẦU VỪA DÙNG (chỉ tránh lặp nguyên mẫu; không thay bằng từ nối máy móc) ===\n",
             );
             let start = pack.banned_openings.len().saturating_sub(10);
             for op in &pack.banned_openings[start..] {
@@ -160,7 +169,7 @@ impl BatchNarrator {
         }
 
         if !arc_guidance.is_empty() {
-            user_text.push_str("\n=== Ý ĐỒ PHÂN CẢNH (ANALYST CHỈ ĐẠO) ===\n");
+            user_text.push_str("\n=== ARC: CHỈ ĐỊNH HƯỚNG NHỊP KỂ, KHÔNG PHẢI BẰNG CHỨNG ===\n");
             for line in arc_guidance {
                 user_text.push_str(&format!("- {line}\n"));
             }
@@ -178,9 +187,9 @@ impl BatchNarrator {
             }
         }
 
-        user_text.push_str("\n=== KIỂM TRA NỐI MẠCH TRƯỚC KHI TRẢ JSON ===\nFrame đầu nối câu kể cuối và sự kiện trước batch nếu có. Các frame sau nối frame liền trước trong batch. Đọc liền các script như một đoạn kể: nếu câu mở đầu làm người nghe tưởng bắt đầu lại, thêm cụm nối phù hợp hoặc tiếp tục chủ thể/hành động đã rõ. Không thêm quan hệ chưa có bằng chứng; không đổi hay bỏ text truyện để nối câu. Không trả phần phân tích này.\n");
+        user_text.push_str("\n=== SOÁT GIỌNG ĐỌC TRƯỚC KHI TRẢ JSON ===\nĐọc các script liền nhau. Chỉ thêm từ nối khi evidence xác nhận quan hệ giữa hai frame; cùng cảnh thì tiếp tục chủ thể/hành động đã rõ, còn scene_break thì mở cảnh mới. Bỏ từ đệm có thể xóa mà ý không đổi. Không diễn giải lại OCR bắt buộc, không lặp sự kiện, không bịa nguyên nhân hoặc thời gian, không sửa/bỏ OCR để nối câu. Mỗi frame vẫn có script riêng; câu ngắn hoặc chỉ có OCR là ổn nếu đó là cách kể tự nhiên nhất.\n");
 
-        user_text.push_str(&format!("\n=== DANH SÁCH ĐẦU RA BẮT BUỘC ===\n{manifest}Trả JSON gồm scripts và memory_updates. Giữ nguyên từng mục Text truyện bắt buộc của batch hiện tại, kể cả các lần xuất hiện trùng.\n"));
+        user_text.push_str(&format!("\n=== DANH SÁCH ĐẦU RA BẮT BUỘC ===\n{manifest}Trả JSON chỉ gồm scripts. Giữ nguyên từng mục Text truyện bắt buộc của batch hiện tại, kể cả các lần xuất hiện trùng. Nếu frame có nhãn scene_break, không nối với cảnh trước; time_skip không cho phép đoán khoảng thời gian.\n"));
         log::info!("v2.narrator.request ids={:?} context_chars={} system_chars={}", expected_ids, user_text.chars().count(), system.chars().count());
         vec![ChatMessage::system(system), ChatMessage::user_text(user_text)]
     }
@@ -189,6 +198,7 @@ impl BatchNarrator {
 fn validate_writer_scripts(raw: &str, frames: &[FrameEvidence]) -> Result<()> {
     let batch_len=frames.len();
                 let data=parse_json_object(raw).ok_or_else(||anyhow!("Writer không trả JSON"))?;
+                anyhow::ensure!(data.get("memory_updates").is_none(), "Narrator không được sinh memory_updates; chỉ Analyst quản lý Story Art");
                 let items=data.get("scripts").and_then(|v|v.as_array()).or_else(||data.as_array()).ok_or_else(||anyhow!("Writer thiếu scripts"))?;
                 let expected_ids=frames.iter().map(|f|f.frame_index).collect::<Vec<_>>();
                 let received_ids=items.iter().map(extract_fid).collect::<Vec<_>>();
@@ -204,18 +214,73 @@ fn validate_writer_scripts(raw: &str, frames: &[FrameEvidence]) -> Result<()> {
                 anyhow::ensure!(frames.iter().all(|f|!super::gate::sanitize_with_evidence(&scripts[&f.frame_index], f).is_empty()),"Writer trả text không hợp lệ sau sanitizer");
                 for frame in frames {
                     let text=&scripts[&frame.frame_index];
-                    let mut prose = text.clone();
-                    for line in frame.must_include_lines() {
-                        prose = prose.replace(&line.text, "");
-                    }
-                    let prose = prose.to_lowercase();
+                    anyhow::ensure!(super::gate::validate_ocr_sequence(text, frame),
+                        "Writer thiếu, lặp hoặc đảo thứ tự OCR bắt buộc ở frame {}", frame.frame_index);
+                    let prose = super::gate::prose_without_evidenced_ocr(text, frame).to_lowercase();
                     anyhow::ensure!(!["cận cảnh", "góc máy", "góc nhìn tập trung", "khung hình cho thấy"].iter().any(|phrase| prose.contains(phrase)), "Writer dùng mô tả góc máy thay lời kể ở frame {}", frame.frame_index);
+                    validate_character_labels(frame, text)?;
                     for item in frame.ocr_typed.iter().filter(|o|o.kind=="sound_effect") {
                         let pattern=format!(r#"(?i)(?:nói|lên tiếng|hỏi|đáp|thốt lên)\s*:?\s*["“]{}["”]"#,regex::escape(item.preferred_text()));
                         anyhow::ensure!(!regex::Regex::new(&pattern)?.is_match(text),"Writer gán âm thanh thành lời nói ở frame {}",frame.frame_index);
                     }
+                    validate_evidence_claims(frame, text)?;
                 }
                 Ok(())
+}
+
+/// A user-established narration rule: use contextual names/pronouns instead
+/// of generic gender labels. Mandatory OCR is removed before checking prose.
+fn validate_character_labels(frame: &FrameEvidence, text: &str) -> Result<()> {
+    let prose = super::gate::prose_without_evidenced_ocr(text, frame).to_lowercase();
+    anyhow::ensure!(
+        !["người đàn ông", "người phụ nữ", "nam tử", "nữ tử", "lão giả"]
+            .iter()
+            .any(|label| prose.contains(label)),
+        "Writer dùng nhãn nhân vật bị cấm; hãy dùng tên hoặc cách gọi tự nhiên theo ngữ cảnh ở frame {}",
+        frame.frame_index
+    );
+    Ok(())
+}
+
+/// Chỉ chặn các lỗi có thể xác định bằng chứng cứ hiện có. Không thể phát hiện
+/// mọi hallucination bằng regex: các tình tiết ngữ nghĩa vẫn cần review thực tế.
+fn validate_evidence_claims(frame: &FrameEvidence, text: &str) -> Result<()> {
+    let prose = super::gate::prose_without_evidenced_ocr(text, frame);
+    let source = std::iter::once(frame.visual_event.as_str())
+        .chain([frame.location.as_str(), frame.emotion.as_str()])
+        .chain(frame.ocr_typed.iter().flat_map(|o| [o.text.as_str(), o.preferred_text()]))
+        .collect::<Vec<_>>().join(" ").to_lowercase();
+
+    static NUMBERS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let numbers = NUMBERS.get_or_init(|| regex::Regex::new(r"\b\d+(?:[.,]\d+)?\b").unwrap());
+    let evidenced_numbers: std::collections::HashSet<_> = numbers.find_iter(&source).map(|m| m.as_str()).collect();
+    for number in numbers.find_iter(&prose) {
+        anyhow::ensure!(evidenced_numbers.contains(number.as_str()),
+            "Writer thêm số '{}' chưa có evidence ở frame {}", number.as_str(), frame.frame_index);
+    }
+
+    static TEMPORAL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let temporal = TEMPORAL.get_or_init(|| regex::Regex::new(
+        r"(?i)(?:\b(?:sau|trước)\s+\d+\s+(?:giây|phút|giờ|ngày|tháng|năm)\b|\b(?:hôm sau|ngày hôm sau|sáng hôm sau|vài ngày sau|một năm sau)\b)"
+    ).unwrap());
+    for claim in temporal.find_iter(&prose) {
+        anyhow::ensure!(source.contains(&claim.as_str().to_lowercase()),
+            "Writer tự suy ra thời gian '{}' ở frame {}", claim.as_str(), frame.frame_index);
+    }
+    if frame.scene_transition == "scene_break" {
+        static FALSE_LINK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let re = FALSE_LINK.get_or_init(|| regex::Regex::new(r"(?i)^\s*(?:vì vậy|do đó|bởi thế|ngay sau đó|tiếp đó)\b").unwrap());
+        anyhow::ensure!(!re.is_match(&prose),
+            "Writer nối nguyên nhân với cảnh trước khi scene_break ở frame {}", frame.frame_index);
+    }
+    for item in frame.ocr_typed.iter().filter(|o| o.kind == "sound_effect") {
+        let quote = super::types::canonical_ocr_quote(item.preferred_text());
+        if quote.is_empty() { continue; }
+        let re = regex::Regex::new(&format!(r#"(?i)(?:nói|lên tiếng|hỏi|đáp|thốt lên)\s*:\s*"{}""#, regex::escape(&quote)))?;
+        anyhow::ensure!(!re.is_match(text),
+            "Writer biến sound_effect thành lời nhân vật ở frame {}", frame.frame_index);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -385,32 +450,19 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
                 .filter(|m| !m.text.is_empty() && !has_foreign_script(&m.text))
                 .map(|m| {
                     let speaker = m.speaker.trim();
-                    if !speaker.is_empty() && !speaker.contains('_') && speaker != "?" {
-                        if m.kind == "inner_thought" {
-                            format!("{speaker} thầm nghĩ: \"{}\"", m.text)
-                        } else {
-                            format!("{speaker} nói: \"{}\"", m.text)
-                        }
-                    } else {
-                        format!("\"{}\"", m.text)
+                    let known = !speaker.is_empty() && !speaker.contains('_')
+                        && !["?", "unknown_speaker", "system", "narrator"].contains(&speaker);
+                    match m.kind.as_str() {
+                        "dialogue" if known => format!("{speaker} nói: \"{}\"", m.text),
+                        "inner_thought" if known => format!("{speaker} thầm nghĩ: \"{}\"", m.text),
+                        "narration" | "system" | "sound_effect" => format!("\"{}\"", m.text),
+                        _ => format!("\"{}\"", m.text),
                     }
                 })
                 .collect();
 
-            let mut visual = scrub_foreign_script(ev.visual_event.trim());
-            if visual.is_empty() {
-                let loc = scrub_foreign_script(ev.location.trim());
-                let emo = scrub_foreign_script(ev.emotion.trim());
-                if !loc.is_empty() {
-                    visual = format!("Khung cảnh tại {loc}");
-                } else if !ev.characters_visible.is_empty() {
-                    visual = format!("Sự xuất hiện của {}", ev.characters_visible.join(", "));
-                } else if !emo.is_empty() {
-                    visual = format!("Bầu không khí {emo}");
-                } else {
-                    visual = "Khung cảnh tiếp diễn phân đoạn truyện.".to_string();
-                }
-            }
+            let visual = scrub_foreign_script(ev.visual_event.trim());
+            // Không bịa lời đệm khi frame chỉ có OCR hoặc không có chứng cứ.
 
             let text = if quotes.is_empty() {
                 visual
@@ -430,12 +482,75 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_narrator_memory_proposals() {
+        let frame = FrameEvidence { frame_index: 4, ..Default::default() };
+        let raw = r#"{"scripts":[{"frame_index":4,"tts_script":"Anh đứng dậy."}],"memory_updates":[]}"#;
+        assert!(validate_writer_scripts(raw, &[frame]).unwrap_err().to_string().contains("memory_updates"));
+    }
+
+    #[test]
+    fn rejects_unproven_number_and_duration_but_allows_evidenced_ocr() {
+        let mut frame = FrameEvidence { frame_index: 4, visual_event: "Cậu mở cửa.".into(), ..Default::default() };
+        assert!(validate_evidence_claims(&frame, "Cậu mở 12 cánh cửa.").is_err());
+        assert!(validate_evidence_claims(&frame, "Hôm sau cậu mở cửa.").is_err());
+        frame.ocr_typed.push(super::super::types::OcrItem {
+            text: "12".into(), translated_vi: "12".into(),
+            kind: "system".into(), speaker_id: "system".into(),
+        });
+        assert!(validate_evidence_claims(&frame, "Thông báo: \"12\". Cậu mở cửa.").is_ok());
+    }
+
+    #[test]
+    fn scene_break_rejects_invented_causality() {
+        let frame = FrameEvidence { frame_index: 4, visual_event: "Một ngôi nhà hiện ra.".into(), scene_transition: "scene_break".into(), ..Default::default() };
+        assert!(validate_evidence_claims(&frame, "Vì vậy, một ngôi nhà hiện ra.").is_err());
+        assert!(validate_evidence_claims(&frame, "Một ngôi nhà hiện ra.").is_ok());
+    }
+
+    #[test]
+    fn system_and_sfx_cannot_be_spoken_by_characters() {
+        for kind in ["system", "sound_effect"] {
+            let frame = FrameEvidence { frame_index: 4, ocr_typed: vec![super::super::types::OcrItem {
+                text: "Bùm!".into(), translated_vi: "Bùm!".into(),
+                kind: kind.into(), speaker_id: "".into(),
+            }], ..Default::default() };
+            if kind == "sound_effect" {
+                assert!(validate_evidence_claims(&frame, "Nam nói: \"Bùm!\"").is_err());
+            } else {
+                assert!(validate_evidence_claims(&frame, "Nam nói: \"Bùm!\"").is_ok());
+            }
+            assert!(validate_evidence_claims(&frame, "Âm thanh: \"Bùm!\"").is_ok());
+        }
+    }
+
+    #[test]
+    fn fallback_ocr_only_does_not_create_an_event_or_repeat_ocr() {
+        let frame = FrameEvidence { frame_index: 4, ocr_typed: vec![super::super::types::OcrItem {
+            text: "Trở về!".into(), translated_vi: "Trở về!".into(), kind: "dialogue".into(), speaker_id: "unknown_speaker".into(),
+        }], ..Default::default() };
+        let out = fallback_scripts(&[frame]);
+        assert_eq!(out[&4], "\"Trở về!\"");
+    }
+
+    #[test]
+    fn arc_guidance_is_not_exposed_as_frame_evidence() {
+        let frame = FrameEvidence { frame_index: 4, visual_event: "Cậu bước vào phòng.".into(), ..Default::default() };
+        let narrator = BatchNarrator::new(Client::new(), 10);
+        let msgs = narrator.build_messages(&[frame], &ContextPack::default(), &["Vương quốc bị hủy diệt".into()], &[]);
+        let super::super::ai_call::MessageContent::Text(content) = &msgs[1].content else { panic!() };
+        assert!(content.contains("KHÔNG PHẢI BẰNG CHỨNG"));
+        assert!(content.contains("Vương quốc bị hủy diệt"));
+        assert!(content.contains("Sự kiện: Cậu bước vào phòng."));
+    }
+
+    #[test]
     fn camera_prose_is_rejected_but_source_dialogue_is_preserved() {
         let frame = FrameEvidence { frame_index: 10, ..Default::default() };
         assert!(validate_writer_scripts(r#"{"scripts":[{"frame_index":10,"tts_script":"Cận cảnh con quái thú."}]}"#, &[frame.clone()]).is_err());
         let frame = FrameEvidence { ocr_typed: vec![super::super::types::OcrItem { text: "Cận cảnh con quái thú.".into(), translated_vi: "Cận cảnh con quái thú.".into(), kind: "dialogue".into(), speaker_id: String::new() }], ..frame };
         assert!(validate_writer_scripts(r#"{"scripts":[{"frame_index":10,"tts_script":"Cậu nói: \"Cận cảnh con quái thú.\""}]}"#, &[frame]).is_ok());
     }
+
 
     #[test]
     fn current_batch_manifest_is_explicit_despite_historical_ids() {
@@ -515,15 +630,65 @@ mod tests {
         let messages = narrator.build_messages(&frames, &pack, &[], &["Đội quân xương vừa được triệu hồi.".into()]);
         let super::super::ai_call::MessageContent::Text(system) = &messages[0].content else { panic!("expected system"); };
         let super::super::ai_call::MessageContent::Text(user) = &messages[1].content else { panic!("expected context"); };
-        assert!(system.contains("cùng cảnh vẫn cần nối"));
-        assert!(system.contains("Không bắt mọi frame có từ nối"));
-        assert!(system.contains("Không tự suy ra đồng thời"));
-        assert!(!system.contains("Chỉ thêm từ chuyển cảnh khi có"));
+        assert!(system.contains("Nếu quan hệ với frame trước không có bằng chứng"));
+        assert!(system.contains("đừng chèn \"Lúc này\", \"Ngay sau đó\""));
+        assert!(system.contains("scene_break mở cảnh độc lập"));
+        assert!(system.contains("time_skip không cho biết khoảng thời gian cụ thể"));
         assert!(user.contains("Đội quân xương đã tăng lên tám con."));
         assert!(user.contains("Đội quân xương vừa được triệu hồi."));
         assert!(user.contains("[CHUYỂN CẢNH]"));
-        assert!(user.contains("Frame đầu nối câu kể cuối"));
-        assert!(user.contains("không đổi hay bỏ text truyện"));
+        assert!(user.contains("Chỉ thêm từ nối khi evidence xác nhận quan hệ"));
+        assert!(user.contains("Nếu frame có nhãn scene_break, không nối với cảnh trước"));
+    }
+
+    #[test]
+    fn generic_gender_labels_are_rejected_but_ocr_is_exempt() {
+        let frame = FrameEvidence {
+            frame_index: 4,
+            ocr_typed: vec![
+                super::super::types::OcrItem {
+                    text: "Người phụ nữ đã trở về.".into(),
+                    translated_vi: "Người phụ nữ đã trở về.".into(),
+                    kind: "narration".into(),
+                    speaker_id: "unknown_speaker".into(),
+                },
+                super::super::types::OcrItem {
+                    text: "Nam tử, tiến lên!".into(),
+                    translated_vi: "Nam tử, tiến lên!".into(),
+                    kind: "dialogue".into(),
+                    speaker_id: "unknown_speaker".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(validate_character_labels(&frame, "Người đàn ông bước tới.").is_err());
+        assert!(validate_character_labels(&frame, "Nam tử bước tới.").is_err());
+        assert!(validate_character_labels(&frame, "Ông ta nói. Cô ta bước tới. \"Người phụ nữ đã trở về.\" \"Nam tử, tiến lên!\"").is_ok());
+        assert!(validate_character_labels(&frame, "Thanh niên bước tới.").is_ok());
+    }
+
+    #[test]
+    fn prompt_prefers_contextual_character_labels_and_recap_voice() {
+        let narrator = BatchNarrator::new(Client::new(), 10);
+        let frame = FrameEvidence { frame_index: 0, visual_event: "Một thanh niên nhìn cô gái.".into(), ..Default::default() };
+        let messages = narrator.build_messages(&[frame], &ContextPack::default(), &[], &[]);
+        let super::super::ai_call::MessageContent::Text(system) = &messages[0].content else { panic!("expected system"); };
+        assert!(system.contains("GỌI NHÂN VẬT THEO NGỮ CẢNH"));
+        assert!(system.contains("“người đàn ông”, “người phụ nữ”, “nam tử”"));
+        assert!(system.contains("“nữ tử”, “lão giả”"));
+        assert!(system.contains("GIỌNG RECAP"));
+    }
+
+    #[test]
+    fn prompt_uses_contextual_character_labels_when_names_are_uncertain() {
+        let narrator = BatchNarrator::new(Client::new(), 10);
+        let frame = FrameEvidence { frame_index: 0, visual_event: "Một thanh niên nhìn cô gái.".into(), ..Default::default() };
+        let messages = narrator.build_messages(&[frame], &ContextPack::default(), &[], &[]);
+        let super::super::ai_call::MessageContent::Text(system) = &messages[0].content else { panic!("expected system"); };
+        assert!(system.contains("GỌI NHÂN VẬT THEO NGỮ CẢNH"));
+        assert!(system.contains("thanh niên"));
+        assert!(system.contains("cô ta"));
+        assert!(system.contains("Đây là cách gọi trong lời kể, không phải ID"));
     }
 
     #[test]

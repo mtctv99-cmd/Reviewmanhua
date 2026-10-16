@@ -23,6 +23,17 @@ fn reader_chapter_identity(url: &str) -> Option<(String, String)> {
     Some((captures[1].to_string(), captures[2].to_string()))
 }
 
+fn is_chapter_image_path(url_path: &str, series: &str, chapter: &str) -> bool {
+    let clean = url_path.trim_start_matches('/');
+    let segments: Vec<&str> = clean.split('/').collect();
+    if let Some(pos) = segments.iter().position(|&s| s == series) {
+        if let Some(&folder) = segments.get(pos + 1) {
+            return folder == chapter || folder.ends_with(&format!("-{}", chapter));
+        }
+    }
+    false
+}
+
 fn increment_chapter_url(url: &str) -> Option<String> {
     let regex = Regex::new(r"(?i)(?:_|/|chap(?:ter)?[-_/]?)(\d+)(?:\.html)?$").ok()?;
     let captures = regex.captures(url)?;
@@ -1554,10 +1565,9 @@ impl ImageWorkflowService {
         // TruyenGGVN/TruyenVua: only accept image URLs belonging to this chapter.
         // Invalid chapter URLs can return the homepage with unrelated cover thumbnails.
         if let Some((series, chapter)) = reader_chapter_identity(url) {
-            let prefix = format!("/{}/{}/", series, chapter);
             image_urls.retain(|image_url| {
                 reqwest::Url::parse(image_url)
-                    .map(|parsed| parsed.path().starts_with(&prefix))
+                    .map(|parsed| is_chapter_image_path(parsed.path(), &series, &chapter))
                     .unwrap_or(false)
             });
             if image_urls.is_empty() {
@@ -1821,6 +1831,18 @@ mod tests {
         assert_eq!(super::increment_chapter_url(url).unwrap(), "https://truyenggvn.com/truyen-tranh/thuc-tinh-toan-chuc-18865-chap-2.html");
         assert_eq!(super::reader_chapter_identity(url), Some(("18865".into(), "1".into())));
         assert_eq!(super::increment_chapter_url("https://example.com/111/chapter-11.html").unwrap(), "https://example.com/111/chapter-12.html");
+
+        let url0 = "https://truyenggvn.com/truyen-tranh/do-de-cua-ta-deu-la-dai-phan-phai-13414-chap-0.html";
+        assert_eq!(super::reader_chapter_identity(url0), Some(("13414".into(), "0".into())));
+        assert_eq!(super::increment_chapter_url(url0).unwrap(), "https://truyenggvn.com/truyen-tranh/do-de-cua-ta-deu-la-dai-phan-phai-13414-chap-1.html");
+
+        // Verify CDN image path matching (including fix1-0, fix-1, etc.)
+        assert!(super::is_chapter_image_path("/13414/fix1-0/0.jpg", "13414", "0"));
+        assert!(super::is_chapter_image_path("/13414/fix1-1/0.jpg", "13414", "1"));
+        assert!(super::is_chapter_image_path("/18865/1/0.jpg", "18865", "1"));
+        assert!(!super::is_chapter_image_path("/13414/fix1-0/0.jpg", "13414", "1"));
+        assert!(!super::is_chapter_image_path("/18865/10/0.jpg", "18865", "1"));
+        assert!(!super::is_chapter_image_path("/ebook/190x247/cover.jpg", "13414", "0"));
     }
 
     use super::*;

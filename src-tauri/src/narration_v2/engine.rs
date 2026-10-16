@@ -186,7 +186,9 @@ impl TwoCallNarrationEngine {
             // Learned memory and style edits are revisions, not source changes.
             hash.update(b"narra-story-memory-v1");
             hash.update(super::analyst::ANALYST_SYSTEM_PROMPT.as_bytes());
+            hash.update(super::analyst::ANALYST_POLICY.as_bytes());
             hash.update(super::narrator::NARRATOR_SYSTEM_PROMPT.as_bytes());
+            hash.update(super::narrator::NARRATOR_POLICY.as_bytes());
             let images = if self.source_images.is_empty() { frames.iter().map(|f| f.image_path.clone()).collect() } else { self.source_images.clone() };
             for path in images {
                 hash.update(path.as_bytes());
@@ -516,7 +518,7 @@ impl TwoCallNarrationEngine {
         } else {
             analyst_out.frames
         };
-        let mut memory_proposals=analyst_out.memory_proposals;
+        let memory_proposals=analyst_out.memory_proposals;
         if let Some((db,sid,pid))=&self.story_store {
             let mut preview=db.story_memory_snapshot(sid,Some(pid),Some(first_fid))?;
             preview.observe(pid,&facts,&memory_proposals);
@@ -560,18 +562,31 @@ impl TwoCallNarrationEngine {
 
         // ── CALL 2: Narrator ──
         let tracker_ref = tracker;
-        let (scripts, writer_tier, writer_proposals) = self
+        let (scripts, writer_tier) = self
             .call_with_retry("narrator", first_fid_i32, || {
                 narrator.write_batch(narrator_targets, Some(tracker_ref), &facts, &pack,
                     &arc_guidance, previous_events, writer_session_id, on_fallback, Some(correlation_id))
             }).await?;
-        memory_proposals.extend(writer_proposals);
         anyhow::ensure!(!scripts.is_empty(), "Writer không trả lời dẫn; dừng để giữ chất lượng");
 
         let scripts = scripts.into_iter().map(|(i,text)| (i,super::narrator::normalize_names_outside_quotes(&text, &pack.name_aliases))).collect();
         let prev_script = state.narrations.last().cloned().unwrap_or_default();
-        let (final_scripts, warnings) =
+        let (mut final_scripts, mut warnings) =
             apply_gate(&scripts, &facts, &prev_script, max_script_chars);
+        // Fallback deterministic (0 AI calls): chỉ dùng chứng cứ Analyst thực có.
+        // Nếu cả fallback vẫn rỗng thì giữ nguyên NarrationRunStopped.
+        for ev in &facts {
+            if final_scripts.get(&ev.frame_index).is_some_and(|s| !s.trim().is_empty()) {
+                continue;
+            }
+            let fallback = super::narrator::fallback_scripts(std::slice::from_ref(ev));
+            let (rescued, rescue_warnings) = apply_gate(&fallback, std::slice::from_ref(ev), "", max_script_chars);
+            if let Some(script) = rescued.get(&ev.frame_index).filter(|s| !s.trim().is_empty()) {
+                final_scripts.insert(ev.frame_index, script.clone());
+                warnings.push(format!("frame {}: dùng fallback dựa trên evidence", ev.frame_index));
+                warnings.extend(rescue_warnings);
+            }
+        }
         for w in &warnings {
             info!("v2.gate {w}");
         }
@@ -870,7 +885,7 @@ mod tests {
                 } else {
                     { let mut s = state.lock().unwrap(); if s.written.is_empty() { s.first_writer_ready = s.finished.len(); } s.written.push(fid); s.writer_messages.push(messages.clone()); }
                     tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-                    if state.lock().unwrap().fail_writer==Some(fid) { serde_json::json!({"scripts":[]}) } else { serde_json::json!({"scripts":[{"frame_index":fid,"tts_script":format!("Hắn tiến về phía cổng ở khung {}.",fid)}]}) }
+                    if state.lock().unwrap().fail_writer==Some(fid) { serde_json::json!({"scripts":[]}) } else { serde_json::json!({"scripts":[{"frame_index":fid,"tts_script":"Hắn bước vào sân."}]}) }
                 };
                 Json(serde_json::json!({"choices":[{"message":{"content":content.to_string()}}]}))
             }

@@ -19,7 +19,7 @@ async fn live_story_memory_reaches_next_batch_fallback_chapter_and_rewind() {
             let content=if vision {
                 serde_json::json!({"frames":[{"frame_index":fid,"visual_event":"Cao Dương trao túi cho bạn rồi rời đi","location":"sân trường","characters":[{"id":"boy","name":"Cao Dương","confidence":0.95,"appearance":"áo xanh cổ trắng mang túi vải đỏ"}],"ocr":[{"text":"Cao Dương","translated_vi":"Cao Dương","type":"dialogue","speaker_id":"boy"}]}],"arc":{},"memory_updates":[{"kind":"fact","key":"chiếc túi","value":"trao túi","source_frame":fid,"source_quote":"trao túi","confidence":0.95}]})
             }else if model=="broken" {serde_json::json!({"scripts":[]})}
-            else {serde_json::json!({"scripts":[{"frame_index":fid,"tts_script":"Cao Dương đưa túi rồi rời đi. Có tiếng gọi: \"Cao Dương\"."}],"memory_updates":[{"kind":"relation","key":"father","value":"cha của main","source_frame":fid,"source_quote":"không có bằng chứng","confidence":1.0}]})};
+            else {serde_json::json!({"scripts":[{"frame_index":fid,"tts_script":"Cao Dương đưa túi rồi rời đi. Có tiếng gọi: \"Cao Dương\"."}]})};
             Json(serde_json::json!({"choices":[{"message":{"content":content.to_string()}}]}))
         }
     }));

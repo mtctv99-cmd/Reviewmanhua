@@ -29,9 +29,16 @@ QUY TẮC PHÂN TÍCH VISION & DỮ KIỆN KHÁCH QUAN:
 Không dùng main/thanh niên/tóc đen làm ID chung cho nhiều người. Mỗi người có ID riêng; name là tên chuẩn khi có căn cứ, confidence phản ánh độ chắc chắn. Nhận diện nhân vật: dùng đúng tên/alias trong Bible cho cùng một người. Với người chưa xác định, speaker_id=unknown_speaker; visual_event dùng vai trò hoặc đặc điểm nhìn thấy để Writer gọi tự nhiên.
 
 Định dạng: {"frames":[{"frame_index":<int>,"frame_type":"action|dialogue_heavy|narration_only|text_heavy|mixed","visual_event":"","location":"","emotion":"","camera_focus":"","importance":0.5,"scene_tension":0.5,"confidence":0.8,"scene_transition":"","characters":[{"id":"","name":"","confidence":0.9,"appearance":""}],"ocr":[{"text":"","translated_vi":"","type":"dialogue","speaker_id":""}]}],"arc":{"scene_goal":"","narrative_hook":"","climax_target":"","foreshadowing":[]}}.
-memory_updates là danh sách cập nhật Story Art trong cùng JSON gốc (ngoài frames và arc). Mỗi mục gồm kind, key, value, source_frame, source_quote, confidence. kind là fact, relation, glossary, goal, thread hoặc state. key ghi rõ chủ thể và thuộc tính, tránh main/thanh niên chung chung. value phải CHÉP NGUYÊN một đoạn liên tục trong translated_vi hoặc visual_event của chính source_frame, không viết lại thành câu tổng kết. source_quote phải CHÉP NGUYÊN đoạn OCR gốc hoặc đoạn Việt hóa chứng minh value. Một lời tự xưng chỉ chứng minh điều người đó nói, không tự xác nhận chân lý. Không có dữ kiện mới thì memory_updates=[].
+memory_updates là danh sách cập nhật Story Art trong cùng JSON gốc (ngoài frames và arc). Mỗi mục gồm kind, key, value, source_frame, source_quote, confidence. kind là fact, relation, glossary, goal, thread hoặc state. key ghi rõ chủ thể và thuộc tính, tránh main/thanh niên chung chung. value và source_quote phải CHÉP NGUYÊN các đoạn liên tục có thể kiểm chứng trong visual_event, OCR gốc hoặc translated_vi của chính source_frame. source_quote phải trực tiếp hỗ trợ value; không viết lại thành câu tổng kết. Một lời tự xưng chỉ chứng minh điều người đó nói, không tự xác nhận chân lý. Không có dữ kiện mới thì memory_updates=[].
 Cấp độ, số lượng, vị trí và trạng thái đang thay đổi phải dùng kind=state, key giữ ổn định theo tên nhân vật + thuộc tính; không ghi mỗi mốc thành fact bất biến. Text 呼/呼—— có thể là thở/phù, không tự coi là gió nếu hình ảnh không xác nhận; khi chưa rõ, chỉ ghi tiếng âm thanh và giữ người phát tiếng chưa xác định.
 Chỉ trả JSON với frames, arc và memory_updates."#;
+
+pub const ANALYST_POLICY: &str = r#"CHÍNH SÁCH GROUNDING BẮT BUỘC:
+- scene_transition chỉ là "", "scene_break", "time_skip". scene_break cần chứng cứ thay cảnh; time_skip cần chứng cứ thời gian trôi qua từ ảnh hoặc OCR, không tự suy luận từ hai frame kề nhau.
+- arc chỉ gợi nhịp kể. scene_goal, narrative_hook, climax_target, foreshadowing không được đưa tình tiết, quan hệ, động cơ hoặc lời tiên đoán chưa có chứng cứ vào visual_event hay memory_updates.
+- source_quote và value trong memory_updates phải trích trực tiếp từ visual_event, OCR gốc hoặc translated_vi cùng source_frame. Lời nhân vật tự nhận là lời tự nhận, không được tự nâng thành sự thật khách quan.
+- Nếu frame chỉ có chữ truyện mà không quan sát được hành động: visual_event để rỗng, vẫn trả đầy đủ OCR theo thứ tự; không chép OCR thành một visual_event giả. Một frame như vậy hợp lệ nếu có OCR bắt buộc.
+- Mỗi lần OCR xuất hiện là một phần tử riêng, kể cả hai bong bóng có text giống nhau. Phân loại dialogue, inner_thought, narration, system, sound_effect và irrelevant đúng nguồn."#;
 
 const VALID_OCR_KINDS: &[&str] = &[
     "dialogue",
@@ -57,7 +64,6 @@ fn normalize_ocr_kind(raw: &str) -> &str {
 pub fn is_known_non_vision_model(model: &str) -> bool {
     let m = model.to_lowercase();
     m.starts_with("deepseek")
-        || m == "gpt-5.6"
         || m.starts_with("gpt-3.5")
         || m.starts_with("o1-mini")
         || m.starts_with("o1-preview")
@@ -245,7 +251,7 @@ impl SceneAnalyst {
         anyhow::ensure!(images.len() == frames.len(),
             "Vision chỉ đọc được {}/{} ảnh nguồn; dừng để tránh ghép sai thứ tự ảnh", images.len(), frames.len());
         Ok(vec![
-            ChatMessage::system(ANALYST_SYSTEM_PROMPT),
+            ChatMessage::system(format!("{}\n{}", ANALYST_SYSTEM_PROMPT, ANALYST_POLICY)),
             ChatMessage::user_multimodal(user_text, images),
         ])
     }
@@ -408,33 +414,16 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
         }
     }
 
-    let mut visual_event = scrub_foreign_script(&str_field(&["visual_event", "visual"]));
+    let visual_event = scrub_foreign_script(&str_field(&["visual_event", "visual"]));
     let location = scrub_foreign_script(&str_field(&["location", "scene"]));
     let emotion = scrub_foreign_script(&str_field(&["emotion"]));
 
-    if visual_event.is_empty() && raw.is_object() {
-        if !location.is_empty() {
-            visual_event = format!("Khung cảnh tại {location}");
-        } else if !emotion.is_empty() {
-            visual_event = format!("Bầu không khí {emotion}");
-        } else if !characters_visible.is_empty() {
-            visual_event = format!("Sự xuất hiện của {}", characters_visible.join(", "));
-        } else {
-            let ocr_summary: Vec<String> = ocr_typed
-                .iter()
-                .filter(|o| !o.preferred_text().is_empty() && !has_foreign_script(o.preferred_text()))
-                .map(|o| o.preferred_text().to_string())
-                .collect();
-            if !ocr_summary.is_empty() {
-                visual_event = format!("Diễn biến: {}", ocr_summary.join("; "));
-            } else {
-                // Composition alone cannot establish an event or a usable frame.
-                visual_event.clear();
-            }
-        }
-    }
+    // Keep location, emotion and character observations in their own fields.
+    // They do not prove an action happened; OCR-only panels have no visual event.
 
-    let extraction_failed = raw.is_null() || visual_event.is_empty();
+    let extraction_failed = raw.is_null() || (visual_event.is_empty()
+        && !ocr_typed.iter().any(|o| o.is_must_include()
+            && !o.preferred_text().trim().is_empty()));
 
     FrameEvidence {
         frame_index: fallback_index,
@@ -537,7 +526,8 @@ mod tests {
         assert!(is_known_non_vision_model("deepseek-flash"));
         assert!(is_known_non_vision_model("deepseek-chat"));
         assert!(is_known_non_vision_model("deepseek-reasoner"));
-        assert!(is_known_non_vision_model("gpt-5.6"));
+        assert!(!is_known_non_vision_model("gpt-5.6"));
+        assert!(!is_known_non_vision_model("gpt-5.6-reasoner"));
         assert!(is_known_non_vision_model("gpt-3.5-turbo"));
         assert!(is_known_non_vision_model("o1-mini"));
         assert!(!is_known_non_vision_model("gemini-3.8-flash"));

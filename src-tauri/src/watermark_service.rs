@@ -158,9 +158,16 @@ impl WatermarkService {
         for (_global_idx, path) in batch {
             let p_clone = path.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                let boxes = Self::detect_watermarks_offline(&p_clone);
-                if !boxes.is_empty() {
-                    let _ = Self::remove_watermarks_from_file(&p_clone, &boxes);
+                let mut passes = 0;
+                while passes < 3 {
+                    let boxes = Self::detect_watermarks_offline(&p_clone);
+                    if boxes.is_empty() {
+                        break;
+                    }
+                    if Self::remove_watermarks_from_file(&p_clone, &boxes).is_err() {
+                        break;
+                    }
+                    passes += 1;
                 }
             })
             .await;
@@ -300,8 +307,6 @@ impl WatermarkService {
 
         // Ngưỡng: hàng "có nhiều cạnh" = edge > 8% số sample (text có rất nhiều chuyển đổi sáng/tối)
         let edge_thresh = (samples_per_row as f32 * 0.08).max(3.0) as u32;
-        // Ngưỡng ad-color: hàng có ít nhất 1 pixel ad-color (tín hiệu phụ)
-        let ad_color_thresh = 1u32;
 
         // Tìm dải Y liên tục có edge density cao
         // Cho phép gap lên đến 12px (khoảng cách giữa các dòng chữ quảng cáo)
@@ -314,39 +319,42 @@ impl WatermarkService {
             gap_budget: i32,
         }
 
-        let max_gap = 12;
+        // Nhóm các hàng có chứa pixel màu quảng cáo đặc trưng (đỏ YouTube, cam TruyenQQ)
+        // Khoảng cách tối đa giữa các dòng chữ quảng cáo là 10px
+        let max_gap = 10;
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut cur: Option<Candidate> = None;
 
         for y in 0..h as usize {
-            let is_high_edge = row_edge[y] >= edge_thresh;
-            let has_ad_color = row_ad_color[y] >= ad_color_thresh;
+            let has_ad_color = row_ad_color[y] >= 1;
 
             match cur.as_mut() {
                 Some(c) => {
-                    if is_high_edge || has_ad_color {
+                    if has_ad_color {
                         c.y_end = y + 1;
                         c.total_edge += row_edge[y] as usize;
                         c.total_ad_color += row_ad_color[y] as usize;
-                        if is_high_edge { c.high_edge_rows += 1; }
-                        c.gap_budget = max_gap; // reset gap
+                        if row_edge[y] >= edge_thresh { c.high_edge_rows += 1; }
+                        c.gap_budget = max_gap;
                     } else {
                         c.gap_budget -= 1;
                         if c.gap_budget < 0 {
                             candidates.push(cur.take().unwrap());
                         } else {
                             c.y_end = y + 1;
+                            c.total_edge += row_edge[y] as usize;
+                            if row_edge[y] >= edge_thresh { c.high_edge_rows += 1; }
                         }
                     }
                 }
                 None => {
-                    if is_high_edge {
+                    if has_ad_color {
                         cur = Some(Candidate {
                             y_start: y,
                             y_end: y + 1,
                             total_edge: row_edge[y] as usize,
                             total_ad_color: row_ad_color[y] as usize,
-                            high_edge_rows: 1,
+                            high_edge_rows: if row_edge[y] >= edge_thresh { 1 } else { 0 },
                             gap_budget: max_gap,
                         });
                     }
@@ -361,33 +369,35 @@ impl WatermarkService {
 
         for c in &candidates {
             let span = c.y_end.saturating_sub(c.y_start);
-            // Dải chữ quảng cáo nhóm dịch thường từ 35px đến 280px
-            if span < 35 || span > 280 {
+            // Dải chữ quảng cáo nhóm dịch thường từ 25px đến 300px
+            if span < 25 || span > 300 {
                 continue;
             }
-            // Số hàng có edge cao phải chiếm ít nhất 30% chiều cao dải
-            if c.high_edge_rows < 12 || (c.high_edge_rows as f32 / span as f32) < 0.30 {
+            // Phải có ít nhất 6 hàng edge cao
+            if c.high_edge_rows < 6 {
                 continue;
             }
 
             let avg_edge = c.total_edge as f32 / span as f32;
-            if avg_edge < 4.0 {
+            let ad_color_density = c.total_ad_color as f32 / span as f32;
+
+            // Chữ quảng cáo viền đen/trắng tạo ra mật độ chuyển đổi cạnh rất cao (avg_edge >= 30)
+            if avg_edge < 30.0 {
                 continue;
             }
 
-            // Khối quảng cáo nhóm dịch (Mộng Tiên Giới, TruyenQQ, NetTruyen...)
-            // luôn có mật độ pixel màu quảng cáo đặc trưng (đỏ YouTube / viền cam TruyenQQ)
-            // Ngưỡng >= 12 pixel đảm bảo không bị lẫn với chi tiết lửa/máu nhỏ trong tranh
-            if c.total_ad_color < 12 {
+            // Mật độ màu quảng cáo đặc trưng (đỏ YouTube, cam TruyenQQ) phải tập trung đậm đặc
+            // (tránh nhận nhầm váy đỏ, lửa, máu của nhân vật manga có density < 5 px/row)
+            if c.total_ad_color < 300 || ad_color_density < 6.0 {
                 continue;
             }
 
             // Mở rộng biên Y để phủ hết dòng chữ phụ xung quanh
-            let pad_y = 10usize;
+            let pad_y = 12usize;
             let safe_y0 = c.y_start.saturating_sub(pad_y);
             let safe_y1 = (c.y_end + pad_y).min(h as usize);
 
-            // Xác nhận: quét biên X trong dải → text phải trải rộng >45% width
+            // Xác nhận: quét biên X trong dải → text phải trải rộng >40% width
             let mut min_edge_x = w;
             let mut max_edge_x = 0u32;
 
@@ -406,8 +416,9 @@ impl WatermarkService {
                 }
             }
 
-            // Banner phải trải rộng ít nhất 45% width
-            if max_edge_x <= min_edge_x || (max_edge_x - min_edge_x) < (w * 45 / 100) {
+            // Banner phải trải rộng ít nhất 40% width
+            let width_spread = max_edge_x.saturating_sub(min_edge_x);
+            if max_edge_x <= min_edge_x || width_spread < (w * 40 / 100) {
                 continue;
             }
 

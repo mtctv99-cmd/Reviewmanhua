@@ -1870,6 +1870,10 @@ export function CropModal({
         if (refreshed.data && refreshed.data.downloaded_files) {
           setSession(refreshed.data);
           SessionManager.saveSession(refreshed.data);
+          const h = refreshed.data.stitched_height || 0;
+          if (Array.isArray(refreshed.data.crop_draft?.cuts)) {
+            setCuts(normalizeCuts(refreshed.data.crop_draft.cuts, h));
+          }
         }
       } catch (err) {
         console.warn("Tải lại session sau xóa watermark thất bại:", err);
@@ -2851,7 +2855,7 @@ export function CropModal({
                         const isVisible = imgBottom >= scrollViewport.top && imgTop <= scrollViewport.bottom;
                         return (
                           <CropPreviewImage
-                            key={`${file.index}-${file.name}`}
+                            key={`${file.index}-${file.name}-${cacheBustKey}`}
                             assetUrl={file.asset_url}
                             name={file.name}
                             index={file.index}

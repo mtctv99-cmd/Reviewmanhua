@@ -13,28 +13,22 @@ fn test_detect_mid_page_ad_banner() {
 }
 
 #[test]
-fn test_remove_fullwidth_banner_crop_exclude() {
+fn test_remove_fullwidth_banner_inpaint_preserves_dimensions() {
     let test_file = Path::new("C:/Users/MaiThanhChu/Desktop/MK_Studio_v2/target/inspect_0007_banner.png");
     if !test_file.exists() {
         return;
     }
-    let tmp = std::env::temp_dir().join("mk_test_0007_banner_final.png");
+    let tmp = std::env::temp_dir().join("mk_test_0007_banner_inpaint.png");
     std::fs::copy(test_file, &tmp).unwrap();
 
-    let mut passes = 0;
-    while passes < 3 {
-        let boxes = WatermarkService::detect_watermarks_offline(&tmp);
-        if boxes.is_empty() {
-            break;
-        }
-        let _ = WatermarkService::remove_watermarks_from_file(&tmp, &boxes);
-        passes += 1;
-    }
-
+    let boxes = WatermarkService::detect_watermarks_offline(&tmp);
     let orig_size = image::image_dimensions(test_file).unwrap();
+    let res = WatermarkService::remove_watermarks_from_file(&tmp, &boxes);
+    assert!(res.is_ok(), "Xóa watermark inpaint phải thành công");
+
     let new_size = image::image_dimensions(&tmp).unwrap();
-    println!("0007 banner cleaned in {} passes: before {:?}, after {:?}", passes, orig_size, new_size);
-    assert!(new_size.1 < orig_size.1, "Chiều cao phải giảm sau khi cắt bỏ banner");
+    println!("0007 banner inpaint: before {:?}, after {:?}", orig_size, new_size);
+    assert_eq!(new_size, orig_size, "Kích thước ảnh phải được giữ nguyên tuyệt đối, không cắt xén chiều cao");
 
     let _ = std::fs::remove_file(&tmp);
 }

@@ -508,9 +508,8 @@ impl WatermarkService {
         edge_ratio >= 0.12 && edge_ratio <= 0.45
     }
 
-    /// Xóa watermark trên 1 file ảnh theo danh sách bounding box:
-    /// - Dải full-width ở đầu/cuối/giữa: CẮT BỎ DẢI (crop-exclude) và ghép lại, sạch 100% không để lại vết nhòe.
-    /// - Logo nhỏ ở góc / vùng cục bộ: Dùng thuật toán Delogo/Telea nội suy.
+    /// Xóa watermark trên 1 file ảnh theo danh sách bounding box bằng Delogo/Telea inpaint.
+    /// Không thay đổi kích thước ảnh — chỉ xóa nội dung chữ/logo tại chỗ.
     pub fn remove_watermarks_from_file(
         image_path: &Path,
         boxes: &[[u32; 4]], // danh sách [ymin, xmin, ymax, xmax] 0..1000
@@ -521,10 +520,6 @@ impl WatermarkService {
 
         let mut img = image::open(image_path)?;
         let (width, height) = img.dimensions();
-
-        // Tách các box full-width (dải ngang) và box cục bộ
-        let mut full_width_cuts: Vec<(u32, u32)> = Vec::new(); // (y0, y1) in pixels
-        let mut local_boxes: Vec<[u32; 4]> = Vec::new();
 
         for b in boxes {
             let ymin = b[0];
@@ -541,71 +536,13 @@ impl WatermarkService {
                 continue;
             }
 
-            // Nếu chiếm >= 90% bề ngang: coi là dải ngang cần cắt bỏ (crop-exclude)
-            if (x1 - x0) >= (width * 9 / 10) {
-                full_width_cuts.push((y0, y1));
-            } else {
-                local_boxes.push([y0, x0, y1, x1]);
-            }
-        }
-
-        // 1. Xử lý các logo cục bộ trước
-        for b in &local_boxes {
-            let (y0, x0, y1, x1) = (b[0], b[1], b[2], b[3]);
             let pad = 6u32;
             let rect_x0 = x0.saturating_sub(pad);
             let rect_y0 = y0.saturating_sub(pad);
             let rect_x1 = (x1 + pad).min(width);
             let rect_y1 = (y1 + pad).min(height);
+
             Self::delogo_region(&mut img, rect_x0, rect_y0, rect_x1, rect_y1);
-        }
-
-        // 2. Nếu có dải full-width cần cắt bỏ: ghép các đoạn hợp lệ lại
-        if !full_width_cuts.is_empty() {
-            // Sắp xếp và hợp nhất các khoảng y cần loại bỏ
-            full_width_cuts.sort_by_key(|&(y0, _)| y0);
-            let mut merged_cuts: Vec<(u32, u32)> = Vec::new();
-            for (y0, y1) in full_width_cuts {
-                if let Some(last) = merged_cuts.last_mut() {
-                    if y0 <= last.1 + 10 {
-                        last.1 = last.1.max(y1);
-                        continue;
-                    }
-                }
-                merged_cuts.push((y0, y1));
-            }
-
-            // Thu thập các dải giữ lại (segments to keep)
-            let mut keep_ranges: Vec<(u32, u32)> = Vec::new();
-            let mut cur_y = 0u32;
-            for (cut_y0, cut_y1) in &merged_cuts {
-                if *cut_y0 > cur_y + 10 {
-                    keep_ranges.push((cur_y, *cut_y0));
-                }
-                cur_y = (*cut_y1).min(height);
-            }
-            if cur_y + 10 < height {
-                keep_ranges.push((cur_y, height));
-            }
-
-            // Nếu còn ít nhất 1 dải hợp lệ và tổng chiều cao > 50px
-            let new_height: u32 = keep_ranges.iter().map(|(y0, y1)| y1 - y0).sum();
-            if new_height >= 50 && new_height < height {
-                let mut new_img = image::RgbaImage::new(width, new_height);
-                let mut dst_y = 0u32;
-                for (y0, y1) in &keep_ranges {
-                    let seg_h = y1 - y0;
-                    let sub = img.crop_imm(0, *y0, width, seg_h);
-                    image::imageops::replace(&mut new_img, &sub, 0, dst_y as i64);
-                    dst_y += seg_h;
-                }
-                DynamicImage::ImageRgba8(new_img).save(image_path)?;
-                log::info!(
-                    "remove_watermarks_from_file: excluded full-width cuts {:?}, height {} -> {}",
-                    merged_cuts, height, new_height
-                );
-                return Ok(());
-            }
         }
 
         img.save(image_path)?;

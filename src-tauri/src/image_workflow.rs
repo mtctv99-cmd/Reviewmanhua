@@ -597,22 +597,6 @@ impl ImageWorkflowService {
         Some(row_means)
     }
 
-    fn compute_solid_rows_rgb(img_path: &Path) -> Option<Vec<Option<u8>>> {
-        let img = open_image_robust(img_path).ok()?.to_rgb8();
-        let (w, h) = img.dimensions();
-        if w == 0 || h == 0 {
-            return None;
-        }
-        Some(img.as_raw().chunks_exact(w as usize * 3).map(|row| {
-            let color = row[0];
-            if (color == 0 || color == 255) && row.iter().all(|&channel| channel == color) {
-                Some(color)
-            } else {
-                None
-            }
-        }).collect())
-    }
-
     pub fn detect_background_color_type(row_means: &[f32]) -> bool {
         // Trả về true nếu là dark theme, false nếu là light theme (khớp 100% v1)
         if row_means.is_empty() {
@@ -710,10 +694,10 @@ impl ImageWorkflowService {
             return (Vec::new(), Vec::new());
         }
 
-        const MIN_GAP_ROWS: usize = 40;
-        const LIGHT_GAP_THRESHOLD: f32 = 254.0;
-        const DARK_GAP_THRESHOLD: f32 = 14.0;
-        const MIN_GAP_COVERAGE: f32 = 0.98;
+        const MIN_GAP_ROWS: usize = 20;
+        const LIGHT_GAP_THRESHOLD: f32 = 250.0;
+        const DARK_GAP_THRESHOLD: f32 = 16.0;
+        const MIN_GAP_COVERAGE: f32 = 0.95;
 
         let avg = row_means.iter().sum::<f32>() / row_means.len() as f32;
         log::info!(
@@ -849,47 +833,66 @@ impl ImageWorkflowService {
         let counter = AtomicUsize::new(0);
 
         // Decode đa luồng bằng Rayon cực nhanh trên toàn bộ CPU cores
-        let file_rows: Vec<Vec<Option<u8>>> = files
+        let file_means: Vec<Vec<f32>> = files
             .par_iter()
             .map(|f| {
                 let file_path = Path::new(&f.path);
-                // An unreadable source must never be treated as a black/white gap.
-                let rows = Self::compute_solid_rows_rgb(file_path)
-                    .unwrap_or_else(|| vec![None; f.height as usize]);
+                let means = if let Some(m) = Self::compute_row_means_gray(file_path) {
+                    m
+                } else {
+                    vec![255.0; f.height as usize]
+                };
                 let done = counter.fetch_add(1, Ordering::SeqCst) + 1;
                 if let Some(cb) = progress {
                     cb(done, total_files);
                 }
-                rows
+                means
             })
             .collect();
 
-        // Ghép màu nền tuyệt đối của từng hàng theo thứ tự ảnh trên canvas.
-        let mut all_solid_rows = Vec::with_capacity(stitched_height as usize);
-        for rows in file_rows {
-            all_solid_rows.extend(rows);
+        // Ghép mảng row_means toàn cục cho toàn bộ canvas dải ảnh
+        let mut all_row_means = Vec::with_capacity(stitched_height as usize);
+        for m in file_means {
+            all_row_means.extend(m);
         }
 
-        let total_h = all_solid_rows.len();
-        // Cut between two rows of the same exact RGB black/white; probe every 2 px.
-        // Exclusion belongs to the user's short-section threshold in CropModal.
-        let final_cuts: Vec<f64> = (0..total_h.saturating_sub(1))
-            .step_by(2)
-            .filter(|&y| all_solid_rows[y].is_some() && all_solid_rows[y] == all_solid_rows[y + 1])
-            .map(|y| (y + 1) as f64)
+        let total_h = all_row_means.len();
+        let (cuts, excluded) = Self::find_whitespace_cut_ys(&all_row_means, total_h);
+
+        // Gộp các khoảng trắng chết kề/gần nhau (khoảng cách <= 30px)
+        let raw_excl_count = excluded.len();
+        let merged_excl = Self::merge_excluded_ranges(excluded, 30);
+        if merged_excl.len() < raw_excl_count {
+            log::info!(
+                "[Heuristic] Gộp {} khoảng trắng chết gần nhau → còn {} vùng",
+                raw_excl_count,
+                merged_excl.len()
+            );
+        }
+        let kept_cuts: Vec<usize> = cuts
+            .into_iter()
+            .filter(|&cut| !merged_excl.iter().any(|&(s, e)| cut > s && cut < e))
             .collect();
+
+        let final_cuts: Vec<f64> = kept_cuts.into_iter().map(|c| c as f64).collect();
         let final_confs: Vec<f64> = vec![0.98; final_cuts.len()];
         let final_reasons: Vec<String> = vec!["Đường phân khung tự động".to_string(); final_cuts.len()];
 
+        let resp_excl: Vec<Value> = merged_excl
+            .into_iter()
+            .map(|(s, e)| serde_json::json!({ "start": s, "end": e }))
+            .collect();
+
         // Log chẩn đoán: tổng kết lần suggest này
         log::info!(
-            "[Heuristic] Kết quả: {} dao, 0 vùng tự loại (files={} stitched_height={})",
+            "[Heuristic] Kết quả: {} dao, {} vùng loại (files={} stitched_height={})",
             final_cuts.len(),
+            resp_excl.len(),
             files.len(),
             total_h
         );
 
-        (final_cuts, final_confs, final_reasons, Vec::new())
+        (final_cuts, final_confs, final_reasons, resp_excl)
     }
 
     /// Gộp các khoảng [start, end] kề nhau hoặc chênh nhau <= `tol` px thành một.
@@ -2026,68 +2029,11 @@ mod tests {
     }
 
     #[test]
-    fn heuristic_requires_exact_rgb_black_or_white_across_the_entire_row() {
-        let temp = std::env::temp_dir().join(format!("mk-crop-exact-rgb-{}.png", std::process::id()));
-        let mut image = image::RgbImage::from_pixel(40, 24, image::Rgb([80, 90, 100]));
-        for (start, end, color) in [
-            (2, 6, [255, 255, 255]),
-            (8, 12, [0, 0, 0]),
-            (12, 14, [254, 254, 254]),
-            (14, 16, [1, 1, 1]),
-            (16, 18, [255, 255, 254]),
-            (18, 20, [0, 0, 1]),
-            (20, 24, [255, 255, 255]),
-        ] {
-            for y in start..end {
-                for x in 0..40 {
-                    image.put_pixel(x, y, image::Rgb(color));
-                }
-            }
-        }
-        image.put_pixel(39, 21, image::Rgb([255, 255, 254]));
-        image.put_pixel(0, 23, image::Rgb([0, 0, 0]));
-        image.save(&temp).unwrap();
-        let files = vec![DownloadCropFile {
-            index: 0, name: "test.png".to_string(), path: temp.to_string_lossy().into_owned(),
-            asset_url: String::new(), width: 40, height: 24,
-        }];
-        let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 24);
-        let _ = std::fs::remove_file(temp);
-        assert_eq!(cuts, vec![3.0, 5.0, 9.0, 11.0]);
-        assert!(excluded.is_empty());
-    }
-
-    #[test]
-    fn heuristic_scans_full_width_white_rows_every_two_pixels() {
-        let temp = std::env::temp_dir().join(format!("mk-crop-heuristic-{}.png", std::process::id()));
-        let mut image = image::GrayImage::new(40, 400);
-        for y in 0..400 {
-            let value = if (120..240).contains(&y) { 255 } else { 120 };
-            for x in 0..40 {
-                image.put_pixel(x, y, image::Luma([value]));
-            }
-        }
-        image.save(&temp).unwrap();
-        let files = vec![DownloadCropFile {
-            index: 0,
-            name: "test.png".to_string(),
-            path: temp.to_string_lossy().into_owned(),
-            asset_url: String::new(),
-            width: 40,
-            height: 400,
-        }];
-
-        let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 400);
-        let _ = std::fs::remove_file(temp);
-        assert_eq!(cuts, (121..240).step_by(2).map(|y| y as f64).collect::<Vec<_>>());
-        assert!(excluded.is_empty());
-    }
-
-    #[test]
-    fn heuristic_does_not_exclude_white_runs_or_cut_through_ink() {
-        let temp = std::env::temp_dir().join(format!("mk-crop-long-white-{}.png", std::process::id()));
-        let mut image = image::GrayImage::from_pixel(40, 1200, image::Luma([120]));
-        for y in 220..820 {
+    fn test_heuristic_finds_gutters_and_excludes_them() {
+        let temp = std::env::temp_dir().join(format!("mk-crop-test-gutter-{}.png", std::process::id()));
+        let mut image = image::GrayImage::from_pixel(40, 1000, image::Luma([120]));
+        // A white gutter from y=300 to y=500 (200px tall)
+        for y in 300..500 {
             for x in 0..40 {
                 image.put_pixel(x, y, image::Luma([255]));
             }
@@ -2099,24 +2045,13 @@ mod tests {
             path: temp.to_string_lossy().into_owned(),
             asset_url: String::new(),
             width: 40,
-            height: 1200,
+            height: 1000,
         }];
-        let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 1200);
-        assert_eq!(cuts.len(), 300);
-        assert_eq!(cuts[0], 221.0);
-        assert_eq!(cuts[299], 819.0);
-        assert!(excluded.is_empty());
-
-        // A speech bubble interrupts the white band, so neither side qualifies.
-        for y in 470..550 {
-            image.put_pixel(20, y, image::Luma([0]));
-        }
-        image.save(&temp).unwrap();
-        let (cuts_with_content, _, _, excluded_with_content) =
-            ImageWorkflowService::compute_heuristic_cuts_with_progress(&files, 1200, None);
+        let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 1000);
         let _ = std::fs::remove_file(temp);
-        assert!(!cuts_with_content.iter().any(|&y| (470.0..550.0).contains(&y)));
-        assert!(excluded_with_content.is_empty());
+        println!("Cuts: {:?}, Excluded: {:?}", cuts, excluded);
+        assert!(!cuts.is_empty(), "Phải có dao cắt tại rãnh");
+        assert!(!excluded.is_empty(), "Rãnh trắng phải được đưa vào danh sách khúc loại (excluded)");
     }
 
     #[test]

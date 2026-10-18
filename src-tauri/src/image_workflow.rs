@@ -460,6 +460,28 @@ impl ImageWorkflowService {
                     if matches!(data.status.as_str(), "cropping" | "finalizing" | "downloading") {
                         data.status = "idle".to_string();
                     }
+
+                    // Tự động đồng bộ lại kích thước thật trên disk nếu ảnh bị thay đổi/khôi phục
+                    if !data.downloaded_files.is_empty() {
+                        let mut total_h = 0u32;
+                        let mut max_w = 0u32;
+                        for f in &mut data.downloaded_files {
+                            let p = Path::new(&f.path);
+                            if p.exists() {
+                                if let Ok((w, h)) = probe_image_dimensions_robust(p) {
+                                    f.width = w;
+                                    f.height = h;
+                                }
+                            }
+                            max_w = max_w.max(f.width);
+                            total_h += f.height;
+                        }
+                        if total_h > 0 {
+                            data.stitched_width = max_w;
+                            data.stitched_height = total_h;
+                        }
+                    }
+
                     return Some(data);
                 }
             }

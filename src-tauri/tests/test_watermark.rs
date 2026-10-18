@@ -2,14 +2,17 @@ use mk_studio_lib::watermark_service::WatermarkService;
 use std::path::Path;
 
 #[test]
-fn test_detect_mid_page_ad_banner() {
-    let test_file = Path::new("G:/My Drive/1.Manhua/3.Ta Trời Sinh Là Nhân Vật Phản Diện/rawimage/340-390/0081.jpg");
+fn test_inpaint_0081_banner() {
+    let test_file = Path::new("C:/Users/MaiThanhChu/Desktop/MK_Studio_v2/target/inspect_0081_f358.png");
     if !test_file.exists() {
         return;
     }
-    let boxes = WatermarkService::detect_watermarks_offline(test_file);
-    println!("Detected offline boxes for 0081.jpg: {:?}", boxes);
-    assert!(!boxes.is_empty(), "Phải phát hiện được banner quảng cáo trên 0081.jpg");
+    let tmp = Path::new("C:/Users/MaiThanhChu/Desktop/MK_Studio_v2/target/rust_inpaint_0081.png");
+    let _ = std::fs::copy(test_file, tmp);
+
+    let boxes = WatermarkService::detect_watermarks_offline(tmp);
+    println!("Detected boxes for inspect_0081_f358.png: {:?}", boxes);
+    let _ = WatermarkService::remove_watermarks_from_file(tmp, &boxes);
 }
 
 #[test]

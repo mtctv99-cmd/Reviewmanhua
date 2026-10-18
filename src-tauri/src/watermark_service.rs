@@ -549,6 +549,63 @@ impl WatermarkService {
         const BAND: u8 = 1;
         const INSIDE: u8 = 2;
 
+        // 1. Nhận diện các pixel nét chữ/logo (Text stroke mask) trong ROI:
+        // Chữ quảng cáo có màu đỏ, cam, trắng, hoặc viền đen bao quanh chữ.
+        // Chỉ inpaint các pixel nét chữ, giữ nguyên 100% nền tranh, họa tiết áo nhân vật.
+        let mut is_text = vec![vec![false; roi_w]; roi_h];
+        let mut core_text = vec![vec![false; roi_w]; roi_h];
+        let mut text_count = 0usize;
+
+        for ry in 0..roi_h {
+            for rx in 0..roi_w {
+                let px = img.get_pixel(x0 + rx as u32, y0 + ry as u32);
+                let (r, g, b) = (px[0] as i32, px[1] as i32, px[2] as i32);
+
+                let is_white = r > 200 && g > 200 && b > 200;
+                let is_red = r > 160 && g < 75 && b < 75;
+                let is_orange = r > 180 && g > 75 && g < 175 && b < 65;
+                let is_yellow = r > 190 && g > 180 && b < 80;
+
+                if is_white || is_red || is_orange || is_yellow {
+                    core_text[ry][rx] = true;
+                    is_text[ry][rx] = true;
+                    text_count += 1;
+                }
+            }
+        }
+
+        // Bổ sung viền đen (black stroke < 55) bao quanh các chữ
+        let total_pixels = roi_w * roi_h;
+        let use_text_mask = text_count > 50 && text_count < (total_pixels * 90 / 100);
+
+        if use_text_mask {
+            for ry in 0..roi_h {
+                for rx in 0..roi_w {
+                    let px = img.get_pixel(x0 + rx as u32, y0 + ry as u32);
+                    let is_black = px[0] < 55 && px[1] < 55 && px[2] < 55;
+                    if is_black {
+                        let mut near_core = false;
+                        for dy in -2..=2 {
+                            for dx in -2..=2 {
+                                let ny = ry as i32 + dy;
+                                let nx = rx as i32 + dx;
+                                if ny >= 0 && ny < roi_h as i32 && nx >= 0 && nx < roi_w as i32 {
+                                    if core_text[ny as usize][nx as usize] {
+                                        near_core = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if near_core { break; }
+                        }
+                        if near_core {
+                            is_text[ry][rx] = true;
+                        }
+                    }
+                }
+            }
+        }
+
         let mut flags = vec![vec![INSIDE; roi_w]; roi_h];
         let mut dist = vec![vec![f32::INFINITY; roi_w]; roi_h];
 
@@ -562,7 +619,7 @@ impl WatermarkService {
         impl Eq for HeapItem {}
         impl PartialOrd for HeapItem {
             fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-                other.d.partial_cmp(&self.d)
+                other.d.partial_cmp(&self.d).or(Some(Ordering::Equal))
             }
         }
         impl Ord for HeapItem {
@@ -573,13 +630,48 @@ impl WatermarkService {
 
         let mut heap = BinaryHeap::new();
 
-        for ry in 0..roi_h {
-            for rx in 0..roi_w {
-                let is_edge = rx == 0 || ry == 0 || rx == roi_w - 1 || ry == roi_h - 1;
-                if is_edge {
-                    flags[ry][rx] = BAND;
-                    dist[ry][rx] = 0.0;
-                    heap.push(HeapItem { d: 0.0, x: rx, y: ry });
+        if use_text_mask {
+            // Chỉ inpaint các pixel nét chữ, các pixel nền xung quanh là KNOWN
+            for ry in 0..roi_h {
+                for rx in 0..roi_w {
+                    if !is_text[ry][rx] {
+                        flags[ry][rx] = KNOWN;
+                        dist[ry][rx] = 0.0;
+                    }
+                }
+            }
+
+            for ry in 0..roi_h {
+                for rx in 0..roi_w {
+                    if flags[ry][rx] == KNOWN {
+                        let mut touches_inside = false;
+                        for &(dx, dy) in &[(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                            let ny = ry as i32 + dy;
+                            let nx = rx as i32 + dx;
+                            if ny >= 0 && ny < roi_h as i32 && nx >= 0 && nx < roi_w as i32 {
+                                if flags[ny as usize][nx as usize] == INSIDE {
+                                    touches_inside = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if touches_inside {
+                            flags[ry][rx] = BAND;
+                            heap.push(HeapItem { d: 0.0, x: rx, y: ry });
+                        }
+                    }
+                }
+            }
+        } else {
+            // Không nhận diện được mask chữ riêng -> lan truyền từ 4 viền chữ nhật
+            for ry in 0..roi_h {
+                for rx in 0..roi_w {
+                    let is_edge = rx == 0 || ry == 0 || rx == roi_w - 1 || ry == roi_h - 1;
+                    if is_edge {
+                        flags[ry][rx] = BAND;
+                        dist[ry][rx] = 0.0;
+                        heap.push(HeapItem { d: 0.0, x: rx, y: ry });
+                    }
                 }
             }
         }
@@ -600,15 +692,40 @@ impl WatermarkService {
             let mut sum_b = 0.0f32;
             let mut sum_w = 0.0f32;
 
-            let mut grad_x = 0.0f32;
-            let mut grad_y = 0.0f32;
+            // Tính gradient an toàn, phòng chống triệt để NaN do Infinity
+            let grad_x = if rx > 0 && rx + 1 < roi_w {
+                let d_next = dist[ry][rx + 1];
+                let d_prev = dist[ry][rx - 1];
+                if d_next.is_finite() && d_prev.is_finite() {
+                    (d_next - d_prev) * 0.5
+                } else if d_next.is_finite() {
+                    d_next - current_d
+                } else if d_prev.is_finite() {
+                    current_d - d_prev
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
 
-            if rx > 0 && rx + 1 < roi_w {
-                grad_x = (dist[ry][rx + 1] - dist[ry][rx - 1]) * 0.5;
-            }
-            if ry > 0 && ry + 1 < roi_h {
-                grad_y = (dist[ry + 1][rx] - dist[ry - 1][rx]) * 0.5;
-            }
+            let grad_y = if ry > 0 && ry + 1 < roi_h {
+                let d_next = dist[ry + 1][rx];
+                let d_prev = dist[ry - 1][rx];
+                if d_next.is_finite() && d_prev.is_finite() {
+                    (d_next - d_prev) * 0.5
+                } else if d_next.is_finite() {
+                    d_next - current_d
+                } else if d_prev.is_finite() {
+                    current_d - d_prev
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+
+            let grad_len = (grad_x * grad_x + grad_y * grad_y).sqrt();
 
             for dy in -radius..=radius {
                 for dx in -radius..=radius {
@@ -646,8 +763,13 @@ impl WatermarkService {
                             continue;
                         }
 
-                        let dir_dot = (rx_diff * grad_x + ry_diff * grad_y).abs() / dist_val;
-                        let weight = (dir_dot + 0.1) / (dist_sq * (1.0 + (dist_val - n_d).abs()));
+                        let dir_dot = if grad_len > 0.001 {
+                            (rx_diff * grad_x + ry_diff * grad_y).abs() / (dist_val * grad_len)
+                        } else {
+                            0.0
+                        };
+                        let diff_d = if n_d.is_finite() { (dist_val - n_d).abs() } else { 0.0 };
+                        let weight = (dir_dot + 0.1) / (dist_sq * (1.0 + diff_d));
 
                         sum_r += px[0] as f32 * weight;
                         sum_g += px[1] as f64 as f32 * weight;
@@ -675,9 +797,10 @@ impl WatermarkService {
                     let ury = n_ry as usize;
                     if flags[ury][urx] == INSIDE {
                         flags[ury][urx] = BAND;
-                        dist[ury][urx] = current_d + 1.0;
+                        let next_d = current_d + 1.0;
+                        dist[ury][urx] = next_d;
                         heap.push(HeapItem {
-                            d: current_d + 1.0,
+                            d: next_d,
                             x: urx,
                             y: ury,
                         });

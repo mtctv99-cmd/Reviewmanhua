@@ -348,9 +348,18 @@ impl WatermarkService {
         let mut results: Vec<[u32; 4]> = Vec::new();
 
         for c in &candidates {
-            let span = c.y_end.saturating_sub(c.y_start);
-            // Dải chữ quảng cáo nhóm dịch thường từ 25px đến 300px
-            if span < 25 || span > 300 {
+            // Cắt tỉa các hàng biên đầu/cuối có cạnh thấp (tránh ăn lan vào áo/quần màu đỏ của nhân vật)
+            let mut s = c.y_start;
+            let mut e = c.y_end;
+            while s < e && row_edge[s] < edge_thresh {
+                s += 1;
+            }
+            while e > s && row_edge[e - 1] < edge_thresh {
+                e -= 1;
+            }
+            let span = e.saturating_sub(s);
+            // Dải chữ quảng cáo nhóm dịch thường từ 25px đến 360px
+            if span < 25 || span > 360 {
                 continue;
             }
             // Phải có ít nhất 6 hàng edge cao
@@ -358,8 +367,10 @@ impl WatermarkService {
                 continue;
             }
 
-            let avg_edge = c.total_edge as f32 / span as f32;
-            let ad_color_density = c.total_ad_color as f32 / span as f32;
+            let total_edge: usize = row_edge[s..e].iter().map(|&v| v as usize).sum();
+            let total_ad_color: usize = row_ad_color[s..e].iter().map(|&v| v as usize).sum();
+            let avg_edge = total_edge as f32 / span as f32;
+            let ad_color_density = total_ad_color as f32 / span as f32;
 
             // Chữ quảng cáo viền đen/trắng tạo ra mật độ chuyển đổi cạnh rất cao (avg_edge >= 30)
             if avg_edge < 30.0 {
@@ -368,14 +379,14 @@ impl WatermarkService {
 
             // Mật độ màu quảng cáo đặc trưng (đỏ YouTube, cam TruyenQQ) phải tập trung đậm đặc
             // (tránh nhận nhầm váy đỏ, lửa, máu của nhân vật manga có density < 5 px/row)
-            if c.total_ad_color < 300 || ad_color_density < 6.0 {
+            if total_ad_color < 300 || ad_color_density < 6.0 {
                 continue;
             }
 
             // Mở rộng biên Y để phủ hết dòng chữ phụ xung quanh
             let pad_y = 12usize;
-            let safe_y0 = c.y_start.saturating_sub(pad_y);
-            let safe_y1 = (c.y_end + pad_y).min(h as usize);
+            let safe_y0 = s.saturating_sub(pad_y);
+            let safe_y1 = (e + pad_y).min(h as usize);
 
             // Xác nhận: quét biên X trong dải → text phải trải rộng >40% width
             let mut min_edge_x = w;

@@ -3,13 +3,13 @@ use std::path::Path;
 
 #[test]
 fn test_detect_mid_page_ad_banner() {
-    let test_file = Path::new("C:/Users/MaiThanhChu/.zcode/cli/image-cache/sess_955dbb89-40e6-4c99-bb52-92c059eaecbf/image-9cc8a36e2e1525e152f5775976b4e42f.png");
+    let test_file = Path::new("G:/My Drive/1.Manhua/3.Ta Trời Sinh Là Nhân Vật Phản Diện/rawimage/340-390/0081.jpg");
     if !test_file.exists() {
         return;
     }
     let boxes = WatermarkService::detect_watermarks_offline(test_file);
-    println!("Detected offline boxes for sample ad: {:?}", boxes);
-    // On 374x539 sample ad, verify the ad banner is detected
+    println!("Detected offline boxes for 0081.jpg: {:?}", boxes);
+    assert!(!boxes.is_empty(), "Phải phát hiện được banner quảng cáo trên 0081.jpg");
 }
 
 #[test]

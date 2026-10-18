@@ -1735,11 +1735,48 @@ async fn clean_watermarks_workflow_crop(
     match wm_service.process_and_clean_files(&files, Some(&state.event_hub)).await {
         Ok(()) => {
             println!("[MK STUDIO WATERMARK] ✅ Đã hoàn tất xóa watermark trên các file ảnh gốc!");
-            // Đánh dấu session đã được làm sạch watermark
+            // Đọc lại kích thước thực tế của từng file sau khi cắt bỏ watermark banner,
+            // cập nhật lại stitched_height và tính lại các đường cắt (heuristic cuts)
             let _ = state.image_service.update_session(&id, |s| {
-                // Đổi updated_at để frontend biết cần reload preview
+                let mut new_stitched_h = 0u32;
+                for f in &mut s.downloaded_files {
+                    if let Ok((w, h)) = image::image_dimensions(&f.path) {
+                        f.width = w;
+                        f.height = h;
+                    }
+                    new_stitched_h += f.height;
+                }
+                let old_stitched_h = s.stitched_height;
+                s.stitched_height = new_stitched_h;
+
+                log::info!(
+                    "[Watermark] Cập nhật lại kích thước session '{}': stitched_height {} -> {} px",
+                    s.session_id, old_stitched_h, new_stitched_h
+                );
+
+                // Tính toán lại các đường cắt (cuts) theo kích thước tranh mới
+                if new_stitched_h > 0 && !s.downloaded_files.is_empty() {
+                    let (new_cuts, new_excluded, _, _) = crate::image_workflow::ImageWorkflowService::compute_heuristic_cuts(
+                        &s.downloaded_files,
+                        new_stitched_h,
+                    );
+                    let mut draft = s.crop_draft.clone().unwrap_or_default();
+                    draft.cuts = new_cuts;
+                    draft.excluded_sections = new_excluded.into_iter().map(|v| v as usize).collect();
+                    s.crop_draft = Some(draft);
+                }
+
                 s.updated_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
             }).await;
+
+            // Báo cho frontend qua event hub để reload lại session data
+            state.event_hub.emit(
+                "crop:watermarks_cleaned",
+                serde_json::json!({
+                    "session_id": id,
+                    "cleaned_files_count": files.len(),
+                }),
+            );
 
             Json(ApiResponse::success(serde_json::json!({
                 "session_id": id,

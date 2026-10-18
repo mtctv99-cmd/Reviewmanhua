@@ -1864,11 +1864,21 @@ export function CropModal({
 
       setCleanWatermarkBusy(false);
       setWatermarkProgress(null);
+      // Tải lại dữ liệu session mới nhất từ backend (đã đo lại chiều cao & tính lại đường cắt)
+      try {
+        const refreshed = await fetchJson<ApiResponse<DownloadCropSession>>(`/workflows/download-crop/${sid}`);
+        if (refreshed.data && refreshed.data.downloaded_files) {
+          setSession(refreshed.data);
+          SessionManager.saveSession(refreshed.data);
+        }
+      } catch (err) {
+        console.warn("Tải lại session sau xóa watermark thất bại:", err);
+      }
       // Cập nhật key cache để load lại ảnh sạch trên màn hình preview
       setCacheBustKey(Date.now());
       // Tự động tắt option xóa khi lưu vì đã xóa sẵn trên file gốc rồi
       setAutoRemoveWatermark(false);
-      showToast.success(`Đã xóa sạch logo/watermark trên ${resp.data?.cleaned_files_count ?? 0} trang truyện!`);
+      showToast.success(`Đã xóa sạch logo/watermark và chia lại khung tranh trên ${resp.data?.cleaned_files_count ?? 0} trang truyện!`);
     } catch (reason) {
       setCleanWatermarkBusy(false);
       setWatermarkProgress(null);

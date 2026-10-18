@@ -498,7 +498,8 @@ impl WatermarkService {
         Ok(())
     }
 
-    /// Delogo vùng box: Tự động phát hiện nền đơn sắc quanh viền và nội suy màu mượt
+    /// Delogo vùng box: Áp dụng trực tiếp thuật toán Telea Inpainting (CV Telea FMM)
+    /// Xóa chữ/logo và nội suy làm mượt màu nền tự nhiên, không cắt bớt ảnh
     pub fn delogo_region(
         img: &mut DynamicImage,
         x0: u32,
@@ -509,70 +510,11 @@ impl WatermarkService {
         let (img_w, img_h) = img.dimensions();
         let w = x1.saturating_sub(x0);
         let h = y1.saturating_sub(y0);
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || x0 >= img_w || y0 >= img_h {
             return;
         }
 
-        let mut border_pixels: Vec<[u8; 3]> = Vec::new();
-        for x in x0..x1 {
-            if y0 > 0 {
-                let p = img.get_pixel(x, y0 - 1);
-                border_pixels.push([p[0], p[1], p[2]]);
-            }
-            if y1 < img_h {
-                let p = img.get_pixel(x, y1);
-                border_pixels.push([p[0], p[1], p[2]]);
-            }
-        }
-        for y in y0..y1 {
-            if x0 > 0 {
-                let p = img.get_pixel(x0 - 1, y);
-                border_pixels.push([p[0], p[1], p[2]]);
-            }
-            if x1 < img_w {
-                let p = img.get_pixel(x1, y);
-                border_pixels.push([p[0], p[1], p[2]]);
-            }
-        }
-
-        if border_pixels.is_empty() {
-            Self::inpaint_telea(img, x0, y0, x1, y1, 5);
-            return;
-        }
-
-        let mut sum_r = 0u64;
-        let mut sum_g = 0u64;
-        let mut sum_b = 0u64;
-        for p in &border_pixels {
-            sum_r += p[0] as u64;
-            sum_g += p[1] as u64;
-            sum_b += p[2] as u64;
-        }
-        let total = border_pixels.len() as u64;
-        let mean_r = (sum_r / total) as f32;
-        let mean_g = (sum_g / total) as f32;
-        let mean_b = (sum_b / total) as f32;
-
-        let mut var = 0.0f32;
-        for p in &border_pixels {
-            let dr = p[0] as f32 - mean_r;
-            let dg = p[1] as f32 - mean_g;
-            let db = p[2] as f32 - mean_b;
-            var += dr * dr + dg * dg + db * db;
-        }
-        var /= total as f32;
-
-        // Nếu độ biến thiên màu viền thấp (nền đơn sắc, lề truyện tranh, bóng thoại, mép trắng/đen)
-        if var < 150.0 {
-            let fill_color = Rgba([mean_r.round() as u8, mean_g.round() as u8, mean_b.round() as u8, 255]);
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    img.put_pixel(x, y, fill_color);
-                }
-            }
-        } else {
-            Self::inpaint_telea(img, x0, y0, x1, y1, 5);
-        }
+        Self::inpaint_telea(img, x0, y0, x1.min(img_w), y1.min(img_h), 5);
     }
 
     /// Thuật toán Telea Inpainting (Alexandru Telea, 2004 - Fast Marching Method)

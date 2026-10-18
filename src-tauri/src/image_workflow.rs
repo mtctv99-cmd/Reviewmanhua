@@ -871,45 +871,12 @@ impl ImageWorkflowService {
         }
 
         let total_h = all_solid_rows.len();
-        // Tìm các khoảng nền đồng màu liên tục (trắng hoặc đen) dài >= 4px.
-        // Đặt 1 dao cắt duy nhất ở chính giữa mỗi khoảng.
-        let mut raw_gaps: Vec<(usize, usize, u8)> = Vec::new(); // (start, end, color)
-        {
-            let mut gap_start: Option<(usize, u8)> = None;
-            for y in 0..total_h {
-                if let Some(color) = all_solid_rows[y] {
-                    match gap_start {
-                        Some((start, c)) if c == color => {} // tiếp tục dải cùng màu
-                        Some((start, c)) => {
-                            // Kết thúc dải cũ, bắt đầu dải mới
-                            if y - start >= 4 {
-                                raw_gaps.push((start, y, c));
-                            }
-                            gap_start = Some((y, color));
-                        }
-                        None => {
-                            gap_start = Some((y, color));
-                        }
-                    }
-                } else {
-                    if let Some((start, c)) = gap_start.take() {
-                        if y - start >= 4 {
-                            raw_gaps.push((start, y, c));
-                        }
-                    }
-                }
-            }
-            if let Some((start, c)) = gap_start {
-                if total_h - start >= 4 {
-                    raw_gaps.push((start, total_h, c));
-                }
-            }
-        }
-
-        // Đặt 1 dao cắt ở chính giữa mỗi khoảng nền đồng màu
-        let final_cuts: Vec<f64> = raw_gaps
-            .iter()
-            .map(|&(start, end, _)| (start + (end - start) / 2) as f64)
+        // Cut between two rows of the same exact RGB black/white; probe every 2 px.
+        // Exclusion belongs to the user's short-section threshold in CropModal.
+        let final_cuts: Vec<f64> = (0..total_h.saturating_sub(1))
+            .step_by(2)
+            .filter(|&y| all_solid_rows[y].is_some() && all_solid_rows[y] == all_solid_rows[y + 1])
+            .map(|y| (y + 1) as f64)
             .collect();
         let final_confs: Vec<f64> = vec![0.98; final_cuts.len()];
         let final_reasons: Vec<String> = vec!["Đường phân khung tự động".to_string(); final_cuts.len()];
@@ -2086,7 +2053,7 @@ mod tests {
         }];
         let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 24);
         let _ = std::fs::remove_file(temp);
-        assert_eq!(cuts, vec![4.0, 10.0]);
+        assert_eq!(cuts, vec![3.0, 5.0, 9.0, 11.0]);
         assert!(excluded.is_empty());
     }
 
@@ -2112,7 +2079,7 @@ mod tests {
 
         let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 400);
         let _ = std::fs::remove_file(temp);
-        assert_eq!(cuts, vec![180.0]);
+        assert_eq!(cuts, (121..240).step_by(2).map(|y| y as f64).collect::<Vec<_>>());
         assert!(excluded.is_empty());
     }
 
@@ -2135,7 +2102,9 @@ mod tests {
             height: 1200,
         }];
         let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 1200);
-        assert_eq!(cuts, vec![520.0]);
+        assert_eq!(cuts.len(), 300);
+        assert_eq!(cuts[0], 221.0);
+        assert_eq!(cuts[299], 819.0);
         assert!(excluded.is_empty());
 
         // A speech bubble interrupts the white band, so neither side qualifies.

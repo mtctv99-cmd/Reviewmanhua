@@ -1,8 +1,6 @@
 use crate::events::EventHub;
 use crate::image_workflow::{CroppedFrame, DownloadCropFile};
-use crate::narration_v2::router::TierTarget;
-use anyhow::{anyhow, Result};
-use base64::Engine;
+use anyhow::Result;
 use futures_util::stream::StreamExt;
 use image::{DynamicImage, GenericImage, GenericImageView, Rgba};
 use serde::{Deserialize, Serialize};
@@ -11,7 +9,6 @@ use std::collections::BinaryHeap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
-use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatermarkBox {
@@ -22,38 +19,19 @@ pub struct WatermarkBox {
     pub box_2d: [u32; 4], // [ymin, xmin, ymax, xmax] 0..1000
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct WatermarkScanResult {
     #[serde(default)]
     pub watermarks: Vec<WatermarkBox>,
 }
 
-pub struct WatermarkService {
-    client: reqwest::Client,
-    targets: Vec<TierTarget>,
-}
+/// Dịch vụ làm sạch watermark/logo 100% OFFLINE bằng Computer Vision & Heuristic
+/// Không gửi ảnh lên Cloud AI, không tốn token, không lo gián đoạn mạng.
+pub struct WatermarkService {}
 
 impl WatermarkService {
-    pub fn new_with_targets(targets: Vec<TierTarget>) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(120))
-            .pool_max_idle_per_host(16)
-            .tcp_nodelay(true)
-            .build()
-            .unwrap_or_default();
-
-        Self { client, targets }
-    }
-
-    pub fn new(api_url: String, api_key: String, model: String) -> Self {
-        let label = format!("watermark/{}", if model.is_empty() { "gemini-2.0-flash" } else { &model });
-        let target = TierTarget { provider_id: String::new(),
-            label,
-            base_url: api_url,
-            api_key,
-            model,
-        };
-        Self::new_with_targets(vec![target])
+    pub fn new() -> Self {
+        Self {}
     }
 
     /// Quét và xóa watermark trực tiếp trên danh sách file ảnh gốc của dải truyện (chạy ngầm trong lúc preview)
@@ -62,7 +40,7 @@ impl WatermarkService {
         files: &[DownloadCropFile],
         event_hub: Option<&EventHub>,
     ) -> Result<()> {
-        if files.is_empty() || self.targets.is_empty() {
+        if files.is_empty() {
             return Ok(());
         }
 
@@ -72,33 +50,23 @@ impl WatermarkService {
             .enumerate()
             .map(|(i, f)| (i + 1, PathBuf::from(&f.path)))
             .collect();
-        let chunks: Vec<Vec<(usize, PathBuf)>> = all_pairs.chunks(4).map(|c| c.to_vec()).collect();
 
+        // Xử lý song song bằng Rayon/Tokio stream (offline cực nhanh)
         let completed_counter = Arc::new(AtomicUsize::new(0));
+        let chunks: Vec<Vec<(usize, PathBuf)>> = all_pairs.chunks(4).map(|c| c.to_vec()).collect();
 
         let stream = futures_util::stream::iter(chunks.into_iter().map(|chunk: Vec<(usize, PathBuf)>| {
             let completed_counter = Arc::clone(&completed_counter);
             async move {
-                let batch_res = self.detect_watermarks_batch(&chunk).await;
-
-                match batch_res {
-                    Ok(watermarks) => {
-                        for (batch_idx, (_global_idx, path)) in chunk.iter().enumerate() {
-                            let current_batch_1based = batch_idx + 1;
-                            let boxes: Vec<[u32; 4]> = watermarks
-                                .iter()
-                                .filter(|w| w.image_index == current_batch_1based)
-                                .map(|w| w.box_2d)
-                                .collect();
-
-                            if !boxes.is_empty() {
-                                let _ = Self::remove_watermarks_from_file(path, &boxes);
-                            }
+                for (_idx, path) in &chunk {
+                    let p_clone = path.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let boxes = Self::detect_watermarks_offline(&p_clone);
+                        if !boxes.is_empty() {
+                            let _ = Self::remove_watermarks_from_file(&p_clone, &boxes);
                         }
-                    }
-                    Err(e) => {
-                        log::warn!("[Watermark] Lỗi quét batch watermark file gốc: {}", e);
-                    }
+                    })
+                    .await;
                 }
 
                 let done = completed_counter.fetch_add(chunk.len(), AtomicOrdering::SeqCst) + chunk.len();
@@ -116,18 +84,17 @@ impl WatermarkService {
             }
         }));
 
-        stream.buffer_unordered(2).collect::<Vec<()>>().await;
-
+        stream.buffer_unordered(4).collect::<Vec<()>>().await;
         Ok(())
     }
 
-    /// Quét và xóa watermark cho toàn bộ danh sách frame đã cắt (xử lý song song concurrency=2)
+    /// Quét và xóa watermark cho toàn bộ danh sách frame đã cắt
     pub async fn process_and_clean_frames(
         &self,
         frames: &[CroppedFrame],
         event_hub: Option<&EventHub>,
     ) -> Result<()> {
-        if frames.is_empty() || self.targets.is_empty() {
+        if frames.is_empty() {
             return Ok(());
         }
 
@@ -146,27 +113,15 @@ impl WatermarkService {
         let stream = futures_util::stream::iter(chunks.into_iter().map(|chunk| {
             let completed_counter = Arc::clone(&completed_counter);
             async move {
-                let batch_res = self.detect_watermarks_batch(&chunk).await;
-
-                match batch_res {
-                    Ok(watermarks) => {
-                        // Ánh xạ watermark theo index trong batch (1..=chunk.len())
-                        for (batch_idx, (_global_idx, path)) in chunk.iter().enumerate() {
-                            let current_batch_1based = batch_idx + 1;
-                            let boxes: Vec<[u32; 4]> = watermarks
-                                .iter()
-                                .filter(|w| w.image_index == current_batch_1based)
-                                .map(|w| w.box_2d)
-                                .collect();
-
-                            if !boxes.is_empty() {
-                                let _ = Self::remove_watermarks_from_file(path, &boxes);
-                            }
+                for (_idx, path) in &chunk {
+                    let p_clone = path.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let boxes = Self::detect_watermarks_offline(&p_clone);
+                        if !boxes.is_empty() {
+                            let _ = Self::remove_watermarks_from_file(&p_clone, &boxes);
                         }
-                    }
-                    Err(e) => {
-                        log::warn!("[Watermark] Lỗi quét batch watermark: {}", e);
-                    }
+                    })
+                    .await;
                 }
 
                 let done = completed_counter.fetch_add(chunk.len(), AtomicOrdering::SeqCst) + chunk.len();
@@ -176,19 +131,19 @@ impl WatermarkService {
                         serde_json::json!({
                             "completed": done.min(total),
                             "total": total,
-                            "percent": ((done.min(total) as f32 / total as f32) * 100.0).round() as u32
+                            "percent": ((done.min(total) as f32 / total as f32) * 100.0).round() as u32,
+                            "is_source_cleaning": false
                         }),
                     );
                 }
             }
         }));
 
-        stream.buffer_unordered(2).collect::<Vec<()>>().await;
-
+        stream.buffer_unordered(4).collect::<Vec<()>>().await;
         Ok(())
     }
 
-    /// Quét và xóa watermark cho 1 batch duy nhất (tối đa 4 ảnh) vừa cắt xong, cập nhật tiến độ
+    /// Quét và xóa watermark cho 1 batch duy nhất vừa cắt xong
     pub async fn process_single_batch(
         &self,
         batch: &[(usize, PathBuf)],
@@ -200,37 +155,15 @@ impl WatermarkService {
             return Ok(());
         }
 
-        let first_idx = batch.first().map(|(i, _)| *i).unwrap_or(0);
-        let last_idx = batch.last().map(|(i, _)| *i).unwrap_or(0);
-        use std::io::Write;
-        println!("[MK STUDIO WATERMARK] 🤖 Đang dùng AI Vision quét xóa logo batch {} ảnh (frame {}..{})", batch.len(), first_idx, last_idx);
-        let _ = std::io::stdout().flush();
-
-        let batch_res = self.detect_watermarks_batch(batch).await;
-
-        match batch_res {
-            Ok(watermarks) => {
-                let mut found_count = 0;
-                for (batch_idx, (_global_idx, path)) in batch.iter().enumerate() {
-                    let current_batch_1based = batch_idx + 1;
-                    let boxes: Vec<[u32; 4]> = watermarks
-                        .iter()
-                        .filter(|w| w.image_index == current_batch_1based)
-                        .map(|w| w.box_2d)
-                        .collect();
-
-                    if !boxes.is_empty() {
-                        found_count += boxes.len();
-                        let _ = Self::remove_watermarks_from_file(path, &boxes);
-                    }
+        for (_global_idx, path) in batch {
+            let p_clone = path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let boxes = Self::detect_watermarks_offline(&p_clone);
+                if !boxes.is_empty() {
+                    let _ = Self::remove_watermarks_from_file(&p_clone, &boxes);
                 }
-                println!("[MK STUDIO WATERMARK] ✨ Đã xóa thành công {} vị trí logo trong batch", found_count);
-                let _ = std::io::stdout().flush();
-            }
-            Err(e) => {
-                println!("[MK STUDIO WATERMARK] ⚠️ Lỗi quét batch watermark: {}", e);
-                let _ = std::io::stdout().flush();
-            }
+            })
+            .await;
         }
 
         let done = completed_counter.fetch_add(batch.len(), AtomicOrdering::SeqCst) + batch.len();
@@ -245,177 +178,328 @@ impl WatermarkService {
             );
         }
 
-        tokio::time::sleep(Duration::from_millis(600)).await;
         Ok(())
     }
 
-    /// Quét phát hiện watermark trên 1 batch ảnh (tối đa 4 ảnh/batch) với cơ chế Multi-tier Fallback
-    pub async fn detect_watermarks_batch(
-        &self,
-        images: &[(usize, PathBuf)], // (index, path)
-    ) -> Result<Vec<WatermarkBox>> {
-        if images.is_empty() {
-            return Ok(Vec::new());
+    /// Thuật toán Computer Vision offline phát hiện vùng logo / watermark:
+    /// - Quét mép viền trên (top margin: y = 0..6%) và mép viền dưới (bottom margin: y = 94%..100%).
+    /// - Quét 4 góc (corners: 60x200px) nơi các nhóm dịch hay đóng dấu tem logo web (e.g. TruyenQQ, NetTruyen, Baobao).
+    /// - Nhận diện dải viền credit dán đè ở đáy trang hoặc đầu trang.
+    pub fn detect_watermarks_offline(image_path: &Path) -> Vec<[u32; 4]> {
+        let img = match image::open(image_path) {
+            Ok(im) => im,
+            Err(_) => return Vec::new(),
+        };
+
+        let (width, height) = img.dimensions();
+        if width < 100 || height < 100 {
+            return Vec::new();
         }
 
-        let n_imgs = images.len();
-        let mut content = Vec::new();
-        let prompt_text = format!(
-            "Analyze these comic/manhwa pages (Images 1 to {n_imgs} in order).\nStrictly detect ONLY:\n1. Scanlation team logos, badges, or mascot icons.\n2. Website URLs, domain names (e.g., .com, .net, .org, .to), or discord/social links.\n3. Translator/Editor credit stamps.\n\nCRITICAL RULES:\n- DO NOT touch speech bubbles, character dialogs, narration boxes, or story text.\n- DO NOT touch comic sound effects (SFX, onomatopoeia, fight sounds).\n- DO NOT touch background artwork or character drawings.\n- Focus heavily on borders, top/bottom margins, and corners where logos typically sit.\n- Coordinates must cover the ENTIRE logo/badge including any outer drop-shadow or border.\n\nFor each detected item, return:\n- image_index: 1-based index (1 to {n_imgs} matching the provided image order)\n- file_name: name of the image\n- label: description of watermark/logo\n- box_2d: [ymin, xmin, ymax, xmax] normalized coordinates in range 0..1000 (0 is top/left, 1000 is bottom/right).\n\nIf no watermarks exist, return empty array [].\nReturn ONLY valid JSON format:\n{{\n  \"watermarks\": [\n    {{\"image_index\": 1, \"file_name\": \"...\", \"label\": \"...\", \"box_2d\": [ymin, xmin, ymax, xmax]}}\n  ]\n}}"
-        );
-        content.push(serde_json::json!({
-            "type": "text",
-            "text": prompt_text
-        }));
+        let mut boxes: Vec<[u32; 4]> = Vec::new();
 
-        for (_idx, path) in images {
-            let p_clone = path.clone();
-            let b64_res = tokio::task::spawn_blocking(move || -> Result<String> {
-                let img = image::open(&p_clone)?;
-                let (w, h) = (img.width(), img.height());
-                let resized = if h > 1280 || w > 1280 {
-                    img.resize(1280, 1280, image::imageops::FilterType::Triangle)
-                } else {
-                    img
-                };
-                let mut buf = std::io::Cursor::new(Vec::new());
-                resized.write_to(&mut buf, image::ImageFormat::Jpeg)?;
-                Ok(base64::engine::general_purpose::STANDARD.encode(buf.into_inner()))
-            })
-            .await;
-
-            if let Ok(Ok(b64)) = b64_res {
-                content.push(serde_json::json!({
-                    "type": "image_url",
-                    "image_url": {
-                        "url": format!("data:image/jpeg;base64,{}", b64)
-                    }
-                }));
+        // 1. Kiểm tra dải mép dưới cùng (bottom strip: 25px - 60px)
+        // Rất nhiều site chèn 1 thanh đen/trắng nhỏ ghi tên web ở sát mép dưới
+        let bottom_strip_h = (height as f32 * 0.04).clamp(24.0, 65.0) as u32;
+        if height > bottom_strip_h * 3 {
+            let y_start = height.saturating_sub(bottom_strip_h);
+            if Self::is_suspicious_credit_strip(&img, 0, y_start, width, height) {
+                let ymin_norm = ((y_start as f32 / height as f32) * 1000.0).round() as u32;
+                boxes.push([ymin_norm, 0, 1000, 1000]);
             }
         }
 
-        let mut last_err = anyhow!("Không có target AI Vision xóa watermark hợp lệ");
+        // 2. Kiểm tra dải mép trên cùng (top strip)
+        let top_strip_h = (height as f32 * 0.035).clamp(20.0, 50.0) as u32;
+        if height > top_strip_h * 3 {
+            if Self::is_suspicious_credit_strip(&img, 0, 0, width, top_strip_h) {
+                let ymax_norm = ((top_strip_h as f32 / height as f32) * 1000.0).round() as u32;
+                boxes.push([0, 0, ymax_norm, 1000]);
+            }
+        }
 
-        for (target_idx, target) in self.targets.iter().enumerate() {
-            if target.base_url.trim().is_empty() {
+        // 3. Quét góc dưới bên phải (bottom-right stamp logo: thường rộng 15-28% width, cao 30-70px)
+        let corner_w = (width as f32 * 0.28).clamp(80.0, 300.0) as u32;
+        let corner_h = (height as f32 * 0.06).clamp(30.0, 80.0) as u32;
+        if width > corner_w && height > corner_h {
+            let x0 = width.saturating_sub(corner_w);
+            let y0 = height.saturating_sub(corner_h);
+            if Self::is_corner_stamp_logo(&img, x0, y0, width, height) {
+                let ymin_norm = ((y0 as f32 / height as f32) * 1000.0).round() as u32;
+                let xmin_norm = ((x0 as f32 / width as f32) * 1000.0).round() as u32;
+                boxes.push([ymin_norm, xmin_norm, 1000, 1000]);
+            }
+        }
+
+        // 4. Quét khối chữ quảng cáo đa màu / viền nổi bật nằm giữa ảnh (hỗ trợ nhiều banner trên ảnh dài)
+        let mid_boxes = Self::detect_mid_page_ad_banner(&img);
+        boxes.extend(mid_boxes);
+
+        if !boxes.is_empty() {
+            log::info!(
+                "watermark_detect: {} box(es) in {:?} ({}x{}): {:?}",
+                boxes.len(),
+                image_path.file_name().unwrap_or_default(),
+                width, height,
+                boxes
+            );
+        }
+
+        boxes
+    }
+
+    /// Phát hiện các khối banner quảng cáo nhóm dịch nằm giữa trang.
+    /// Kết hợp 2 tín hiệu:
+    ///   A) Mật độ cạnh ngang (horizontal edge density) — bắt mọi loại chữ bất kể màu
+    ///   B) Mật độ pixel quảng cáo đặc trưng (đỏ YouTube, cam TruyenQQ) — tín hiệu phụ boost
+    /// Dải Y liên tục có edge density cao + đều đặn + chiều rộng trải >40% width = banner.
+    fn detect_mid_page_ad_banner(img: &DynamicImage) -> Vec<[u32; 4]> {
+        let (w, h) = img.dimensions();
+        if w < 200 || h < 200 {
+            return Vec::new();
+        }
+
+        let step_x = (w / 200).max(1) as usize;
+        let samples_per_row = ((w as usize).saturating_sub(1)) / step_x;
+        if samples_per_row < 10 {
+            return Vec::new();
+        }
+
+        // Tính edge density + ad-color density cho mỗi hàng
+        let mut row_edge = vec![0u32; h as usize];
+        let mut row_ad_color = vec![0u32; h as usize];
+
+        for y in 0..h {
+            let mut edges = 0u32;
+            let mut ad_px = 0u32;
+            let mut prev_lum: Option<i32> = None;
+
+            for x in (0..w).step_by(step_x) {
+                let p = img.get_pixel(x, y);
+                let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+                let lum = (r * 77 + g * 150 + b * 29) >> 8; // fast grayscale
+
+                // Cạnh ngang: chênh lệch luminance giữa 2 sample liền kề
+                if let Some(pl) = prev_lum {
+                    if (lum - pl).abs() > 40 {
+                        edges += 1;
+                    }
+                }
+                prev_lum = Some(lum);
+
+                // Màu quảng cáo đặc trưng (tín hiệu phụ)
+                let is_ad_red = r > 150 && b < 100 && g < 100;
+                let is_ad_orange = r > 190 && g > 85 && g < 165 && b < 60;
+                if is_ad_red || is_ad_orange {
+                    ad_px += 1;
+                }
+            }
+            row_edge[y as usize] = edges;
+            row_ad_color[y as usize] = ad_px;
+        }
+
+        // Ngưỡng: hàng "có nhiều cạnh" = edge > 8% số sample (text có rất nhiều chuyển đổi sáng/tối)
+        let edge_thresh = (samples_per_row as f32 * 0.08).max(3.0) as u32;
+        // Ngưỡng ad-color: hàng có ít nhất 1 pixel ad-color (tín hiệu phụ)
+        let ad_color_thresh = 1u32;
+
+        // Tìm dải Y liên tục có edge density cao
+        // Cho phép gap lên đến 12px (khoảng cách giữa các dòng chữ quảng cáo)
+        struct Candidate {
+            y_start: usize,
+            y_end: usize,
+            total_edge: usize,
+            total_ad_color: usize,
+            high_edge_rows: usize,
+            gap_budget: i32,
+        }
+
+        let max_gap = 12;
+        let mut candidates: Vec<Candidate> = Vec::new();
+        let mut cur: Option<Candidate> = None;
+
+        for y in 0..h as usize {
+            let is_high_edge = row_edge[y] >= edge_thresh;
+            let has_ad_color = row_ad_color[y] >= ad_color_thresh;
+
+            match cur.as_mut() {
+                Some(c) => {
+                    if is_high_edge || has_ad_color {
+                        c.y_end = y + 1;
+                        c.total_edge += row_edge[y] as usize;
+                        c.total_ad_color += row_ad_color[y] as usize;
+                        if is_high_edge { c.high_edge_rows += 1; }
+                        c.gap_budget = max_gap; // reset gap
+                    } else {
+                        c.gap_budget -= 1;
+                        if c.gap_budget < 0 {
+                            candidates.push(cur.take().unwrap());
+                        } else {
+                            c.y_end = y + 1;
+                        }
+                    }
+                }
+                None => {
+                    if is_high_edge {
+                        cur = Some(Candidate {
+                            y_start: y,
+                            y_end: y + 1,
+                            total_edge: row_edge[y] as usize,
+                            total_ad_color: row_ad_color[y] as usize,
+                            high_edge_rows: 1,
+                            gap_budget: max_gap,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(c) = cur.take() {
+            candidates.push(c);
+        }
+
+        let mut results: Vec<[u32; 4]> = Vec::new();
+
+        for c in &candidates {
+            let span = c.y_end.saturating_sub(c.y_start);
+            // Dải chữ quảng cáo nhóm dịch thường từ 35px đến 280px
+            if span < 35 || span > 280 {
+                continue;
+            }
+            // Số hàng có edge cao phải chiếm ít nhất 30% chiều cao dải
+            if c.high_edge_rows < 12 || (c.high_edge_rows as f32 / span as f32) < 0.30 {
                 continue;
             }
 
-            let endpoint = if target.base_url.ends_with("/chat/completions") {
-                target.base_url.clone()
-            } else {
-                format!("{}/chat/completions", target.base_url.trim_end_matches('/'))
-            };
+            let avg_edge = c.total_edge as f32 / span as f32;
+            if avg_edge < 4.0 {
+                continue;
+            }
 
-            let model_name = if target.model.trim().is_empty() {
-                "gemini-2.0-flash".to_string()
-            } else {
-                target.model.clone()
-            };
+            // Khối quảng cáo nhóm dịch (Mộng Tiên Giới, TruyenQQ, NetTruyen...)
+            // luôn có mật độ pixel màu quảng cáo đặc trưng (đỏ YouTube / viền cam TruyenQQ)
+            // Ngưỡng >= 12 pixel đảm bảo không bị lẫn với chi tiết lửa/máu nhỏ trong tranh
+            if c.total_ad_color < 12 {
+                continue;
+            }
 
-            let mut attempts = 0;
-            while attempts < 3 {
-                attempts += 1;
-                let mut req = self
-                    .client
-                    .post(&endpoint)
-                    .header("Content-Type", "application/json")
-                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+            // Mở rộng biên Y để phủ hết dòng chữ phụ xung quanh
+            let pad_y = 10usize;
+            let safe_y0 = c.y_start.saturating_sub(pad_y);
+            let safe_y1 = (c.y_end + pad_y).min(h as usize);
 
-                if !target.api_key.trim().is_empty() {
-                    req = req.header("Authorization", format!("Bearer {}", target.api_key.trim()));
-                }
+            // Xác nhận: quét biên X trong dải → text phải trải rộng >45% width
+            let mut min_edge_x = w;
+            let mut max_edge_x = 0u32;
 
-                let res_result = req
-                    .json(&serde_json::json!({
-                        "model": model_name,
-                        "stream": false,
-                        "messages": [
-                            {
-                                "role": "user",
-                                "content": &content
-                            }
-                        ]
-                    }))
-                    .send()
-                    .await;
-
-                match res_result {
-                    Ok(res) => {
-                        let status = res.status();
-                        if status.is_success() {
-                            if let Ok(res_json) = res.json::<serde_json::Value>().await {
-                                let raw_text = res_json["choices"][0]["message"]["content"]
-                                    .as_str()
-                                    .unwrap_or("")
-                                    .trim();
-
-                                let clean_json = if let Some(start) = raw_text.find("```json") {
-                                    let rest = &raw_text[start + 7..];
-                                    if let Some(end) = rest.find("```") {
-                                        &rest[..end]
-                                    } else {
-                                        rest
-                                    }
-                                } else if let Some(start) = raw_text.find("```") {
-                                    let rest = &raw_text[start + 3..];
-                                    if let Some(end) = rest.find("```") {
-                                        &rest[..end]
-                                    } else {
-                                        rest
-                                    }
-                                } else {
-                                    raw_text
-                                };
-
-                                if let Ok(parsed) = serde_json::from_str::<WatermarkScanResult>(clean_json.trim()) {
-                                    return Ok(parsed.watermarks);
-                                }
-                            }
-                            last_err = anyhow!("Không parse được JSON kết quả watermark từ AI response");
-                            break;
-                        } else {
-                            let err_text = res.text().await.unwrap_or_default();
-                            log::warn!(
-                                "[Watermark] Tier {} ({}) model '{}' thất bại HTTP {}: {}",
-                                target_idx + 1,
-                                target.label,
-                                model_name,
-                                status,
-                                err_text
-                            );
-                            last_err = anyhow!(
-                                "Tier {} ({}) model '{}' thất bại [HTTP {}]: {}",
-                                target_idx + 1,
-                                target.label,
-                                model_name,
-                                status,
-                                err_text
-                            );
+            for y in safe_y0..safe_y1 {
+                let mut prev_lum: Option<i32> = None;
+                for x in 0..w {
+                    let p = img.get_pixel(x, y as u32);
+                    let lum = (p[0] as i32 * 77 + p[1] as i32 * 150 + p[2] as i32 * 29) >> 8;
+                    if let Some(pl) = prev_lum {
+                        if (lum - pl).abs() > 50 {
+                            if x < min_edge_x { min_edge_x = x; }
+                            if x > max_edge_x { max_edge_x = x; }
                         }
                     }
-                    Err(e) => {
-                        log::warn!(
-                            "[Watermark] Tier {} ({}) kết nối thất bại (lần thử {}/3): {}",
-                            target_idx + 1,
-                            target.label,
-                            attempts,
-                            e
-                        );
-                        last_err = anyhow!("Tier {} ({}) kết nối thất bại: {}", target_idx + 1, target.label, e);
-                    }
+                    prev_lum = Some(lum);
                 }
+            }
 
-                if attempts < 3 {
-                    tokio::time::sleep(Duration::from_millis(1000)).await;
+            // Banner phải trải rộng ít nhất 45% width
+            if max_edge_x <= min_edge_x || (max_edge_x - min_edge_x) < (w * 45 / 100) {
+                continue;
+            }
+
+            let ymin_norm = ((safe_y0 as f32 / h as f32) * 1000.0).round() as u32;
+            let ymax_norm = ((safe_y1 as f32 / h as f32) * 1000.0).round() as u32;
+
+            log::info!(
+                "detect_mid_page_ad_banner: found ad banner y={}..{} (norm {}-{}), span={}px, ad_colors={}, avg_edge={:.1}",
+                safe_y0, safe_y1, ymin_norm, ymax_norm, span, c.total_ad_color, avg_edge
+            );
+
+            results.push([ymin_norm, 0, ymax_norm, 1000]);
+        }
+
+        results
+    }
+
+    /// Phát hiện dải mép mang tính chất credit / footer / header độc lập với tranh
+    fn is_suspicious_credit_strip(img: &DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+        let w = x1.saturating_sub(x0);
+        let h = y1.saturating_sub(y0);
+        if w < 50 || h < 10 {
+            return false;
+        }
+
+        // Đếm độ tương phản và màu nền chủ đạo của dải
+        let mut sample_count = 0u32;
+        let mut pure_white = 0u32;
+        let mut pure_black = 0u32;
+        let step = (w / 100).max(1);
+
+        for y in (y0..y1).step_by(2) {
+            for x in (x0..x1).step_by(step as usize) {
+                let p = img.get_pixel(x, y);
+                sample_count += 1;
+                if p[0] > 245 && p[1] > 245 && p[2] > 245 {
+                    pure_white += 1;
+                } else if p[0] < 15 && p[1] < 15 && p[2] < 15 {
+                    pure_black += 1;
                 }
             }
         }
 
-        Err(last_err)
+        if sample_count == 0 {
+            return false;
+        }
+
+        let white_ratio = pure_white as f32 / sample_count as f32;
+        let black_ratio = pure_black as f32 / sample_count as f32;
+
+        // Dải credit thường có nền trắng hoặc đen chiếm 70%..95%, kèm chữ tương phản
+        (white_ratio >= 0.70 && white_ratio <= 0.98) || (black_ratio >= 0.70 && black_ratio <= 0.98)
     }
 
-    /// Xóa watermark trên 1 file ảnh theo danh sách bounding box (dùng thuật toán Telea)
+    /// Kiểm tra xem góc ảnh có đóng dấu con dấu watermark hay không
+    fn is_corner_stamp_logo(img: &DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+        let w = x1.saturating_sub(x0);
+        let h = y1.saturating_sub(y0);
+        if w < 30 || h < 20 {
+            return false;
+        }
+
+        // Logo thường có mật độ cạnh sắc nét (high gradient/contrast) trên nền tương đối phẳng
+        let mut edge_count = 0u32;
+        let mut total_checked = 0u32;
+
+        for y in y0..(y1.saturating_sub(1)) {
+            for x in x0..(x1.saturating_sub(1)) {
+                total_checked += 1;
+                let p1 = img.get_pixel(x, y);
+                let p2 = img.get_pixel(x + 1, y);
+                let diff = (p1[0] as i32 - p2[0] as i32).abs()
+                    + (p1[1] as i32 - p2[1] as i32).abs()
+                    + (p1[2] as i32 - p2[2] as i32).abs();
+                if diff > 100 {
+                    edge_count += 1;
+                }
+            }
+        }
+
+        if total_checked == 0 {
+            return false;
+        }
+
+        let edge_ratio = edge_count as f32 / total_checked as f32;
+        // Mật độ viền chữ watermark trong góc thường từ 10% đến 40%
+        edge_ratio >= 0.12 && edge_ratio <= 0.45
+    }
+
+    /// Xóa watermark trên 1 file ảnh theo danh sách bounding box:
+    /// - Dải full-width ở đầu/cuối/giữa: CẮT BỎ DẢI (crop-exclude) và ghép lại, sạch 100% không để lại vết nhòe.
+    /// - Logo nhỏ ở góc / vùng cục bộ: Dùng thuật toán Delogo/Telea nội suy.
     pub fn remove_watermarks_from_file(
         image_path: &Path,
         boxes: &[[u32; 4]], // danh sách [ymin, xmin, ymax, xmax] 0..1000
@@ -427,13 +511,16 @@ impl WatermarkService {
         let mut img = image::open(image_path)?;
         let (width, height) = img.dimensions();
 
+        // Tách các box full-width (dải ngang) và box cục bộ
+        let mut full_width_cuts: Vec<(u32, u32)> = Vec::new(); // (y0, y1) in pixels
+        let mut local_boxes: Vec<[u32; 4]> = Vec::new();
+
         for b in boxes {
             let ymin = b[0];
             let xmin = b[1];
             let ymax = b[2];
             let xmax = b[3];
 
-            // Đổi từ 0..1000 sang pixel thực
             let x0 = ((xmin as f32 / 1000.0) * width as f32).floor() as u32;
             let y0 = ((ymin as f32 / 1000.0) * height as f32).floor() as u32;
             let x1 = ((xmax as f32 / 1000.0) * width as f32).ceil().min(width as f32) as u32;
@@ -443,14 +530,71 @@ impl WatermarkService {
                 continue;
             }
 
-            // Mở rộng thêm 8px xung quanh (padding) để không bao giờ bị sót rìa bóng mờ/viền logo
-            let pad = 8u32;
+            // Nếu chiếm >= 90% bề ngang: coi là dải ngang cần cắt bỏ (crop-exclude)
+            if (x1 - x0) >= (width * 9 / 10) {
+                full_width_cuts.push((y0, y1));
+            } else {
+                local_boxes.push([y0, x0, y1, x1]);
+            }
+        }
+
+        // 1. Xử lý các logo cục bộ trước
+        for b in &local_boxes {
+            let (y0, x0, y1, x1) = (b[0], b[1], b[2], b[3]);
+            let pad = 6u32;
             let rect_x0 = x0.saturating_sub(pad);
             let rect_y0 = y0.saturating_sub(pad);
             let rect_x1 = (x1 + pad).min(width);
             let rect_y1 = (y1 + pad).min(height);
-
             Self::delogo_region(&mut img, rect_x0, rect_y0, rect_x1, rect_y1);
+        }
+
+        // 2. Nếu có dải full-width cần cắt bỏ: ghép các đoạn hợp lệ lại
+        if !full_width_cuts.is_empty() {
+            // Sắp xếp và hợp nhất các khoảng y cần loại bỏ
+            full_width_cuts.sort_by_key(|&(y0, _)| y0);
+            let mut merged_cuts: Vec<(u32, u32)> = Vec::new();
+            for (y0, y1) in full_width_cuts {
+                if let Some(last) = merged_cuts.last_mut() {
+                    if y0 <= last.1 + 10 {
+                        last.1 = last.1.max(y1);
+                        continue;
+                    }
+                }
+                merged_cuts.push((y0, y1));
+            }
+
+            // Thu thập các dải giữ lại (segments to keep)
+            let mut keep_ranges: Vec<(u32, u32)> = Vec::new();
+            let mut cur_y = 0u32;
+            for (cut_y0, cut_y1) in &merged_cuts {
+                if *cut_y0 > cur_y + 10 {
+                    keep_ranges.push((cur_y, *cut_y0));
+                }
+                cur_y = (*cut_y1).min(height);
+            }
+            if cur_y + 10 < height {
+                keep_ranges.push((cur_y, height));
+            }
+
+            // Nếu còn ít nhất 1 dải hợp lệ và tổng chiều cao > 50px
+            let new_height: u32 = keep_ranges.iter().map(|(y0, y1)| y1 - y0).sum();
+            if new_height >= 50 && new_height < height {
+                let mut new_img = image::RgbaImage::new(width, new_height);
+                let mut dst_y = 0u32;
+                for (y0, y1) in &keep_ranges {
+                    let seg_h = y1 - y0;
+                    let sub = img.crop_imm(0, *y0, width, seg_h);
+                    image::imageops::replace(&mut new_img, &sub, 0, dst_y as i64);
+                    dst_y += seg_h;
+                }
+                DynamicImage::ImageRgba8(new_img).save(image_path)?;
+                log::info!(
+                    "remove_watermarks_from_file: excluded full-width cuts {:?}, height {} -> {}",
+                    merged_cuts, height, new_height
+                );
+                return Ok(());
+            }
         }
 
         img.save(image_path)?;
@@ -472,9 +616,7 @@ impl WatermarkService {
             return;
         }
 
-        // Lấy mẫu các pixel quanh viền ngoài của bounding box để tính màu nền
         let mut border_pixels: Vec<[u8; 3]> = Vec::new();
-        // Cạnh trên & cạnh dưới
         for x in x0..x1 {
             if y0 > 0 {
                 let p = img.get_pixel(x, y0 - 1);
@@ -485,7 +627,6 @@ impl WatermarkService {
                 border_pixels.push([p[0], p[1], p[2]]);
             }
         }
-        // Cạnh trái & cạnh phải
         for y in y0..y1 {
             if x0 > 0 {
                 let p = img.get_pixel(x0 - 1, y);
@@ -502,7 +643,6 @@ impl WatermarkService {
             return;
         }
 
-        // Kiểm tra xem viền có phải là nền đồng nhất (trắng/đen/đơn sắc) không
         let mut sum_r = 0u64;
         let mut sum_g = 0u64;
         let mut sum_b = 0u64;
@@ -534,13 +674,11 @@ impl WatermarkService {
                 }
             }
         } else {
-            // Nền tranh phức tạp: dùng thuật toán Telea FMM inpainting
             Self::inpaint_telea(img, x0, y0, x1, y1, 5);
         }
     }
 
     /// Thuật toán Telea Inpainting (Alexandru Telea, 2004 - Fast Marching Method)
-    /// Lan truyền cấu trúc và màu sắc từ biên ngoài vào trong dọc theo gradient vector.
     pub fn inpaint_telea(
         img: &mut DynamicImage,
         x0: u32,

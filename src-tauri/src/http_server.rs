@@ -1341,7 +1341,7 @@ async fn serve_asset(
                     (axum::http::header::CONTENT_TYPE, mime),
                     (
                         axum::http::header::CACHE_CONTROL,
-                        "public, max-age=3600",
+                        "no-cache, must-revalidate",
                     ),
                 ],
                 bytes,
@@ -1724,38 +1724,13 @@ async fn clean_watermarks_workflow_crop(
 ) -> Json<ApiResponse<Value>> {
     let session = state.image_service.get_or_create_session(&id, None).await;
     let files = session.downloaded_files.clone();
-    let settings = state.settings_manager.get_settings();
 
     if files.is_empty() {
         return Json(ApiResponse::error("Phiên chưa có file ảnh nào để xóa watermark."));
     }
 
-    let fallback_model = settings.ai.models.get_fallback_model();
-    let crop_tiers = if !settings.ai.narration_engine_v2.crop_vision.tiers.is_empty() {
-        &settings.ai.narration_engine_v2.crop_vision.tiers
-    } else {
-        &settings.ai.narration_engine_v2.analyst.tiers
-    };
-
-    let targets = crate::narration_v2::router::resolve_tiers(
-        crop_tiers,
-        &settings.ai.providers,
-        &settings.ai.base_url,
-        &settings.ai.api_key,
-        &fallback_model,
-    );
-
-    let valid_targets: Vec<_> = targets
-        .into_iter()
-        .filter(|t| !t.base_url.trim().is_empty())
-        .collect();
-
-    if valid_targets.is_empty() {
-        return Json(ApiResponse::error("Chưa cấu hình API Key AI Vision để quét watermark."));
-    }
-
-    println!("[MK STUDIO WATERMARK] 🧹 Bắt đầu chạy ngầm xóa logo trên {} file ảnh gốc của session '{}'", files.len(), id);
-    let wm_service = crate::watermark_service::WatermarkService::new_with_targets(valid_targets);
+    println!("[MK STUDIO WATERMARK] 🧹 Bắt đầu chạy ngầm xóa logo (100% offline) trên {} file ảnh gốc của session '{}'", files.len(), id);
+    let wm_service = crate::watermark_service::WatermarkService::new();
 
     match wm_service.process_and_clean_files(&files, Some(&state.event_hub)).await {
         Ok(()) => {
@@ -1837,38 +1812,11 @@ async fn save_workflow_crop(
     let (tx, mut rx) = tokio::sync::mpsc::channel::<(usize, std::path::PathBuf)>(32);
 
     let wm_service_opt = if remove_watermarks {
-        let fallback_model = settings.ai.models.get_fallback_model();
-        let crop_tiers = if !settings.ai.narration_engine_v2.crop_vision.tiers.is_empty() {
-            &settings.ai.narration_engine_v2.crop_vision.tiers
-        } else {
-            &settings.ai.narration_engine_v2.analyst.tiers
-        };
-
-        let targets = crate::narration_v2::router::resolve_tiers(
-            crop_tiers,
-            &settings.ai.providers,
-            &settings.ai.base_url,
-            &settings.ai.api_key,
-            &fallback_model,
-        );
-
-        let valid_targets: Vec<_> = targets
-            .into_iter()
-            .filter(|t| !t.base_url.trim().is_empty())
-            .collect();
-
-        if !valid_targets.is_empty() {
-            let target_names: Vec<String> = valid_targets.iter().map(|t| format!("{} [{}]", t.label, t.model)).collect();
-            println!("[MK STUDIO WATERMARK] 🖼️ Tự động xóa logo AI được BẬT -> Khởi chạy pipeline quét song song 4 ảnh/batch dùng: {}", target_names.join(", "));
-            let _ = std::io::stdout().flush();
-            Some(Arc::new(crate::watermark_service::WatermarkService::new_with_targets(valid_targets)))
-        } else {
-            println!("[MK STUDIO WATERMARK] ⚠️ Tự động xóa logo AI được bật nhưng chưa có API Key hợp lệ. Vui lòng kiểm tra API Key trong Cấu hình AI.");
-            let _ = std::io::stdout().flush();
-            None
-        }
+        println!("[MK STUDIO WATERMARK] 🖼️ Tự động xóa logo được BẬT -> Khởi chạy pipeline xóa offline 100%");
+        let _ = std::io::stdout().flush();
+        Some(Arc::new(crate::watermark_service::WatermarkService::new()))
     } else {
-        println!("[MK STUDIO WATERMARK] ℹ️ Xóa logo AI TẮT (remove_watermarks=false). Không quét xóa logo.");
+        println!("[MK STUDIO WATERMARK] ℹ️ Xóa logo TẮT (remove_watermarks=false). Không quét xóa logo.");
         let _ = std::io::stdout().flush();
         None
     };

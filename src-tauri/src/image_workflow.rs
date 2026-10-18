@@ -28,7 +28,20 @@ fn is_chapter_image_path(url_path: &str, series: &str, chapter: &str) -> bool {
     let segments: Vec<&str> = clean.split('/').collect();
     if let Some(pos) = segments.iter().position(|&s| s == series) {
         if let Some(&folder) = segments.get(pos + 1) {
-            return folder == chapter || folder.ends_with(&format!("-{}", chapter));
+            // Khớp chính xác (e.g. "340", "1")
+            if folder == chapter {
+                return true;
+            }
+            // Khớp có tiền tố fix (e.g. "fix1-0", "fix-1")
+            if folder.ends_with(&format!("-{}", chapter)) {
+                return true;
+            }
+            // Khớp chap lẻ có dấu chấm (e.g. "340.1", "340.2" hoặc "fix1-340.1")
+            if let Some(int_part) = folder.split('.').next() {
+                if int_part == chapter || int_part.ends_with(&format!("-{}", chapter)) {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -1836,12 +1849,15 @@ mod tests {
         assert_eq!(super::reader_chapter_identity(url0), Some(("13414".into(), "0".into())));
         assert_eq!(super::increment_chapter_url(url0).unwrap(), "https://truyenggvn.com/truyen-tranh/do-de-cua-ta-deu-la-dai-phan-phai-13414-chap-1.html");
 
-        // Verify CDN image path matching (including fix1-0, fix-1, etc.)
+        // Verify CDN image path matching (including fix1-0, fix-1, chap lẻ 340.1, etc.)
         assert!(super::is_chapter_image_path("/13414/fix1-0/0.jpg", "13414", "0"));
         assert!(super::is_chapter_image_path("/13414/fix1-1/0.jpg", "13414", "1"));
         assert!(super::is_chapter_image_path("/18865/1/0.jpg", "18865", "1"));
+        assert!(super::is_chapter_image_path("/11951/340.1/chap_11951-time.PNG", "11951", "340"));
+        assert!(super::is_chapter_image_path("/11951/fix1-340.1/chap_11951-time.PNG", "11951", "340"));
         assert!(!super::is_chapter_image_path("/13414/fix1-0/0.jpg", "13414", "1"));
         assert!(!super::is_chapter_image_path("/18865/10/0.jpg", "18865", "1"));
+        assert!(!super::is_chapter_image_path("/11951/341.1/chap_11951-time.PNG", "11951", "340"));
         assert!(!super::is_chapter_image_path("/ebook/190x247/cover.jpg", "13414", "0"));
     }
 

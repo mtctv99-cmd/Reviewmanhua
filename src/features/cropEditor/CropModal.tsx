@@ -263,7 +263,7 @@ export function CropModal({
 
   const [step, setStep] = useState<CropStep>("crop");
 
-  const [autoRemoveWatermark, setAutoRemoveWatermark] = useState(false);
+  const [autoRemoveWatermark, setAutoRemoveWatermark] = useState(true);
 
   const [loadProgress, setLoadProgress] = useState<{
     current: number;
@@ -1854,7 +1854,7 @@ export function CropModal({
 
     setCleanWatermarkBusy(true);
     setWatermarkProgress({ completed: 0, total: session.downloaded_files?.length || 1, percent: 0 });
-    showToast.info("Đang chạy AI quét xóa logo ngầm trên các trang truyện...");
+    showToast.info("Đang quét xóa logo offline trên các trang truyện...");
 
     try {
       const resp = await fetchJson<ApiResponse<{ cleaned_files_count: number }>>(
@@ -1868,11 +1868,11 @@ export function CropModal({
       setCacheBustKey(Date.now());
       // Tự động tắt option xóa khi lưu vì đã xóa sẵn trên file gốc rồi
       setAutoRemoveWatermark(false);
-      showToast.success(`Đã xóa sạch watermark trên ${resp.data?.cleaned_files_count ?? 0} trang truyện!`);
+      showToast.success(`Đã xóa sạch logo/watermark trên ${resp.data?.cleaned_files_count ?? 0} trang truyện!`);
     } catch (reason) {
       setCleanWatermarkBusy(false);
       setWatermarkProgress(null);
-      showToast.error(reason instanceof Error ? reason.message : "Xóa watermark ngầm thất bại.");
+      showToast.error(reason instanceof Error ? reason.message : "Xóa logo thất bại.");
     }
   }
 
@@ -2466,6 +2466,27 @@ export function CropModal({
               >
                 Lọc
               </button>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  fontSize: "12px",
+                  color: "var(--text-secondary)",
+                  cursor: "pointer",
+                  marginLeft: "12px",
+                  userSelect: "none",
+                }}
+                title="Tự động quét và xóa sạch logo/watermark offline khi bấm Lưu & xuất"
+              >
+                <input
+                  type="checkbox"
+                  checked={autoRemoveWatermark}
+                  onChange={(e) => setAutoRemoveWatermark(e.target.checked)}
+                  style={{ cursor: "pointer", accentColor: "var(--accent, #f97316)" }}
+                />
+                <span>Xóa logo khi lưu</span>
+              </label>
             </div>
           )}
 
@@ -2759,8 +2780,8 @@ export function CropModal({
                   className="crop-left-toolbar-btn"
                   onClick={() => void handleCleanWatermarksInBackground()}
                   disabled={cleanWatermarkBusy || busyState !== 'idle'}
-                  title="Xóa logo/watermark ngầm bằng AI (chạy nền trong lúc preview)"
-                  aria-label="Xóa logo AI"
+                  title="Xóa logo/watermark siêu tốc (100% Offline, không dùng AI)"
+                  aria-label="Xóa logo"
                   style={{ color: cleanWatermarkBusy ? "var(--accent, #f97316)" : "inherit" }}
                 >
                   {cleanWatermarkBusy ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Broom weight={iconWeight.fill} size={18} />}
@@ -2996,7 +3017,7 @@ export function CropModal({
                 {watermarkProgress && busyState === "crop" && (
                   <div className="crop-suggest-progress-bar" style={{ padding: "8px 12px", borderBottom: "1px solid var(--color-border)", display: "flex", flexDirection: "column", gap: "6px", background: "rgba(56, 189, 248, 0.08)" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "var(--accent-primary)" }}>
-                      <span>Đang quét & xóa logo AI...</span>
+                      <span>Đang xóa logo/watermark...</span>
                       <span>{watermarkProgress.completed}/{watermarkProgress.total} ({watermarkProgress.percent}%)</span>
                     </div>
                     <div style={{ width: "100%", height: "6px", background: "var(--color-border)", borderRadius: "3px", overflow: "hidden" }}>

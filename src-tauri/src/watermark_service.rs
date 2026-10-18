@@ -300,13 +300,15 @@ impl WatermarkService {
         }
 
         // Nhóm các hàng có chứa pixel màu quảng cáo đặc trưng (đỏ YouTube, cam TruyenQQ)
-        // Khoảng cách tối đa giữa các dòng chữ quảng cáo là 10px
-        let max_gap = 10;
+        // Khoảng cách tối đa giữa các dòng chữ quảng cáo là 20px
+        let max_gap = 20;
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut cur: Option<Candidate> = None;
 
         for y in 0..h as usize {
-            let has_ad_color = row_ad_color[y] >= 1;
+            // Hàng chữ quảng cáo phải có mật độ màu đậm đặc (>= 4 samples, tương đương >= 16px thật)
+            // Tránh nhận nhầm tia lửa, bụi đỏ 1-2px của cảnh chiến đấu làm kéo dài khối hàng ngàn pixel
+            let has_ad_color = row_ad_color[y] >= 4;
 
             match cur.as_mut() {
                 Some(c) => {
@@ -372,14 +374,13 @@ impl WatermarkService {
             let avg_edge = total_edge as f32 / span as f32;
             let ad_color_density = total_ad_color as f32 / span as f32;
 
-            // Chữ quảng cáo viền đen/trắng tạo ra mật độ chuyển đổi cạnh rất cao (avg_edge >= 30)
-            if avg_edge < 30.0 {
+            // Chữ quảng cáo viền đen/trắng tạo ra mật độ chuyển đổi cạnh rõ ràng (avg_edge >= 18)
+            if avg_edge < 18.0 {
                 continue;
             }
 
             // Mật độ màu quảng cáo đặc trưng (đỏ YouTube, cam TruyenQQ) phải tập trung đậm đặc
-            // (tránh nhận nhầm váy đỏ, lửa, máu của nhân vật manga có density < 5 px/row)
-            if total_ad_color < 300 || ad_color_density < 6.0 {
+            if total_ad_color < 350 || ad_color_density < 4.0 {
                 continue;
             }
 

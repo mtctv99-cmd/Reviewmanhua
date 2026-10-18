@@ -16,6 +16,18 @@ fn test_inpaint_0081_banner() {
 }
 
 #[test]
+fn test_detect_0112_banner() {
+    let p = Path::new("G:/My Drive/1.Manhua/3.Ta Trời Sinh Là Nhân Vật Phản Diện/rawimage/340-390/0112.jpg");
+    if !p.exists() {
+        return;
+    }
+    let boxes = WatermarkService::detect_watermarks_offline(p);
+    println!("Detected boxes for 0112.jpg: {:?}", boxes);
+    // Phải phát hiện được banner ở khoảng y=1240..1460 (norm ~ 100..120)
+    assert!(boxes.iter().any(|b| b[0] >= 90 && b[0] <= 130), "Phải bắt được banner quảng cáo trên 0112.jpg");
+}
+
+#[test]
 fn test_remove_fullwidth_banner_inpaint_preserves_dimensions() {
     let test_file = Path::new("C:/Users/MaiThanhChu/Desktop/MK_Studio_v2/target/inspect_0007_banner.png");
     if !test_file.exists() {

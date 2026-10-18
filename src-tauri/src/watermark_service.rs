@@ -205,27 +205,7 @@ impl WatermarkService {
 
         let mut boxes: Vec<[u32; 4]> = Vec::new();
 
-        // 1. Kiểm tra dải mép dưới cùng (bottom strip: 25px - 60px)
-        // Rất nhiều site chèn 1 thanh đen/trắng nhỏ ghi tên web ở sát mép dưới
-        let bottom_strip_h = (height as f32 * 0.04).clamp(24.0, 65.0) as u32;
-        if height > bottom_strip_h * 3 {
-            let y_start = height.saturating_sub(bottom_strip_h);
-            if Self::is_suspicious_credit_strip(&img, 0, y_start, width, height) {
-                let ymin_norm = ((y_start as f32 / height as f32) * 1000.0).round() as u32;
-                boxes.push([ymin_norm, 0, 1000, 1000]);
-            }
-        }
-
-        // 2. Kiểm tra dải mép trên cùng (top strip)
-        let top_strip_h = (height as f32 * 0.035).clamp(20.0, 50.0) as u32;
-        if height > top_strip_h * 3 {
-            if Self::is_suspicious_credit_strip(&img, 0, 0, width, top_strip_h) {
-                let ymax_norm = ((top_strip_h as f32 / height as f32) * 1000.0).round() as u32;
-                boxes.push([0, 0, ymax_norm, 1000]);
-            }
-        }
-
-        // 3. Quét góc dưới bên phải (bottom-right stamp logo: thường rộng 15-28% width, cao 30-70px)
+        // 1. Quét góc dưới bên phải (bottom-right stamp logo: thường rộng 15-28% width, cao 30-70px)
         let corner_w = (width as f32 * 0.28).clamp(80.0, 300.0) as u32;
         let corner_h = (height as f32 * 0.06).clamp(30.0, 80.0) as u32;
         if width > corner_w && height > corner_h {
@@ -238,7 +218,7 @@ impl WatermarkService {
             }
         }
 
-        // 4. Quét khối chữ quảng cáo đa màu / viền nổi bật nằm giữa ảnh (hỗ trợ nhiều banner trên ảnh dài)
+        // 2. Quét khối chữ quảng cáo đa màu / viền nổi bật nằm giữa ảnh (hỗ trợ nhiều banner trên ảnh dài)
         let mid_boxes = Self::detect_mid_page_ad_banner(&img);
         boxes.extend(mid_boxes);
 
@@ -422,55 +402,24 @@ impl WatermarkService {
                 continue;
             }
 
+            let pad_x = 12u32;
+            let safe_x0 = min_edge_x.saturating_sub(pad_x);
+            let safe_x1 = (max_edge_x + pad_x).min(w);
+
             let ymin_norm = ((safe_y0 as f32 / h as f32) * 1000.0).round() as u32;
             let ymax_norm = ((safe_y1 as f32 / h as f32) * 1000.0).round() as u32;
+            let xmin_norm = ((safe_x0 as f32 / w as f32) * 1000.0).round() as u32;
+            let xmax_norm = ((safe_x1 as f32 / w as f32) * 1000.0).round() as u32;
 
             log::info!(
-                "detect_mid_page_ad_banner: found ad banner y={}..{} (norm {}-{}), span={}px, ad_colors={}, avg_edge={:.1}",
-                safe_y0, safe_y1, ymin_norm, ymax_norm, span, c.total_ad_color, avg_edge
+                "detect_mid_page_ad_banner: found ad banner y={}..{} (norm {}-{}), x={}..{} (norm {}-{}), span={}px, ad_colors={}, avg_edge={:.1}",
+                safe_y0, safe_y1, ymin_norm, ymax_norm, safe_x0, safe_x1, xmin_norm, xmax_norm, span, c.total_ad_color, avg_edge
             );
 
-            results.push([ymin_norm, 0, ymax_norm, 1000]);
+            results.push([ymin_norm, xmin_norm, ymax_norm, xmax_norm]);
         }
 
         results
-    }
-
-    /// Phát hiện dải mép mang tính chất credit / footer / header độc lập với tranh
-    fn is_suspicious_credit_strip(img: &DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
-        let w = x1.saturating_sub(x0);
-        let h = y1.saturating_sub(y0);
-        if w < 50 || h < 10 {
-            return false;
-        }
-
-        // Đếm độ tương phản và màu nền chủ đạo của dải
-        let mut sample_count = 0u32;
-        let mut pure_white = 0u32;
-        let mut pure_black = 0u32;
-        let step = (w / 100).max(1);
-
-        for y in (y0..y1).step_by(2) {
-            for x in (x0..x1).step_by(step as usize) {
-                let p = img.get_pixel(x, y);
-                sample_count += 1;
-                if p[0] > 245 && p[1] > 245 && p[2] > 245 {
-                    pure_white += 1;
-                } else if p[0] < 15 && p[1] < 15 && p[2] < 15 {
-                    pure_black += 1;
-                }
-            }
-        }
-
-        if sample_count == 0 {
-            return false;
-        }
-
-        let white_ratio = pure_white as f32 / sample_count as f32;
-        let black_ratio = pure_black as f32 / sample_count as f32;
-
-        // Dải credit thường có nền trắng hoặc đen chiếm 70%..95%, kèm chữ tương phản
-        (white_ratio >= 0.70 && white_ratio <= 0.98) || (black_ratio >= 0.70 && black_ratio <= 0.98)
     }
 
     /// Kiểm tra xem góc ảnh có đóng dấu con dấu watermark hay không

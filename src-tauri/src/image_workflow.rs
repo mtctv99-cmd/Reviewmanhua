@@ -604,9 +604,12 @@ impl ImageWorkflowService {
             return None;
         }
         Some(img.as_raw().chunks_exact(w as usize * 3).map(|row| {
-            let color = row[0];
-            if (color == 0 || color == 255) && row.iter().all(|&channel| channel == color) {
-                Some(color)
+            // Trắng: 100% pixel trên hàng đều có mọi kênh >= 240 (dung sai nén JPEG 240..255)
+            // Đen: 100% pixel trên hàng đều có mọi kênh <= 15 (dung sai nén JPEG 0..15)
+            if row.iter().all(|&channel| channel >= 240) {
+                Some(255)
+            } else if row.iter().all(|&channel| channel <= 15) {
+                Some(0)
             } else {
                 None
             }
@@ -871,13 +874,27 @@ impl ImageWorkflowService {
         }
 
         let total_h = all_solid_rows.len();
-        // Cut between two rows of the same exact RGB black/white; probe every 2 px.
-        // Exclusion belongs to the user's short-section threshold in CropModal.
-        let final_cuts: Vec<f64> = (0..total_h.saturating_sub(1))
-            .step_by(2)
-            .filter(|&y| all_solid_rows[y].is_some() && all_solid_rows[y] == all_solid_rows[y + 1])
-            .map(|y| (y + 1) as f64)
-            .collect();
+        // Chỉ đặt dao ở rãnh trắng/đen liên tục tối thiểu MIN_GAP_ROWS (25px)
+        // để loại bỏ triệt để các khoảng hở nhỏ (2-20px) bên trong nội dung tranh/bóng thoại.
+        const MIN_GAP_ROWS: usize = 25;
+        let mut final_cuts: Vec<f64> = Vec::new();
+        let mut y = 0;
+        while y < total_h {
+            if let Some(color) = all_solid_rows[y] {
+                let start = y;
+                while y < total_h && all_solid_rows[y] == Some(color) {
+                    y += 1;
+                }
+                let span_len = y - start;
+                if span_len >= MIN_GAP_ROWS {
+                    for cut_y in (start..y.saturating_sub(1)).step_by(2) {
+                        final_cuts.push((cut_y + 1) as f64);
+                    }
+                }
+            } else {
+                y += 1;
+            }
+        }
         let final_confs: Vec<f64> = vec![0.98; final_cuts.len()];
         let final_reasons: Vec<String> = vec!["Đường phân khung tự động".to_string(); final_cuts.len()];
 
@@ -2026,34 +2043,44 @@ mod tests {
     }
 
     #[test]
-    fn heuristic_requires_exact_rgb_black_or_white_across_the_entire_row() {
-        let temp = std::env::temp_dir().join(format!("mk-crop-exact-rgb-{}.png", std::process::id()));
-        let mut image = image::RgbImage::from_pixel(40, 24, image::Rgb([80, 90, 100]));
-        for (start, end, color) in [
-            (2, 6, [255, 255, 255]),
-            (8, 12, [0, 0, 0]),
-            (12, 14, [254, 254, 254]),
-            (14, 16, [1, 1, 1]),
-            (16, 18, [255, 255, 254]),
-            (18, 20, [0, 0, 1]),
-            (20, 24, [255, 255, 255]),
-        ] {
-            for y in start..end {
-                for x in 0..40 {
-                    image.put_pixel(x, y, image::Rgb(color));
-                }
+    fn heuristic_requires_solid_rows_and_ignores_small_spans() {
+        let temp = std::env::temp_dir().join(format!("mk-crop-solid-spans-{}.png", std::process::id()));
+        // Tạo ảnh giả lập cao 120px:
+        // 0..20: nội dung tranh
+        // 20..50: rãnh trắng nén JPEG [248, 250, 252] (dày 30px >= 25px) -> CẮM DAO
+        // 50..70: nội dung tranh (có khoảng trắng nhỏ 60..66 dày 6px < 25px) -> KHÔNG CẮM DAO
+        // 70..100: rãnh đen nén JPEG [2, 5, 8] (dày 30px >= 25px) -> CẮM DAO
+        // 100..120: nội dung tranh
+        let mut image = image::RgbImage::from_pixel(40, 120, image::Rgb([80, 90, 100]));
+        for y in 20..50 {
+            for x in 0..40 {
+                image.put_pixel(x, y, image::Rgb([250, 251, 249]));
             }
         }
-        image.put_pixel(39, 21, image::Rgb([255, 255, 254]));
-        image.put_pixel(0, 23, image::Rgb([0, 0, 0]));
+        for y in 60..66 {
+            for x in 0..40 {
+                image.put_pixel(x, y, image::Rgb([255, 255, 255]));
+            }
+        }
+        for y in 70..100 {
+            for x in 0..40 {
+                image.put_pixel(x, y, image::Rgb([3, 5, 2]));
+            }
+        }
         image.save(&temp).unwrap();
         let files = vec![DownloadCropFile {
             index: 0, name: "test.png".to_string(), path: temp.to_string_lossy().into_owned(),
-            asset_url: String::new(), width: 40, height: 24,
+            asset_url: String::new(), width: 40, height: 120,
         }];
-        let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 24);
+        let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 120);
         let _ = std::fs::remove_file(temp);
-        assert_eq!(cuts, vec![3.0, 5.0, 9.0, 11.0]);
+
+        // Rãnh 20..50 (30px) có dao
+        assert!(cuts.iter().any(|&c| c >= 21.0 && c <= 49.0));
+        // Khoảng hở 60..66 (6px giữa thoại) KHÔNG ĐƯỢC có dao
+        assert!(!cuts.iter().any(|&c| c >= 60.0 && c <= 66.0));
+        // Rãnh đen 70..100 (30px) có dao
+        assert!(cuts.iter().any(|&c| c >= 71.0 && c <= 99.0));
         assert!(excluded.is_empty());
     }
 

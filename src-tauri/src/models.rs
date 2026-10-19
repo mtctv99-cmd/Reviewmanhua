@@ -989,7 +989,7 @@ fn default_border_style() -> String { "neon_flush".to_string() }
 fn default_overlay_video_path() -> String { "builtin:bubbles".to_string() }
 fn default_overlay_video_speed() -> f32 { 1.0 }
 fn default_overlay_video_chromakey() -> String { "#2BBF80".to_string() }
-fn default_overlay_video_opacity() -> u32 { 45 }
+fn default_overlay_video_opacity() -> u32 { 25 }
 
 impl Default for AntiCopyrightProfile {
     fn default() -> Self {
@@ -1013,7 +1013,7 @@ impl Default for AntiCopyrightProfile {
             overlay_video_path: default_overlay_video_path(),
             overlay_video_speed: 1.0,
             overlay_video_chromakey: default_overlay_video_chromakey(),
-            overlay_video_opacity: 45,
+            overlay_video_opacity: 25,
         }
     }
 }

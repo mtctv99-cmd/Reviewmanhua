@@ -149,6 +149,11 @@ impl BatchNarrator {
 
         user_text.push_str(&format!("=== CHARACTER BIBLE (QUY TẮC XƯNG HÔ CỦA BỘ TRUYỆN NÀY) ===\n{}\n", pack.render_bible()));
 
+        let aliases_text = pack.render_name_aliases();
+        if !aliases_text.is_empty() {
+            user_text.push_str(&format!("\n=== BẢNG CHUYỂN NGỮ TÊN RIÊNG & ĐỊA DANH (BẮT BUỘC DÙNG TÊN CHUẨN) ===\n{}\n\n", aliases_text));
+        }
+
         let summary = pack.render_summary_tail(2000);
         if !summary.is_empty() {
             user_text.push_str(&format!("\n=== DIỄN BIẾN TRƯỚC ĐÓ ===\n{summary}\n"));
@@ -365,35 +370,51 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
     block
 }
 
-/// Normalize only explicit Bible aliases in generated prose; quoted source text stays intact.
-pub fn normalize_names_outside_quotes(text: &str, aliases: &[(String,String)]) -> String {
-    let mut choices: HashMap<String,std::collections::HashSet<String>>=HashMap::new();
-    for (alias,name) in aliases { choices.entry(alias.to_lowercase()).or_default().insert(name.clone()); }
-    let mut aliases:Vec<_> = aliases.iter().filter(|(alias,_)|choices.get(&alias.to_lowercase()).is_some_and(|names|names.len()==1)).cloned().collect();
-    aliases.sort_by_key(|(a,_)| std::cmp::Reverse(a.len()));
-    let normalize = |part: &str| {
-        let mut result = part.to_string();
-        for (alias,name) in &aliases {
-            if alias.trim().is_empty() || alias == name { continue; }
-            if let Ok(re) = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(alias))) {
-                result = re.replace_all(&result, regex::NoExpand(name)).into_owned();
-            }
+/// Thay thế alias bằng tên chuẩn ở mọi nơi trong văn bản (kể cả trong ngoặc kép).
+pub fn replace_aliases_everywhere(text: &str, aliases: &[(String, String)]) -> String {
+    let mut choices: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+    for (alias, name) in aliases {
+        choices.entry(alias.to_lowercase()).or_default().insert(name.clone());
+    }
+    let mut unique: Vec<_> = aliases
+        .iter()
+        .filter(|(alias, _)| choices.get(&alias.to_lowercase()).is_some_and(|names| names.len() == 1))
+        .cloned()
+        .collect();
+    unique.sort_by_key(|(a, _)| std::cmp::Reverse(a.len()));
+    let mut result = text.to_string();
+    for (alias, name) in &unique {
+        if alias.trim().is_empty() || alias == name {
+            continue;
         }
-        result
-    };
+        if let Ok(re) = regex::Regex::new(&format!(r"(?i)\b{}\b", regex::escape(alias))) {
+            result = re.replace_all(&result, regex::NoExpand(name)).into_owned();
+        }
+    }
+    result
+}
+
+/// Normalize only explicit Bible aliases in generated prose; quoted source text stays intact.
+pub fn normalize_names_outside_quotes(text: &str, aliases: &[(String, String)]) -> String {
     let mut output = String::new();
     let mut prose = String::new();
     let mut quote_end: Option<char> = None;
     for ch in text.chars() {
         if let Some(end) = quote_end {
             output.push(ch);
-            if ch == end { quote_end = None; }
+            if ch == end {
+                quote_end = None;
+            }
         } else if ch == '"' || ch == '“' {
-            output.push_str(&normalize(&prose)); prose.clear();
-            output.push(ch); quote_end = Some(if ch == '“' { '”' } else { '"' });
-        } else { prose.push(ch); }
+            output.push_str(&replace_aliases_everywhere(&prose, aliases));
+            prose.clear();
+            output.push(ch);
+            quote_end = Some(if ch == '“' { '”' } else { '"' });
+        } else {
+            prose.push(ch);
+        }
     }
-    output.push_str(&normalize(&prose));
+    output.push_str(&replace_aliases_everywhere(&prose, aliases));
     output
 }
 
@@ -595,6 +616,19 @@ mod tests {
         let aliases=vec![("Lin Moyu".into(),"Lâm Mặc Ngữ".into()),("Lâm Moyu".into(),"Lâm Mặc Ngữ".into())];
         let text="Lâm Moyu nói: \"Lin Moyu\" rồi Lin Moyu quay đi. “Lin Moyu!”";
         assert_eq!(normalize_names_outside_quotes(text,&aliases),"Lâm Mặc Ngữ nói: \"Lin Moyu\" rồi Lâm Mặc Ngữ quay đi. “Lin Moyu!”");
+    }
+
+    #[test]
+    fn test_replace_aliases_everywhere() {
+        let aliases = vec![
+            ("Muk Hwi Yeong".into(), "Mạc Huy Anh".into()),
+            ("Shanxi".into(), "Sơn Tây".into()),
+        ];
+        let text = "Thương nhân Shanxi chào \"Thiếu chủ Muk Hwi Yeong!\" rồi nói: “Muk Hwi Yeong đại thắng”.";
+        assert_eq!(
+            replace_aliases_everywhere(text, &aliases),
+            "Thương nhân Sơn Tây chào \"Thiếu chủ Mạc Huy Anh!\" rồi nói: “Mạc Huy Anh đại thắng”."
+        );
     }
 
     #[test]

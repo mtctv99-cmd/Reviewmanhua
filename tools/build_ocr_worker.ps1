@@ -77,6 +77,11 @@ $dictionaryPath = Join-Path $workerRoot '_internal\rapidocr\latin_dict.txt'
 Invoke-WebRequest -Uri $dictionaryUrl -OutFile $dictionaryPath
 if ((Get-Item -LiteralPath $dictionaryPath).Length -lt 100) { throw 'Latin OCR dictionary download is incomplete' }
 
+$localLama = Join-Path $repoRoot 'target\models\lama-manga.onnx'
+if (Test-Path $localLama) {
+    Copy-Item -LiteralPath $localLama -Destination (Join-Path $modelRoot 'lama-manga.onnx') -Force
+}
+
 Get-ChildItem -LiteralPath $modelRoot -File | Where-Object { $_.Name -match 'PP-OCRv6|cls' } | Remove-Item -Force
 Get-ChildItem -LiteralPath (Join-Path $workerRoot '_internal\cv2') -Filter 'opencv_videoio_ffmpeg*.dll' -File | Remove-Item -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'OCR_THIRD_PARTY_NOTICES.txt') -Destination (Join-Path $workerRoot 'THIRD_PARTY_NOTICES.txt')

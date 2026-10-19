@@ -535,8 +535,17 @@ impl TwoCallNarrationEngine {
             for name in &mut ev.characters_visible {
                 *name = super::narrator::normalize_names_outside_quotes(name, &pack.name_aliases);
             }
+            ev.location = super::narrator::replace_aliases_everywhere(&ev.location, &pack.name_aliases);
             for ocr in &mut ev.ocr_typed {
                 ocr.speaker_id = super::narrator::normalize_names_outside_quotes(&ocr.speaker_id, &pack.name_aliases);
+                if !pack.name_aliases.is_empty() {
+                    let base_trans = if !ocr.translated_vi.trim().is_empty() {
+                        &ocr.translated_vi
+                    } else {
+                        &ocr.text
+                    };
+                    ocr.translated_vi = super::narrator::replace_aliases_everywhere(base_trans, &pack.name_aliases);
+                }
             }
         }
         if let Some(frame) = batch.iter().find(|f| {
@@ -569,7 +578,7 @@ impl TwoCallNarrationEngine {
             }).await?;
         anyhow::ensure!(!scripts.is_empty(), "Writer không trả lời dẫn; dừng để giữ chất lượng");
 
-        let scripts = scripts.into_iter().map(|(i,text)| (i,super::narrator::normalize_names_outside_quotes(&text, &pack.name_aliases))).collect();
+        let scripts = scripts.into_iter().map(|(i,text)| (i,super::narrator::replace_aliases_everywhere(&text, &pack.name_aliases))).collect();
         let prev_script = state.narrations.last().cloned().unwrap_or_default();
         let (mut final_scripts, mut warnings) =
             apply_gate(&scripts, &facts, &prev_script, max_script_chars);

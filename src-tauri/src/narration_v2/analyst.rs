@@ -20,7 +20,7 @@ QUY TẮC PHÂN TÍCH VISION & DỮ KIỆN KHÁCH QUAN:
 3. visual_event là dữ kiện hành động/trạng thái khách quan, không phải lời thuyết minh bố cục. Tuyệt đối không dùng "cận cảnh", "góc máy", "khung hình" để thay cho sự kiện. Đổi độ gần của ảnh không phải đổi cảnh hay nhân vật mới. Nếu có bằng chứng cùng chủ thể, ghi rõ trạng thái tiếp diễn và thay đổi mới; nếu không thấy thay đổi, nói trạng thái vẫn giữ nguyên. Không bịa diễn biến để mỗi ảnh có sự kiện khác nhau. camera_focus chỉ mô tả bố cục; không dùng làm bằng chứng hành động. Lịch sử visual là quan sát, không tự xác nhận tên hoặc nguyên nhân.
 4. OCR & Chữ truyện:
 - Giữ nguyên text theo chữ gốc đọc được (không đoán chữ bị khuất/mờ).
-- translated_vi phải dịch đúng nghĩa, trung thực, tự nhiên, không thêm lời diễn giải ngoài nghĩa gốc. Bắt buộc chỉ có tiếng Việt và ký tự Latin, không chứa chữ Hán/Kana/Cyrillic. Tên võ học phải phiên âm hoặc dịch trọn vẹn.
+- translated_vi phải dịch đúng nghĩa, trung thực, tự nhiên, không thêm lời diễn giải ngoài nghĩa gốc. Bắt buộc chỉ có tiếng Việt và ký tự Latin, không chứa chữ Hán/Kana/Cyrillic. Tên võ học phải phiên âm hoặc dịch trọn vẹn. BẮT BUỘC đổi toàn bộ tên riêng nhân vật/địa danh viết bằng tiếng Anh/Romaja sang tên Hán Việt chuẩn theo Character Bible / Bảng chuyển ngữ (ví dụ: Muk Hwi Yeong -> Mạc Huy Anh, Zhuge Yeon -> Gia Cát Uyên, Myeong Gyeong -> Minh Cảnh, Shanxi -> Sơn Tây...). Tuyệt đối không để nguyên Romaja trong translated_vi.
 - Phân loại đúng: dialogue (thoại bong bóng), inner_thought (suy nghĩ nội tâm), narration (hộp dẫn chuyện), system (bảng thông báo hệ thống, biển hiệu, bảng đếm ngược), sound_effect (SFX âm thanh), hoặc irrelevant (watermark, credit, số trang).
 - Chỉ gán speaker_id khi đuôi bong bóng chỉ rõ người nói hoặc bối cảnh chứng minh chắc chắn; nếu chưa rõ, để unknown_speaker. Không gán lời nhân vật này cho người khác. Chữ trên bảng hiệu/giao diện hệ thống là text loại system, không phải lời nói của nhân vật.
 5. Mỗi frame đầu vào phải có đúng một kết quả, giữ nguyên thứ tự và frame_index. Không được bỏ frame hoặc gộp frame.
@@ -218,6 +218,11 @@ impl SceneAnalyst {
         }
 
         user_text.push_str(&format!("\n=== CHARACTER BIBLE (BỘ TRUYỆN NÀY) ===\n{}\n", pack.render_bible()));
+
+        let aliases_text = pack.render_name_aliases();
+        if !aliases_text.is_empty() {
+            user_text.push_str(&format!("\n=== BẢNG CHUYỂN NGỮ TÊN RIÊNG & ĐỊA DANH (BẮT BUỘC ÁP DỤNG TRONG OCR TRANSLATED_VI VÀ VISUAL_EVENT) ===\nMọi tên tiếng Anh/Hàn/Romaja hoặc biến thể bên trái BẮT BUỘC phải đổi sang tên Hán Việt bên phải; tuyệt đối không để nguyên Romaja:\n{}\n", aliases_text));
+        }
 
         let summary = pack.render_summary_tail(1200);
         if !summary.is_empty() {

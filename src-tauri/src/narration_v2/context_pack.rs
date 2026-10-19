@@ -159,6 +159,28 @@ impl ContextPack {
     pub fn render_lore(&self) -> String {
         self.lore_digest.trim().to_string()
     }
+
+    /// Bảng alias -> tên chuẩn để nhắc model luôn dịch sang Hán Việt.
+    pub fn render_name_aliases(&self) -> String {
+        if self.name_aliases.is_empty() {
+            return String::new();
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut lines = Vec::new();
+        for (alias, canonical) in &self.name_aliases {
+            let a = alias.trim();
+            let c = canonical.trim();
+            if a.is_empty() || c.is_empty() || a.eq_ignore_ascii_case(c) {
+                continue;
+            }
+            let key = format!("{}::{}", a.to_lowercase(), c.to_lowercase());
+            if !seen.contains(&key) {
+                seen.insert(key);
+                lines.push(format!("- {a} => {c}"));
+            }
+        }
+        lines.join("\n")
+    }
 }
 
 /// Trích mở đầu 3 từ của một câu kể — làm banned opening.
@@ -235,5 +257,21 @@ mod tests {
         assert_eq!(cap_text(&text, 7), "Đời sốn");
         assert!(cap_text(&text, 20).chars().count() <= 20);
         assert_eq!(cap_text("ngắn", 20), "ngắn");
+    }
+
+    #[test]
+    fn test_render_name_aliases() {
+        let pack = ContextPack {
+            name_aliases: vec![
+                ("Muk Hwi Yeong".to_string(), "Mạc Huy Anh".to_string()),
+                ("Shanxi".to_string(), "Sơn Tây".to_string()),
+                ("Mạc Huy Anh".to_string(), "Mạc Huy Anh".to_string()),
+            ],
+            ..Default::default()
+        };
+        let rendered = pack.render_name_aliases();
+        assert!(rendered.contains("Muk Hwi Yeong => Mạc Huy Anh"));
+        assert!(rendered.contains("Shanxi => Sơn Tây"));
+        assert!(!rendered.contains("Mạc Huy Anh => Mạc Huy Anh"));
     }
 }

@@ -42,6 +42,23 @@ fn is_chapter_image_path(url_path: &str, series: &str, chapter: &str) -> bool {
                     return true;
                 }
             }
+
+            // Nếu folder chứa số chương khác thì chắc chắn là chương khác -> loại bỏ
+            let stripped = folder.trim_start_matches("fix").trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches('-');
+            let main_chap = stripped.split('.').next().unwrap_or(stripped);
+            if !main_chap.is_empty() && main_chap.chars().all(|c| c.is_ascii_digit()) && main_chap != chapter {
+                return false;
+            }
+        }
+        // Trường hợp webmaster tải lên thư mục CDN lệch số chap (e.g. chap 416 nằm ở folder 420, chap 422 nằm ở 182)
+        // Miễn là đường dẫn thuộc series này, không phải thumbnail/avatar/ebook, và tên file chứa chap_{chapter}
+        let lower = clean.to_lowercase();
+        if !lower.contains("/ebook/") && !lower.contains("/avatar/") && !lower.contains("/cover/") && !lower.contains("/thumb/") {
+            if let Some(fname) = segments.last() {
+                if fname.starts_with(&format!("chap_{}-", chapter)) || fname.starts_with(&format!("chap_{}_", chapter)) {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -1548,14 +1565,38 @@ impl ImageWorkflowService {
                             }
                         }
 
-                        // Quét thẻ a chứa "下一" (Tiếp theo), /book/, /comic/chapter/
+                        if next_url.is_none() {
+                            let next_link_class_regex = Regex::new(r#"(?i)<a[^>]+class=["'][^"']*(?:link-next-chap|next-chap|control-button\s+link-next)[^"']*["'][^>]+href=["']([^"']+)["']|href=["']([^"']+)["'][^>]+class=["'][^"']*(?:link-next-chap|next-chap)[^"']*["']"#)?;
+                            if let Some(cap) = next_link_class_regex.captures(&html) {
+                                let matched = cap.get(1).or_else(|| cap.get(2));
+                                if let Some(href) = matched {
+                                    let h = href.as_str().trim();
+                                    if !h.ends_with("#bottom") && h != url && !h.starts_with("javascript:") {
+                                        next_url = Some(if h.starts_with("http") {
+                                            h.to_string()
+                                        } else if h.starts_with("//") {
+                                            format!("https:{}", h)
+                                        } else if h.starts_with('/') {
+                                            match reqwest::Url::parse(url) {
+                                                Ok(parsed) => format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), h),
+                                                Err(_) => h.to_string(),
+                                            }
+                                        } else {
+                                            h.to_string()
+                                        });
+                                    }
+                                }
+                            }
+                        }
+
+                        // Quét thẻ a chứa "下一" (Tiếp theo), /book/, /comic/chapter/, "chap sau", "chương sau", "tiếp theo"
                         if next_url.is_none() {
                             let next_text_regex = Regex::new(r#"(?i)<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)</a>"#)?;
                             for cap in next_text_regex.captures_iter(&html) {
                                 if let (Some(href_m), Some(text_m)) = (cap.get(1), cap.get(2)) {
                                     let h = href_m.as_str().trim();
-                                    let t = text_m.as_str().trim();
-                                    if (t.contains("下一") || t.to_lowercase().contains("next")) && h != url && !h.ends_with("#bottom") && !h.starts_with("javascript:") {
+                                    let t = text_m.as_str().trim().to_lowercase();
+                                    if (t.contains("下一") || t.contains("next") || t.contains("chap sau") || t.contains("chương sau") || t.contains("tiếp theo") || t.contains("kế tiếp")) && h != url && !h.ends_with("#bottom") && !h.starts_with("javascript:") {
                                         let full_link = if h.starts_with("http") {
                                             h.to_string()
                                         } else if h.starts_with("//") {
@@ -1746,7 +1787,27 @@ impl ImageWorkflowService {
             deduped.push(path);
         }
 
-        Ok((deduped, next_url))
+        // Đổi tên các file còn lại để số thứ tự liên tục, không bị đứt đoạn hay nhảy cóc
+        let mut sequential_paths: Vec<String> = Vec::with_capacity(deduped.len());
+        for (i, old_path_str) in deduped.iter().enumerate() {
+            let expected_idx = start_file_index + i + 1;
+            let old_path = std::path::Path::new(old_path_str);
+            let ext = old_path.extension().and_then(|s| s.to_str()).unwrap_or("jpg");
+            let expected_filename = format!("{:04}.{}", expected_idx, ext);
+            let expected_path = output_dir.join(&expected_filename);
+            let expected_path_str = expected_path.to_string_lossy().to_string();
+            if old_path != expected_path {
+                if std::fs::rename(old_path, &expected_path).is_ok() {
+                    sequential_paths.push(expected_path_str);
+                } else {
+                    sequential_paths.push(old_path_str.clone());
+                }
+            } else {
+                sequential_paths.push(old_path_str.clone());
+            }
+        }
+
+        Ok((sequential_paths, next_url))
     }
     pub fn ensure_jpeg(&self, ffmpeg_bin: &str, input_path: &Path, output_jpeg: &Path) -> Result<()> {
         if !input_path.exists() {

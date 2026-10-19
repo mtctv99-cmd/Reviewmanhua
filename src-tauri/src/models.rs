@@ -436,9 +436,6 @@ pub struct NarrationEngineV2 {
     pub analyst: NarrationCallSiteV2,
     /// Tầng fallback cho Call 2 (BatchNarrator).
     pub narrator: NarrationCallSiteV2,
-    /// Tầng fallback cho Crop Tool AI Vision.
-    #[serde(default)]
-    pub crop_vision: NarrationCallSiteV2,
 }
 
 impl Default for NarrationEngineV2 {
@@ -466,18 +463,6 @@ impl Default for NarrationEngineV2 {
                         provider_id: "server_hub_cloud".to_string(),
                         model: "deepseek-chat".to_string(),
                     },
-                    NarrationTier {
-                        provider_id: "server_hub_cloud".to_string(),
-                        model: "gemini-3.8-flash".to_string(),
-                    },
-                    NarrationTier {
-                        provider_id: "server_hub_cloud".to_string(),
-                        model: "gemini-3.1-pro".to_string(),
-                    },
-                ],
-            },
-            crop_vision: NarrationCallSiteV2 {
-                tiers: vec![
                     NarrationTier {
                         provider_id: "server_hub_cloud".to_string(),
                         model: "gemini-3.8-flash".to_string(),
@@ -605,7 +590,6 @@ impl Default for PromptVersions {
 pub struct AiModels {
     pub main_model: String,
     pub fallback_model: String,
-    pub crop_model: String,
     pub embedding: String,
 }
 
@@ -614,7 +598,6 @@ impl Default for AiModels {
         Self {
             main_model: "gemini-3.8-flash".to_string(),
             fallback_model: "gemini-3.8-flash".to_string(),
-            crop_model: "gemini-3.8-flash".to_string(),
             embedding: "local".to_string(),
         }
     }
@@ -624,8 +607,6 @@ impl AiModels {
     pub fn get_fallback_model(&self) -> String {
         if !self.fallback_model.trim().is_empty() {
             self.fallback_model.clone()
-        } else if !self.crop_model.trim().is_empty() {
-            self.crop_model.clone()
         } else if !self.main_model.trim().is_empty() {
             self.main_model.clone()
         } else {
@@ -1270,7 +1251,7 @@ mod ai_settings_tests {
                 { "id": "local_qwen", "name": "Qwen", "base_url": "http://localhost:8000/v1", "api_key": "", "enabled": true }
             ],
             "memory_rag": { "top_k": 24 },
-            "models": { "main_model": "gpt-4o", "crop_model": "" },
+            "models": { "main_model": "gpt-4o" },
             "narration_engine_v2": {
                 "batch_size": 5,
                 "analyst_timeout_secs": 180,

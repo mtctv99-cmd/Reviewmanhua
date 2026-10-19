@@ -220,7 +220,6 @@ pub async fn start_http_server(state: Arc<HttpState>, port: u16) {
         .route("/workflows/download-crop/{id}/crop/save", post(save_workflow_crop))
         .route("/workflows/download-crop/{id}/finalize", post(finalize_workflow))
         .route("/workflows/download-crop/{id}/suggest", post(suggest_workflow_crop))
-        .route("/workflows/download-crop/{id}/suggest-ai", post(suggest_ai_workflow_crop))
         .route("/workflows/download-crop/{id}/clean-watermarks", post(clean_watermarks_workflow_crop))
         .route("/workflows/download-crop/{id}/cancel", post(cancel_workflow_session))
         .route("/workflows/download-crop/{id}/project-link", post(link_workflow_project))
@@ -1514,8 +1513,16 @@ async fn suggest_workflow_crop(
     AxPath(id): AxPath<String>,
 ) -> Json<ApiResponse<Value>> {
     let session = state.image_service.get_or_create_session(&id, None).await;
-    let files = session.downloaded_files.clone();
-    let stitched_height = session.stitched_height;
+    let mut files = session.downloaded_files.clone();
+    let mut real_stitched_height = 0u32;
+    for f in &mut files {
+        if let Some((w, h)) = crate::image_workflow::probe_image_dimensions(std::path::Path::new(&f.path)) {
+            f.width = w;
+            f.height = h;
+        }
+        real_stitched_height += f.height;
+    }
+    let stitched_height = if real_stitched_height > 0 { real_stitched_height } else { session.stitched_height };
     let hub = state.event_hub.clone();
     let sid = id.clone();
 
@@ -1626,82 +1633,6 @@ fn compute_excluded_sections(cuts: &[f64], excluded_ranges: &[Value], stitched_h
     }
 
     excluded_sections
-}
-
-async fn suggest_ai_workflow_crop(
-    State(state): State<Arc<HttpState>>,
-    AxPath(id): AxPath<String>,
-) -> Json<ApiResponse<Value>> {
-    let session = state.image_service.get_or_create_session(&id, None).await;
-    let mut files = session.downloaded_files.clone();
-    let mut real_stitched_height = 0u32;
-    for f in &mut files {
-        if let Some((w, h)) = crate::image_workflow::probe_image_dimensions(std::path::Path::new(&f.path)) {
-            f.width = w;
-            f.height = h;
-        }
-        real_stitched_height += f.height;
-    }
-    let stitched_height = if real_stitched_height > 0 { real_stitched_height } else { session.stitched_height };
-    let settings = state.settings_manager.get_settings();
-    // 1. Phân giải chuỗi các tầng AI Vision (Multimodal) từ Cài đặt AI & Registry Provider
-    let fallback_model = settings.ai.models.get_fallback_model();
-    println!("[MK STUDIO CROP] 🤖 Bắt đầu gợi ý AI Vision cho session '{}' ({} files, model='{}')", id, files.len(), fallback_model);
-
-    let crop_tiers = if !settings.ai.narration_engine_v2.crop_vision.tiers.is_empty() {
-        &settings.ai.narration_engine_v2.crop_vision.tiers
-    } else {
-        &settings.ai.narration_engine_v2.analyst.tiers
-    };
-
-    let targets = crate::narration_v2::router::resolve_tiers(
-        crop_tiers,
-        &settings.ai.providers,
-        &settings.ai.base_url,
-        &settings.ai.api_key,
-        &fallback_model,
-    );
-
-    if targets.is_empty() || (targets.len() == 1 && targets[0].base_url.trim().is_empty()) {
-        return Json(ApiResponse::error(
-            "Chưa cấu hình API Key cho AI Vision. Vui lòng mở Cài đặt AI để thiết lập API Key hoặc bật Provider trước khi dùng tính năng gợi ý AI Vision.",
-        ));
-    }
-
-    let vision_service = crate::ai_vision_crop_service::AiVisionCropService::new_with_targets(targets);
-
-    match vision_service
-        .analyze_comic_strips_ai_vision(&files, stitched_height, Some(&state.event_hub), &id)
-        .await
-    {
-        Ok((cuts, confidences, reasons, excluded_ranges)) => {
-            let sec_count = cuts.len() + 1;
-            let excluded_sections = compute_excluded_sections(&cuts, &excluded_ranges, stitched_height);
-            let result = serde_json::json!({
-                "session_id": id,
-                "cuts": cuts,
-                "excluded_sections": excluded_sections,
-                "excluded_ranges": excluded_ranges,
-                "confidence_scores": confidences,
-                "reasons": reasons,
-                "unsure_indices": [],
-                "source": "ai_vision",
-                "notes": "Phân tích tự động bằng AI Vision (Multimodal)",
-                "stitched_height": stitched_height,
-                "meta": {
-                    "section_count": sec_count,
-                    "tier": "ai_vision"
-                }
-            });
-
-            state.event_hub.emit("crop:heuristic_suggested", result.clone());
-            Json(ApiResponse::success(result))
-        }
-        Err(e) => {
-            log::warn!("[AiVisionCrop] Lỗi gợi ý AI: {}", e);
-            Json(ApiResponse::error(&format!("Gợi ý AI Vision thất bại: {}", e)))
-        }
-    }
 }
 
 async fn cancel_workflow_session(

@@ -107,7 +107,6 @@ export type MemoryRagSettings = {
 export type AIModelRoles = {
   main_model: string;
   fallback_model?: string;
-  crop_model?: string;
 };
 
 export type NarrationCallProfile = {
@@ -172,7 +171,6 @@ export type NarrationEngineV2Settings = {
   max_script_chars: number;
   analyst: { tiers: NarrationTierV2[] };
   narrator: { tiers: NarrationTierV2[] };
-  crop_vision?: { tiers: NarrationTierV2[] };
 };
 
 export type AIModelCatalog = {
@@ -196,7 +194,6 @@ export type AISettingsTestResult = {
   };
   roles: {
     main_model: AISettingsTestItem;
-    crop_model: AISettingsTestItem;
   };
   all_ok: boolean;
   transport_profile?: string;

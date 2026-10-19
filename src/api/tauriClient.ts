@@ -171,7 +171,6 @@ export interface PromptVersions {
 export interface AiModels {
   main_model: string;
   fallback_model?: string;
-  crop_model?: string;
   embedding: string;
 }
 

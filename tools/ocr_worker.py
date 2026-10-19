@@ -17,18 +17,23 @@ def main():
     package_dir = Path(rapidocr.__file__).parent
     model_dir = package_dir / "models"
     latin_dictionary = package_dir / "latin_dict.txt"
-    engine = RapidOCR(
-        params={
-            "Global.model_root_dir": str(model_dir),
-            "Global.use_cls": False,
-            "Det.ocr_version": OCRVersion.PPOCRV5,
-            "Det.model_type": ModelType.MOBILE,
-            "Rec.ocr_version": OCRVersion.PPOCRV5,
-            "Rec.model_type": ModelType.MOBILE,
-            "Rec.lang_type": LangRec.LATIN,
-            "Rec.rec_keys_path": str(latin_dictionary),
-        }
-    )
+    det_model = model_dir / "ch_PP-OCRv5_det_mobile.onnx"
+    rec_model = model_dir / "latin_PP-OCRv5_rec_mobile.onnx"
+    params = {
+        "Global.model_root_dir": str(model_dir),
+        "Global.use_cls": False,
+        "Det.ocr_version": OCRVersion.PPOCRV5,
+        "Det.model_type": ModelType.MOBILE,
+        "Rec.ocr_version": OCRVersion.PPOCRV5,
+        "Rec.model_type": ModelType.MOBILE,
+        "Rec.lang_type": LangRec.LATIN,
+        "Rec.rec_keys_path": str(latin_dictionary),
+    }
+    if det_model.is_file():
+        params["Det.det_model_path"] = str(det_model)
+    if rec_model.is_file():
+        params["Rec.rec_model_path"] = str(rec_model)
+    engine = RapidOCR(params=params)
     response = []
     for path in request.get("images", []):
         try:
@@ -84,11 +89,11 @@ def run_inpaint(request):
                 if x1 - x0 < 4 or y1 - y0 < 4:
                     continue
                 roi = work[y0:y1, x0:x1]
-                rgb = roi[:, :, ::-1].astype(np.int16)
+                rgb = roi[:, :, ::-1].astype(np.int32)
                 bins = (rgb[:, :, 0] // 16) * 256 + (rgb[:, :, 1] // 16) * 16 + rgb[:, :, 2] // 16
                 values, counts = np.unique(bins, return_counts=True)
                 bg_bin = int(values[np.argmax(counts)])
-                bg = np.array([((bg_bin >> 8) & 15) * 16 + 8, ((bg_bin >> 4) & 15) * 16 + 8, (bg_bin & 15) * 16 + 8], dtype=np.int16)
+                bg = np.array([((bg_bin >> 8) & 15) * 16 + 8, ((bg_bin >> 4) & 15) * 16 + 8, (bg_bin & 15) * 16 + 8], dtype=np.int32)
                 luminance = (rgb[:, :, 0] * 77 + rgb[:, :, 1] * 150 + rgb[:, :, 2] * 29) >> 8
                 bg_luminance = int((bg[0] * 77 + bg[1] * 150 + bg[2] * 29) >> 8)
                 color_delta = np.max(np.abs(rgb - bg), axis=2)

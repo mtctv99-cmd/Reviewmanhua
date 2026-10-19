@@ -25,9 +25,7 @@ import {
   ArrowClockwise,
 
   Scissors,
-
   Sparkle,
-  Robot,
   Broom,
   X,
   XCircle,
@@ -1794,60 +1792,6 @@ export function CropModal({
     }
   }
 
-  async function handleSuggestAiVision() {
-    if (!session) return;
-    const requestId = suggestRequestIdRef.current + 1;
-    suggestRequestIdRef.current = requestId;
-    const sid = session.session_id;
-
-    saveToHistory();
-    setBusyState("suggest");
-    setSuggestProgress({ current: 0, total: 0, message: "Đang khởi tạo AI Vision..." });
-    setError("");
-    setSuccessMessage("");
-
-    try {
-      const response = await fetchJson<ApiResponse<any>>(
-        `/workflows/download-crop/${sid}/suggest-ai`,
-        { method: "POST", timeout: 0 }
-      );
-
-      if (suggestRequestIdRef.current !== requestId) return;
-      const localResult = response.data;
-
-      let cuts = localResult.cuts || [];
-      let ranges = localResult.excluded_ranges || [];
-
-      // Tự động loại bỏ các khúc < shortSectionThreshold theo mặc định
-      const h = session.stitched_height || localResult.stitched_height || 0;
-      if (h > 0 && shortSectionThresholdRef.current > 0) {
-        const filtered = autoExcludeShortSections(cuts, ranges, h, shortSectionThresholdRef.current, manualKeptRangesRef.current);
-        cuts = filtered.cuts;
-        ranges = filtered.ranges;
-      }
-
-      setCuts(cuts);
-      setExcludedRanges(ranges);
-
-      if (previewScrollRef.current) {
-        previewScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
-      }
-
-      setBusyState("idle");
-      setSuggestProgress(null);
-      showToast.success(
-        `Đã hoàn tất gợi ý bằng AI Vision! Tìm được ${cuts.length} đường cắt${shortSectionThreshold > 0 ? ` (tự động loại bỏ khúc < ${shortSectionThreshold}px)` : ""}.`
-      );
-    } catch (reason) {
-      if (suggestRequestIdRef.current !== requestId) return;
-      setError(reason instanceof Error ? reason.message : "Gợi ý AI Vision thất bại.");
-      setBusyState("idle");
-      setSuggestProgress(null);
-    }
-  }
-
-
-
   async function handleCleanWatermarksInBackground() {
     if (!session || cleanWatermarkBusy) return;
     const sid = session.session_id;
@@ -2757,22 +2701,10 @@ export function CropModal({
                   className="crop-left-toolbar-btn"
                   onClick={() => void handleSuggestHeuristic()}
                   disabled={busyState !== 'idle'}
-                  title="Gợi ý cắt nhanh (Heuristic quét khe trắng)"
-                  aria-label="Gợi ý Heuristic"
+                  title="Tự động phân khung (Thuật toán quét rãnh thông minh)"
+                  aria-label="Tự động phân khung"
                 >
                   {busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Sparkle weight={iconWeight.regular} size={18} />}
-                </button>
-
-                <button
-                  type="button"
-                  className="crop-left-toolbar-btn"
-                  onClick={() => void handleSuggestAiVision()}
-                  disabled={busyState !== 'idle'}
-                  title="Gợi ý thông minh bằng AI Vision (Multimodal)"
-                  aria-label="Gợi ý AI Vision"
-                  style={{ color: "var(--accent, #f97316)" }}
-                >
-                  {busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Robot weight={iconWeight.fill} size={18} />}
                 </button>
 
                 <button

@@ -239,58 +239,75 @@ impl WatermarkService {
             if !Self::is_clear_ad_or_credit_text(&text) {
                 continue;
             }
-            let mut x0 = line
+            let raw_x0 = line
                 .iter()
                 .flat_map(|w| w.polygon.iter().map(|p| p[0]))
                 .fold(f64::INFINITY, f64::min)
                 .floor()
                 .max(0.0) as u32;
-            let y0 = line
+            let raw_y0 = line
                 .iter()
                 .flat_map(|w| w.polygon.iter().map(|p| p[1]))
                 .fold(f64::INFINITY, f64::min)
                 .floor()
                 .max(0.0) as u32;
-            let mut x1 = line
+            let raw_x1 = line
                 .iter()
                 .flat_map(|w| w.polygon.iter().map(|p| p[0]))
                 .fold(f64::NEG_INFINITY, f64::max)
                 .ceil()
                 .min(width as f64) as u32;
-            let y1 = line
+            let raw_y1 = line
                 .iter()
                 .flat_map(|w| w.polygon.iter().map(|p| p[1]))
                 .fold(f64::NEG_INFINITY, f64::max)
                 .ceil()
                 .min(height as f64) as u32;
-            // Small translator marks often place an icon immediately before
-            // the recognized site name. Extend narrowly to capture that logo.
-            let icon_pad = y1.saturating_sub(y0).saturating_mul(3) / 2;
-            x0 = x0.saturating_sub(icon_pad);
-            x1 = x1.saturating_add(icon_pad / 4).min(width);
-            if x1 <= x0 || y1 <= y0 || Self::looks_like_speech_bubble(image, x0, y0, x1, y1) {
+
+            if raw_x1 <= raw_x0 || raw_y1 <= raw_y0 {
                 continue;
             }
+
+            // Tầng 1: Region Prior - Ở giữa khung tranh (12%..88%), chỉ cho phép xóa URL/brand web cụ thể.
+            // Tuyệt đối không xóa từ khóa dịch/tuyển dụng chung trong lòng khung tranh.
+            let is_edge = raw_y0 < (height * 12 / 100) || raw_y1 > (height * 88 / 100);
+            if !is_edge && !Self::is_explicit_url_or_brand(&text) {
+                continue;
+            }
+
+            // Tầng 3: Speech bubble guard - Kiểm tra trên bounding box gốc của chữ trước khi nới rộng
+            if Self::looks_like_speech_bubble(image, raw_x0, raw_y0, raw_x1, raw_y1) {
+                continue;
+            }
+
+            // Tầng 4: Chỉ mở rộng box sang trái bắt logo nhỏ ở vùng biên/mép trang
+            let mut x0 = raw_x0;
+            let mut x1 = raw_x1;
+            if is_edge {
+                let icon_pad = raw_y1.saturating_sub(raw_y0).saturating_mul(5) / 4;
+                x0 = x0.saturating_sub(icon_pad);
+                x1 = x1.saturating_add(icon_pad / 4).min(width);
+            }
+
             result.push([
-                (y0 as f64 * 1000.0 / height as f64).floor() as u32,
+                (raw_y0 as f64 * 1000.0 / height as f64).floor() as u32,
                 (x0 as f64 * 1000.0 / width as f64).floor() as u32,
-                (y1 as f64 * 1000.0 / height as f64).ceil().min(1000.0) as u32,
+                (raw_y1 as f64 * 1000.0 / height as f64).ceil().min(1000.0) as u32,
                 (x1 as f64 * 1000.0 / width as f64).ceil().min(1000.0) as u32,
             ]);
         }
         result
     }
 
-    fn is_clear_ad_or_credit_text(text: &str) -> bool {
+    pub fn is_explicit_url_or_brand(text: &str) -> bool {
         let lower = text.to_lowercase();
-        let compact: String = lower.chars().filter(|c| c.is_alphanumeric()).collect();
         let url_markers = [
-            "http", "www", ".com", ".net", ".org", ".vn", ".co", ".me", ".site", ".xyz",
+            "http", "www.", ".com", ".net", ".org", ".vn", ".site", ".xyz", ".tv",
         ];
-        if url_markers.iter().any(|m| lower.contains(m)) || Self::looks_like_fuzzy_domain(&compact)
-        {
+        if url_markers.iter().any(|m| lower.contains(m)) {
             return true;
         }
+        let compact: String = lower.chars().filter(|c| c.is_alphanumeric()).collect();
         let known_brands = [
             "resetscan",
             "utoon",
@@ -302,31 +319,58 @@ impl WatermarkService {
             "truyentranh",
             "baotangtruyen",
         ];
-        if known_brands.iter().any(|brand| compact.contains(brand)) {
+        known_brands.iter().any(|brand| compact.contains(brand))
+            || Self::looks_like_fuzzy_domain(&lower, &compact)
+    }
+
+    pub fn is_clear_ad_or_credit_text(text: &str) -> bool {
+        if Self::is_explicit_url_or_brand(text) {
             return true;
         }
-        let explicit = [
-            "discord",
-            "telegram",
-            "scanlation",
-            "recruit",
-            "recruitment",
-            "tuyenthanhvien",
-            "nhomdich",
-            "thamgianhom",
+
+        let lower = text.to_lowercase();
+        let folded_words: Vec<String> = lower
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| Self::fold_vietnamese(w))
+            .collect();
+
+        let phrase = folded_words.join(" ");
+
+        // Ranh giới cụm từ quảng cáo / nhóm dịch tiếng Việt chuẩn xác
+        let ad_phrases = [
+            "nhom dich",
+            "tuyen thanh vien",
+            "tham gia nhom",
+            "ung ho truyen",
+            "dich boi",
+            "team dich",
+            "trans by",
+            "translated by",
+            "scan by",
+            "edit by",
             "fanpage",
-            "ungbotruyen",
+            "scanlation",
             "donate",
-            "dichboi",
-            "biendich",
-            "transby",
-            "translatedby",
-            "scanby",
-            "editby",
-            "teamdich",
+            "recruitment",
         ];
-        let ascii = Self::fold_vietnamese(&compact);
-        explicit.iter().any(|term| ascii.contains(term))
+
+        // Ngoại lệ: "nhóm dịch chuyển" là kỹ năng/hành động trong truyện, không phải nhóm dịch truyện
+        if phrase.contains("nhom dich") && phrase.contains("nhom dich chuyen") {
+            return false;
+        }
+
+        if ad_phrases.iter().any(|p| phrase.contains(p)) {
+            return true;
+        }
+
+        // Tên nền tảng độc lập
+        let standalone_platforms = ["discord", "telegram"];
+        if folded_words.iter().any(|w| standalone_platforms.contains(&w.as_str())) {
+            return true;
+        }
+
+        false
     }
 
     fn fold_vietnamese(text: &str) -> String {
@@ -350,7 +394,7 @@ impl WatermarkService {
             .collect()
     }
 
-    fn looks_like_fuzzy_domain(compact: &str) -> bool {
+    fn looks_like_fuzzy_domain(lower: &str, compact: &str) -> bool {
         if compact.len() < 7 || compact.len() > 48 {
             return false;
         }
@@ -367,6 +411,10 @@ impl WatermarkService {
             "baotangtruyen",
         ];
         suffixes.iter().any(|suffix| {
+            // Với đuôi 2 ký tự (vn, co, me, tv), bắt buộc có dấu chấm hoặc dấu gạch trong chuỗi gốc
+            if suffix.len() <= 2 && !lower.contains(&format!(".{suffix}")) && !lower.contains(&format!("/{suffix}")) {
+                return false;
+            }
             let Some((stem, _)) = compact.rsplit_once(suffix) else {
                 return false;
             };
@@ -417,12 +465,16 @@ impl WatermarkService {
         let mut bright = 0usize;
         let mut dark = 0usize;
         let mut total = 0usize;
+        let mut lum_sum = 0u64;
+        let mut color_hist = [0u32; 4096];
+
         for y in ry0..ry1 {
             for x in rx0..rx1 {
                 let p = image.get_pixel(x, y);
                 let lo = p[0].min(p[1]).min(p[2]);
                 let hi = p[0].max(p[1]).max(p[2]);
                 let lum = (77 * p[0] as u32 + 150 * p[1] as u32 + 29 * p[2] as u32) >> 8;
+                lum_sum += lum as u64;
                 if hi.saturating_sub(lo) < 28 {
                     neutral += 1;
                     if lum > 205 {
@@ -432,12 +484,30 @@ impl WatermarkService {
                         dark += 1;
                     }
                 }
+                let bin = (((p[0] as usize >> 4) << 8) | ((p[1] as usize >> 4) << 4) | (p[2] as usize >> 4)) & 0xFFF;
+                color_hist[bin] += 1;
                 total += 1;
             }
         }
-        total > 0
-            && neutral * 100 / total > 68
-            && (bright * 100 / total > 48 || dark * 100 / total > 48)
+        if total == 0 {
+            return false;
+        }
+
+        // 1. Bóng thoại trung tính kinh điển (trắng sáng hoặc đen suy nghĩ)
+        let is_neutral_bubble = neutral * 100 / total > 68 && (bright * 100 / total > 48 || dark * 100 / total > 48);
+        if is_neutral_bubble {
+            return true;
+        }
+
+        // 2. Bóng thoại có màu (hệ thống cyan nhạt, giấy da vàng nhạt, phép thuật tím nhạt):
+        // Màu nền chiếm tỷ lệ áp đảo (> 52% toàn bộ vùng bao quanh chữ) VÀ có độ sáng rõ rệt (lum trung bình > 155)
+        let lum_avg = (lum_sum / total as u64) as u32;
+        let max_bin_count = color_hist.iter().copied().max().unwrap_or(0);
+        if (max_bin_count as usize * 100 / total) >= 52 && lum_avg > 155 {
+            return true;
+        }
+
+        false
     }
 
     /// Quét và xóa watermark trực tiếp trên danh sách file ảnh gốc của dải truyện (chạy ngầm trong lúc preview)
@@ -1134,6 +1204,16 @@ mod safety_tests {
         assert!(!WatermarkService::is_clear_ad_or_credit_text(
             "Đừng đi một mình"
         ));
+        // Kiểm tra không xóa nhầm thoại có chứa từ dịch chuyển hoặc biến dịch
+        assert!(!WatermarkService::is_clear_ad_or_credit_text(
+            "Nhóm dịch chuyển tức thời đã sẵn sàng"
+        ));
+        assert!(!WatermarkService::is_clear_ad_or_credit_text(
+            "Cậu có thể biến dịch cơ thể này sao"
+        ));
+        assert!(!WatermarkService::is_clear_ad_or_credit_text(
+            "Hahaha wwwww thật buồn cười"
+        ));
     }
 
     #[test]
@@ -1217,6 +1297,28 @@ mod safety_tests {
         for y in 25..90 {
             for x in 30..210 {
                 image.put_pixel(x, y, Rgba([250, 250, 250, 255]));
+            }
+        }
+        let words = vec![super::OcrWord {
+            polygon: vec![[55.0, 50.0], [175.0, 50.0], [175.0, 66.0], [55.0, 66.0]],
+            text: "UTOON.NET".into(),
+            confidence: 0.99,
+        }];
+        assert!(WatermarkService::ad_text_line_boxes(&image, words).is_empty());
+    }
+
+    #[test]
+    fn recognized_ad_words_inside_colored_speech_bubble_are_kept() {
+        let mut image = DynamicImage::new_rgb8(240, 120);
+        for y in 0..120 {
+            for x in 0..240 {
+                image.put_pixel(x, y, Rgba([40, 50, 60, 255]));
+            }
+        }
+        // Bóng thoại hệ thống màu cyan nhạt (180, 230, 255)
+        for y in 25..90 {
+            for x in 30..210 {
+                image.put_pixel(x, y, Rgba([180, 230, 255, 255]));
             }
         }
         let words = vec![super::OcrWord {

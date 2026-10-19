@@ -21,7 +21,6 @@ pub mod story_memory;
 pub mod system;
 pub mod tts;
 pub mod watermark_service;
-pub mod ai_vision_crop_service;
 pub mod process_util;
 
 

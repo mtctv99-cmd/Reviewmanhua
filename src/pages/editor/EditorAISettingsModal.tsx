@@ -29,7 +29,7 @@ type EditorAISettingsModalProps = {
   onPatchAISettings: (patch: Partial<AISettings>) => void;
 };
 
-type V2Site = "analyst" | "narrator" | "crop_vision";
+type V2Site = "analyst" | "narrator";
 
 const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
   {
@@ -41,11 +41,6 @@ const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
     key: "narrator",
     label: "2. Viết dẫn chuyện (Narrator)",
     sub: "Kịch bản recap truyện (Model Text / LLM)",
-  },
-  {
-    key: "crop_vision",
-    label: "3. Cắt ảnh & Xóa logo AI (Crop Vision)",
-    sub: "AI Vision phát hiện đường cắt & Watermark/Logo (Yêu cầu model có Vision)",
   },
 ];
 
@@ -383,44 +378,6 @@ export function EditorAISettingsModal({
               Model mặc định cho Crop Tool (AI Vision)
             </span>
           </div>
-          <div
-            style={{
-              padding: "10px 12px",
-              background: "var(--bg-elevated)",
-              borderRadius: "var(--radius-md)",
-              border: "1px solid var(--border-subtle)",
-              display: "flex",
-              alignItems: "center",
-              gap: "10px",
-            }}
-          >
-            <span style={{ fontSize: "12px", color: "var(--text-secondary)", whiteSpace: "nowrap" }}>
-              Crop Vision Model:
-            </span>
-            <div style={{ flex: 1, position: "relative" }}>
-              <input
-                type="text"
-                list="crop-models-list"
-                placeholder="VD: gemini-2.0-flash hoặc qwen-vl..."
-                value={aiSettings.models?.crop_model || ""}
-                onChange={(e) =>
-                  onPatchAISettings({
-                    models: {
-                      ...aiSettings.models,
-                      crop_model: e.target.value,
-                    },
-                  })
-                }
-                disabled={formBusy}
-                style={{ width: "100%", fontSize: "12px", padding: "6px 10px" }}
-              />
-              <datalist id="crop-models-list">
-                {allKnownModels.map((m) => (
-                  <option key={`crop-${m}`} value={m} />
-                ))}
-              </datalist>
-            </div>
-          </div>
         </div>
 
         {/* 3. Fallback Tiers */}
@@ -519,7 +476,7 @@ export function EditorAISettingsModal({
                                 ))}
                               </datalist>
                             </div>
-                            {(site.key === "analyst" || site.key === "crop_vision") && isTextOnlyModel(tier.model) && (
+                            {site.key === "analyst" && isTextOnlyModel(tier.model) && (
                               <div style={{ color: "var(--danger, #ff4d4f)", fontSize: "10px", fontWeight: 500 }}>
                                 ⚠️ Model Text-only (không có mắt nhìn ảnh). Hãy chọn Gemini, AGY, Claude hoặc GPT-4o!
                               </div>

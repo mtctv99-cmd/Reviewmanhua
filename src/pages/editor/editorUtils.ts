@@ -77,7 +77,6 @@ export const EMPTY_AI_SETTINGS: AISettings = {
   },
   models: {
     main_model: "gemini-3.8-flash",
-    crop_model: "gemini-3.8-flash",
   },
   narration_engine_v2: {
     batch_size: 4,
@@ -93,12 +92,6 @@ export const EMPTY_AI_SETTINGS: AISettings = {
     narrator: {
       tiers: [
         { provider_id: "server_hub_cloud", model: "deepseek-chat" },
-        { provider_id: "server_hub_cloud", model: "gemini-3.8-flash" },
-        { provider_id: "server_hub_cloud", model: "gemini-3.1-pro" },
-      ],
-    },
-    crop_vision: {
-      tiers: [
         { provider_id: "server_hub_cloud", model: "gemini-3.8-flash" },
         { provider_id: "server_hub_cloud", model: "gemini-3.1-pro" },
       ],
@@ -166,7 +159,7 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     const num = typeof raw === "number" ? raw : Number(raw);
     return Number.isFinite(num) ? Math.min(max, Math.max(min, Math.round(num))) : fallback;
   };
-  const siteTiers = (site: "analyst" | "narrator" | "crop_vision"): { tiers: NarrationTierV2[] } => {
+  const siteTiers = (site: "analyst" | "narrator"): { tiers: NarrationTierV2[] } => {
     const tiersRaw = value?.[site]?.tiers;
     return { tiers: Array.isArray(tiersRaw) ? tiersRaw.map(normalizeTier) : [] };
   };
@@ -177,7 +170,6 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     max_script_chars: clampNum(value?.max_script_chars, 80, 400, base.max_script_chars),
     analyst: siteTiers("analyst"),
     narrator: siteTiers("narrator"),
-    crop_vision: siteTiers("crop_vision"),
   };
 }
 
@@ -228,7 +220,6 @@ export function normalizeAISettings(value?: Partial<AISettings> | null): AISetti
     memory_rag: normalizeMemoryRagSettings(value?.memory_rag),
     models: {
       main_model: mainModel,
-      crop_model: typeof models.crop_model === "string" ? models.crop_model.trim() : EMPTY_AI_SETTINGS.models.crop_model,
     },
     narration_engine_v2: normalizeNarrationEngineV2(value?.narration_engine_v2),
     narration_engine_v3: normalizeNarrationEngineV3(value?.narration_engine_v3),

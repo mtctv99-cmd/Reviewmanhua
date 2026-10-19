@@ -58,7 +58,7 @@ const RENDER_TABS: RenderTabSpec[] = [
   { id: "intro_outro", label: "Intro / Outro", description: "Ghép đoạn mở đầu và kết thúc kênh" },
 ];
 
-type V2Site = "analyst" | "narrator" | "crop_vision";
+type V2Site = "analyst" | "narrator";
 
 const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
   {
@@ -70,11 +70,6 @@ const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
     key: "narrator",
     label: "2. Viết dẫn chuyện (Narrator)",
     sub: "Kịch bản recap truyện (Model Text / LLM)",
-  },
-  {
-    key: "crop_vision",
-    label: "3. Gợi ý cắt ảnh (Crop Vision)",
-    sub: "Multimodal Vision chia ô truyện (Yêu cầu model có Vision)",
   },
 ];
 
@@ -788,7 +783,7 @@ export function EditorUnifiedSettingsModal({
               <select
                 className="modern-select"
                 value={(() => {
-                  const fm = aiSettings.models?.fallback_model || aiSettings.models?.crop_model || aiSettings.models?.main_model || "";
+                  const fm = aiSettings.models?.fallback_model || aiSettings.models?.main_model || "";
                   const match = modelsCatalog.find(opt => opt.model === fm);
                   return match ? match.providerId + ":::" + match.model : "custom:::" + fm;
                 })()}
@@ -800,7 +795,6 @@ export function EditorUnifiedSettingsModal({
                     models: {
                       ...aiSettings.models,
                       fallback_model: mName || "",
-                      crop_model: mName || "",
                     },
                   });
                 }}
@@ -911,7 +905,7 @@ export function EditorUnifiedSettingsModal({
                                   </option>
                                 )}
                               </select>
-                              {(site.key === "analyst" || site.key === "crop_vision") && isTextOnlyModel(tier.model) && (
+                              {site.key === "analyst" && isTextOnlyModel(tier.model) && (
                                 <div style={{ color: "var(--danger, #ff4d4f)", fontSize: "10px", marginTop: "2px", fontWeight: 500 }}>
                                   ⚠️ Model này là Text-only (không có mắt nhìn ảnh). Vui lòng chọn Gemini, AGY, Claude hoặc GPT-4o!
                                 </div>

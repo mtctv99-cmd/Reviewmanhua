@@ -917,6 +917,7 @@ impl ImageWorkflowService {
         // để loại bỏ triệt để các khoảng hở nhỏ (2-20px) bên trong nội dung tranh/bóng thoại.
         const MIN_GAP_ROWS: usize = 25;
         let mut final_cuts: Vec<f64> = Vec::new();
+        let mut excluded_ranges: Vec<(usize, usize)> = Vec::new();
         let mut y = 0;
         while y < total_h {
             if let Some(color) = all_solid_rows[y] {
@@ -926,26 +927,51 @@ impl ImageWorkflowService {
                 }
                 let span_len = y - start;
                 if span_len >= MIN_GAP_ROWS {
-                    for cut_y in (start..y.saturating_sub(1)).step_by(2) {
-                        final_cuts.push((cut_y + 1) as f64);
+                    if span_len < 40 {
+                        // Rãnh phân khung chuẩn hẹp (25..39px): Đặt 1 nhát dao duy nhất ở trung tâm rãnh
+                        let center_y = ((start + y) / 2) as f64;
+                        final_cuts.push(center_y);
+                    } else {
+                        // Rãnh rộng / khoảng trắng chết giữa các cảnh (>= 40px):
+                        // Đặt 2 nhát dao có đệm an toàn (3-8px) để không chém sát mép tranh
+                        let pad = (span_len / 5).clamp(3, 8);
+                        let safe_start = start + pad;
+                        let safe_end = y.saturating_sub(pad);
+                        if safe_end > safe_start + 8 {
+                            final_cuts.push(safe_start as f64);
+                            final_cuts.push(safe_end as f64);
+                            excluded_ranges.push((safe_start, safe_end));
+                        } else {
+                            final_cuts.push(((start + y) / 2) as f64);
+                        }
                     }
                 }
             } else {
                 y += 1;
             }
         }
+        final_cuts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        final_cuts.dedup();
+
+        let merged_excl = Self::merge_excluded_ranges(excluded_ranges, 10);
+        let resp_excl: Vec<Value> = merged_excl
+            .into_iter()
+            .map(|(s, e)| serde_json::json!({ "start": s, "end": e }))
+            .collect();
+
         let final_confs: Vec<f64> = vec![0.98; final_cuts.len()];
         let final_reasons: Vec<String> = vec!["Đường phân khung tự động".to_string(); final_cuts.len()];
 
         // Log chẩn đoán: tổng kết lần suggest này
         log::info!(
-            "[Heuristic] Kết quả: {} dao, 0 vùng tự loại (files={} stitched_height={})",
+            "[Heuristic] Kết quả: {} dao, {} vùng tự loại (files={} stitched_height={})",
             final_cuts.len(),
+            resp_excl.len(),
             files.len(),
             total_h
         );
 
-        (final_cuts, final_confs, final_reasons, Vec::new())
+        (final_cuts, final_confs, final_reasons, resp_excl)
     }
 
     /// Gộp các khoảng [start, end] kề nhau hoặc chênh nhau <= `tol` px thành một.
@@ -2168,7 +2194,7 @@ mod tests {
     }
 
     #[test]
-    fn heuristic_scans_full_width_white_rows_every_two_pixels() {
+    fn heuristic_scans_full_width_white_rows_and_creates_safe_cuts() {
         let temp = std::env::temp_dir().join(format!("mk-crop-heuristic-{}.png", std::process::id()));
         let mut image = image::GrayImage::new(40, 400);
         for y in 0..400 {
@@ -2189,12 +2215,14 @@ mod tests {
 
         let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 400);
         let _ = std::fs::remove_file(temp);
-        assert_eq!(cuts, (121..240).step_by(2).map(|y| y as f64).collect::<Vec<_>>());
-        assert!(excluded.is_empty());
+        assert_eq!(cuts, vec![128.0, 232.0]);
+        assert_eq!(excluded.len(), 1);
+        assert_eq!(excluded[0]["start"], 128);
+        assert_eq!(excluded[0]["end"], 232);
     }
 
     #[test]
-    fn heuristic_does_not_exclude_white_runs_or_cut_through_ink() {
+    fn heuristic_does_not_cut_through_ink() {
         let temp = std::env::temp_dir().join(format!("mk-crop-long-white-{}.png", std::process::id()));
         let mut image = image::GrayImage::from_pixel(40, 1200, image::Luma([120]));
         for y in 220..820 {
@@ -2212,21 +2240,18 @@ mod tests {
             height: 1200,
         }];
         let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 1200);
-        assert_eq!(cuts.len(), 300);
-        assert_eq!(cuts[0], 221.0);
-        assert_eq!(cuts[299], 819.0);
-        assert!(excluded.is_empty());
+        assert_eq!(cuts, vec![228.0, 812.0]);
+        assert_eq!(excluded.len(), 1);
 
-        // A speech bubble interrupts the white band, so neither side qualifies.
+        // A speech bubble interrupts the white band, so cuts are safe around it.
         for y in 470..550 {
             image.put_pixel(20, y, image::Luma([0]));
         }
         image.save(&temp).unwrap();
-        let (cuts_with_content, _, _, excluded_with_content) =
+        let (cuts_with_content, _, _, _) =
             ImageWorkflowService::compute_heuristic_cuts_with_progress(&files, 1200, None);
         let _ = std::fs::remove_file(temp);
         assert!(!cuts_with_content.iter().any(|&y| (470.0..550.0).contains(&y)));
-        assert!(excluded_with_content.is_empty());
     }
 
     #[test]

@@ -79,8 +79,7 @@ impl AiVisionCropService {
         _stitched_height: u32,
         _session_id: &str,
     ) -> Option<String> {
-        const REFERENCE_JPEG: &[u8] =
-            include_bytes!("../assets/crop/crop_reference_guide.jpg");
+        const REFERENCE_JPEG: &[u8] = include_bytes!("../assets/crop/crop_reference_guide.jpg");
         Some(base64::engine::general_purpose::STANDARD.encode(REFERENCE_JPEG))
     }
 
@@ -96,8 +95,16 @@ impl AiVisionCropService {
     }
 
     pub fn new(api_url: String, api_key: String, model: String) -> Self {
-        let label = format!("primary/{}", if model.is_empty() { "gemini-2.0-flash" } else { &model });
-        let target = TierTarget { provider_id: String::new(),
+        let label = format!(
+            "primary/{}",
+            if model.is_empty() {
+                "gemini-2.0-flash"
+            } else {
+                &model
+            }
+        );
+        let target = TierTarget {
+            provider_id: String::new(),
             label,
             base_url: api_url,
             api_key,
@@ -123,13 +130,18 @@ impl AiVisionCropService {
         let mut normalized_files = files.to_vec();
         let mut real_stitched_height = 0u32;
         for f in &mut normalized_files {
-            if let Some((w, h)) = crate::image_workflow::probe_image_dimensions(Path::new(&f.path)) {
+            if let Some((w, h)) = crate::image_workflow::probe_image_dimensions(Path::new(&f.path))
+            {
                 f.width = w;
                 f.height = h;
             }
             real_stitched_height += f.height;
         }
-        let stitched_height = if real_stitched_height > 0 { real_stitched_height } else { stitched_height };
+        let stitched_height = if real_stitched_height > 0 {
+            real_stitched_height
+        } else {
+            stitched_height
+        };
         let files = &normalized_files;
 
         let target_chunk_max_h = 3200u32;
@@ -202,7 +214,8 @@ impl AiVisionCropService {
         let total_chunks = chunks.len();
         // Ảnh mẫu được lấy từ chính draft của session hiện tại, để model học đúng
         // cách người dùng đã đặt dao cắt và loại/giữ section.
-        let reference_image_b64 = Self::build_session_reference_image(files, stitched_height, session_id);
+        let reference_image_b64 =
+            Self::build_session_reference_image(files, stitched_height, session_id);
 
         // Concurrency = 3: pool động giữ tối đa 3 tác vụ chạy liên tục.
         // Tác vụ nào xong là lấy ngay chunk tiếp theo, không chờ cả batch 3 chunk.
@@ -219,20 +232,31 @@ impl AiVisionCropService {
         let mut all_excluded_ranges: Vec<(usize, usize)> = Vec::new();
 
         let ref_img = reference_image_b64.as_deref();
-        let stream = futures_util::stream::iter(chunks.iter().cloned().enumerate().map(|(i, chunk)| {
-            let chunk_idx = i + 1;
-            let context_start = chunk_idx.saturating_sub(2);
-            let context_end = (chunk_idx + 1).min(chunks.len());
-            let context_chunks = chunks[context_start..context_end].to_vec();
-            let chunk_cloned = chunk.clone();
-            async move {
-                let res = self
-                    .process_single_chunk_with_mode(&chunk_cloned, false, ref_img, &context_chunks)
-                    .await;
-                (chunk_idx, chunk_cloned.start_y, chunk_cloned.height as f64, res)
-            }
-        }))
-        .buffer_unordered(concurrency);
+        let stream =
+            futures_util::stream::iter(chunks.iter().cloned().enumerate().map(|(i, chunk)| {
+                let chunk_idx = i + 1;
+                let context_start = chunk_idx.saturating_sub(2);
+                let context_end = (chunk_idx + 1).min(chunks.len());
+                let context_chunks = chunks[context_start..context_end].to_vec();
+                let chunk_cloned = chunk.clone();
+                async move {
+                    let res = self
+                        .process_single_chunk_with_mode(
+                            &chunk_cloned,
+                            false,
+                            ref_img,
+                            &context_chunks,
+                        )
+                        .await;
+                    (
+                        chunk_idx,
+                        chunk_cloned.start_y,
+                        chunk_cloned.height as f64,
+                        res,
+                    )
+                }
+            }))
+            .buffer_unordered(concurrency);
 
         use futures_util::StreamExt;
         let mut stream = std::pin::pin!(stream);
@@ -259,13 +283,9 @@ impl AiVisionCropService {
                     } else {
                         &ai_out.cuts
                     };
-                    let coarse_excluded = if !ai_out.excluded_regions.is_empty() {
-                        &ai_out.excluded_regions
-                    } else {
-                        &ai_out.excluded_ranges
-                    };
-                    let needs_detail_review = coarse_cuts.iter().any(|cut| cut.confidence < 0.85)
-                        || coarse_excluded.iter().any(|ex| ex.confidence >= 0.60 && ex.confidence < 0.85);
+                    // Excluded ranges delete whole story sections on export. Ad,
+                    // credit and watermark removal belongs to in-place inpainting.
+                    let needs_detail_review = coarse_cuts.iter().any(|cut| cut.confidence < 0.85);
 
                     // Chỉ gửi lại chunk khi coarse scan chưa đủ chắc chắn. Nếu review lỗi,
                     // giữ các quyết định chắc chắn và bỏ quyết định loại không chắc chắn.
@@ -277,7 +297,8 @@ impl AiVisionCropService {
                                 reference_image_b64.as_deref(),
                                 std::slice::from_ref(&chunks[chunk_idx.saturating_sub(1)]),
                             )
-                            .await {
+                            .await
+                        {
                             Ok(detail) => Some(detail),
                             Err(e) => {
                                 log::warn!("[AiVisionCrop] Detail review chunk {} thất bại, giữ an toàn: {}", chunk_idx, e);
@@ -287,15 +308,19 @@ impl AiVisionCropService {
                     } else {
                         None
                     };
-                    let (cuts_list, excluded_list): (Vec<AiCutItem>, Vec<AiExcludedRangeItem>) =
-                        if let Some(detail) = reviewed {
-                            let cuts = if !detail.candidate_cuts.is_empty() { detail.candidate_cuts } else { detail.cuts };
-                            let excluded = if !detail.excluded_regions.is_empty() { detail.excluded_regions } else { detail.excluded_ranges };
-                            (cuts, excluded.into_iter().filter(|ex| ex.confidence >= 0.60).collect())
+                    let cuts_list: Vec<AiCutItem> = if let Some(detail) = reviewed {
+                        if !detail.candidate_cuts.is_empty() {
+                            detail.candidate_cuts
                         } else {
-                            (coarse_cuts.iter().filter(|cut| cut.confidence >= 0.60).cloned().collect(),
-                             coarse_excluded.iter().filter(|ex| ex.confidence >= 0.85).cloned().collect())
-                        };
+                            detail.cuts
+                        }
+                    } else {
+                        coarse_cuts
+                            .iter()
+                            .filter(|cut| cut.confidence >= 0.60)
+                            .cloned()
+                            .collect()
+                    };
 
                     // 1. Quy đổi cuts % thành tọa độ Y toàn cục kèm confidence
                     for cut in cuts_list {
@@ -304,15 +329,14 @@ impl AiVisionCropService {
                             let risk_lower = cut.risk.to_lowercase();
 
                             // Lọc bỏ đường cắt nguy hiểm: cắt ngang đầu/thân nhân vật hoặc tách bóng thoại khỏi nhân vật
-                            let is_forbidden = risk_lower == "high" 
-                                || (risk_lower == "medium" && (
-                                    reason_lower.contains("balloon and character") 
-                                    || reason_lower.contains("bubble and character")
-                                    || reason_lower.contains("head across")
-                                    || reason_lower.contains("character head")
-                                    || reason_lower.contains("dialogue and character")
-                                    || reason_lower.contains("across energy")
-                                ));
+                            let is_forbidden = risk_lower == "high"
+                                || (risk_lower == "medium"
+                                    && (reason_lower.contains("balloon and character")
+                                        || reason_lower.contains("bubble and character")
+                                        || reason_lower.contains("head across")
+                                        || reason_lower.contains("character head")
+                                        || reason_lower.contains("dialogue and character")
+                                        || reason_lower.contains("across energy")));
                             if is_forbidden {
                                 log::info!("[AiVisionCrop] Bỏ qua đường cắt vi phạm toàn vẹn nhân vật/thoại: pct={:.1}%, reason='{}'", cut.pct, cut.reason);
                                 continue;
@@ -320,7 +344,11 @@ impl AiVisionCropService {
 
                             let global_y = chunk_start_y + (chunk_h * cut.pct / 100.0);
                             if global_y > 10.0 && global_y < (stitched_height as f64 - 10.0) {
-                                let conf = if cut.confidence > 0.0 { cut.confidence } else { 0.85 };
+                                let conf = if cut.confidence > 0.0 {
+                                    cut.confidence
+                                } else {
+                                    0.85
+                                };
                                 let reason_str = if cut.reason.is_empty() {
                                     format!("AI Vision phân khung (rủi ro: {})", cut.risk)
                                 } else {
@@ -335,14 +363,8 @@ impl AiVisionCropService {
                         }
                     }
 
-                    // 2. Quy đổi excluded_ranges % thành tọa độ Y toàn cục
-                    for ex in excluded_list {
-                        let y_start = (chunk_start_y + (chunk_h * ex.start_pct / 100.0)).max(0.0) as usize;
-                        let y_end = (chunk_start_y + (chunk_h * ex.end_pct / 100.0)).min(stitched_height as f64) as usize;
-                        if y_end > y_start + 10 {
-                            all_excluded_ranges.push((y_start, y_end));
-                        }
-                    }
+                    // Never convert model ad/credit/watermark regions to excluded
+                    // ranges: retain source pixels and remove lettering in place.
                 }
                 Err(e) => {
                     log::warn!(
@@ -353,12 +375,6 @@ impl AiVisionCropService {
                     );
                 }
             }
-        }
-
-        if raw_candidates.is_empty() && all_excluded_ranges.is_empty() {
-            return Err(anyhow!(
-                "Phân tích AI Vision thất bại trên tất cả các chunk. Vui lòng kiểm tra lại API Key hoặc Provider trong Cài đặt AI."
-            ));
         }
 
         // 2. Sắp xếp danh sách ứng viên theo Y
@@ -377,9 +393,14 @@ impl AiVisionCropService {
                 if (cand.y - last_y).abs() <= tolerance {
                     current_cluster.push(cand);
                 } else {
-                    current_cluster.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
+                    current_cluster.sort_by(|a, b| {
+                        b.confidence
+                            .partial_cmp(&a.confidence)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
                     let best = &current_cluster[0];
-                    let snapped_y = Self::snap_cut_to_geometric_gutter(best.y, files, stitched_height, 30);
+                    let snapped_y =
+                        Self::snap_cut_to_geometric_gutter(best.y, files, stitched_height, 30);
 
                     deduplicated_candidates.push(CandidateCut {
                         y: snapped_y.round(),
@@ -394,7 +415,11 @@ impl AiVisionCropService {
         }
 
         if !current_cluster.is_empty() {
-            current_cluster.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
+            current_cluster.sort_by(|a, b| {
+                b.confidence
+                    .partial_cmp(&a.confidence)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
             let best = &current_cluster[0];
             let snapped_y = Self::snap_cut_to_geometric_gutter(best.y, files, stitched_height, 30);
 
@@ -406,20 +431,19 @@ impl AiVisionCropService {
         }
 
         // 4. Content Density Profiling (Dead Space & Whisker Trimming)
-        let (dead_spaces, is_dead_row) = Self::detect_dead_spaces_and_whiskers(files, stitched_height);
+        let (dead_spaces, is_dead_row) =
+            Self::detect_dead_spaces_and_whiskers(files, stitched_height);
         log::info!(
             "[AiVisionCrop] Đã phát hiện {} khoảng trống chết / viền thừa >= 45px",
             dead_spaces.len()
         );
 
         // 5. Dual-Cut Boundary Resolution & Dead Space Exclusion
-        let (resolved_candidates, dead_space_exclusions) = Self::apply_dual_cut_boundaries(
-            deduplicated_candidates,
-            &dead_spaces,
-            stitched_height,
-        );
+        let (resolved_candidates, dead_space_exclusions) =
+            Self::apply_dual_cut_boundaries(deduplicated_candidates, &dead_spaces, stitched_height);
 
-        // Gộp tất cả excluded ranges từ AI và Dead Space Profile
+        // Only geometric dead-space analysis may exclude regions. AI ad/credit
+        // detections never remove image sections from exported frames.
         all_excluded_ranges.extend(dead_space_exclusions);
 
         let mut final_cuts: Vec<f64> = Vec::new();
@@ -464,21 +488,27 @@ impl AiVisionCropService {
         }
 
         // 6. Gộp các vùng loại kề/gần nhau (khoảng cách <= 30px)
-        let merged_excl = crate::image_workflow::ImageWorkflowService::merge_excluded_ranges(all_excl, 30);
+        let merged_excl =
+            crate::image_workflow::ImageWorkflowService::merge_excluded_ranges(all_excl, 30);
         let kept_indices: Vec<usize> = final_cuts
             .iter()
             .enumerate()
             .filter(|(_, &cut)| {
                 let cut_u = cut as usize;
                 // Không lọc bỏ đường cắt nếu nó nằm sát mép (<= 5px) của vùng loại
-                !merged_excl.iter().any(|&(s, e)| cut_u > (s + 5) && cut_u < e.saturating_sub(5))
+                !merged_excl
+                    .iter()
+                    .any(|&(s, e)| cut_u > (s + 5) && cut_u < e.saturating_sub(5))
             })
             .map(|(idx, _)| idx)
             .collect();
 
         let filtered_cuts: Vec<f64> = kept_indices.iter().map(|&idx| final_cuts[idx]).collect();
         let filtered_confs: Vec<f64> = kept_indices.iter().map(|&idx| final_confs[idx]).collect();
-        let filtered_reasons: Vec<String> = kept_indices.iter().map(|&idx| final_reasons[idx].clone()).collect();
+        let filtered_reasons: Vec<String> = kept_indices
+            .iter()
+            .map(|&idx| final_reasons[idx].clone())
+            .collect();
 
         let resp_excl: Vec<Value> = merged_excl
             .into_iter()
@@ -725,7 +755,12 @@ impl AiVisionCropService {
     }
 
     /// Quét ma trận pixel lân cận xung quanh tọa độ Y do AI gợi ý để hút (snap) vào khe lề trắng / đơn sắc chuẩn xác từng pixel
-    fn snap_cut_to_geometric_gutter(candidate_y: f64, files: &[DownloadCropFile], stitched_height: u32, radius: i32) -> f64 {
+    fn snap_cut_to_geometric_gutter(
+        candidate_y: f64,
+        files: &[DownloadCropFile],
+        stitched_height: u32,
+        radius: i32,
+    ) -> f64 {
         let cy = candidate_y.round() as i32;
         let r = radius.max(10);
         let min_y = (cy - r).max(10);
@@ -761,7 +796,9 @@ impl AiVisionCropService {
 
         for check_y in min_y..=max_y {
             let uy = check_y as u32;
-            if let Some((start_y, _end_y, rgb)) = loaded_images.iter().find(|(s, e, _)| uy >= *s && uy < *e) {
+            if let Some((start_y, _end_y, rgb)) =
+                loaded_images.iter().find(|(s, e, _)| uy >= *s && uy < *e)
+            {
                 let local_y = uy - start_y;
                 let (w, h) = rgb.dimensions();
                 if local_y < h && w > 0 {
@@ -810,7 +847,8 @@ impl AiVisionCropService {
     fn encode_chunk_image(chunk: &ChunkInfo) -> Result<String> {
         let total_w = chunk.files.iter().map(|(_, w, _)| *w).max().unwrap_or(800);
         let ruler_w = 60u32;
-        let mut canvas: RgbImage = ImageBuffer::from_pixel(ruler_w + total_w, chunk.height, Rgb([255, 255, 255]));
+        let mut canvas: RgbImage =
+            ImageBuffer::from_pixel(ruler_w + total_w, chunk.height, Rgb([255, 255, 255]));
         let mut curr_y = 0u32;
         for (path, fw, fh) in &chunk.files {
             if let Ok(img) = image::open(path) {
@@ -822,26 +860,42 @@ impl AiVisionCropService {
                 let dst = canvas.as_mut();
                 for y in 0..h {
                     let src_start = y as usize * actual_w as usize * 3;
-                    let dst_start = ((curr_y + y) as usize * (ruler_w + total_w) as usize + ruler_w as usize) * 3;
+                    let dst_start = ((curr_y + y) as usize * (ruler_w + total_w) as usize
+                        + ruler_w as usize)
+                        * 3;
                     let bytes = w * 3;
                     if src_start + bytes <= raw.len() && dst_start + bytes <= dst.len() {
-                        dst[dst_start..dst_start + bytes].copy_from_slice(&raw[src_start..src_start + bytes]);
+                        dst[dst_start..dst_start + bytes]
+                            .copy_from_slice(&raw[src_start..src_start + bytes]);
                     }
                 }
             }
             curr_y += *fh;
         }
         for y in 0..chunk.height {
-            for x in 0..ruler_w { canvas.put_pixel(x, y, Rgb([35, 35, 35])); }
+            for x in 0..ruler_w {
+                canvas.put_pixel(x, y, Rgb([35, 35, 35]));
+            }
         }
         for pct in (0..=100).step_by(5) {
             let y = ((chunk.height as f64) * pct as f64 / 100.0).round() as u32;
             let len = if pct % 10 == 0 { 25 } else { 12 };
-            let color = if pct % 10 == 0 { Rgb([255, 215, 0]) } else { Rgb([180, 180, 180]) };
-            for x in ruler_w.saturating_sub(len)..ruler_w { if y < chunk.height { canvas.put_pixel(x, y, color); } }
+            let color = if pct % 10 == 0 {
+                Rgb([255, 215, 0])
+            } else {
+                Rgb([180, 180, 180])
+            };
+            for x in ruler_w.saturating_sub(len)..ruler_w {
+                if y < chunk.height {
+                    canvas.put_pixel(x, y, color);
+                }
+            }
         }
         let mut bytes = Vec::new();
-        image::DynamicImage::ImageRgb8(canvas).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Jpeg)?;
+        image::DynamicImage::ImageRgb8(canvas).write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Jpeg,
+        )?;
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     }
 
@@ -888,7 +942,9 @@ impl AiVisionCropService {
                     }
                     let src_offset = (y as usize * actual_w as usize) * 3;
                     let dst_offset = (dest_y * canvas_w as usize + ruler_w as usize) * 3;
-                    if src_offset + row_bytes <= src_raw.len() && dst_offset + row_bytes <= canvas_raw.len() {
+                    if src_offset + row_bytes <= src_raw.len()
+                        && dst_offset + row_bytes <= canvas_raw.len()
+                    {
                         canvas_raw[dst_offset..dst_offset + row_bytes]
                             .copy_from_slice(&src_raw[src_offset..src_offset + row_bytes]);
                     }
@@ -909,7 +965,11 @@ impl AiVisionCropService {
             let y = ((total_h as f64) * (pct as f64) / 100.0).round() as u32;
             let is_major = pct % 10 == 0;
             let line_len = if is_major { 25u32 } else { 12u32 };
-            let color = if is_major { Rgb([255, 215, 0]) } else { Rgb([180, 180, 180]) };
+            let color = if is_major {
+                Rgb([255, 215, 0])
+            } else {
+                Rgb([180, 180, 180])
+            };
 
             for x in (ruler_w.saturating_sub(line_len))..ruler_w {
                 if y < total_h {
@@ -947,18 +1007,18 @@ STRICT PRESERVATION RULES (NEVER CUT):\n\
 - NEVER cut horizontally through a character's face, eyes, head, neck, or focal chest/torso! If cutting near a standing character, cut below their feet or above their head.\n\
 - Two-way conversation: Keep conversational dialogue pairs (question & answer) together in the same frame unless an explicit panel border separates them.\n\
 - Continuous action & attacks: NEVER cut through continuous vertical energy beams, sword slashes, spell circles, explosion plumes, or falling characters! Keep tall action panels intact as a single frame for smooth vertical camera panning.\n\n\
-WHAT TO EXCLUDE (`excluded_regions`):\n\
-1. Advertisements & Credits: Mark all translator recruitment ads, credit cards, casino/betting banners, Discord/Telegram invites, and website watermarks (e.g. 'nettruyen', 'dichtruyen', 'mi2manga') in `excluded_regions`.\n\
-2. Excessive Dead Space: In mobile webtoons, authors often draw 400px - 1000px of empty background or color gradients between scenes. Mark the empty middle section in `excluded_regions` to eliminate boring dead air from video.\n\n\
+PRESERVE ADS AND TRANSLATOR CREDITS:\n\
+- Do not exclude a vertical region containing an advertisement, translator credit, Discord/Telegram invite, or website watermark. Keep those pixels in the comic frame so a separate in-place watermark remover can clean the text.\n\
+- Only identify truly empty dead space as an excluded region.\n\n\
 OUTPUT FORMAT:\n\
 Return ONLY a valid JSON object with `candidate_cuts` and `excluded_regions`:\n\
 {\n  \"candidate_cuts\": [\n    { \"pct\": float, \"confidence\": float, \"risk\": \"low|medium|high\", \"reason\": string }\n  ],\n  \"excluded_regions\": [\n    { \"start_pct\": float, \"end_pct\": float, \"confidence\": float, \"reason\": string }\n  ]\n}\n\
 Do NOT output extra commentary, markdown prose, panel lists, or text element transcriptions. Return ONLY valid JSON.";
 
         let review_instruction = if detail_review {
-            "DETAIL REVIEW MODE: Re-check the proposed cuts and excluded regions conservatively. Preserve any section containing a character, face, speech bubble, readable text, or meaningful action, even when it is shorter than 600px. Only return an exclusion when it is clearly an advertisement, credit/watermark, or truly empty/dead space. Correct or remove uncertain candidate cuts rather than inventing new ones."
+            "DETAIL REVIEW MODE: Re-check cuts conservatively. Preserve any section containing a character, face, speech bubble, readable text, advertisement, translator credit, or meaningful action, even when it is shorter than 600px. Only return an exclusion for truly empty/dead space. Correct or remove uncertain candidate cuts rather than inventing new ones."
         } else {
-            "COARSE SCAN MODE: Identify likely panel gutters and clearly removable regions. Mark uncertain exclusions with confidence below 0.85 so they can be reviewed in detail."
+            "COARSE SCAN MODE: Identify likely panel gutters and truly empty dead space. Never exclude ads, translator credits, or watermark text. Mark uncertain cuts with confidence below 0.85 so they can be reviewed in detail."
         };
         let reference_instruction = if reference_image_b64.is_some() {
             "A reference image is attached first. It comes from the user's previously saved crop session: red bands/lines show sections the user excluded or cut, while unmarked content was kept. Treat it as an example of the user's decisions, not as target content."
@@ -999,11 +1059,12 @@ Do NOT output extra commentary, markdown prose, panel lists, or text element tra
                 format!("{}/chat/completions", clean_base.trim_end_matches('/'))
             };
 
-            let effective_key = if target.api_key.trim().is_empty() && endpoint.contains("hub.maika.sbs") {
-                "sk-sp-unlimited-master-key"
-            } else {
-                target.api_key.trim()
-            };
+            let effective_key =
+                if target.api_key.trim().is_empty() && endpoint.contains("hub.maika.sbs") {
+                    "sk-sp-unlimited-master-key"
+                } else {
+                    target.api_key.trim()
+                };
 
             let model_name = if target.model.trim().is_empty()
                 || target.model == "gemini-2.0-flash"
@@ -1015,7 +1076,8 @@ Do NOT output extra commentary, markdown prose, panel lists, or text element tra
                 target.model.clone()
             };
 
-            let mut content_items = vec![serde_json::json!({ "type": "text", "text": &user_prompt })];
+            let mut content_items =
+                vec![serde_json::json!({ "type": "text", "text": &user_prompt })];
             if let Some(ref_b64) = reference_image_b64 {
                 if !ref_b64.is_empty() {
                     content_items.push(serde_json::json!({
@@ -1061,11 +1123,15 @@ Do NOT output extra commentary, markdown prose, panel lists, or text element tra
                 .client
                 .post(&endpoint)
                 .header("Content-Type", "application/json")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                )
                 .json(&req_body);
 
             if !effective_key.is_empty() {
-                req_builder = req_builder.header("Authorization", format!("Bearer {}", effective_key));
+                req_builder =
+                    req_builder.header("Authorization", format!("Bearer {}", effective_key));
             }
 
             let resp_to_handle = req_builder.send().await;

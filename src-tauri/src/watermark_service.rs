@@ -6,7 +6,9 @@ use image::{DynamicImage, GenericImage, GenericImageView, Rgba};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
 
@@ -25,6 +27,20 @@ pub struct WatermarkScanResult {
     pub watermarks: Vec<WatermarkBox>,
 }
 
+#[derive(Deserialize)]
+struct OcrImageResult {
+    path: String,
+    #[serde(default)]
+    words: Vec<OcrWord>,
+}
+
+#[derive(Deserialize)]
+struct OcrWord {
+    polygon: Vec<[f64; 2]>,
+    text: String,
+    confidence: f64,
+}
+
 /// Dịch vụ làm sạch watermark/logo 100% OFFLINE bằng Computer Vision & Heuristic
 /// Không gửi ảnh lên Cloud AI, không tốn token, không lo gián đoạn mạng.
 pub struct WatermarkService {}
@@ -32,6 +48,396 @@ pub struct WatermarkService {}
 impl WatermarkService {
     pub fn new() -> Self {
         Self {}
+    }
+
+    fn clean_file_batch(paths: &[PathBuf]) {
+        match Self::detect_ad_text_with_ocr(paths) {
+            Ok(results) => {
+                if let Err(e) = Self::inpaint_ad_text_with_worker(&results) {
+                    log::warn!("OCR ad-text inpaint worker failed: {}", e);
+                }
+            }
+            Err(e) => log::warn!("Local OCR worker unavailable or failed: {}", e),
+        }
+    }
+
+    fn ocr_worker_path() -> Option<PathBuf> {
+        let mut candidates = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                candidates.push(parent.join("resources/bin/mk-ocr-worker/mk-ocr-worker.exe"));
+                candidates.push(parent.join("bin/mk-ocr-worker/mk-ocr-worker.exe"));
+            }
+        }
+        candidates.push(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/mk-ocr-worker/mk-ocr-worker.exe"),
+        );
+        candidates.into_iter().find(|p| p.is_file())
+    }
+
+    fn detect_ad_text_with_ocr(paths: &[PathBuf]) -> Result<Vec<(PathBuf, Vec<[u32; 4]>)>> {
+        let worker =
+            Self::ocr_worker_path().ok_or_else(|| anyhow::anyhow!("OCR sidecar not found"))?;
+        let input_paths: Vec<String> = paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let payload = serde_json::json!({ "images": input_paths });
+        let mut child = Command::new(worker)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("OCR stdin unavailable"))?
+            .write_all(serde_json::to_string(&payload)?.as_bytes())?;
+        let output = child.wait_with_output()?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "OCR worker exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let recognized: Vec<OcrImageResult> = serde_json::from_slice(&output.stdout)?;
+        let mut results = Vec::with_capacity(recognized.len());
+        for image_result in recognized {
+            let path = PathBuf::from(image_result.path);
+            let image = match image::open(&path) {
+                Ok(img) => img,
+                Err(e) => {
+                    log::warn!("Cannot inspect OCR candidate background {:?}: {}", path, e);
+                    continue;
+                }
+            };
+            let boxes = Self::ad_text_line_boxes(&image, image_result.words);
+            results.push((path, boxes));
+        }
+        Ok(results)
+    }
+
+    fn inpaint_ad_text_with_worker(results: &[(PathBuf, Vec<[u32; 4]>)]) -> Result<()> {
+        let images: Vec<serde_json::Value> = results
+            .iter()
+            .filter(|(_, boxes)| !boxes.is_empty())
+            .map(|(path, boxes)| {
+                serde_json::json!({
+                    "path": path.to_string_lossy(),
+                    "boxes": boxes,
+                })
+            })
+            .collect();
+        if images.is_empty() {
+            return Ok(());
+        }
+        let worker =
+            Self::ocr_worker_path().ok_or_else(|| anyhow::anyhow!("OCR sidecar not found"))?;
+        let payload = serde_json::json!({ "operation": "inpaint", "images": images });
+        let mut child = Command::new(worker)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("inpaint stdin unavailable"))?
+            .write_all(serde_json::to_string(&payload)?.as_bytes())?;
+        let output = child.wait_with_output()?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "inpaint worker exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let results: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)?;
+        for result in results {
+            if result.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                log::warn!(
+                    "OCR inpaint skipped for {:?}: {}",
+                    result.get("path"),
+                    result.get("error").unwrap_or(&serde_json::Value::Null)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn ad_text_line_boxes(image: &DynamicImage, mut words: Vec<OcrWord>) -> Vec<[u32; 4]> {
+        words.retain(|w| w.confidence >= 0.55 && w.polygon.len() >= 4 && !w.text.trim().is_empty());
+        words.sort_by(|a, b| {
+            let ay = a.polygon.iter().map(|p| p[1]).sum::<f64>() / a.polygon.len() as f64;
+            let by = b.polygon.iter().map(|p| p[1]).sum::<f64>() / b.polygon.len() as f64;
+            ay.partial_cmp(&by).unwrap_or(Ordering::Equal)
+        });
+
+        let mut lines: Vec<Vec<OcrWord>> = Vec::new();
+        for word in words {
+            let cy = word.polygon.iter().map(|p| p[1]).sum::<f64>() / word.polygon.len() as f64;
+            let wh = word
+                .polygon
+                .iter()
+                .map(|p| p[1])
+                .fold(f64::NEG_INFINITY, f64::max)
+                - word
+                    .polygon
+                    .iter()
+                    .map(|p| p[1])
+                    .fold(f64::INFINITY, f64::min);
+            if let Some(line) = lines.last_mut() {
+                let ly = line
+                    .iter()
+                    .flat_map(|w| w.polygon.iter().map(|p| p[1]))
+                    .sum::<f64>()
+                    / line.iter().map(|w| w.polygon.len()).sum::<usize>() as f64;
+                let line_x1 = line
+                    .iter()
+                    .flat_map(|w| w.polygon.iter().map(|p| p[0]))
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let line_x0 = line
+                    .iter()
+                    .flat_map(|w| w.polygon.iter().map(|p| p[0]))
+                    .fold(f64::INFINITY, f64::min);
+                let word_x0 = word
+                    .polygon
+                    .iter()
+                    .map(|p| p[0])
+                    .fold(f64::INFINITY, f64::min);
+                let word_x1 = word
+                    .polygon
+                    .iter()
+                    .map(|p| p[0])
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let horizontal_gap = if word_x0 > line_x1 {
+                    word_x0 - line_x1
+                } else if line_x0 > word_x1 {
+                    line_x0 - word_x1
+                } else {
+                    0.0
+                };
+                if (cy - ly).abs() <= (wh * 0.65).max(10.0)
+                    && horizontal_gap <= (wh * 5.0).max(60.0)
+                {
+                    line.push(word);
+                    continue;
+                }
+            }
+            lines.push(vec![word]);
+        }
+
+        let (width, height) = image.dimensions();
+        let mut result = Vec::new();
+        for line in lines {
+            let text = line
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !Self::is_clear_ad_or_credit_text(&text) {
+                continue;
+            }
+            let mut x0 = line
+                .iter()
+                .flat_map(|w| w.polygon.iter().map(|p| p[0]))
+                .fold(f64::INFINITY, f64::min)
+                .floor()
+                .max(0.0) as u32;
+            let y0 = line
+                .iter()
+                .flat_map(|w| w.polygon.iter().map(|p| p[1]))
+                .fold(f64::INFINITY, f64::min)
+                .floor()
+                .max(0.0) as u32;
+            let mut x1 = line
+                .iter()
+                .flat_map(|w| w.polygon.iter().map(|p| p[0]))
+                .fold(f64::NEG_INFINITY, f64::max)
+                .ceil()
+                .min(width as f64) as u32;
+            let y1 = line
+                .iter()
+                .flat_map(|w| w.polygon.iter().map(|p| p[1]))
+                .fold(f64::NEG_INFINITY, f64::max)
+                .ceil()
+                .min(height as f64) as u32;
+            // Small translator marks often place an icon immediately before
+            // the recognized site name. Extend narrowly to capture that logo.
+            let icon_pad = y1.saturating_sub(y0).saturating_mul(3) / 2;
+            x0 = x0.saturating_sub(icon_pad);
+            x1 = x1.saturating_add(icon_pad / 4).min(width);
+            if x1 <= x0 || y1 <= y0 || Self::looks_like_speech_bubble(image, x0, y0, x1, y1) {
+                continue;
+            }
+            result.push([
+                (y0 as f64 * 1000.0 / height as f64).floor() as u32,
+                (x0 as f64 * 1000.0 / width as f64).floor() as u32,
+                (y1 as f64 * 1000.0 / height as f64).ceil().min(1000.0) as u32,
+                (x1 as f64 * 1000.0 / width as f64).ceil().min(1000.0) as u32,
+            ]);
+        }
+        result
+    }
+
+    fn is_clear_ad_or_credit_text(text: &str) -> bool {
+        let lower = text.to_lowercase();
+        let compact: String = lower.chars().filter(|c| c.is_alphanumeric()).collect();
+        let url_markers = [
+            "http", "www", ".com", ".net", ".org", ".vn", ".co", ".me", ".site", ".xyz",
+        ];
+        if url_markers.iter().any(|m| lower.contains(m)) || Self::looks_like_fuzzy_domain(&compact)
+        {
+            return true;
+        }
+        let known_brands = [
+            "resetscan",
+            "utoon",
+            "nettruyen",
+            "truyenqq",
+            "dichtruyen",
+            "mi2manga",
+            "manhuavn",
+            "truyentranh",
+            "baotangtruyen",
+        ];
+        if known_brands.iter().any(|brand| compact.contains(brand)) {
+            return true;
+        }
+        let explicit = [
+            "discord",
+            "telegram",
+            "scanlation",
+            "recruit",
+            "recruitment",
+            "tuyenthanhvien",
+            "nhomdich",
+            "thamgianhom",
+            "fanpage",
+            "ungbotruyen",
+            "donate",
+            "dichboi",
+            "biendich",
+            "transby",
+            "translatedby",
+            "scanby",
+            "editby",
+            "teamdich",
+        ];
+        let ascii = Self::fold_vietnamese(&compact);
+        explicit.iter().any(|term| ascii.contains(term))
+    }
+
+    fn fold_vietnamese(text: &str) -> String {
+        text.chars()
+            .map(|c| match c {
+                'à' | 'á' | 'ạ' | 'ả' | 'ã' | 'â' | 'ầ' | 'ấ' | 'ậ' | 'ẩ' | 'ẫ' | 'ă' | 'ằ'
+                | 'ắ' | 'ặ' | 'ẳ' | 'ẵ' => 'a',
+                'è' | 'é' | 'ẹ' | 'ẻ' | 'ẽ' | 'ê' | 'ề' | 'ế' | 'ệ' | 'ể' | 'ễ' => {
+                    'e'
+                }
+                'ì' | 'í' | 'ị' | 'ỉ' | 'ĩ' => 'i',
+                'ò' | 'ó' | 'ọ' | 'ỏ' | 'õ' | 'ô' | 'ồ' | 'ố' | 'ộ' | 'ổ' | 'ỗ' | 'ơ' | 'ờ'
+                | 'ớ' | 'ợ' | 'ở' | 'ỡ' => 'o',
+                'ù' | 'ú' | 'ụ' | 'ủ' | 'ũ' | 'ư' | 'ừ' | 'ứ' | 'ự' | 'ử' | 'ữ' => {
+                    'u'
+                }
+                'ỳ' | 'ý' | 'ỵ' | 'ỷ' | 'ỹ' => 'y',
+                'đ' => 'd',
+                other => other,
+            })
+            .collect()
+    }
+
+    fn looks_like_fuzzy_domain(compact: &str) -> bool {
+        if compact.len() < 7 || compact.len() > 48 {
+            return false;
+        }
+        let suffixes = ["com", "net", "org", "vn", "co", "me", "site", "xyz", "tv"];
+        let brands = [
+            "utoon",
+            "resetscan",
+            "nettruyen",
+            "truyenqq",
+            "dichtruyen",
+            "mi2manga",
+            "manhuavn",
+            "truyentranh",
+            "baotangtruyen",
+        ];
+        suffixes.iter().any(|suffix| {
+            let Some((stem, _)) = compact.rsplit_once(suffix) else {
+                return false;
+            };
+            brands
+                .iter()
+                .any(|brand| stem.contains(brand) || Self::edit_distance_at_most_one(stem, brand))
+        })
+    }
+
+    fn edit_distance_at_most_one(a: &str, b: &str) -> bool {
+        if a.len().abs_diff(b.len()) > 1 {
+            return false;
+        }
+        let (mut i, mut j, mut edits) = (0usize, 0usize, 0u8);
+        let (aa, bb) = (a.as_bytes(), b.as_bytes());
+        while i < aa.len() && j < bb.len() {
+            if aa[i] == bb[j] {
+                i += 1;
+                j += 1;
+                continue;
+            }
+            edits += 1;
+            if edits > 1 {
+                return false;
+            }
+            if aa.len() > bb.len() {
+                i += 1;
+            } else if bb.len() > aa.len() {
+                j += 1;
+            } else {
+                i += 1;
+                j += 1;
+            }
+        }
+        edits + u8::from(i < aa.len() || j < bb.len()) <= 1
+    }
+
+    fn looks_like_speech_bubble(image: &DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+        let (w, h) = image.dimensions();
+        let text_h = y1.saturating_sub(y0).max(1);
+        let pad_x = (text_h * 2).max(18);
+        let pad_y = (text_h / 2).max(8);
+        let rx0 = x0.saturating_sub(pad_x);
+        let ry0 = y0.saturating_sub(pad_y);
+        let rx1 = x1.saturating_add(pad_x).min(w);
+        let ry1 = y1.saturating_add(pad_y).min(h);
+        let mut neutral = 0usize;
+        let mut bright = 0usize;
+        let mut dark = 0usize;
+        let mut total = 0usize;
+        for y in ry0..ry1 {
+            for x in rx0..rx1 {
+                let p = image.get_pixel(x, y);
+                let lo = p[0].min(p[1]).min(p[2]);
+                let hi = p[0].max(p[1]).max(p[2]);
+                let lum = (77 * p[0] as u32 + 150 * p[1] as u32 + 29 * p[2] as u32) >> 8;
+                if hi.saturating_sub(lo) < 28 {
+                    neutral += 1;
+                    if lum > 205 {
+                        bright += 1;
+                    }
+                    if lum < 48 {
+                        dark += 1;
+                    }
+                }
+                total += 1;
+            }
+        }
+        total > 0
+            && neutral * 100 / total > 68
+            && (bright * 100 / total > 48 || dark * 100 / total > 48)
     }
 
     /// Quét và xóa watermark trực tiếp trên danh sách file ảnh gốc của dải truyện (chạy ngầm trong lúc preview)
@@ -58,16 +464,8 @@ impl WatermarkService {
         let stream = futures_util::stream::iter(chunks.into_iter().map(|chunk: Vec<(usize, PathBuf)>| {
             let completed_counter = Arc::clone(&completed_counter);
             async move {
-                for (_idx, path) in &chunk {
-                    let p_clone = path.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let boxes = Self::detect_watermarks_offline(&p_clone);
-                        if !boxes.is_empty() {
-                            let _ = Self::remove_watermarks_from_file(&p_clone, &boxes);
-                        }
-                    })
-                    .await;
-                }
+                let paths: Vec<PathBuf> = chunk.iter().map(|(_, p)| p.clone()).collect();
+                let _ = tokio::task::spawn_blocking(move || Self::clean_file_batch(&paths)).await;
 
                 let done = completed_counter.fetch_add(chunk.len(), AtomicOrdering::SeqCst) + chunk.len();
                 if let Some(hub) = event_hub {
@@ -84,7 +482,7 @@ impl WatermarkService {
             }
         }));
 
-        stream.buffer_unordered(4).collect::<Vec<()>>().await;
+        stream.buffer_unordered(2).collect::<Vec<()>>().await;
         Ok(())
     }
 
@@ -113,16 +511,8 @@ impl WatermarkService {
         let stream = futures_util::stream::iter(chunks.into_iter().map(|chunk| {
             let completed_counter = Arc::clone(&completed_counter);
             async move {
-                for (_idx, path) in &chunk {
-                    let p_clone = path.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let boxes = Self::detect_watermarks_offline(&p_clone);
-                        if !boxes.is_empty() {
-                            let _ = Self::remove_watermarks_from_file(&p_clone, &boxes);
-                        }
-                    })
-                    .await;
-                }
+                let paths: Vec<PathBuf> = chunk.iter().map(|(_, p)| p.clone()).collect();
+                let _ = tokio::task::spawn_blocking(move || Self::clean_file_batch(&paths)).await;
 
                 let done = completed_counter.fetch_add(chunk.len(), AtomicOrdering::SeqCst) + chunk.len();
                 if let Some(hub) = event_hub {
@@ -139,7 +529,7 @@ impl WatermarkService {
             }
         }));
 
-        stream.buffer_unordered(4).collect::<Vec<()>>().await;
+        stream.buffer_unordered(2).collect::<Vec<()>>().await;
         Ok(())
     }
 
@@ -155,23 +545,8 @@ impl WatermarkService {
             return Ok(());
         }
 
-        for (_global_idx, path) in batch {
-            let p_clone = path.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                let mut passes = 0;
-                while passes < 3 {
-                    let boxes = Self::detect_watermarks_offline(&p_clone);
-                    if boxes.is_empty() {
-                        break;
-                    }
-                    if Self::remove_watermarks_from_file(&p_clone, &boxes).is_err() {
-                        break;
-                    }
-                    passes += 1;
-                }
-            })
-            .await;
-        }
+        let paths: Vec<PathBuf> = batch.iter().map(|(_, p)| p.clone()).collect();
+        let _ = tokio::task::spawn_blocking(move || Self::clean_file_batch(&paths)).await;
 
         let done = completed_counter.fetch_add(batch.len(), AtomicOrdering::SeqCst) + batch.len();
         if let Some(hub) = event_hub {
@@ -193,284 +568,12 @@ impl WatermarkService {
     /// - Quét 4 góc (corners: 60x200px) nơi các nhóm dịch hay đóng dấu tem logo web (e.g. TruyenQQ, NetTruyen, Baobao).
     /// - Nhận diện dải viền credit dán đè ở đáy trang hoặc đầu trang.
     pub fn detect_watermarks_offline(image_path: &Path) -> Vec<[u32; 4]> {
-        let img = match image::open(image_path) {
-            Ok(im) => im,
-            Err(_) => return Vec::new(),
-        };
-
-        let (width, height) = img.dimensions();
-        if width < 100 || height < 100 {
-            return Vec::new();
-        }
-
-        let mut boxes: Vec<[u32; 4]> = Vec::new();
-
-        // 1. Quét góc dưới bên phải (bottom-right stamp logo: thường rộng 15-28% width, cao 30-70px)
-        let corner_w = (width as f32 * 0.28).clamp(80.0, 300.0) as u32;
-        let corner_h = (height as f32 * 0.06).clamp(30.0, 80.0) as u32;
-        if width > corner_w && height > corner_h {
-            let x0 = width.saturating_sub(corner_w);
-            let y0 = height.saturating_sub(corner_h);
-            if Self::is_corner_stamp_logo(&img, x0, y0, width, height) {
-                let ymin_norm = ((y0 as f32 / height as f32) * 1000.0).round() as u32;
-                let xmin_norm = ((x0 as f32 / width as f32) * 1000.0).round() as u32;
-                boxes.push([ymin_norm, xmin_norm, 1000, 1000]);
-            }
-        }
-
-        // 2. Quét khối chữ quảng cáo đa màu / viền nổi bật nằm giữa ảnh (hỗ trợ nhiều banner trên ảnh dài)
-        let mid_boxes = Self::detect_mid_page_ad_banner(&img);
-        boxes.extend(mid_boxes);
-
-        if !boxes.is_empty() {
-            log::info!(
-                "watermark_detect: {} box(es) in {:?} ({}x{}): {:?}",
-                boxes.len(),
-                image_path.file_name().unwrap_or_default(),
-                width, height,
-                boxes
-            );
-        }
-
-        boxes
+        let _ = image_path;
+        // Automatic cleanup is OCR-classifier driven. The former geometric
+        // middle-banner/corner sweeps could erase dialogue and story artwork.
+        Vec::new()
     }
 
-    /// Phát hiện các khối banner quảng cáo nhóm dịch nằm giữa trang.
-    /// Kết hợp 2 tín hiệu:
-    ///   A) Mật độ cạnh ngang (horizontal edge density) — bắt mọi loại chữ bất kể màu
-    ///   B) Mật độ pixel quảng cáo đặc trưng (đỏ YouTube, cam TruyenQQ) — tín hiệu phụ boost
-    /// Dải Y liên tục có edge density cao + đều đặn + chiều rộng trải >40% width = banner.
-    fn detect_mid_page_ad_banner(img: &DynamicImage) -> Vec<[u32; 4]> {
-        let (w, h) = img.dimensions();
-        if w < 200 || h < 200 {
-            return Vec::new();
-        }
-
-        let step_x = (w / 200).max(1) as usize;
-        let samples_per_row = ((w as usize).saturating_sub(1)) / step_x;
-        if samples_per_row < 10 {
-            return Vec::new();
-        }
-
-        // Tính edge density + ad-color density cho mỗi hàng
-        let mut row_edge = vec![0u32; h as usize];
-        let mut row_ad_color = vec![0u32; h as usize];
-
-        for y in 0..h {
-            let mut edges = 0u32;
-            let mut ad_px = 0u32;
-            let mut prev_lum: Option<i32> = None;
-
-            for x in (0..w).step_by(step_x) {
-                let p = img.get_pixel(x, y);
-                let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
-                let lum = (r * 77 + g * 150 + b * 29) >> 8; // fast grayscale
-
-                // Cạnh ngang: chênh lệch luminance giữa 2 sample liền kề
-                if let Some(pl) = prev_lum {
-                    if (lum - pl).abs() > 40 {
-                        edges += 1;
-                    }
-                }
-                prev_lum = Some(lum);
-
-                // Màu quảng cáo đặc trưng (tín hiệu phụ)
-                let is_ad_red = r > 150 && b < 100 && g < 100;
-                let is_ad_orange = r > 190 && g > 85 && g < 165 && b < 60;
-                if is_ad_red || is_ad_orange {
-                    ad_px += 1;
-                }
-            }
-            row_edge[y as usize] = edges;
-            row_ad_color[y as usize] = ad_px;
-        }
-
-        // Ngưỡng: hàng "có nhiều cạnh" = edge > 8% số sample (text có rất nhiều chuyển đổi sáng/tối)
-        let edge_thresh = (samples_per_row as f32 * 0.08).max(3.0) as u32;
-
-        // Tìm dải Y liên tục có edge density cao
-        // Cho phép gap lên đến 12px (khoảng cách giữa các dòng chữ quảng cáo)
-        struct Candidate {
-            y_start: usize,
-            y_end: usize,
-            total_edge: usize,
-            total_ad_color: usize,
-            high_edge_rows: usize,
-            gap_budget: i32,
-        }
-
-        // Nhóm các hàng có chứa pixel màu quảng cáo đặc trưng (đỏ YouTube, cam TruyenQQ)
-        // Khoảng cách tối đa giữa các dòng chữ quảng cáo là 20px
-        let max_gap = 20;
-        let mut candidates: Vec<Candidate> = Vec::new();
-        let mut cur: Option<Candidate> = None;
-
-        for y in 0..h as usize {
-            // Hàng chữ quảng cáo phải có mật độ màu đậm đặc (>= 4 samples, tương đương >= 16px thật)
-            // Tránh nhận nhầm tia lửa, bụi đỏ 1-2px của cảnh chiến đấu làm kéo dài khối hàng ngàn pixel
-            let has_ad_color = row_ad_color[y] >= 4;
-
-            match cur.as_mut() {
-                Some(c) => {
-                    if has_ad_color {
-                        c.y_end = y + 1;
-                        c.total_edge += row_edge[y] as usize;
-                        c.total_ad_color += row_ad_color[y] as usize;
-                        if row_edge[y] >= edge_thresh { c.high_edge_rows += 1; }
-                        c.gap_budget = max_gap;
-                    } else {
-                        c.gap_budget -= 1;
-                        if c.gap_budget < 0 {
-                            candidates.push(cur.take().unwrap());
-                        } else {
-                            c.y_end = y + 1;
-                            c.total_edge += row_edge[y] as usize;
-                            if row_edge[y] >= edge_thresh { c.high_edge_rows += 1; }
-                        }
-                    }
-                }
-                None => {
-                    if has_ad_color {
-                        cur = Some(Candidate {
-                            y_start: y,
-                            y_end: y + 1,
-                            total_edge: row_edge[y] as usize,
-                            total_ad_color: row_ad_color[y] as usize,
-                            high_edge_rows: if row_edge[y] >= edge_thresh { 1 } else { 0 },
-                            gap_budget: max_gap,
-                        });
-                    }
-                }
-            }
-        }
-        if let Some(c) = cur.take() {
-            candidates.push(c);
-        }
-
-        let mut results: Vec<[u32; 4]> = Vec::new();
-
-        for c in &candidates {
-            // Cắt tỉa các hàng biên đầu/cuối có cạnh thấp (tránh ăn lan vào áo/quần màu đỏ của nhân vật)
-            let mut s = c.y_start;
-            let mut e = c.y_end;
-            while s < e && row_edge[s] < edge_thresh {
-                s += 1;
-            }
-            while e > s && row_edge[e - 1] < edge_thresh {
-                e -= 1;
-            }
-            let span = e.saturating_sub(s);
-            // Dải chữ quảng cáo nhóm dịch thường từ 25px đến 360px
-            if span < 25 || span > 360 {
-                continue;
-            }
-            // Phải có ít nhất 6 hàng edge cao
-            if c.high_edge_rows < 6 {
-                continue;
-            }
-
-            let total_edge: usize = row_edge[s..e].iter().map(|&v| v as usize).sum();
-            let total_ad_color: usize = row_ad_color[s..e].iter().map(|&v| v as usize).sum();
-            let avg_edge = total_edge as f32 / span as f32;
-            let ad_color_density = total_ad_color as f32 / span as f32;
-
-            // Chữ quảng cáo viền đen/trắng tạo ra mật độ chuyển đổi cạnh rõ ràng (avg_edge >= 18)
-            if avg_edge < 18.0 {
-                continue;
-            }
-
-            // Mật độ màu quảng cáo đặc trưng (đỏ YouTube, cam TruyenQQ) phải tập trung đậm đặc
-            if total_ad_color < 350 || ad_color_density < 4.0 {
-                continue;
-            }
-
-            // Mở rộng biên Y để phủ hết dòng chữ phụ xung quanh
-            let pad_y = 12usize;
-            let safe_y0 = s.saturating_sub(pad_y);
-            let safe_y1 = (e + pad_y).min(h as usize);
-
-            // Xác nhận: quét biên X trong dải → text phải trải rộng >40% width
-            let mut min_edge_x = w;
-            let mut max_edge_x = 0u32;
-
-            for y in safe_y0..safe_y1 {
-                let mut prev_lum: Option<i32> = None;
-                for x in 0..w {
-                    let p = img.get_pixel(x, y as u32);
-                    let lum = (p[0] as i32 * 77 + p[1] as i32 * 150 + p[2] as i32 * 29) >> 8;
-                    if let Some(pl) = prev_lum {
-                        if (lum - pl).abs() > 50 {
-                            if x < min_edge_x { min_edge_x = x; }
-                            if x > max_edge_x { max_edge_x = x; }
-                        }
-                    }
-                    prev_lum = Some(lum);
-                }
-            }
-
-            // Banner phải trải rộng ít nhất 40% width
-            let width_spread = max_edge_x.saturating_sub(min_edge_x);
-            if max_edge_x <= min_edge_x || width_spread < (w * 40 / 100) {
-                continue;
-            }
-
-            let pad_x = 12u32;
-            let safe_x0 = min_edge_x.saturating_sub(pad_x);
-            let safe_x1 = (max_edge_x + pad_x).min(w);
-
-            let ymin_norm = ((safe_y0 as f32 / h as f32) * 1000.0).round() as u32;
-            let ymax_norm = ((safe_y1 as f32 / h as f32) * 1000.0).round() as u32;
-            let xmin_norm = ((safe_x0 as f32 / w as f32) * 1000.0).round() as u32;
-            let xmax_norm = ((safe_x1 as f32 / w as f32) * 1000.0).round() as u32;
-
-            log::info!(
-                "detect_mid_page_ad_banner: found ad banner y={}..{} (norm {}-{}), x={}..{} (norm {}-{}), span={}px, ad_colors={}, avg_edge={:.1}",
-                safe_y0, safe_y1, ymin_norm, ymax_norm, safe_x0, safe_x1, xmin_norm, xmax_norm, span, c.total_ad_color, avg_edge
-            );
-
-            results.push([ymin_norm, xmin_norm, ymax_norm, xmax_norm]);
-        }
-
-        results
-    }
-
-    /// Kiểm tra xem góc ảnh có đóng dấu con dấu watermark hay không
-    fn is_corner_stamp_logo(img: &DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
-        let w = x1.saturating_sub(x0);
-        let h = y1.saturating_sub(y0);
-        if w < 30 || h < 20 {
-            return false;
-        }
-
-        // Logo thường có mật độ cạnh sắc nét (high gradient/contrast) trên nền tương đối phẳng
-        let mut edge_count = 0u32;
-        let mut total_checked = 0u32;
-
-        for y in y0..(y1.saturating_sub(1)) {
-            for x in x0..(x1.saturating_sub(1)) {
-                total_checked += 1;
-                let p1 = img.get_pixel(x, y);
-                let p2 = img.get_pixel(x + 1, y);
-                let diff = (p1[0] as i32 - p2[0] as i32).abs()
-                    + (p1[1] as i32 - p2[1] as i32).abs()
-                    + (p1[2] as i32 - p2[2] as i32).abs();
-                if diff > 100 {
-                    edge_count += 1;
-                }
-            }
-        }
-
-        if total_checked == 0 {
-            return false;
-        }
-
-        let edge_ratio = edge_count as f32 / total_checked as f32;
-        // Mật độ viền chữ watermark trong góc thường từ 10% đến 40%
-        edge_ratio >= 0.12 && edge_ratio <= 0.45
-    }
-
-    /// Xóa watermark trên 1 file ảnh theo danh sách bounding box bằng Delogo/Telea inpaint.
-    /// Không thay đổi kích thước ảnh — chỉ xóa nội dung chữ/logo tại chỗ.
     pub fn remove_watermarks_from_file(
         image_path: &Path,
         boxes: &[[u32; 4]], // danh sách [ymin, xmin, ymax, xmax] 0..1000
@@ -490,8 +593,12 @@ impl WatermarkService {
 
             let x0 = ((xmin as f32 / 1000.0) * width as f32).floor() as u32;
             let y0 = ((ymin as f32 / 1000.0) * height as f32).floor() as u32;
-            let x1 = ((xmax as f32 / 1000.0) * width as f32).ceil().min(width as f32) as u32;
-            let y1 = ((ymax as f32 / 1000.0) * height as f32).ceil().min(height as f32) as u32;
+            let x1 = ((xmax as f32 / 1000.0) * width as f32)
+                .ceil()
+                .min(width as f32) as u32;
+            let y1 = ((ymax as f32 / 1000.0) * height as f32)
+                .ceil()
+                .min(height as f32) as u32;
 
             if x1 <= x0 || y1 <= y0 {
                 continue;
@@ -510,15 +617,61 @@ impl WatermarkService {
         Ok(())
     }
 
+    #[cfg(test)]
+    fn inpaint_ocr_text(img: &mut DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) {
+        let (width, height) = img.dimensions();
+        let pad = 3u32;
+        let x0 = x0.saturating_sub(pad);
+        let y0 = y0.saturating_sub(pad);
+        let x1 = x1.saturating_add(pad).min(width);
+        let y1 = y1.saturating_add(pad).min(height);
+        let mut hist = [0usize; 4096];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = img.get_pixel(x, y);
+                let bin = ((p[0] as usize / 16) << 8)
+                    | ((p[1] as usize / 16) << 4)
+                    | (p[2] as usize / 16);
+                hist[bin] += 1;
+            }
+        }
+        let bg_bin = hist
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, n)| *n)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let bg = [
+            ((bg_bin >> 8) & 15) as i32 * 16 + 8,
+            ((bg_bin >> 4) & 15) as i32 * 16 + 8,
+            (bg_bin & 15) as i32 * 16 + 8,
+        ];
+        let bg_lum = (77 * bg[0] + 150 * bg[1] + 29 * bg[2]) >> 8;
+        let original = img.clone();
+        let mut working = img.clone();
+        let mut changed = false;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = working.get_pixel(x, y);
+                let lum = ((77 * p[0] as u32 + 150 * p[1] as u32 + 29 * p[2] as u32) >> 8) as i32;
+                let color_delta = (0..3)
+                    .map(|c| (p[c] as i32 - bg[c]).abs())
+                    .max()
+                    .unwrap_or(0);
+                if (lum - bg_lum).abs() >= 28 || color_delta >= 36 {
+                    working.put_pixel(x, y, Rgba([255, 0, 255, p[3]]));
+                    changed = true;
+                }
+            }
+        }
+        if changed && Self::inpaint_telea_with_source(&mut working, &original, x0, y0, x1, y1, 9) {
+            *img = working;
+        }
+    }
+
     /// Delogo vùng box: Áp dụng trực tiếp thuật toán Telea Inpainting (CV Telea FMM)
     /// Xóa chữ/logo và nội suy làm mượt màu nền tự nhiên, không cắt bớt ảnh
-    pub fn delogo_region(
-        img: &mut DynamicImage,
-        x0: u32,
-        y0: u32,
-        x1: u32,
-        y1: u32,
-    ) {
+    pub fn delogo_region(img: &mut DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) {
         let (img_w, img_h) = img.dimensions();
         let w = x1.saturating_sub(x0);
         let h = y1.saturating_sub(y0);
@@ -530,20 +683,26 @@ impl WatermarkService {
     }
 
     /// Thuật toán Telea Inpainting (Alexandru Telea, 2004 - Fast Marching Method)
-    pub fn inpaint_telea(
+    pub fn inpaint_telea(img: &mut DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32, radius: i32) {
+        let source = img.clone();
+        let _ = Self::inpaint_telea_with_source(img, &source, x0, y0, x1, y1, radius);
+    }
+
+    fn inpaint_telea_with_source(
         img: &mut DynamicImage,
+        source: &DynamicImage,
         x0: u32,
         y0: u32,
         x1: u32,
         y1: u32,
         radius: i32,
-    ) {
+    ) -> bool {
         let (img_w, img_h) = img.dimensions();
         let roi_w = (x1.saturating_sub(x0)) as usize;
         let roi_h = (y1.saturating_sub(y0)) as usize;
 
         if roi_w == 0 || roi_h == 0 {
-            return;
+            return false;
         }
 
         const KNOWN: u8 = 0;
@@ -562,12 +721,39 @@ impl WatermarkService {
                 let px = img.get_pixel(x0 + rx as u32, y0 + ry as u32);
                 let (r, g, b) = (px[0] as i32, px[1] as i32, px[2] as i32);
 
-                let is_white = r > 200 && g > 200 && b > 200;
-                let is_red = r > 160 && g < 75 && b < 75;
-                let is_orange = r > 180 && g > 75 && g < 175 && b < 65;
-                let is_yellow = r > 190 && g > 180 && b < 80;
+                // OCR marked these foreground pixels in the working image.
+                // Preserve its mask instead of re-guessing the glyph strokes.
+                if r > 245 && g < 10 && b > 245 {
+                    core_text[ry][rx] = true;
+                    is_text[ry][rx] = true;
+                    text_count += 1;
+                    continue;
+                }
 
-                if is_white || is_red || is_orange || is_yellow {
+                // Seed only from saturated pixels. White dialogue balloons and
+                // white lettering are not a safe signal for a removal mask.
+                let max_channel = r.max(g).max(b);
+                let min_channel = r.min(g).min(b);
+                let is_chromatic = max_channel >= 105 && max_channel - min_channel >= 58;
+                let gx = x0 + rx as u32;
+                let gy = y0 + ry as u32;
+                let has_sharp_edge =
+                    [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)]
+                        .iter()
+                        .any(|&(dx, dy)| {
+                            let nx = gx as i32 + dx;
+                            let ny = gy as i32 + dy;
+                            if nx < 0 || ny < 0 || nx >= img_w as i32 || ny >= img_h as i32 {
+                                return false;
+                            }
+                            let neighbor = img.get_pixel(nx as u32, ny as u32);
+                            (0..3)
+                                .map(|c| (px[c] as i32 - neighbor[c] as i32).abs())
+                                .sum::<i32>()
+                                >= 100
+                        });
+
+                if is_chromatic && has_sharp_edge {
                     core_text[ry][rx] = true;
                     is_text[ry][rx] = true;
                     text_count += 1;
@@ -577,12 +763,36 @@ impl WatermarkService {
 
         // Bổ sung viền đen (black stroke < 55) bao quanh các chữ
         let total_pixels = roi_w * roi_h;
-        let use_text_mask = text_count > 50 && text_count < (total_pixels * 90 / 100);
+        let use_text_mask = text_count > 12 && text_count < (total_pixels * 45 / 100);
+
+        // Fail closed when the candidate does not contain a sparse text-like
+        // mask. Never replace the full rectangle as a fallback.
+        if !use_text_mask {
+            return false;
+        }
 
         if use_text_mask {
             for ry in 0..roi_h {
                 for rx in 0..roi_w {
                     let px = img.get_pixel(x0 + rx as u32, y0 + ry as u32);
+                    let max_channel = px[0].max(px[1]).max(px[2]);
+                    let min_channel = px[0].min(px[1]).min(px[2]);
+                    if max_channel >= 105 && max_channel - min_channel >= 58 {
+                        let near_seed = (-2..=2).any(|dy| {
+                            (-2..=2).any(|dx| {
+                                let ny = ry as i32 + dy;
+                                let nx = rx as i32 + dx;
+                                ny >= 0
+                                    && ny < roi_h as i32
+                                    && nx >= 0
+                                    && nx < roi_w as i32
+                                    && core_text[ny as usize][nx as usize]
+                            })
+                        });
+                        if near_seed {
+                            is_text[ry][rx] = true;
+                        }
+                    }
                     let is_black = px[0] < 55 && px[1] < 55 && px[2] < 55;
                     if is_black {
                         let mut near_core = false;
@@ -597,7 +807,9 @@ impl WatermarkService {
                                     }
                                 }
                             }
-                            if near_core { break; }
+                            if near_core {
+                                break;
+                            }
                         }
                         if near_core {
                             is_text[ry][rx] = true;
@@ -607,6 +819,7 @@ impl WatermarkService {
             }
         }
 
+        // Interpolation samples must always come from the original image.
         let mut flags = vec![vec![INSIDE; roi_w]; roi_h];
         let mut dist = vec![vec![f32::INFINITY; roi_w]; roi_h];
 
@@ -658,7 +871,11 @@ impl WatermarkService {
                         }
                         if touches_inside {
                             flags[ry][rx] = BAND;
-                            heap.push(HeapItem { d: 0.0, x: rx, y: ry });
+                            heap.push(HeapItem {
+                                d: 0.0,
+                                x: rx,
+                                y: ry,
+                            });
                         }
                     }
                 }
@@ -671,7 +888,11 @@ impl WatermarkService {
                     if is_edge {
                         flags[ry][rx] = BAND;
                         dist[ry][rx] = 0.0;
-                        heap.push(HeapItem { d: 0.0, x: rx, y: ry });
+                        heap.push(HeapItem {
+                            d: 0.0,
+                            x: rx,
+                            y: ry,
+                        });
                     }
                 }
             }
@@ -679,7 +900,12 @@ impl WatermarkService {
 
         let neighbors: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
 
-        while let Some(HeapItem { d: current_d, x: rx, y: ry }) = heap.pop() {
+        while let Some(HeapItem {
+            d: current_d,
+            x: rx,
+            y: ry,
+        }) = heap.pop()
+        {
             if flags[ry][rx] == KNOWN {
                 continue;
             }
@@ -736,26 +962,23 @@ impl WatermarkService {
                     let n_rx = rx as i32 + dx;
                     let n_ry = ry as i32 + dy;
 
-                    let (is_known, n_gx, n_gy, n_d) = if n_rx >= 0
-                        && n_rx < roi_w as i32
-                        && n_ry >= 0
-                        && n_ry < roi_h as i32
-                    {
-                        let urx = n_rx as usize;
-                        let ury = n_ry as usize;
-                        if flags[ury][urx] == KNOWN {
-                            (true, x0 + urx as u32, y0 + ury as u32, dist[ury][urx])
+                    let (is_known, n_gx, n_gy, n_d) =
+                        if n_rx >= 0 && n_rx < roi_w as i32 && n_ry >= 0 && n_ry < roi_h as i32 {
+                            let urx = n_rx as usize;
+                            let ury = n_ry as usize;
+                            if flags[ury][urx] == KNOWN {
+                                (true, x0 + urx as u32, y0 + ury as u32, dist[ury][urx])
+                            } else {
+                                (false, 0, 0, 0.0)
+                            }
                         } else {
-                            (false, 0, 0, 0.0)
-                        }
-                    } else {
-                        let n_gx = (gx as i32 + dx).clamp(0, img_w as i32 - 1) as u32;
-                        let n_gy = (gy as i32 + dy).clamp(0, img_h as i32 - 1) as u32;
-                        (true, n_gx, n_gy, 0.0)
-                    };
+                            let n_gx = (gx as i32 + dx).clamp(0, img_w as i32 - 1) as u32;
+                            let n_gy = (gy as i32 + dy).clamp(0, img_h as i32 - 1) as u32;
+                            (true, n_gx, n_gy, 0.0)
+                        };
 
                     if is_known && n_gx < img_w && n_gy < img_h {
-                        let px = img.get_pixel(n_gx, n_gy);
+                        let px = source.get_pixel(n_gx, n_gy);
                         let rx_diff = dx as f32;
                         let ry_diff = dy as f32;
                         let dist_sq = rx_diff * rx_diff + ry_diff * ry_diff;
@@ -769,7 +992,11 @@ impl WatermarkService {
                         } else {
                             0.0
                         };
-                        let diff_d = if n_d.is_finite() { (dist_val - n_d).abs() } else { 0.0 };
+                        let diff_d = if n_d.is_finite() {
+                            (dist_val - n_d).abs()
+                        } else {
+                            0.0
+                        };
                         let weight = (dir_dot + 0.1) / (dist_sq * (1.0 + diff_d));
 
                         sum_r += px[0] as f32 * weight;
@@ -784,8 +1011,8 @@ impl WatermarkService {
                 let r = (sum_r / sum_w).clamp(0.0, 255.0) as u8;
                 let g = (sum_g / sum_w).clamp(0.0, 255.0) as u8;
                 let b = (sum_b / sum_w).clamp(0.0, 255.0) as u8;
-                let orig_a = if gx < img_w && gy < img_h { img.get_pixel(gx, gy)[3] } else { 255 };
-                if gx < img_w && gy < img_h {
+                let orig_a = source.get_pixel(gx, gy)[3];
+                if gx < img_w && gy < img_h && is_text[ry][rx] {
                     img.put_pixel(gx, gy, Rgba([r, g, b, orig_a]));
                 }
             }
@@ -809,5 +1036,215 @@ impl WatermarkService {
                 }
             }
         }
+        true
+    }
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::WatermarkService;
+    use image::{DynamicImage, GenericImage, GenericImageView, Rgba};
+    use std::path::PathBuf;
+
+    #[test]
+    fn geometric_banner_sweep_is_disabled_for_automatic_cleanup() {
+        assert!(
+            WatermarkService::detect_watermarks_offline(std::path::Path::new("missing-image.webp"))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn inpaint_keeps_speech_bubble_and_unmasked_artwork_unchanged() {
+        let mut image = DynamicImage::new_rgb8(120, 60);
+        for y in 0..60 {
+            for x in 0..120 {
+                image.put_pixel(x, y, Rgba([70, 90, 130, 255]));
+            }
+        }
+
+        // A small saturated logo mark in the candidate area.
+        for y in 20..32 {
+            for x in 12..24 {
+                image.put_pixel(x, y, Rgba([230, 35, 45, 255]));
+            }
+        }
+        // A separate white dialogue balloon and its black lettering.
+        for y in 12..48 {
+            for x in 60..108 {
+                image.put_pixel(x, y, Rgba([248, 248, 248, 255]));
+            }
+        }
+        for y in 26..30 {
+            for x in 70..98 {
+                image.put_pixel(x, y, Rgba([20, 20, 20, 255]));
+            }
+        }
+
+        let before = image.clone();
+        WatermarkService::inpaint_telea(&mut image, 4, 6, 116, 54, 5);
+
+        for y in 14..46 {
+            for x in 62..106 {
+                assert_eq!(
+                    image.get_pixel(x, y),
+                    before.get_pixel(x, y),
+                    "dialogue changed at ({x}, {y})"
+                );
+            }
+        }
+        assert_eq!(image.get_pixel(4, 6), before.get_pixel(4, 6));
+        let changed_logo_pixels = (20..32)
+            .flat_map(|y| (12..24).map(move |x| (x, y)))
+            .filter(|&(x, y)| image.get_pixel(x, y) != before.get_pixel(x, y))
+            .count();
+        assert!(changed_logo_pixels > 0, "logo mask should be inpainted");
+    }
+
+    #[test]
+    fn inpaint_does_not_fill_box_when_no_chromatic_logo_mask_exists() {
+        let mut image = DynamicImage::new_rgb8(80, 40);
+        for y in 0..40 {
+            for x in 0..80 {
+                image.put_pixel(x, y, Rgba([245, 245, 245, 255]));
+            }
+        }
+        let before = image.clone();
+
+        WatermarkService::inpaint_telea(&mut image, 5, 5, 75, 35, 5);
+
+        for y in 0..40 {
+            for x in 0..80 {
+                assert_eq!(image.get_pixel(x, y), before.get_pixel(x, y));
+            }
+        }
+    }
+
+    #[test]
+    fn ad_text_filter_matches_domains_and_translator_invites() {
+        assert!(WatermarkService::is_clear_ad_or_credit_text("UTOON.NET"));
+        assert!(WatermarkService::is_clear_ad_or_credit_text("RESET-SCAN"));
+        assert!(WatermarkService::is_clear_ad_or_credit_text("UTOON.NEN"));
+        assert!(WatermarkService::is_clear_ad_or_credit_text(
+            "Discord tham gia nhóm dịch"
+        ));
+        assert!(WatermarkService::is_clear_ad_or_credit_text(
+            "Dịch bởi Nhóm ABC"
+        ));
+        assert!(!WatermarkService::is_clear_ad_or_credit_text(
+            "Đừng đi một mình"
+        ));
+    }
+
+    #[test]
+    fn bundled_ocr_smoke_test_on_user_supplied_comic_sample() {
+        let Ok(sample) = std::env::var("MK_OCR_SMOKE_IMAGE") else {
+            return;
+        };
+        let result = WatermarkService::detect_ad_text_with_ocr(&[PathBuf::from(sample)])
+            .expect("bundled OCR worker should return valid UTF-8 JSON");
+        let labels = result
+            .first()
+            .map(|(_, boxes)| boxes.clone())
+            .unwrap_or_default();
+        println!("OCR cleanup candidates: {labels:?}");
+        assert!(
+            labels.len() >= 2,
+            "expected both visible website logos to be selected"
+        );
+        let source = PathBuf::from(std::env::var("MK_OCR_SMOKE_IMAGE").unwrap());
+        let temp = std::env::temp_dir().join(format!("mk-ocr-smoke-{}.webp", std::process::id()));
+        std::fs::copy(&source, &temp).expect("copy source sample for non-destructive cleanup test");
+        let original_dimensions = image::image_dimensions(&temp).unwrap();
+        let original = image::open(&temp).unwrap();
+        WatermarkService::clean_file_batch(std::slice::from_ref(&temp));
+        let cleaned = image::open(&temp).unwrap();
+        assert_eq!(cleaned.dimensions(), original_dimensions);
+        assert_ne!(
+            cleaned.get_pixel(40, 435),
+            original.get_pixel(40, 435),
+            "left logo stroke should change"
+        );
+        assert_eq!(
+            cleaned.get_pixel(345, 650),
+            original.get_pixel(345, 650),
+            "unrelated artwork should stay unchanged"
+        );
+        let magenta_pixels = cleaned
+            .pixels()
+            .filter(|(_, _, p)| p[0] > 245 && p[1] < 10 && p[2] > 245)
+            .count();
+        assert_eq!(
+            magenta_pixels, 0,
+            "temporary OCR mask color must never remain in output"
+        );
+        if let Ok(output) = std::env::var("MK_OCR_SMOKE_OUTPUT") {
+            std::fs::copy(&temp, output).expect("save cleaned preview copy");
+        }
+        let _ = std::fs::remove_file(temp);
+    }
+
+    #[test]
+    fn a_clear_domain_in_a_dark_comic_panel_is_selected_and_only_its_roi_changes() {
+        let mut image = DynamicImage::new_rgb8(240, 120);
+        for y in 0..120 {
+            for x in 0..240 {
+                image.put_pixel(x, y, Rgba([30, 45, 70, 255]));
+            }
+        }
+        let words = vec![super::OcrWord {
+            polygon: vec![[20.0, 45.0], [132.0, 45.0], [132.0, 70.0], [20.0, 70.0]],
+            text: "UTOON.NEN".into(),
+            confidence: 0.9,
+        }];
+        let boxes = WatermarkService::ad_text_line_boxes(&image, words);
+        assert_eq!(boxes.len(), 1);
+        assert!(boxes[0][0] > 0 && boxes[0][2] < 1000);
+        assert!(
+            boxes[0][3] - boxes[0][1] < 800,
+            "OCR boxes should stay local"
+        );
+    }
+
+    #[test]
+    fn recognized_ad_words_inside_white_speech_bubble_are_kept() {
+        let mut image = DynamicImage::new_rgb8(240, 120);
+        for y in 0..120 {
+            for x in 0..240 {
+                image.put_pixel(x, y, Rgba([80, 110, 150, 255]));
+            }
+        }
+        for y in 25..90 {
+            for x in 30..210 {
+                image.put_pixel(x, y, Rgba([250, 250, 250, 255]));
+            }
+        }
+        let words = vec![super::OcrWord {
+            polygon: vec![[55.0, 50.0], [175.0, 50.0], [175.0, 66.0], [55.0, 66.0]],
+            text: "UTOON.NET".into(),
+            confidence: 0.99,
+        }];
+        assert!(WatermarkService::ad_text_line_boxes(&image, words).is_empty());
+    }
+
+    #[test]
+    fn ocr_inpainting_removes_black_and_white_logo_strokes_only() {
+        let mut image = DynamicImage::new_rgb8(100, 40);
+        for y in 0..40 {
+            for x in 0..100 {
+                image.put_pixel(x, y, Rgba([35, 55, 85, 255]));
+            }
+        }
+        for y in 14..27 {
+            for x in 32..37 {
+                image.put_pixel(x, y, Rgba([248, 248, 248, 255]));
+            }
+        }
+        let outside_before = image.get_pixel(10, 10);
+        let logo_before = image.get_pixel(34, 20);
+        WatermarkService::inpaint_ocr_text(&mut image, 27, 10, 43, 30);
+        assert_ne!(image.get_pixel(34, 20), logo_before);
+        assert_eq!(image.get_pixel(10, 10), outside_before);
+        assert_eq!(image.dimensions(), (100, 40));
     }
 }

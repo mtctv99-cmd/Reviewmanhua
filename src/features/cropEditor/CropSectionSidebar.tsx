@@ -251,7 +251,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
               onChange={(e) => onToggleAutoRemoveWatermark?.(e.target.checked)}
               style={{ margin: 0 }}
             />
-            <span>Xóa logo tự động (AI)</span>
+            <span>Tự quét và xóa chữ quảng cáo/logo</span>
           </label>
         </div>
       </div>

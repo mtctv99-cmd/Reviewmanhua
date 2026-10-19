@@ -1868,7 +1868,7 @@ export function CropModal({
       setCacheBustKey(Date.now());
       // Tự động tắt option xóa khi lưu vì đã xóa sẵn trên file gốc rồi
       setAutoRemoveWatermark(false);
-      showToast.success(`Đã xóa sạch logo/watermark trên ${resp.data?.cleaned_files_count ?? 0} trang truyện!`);
+      showToast.success(`Đã quét và xử lý vùng chữ/logo nhận diện được trên ${resp.data?.cleaned_files_count ?? 0} trang truyện.`);
     } catch (reason) {
       setCleanWatermarkBusy(false);
       setWatermarkProgress(null);
@@ -2477,7 +2477,7 @@ export function CropModal({
                   marginLeft: "12px",
                   userSelect: "none",
                 }}
-                title="Tự động quét và xóa sạch logo/watermark offline khi bấm Lưu & xuất"
+                title="Tự quét và xóa chữ quảng cáo/logo nhận diện được khi bấm Lưu & xuất; giữ nguyên khung ảnh"
               >
                 <input
                   type="checkbox"
@@ -2780,7 +2780,7 @@ export function CropModal({
                   className="crop-left-toolbar-btn"
                   onClick={() => void handleCleanWatermarksInBackground()}
                   disabled={cleanWatermarkBusy || busyState !== 'idle'}
-                  title="Xóa logo/watermark siêu tốc (100% Offline, không dùng AI)"
+                  title="Quét và xóa chữ quảng cáo/logo nhận diện được; giữ nguyên kích thước ảnh"
                   aria-label="Xóa logo"
                   style={{ color: cleanWatermarkBusy ? "var(--accent, #f97316)" : "inherit" }}
                 >
@@ -3128,7 +3128,7 @@ export function CropModal({
             {busyState === "suggest"
               ? (suggestProgress?.message || "Đang phân tích gợi ý...")
               : watermarkProgress
-                ? "Đang quét & xóa logo AI"
+                ? "Đang quét & xóa chữ/logo quảng cáo"
                 : sliceProgress
                   ? `Đang cắt khung tranh: ${sliceProgress.current}/${sliceProgress.total} (${sliceProgress.percent}%)`
                   : "Đang cắt khung tranh..."}

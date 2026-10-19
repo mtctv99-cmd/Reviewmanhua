@@ -1,0 +1,14 @@
+MK Studio OCR worker bundles these third-party components:
+
+- RapidOCR 3.10.0: Apache License 2.0
+- PP-OCRv5 mobile detector and Latin recognizer: Apache License 2.0
+- ONNX Runtime: MIT License
+- OpenCV: Apache License 2.0
+- NumPy: BSD 3-Clause License
+
+Project pages:
+- https://github.com/RapidAI/RapidOCR
+- https://github.com/PaddlePaddle/PaddleOCR
+- https://github.com/microsoft/onnxruntime
+- https://github.com/opencv/opencv
+- https://github.com/numpy/numpy

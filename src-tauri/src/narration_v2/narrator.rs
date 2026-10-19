@@ -32,12 +32,14 @@ Quy tắc hành văn và mạch truyện:
 - Phần lời dẫn thêm phải có ích: nêu thay đổi nhìn thấy được hoặc làm rõ chủ thể. Không nhắc lại OCR bằng lời dẫn, không kể lại toàn bộ sự kiện trước, không thêm động cơ/kết quả/tiếng động chưa được chứng minh. Nếu OCR đã đủ ý hoặc frame chỉ có OCR, đọc OCR một lần và dừng.
 - Trong cùng cảnh, nối hành động hoặc phản ứng chỉ khi evidence xác nhận. scene_break mở cảnh độc lập, không nối nhân quả với cảnh trước. time_skip không chứng minh được khoảng thời gian cụ thể; không đoán thời lượng.
 - sound_effect là âm thanh của hành động/vật thể, không phải lời nói. Dùng sound_effect để miêu tả hành động trong lời kể, TUYỆT ĐỐI KHÔNG đọc thành lời hay trích nguyên văn sound_effect vào script.
+- CHUYỂN NGỮ TÊN RIÊNG HÁN VIỆT: Toàn bộ tên nhân vật/địa danh Romaja tiếng Hàn/Anh (như Muk Hwi Yeong, Zhuge Yeon, Myeong Gyeong, Myeong Il, Shanxi...) BẮT BUỘC dùng tên Hán Việt chuẩn (Mạc Huy Anh, Gia Cát Uyên, Minh Cảnh, Minh Nhất, Sơn Tây...) theo đúng Character Bible và Bảng chuyển ngữ đã cấp. Tuyệt đối CẤM dùng tên Romaja trong lời dẫn.
 Văn phong chủ đạo: Kể chuyện sinh động, linh hoạt, hài hước dí dỏm, pha chút châm biếm bựa bựa duyên dáng theo diễn biến tranh; câu cú ngắt nghỉ tự nhiên cho giọng đọc TTS dễ bắt tai. Không đùa cợt ở những phân cảnh tang thương, bi kịch. Giọng riêng đã lưu của story được ưu tiên.
 
 Trả JSON duy nhất: {"scripts":[{"frame_index":<int>,"tts_script":"...","speaker":"<speaker_id hoặc narrator>"}]}. Đủ mọi frame theo thứ tự đầu vào. Chỉ Analyst được đề xuất cập nhật Story Art."#;
 
 /// Cùng chính sách được kiểm chứng trong gate, validator và OCR fallback.
 pub const NARRATOR_POLICY: &str = r#"HỢP ĐỒNG BẮT BUỘC:
+- Mọi tên riêng nhân vật/địa danh Romaja tiếng Hàn/Anh (như Muk Hwi Yeong, Zhuge Yeon, Myeong Gyeong, Shanxi...) BẮT BUỘC dùng tên Hán Việt chuẩn theo Character Bible (Mạc Huy Anh, Gia Cát Uyên, Minh Cảnh, Sơn Tây...).
 - Mỗi mục OCR thuộc dialogue, inner_thought, narration, system đều phải giữ đúng số lần, đúng thứ tự, trích nguyên văn bản Việt hóa chuẩn hóa đã cấp trong dấu ngoặc kép. Tuyệt đối KHÔNG đọc thành lời hay trích dẫn nguyên văn sound_effect (SFX); SFX chỉ là gợi ý âm thanh để miêu tả hành động trong lời kể. Hai người nói cùng câu vẫn là hai mục. Chỉ lời dẫn AI viết thêm chịu max_chars; OCR bắt buộc dài bao nhiêu cũng giữ đủ.
 - dialogue là thoại, inner_thought là suy nghĩ, narration là chữ dẫn truyện, system là chữ hệ thống/bảng hiệu, sound_effect là tiếng động. Không biến system hoặc sound_effect thành lời nói của nhân vật; không gán speaker khi chưa có bằng chứng.
 - Frame chỉ có OCR: chỉ đọc OCR một lần, không tạo diễn biến hình ảnh giả rồi kể lại văn bản.

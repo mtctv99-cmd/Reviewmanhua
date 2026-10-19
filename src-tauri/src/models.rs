@@ -985,11 +985,11 @@ fn default_crop_percent() -> u32 { 8 }
 fn default_running_text() -> String { "@maikastudio".to_string() }
 fn default_running_opacity() -> u32 { 30 }
 fn default_watermark_motion() -> String { "jump".to_string() }
-fn default_border_style() -> String { "neon_flush".to_string() }
+fn default_border_style() -> String { "none".to_string() }
 fn default_overlay_video_path() -> String { "builtin:bubbles".to_string() }
 fn default_overlay_video_speed() -> f32 { 1.0 }
 fn default_overlay_video_chromakey() -> String { "#2BBF80".to_string() }
-fn default_overlay_video_opacity() -> u32 { 25 }
+fn default_overlay_video_opacity() -> u32 { 20 }
 
 impl Default for AntiCopyrightProfile {
     fn default() -> Self {
@@ -1008,12 +1008,12 @@ impl Default for AntiCopyrightProfile {
             running_opacity: 30,
             watermark_motion: "jump".to_string(),
             overlay_border: false,
-            border_style: "neon_flush".to_string(),
+            border_style: "none".to_string(),
             overlay_video: true,
             overlay_video_path: default_overlay_video_path(),
             overlay_video_speed: 1.0,
             overlay_video_chromakey: default_overlay_video_chromakey(),
-            overlay_video_opacity: 25,
+            overlay_video_opacity: 20,
         }
     }
 }

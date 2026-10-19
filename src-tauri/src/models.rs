@@ -829,9 +829,9 @@ impl Default for LogoProfile {
         Self {
             enabled: true,
             file_path: "builtin:isekai".to_string(),
-            position: "br".to_string(),
-            margin_px: 16,
-            max_width_pct: 12.0,
+            position: "tr".to_string(),
+            margin_px: 8,
+            max_width_pct: 8.0,
         }
     }
 }

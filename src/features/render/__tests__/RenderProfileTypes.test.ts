@@ -14,7 +14,7 @@ describe("createDefaultRenderProfile", () => {
     expect(p.transition.type).toBe("fade");
     expect(p.logo.enabled).toBe(true);
     expect(p.logo.file_path).toBe("builtin:isekai");
-    expect(p.logo.position).toBe("br");
+    expect(p.logo.position).toBe("tr");
     expect(p.output.resolution).toBe("720p");
     expect(p.output.quality_preset).toBe("fast");
     expect(p.aspect.ratio).toBe("16:9");

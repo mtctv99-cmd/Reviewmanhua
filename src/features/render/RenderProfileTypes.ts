@@ -157,9 +157,9 @@ export function createDefaultRenderProfile(): RenderProfile {
     logo: {
       enabled: true,
       file_path: "builtin:isekai",
-      position: "br",
-      margin_px: 16,
-      max_width_pct: 12,
+      position: "tr",
+      margin_px: 8,
+      max_width_pct: 8,
     },
     output: { resolution: "720p", fps: 30, quality_preset: "fast" },
     subtitle: {

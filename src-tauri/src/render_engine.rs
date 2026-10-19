@@ -468,14 +468,26 @@ impl RenderEngine {
             static_frame.to_str().unwrap(),
         ]);
 
+        let mut next_input_idx = 1;
         if let Some(audio) = audio_path {
             cmd.args(["-i", audio]);
+            next_input_idx += 1;
         }
 
         let cat_gif_path = get_or_extract_cat_gif();
         let cat_input_idx = if let Some(ref cat_p) = cat_gif_path {
-            let idx = if audio_path.is_some() { 2 } else { 1 };
+            let idx = next_input_idx;
+            next_input_idx += 1;
             cmd.args(["-ignore_loop", "0", "-i", cat_p.to_str().unwrap_or_default()]);
+            Some(idx)
+        } else {
+            None
+        };
+
+        let logo_path = if profile.logo.enabled { get_or_extract_logo(&profile.logo.file_path) } else { None };
+        let logo_input_idx = if let Some(ref logo_p) = logo_path {
+            let idx = next_input_idx;
+            cmd.args(["-i", logo_p.to_str().unwrap_or_default()]);
             Some(idx)
         } else {
             None
@@ -496,6 +508,21 @@ impl RenderEngine {
                 ";[{c_idx}:v]scale={cat_w}:{cat_h}[catgif];[{final_video_label}][catgif]overlay=(main_w-overlay_w)/2:main_h-overlay_h-{margin}:shortest=1[vcat]"
             ));
             final_video_label = "vcat".to_string();
+        }
+
+        if let Some(l_idx) = logo_input_idx {
+            let margin = profile.logo.margin_px.clamp(0, 200);
+            let pos = match profile.logo.position.as_str() {
+                "tl" => format!("{margin}:{margin}"),
+                "tr" => format!("main_w-overlay_w-{margin}:{margin}"),
+                "bl" => format!("{margin}:main_h-overlay_h-{margin}"),
+                _ => format!("main_w-overlay_w-{margin}:main_h-overlay_h-{margin}"),
+            };
+            let logo_scale = (out_w as f32 * profile.logo.max_width_pct / 100.0).max(2.0) as u32;
+            scale_filter.push_str(&format!(
+                ";[{l_idx}:v]scale={logo_scale}:-2[logo];[{final_video_label}][logo]overlay={pos}[vlogo]"
+            ));
+            final_video_label = "vlogo".to_string();
         }
 
         if let Some(_) = audio_path {

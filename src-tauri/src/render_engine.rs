@@ -1009,7 +1009,7 @@ impl RenderEngine {
             } else {
                 String::new()
             };
-            let opacity = ac.overlay_video_opacity.clamp(5, 100) as f32 / 100.0;
+            let opacity = ac.overlay_video_opacity.clamp(1, 100) as f32 / 100.0;
             let opacity_filter = if opacity < 1.0 {
                 format!(",format=rgba,colorchannelmixer=aa={opacity:.2}")
             } else {
@@ -1874,7 +1874,7 @@ impl RenderEngine {
             }
 
             // 3. Độ mờ (Opacity)
-            let opacity = profile.anti_copyright.overlay_video_opacity.clamp(5, 100);
+            let opacity = profile.anti_copyright.overlay_video_opacity.clamp(1, 100);
             if opacity < 100 {
                 ovl_filters.push(format!("format=rgba,colorchannelmixer=aa={:.2}", opacity as f32 / 100.0));
             }

@@ -197,7 +197,7 @@ export function createDefaultRenderProfile(): RenderProfile {
       overlay_video_path: "builtin:bubbles",
       overlay_video_speed: 1.0,
       overlay_video_chromakey: "#2BBF80",
-      overlay_video_opacity: 20,
+      overlay_video_opacity: 8,
     },
   };
 }

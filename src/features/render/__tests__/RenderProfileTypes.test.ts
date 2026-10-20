@@ -37,7 +37,7 @@ describe("createDefaultRenderProfile", () => {
     expect(p.anti_copyright.overlay_video_path).toBe("builtin:bubbles");
     expect(p.anti_copyright.overlay_video_speed).toBe(1.0);
     expect(p.anti_copyright.overlay_video_chromakey).toBe("#2BBF80");
-    expect(p.anti_copyright.overlay_video_opacity).toBe(20);
+    expect(p.anti_copyright.overlay_video_opacity).toBe(8);
   });
 
   it("instances doc lap (deep clone)", () => {

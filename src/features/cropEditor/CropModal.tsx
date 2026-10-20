@@ -261,7 +261,7 @@ export function CropModal({
 
   const [step, setStep] = useState<CropStep>("crop");
 
-  const [autoRemoveWatermark, setAutoRemoveWatermark] = useState(true);
+  const [autoRemoveWatermark, setAutoRemoveWatermark] = useState(false);
 
   const [loadProgress, setLoadProgress] = useState<{
     current: number;

@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
 
@@ -83,7 +83,7 @@ impl WatermarkService {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         let payload = serde_json::json!({ "images": input_paths });
-        let mut child = Command::new(worker)
+        let mut child = crate::process_util::std_cmd(worker)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -135,7 +135,7 @@ impl WatermarkService {
         let worker =
             Self::ocr_worker_path().ok_or_else(|| anyhow::anyhow!("OCR sidecar not found"))?;
         let payload = serde_json::json!({ "operation": "inpaint", "images": images });
-        let mut child = Command::new(worker)
+        let mut child = crate::process_util::std_cmd(worker)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

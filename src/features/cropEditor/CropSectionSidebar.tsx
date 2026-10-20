@@ -24,11 +24,7 @@ type CropSectionSidebarProps = {
   onScrollToSection: (sectionStart: number, sectionEnd: number) => void;
   previewScale: number;
   isLoadingHeuristic?: boolean;
-  autoRemoveWatermark?: boolean;
-  onToggleAutoRemoveWatermark?: (val: boolean) => void;
   shortSectionThreshold?: number;
-  onChangeShortSectionThreshold?: (val: number) => void;
-  onApplyShortSectionThreshold?: (val: number) => void;
 };
 
 export const CropSectionSidebar = memo(function CropSectionSidebar({
@@ -41,29 +37,12 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
   onScrollToSection,
   previewScale,
   isLoadingHeuristic,
-  autoRemoveWatermark = false,
-  onToggleAutoRemoveWatermark,
   shortSectionThreshold = 200,
-  onChangeShortSectionThreshold,
-  onApplyShortSectionThreshold,
 }: CropSectionSidebarProps): JSX.Element {
   const [oversizedOnly, setOversizedOnly] = useState(false);
   const [minHeightThreshold, setMinHeightThreshold] = useState(1800);
   const [showAllSections, setShowAllSections] = useState(false);
-  const [localThreshold, setLocalThreshold] = useState(String(shortSectionThreshold));
   const MAX_VISIBLE = 100;
-
-  useEffect(() => {
-    setLocalThreshold(String(shortSectionThreshold));
-  }, [shortSectionThreshold]);
-
-  const commitThreshold = () => {
-    const val = Number(localThreshold);
-    const clamped = Math.max(0, Math.min(3000, Number.isNaN(val) ? 200 : Math.round(val)));
-    setLocalThreshold(String(clamped));
-    onChangeShortSectionThreshold?.(clamped);
-    onApplyShortSectionThreshold?.(clamped);
-  };
 
   const getAiReason = useCallback(
     (sectionIndex: number): string | null => {
@@ -178,81 +157,9 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
               <span style={{ fontSize: "12px", color: "var(--text-tertiary)" }}>px</span>
             </div>
           )}
-
-          <div style={{ borderTop: "1px solid var(--color-border)", margin: "4px 0" }} />
-
-          {/* Cấu hình tự động loại bỏ khúc ngắn */}
-          <div style={{ display: "flex", flexDirection: "column", gap: "4px", padding: "6px 8px", background: "rgba(0,0,0,0.18)", borderRadius: "6px", border: "1px solid var(--color-border)" }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" }}>
-              <span style={{ fontSize: "11px", fontWeight: "600", color: "var(--text-secondary)" }} title="Tự động loại bỏ các khúc có chiều cao nhỏ hơn giá trị này (nhập 0 để tắt)">
-                Tự loại khúc ngắn:
-              </span>
-              <div style={{ display: "flex", alignItems: "center", gap: "3px" }}>
-                <span style={{ fontSize: "11px", color: "var(--text-tertiary)" }}>&lt;</span>
-                <input
-                  type="number"
-                  value={localThreshold}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setLocalThreshold(next);
-                    const n = Number(next);
-                    if (!Number.isNaN(n) && n >= 0 && n <= 3000) {
-                      onChangeShortSectionThreshold?.(Math.round(n));
-                    }
-                  }}
-                  onBlur={commitThreshold}
-                  onKeyDown={(e) => { if (e.key === "Enter") commitThreshold(); }}
-                  min="0"
-                  max="3000"
-                  step="50"
-                  style={{
-                    width: "50px",
-                    padding: "2px 3px",
-                    fontSize: "11px",
-                    textAlign: "center",
-                    borderRadius: "4px",
-                    border: "1px solid var(--color-border)",
-                    background: "var(--bg-input, #1e1e24)",
-                    color: "var(--text-primary)",
-                  }}
-                  title="Nhập số px tối thiểu (mặc định 200px). Nhập 0 nếu không muốn tự động loại."
-                />
-                <span style={{ fontSize: "11px", color: "var(--text-tertiary)" }}>px</span>
-                <button
-                  type="button"
-                  onClick={commitThreshold}
-                  title="Áp dụng bộ lọc theo ngưỡng px này"
-                  style={{
-                    padding: "2px 6px",
-                    fontSize: "10px",
-                    fontWeight: "600",
-                    borderRadius: "4px",
-                    border: "1px solid var(--color-border)",
-                    background: "var(--bg-card)",
-                    color: "var(--accent, #f97316)",
-                    cursor: "pointer",
-                  }}
-                >
-                  Lọc
-                </button>
-              </div>
-            </div>
-            <span style={{ fontSize: "10px", color: "var(--text-muted)", lineHeight: "1.2" }}>
-              * Chuột phải vào ảnh để bật/tắt thủ công từng khúc
-            </span>
-          </div>
-
-          <div style={{ borderTop: "1px solid var(--color-border)", margin: "4px 0" }} />
-
-          <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", cursor: "pointer", color: autoRemoveWatermark ? "var(--accent-primary)" : "var(--text-tertiary)" }}>
-            <input 
-              type="checkbox" 
-              checked={autoRemoveWatermark} 
-              onChange={(e) => onToggleAutoRemoveWatermark?.(e.target.checked)}
-              style={{ margin: 0 }}
-            />
-            <span>Tự quét và xóa chữ quảng cáo/logo</span>
-          </label>
+          <span style={{ fontSize: "10px", color: "var(--text-muted)", lineHeight: "1.2", marginTop: "2px" }}>
+            * Chuột phải vào ảnh để bật/tắt thủ công từng khúc
+          </span>
         </div>
       </div>
       <div className="crop-section-sidebar-list">

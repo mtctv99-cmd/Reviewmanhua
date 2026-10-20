@@ -26,7 +26,6 @@ import {
 
   Scissors,
   Sparkle,
-  Broom,
   X,
   XCircle,
   PlusCircle,
@@ -261,7 +260,25 @@ export function CropModal({
 
   const [step, setStep] = useState<CropStep>("crop");
 
-  const [autoRemoveWatermark, setAutoRemoveWatermark] = useState(false);
+  const [autoRemoveWatermark, setAutoRemoveWatermark] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("mk_crop_auto_clean_watermark");
+      return saved !== null ? saved === "true" : true;
+    } catch {
+      return true;
+    }
+  });
+
+  const updateAutoRemoveWatermark = (enabled: boolean) => {
+    setAutoRemoveWatermark(enabled);
+    try {
+      localStorage.setItem("mk_crop_auto_clean_watermark", String(enabled));
+    } catch {}
+  };
+
+  const cleanWatermarkBusyRef = useRef(false);
+  const cleanWatermarkPromiseRef = useRef<Promise<void> | null>(null);
+  const autoCleanStartedForSessionRef = useRef<string | null>(null);
 
   const [loadProgress, setLoadProgress] = useState<{
     current: number;
@@ -646,10 +663,9 @@ export function CropModal({
 
 
   useEffect(() => {
-
     draftHydratedForSessionRef.current = null;
+    autoCleanStartedForSessionRef.current = null;
     suggestRequestIdRef.current += 1;
-
   }, [sessionId]);
 
 
@@ -975,8 +991,19 @@ export function CropModal({
       }
     };
 
+    const handleWatermarksCleaned = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (detail && (!session?.session_id || detail.session_id === session?.session_id || detail.session_id === sessionId)) {
+        setSession((prev) => (prev ? { ...prev, watermarks_cleaned: true } : prev));
+        setCacheBustKey(Date.now());
+        setCleanWatermarkBusy(false);
+        setWatermarkProgress(null);
+      }
+    };
+
     window.addEventListener("mkstudio.crop.suggest_progress", handleSuggestProgress);
     window.addEventListener("mkstudio.crop.watermark_progress", handleWatermarkProgress);
+    window.addEventListener("mkstudio.crop.watermarks_cleaned", handleWatermarksCleaned);
     window.addEventListener("mkstudio.crop.load_progress", handleLoadProgress);
     window.addEventListener("mkstudio.crop.load_completed", handleLoadCompleted);
     window.addEventListener("mkstudio.crop.slice_progress", handleSliceProgress);
@@ -984,6 +1011,7 @@ export function CropModal({
     return () => {
       window.removeEventListener("mkstudio.crop.suggest_progress", handleSuggestProgress);
       window.removeEventListener("mkstudio.crop.watermark_progress", handleWatermarkProgress);
+      window.removeEventListener("mkstudio.crop.watermarks_cleaned", handleWatermarksCleaned);
       window.removeEventListener("mkstudio.crop.load_progress", handleLoadProgress);
       window.removeEventListener("mkstudio.crop.load_completed", handleLoadCompleted);
       window.removeEventListener("mkstudio.crop.slice_progress", handleSliceProgress);
@@ -1792,37 +1820,84 @@ export function CropModal({
     }
   }
 
-  async function handleCleanWatermarksInBackground() {
-    if (!session || cleanWatermarkBusy) return;
+  const runCleanWatermarks = useCallback(async (silent = false): Promise<void> => {
+    if (!session || cleanWatermarkBusyRef.current) return;
+    if (session.watermarks_cleaned) return;
     const sid = session.session_id;
 
+    cleanWatermarkBusyRef.current = true;
     setCleanWatermarkBusy(true);
     setWatermarkProgress({ completed: 0, total: session.downloaded_files?.length || 1, percent: 0 });
-    showToast.info("Đang quét xóa logo offline trên các trang truyện...");
+    if (!silent) {
+      showToast.info("Đang quét xóa logo offline trên các trang truyện...");
+    }
 
     try {
-      const resp = await fetchJson<ApiResponse<{ cleaned_files_count: number }>>(
+      const resp = await fetchJson<ApiResponse<{ cleaned_files_count: number; is_cached?: boolean }>>(
         `/workflows/download-crop/${sid}/clean-watermarks`,
         { method: "POST", timeout: 0 }
       );
 
+      cleanWatermarkBusyRef.current = false;
       setCleanWatermarkBusy(false);
       setWatermarkProgress(null);
-      // Cập nhật key cache để load lại ảnh sạch trên màn hình preview (giữ nguyên dao cắt & khung tranh)
+
+      // Cập nhật session flag
+      setSession((prev) => (prev ? { ...prev, watermarks_cleaned: true } : prev));
       setCacheBustKey(Date.now());
-      // Tự động tắt option xóa khi lưu vì đã xóa sẵn trên file gốc rồi
-      setAutoRemoveWatermark(false);
-      showToast.success(`Đã quét và xử lý vùng chữ/logo nhận diện được trên ${resp.data?.cleaned_files_count ?? 0} trang truyện.`);
+      if (!silent && !resp.data?.is_cached) {
+        showToast.success(`Đã quét và xử lý vùng chữ/logo nhận diện được trên ${resp.data?.cleaned_files_count ?? 0} trang truyện.`);
+      }
     } catch (reason) {
+      cleanWatermarkBusyRef.current = false;
       setCleanWatermarkBusy(false);
       setWatermarkProgress(null);
-      showToast.error(reason instanceof Error ? reason.message : "Xóa logo thất bại.");
+      if (!silent) {
+        showToast.error(reason instanceof Error ? reason.message : "Xóa logo thất bại.");
+      }
     }
-  }
+  }, [session]);
+
+  // Tự động chạy ngầm xóa logo khi nạp Preview nếu người dùng bật tùy chọn
+  useEffect(() => {
+    const sid = session?.session_id;
+    if (!sid || step !== "crop" || !session.downloaded_files?.length) {
+      return;
+    }
+    if (session.watermarks_cleaned) {
+      return;
+    }
+    if (autoCleanStartedForSessionRef.current === sid) {
+      return;
+    }
+    if (!autoRemoveWatermark) {
+      return;
+    }
+
+    autoCleanStartedForSessionRef.current = sid;
+    const p = runCleanWatermarks(true);
+    cleanWatermarkPromiseRef.current = p;
+  }, [session?.session_id, session?.watermarks_cleaned, session?.downloaded_files?.length, step, autoRemoveWatermark, runCleanWatermarks]);
 
   async function handleSaveCrop(promptForNewDir = true) {
     if (!session) {
       return;
+    }
+
+    // Nếu người dùng bật tự xóa logo và tiến trình xóa ngầm đang chạy -> đợi hoàn tất trước khi cắt
+    if (autoRemoveWatermark && cleanWatermarkBusyRef.current && cleanWatermarkPromiseRef.current) {
+      setBusyState("crop");
+      setSliceProgress({
+        current: 0,
+        total: 100,
+        percent: 0,
+        message: "Đang đợi hoàn tất xóa logo trên các trang truyện...",
+      });
+      try {
+        await cleanWatermarkPromiseRef.current;
+      } catch {
+        // tiếp tục cắt
+      }
     }
 
     let targetSaveDir = saveDir;
@@ -1867,7 +1942,7 @@ export function CropModal({
             cuts: normalizeCuts(currentCuts, currentStitchedHeight),
             excluded_sections: currentExcludedSections,
             blur_areas: [],
-            remove_watermarks: autoRemoveWatermark,
+            remove_watermarks: false,
             save_dir: targetSaveDir || null,
           }),
           timeout: NO_TIMEOUT,
@@ -2412,24 +2487,37 @@ export function CropModal({
               </button>
               <label
                 style={{
-                  display: "flex",
+                  display: "inline-flex",
                   alignItems: "center",
                   gap: "6px",
                   fontSize: "12px",
-                  color: "var(--text-secondary)",
+                  color: autoRemoveWatermark ? "var(--text-primary)" : "var(--text-muted)",
                   cursor: "pointer",
-                  marginLeft: "12px",
+                  marginLeft: "16px",
+                  padding: "2px 8px",
+                  borderRadius: "4px",
+                  background: autoRemoveWatermark ? "rgba(249, 115, 22, 0.12)" : "rgba(255, 255, 255, 0.04)",
+                  border: `1px solid ${autoRemoveWatermark ? "rgba(249, 115, 22, 0.4)" : "var(--border-subtle, rgba(255,255,255,0.08))"}`,
                   userSelect: "none",
                 }}
-                title="Tự quét và xóa chữ quảng cáo/logo nhận diện được khi bấm Lưu & xuất; giữ nguyên khung ảnh"
+                title="Tự động quét và xóa logo/quảng cáo ngầm khi nạp ảnh; tự cache không quét lại"
               >
                 <input
                   type="checkbox"
                   checked={autoRemoveWatermark}
-                  onChange={(e) => setAutoRemoveWatermark(e.target.checked)}
+                  onChange={(e) => updateAutoRemoveWatermark(e.target.checked)}
                   style={{ cursor: "pointer", accentColor: "var(--accent, #f97316)" }}
                 />
-                <span>Xóa logo khi lưu</span>
+                <span style={{ fontWeight: autoRemoveWatermark ? 600 : 400 }}>Tự xóa logo ngầm</span>
+                {cleanWatermarkBusy && (
+                  <span style={{ fontSize: "11px", color: "var(--accent, #f97316)", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                    <span className="crop-ai-spinner crop-ai-inline-spinner" style={{ width: "10px", height: "10px" }} />
+                    {watermarkProgress ? `${watermarkProgress.percent}%` : "đang chạy"}
+                  </span>
+                )}
+                {session?.watermarks_cleaned && !cleanWatermarkBusy && (
+                  <span style={{ fontSize: "11px", color: "var(--success, #22c55e)", fontWeight: 500 }}>✓ Đã sạch</span>
+                )}
               </label>
             </div>
           )}
@@ -2707,18 +2795,6 @@ export function CropModal({
                   {busyState === 'suggest' ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Sparkle weight={iconWeight.regular} size={18} />}
                 </button>
 
-                <button
-                  type="button"
-                  className="crop-left-toolbar-btn"
-                  onClick={() => void handleCleanWatermarksInBackground()}
-                  disabled={cleanWatermarkBusy || busyState !== 'idle'}
-                  title="Quét và xóa chữ quảng cáo/logo nhận diện được; giữ nguyên kích thước ảnh"
-                  aria-label="Xóa logo"
-                  style={{ color: cleanWatermarkBusy ? "var(--accent, #f97316)" : "inherit" }}
-                >
-                  {cleanWatermarkBusy ? <span className="crop-ai-spinner crop-ai-inline-spinner" /> : <Broom weight={iconWeight.fill} size={18} />}
-                </button>
-
                 <div className="crop-left-toolbar-divider" />
 
                 <button
@@ -2946,30 +3022,6 @@ export function CropModal({
                   </div>
                 )}
 
-                {watermarkProgress && busyState === "crop" && (
-                  <div className="crop-suggest-progress-bar" style={{ padding: "8px 12px", borderBottom: "1px solid var(--color-border)", display: "flex", flexDirection: "column", gap: "6px", background: "rgba(56, 189, 248, 0.08)" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "var(--accent-primary)" }}>
-                      <span>Đang xóa logo/watermark...</span>
-                      <span>{watermarkProgress.completed}/{watermarkProgress.total} ({watermarkProgress.percent}%)</span>
-                    </div>
-                    <div style={{ width: "100%", height: "6px", background: "var(--color-border)", borderRadius: "3px", overflow: "hidden" }}>
-                      <div style={{ width: `${watermarkProgress.percent}%`, height: "100%", background: "var(--accent-primary)", transition: "width 0.2s ease" }} />
-                    </div>
-                  </div>
-                )}
-
-                {sliceProgress && busyState === "crop" && (
-                  <div className="crop-suggest-progress-bar" style={{ padding: "8px 12px", borderBottom: "1px solid var(--color-border)", display: "flex", flexDirection: "column", gap: "6px", background: "rgba(249, 115, 22, 0.08)" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "var(--accent, #f97316)" }}>
-                      <span>{sliceProgress.message || `Đang trích xuất: ${sliceProgress.current}/${sliceProgress.total}`}</span>
-                      <span>{sliceProgress.percent}%</span>
-                    </div>
-                    <div style={{ width: "100%", height: "6px", background: "var(--color-border)", borderRadius: "3px", overflow: "hidden" }}>
-                      <div style={{ width: `${sliceProgress.percent}%`, height: "100%", background: "var(--accent, #f97316)", transition: "width 0.2s ease" }} />
-                    </div>
-                  </div>
-                )}
-
                 <CropSectionSidebar
                   sections={sections}
                   excludedSections={excludedSections}
@@ -2980,11 +3032,7 @@ export function CropModal({
                   onToggleExcludeGroup={toggleExcludedGroup}
                   onScrollToSection={handleScrollToSection}
                   previewScale={previewScale}
-                  autoRemoveWatermark={autoRemoveWatermark}
-                  onToggleAutoRemoveWatermark={setAutoRemoveWatermark}
                   shortSectionThreshold={shortSectionThreshold}
-                  onChangeShortSectionThreshold={updateShortSectionThreshold}
-                  onApplyShortSectionThreshold={handleApplyThresholdToCurrentCuts}
                 />
 
                 <div className="crop-right-controls">
@@ -3059,11 +3107,11 @@ export function CropModal({
           <h2 id="crop-busy-title">
             {busyState === "suggest"
               ? (suggestProgress?.message || "Đang phân tích gợi ý...")
-              : watermarkProgress
-                ? "Đang quét & xóa chữ/logo quảng cáo"
+              : cleanWatermarkBusy
+                ? "Đang làm sạch logo trên ảnh gốc..."
                 : sliceProgress
                   ? `Đang cắt khung tranh: ${sliceProgress.current}/${sliceProgress.total} (${sliceProgress.percent}%)`
-                  : "Đang cắt khung tranh..."}
+                  : "Đang lưu & xuất khung tranh..."}
           </h2>
         </div>
         <div className="modal-body">
@@ -3072,16 +3120,16 @@ export function CropModal({
           </div>
           <p className="crop-busy-sub">
             {busyState === "suggest"
-              ? `Đang phân tích khung hình ${suggestProgress?.current || 0}/${suggestProgress?.total || 0}...`
-              : watermarkProgress
-                ? `Đang xử lý ${watermarkProgress.completed}/${watermarkProgress.total} frame (${watermarkProgress.percent}%)`
+              ? (suggestProgress?.message || `Đang phân tích khung hình ${suggestProgress?.current || 0}/${suggestProgress?.total || 0}...`)
+              : cleanWatermarkBusy
+                ? (watermarkProgress ? `Đang xử lý ${watermarkProgress.completed}/${watermarkProgress.total} trang (${watermarkProgress.percent}%)` : "Đang xử lý xóa logo...")
                 : sliceProgress
                   ? (sliceProgress.message || `Đang xử lý khung ${sliceProgress.current}/${sliceProgress.total} (${sliceProgress.percent}%)`)
-                  : "Hệ thống đang trích xuất các khung ảnh và áp dụng thuật toán..."}
+                  : "Hệ thống đang trích xuất các khung ảnh..."}
           </p>
 
           <div className="crop-busy-track">
-            {watermarkProgress ? (
+            {cleanWatermarkBusy && watermarkProgress ? (
               <div className="crop-busy-fill" style={{ width: `${watermarkProgress.percent}%` }} />
             ) : sliceProgress ? (
               <div className="crop-busy-fill" style={{ width: `${sliceProgress.percent}%` }} />

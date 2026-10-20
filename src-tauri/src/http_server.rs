@@ -1660,6 +1660,17 @@ async fn clean_watermarks_workflow_crop(
         return Json(ApiResponse::error("Phiên chưa có file ảnh nào để xóa watermark."));
     }
 
+    // ⚡ Cache: Nếu session đã làm sạch trước đó, trả về thành công ngay lập tức không tốn CPU quét lại
+    if session.watermarks_cleaned {
+        println!("[MK STUDIO WATERMARK] ⚡ Session '{}' đã được làm sạch trước đó (cached). Bỏ qua không quét lại.", id);
+        return Json(ApiResponse::success(serde_json::json!({
+            "session_id": id,
+            "cleaned_files_count": files.len(),
+            "status": "watermarks_cleaned",
+            "is_cached": true
+        })));
+    }
+
     println!("[MK STUDIO WATERMARK] 🧹 Bắt đầu chạy ngầm xóa logo (100% offline) trên {} file ảnh gốc của session '{}'", files.len(), id);
     let wm_service = crate::watermark_service::WatermarkService::new();
 
@@ -1668,8 +1679,17 @@ async fn clean_watermarks_workflow_crop(
             println!("[MK STUDIO WATERMARK] ✅ Đã hoàn tất xóa watermark trên các file ảnh gốc!");
             // Xóa inpaint tại chỗ, giữ nguyên tuyệt đối kích thước ảnh và các đường dao cắt
             let _ = state.image_service.update_session(&id, |s| {
+                s.watermarks_cleaned = true;
                 s.updated_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
             }).await;
+
+            // Đánh dấu marker .watermarks_cleaned trong thư mục ảnh nguồn để mở lại không quét lại
+            if let Some(first_file) = files.first() {
+                if let Some(parent) = std::path::Path::new(&first_file.path).parent() {
+                    let marker = parent.join(".watermarks_cleaned");
+                    let _ = std::fs::write(marker, b"cleaned");
+                }
+            }
 
             // Báo cho frontend qua event hub để reload lại session data
             state.event_hub.emit(
@@ -2545,6 +2565,7 @@ async fn load_workflow_from_dir(
     };
 
     let count = downloaded_files.len();
+    let has_clean_marker = std::path::Path::new(&source_dir).join(".watermarks_cleaned").exists();
     let updated = state.image_service.update_session(&id, |s| {
         s.status = "downloaded".to_string();
         s.source_dir = Some(source_dir.clone());
@@ -2553,6 +2574,7 @@ async fn load_workflow_from_dir(
         s.downloaded_count = count;
         s.stitched_width = stitched_width;
         s.stitched_height = stitched_height;
+        s.watermarks_cleaned = has_clean_marker;
     }).await;
 
     let session = updated.unwrap_or_else(|| {
@@ -2564,6 +2586,7 @@ async fn load_workflow_from_dir(
         s.stitched_width = stitched_width;
         s.stitched_height = stitched_height;
         s.source_dir = Some(source_dir.clone());
+        s.watermarks_cleaned = has_clean_marker;
         s
     });
 

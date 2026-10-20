@@ -93,6 +93,7 @@ export type DownloadCropSession = {
   session_label?: string;
   save_dir_locked?: boolean;
   linked_project_path?: string | null;
+  watermarks_cleaned?: boolean;
 };
 
 export type CropSessionSummary = {

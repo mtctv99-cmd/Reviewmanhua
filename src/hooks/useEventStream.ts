@@ -133,6 +133,17 @@ export function useEventStream() {
       }
     });
 
+    source.addEventListener("crop:watermarks_cleaned", (event) => {
+      try {
+        const payload = JSON.parse((event as MessageEvent).data);
+        window.dispatchEvent(
+          new CustomEvent("mkstudio.crop.watermarks_cleaned", { detail: payload }),
+        );
+      } catch (error) {
+        logger.error("Crop watermarks cleaned event parse failed", error);
+      }
+    });
+
     source.addEventListener("crop:slice_progress", (event) => {
       try {
         const payload = JSON.parse((event as MessageEvent).data);

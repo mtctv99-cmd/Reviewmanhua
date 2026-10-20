@@ -377,6 +377,9 @@ pub struct DownloadCropSessionData {
     pub download_progress: Option<DownloadProgressInfo>,
     pub source_dir: Option<String>,
     pub next_url: Option<String>,
+    /// Đã quét và làm sạch watermark/logo trên file ảnh gốc chưa
+    #[serde(default)]
+    pub watermarks_cleaned: bool,
     /// Unix seconds — cập nhật mỗi lần mutate, dùng cho sort + phát hiện busy treo.
     #[serde(default)]
     pub updated_at: u64,
@@ -407,6 +410,7 @@ pub fn default_session(id: &str, launch_origin: Option<&str>) -> DownloadCropSes
         download_progress: None,
         source_dir: None,
         next_url: None,
+        watermarks_cleaned: false,
         updated_at: 0,
     }
 }

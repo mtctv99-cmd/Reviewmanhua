@@ -358,18 +358,8 @@ export function AntiCopyrightTab({ store }: TabProps) {
                 </div>
               </div>
 
-              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                <span style={{ fontSize: "12px", color: "var(--color-text-secondary, #aaa)" }}>Độ trong suốt overlay:</span>
-                <Slider
-                  value={ac.overlay_video_opacity ?? 8}
-                  min={1}
-                  max={100}
-                  step={1}
-                  disabled={!ac.enabled}
-                  onChange={(next) => store.setAntiCopyrightField("overlay_video_opacity", next)}
-                  formatValue={(v) => `${v}%`}
-                  ariaLabel="Độ mờ overlay"
-                />
+              <div style={{ fontSize: "12px", color: "var(--color-text-secondary, #aaa)" }}>
+                Độ trong suốt bong bóng: cố định 8% trong ứng dụng.
               </div>
             </>
           )}

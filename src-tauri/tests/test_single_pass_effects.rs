@@ -206,7 +206,8 @@ fn test_render_5s_preview_cat_bubbles_8pct() {
     profile.anti_copyright.overlay_video_path = "builtin:bubbles".to_string();
     profile.anti_copyright.overlay_video_speed = 1.0;
     profile.anti_copyright.overlay_video_chromakey = "#2BBF80".to_string();
-    profile.anti_copyright.overlay_video_opacity = 8;
+    // Simulate old saved profile from another machine; renderer must still force 8%.
+    profile.anti_copyright.overlay_video_opacity = 100;
 
     let engine = RenderEngine::new();
     let res = engine.render_chunk_single_pass(

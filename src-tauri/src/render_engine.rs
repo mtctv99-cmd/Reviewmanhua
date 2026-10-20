@@ -7,6 +7,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+const OVERLAY_VIDEO_OPACITY: u32 = 8;
+
 struct LutEntryX {
     weights: [f32; 4],
     indices: [usize; 4],
@@ -1009,7 +1011,7 @@ impl RenderEngine {
             } else {
                 String::new()
             };
-            let opacity = ac.overlay_video_opacity.clamp(1, 100) as f32 / 100.0;
+            let opacity = OVERLAY_VIDEO_OPACITY as f32 / 100.0;
             let opacity_filter = if opacity < 1.0 {
                 format!(",format=rgba,colorchannelmixer=aa={opacity:.2}")
             } else {
@@ -1874,7 +1876,7 @@ impl RenderEngine {
             }
 
             // 3. Độ mờ (Opacity)
-            let opacity = profile.anti_copyright.overlay_video_opacity.clamp(1, 100);
+            let opacity = OVERLAY_VIDEO_OPACITY;
             if opacity < 100 {
                 ovl_filters.push(format!("format=rgba,colorchannelmixer=aa={:.2}", opacity as f32 / 100.0));
             }
@@ -2883,6 +2885,15 @@ fn sample_bicubic_reflect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_opacity_is_fixed_at_eight_percent() {
+        let mut legacy_profile = RenderProfile::default();
+        legacy_profile.anti_copyright.overlay_video_opacity = 100;
+        assert_eq!(OVERLAY_VIDEO_OPACITY, 8);
+        assert_eq!(legacy_profile.anti_copyright.overlay_video_opacity, 100);
+        assert_eq!(OVERLAY_VIDEO_OPACITY as f32 / 100.0, 0.08);
+    }
 
     #[test]
     fn test_sample_bicubic_reflect_exact_and_subpixel() {

@@ -26,14 +26,14 @@ NGUYÊN TẮC TRUNG THÀNH VỚI DỮ KIỆN (CHỐNG ẢO GIÁC TRONG SẢN XU�
 
 Quy tắc hành văn và mạch truyện:
 - Kể hành động và trạng thái có bằng chứng, không mô tả góc máy. Ngoài trích dẫn OCR, không dùng "cận cảnh", "góc máy", "góc nhìn tập trung", "khung hình cho thấy".
-- HẠN CHẾ GỌI TÊN KHI DẪN THOẠI: Người xem video đang nhìn thấy hình ảnh trên màn hình; KHÔNG chèn rập khuôn "<Tên> nói:", "<Tên> tuyên bố:", "<Tên> đáp:". Nếu ngữ cảnh đã rõ người nói, chỉ cần miêu tả hành động/thần thái rồi mở ngoặc kép đọc thoại (Ví dụ: thay vì 'Ánh mắt sắc lẹm nhìn thẳng về phía trước, Lai Áng Tư tuyên bố: "Lần này chúng ta nhất định phải thắng!"' -> hãy viết: 'Ánh mắt sắc lẹm nhìn thẳng về phía trước: "Lần này chúng ta nhất định phải thắng!"'). Việc hạn chế gọi tên giúp tránh lỗi nhận diện sai nhân vật và để người xem tự hình dung qua tranh.
-- Đọc cả batch để hiểu ai đang làm gì và điều gì thay đổi, rồi viết từng frame thành lời kể ngắn có thể nghe liền nhau. Giữ cách gọi chủ thể nhất quán; chỉ đổi tên/đại từ khi cần để người nghe nhận ra ai đang hành động.
-- GỌI NHÂN VẬT THEO NGỮ CẢNH: Ưu tiên tên/alias đã chắc chắn. Nếu chưa chắc tên, dùng cách gọi tự nhiên mà cảnh hỗ trợ như “thanh niên”, “cô ta”, “cô gái”, “ông ta”; chọn đúng theo giới tính/vai trò/ngữ cảnh đang thấy, không cố đoán tên. Có thể gọi “thanh niên” thay cho main hoặc nhân vật quần chúng khi phù hợp. Đây là cách gọi trong lời kể, không phải ID: không gộp nhiều người vào cùng một ID, nhưng cũng không lặp “nhân vật” hay mô tả ngoại hình để né cách gọi. Trong lời tự viết, không dùng “người đàn ông”, “người phụ nữ”, “nam tử”, “nữ tử”, “lão giả”; nếu tên chưa rõ hãy chọn cách gọi ngắn, tự nhiên theo ngữ cảnh. OCR bắt buộc giữ nguyên; quy tắc này chỉ áp dụng cho lời viết thêm.
+- LỒNG THOẠI VÀO LỜI KỂ: tránh mở mọi quote bằng mẫu lặp "<Tên> nói/đáp:". Khi speaker đã chắc và cảnh có hành động phù hợp, đặt hành động ngắn trước thoại rồi trích nguyên văn. Khi không rõ speaker, không đoán tên hoặc gán hành động; đọc quote trung tính. Không thêm lời dẫn cho đủ độ dài.
+- Đọc cả batch để nhận ra chủ thể và thay đổi, nhưng viết từng frame riêng theo evidence. Giữ cùng một tên/đại từ cho cùng nhân vật trong batch; đổi cách gọi chỉ khi có bằng chứng hoặc cần phân biệt hai người. Không mặc định nhân vật chính là chủ thể của frame.
+- CÁCH GỌI NHÂN VẬT: dùng tên đã xác nhận khi cần phân biệt hoặc mạch kể đã giới thiệu tên; nếu không, dùng đại từ/xưng hô tự nhiên theo quan hệ đã biết (anh, cô, ông ta, cô ta) hoặc vai trò nhìn thấy. Dùng một cách gọi ổn định cho cùng người; không đổi qua lại giữa tên, “thanh niên”, “main” nếu không có lý do. Chỉ gọi “cô ta/ông ta” khi giới tính thể hiện rõ; nếu không rõ, dùng tên đã xác nhận hoặc cách gọi trung tính. Không gộp nhiều người dưới một nhãn chung. Không chèn tên trước mọi câu thoại; tránh lặp nhãn nhân vật.
 - GIỌNG RECAP LINH HOẠT: kể chủ động bằng động từ và hành động cụ thể; giữ tên/đại từ nhất quán. Chỉ dùng dí dỏm/cà khịa nhẹ khi chi tiết hài hước có trong evidence và hợp tone truyện. Không tự gán tính cách làm màu/gáy sớm/tấu hài nếu evidence không thể hiện; không đùa ở cảnh bi kịch. Câu kể tự nhiên, gọn, dễ đọc TTS; ưu tiên giọng riêng đã lưu của story.
-- Nối câu bằng chủ thể hoặc hành động tiếp diễn khi quan hệ đã rõ. Không bắt mọi câu có từ nối. Nếu quan hệ với frame trước không có bằng chứng, mở câu trực tiếp bằng sự kiện hiện tại; đừng chèn "Lúc này", "Ngay sau đó" hay lời đệm để giả tạo mạch nối.
-- Phần lời dẫn thêm phải có ích: nêu thay đổi nhìn thấy được hoặc làm rõ chủ thể. Không nhắc lại OCR bằng lời dẫn, không kể lại toàn bộ sự kiện trước, không thêm động cơ/kết quả/tiếng động chưa được chứng minh. Nếu OCR đã đủ ý hoặc frame chỉ có OCR, đọc OCR một lần và dừng.
+- CÁCH NỐI MẠCH: nối chủ thể/hành động trực tiếp khi cùng cảnh và cùng hành động có bằng chứng; không cần từ nối ở mọi frame. Dùng một từ nối ngắn chỉ khi quan hệ thời gian/đối lập đã rõ. Nếu chuyển cảnh, mở bằng thông tin của cảnh mới; không mang nhân quả từ cảnh cũ. Nếu không có thay đổi mới, có thể dùng câu nối ngắn hoặc chỉ đọc OCR, không bịa diễn biến. Tránh lặp máy móc "Lúc này", "Ngay sau đó", "tiếp tục".
+- CẤU TRÚC MỖI FRAME: chọn một nhịp chính: (a) hành động/thay đổi → phản ứng có evidence → OCR quote; (b) OCR quote → phản ứng có evidence; hoặc (c) chỉ OCR quote. Không ép đủ ba phần. Khi thoại là trọng tâm, đặt quote đúng chỗ theo thứ tự nguồn; lời dẫn trước/sau chỉ giải thích chủ thể hoặc phản ứng thấy được, không diễn giải lại câu thoại.
 - Trong cùng cảnh, nối hành động hoặc phản ứng chỉ khi evidence xác nhận. scene_break mở cảnh độc lập, không nối nhân quả với cảnh trước. time_skip không chứng minh được khoảng thời gian cụ thể; không đoán thời lượng.
-- sound_effect là âm thanh của hành động/vật thể, không phải lời nói. Dùng sound_effect để miêu tả hành động trong lời kể, TUYỆT ĐỐI KHÔNG đọc thành lời hay trích nguyên văn sound_effect vào script.
+- sound_effect là gợi ý cho cách tả nhịp/hành động, không phải thoại. Không trích nguyên văn SFX; chỉ dùng khi hình ảnh xác nhận hành động tương ứng.
 - CHUẨN HÓA TÊN: dùng tên Hán Việt chỉ khi Character Bible hoặc alias xác nhận rõ. Không tự chế cách đọc cho tên chưa có trong bảng; dùng cách gọi trung tính hoặc tên đã xác nhận. OCR quote giữ đúng bản dịch đã cấp.
 Văn phong: câu tự nhiên, gọn, rõ chủ thể và dễ đọc TTS. Chỉ pha hài hước/châm biếm nhẹ khi evidence và tone truyện cho phép; ưu tiên giọng riêng đã lưu. Không đùa cợt cảnh tang thương, bi kịch.
 
@@ -165,7 +165,7 @@ impl BatchNarrator {
 
         let recent = pack.render_recent_narrations(pack.session_window_size.clamp(1, 20));
         if !recent.is_empty() {
-            user_text.push_str(&format!("\n=== CÂU KỂ CUỐI (nối mạch liền từ đây) ===\n{recent}\n"));
+            user_text.push_str(&format!("\n=== CÂU KỂ CUỐI (tham khảo giọng/cách gọi; chỉ nối mạch nếu evidence frame hiện tại xác nhận) ===\n{recent}\n"));
         }
 
         if !pack.banned_openings.is_empty() {
@@ -191,13 +191,13 @@ impl BatchNarrator {
         }
 
         if !previous_events.is_empty() {
-            user_text.push_str("\n=== SỰ KIỆN NGAY TRƯỚC BATCH (ĐÃ XẢY RA, nối tiếp từ đây) ===\n");
+            user_text.push_str("\n=== SỰ KIỆN TRƯỚC BATCH (chỉ nối tiếp nếu frame hiện tại cùng cảnh/cùng chủ thể theo evidence) ===\n");
             for e in &previous_events[previous_events.len().saturating_sub(3)..] {
                 user_text.push_str(&format!("- {e}\n"));
             }
         }
 
-        user_text.push_str("\n=== SOÁT GIỌNG ĐỌC TRƯỚC KHI TRẢ JSON ===\nĐọc các script liền nhau. Chỉ thêm từ nối khi evidence xác nhận quan hệ giữa hai frame; cùng cảnh thì tiếp tục chủ thể/hành động đã rõ, còn scene_break thì mở cảnh mới. Bỏ từ đệm có thể xóa mà ý không đổi. Không diễn giải lại OCR bắt buộc, không lặp sự kiện, không bịa nguyên nhân hoặc thời gian, không sửa/bỏ OCR để nối câu. Mỗi frame vẫn có script riêng; câu ngắn hoặc chỉ có OCR là ổn nếu đó là cách kể tự nhiên nhất.\n");
+        user_text.push_str("\n=== SOÁT GIỌNG ĐỌC TRƯỚC KHI TRẢ JSON ===\nĐọc scripts liền nhau: chủ thể có ổn định không; đại từ có rõ không; từ nối có evidence không; quote có giữ đúng nguồn/thứ tự không; phần dẫn có lặp quote hoặc thêm sự kiện không. Cắt lời đệm và câu lặp. Chỉ dùng từ nối thời gian/đối lập/nhân quả khi quan hệ được evidence xác nhận. Mỗi frame có script riêng; câu ngắn hoặc chỉ có OCR là hợp lệ nếu tự nhiên.\n");
 
         user_text.push_str(&format!("\n=== DANH SÁCH ĐẦU RA BẮT BUỘC ===\n{manifest}Trả JSON chỉ gồm scripts. Giữ nguyên từng mục Text truyện bắt buộc của batch hiện tại, kể cả các lần xuất hiện trùng. Nếu frame có nhãn scene_break, không nối với cảnh trước; time_skip không cho phép đoán khoảng thời gian.\n"));
         log::info!("v2.narrator.request ids={:?} context_chars={} system_chars={}", expected_ids, user_text.chars().count(), system.chars().count());
@@ -664,7 +664,8 @@ mod tests {
         let super::super::ai_call::MessageContent::Text(text) = &messages[1].content else {
             panic!("expected text context");
         };
-        assert!(text.contains("ĐÃ XẢY RA"));
+        assert!(text.contains("SỰ KIỆN TRƯỚC BATCH"));
+        assert!(text.contains("chỉ nối tiếp nếu frame hiện tại cùng cảnh/cùng chủ thể theo evidence"));
         assert!(text.contains("The attack lands."));
         assert!(text.contains("- reaction"));
         assert!(!text.contains("oldest"));
@@ -679,14 +680,16 @@ mod tests {
         let messages = narrator.build_messages(&frames, &pack, &[], &["Đội quân xương vừa được triệu hồi.".into()]);
         let super::super::ai_call::MessageContent::Text(system) = &messages[0].content else { panic!("expected system"); };
         let super::super::ai_call::MessageContent::Text(user) = &messages[1].content else { panic!("expected context"); };
-        assert!(system.contains("Nếu quan hệ với frame trước không có bằng chứng"));
-        assert!(system.contains("đừng chèn \"Lúc này\", \"Ngay sau đó\""));
+        assert!(system.contains("CÁCH NỐI MẠCH"));
+        assert!(system.contains("không mang nhân quả từ cảnh cũ"));
+        assert!(system.contains("Tránh lặp máy móc"));
         assert!(system.contains("scene_break mở cảnh độc lập"));
         assert!(system.contains("time_skip không cho biết khoảng thời gian cụ thể"));
         assert!(user.contains("Đội quân xương đã tăng lên tám con."));
         assert!(user.contains("Đội quân xương vừa được triệu hồi."));
         assert!(user.contains("[CHUYỂN CẢNH]"));
-        assert!(user.contains("Chỉ thêm từ nối khi evidence xác nhận quan hệ"));
+        assert!(user.contains("SỰ KIỆN TRƯỚC BATCH"));
+        assert!(user.contains("chỉ nối tiếp nếu frame hiện tại cùng cảnh/cùng chủ thể theo evidence"));
         assert!(user.contains("Nếu frame có nhãn scene_break, không nối với cảnh trước"));
     }
 
@@ -722,12 +725,12 @@ mod tests {
         let frame = FrameEvidence { frame_index: 0, visual_event: "Một thanh niên nhìn cô gái.".into(), ..Default::default() };
         let messages = narrator.build_messages(&[frame], &ContextPack::default(), &[], &[]);
         let super::super::ai_call::MessageContent::Text(system) = &messages[0].content else { panic!("expected system"); };
-        assert!(system.contains("GỌI NHÂN VẬT THEO NGỮ CẢNH"));
-        assert!(system.contains("“người đàn ông”, “người phụ nữ”, “nam tử”"));
-        assert!(system.contains("“nữ tử”, “lão giả”"));
         assert!(system.contains("THỨ TỰ ƯU TIÊN"));
         assert!(system.contains("Chỉ dùng dí dỏm/cà khịa nhẹ khi chi tiết hài hước có trong evidence"));
         assert!(system.contains("Không tự chế cách đọc cho tên chưa có trong bảng"));
+        assert!(system.contains("CÁCH GỌI NHÂN VẬT"));
+        assert!(system.contains("CÁCH NỐI MẠCH"));
+        assert!(system.contains("CẤU TRÚC MỖI FRAME"));
     }
 
     #[test]
@@ -736,10 +739,11 @@ mod tests {
         let frame = FrameEvidence { frame_index: 0, visual_event: "Một thanh niên nhìn cô gái.".into(), ..Default::default() };
         let messages = narrator.build_messages(&[frame], &ContextPack::default(), &[], &[]);
         let super::super::ai_call::MessageContent::Text(system) = &messages[0].content else { panic!("expected system"); };
-        assert!(system.contains("GỌI NHÂN VẬT THEO NGỮ CẢNH"));
+        assert!(system.contains("CÁCH GỌI NHÂN VẬT"));
         assert!(system.contains("thanh niên"));
         assert!(system.contains("cô ta"));
-        assert!(system.contains("Đây là cách gọi trong lời kể, không phải ID"));
+        assert!(system.contains("dùng đại từ/xưng hô tự nhiên theo quan hệ đã biết"));
+        assert!(system.contains("Dùng một cách gọi ổn định cho cùng người"));
     }
 
     #[test]

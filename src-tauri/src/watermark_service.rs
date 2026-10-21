@@ -1,6 +1,6 @@
 use crate::events::EventHub;
 use crate::image_workflow::{CroppedFrame, DownloadCropFile};
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use futures_util::stream::StreamExt;
 use image::{DynamicImage, GenericImage, GenericImageView, Rgba};
 use serde::{Deserialize, Serialize};
@@ -50,25 +50,19 @@ impl WatermarkService {
         Self {}
     }
 
-    fn clean_file_batch(paths: &[PathBuf]) -> usize {
-        match Self::detect_ad_text_with_ocr(paths) {
-            Ok(results) => {
-                let total_boxes: usize = results.iter().map(|(_, boxes)| boxes.len()).sum();
-                if total_boxes == 0 {
-                    return 0;
-                }
-                if let Err(e) = Self::inpaint_ad_text_with_worker(&results) {
-                    log::warn!("OCR ad-text inpaint worker failed: {}", e);
-                    0
-                } else {
-                    total_boxes
-                }
-            }
-            Err(e) => {
-                log::warn!("Local OCR worker unavailable or failed: {}", e);
-                0
-            }
+    /// Trả Ok(số vùng chữ/logo đã inpaint); Ok(0) khi OCR chạy bình thường nhưng không
+    /// phát hiện chữ/logo quảng cáo nào. Err khi OCR hoặc inpaint worker thiếu/lỗi —
+    /// caller KHÔNG được coi trường hợp này là "đã làm sạch thành công".
+    fn clean_file_batch(paths: &[PathBuf]) -> Result<usize, String> {
+        let results = Self::detect_ad_text_with_ocr(paths)
+            .map_err(|e| format!("Không chạy được OCR offline: {e}"))?;
+        let total_boxes: usize = results.iter().map(|(_, boxes)| boxes.len()).sum();
+        if total_boxes == 0 {
+            return Ok(0);
         }
+        Self::inpaint_ad_text_with_worker(&results)
+            .map_err(|e| format!("Inpaint vùng chữ/logo thất bại: {e}"))?;
+        Ok(total_boxes)
     }
 
     fn ocr_worker_path() -> Option<PathBuf> {
@@ -663,10 +657,12 @@ impl WatermarkService {
             let cleaned_boxes_counter = Arc::clone(&cleaned_boxes_counter);
             async move {
                 let paths: Vec<PathBuf> = chunk.iter().map(|(_, p)| p.clone()).collect();
-                let boxes_count = tokio::task::spawn_blocking(move || Self::clean_file_batch(&paths))
+                let outcome = tokio::task::spawn_blocking(move || Self::clean_file_batch(&paths))
                     .await
-                    .unwrap_or(0);
-                cleaned_boxes_counter.fetch_add(boxes_count, AtomicOrdering::SeqCst);
+                    .unwrap_or_else(|e| Err(format!("Task xóa watermark kết thúc bất thường: {e}")));
+                if let Ok(boxes_count) = &outcome {
+                    cleaned_boxes_counter.fetch_add(*boxes_count, AtomicOrdering::SeqCst);
+                }
 
                 let done = completed_counter.fetch_add(chunk.len(), AtomicOrdering::SeqCst) + chunk.len();
                 if let Some(hub) = event_hub {
@@ -680,10 +676,27 @@ impl WatermarkService {
                         }),
                     );
                 }
+                outcome
             }
         }));
 
-        stream.buffer_unordered(2).collect::<Vec<()>>().await;
+        let outcomes: Vec<Result<usize, String>> = stream.buffer_unordered(2).collect().await;
+        let failures: Vec<&String> = outcomes.iter().filter_map(|outcome| outcome.as_ref().err()).collect();
+        let succeeded = outcomes.len().saturating_sub(failures.len());
+        if succeeded == 0 && !outcomes.is_empty() {
+            let detail = failures
+                .last()
+                .map(|e| e.as_str())
+                .unwrap_or("không rõ lỗi");
+            return Err(anyhow!(
+                "Không thể quét/xóa watermark: OCR offline không chạy được trên toàn bộ {} lô ảnh ({}). Kiểm tra mk-ocr-worker rồi thử lại.",
+                outcomes.len(),
+                detail
+            ));
+        }
+        for failure in &failures {
+            log::warn!("Watermark batch thất bại một phần: {}", failure);
+        }
         Ok(cleaned_boxes_counter.load(AtomicOrdering::SeqCst))
     }
 
@@ -1380,7 +1393,7 @@ mod safety_tests {
         std::fs::copy(&source, &temp).expect("copy source sample for non-destructive cleanup test");
         let original_dimensions = image::image_dimensions(&temp).unwrap();
         let original = image::open(&temp).unwrap();
-        WatermarkService::clean_file_batch(std::slice::from_ref(&temp));
+        let _ = WatermarkService::clean_file_batch(std::slice::from_ref(&temp));
         let cleaned = image::open(&temp).unwrap();
         assert_eq!(cleaned.dimensions(), original_dimensions);
         assert_ne!(

@@ -1674,6 +1674,11 @@ async fn clean_watermarks_workflow_crop(
                 let _ = std::fs::remove_file(marker);
             }
         }
+        // Force chạy lại: bỏ cache trong session trước khi quét, để nếu OCR/inpaint lỗi
+        // thì request sau không bị coi là "đã làm sạch" và trả thành công giả.
+        let _ = state.image_service.update_session(&id, |s| {
+            s.watermarks_cleaned = false;
+        }).await;
     } else if session.watermarks_cleaned {
         // ⚡ Cache: Nếu session đã làm sạch trước đó, trả về thành công ngay lập tức không tốn CPU quét lại
         println!("[MK STUDIO WATERMARK] ⚡ Session '{}' đã được làm sạch trước đó (cached). Bỏ qua không quét lại.", id);

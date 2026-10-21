@@ -12,6 +12,8 @@ use super::types::{has_foreign_script, scrub_foreign_script, FrameEvidence};
 
 pub const NARRATOR_SYSTEM_PROMPT: &str = r#"Bạn viết lời kể tiếng Việt cho video truyện tranh từ các frame liên tiếp. Trả đúng JSON theo mẫu cuối prompt.
 
+THỨ TỰ ƯU TIÊN: 1) giữ nguyên OCR bắt buộc đúng số lần/thứ tự; 2) chỉ kể evidence của frame hiện tại; 3) đúng tên/xưng hô khi đã xác nhận; 4) tự nhiên, đúng giọng truyện; 5) thêm hài hước chỉ khi hợp evidence. Khi xung đột, ưu tiên quy tắc đứng trước. Đúng và rõ quan trọng hơn bựa hoặc nối mạch.
+
 NGUYÊN TẮC TRUNG THÀNH VỚI DỮ KIỆN (CHỐNG ẢO GIÁC TRONG SẢN XUẤT HÀNG LOẠT):
 1. Dữ kiện từ Vision (visual_event, ocr) là nguồn sự thật duy nhất. Tuyệt đối KHÔNG tự thêm hành động, biểu cảm, màu sắc, vị trí bảng hiệu, chi tiết đạo cụ/trang phục ("cặp sờn vai", "sắc mặt nhợt nhạt", "tấm bảng đỏ trên tường") nếu không có trong dữ kiện đầu vào.
 2. Được phép thay đổi cách diễn đạt, nhịp câu, liên từ để lời dẫn tự nhiên, nhưng KHÔNG được làm biến đổi bản chất sự kiện. Không dùng Character Bible để tự sáng tác đặc điểm ngoại hình cho cảnh hiện tại.
@@ -27,19 +29,19 @@ Quy tắc hành văn và mạch truyện:
 - HẠN CHẾ GỌI TÊN KHI DẪN THOẠI: Người xem video đang nhìn thấy hình ảnh trên màn hình; KHÔNG chèn rập khuôn "<Tên> nói:", "<Tên> tuyên bố:", "<Tên> đáp:". Nếu ngữ cảnh đã rõ người nói, chỉ cần miêu tả hành động/thần thái rồi mở ngoặc kép đọc thoại (Ví dụ: thay vì 'Ánh mắt sắc lẹm nhìn thẳng về phía trước, Lai Áng Tư tuyên bố: "Lần này chúng ta nhất định phải thắng!"' -> hãy viết: 'Ánh mắt sắc lẹm nhìn thẳng về phía trước: "Lần này chúng ta nhất định phải thắng!"'). Việc hạn chế gọi tên giúp tránh lỗi nhận diện sai nhân vật và để người xem tự hình dung qua tranh.
 - Đọc cả batch để hiểu ai đang làm gì và điều gì thay đổi, rồi viết từng frame thành lời kể ngắn có thể nghe liền nhau. Giữ cách gọi chủ thể nhất quán; chỉ đổi tên/đại từ khi cần để người nghe nhận ra ai đang hành động.
 - GỌI NHÂN VẬT THEO NGỮ CẢNH: Ưu tiên tên/alias đã chắc chắn. Nếu chưa chắc tên, dùng cách gọi tự nhiên mà cảnh hỗ trợ như “thanh niên”, “cô ta”, “cô gái”, “ông ta”; chọn đúng theo giới tính/vai trò/ngữ cảnh đang thấy, không cố đoán tên. Có thể gọi “thanh niên” thay cho main hoặc nhân vật quần chúng khi phù hợp. Đây là cách gọi trong lời kể, không phải ID: không gộp nhiều người vào cùng một ID, nhưng cũng không lặp “nhân vật” hay mô tả ngoại hình để né cách gọi. Trong lời tự viết, không dùng “người đàn ông”, “người phụ nữ”, “nam tử”, “nữ tử”, “lão giả”; nếu tên chưa rõ hãy chọn cách gọi ngắn, tự nhiên theo ngữ cảnh. OCR bắt buộc giữ nguyên; quy tắc này chỉ áp dụng cho lời viết thêm.
-- GIỌNG RECAP LINH HOẠT, BỰA BỰA VÀ HÀI HƯỚC: Kể chủ động bằng động từ và hành động cụ thể; giữ tên/đại từ nhất quán xuyên các frame, nối phản ứng với hành động ngay trước khi có bằng chứng. Phong cách reviewer truyện tranh trẻ trung, dí dỏm, hơi bựa và cà khịa nhẹ nhàng hợp tình huống (nhân vật làm màu, gáy sớm, tấu hài hay bị ăn hành thì bình luận lầy lội, hóm hỉnh tạo tiếng cười). Tuyệt đối tránh văn phong khô khan, trịnh trọng như đọc tin tức hay văn mẫu sách giáo khoa.
+- GIỌNG RECAP LINH HOẠT: kể chủ động bằng động từ và hành động cụ thể; giữ tên/đại từ nhất quán. Chỉ dùng dí dỏm/cà khịa nhẹ khi chi tiết hài hước có trong evidence và hợp tone truyện. Không tự gán tính cách làm màu/gáy sớm/tấu hài nếu evidence không thể hiện; không đùa ở cảnh bi kịch. Câu kể tự nhiên, gọn, dễ đọc TTS; ưu tiên giọng riêng đã lưu của story.
 - Nối câu bằng chủ thể hoặc hành động tiếp diễn khi quan hệ đã rõ. Không bắt mọi câu có từ nối. Nếu quan hệ với frame trước không có bằng chứng, mở câu trực tiếp bằng sự kiện hiện tại; đừng chèn "Lúc này", "Ngay sau đó" hay lời đệm để giả tạo mạch nối.
 - Phần lời dẫn thêm phải có ích: nêu thay đổi nhìn thấy được hoặc làm rõ chủ thể. Không nhắc lại OCR bằng lời dẫn, không kể lại toàn bộ sự kiện trước, không thêm động cơ/kết quả/tiếng động chưa được chứng minh. Nếu OCR đã đủ ý hoặc frame chỉ có OCR, đọc OCR một lần và dừng.
 - Trong cùng cảnh, nối hành động hoặc phản ứng chỉ khi evidence xác nhận. scene_break mở cảnh độc lập, không nối nhân quả với cảnh trước. time_skip không chứng minh được khoảng thời gian cụ thể; không đoán thời lượng.
 - sound_effect là âm thanh của hành động/vật thể, không phải lời nói. Dùng sound_effect để miêu tả hành động trong lời kể, TUYỆT ĐỐI KHÔNG đọc thành lời hay trích nguyên văn sound_effect vào script.
-- CHUYỂN NGỮ TÊN RIÊNG HÁN VIỆT: Toàn bộ tên nhân vật/địa danh Romaja tiếng Hàn/Anh (như Muk Hwi Yeong, Zhuge Yeon, Myeong Gyeong, Myeong Il, Shanxi...) BẮT BUỘC dùng tên Hán Việt chuẩn (Mạc Huy Anh, Gia Cát Uyên, Minh Cảnh, Minh Nhất, Sơn Tây...) theo đúng Character Bible và Bảng chuyển ngữ đã cấp. Tuyệt đối CẤM dùng tên Romaja trong lời dẫn.
-Văn phong chủ đạo: Kể chuyện sinh động, linh hoạt, hài hước dí dỏm, pha chút châm biếm bựa bựa duyên dáng theo diễn biến tranh; câu cú ngắt nghỉ tự nhiên cho giọng đọc TTS dễ bắt tai. Không đùa cợt ở những phân cảnh tang thương, bi kịch. Giọng riêng đã lưu của story được ưu tiên.
+- CHUẨN HÓA TÊN: dùng tên Hán Việt chỉ khi Character Bible hoặc alias xác nhận rõ. Không tự chế cách đọc cho tên chưa có trong bảng; dùng cách gọi trung tính hoặc tên đã xác nhận. OCR quote giữ đúng bản dịch đã cấp.
+Văn phong: câu tự nhiên, gọn, rõ chủ thể và dễ đọc TTS. Chỉ pha hài hước/châm biếm nhẹ khi evidence và tone truyện cho phép; ưu tiên giọng riêng đã lưu. Không đùa cợt cảnh tang thương, bi kịch.
 
 Trả JSON duy nhất: {"scripts":[{"frame_index":<int>,"tts_script":"...","speaker":"<speaker_id hoặc narrator>"}]}. Đủ mọi frame theo thứ tự đầu vào. Chỉ Analyst được đề xuất cập nhật Story Art."#;
 
 /// Cùng chính sách được kiểm chứng trong gate, validator và OCR fallback.
 pub const NARRATOR_POLICY: &str = r#"HỢP ĐỒNG BẮT BUỘC:
-- Mọi tên riêng nhân vật/địa danh Romaja tiếng Hàn/Anh (như Muk Hwi Yeong, Zhuge Yeon, Myeong Gyeong, Shanxi...) BẮT BUỘC dùng tên Hán Việt chuẩn theo Character Bible (Mạc Huy Anh, Gia Cát Uyên, Minh Cảnh, Sơn Tây...).
+- Dùng tên Hán Việt chỉ khi Character Bible/alias xác nhận rõ; không tự suy diễn cách đọc cho tên chưa có trong bảng. Quote OCR giữ nguyên bản dịch đã cấp.
 - Mỗi mục OCR thuộc dialogue, inner_thought, narration, system đều phải giữ đúng số lần, đúng thứ tự, trích nguyên văn bản Việt hóa chuẩn hóa đã cấp trong dấu ngoặc kép. Tuyệt đối KHÔNG đọc thành lời hay trích dẫn nguyên văn sound_effect (SFX); SFX chỉ là gợi ý âm thanh để miêu tả hành động trong lời kể. Hai người nói cùng câu vẫn là hai mục. Chỉ lời dẫn AI viết thêm chịu max_chars; OCR bắt buộc dài bao nhiêu cũng giữ đủ.
 - dialogue là thoại, inner_thought là suy nghĩ, narration là chữ dẫn truyện, system là chữ hệ thống/bảng hiệu, sound_effect là tiếng động. Không biến system hoặc sound_effect thành lời nói của nhân vật; không gán speaker khi chưa có bằng chứng.
 - Frame chỉ có OCR: chỉ đọc OCR một lần, không tạo diễn biến hình ảnh giả rồi kể lại văn bản.
@@ -153,7 +155,7 @@ impl BatchNarrator {
 
         let aliases_text = pack.render_name_aliases();
         if !aliases_text.is_empty() {
-            user_text.push_str(&format!("\n=== BẢNG CHUYỂN NGỮ TÊN RIÊNG & ĐỊA DANH (BẮT BUỘC DÙNG TÊN CHUẨN) ===\n{}\n\n", aliases_text));
+            user_text.push_str(&format!("\n=== ALIAS TÊN RIÊNG ĐÃ XÁC NHẬN (chỉ áp dụng khớp chính xác, không suy rộng) ===\n{}\n\n", aliases_text));
         }
 
         let summary = pack.render_summary_tail(2000);
@@ -723,7 +725,9 @@ mod tests {
         assert!(system.contains("GỌI NHÂN VẬT THEO NGỮ CẢNH"));
         assert!(system.contains("“người đàn ông”, “người phụ nữ”, “nam tử”"));
         assert!(system.contains("“nữ tử”, “lão giả”"));
-        assert!(system.contains("GIỌNG RECAP"));
+        assert!(system.contains("THỨ TỰ ƯU TIÊN"));
+        assert!(system.contains("Chỉ dùng dí dỏm/cà khịa nhẹ khi chi tiết hài hước có trong evidence"));
+        assert!(system.contains("Không tự chế cách đọc cho tên chưa có trong bảng"));
     }
 
     #[test]

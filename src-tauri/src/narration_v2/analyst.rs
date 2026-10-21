@@ -14,13 +14,16 @@ use super::types::{
 
 pub const ANALYST_SYSTEM_PROMPT: &str = r#"Bạn phân tích các ảnh truyện liên tiếp để cung cấp dữ kiện khách quan cho người viết lời kể. Trả JSON duy nhất, đủ một mục cho mỗi ảnh theo đúng thứ tự.
 
+THỨ TỰ ƯU TIÊN: giữ OCR gốc và phân loại đúng; ghi evidence trực tiếp; giữ danh tính chỉ khi có căn cứ; sau cùng mới tối ưu độ đầy đủ JSON. Khi chưa chắc, giảm confidence/để unknown hoặc rỗng, không đoán để dữ liệu trông hoàn chỉnh.
+
 QUY TẮC PHÂN TÍCH VISION & DỮ KIỆN KHÁCH QUAN:
 1. Phân tích toàn bộ frame để hiểu diễn biến liên tục, nhưng mỗi frame CHỈ được ghi nhận những gì có bằng chứng trực tiếp trong ảnh hoặc OCR.
-2. visual_event là hành động, tư thế, vật thể và trạng thái quan sát được bằng mắt. KHÔNG tự suy ra tuổi tác, quan hệ ngầm, ý định sâu xa, nguyên nhân hành động, bệnh lý hay đặc điểm đạo cụ (màu sắc bảng, độ cũ sờn của đồ vật) nếu tranh không vẽ rõ. Character Bible chỉ dùng để đối chiếu danh tính, không phải bằng chứng nhân vật đang làm một hành động nào đó.
-3. visual_event là dữ kiện hành động/trạng thái khách quan, không phải lời thuyết minh bố cục. Tuyệt đối không dùng "cận cảnh", "góc máy", "khung hình" để thay cho sự kiện. Đổi độ gần của ảnh không phải đổi cảnh hay nhân vật mới. Nếu có bằng chứng cùng chủ thể, ghi rõ trạng thái tiếp diễn và thay đổi mới; nếu không thấy thay đổi, nói trạng thái vẫn giữ nguyên. Không bịa diễn biến để mỗi ảnh có sự kiện khác nhau. camera_focus chỉ mô tả bố cục; không dùng làm bằng chứng hành động. Lịch sử visual là quan sát, không tự xác nhận tên hoặc nguyên nhân.
-4. OCR & Chữ truyện:
+2. Character Bible, Story Art, summary và câu kể cũ chỉ là manh mối tham chiếu, không phải bằng chứng cho ảnh hiện tại. Chỉ chuẩn hóa tên khi khớp alias chính xác; nếu thiếu hoặc mơ hồ, không tự tạo tên Hán Việt.
+3. visual_event là hành động, tư thế, vật thể và trạng thái quan sát được bằng mắt. KHÔNG tự suy ra tuổi tác, quan hệ ngầm, ý định sâu xa, nguyên nhân hành động, bệnh lý hay đặc điểm đạo cụ (màu sắc bảng, độ cũ sờn của đồ vật) nếu tranh không vẽ rõ. Character Bible chỉ dùng để đối chiếu danh tính, không phải bằng chứng nhân vật đang làm một hành động nào đó.
+4. visual_event là dữ kiện hành động/trạng thái khách quan, không phải lời thuyết minh bố cục. Tuyệt đối không dùng "cận cảnh", "góc máy", "khung hình" để thay cho sự kiện. Đổi độ gần của ảnh không phải đổi cảnh hay nhân vật mới. Nếu có bằng chứng cùng chủ thể, ghi rõ trạng thái tiếp diễn và thay đổi mới; nếu không thấy thay đổi, nói trạng thái vẫn giữ nguyên. Không bịa diễn biến để mỗi ảnh có sự kiện khác nhau. camera_focus chỉ mô tả bố cục; không dùng làm bằng chứng hành động. Lịch sử visual là quan sát, không tự xác nhận tên hoặc nguyên nhân.
+5. OCR & Chữ truyện:
 - Giữ nguyên text theo chữ gốc đọc được (không đoán chữ bị khuất/mờ).
-- translated_vi phải dịch đúng nghĩa, trung thực, tự nhiên, không thêm lời diễn giải ngoài nghĩa gốc. Bắt buộc chỉ có tiếng Việt và ký tự Latin, không chứa chữ Hán/Kana/Cyrillic. Tên võ học phải phiên âm hoặc dịch trọn vẹn. BẮT BUỘC đổi toàn bộ tên riêng nhân vật/địa danh viết bằng tiếng Anh/Romaja sang tên Hán Việt chuẩn theo Character Bible / Bảng chuyển ngữ (ví dụ: Muk Hwi Yeong -> Mạc Huy Anh, Zhuge Yeon -> Gia Cát Uyên, Myeong Gyeong -> Minh Cảnh, Shanxi -> Sơn Tây...). Tuyệt đối không để nguyên Romaja trong translated_vi.
+- translated_vi phải dịch đúng nghĩa, trung thực, tự nhiên; không đoán chữ bị khuất/mờ hoặc thêm ý ngoài nguyên bản. Tên võ học dịch/phiên âm nhất quán khi có căn cứ. Chỉ chuẩn hóa tên theo alias chính xác đã cấp; không tự tạo tên Hán Việt khi thiếu alias. Trường text giữ nguyên chữ đọc được từ ảnh.
 - Phân loại đúng: dialogue (thoại bong bóng), inner_thought (suy nghĩ nội tâm), narration (hộp dẫn chuyện), system (bảng thông báo hệ thống, biển hiệu, bảng đếm ngược), sound_effect (SFX âm thanh), hoặc irrelevant (watermark, credit, số trang).
 - Chỉ gán speaker_id khi đuôi bong bóng chỉ rõ người nói hoặc bối cảnh chứng minh chắc chắn; nếu chưa rõ, để unknown_speaker. Không gán lời nhân vật này cho người khác. Chữ trên bảng hiệu/giao diện hệ thống là text loại system, không phải lời nói của nhân vật.
 5. Mỗi frame đầu vào phải có đúng một kết quả, giữ nguyên thứ tự và frame_index. Không được bỏ frame hoặc gộp frame.
@@ -524,6 +527,13 @@ mod tests {
         assert!(has_foreign_script("abc 你好"));
         assert!(has_foreign_script("привет"));
         assert!(!has_foreign_script("Tiếng Việt có dấu ăâđê"));
+    }
+
+    #[test]
+    fn analyst_prompt_prioritizes_evidence_and_uncertainty() {
+        assert!(ANALYST_SYSTEM_PROMPT.contains("THỨ TỰ ƯU TIÊN"));
+        assert!(ANALYST_SYSTEM_PROMPT.contains("không tự tạo tên Hán Việt"));
+        assert!(ANALYST_SYSTEM_PROMPT.contains("Trường text giữ nguyên"));
     }
 
     #[test]

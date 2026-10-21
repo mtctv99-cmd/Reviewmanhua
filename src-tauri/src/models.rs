@@ -983,7 +983,7 @@ impl Default for AntiCopyrightProfile {
             hue_shift: true,
             vignette: true,
             micro_crop: true,
-            flip_horizontal: true,
+            flip_horizontal: false,
             running_text: "@maikastudio".to_string(),
             running_watermark: true,
             running_opacity: 30,

@@ -1652,7 +1652,14 @@ async fn cancel_workflow_session(
 async fn clean_watermarks_workflow_crop(
     State(state): State<Arc<HttpState>>,
     AxPath(id): AxPath<String>,
+    body: Option<Json<Value>>,
 ) -> Json<ApiResponse<Value>> {
+    let force = body
+        .as_ref()
+        .and_then(|b| b.get("force"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
     let session = state.image_service.get_or_create_session(&id, None).await;
     let files = session.downloaded_files.clone();
 
@@ -1660,8 +1667,15 @@ async fn clean_watermarks_workflow_crop(
         return Json(ApiResponse::error("Phiên chưa có file ảnh nào để xóa watermark."));
     }
 
-    // ⚡ Cache: Nếu session đã làm sạch trước đó, trả về thành công ngay lập tức không tốn CPU quét lại
-    if session.watermarks_cleaned {
+    if force {
+        if let Some(first_file) = files.first() {
+            if let Some(parent) = std::path::Path::new(&first_file.path).parent() {
+                let marker = parent.join(".watermarks_cleaned");
+                let _ = std::fs::remove_file(marker);
+            }
+        }
+    } else if session.watermarks_cleaned {
+        // ⚡ Cache: Nếu session đã làm sạch trước đó, trả về thành công ngay lập tức không tốn CPU quét lại
         println!("[MK STUDIO WATERMARK] ⚡ Session '{}' đã được làm sạch trước đó (cached). Bỏ qua không quét lại.", id);
         return Json(ApiResponse::success(serde_json::json!({
             "session_id": id,
@@ -1671,12 +1685,12 @@ async fn clean_watermarks_workflow_crop(
         })));
     }
 
-    println!("[MK STUDIO WATERMARK] 🧹 Bắt đầu chạy ngầm xóa logo (100% offline) trên {} file ảnh gốc của session '{}'", files.len(), id);
+    println!("[MK STUDIO WATERMARK] 🧹 Bắt đầu chạy ngầm xóa logo (100% offline) trên {} file ảnh gốc của session '{}' (force={})", files.len(), id, force);
     let wm_service = crate::watermark_service::WatermarkService::new();
 
     match wm_service.process_and_clean_files(&files, Some(&state.event_hub)).await {
-        Ok(()) => {
-            println!("[MK STUDIO WATERMARK] ✅ Đã hoàn tất xóa watermark trên các file ảnh gốc!");
+        Ok(cleaned_boxes_count) => {
+            println!("[MK STUDIO WATERMARK] ✅ Đã hoàn tất xóa watermark: phát hiện và xử lý {} vùng chữ/logo!", cleaned_boxes_count);
             // Xóa inpaint tại chỗ, giữ nguyên tuyệt đối kích thước ảnh và các đường dao cắt
             let _ = state.image_service.update_session(&id, |s| {
                 s.watermarks_cleaned = true;
@@ -1697,12 +1711,14 @@ async fn clean_watermarks_workflow_crop(
                 serde_json::json!({
                     "session_id": id,
                     "cleaned_files_count": files.len(),
+                    "cleaned_boxes_count": cleaned_boxes_count,
                 }),
             );
 
             Json(ApiResponse::success(serde_json::json!({
                 "session_id": id,
                 "cleaned_files_count": files.len(),
+                "cleaned_boxes_count": cleaned_boxes_count,
                 "status": "watermarks_cleaned"
             })))
         }

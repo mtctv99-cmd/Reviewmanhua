@@ -76,68 +76,89 @@ def inpaint_with_lama(session, image_bgr, boxes):
     h, w = image_bgr.shape[:2]
     work = image_bgr.copy()
 
-    # Nhóm các box kề nhau
-    merged_boxes = []
-    sorted_boxes = sorted(boxes, key=lambda b: (b[0], b[1]))
-    for b in sorted_boxes:
+    pixel_boxes = []
+    for b in boxes:
         ymin, xmin, ymax, xmax = b
-        x0 = max(0, int(xmin * w / 1000) - 6)
-        y0 = max(0, int(ymin * h / 1000) - 6)
-        x1 = min(w, int(np.ceil(xmax * w / 1000)) + 6)
-        y1 = min(h, int(np.ceil(ymax * h / 1000)) + 6)
-        if not merged_boxes:
-            merged_boxes.append([y0, x0, y1, x1])
-        else:
-            prev = merged_boxes[-1]
-            if y0 <= prev[2] + 20 and max(x0, prev[1]) < min(x1, prev[3]) + 40:
-                prev[0] = min(prev[0], y0)
-                prev[1] = min(prev[1], x0)
-                prev[2] = max(prev[2], y1)
-                prev[3] = max(prev[3], x1)
-            else:
-                merged_boxes.append([y0, x0, y1, x1])
+        x0 = max(0, int(xmin * w / 1000) - 3)
+        y0 = max(0, int(ymin * h / 1000) - 3)
+        x1 = min(w, int(np.ceil(xmax * w / 1000)) + 3)
+        y1 = min(h, int(np.ceil(ymax * h / 1000)) + 3)
+        if x1 - x0 >= 4 and y1 - y0 >= 4:
+            pixel_boxes.append([x0, y0, x1, y1])
 
-    for y0, x0, y1, x1 in merged_boxes:
-        box_h = y1 - y0
-        box_w = x1 - x0
-        if box_h < 4 or box_w < 4:
+    if not pixel_boxes:
+        return work
+
+    sorted_boxes = sorted(pixel_boxes, key=lambda b: (b[1], b[0]))
+    clusters = []
+    for b in sorted_boxes:
+        if not clusters:
+            clusters.append([b])
+        else:
+            prev_cluster = clusters[-1]
+            touches = any(
+                (b[1] <= cb[3] + 60 and b[3] >= cb[1] - 60 and
+                 max(b[0], cb[0]) < min(b[2], cb[2]) + 80)
+                for cb in prev_cluster
+            )
+            if touches:
+                prev_cluster.append(b)
+            else:
+                clusters.append([b])
+
+    for cluster in clusters:
+        cx0 = min(b[0] for b in cluster)
+        cy0 = min(b[1] for b in cluster)
+        cx1 = max(b[2] for b in cluster)
+        cy1 = max(b[3] for b in cluster)
+        bw = cx1 - cx0
+        bh = cy1 - cy0
+
+        # Nếu banner chiếm trên 40% bề ngang trang truyện, mở rộng toàn bộ bề ngang w
+        # để LaMa có đầy đủ bối cảnh hai bên đối xứng, tránh tạo seam line cắt đôi tranh
+        if bw > w * 0.4:
+            sq_x0 = 0
+            sq_x1 = w
+            side = w
+            center_y = (cy0 + cy1) // 2
+            sq_y0 = max(0, min(h - side, center_y - side // 2)) if h >= side else 0
+            sq_y1 = min(h, sq_y0 + side)
+        else:
+            side = max(bw + 80, bh + 80, 256)
+            center_x = (cx0 + cx1) // 2
+            center_y = (cy0 + cy1) // 2
+            sq_x0 = max(0, min(w - side, center_x - side // 2)) if w >= side else 0
+            sq_y0 = max(0, min(h - side, center_y - side // 2)) if h >= side else 0
+            sq_x1 = min(w, sq_x0 + side)
+            sq_y1 = min(h, sq_y0 + side)
+
+        sub = work[sq_y0:sq_y1, sq_x0:sq_x1]
+        sh, sw = sub.shape[:2]
+        if sh < 8 or sw < 8:
             continue
 
-        center_y = (y0 + y1) // 2
-        center_x = (x0 + x1) // 2
+        sub_mask = np.zeros((sh, sw), dtype=np.uint8)
+        for b in cluster:
+            mx0 = max(0, b[0] - sq_x0)
+            my0 = max(0, b[1] - sq_y0)
+            mx1 = min(sw, b[2] - sq_x0)
+            my1 = min(sh, b[3] - sq_y0)
+            sub_mask[my0:my1, mx0:mx1] = 255
 
-        # Cắt cửa sổ 512x512 bao quanh vùng cần xóa
-        crop_y0 = max(0, min(h - 512, center_y - 256)) if h >= 512 else 0
-        crop_y1 = min(h, crop_y0 + 512)
-        crop_x0 = max(0, min(w - 512, center_x - 256)) if w >= 512 else 0
-        crop_x1 = min(w, crop_x0 + 512)
+        inp_img = cv2.resize(sub, (512, 512), interpolation=cv2.INTER_AREA)
+        inp_mask = cv2.resize(sub_mask, (512, 512), interpolation=cv2.INTER_NEAREST)
 
-        sub_img = work[crop_y0:crop_y1, crop_x0:crop_x1]
-        sh, sw = sub_img.shape[:2]
+        inp_img_f = inp_img[:, :, ::-1].astype(np.float32) / 255.0
+        inp_img_f = np.transpose(inp_img_f, (2, 0, 1))[None, ...]
+        inp_mask_f = (inp_mask > 128).astype(np.float32)[None, None, ...]
 
-        pad_top = (512 - sh) // 2 if sh < 512 else 0
-        pad_bottom = 512 - sh - pad_top if sh < 512 else 0
-        pad_left = (512 - sw) // 2 if sw < 512 else 0
-        pad_right = 512 - sw - pad_left if sw < 512 else 0
-
-        padded = cv2.copyMakeBorder(sub_img, pad_top, pad_bottom, pad_left, pad_right, cv2.BORDER_REFLECT)
-
-        mask_512 = np.zeros((512, 512), dtype=np.float32)
-        my0 = (y0 - crop_y0) + pad_top
-        my1 = (y1 - crop_y0) + pad_top
-        mx0 = (x0 - crop_x0) + pad_left
-        mx1 = (x1 - crop_x0) + pad_left
-        mask_512[my0:my1, mx0:mx1] = 1.0
-
-        inp_img = padded[:, :, ::-1].astype(np.float32) / 255.0
-        inp_img = np.transpose(inp_img, (2, 0, 1))[None, ...]
-        inp_mask = mask_512[None, None, ...]
-
-        out = session.run(["output"], {"image": inp_img, "mask": inp_mask})[0]
+        out = session.run(["output"], {"image": inp_img_f, "mask": inp_mask_f})[0]
         out_img = np.clip(np.transpose(out[0], (1, 2, 0)) * 255.0, 0, 255).astype(np.uint8)[:, :, ::-1]
 
-        cleaned_sub = out_img[pad_top:pad_top+sh, pad_left:pad_left+sw]
-        work[crop_y0:crop_y1, crop_x0:crop_x1] = cleaned_sub
+        restored = cv2.resize(out_img, (sw, sh), interpolation=cv2.INTER_CUBIC)
+
+        mask_3d = (sub_mask[:, :, None] > 0)
+        work[sq_y0:sq_y1, sq_x0:sq_x1] = np.where(mask_3d, restored, sub)
 
     return work
 
@@ -180,13 +201,19 @@ def run_inpaint(request):
                 work = inpaint_with_lama(lama_session, work, boxes)
             else:
                 for ymin, xmin, ymax, xmax in boxes:
-                    x0 = max(0, int(xmin * width / 1000))
-                    y0 = max(0, int(ymin * height / 1000))
-                    x1 = min(width, int(np.ceil(xmax * width / 1000)))
-                    y1 = min(height, int(np.ceil(ymax * height / 1000)))
+                    x0 = max(0, int(xmin * width / 1000) - 8)
+                    y0 = max(0, int(ymin * height / 1000) - 8)
+                    x1 = min(width, int(np.ceil(xmax * width / 1000)) + 8)
+                    y1 = min(height, int(np.ceil(ymax * height / 1000)) + 8)
                     if x1 - x0 < 4 or y1 - y0 < 4:
                         continue
-                    roi = work[y0:y1, x0:x1]
+                    pad = 16
+                    px0 = max(0, x0 - pad)
+                    py0 = max(0, y0 - pad)
+                    px1 = min(width, x1 + pad)
+                    py1 = min(height, y1 + pad)
+                    roi = work[py0:py1, px0:px1]
+                    roi_h, roi_w = roi.shape[:2]
                     rgb = roi[:, :, ::-1].astype(np.int32)
                     bins = (rgb[:, :, 0] // 16) * 256 + (rgb[:, :, 1] // 16) * 16 + rgb[:, :, 2] // 16
                     values, counts = np.unique(bins, return_counts=True)
@@ -195,11 +222,16 @@ def run_inpaint(request):
                     luminance = (rgb[:, :, 0] * 77 + rgb[:, :, 1] * 150 + rgb[:, :, 2] * 29) >> 8
                     bg_luminance = int((bg[0] * 77 + bg[1] * 150 + bg[2] * 29) >> 8)
                     color_delta = np.max(np.abs(rgb - bg), axis=2)
-                    mask = ((np.abs(luminance - bg_luminance) >= 28) | (color_delta >= 36)).astype(np.uint8) * 255
-                    if cv2.countNonZero(mask) < 12 or cv2.countNonZero(mask) > mask.size * 0.95:
+                    mask = np.zeros((roi_h, roi_w), dtype=np.uint8)
+                    bx0 = x0 - px0
+                    by0 = y0 - py0
+                    bx1 = x1 - px0
+                    by1 = y1 - py0
+                    sub_mask = ((np.abs(luminance[by0:by1, bx0:bx1] - bg_luminance) >= 28) | (color_delta[by0:by1, bx0:bx1] >= 36)).astype(np.uint8) * 255
+                    if cv2.countNonZero(sub_mask) < 12 or cv2.countNonZero(sub_mask) > sub_mask.size * 0.95:
                         continue
-                    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=1)
-                    work[y0:y1, x0:x1] = cv2.inpaint(roi, mask, 7, cv2.INPAINT_TELEA)
+                    mask[by0:by1, bx0:bx1] = cv2.dilate(sub_mask, np.ones((3, 3), np.uint8), iterations=1)
+                    work[py0:py1, px0:px1] = cv2.inpaint(roi, mask, 7, cv2.INPAINT_TELEA)
 
             if has_alpha:
                 output = np.dstack((work, alpha))

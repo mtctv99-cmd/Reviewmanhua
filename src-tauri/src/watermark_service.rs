@@ -50,14 +50,24 @@ impl WatermarkService {
         Self {}
     }
 
-    fn clean_file_batch(paths: &[PathBuf]) {
+    fn clean_file_batch(paths: &[PathBuf]) -> usize {
         match Self::detect_ad_text_with_ocr(paths) {
             Ok(results) => {
+                let total_boxes: usize = results.iter().map(|(_, boxes)| boxes.len()).sum();
+                if total_boxes == 0 {
+                    return 0;
+                }
                 if let Err(e) = Self::inpaint_ad_text_with_worker(&results) {
                     log::warn!("OCR ad-text inpaint worker failed: {}", e);
+                    0
+                } else {
+                    total_boxes
                 }
             }
-            Err(e) => log::warn!("Local OCR worker unavailable or failed: {}", e),
+            Err(e) => {
+                log::warn!("Local OCR worker unavailable or failed: {}", e);
+                0
+            }
         }
     }
 
@@ -71,6 +81,9 @@ impl WatermarkService {
         }
         candidates.push(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/mk-ocr-worker/mk-ocr-worker.exe"),
+        );
+        candidates.push(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bin/mk-ocr-worker/mk-ocr-worker.exe"),
         );
         candidates.into_iter().find(|p| p.is_file())
     }
@@ -229,16 +242,22 @@ impl WatermarkService {
         }
 
         let (width, height) = image.dimensions();
-        let mut result = Vec::new();
+        struct LineCandidate {
+            raw_x0: u32,
+            raw_y0: u32,
+            raw_x1: u32,
+            raw_y1: u32,
+            is_strong: bool,
+            is_ad: bool,
+        }
+
+        let mut candidates = Vec::new();
         for line in lines {
             let text = line
                 .iter()
                 .map(|w| w.text.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
-            if !Self::is_clear_ad_or_credit_text(&text) {
-                continue;
-            }
             let raw_x0 = line
                 .iter()
                 .flat_map(|w| w.polygon.iter().map(|p| p[0]))
@@ -268,35 +287,121 @@ impl WatermarkService {
                 continue;
             }
 
-            // Tầng 1: Region Prior - Ở giữa khung tranh (12%..88%), chỉ cho phép xóa URL/brand web cụ thể.
-            // Tuyệt đối không xóa từ khóa dịch/tuyển dụng chung trong lòng khung tranh.
-            let is_edge = raw_y0 < (height * 12 / 100) || raw_y1 > (height * 88 / 100);
-            if !is_edge && !Self::is_explicit_url_or_brand(&text) {
+            let is_strong = Self::is_strong_ad_or_anti_reup(&text) || Self::is_explicit_url_or_brand(&text);
+            let is_ad = is_strong || Self::is_clear_ad_or_credit_text(&text);
+            candidates.push(LineCandidate {
+                raw_x0,
+                raw_y0,
+                raw_x1,
+                raw_y1,
+                is_strong,
+                is_ad,
+            });
+        }
+
+        // Lan truyền ad block: Các dòng nằm kề sát (khoảng cách dọc <= 55px, chồng lấn ngang) với 1 dòng strong ad
+        let n = candidates.len();
+        let mut in_strong_block = vec![false; n];
+        for i in 0..n {
+            if candidates[i].is_strong {
+                in_strong_block[i] = true;
+            }
+        }
+        for _ in 0..2 {
+            for i in 0..n {
+                if in_strong_block[i] {
+                    for j in 0..n {
+                        if !in_strong_block[j] && candidates[j].is_ad {
+                            let y_gap = if candidates[j].raw_y0 >= candidates[i].raw_y1 {
+                                candidates[j].raw_y0 - candidates[i].raw_y1
+                            } else if candidates[i].raw_y0 >= candidates[j].raw_y1 {
+                                candidates[i].raw_y0 - candidates[j].raw_y1
+                            } else {
+                                0
+                            };
+                            let x_overlap = candidates[i].raw_x1.min(candidates[j].raw_x1)
+                                .saturating_sub(candidates[i].raw_x0.max(candidates[j].raw_x0));
+                            if y_gap <= 55 && x_overlap >= 30 {
+                                in_strong_block[j] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut result = Vec::new();
+        for (i, c) in candidates.into_iter().enumerate() {
+            if !c.is_ad && !in_strong_block[i] {
                 continue;
             }
 
-            // Tầng 3: Speech bubble guard - Kiểm tra trên bounding box gốc của chữ trước khi nới rộng
-            if Self::looks_like_speech_bubble(image, raw_x0, raw_y0, raw_x1, raw_y1) {
+            // Tầng 1: Vị trí - Dòng strong ad hoặc nằm trong banner strong ad được xóa ở bất kỳ vị trí nào.
+            // Các dòng quảng cáo/tuyển dụng chung chỉ xóa ở vùng biên (12% đầu hoặc 12% cuối ảnh).
+            let is_edge = c.raw_y0 < (height * 12 / 100) || c.raw_y1 > (height * 88 / 100);
+            if !is_edge && !c.is_strong && !in_strong_block[i] {
                 continue;
             }
 
-            // Tầng 4: Chỉ mở rộng box sang trái bắt logo nhỏ ở vùng biên/mép trang
-            let mut x0 = raw_x0;
-            let mut x1 = raw_x1;
+            // Tầng 3: Speech bubble guard - Không xóa nếu là bóng thoại
+            if Self::looks_like_speech_bubble(image, c.raw_x0, c.raw_y0, c.raw_x1, c.raw_y1) {
+                continue;
+            }
+
+            // Tầng 4: Mở rộng nhẹ box bao trọn nét viền chữ
+            let mut x0 = c.raw_x0.saturating_sub(4);
+            let mut x1 = (c.raw_x1 + 4).min(width);
+            let y0 = c.raw_y0.saturating_sub(2);
+            let y1 = (c.raw_y1 + 2).min(height);
+
             if is_edge {
-                let icon_pad = raw_y1.saturating_sub(raw_y0).saturating_mul(5) / 4;
+                let icon_pad = c.raw_y1.saturating_sub(c.raw_y0).saturating_mul(5) / 4;
                 x0 = x0.saturating_sub(icon_pad);
-                x1 = x1.saturating_add(icon_pad / 4).min(width);
+                x1 = (x1 + icon_pad / 4).min(width);
             }
 
             result.push([
-                (raw_y0 as f64 * 1000.0 / height as f64).floor() as u32,
+                (y0 as f64 * 1000.0 / height as f64).floor() as u32,
                 (x0 as f64 * 1000.0 / width as f64).floor() as u32,
-                (raw_y1 as f64 * 1000.0 / height as f64).ceil().min(1000.0) as u32,
+                (y1 as f64 * 1000.0 / height as f64).ceil().min(1000.0) as u32,
                 (x1 as f64 * 1000.0 / width as f64).ceil().min(1000.0) as u32,
             ]);
         }
         result
+    }
+
+    pub fn is_strong_ad_or_anti_reup(text: &str) -> bool {
+        let lower = text.to_lowercase();
+        let folded_words: Vec<String> = lower
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| Self::fold_vietnamese(w))
+            .collect();
+        let phrase = folded_words.join(" ");
+
+        let strong_phrases = [
+            "reup",
+            "an cap",
+            "an trom",
+            "doc quyen",
+            "dang tai doc",
+            "dang tai tai",
+            "trang web khac",
+            "web khac",
+            "moi trang web",
+            "cam reup",
+            "nghiem cam reup",
+            "khong reup",
+            "chinh chu tai",
+            "doc tai web",
+            "doc truyen tai",
+            "ung ho truyen",
+            "ung ho nhom",
+            "truyenqq",
+            "nettruyen",
+        ];
+
+        strong_phrases.iter().any(|p| phrase.contains(p))
     }
 
     pub fn is_explicit_url_or_brand(text: &str) -> bool {
@@ -318,13 +423,33 @@ impl WatermarkService {
             "manhuavn",
             "truyentranh",
             "baotangtruyen",
+            "cmanga",
+            "hamtruyen",
+            "topmanhua",
+            "vcomi",
+            "fecomic",
         ];
-        known_brands.iter().any(|brand| compact.contains(brand))
-            || Self::looks_like_fuzzy_domain(&lower, &compact)
+        if known_brands.iter().any(|brand| compact.contains(brand)) {
+            return true;
+        }
+
+        // Bắt các tên miền OCR bị dính chữ (ví dụ TRUYENENIESIICOM hoặc truyen...com)
+        if (compact.contains("truyen") || compact.contains("manga") || compact.contains("comic") || compact.contains("scan"))
+            && (compact.ends_with("com")
+                || compact.ends_with("net")
+                || compact.ends_with("org")
+                || compact.ends_with("site")
+                || compact.ends_with("xyz")
+                || compact.contains("qq"))
+        {
+            return true;
+        }
+
+        Self::looks_like_fuzzy_domain(&lower, &compact)
     }
 
     pub fn is_clear_ad_or_credit_text(text: &str) -> bool {
-        if Self::is_explicit_url_or_brand(text) {
+        if Self::is_explicit_url_or_brand(text) || Self::is_strong_ad_or_anti_reup(text) {
             return true;
         }
 
@@ -353,6 +478,9 @@ impl WatermarkService {
             "scanlation",
             "donate",
             "recruitment",
+            "dang tai",
+            "cap nhat tai",
+            "theo doi tai",
         ];
 
         // Ngoại lệ: "nhóm dịch chuyển" là kỹ năng/hành động trong truyện, không phải nhóm dịch truyện
@@ -377,18 +505,16 @@ impl WatermarkService {
         text.chars()
             .map(|c| match c {
                 'à' | 'á' | 'ạ' | 'ả' | 'ã' | 'â' | 'ầ' | 'ấ' | 'ậ' | 'ẩ' | 'ẫ' | 'ă' | 'ằ'
-                | 'ắ' | 'ặ' | 'ẳ' | 'ẵ' => 'a',
-                'è' | 'é' | 'ẹ' | 'ẻ' | 'ẽ' | 'ê' | 'ề' | 'ế' | 'ệ' | 'ể' | 'ễ' => {
-                    'e'
-                }
-                'ì' | 'í' | 'ị' | 'ỉ' | 'ĩ' => 'i',
+                | 'ắ' | 'ặ' | 'ẳ' | 'ẵ' | 'ä' | 'å' | 'ā' | 'ą' | 'ǎ' => 'a',
+                'è' | 'é' | 'ẹ' | 'ẻ' | 'ẽ' | 'ê' | 'ề' | 'ế' | 'ệ' | 'ể' | 'ễ' | 'ë' | 'ē'
+                | 'ę' | 'ě' => 'e',
+                'ì' | 'í' | 'ị' | 'ỉ' | 'ĩ' | 'ï' | 'ī' | 'ǐ' => 'i',
                 'ò' | 'ó' | 'ọ' | 'ỏ' | 'õ' | 'ô' | 'ồ' | 'ố' | 'ộ' | 'ổ' | 'ỗ' | 'ơ' | 'ờ'
-                | 'ớ' | 'ợ' | 'ở' | 'ỡ' => 'o',
-                'ù' | 'ú' | 'ụ' | 'ủ' | 'ũ' | 'ư' | 'ừ' | 'ứ' | 'ự' | 'ử' | 'ữ' => {
-                    'u'
-                }
-                'ỳ' | 'ý' | 'ỵ' | 'ỷ' | 'ỹ' => 'y',
-                'đ' => 'd',
+                | 'ớ' | 'ợ' | 'ở' | 'ỡ' | 'ö' | 'ō' | 'ő' | 'ǒ' => 'o',
+                'ù' | 'ú' | 'ụ' | 'ủ' | 'ũ' | 'ư' | 'ừ' | 'ứ' | 'ự' | 'ử' | 'ữ' | 'ü' | 'ū'
+                | 'ű' | 'ǔ' => 'u',
+                'ỳ' | 'ý' | 'ỵ' | 'ỷ' | 'ỹ' | 'ÿ' => 'y',
+                'đ' | 'ð' => 'd',
                 other => other,
             })
             .collect()
@@ -515,9 +641,9 @@ impl WatermarkService {
         &self,
         files: &[DownloadCropFile],
         event_hub: Option<&EventHub>,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         if files.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
 
         let total = files.len();
@@ -529,13 +655,18 @@ impl WatermarkService {
 
         // Xử lý song song bằng Rayon/Tokio stream (offline cực nhanh)
         let completed_counter = Arc::new(AtomicUsize::new(0));
+        let cleaned_boxes_counter = Arc::new(AtomicUsize::new(0));
         let chunks: Vec<Vec<(usize, PathBuf)>> = all_pairs.chunks(4).map(|c| c.to_vec()).collect();
 
         let stream = futures_util::stream::iter(chunks.into_iter().map(|chunk: Vec<(usize, PathBuf)>| {
             let completed_counter = Arc::clone(&completed_counter);
+            let cleaned_boxes_counter = Arc::clone(&cleaned_boxes_counter);
             async move {
                 let paths: Vec<PathBuf> = chunk.iter().map(|(_, p)| p.clone()).collect();
-                let _ = tokio::task::spawn_blocking(move || Self::clean_file_batch(&paths)).await;
+                let boxes_count = tokio::task::spawn_blocking(move || Self::clean_file_batch(&paths))
+                    .await
+                    .unwrap_or(0);
+                cleaned_boxes_counter.fetch_add(boxes_count, AtomicOrdering::SeqCst);
 
                 let done = completed_counter.fetch_add(chunk.len(), AtomicOrdering::SeqCst) + chunk.len();
                 if let Some(hub) = event_hub {
@@ -553,7 +684,7 @@ impl WatermarkService {
         }));
 
         stream.buffer_unordered(2).collect::<Vec<()>>().await;
-        Ok(())
+        Ok(cleaned_boxes_counter.load(AtomicOrdering::SeqCst))
     }
 
     /// Quét và xóa watermark cho toàn bộ danh sách frame đã cắt
@@ -1200,6 +1331,18 @@ mod safety_tests {
         ));
         assert!(WatermarkService::is_clear_ad_or_credit_text(
             "Dịch bởi Nhóm ABC"
+        ));
+        assert!(WatermarkService::is_clear_ad_or_credit_text(
+            "TRUYÊN DUOC DÄNG TAI DÔC"
+        ));
+        assert!(WatermarkService::is_clear_ad_or_credit_text(
+            "QUYÊN TAI TRUYENENIESIICOM"
+        ));
+        assert!(WatermarkService::is_clear_ad_or_credit_text(
+            "moi trang web khác dêu"
+        ));
+        assert!(WatermarkService::is_clear_ad_or_credit_text(
+            "la reup và ân cáp!"
         ));
         assert!(!WatermarkService::is_clear_ad_or_credit_text(
             "Đừng đi một mình"

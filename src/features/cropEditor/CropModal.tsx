@@ -1820,9 +1820,9 @@ export function CropModal({
     }
   }
 
-  const runCleanWatermarks = useCallback(async (silent = false): Promise<void> => {
+  const runCleanWatermarks = useCallback(async (silent = false, force = false): Promise<void> => {
     if (!session || cleanWatermarkBusyRef.current) return;
-    if (session.watermarks_cleaned) return;
+    if (session.watermarks_cleaned && !force) return;
     const sid = session.session_id;
 
     cleanWatermarkBusyRef.current = true;
@@ -1833,9 +1833,14 @@ export function CropModal({
     }
 
     try {
-      const resp = await fetchJson<ApiResponse<{ cleaned_files_count: number; is_cached?: boolean }>>(
+      const resp = await fetchJson<ApiResponse<{ cleaned_files_count: number; cleaned_boxes_count?: number; is_cached?: boolean }>>(
         `/workflows/download-crop/${sid}/clean-watermarks`,
-        { method: "POST", timeout: 0 }
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ force }),
+          timeout: 0,
+        }
       );
 
       cleanWatermarkBusyRef.current = false;
@@ -1845,8 +1850,12 @@ export function CropModal({
       // Cập nhật session flag
       setSession((prev) => (prev ? { ...prev, watermarks_cleaned: true } : prev));
       setCacheBustKey(Date.now());
-      if (!silent && !resp.data?.is_cached) {
-        showToast.success(`Đã quét và xử lý vùng chữ/logo nhận diện được trên ${resp.data?.cleaned_files_count ?? 0} trang truyện.`);
+      if (!silent) {
+        if (resp.data?.is_cached) {
+          showToast.info("Thư mục truyện đã được làm sạch trước đó.");
+        } else {
+          showToast.success(`Đã quét xong: xử lý ${resp.data?.cleaned_boxes_count ?? 0} vùng chữ/logo trên ${resp.data?.cleaned_files_count ?? 0} trang truyện.`);
+        }
       }
     } catch (reason) {
       cleanWatermarkBusyRef.current = false;
@@ -2516,7 +2525,17 @@ export function CropModal({
                   </span>
                 )}
                 {session?.watermarks_cleaned && !cleanWatermarkBusy && (
-                  <span style={{ fontSize: "11px", color: "var(--success, #22c55e)", fontWeight: 500 }}>✓ Đã sạch</span>
+                  <span
+                    style={{ fontSize: "11px", color: "var(--success, #22c55e)", fontWeight: 500, cursor: "pointer", textDecoration: "underline" }}
+                    title="Bấm vào để quét lại toàn bộ ảnh (xóa triệt để, bỏ qua cache)"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      runCleanWatermarks(false, true);
+                    }}
+                  >
+                    ✓ Đã sạch (Quét lại)
+                  </span>
                 )}
               </label>
             </div>

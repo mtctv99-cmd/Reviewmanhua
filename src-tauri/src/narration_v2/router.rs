@@ -248,11 +248,17 @@ pub fn resolve_tiers(
         push_target(target, &mut targets);
     }
 
-    // Đảm bảo luôn có 1 target primary fallback ở cuối chuỗi nếu chưa có
-    if targets.is_empty() && tiers.is_empty() {
+    // Đảm bảo luôn có 1 target primary fallback khi không resolve được tầng nào
+    // (mọi tier trỏ tới provider thiếu/bị tắt) — không để narration chết vì
+    // "Không có tầng AI nào được cấu hình" trong khi vẫn còn provider chính.
+    if targets.is_empty() {
+        warn!(
+            "Không resolve được tier nào từ cấu hình; dùng provider chính làm fallback ({})",
+            effective_fallback_model
+        );
         push_target(
             TierTarget { provider_id: String::new(),
-                label: format!("fallback/{}", effective_fallback_model),
+                label: format!("primary/{}", effective_fallback_model),
                 base_url: active_base_url,
                 api_key: active_api_key,
                 model: effective_fallback_model.to_string(),
@@ -538,6 +544,37 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_tiers_keeps_primary_fallback_when_all_tiers_invalid() {
+        // Provider bị tắt + tier trỏ provider không tồn tại => targets rỗng trước đây.
+        let mut disabled = provider("disabled", "http://disabled.test/v1");
+        disabled.enabled = false;
+        let providers = vec![disabled];
+        let tiers = vec![
+            NarrationTier { provider_id: "missing".into(), model: "some-model".into() },
+            NarrationTier { provider_id: "disabled".into(), model: "some-model".into() },
+        ];
+        let targets = resolve_tiers(
+            &tiers,
+            &providers,
+            "http://primary.test/v1",
+            "primary-key",
+            "primary-model",
+        );
+        assert_eq!(targets.len(), 1, "phải còn provider chính làm fallback");
+        assert_eq!(targets[0].base_url, "http://primary.test/v1");
+        assert_eq!(targets[0].api_key, "primary-key");
+        assert_eq!(targets[0].model, "primary-model");
+        assert_eq!(targets[0].label, "primary/primary-model");
+
+        // Tier hợp lệ vẫn giữ nguyên thứ tự, không bị chèn primary.
+        let providers = vec![provider("ok", "http://ok.test/v1")];
+        let tiers = vec![NarrationTier { provider_id: "ok".into(), model: "m1".into() }];
+        let targets = resolve_tiers(&tiers, &providers, "http://primary.test/v1", "k", "primary-model");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].base_url, "http://ok.test/v1");
+    }
 
     #[test]
     fn whole_stage_budget_is_capped() {
@@ -834,19 +871,27 @@ mod tests {
     }
 
     #[test]
-    fn test_missing_provider_uses_primary_creds_keeps_model() {
+    fn test_missing_provider_falls_back_to_primary_target() {
+        // Tier trỏ provider không tồn tại bị bỏ, nhưng KHÔNG được để narration chết:
+        // luôn còn target provider chính làm fallback.
         let tiers = vec![NarrationTier { provider_id: "ghost".into(), model: "m1".into() }];
         let out = resolve_tiers(&tiers, &[], "http://a", "k1", "gpt-main");
-        assert!(out.is_empty());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].base_url, "http://a");
+        assert_eq!(out[0].api_key, "k1");
+        assert_eq!(out[0].model, "gpt-main");
     }
 
     #[test]
-    fn test_disabled_provider_skipped_to_primary() {
+    fn test_disabled_provider_falls_back_to_primary_target() {
         let mut p = provider("b", "http://b");
         p.enabled = false;
         let tiers = vec![NarrationTier { provider_id: "b".into(), model: String::new() }];
         let out = resolve_tiers(&tiers, &[p], "http://a", "k1", "gpt-main");
-        assert!(out.is_empty());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].base_url, "http://a");
+        assert_eq!(out[0].api_key, "k1");
+        assert_eq!(out[0].model, "gpt-main");
     }
 
     #[test]

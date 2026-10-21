@@ -221,6 +221,10 @@ impl SettingsManager {
             settings.render_profile.tts.engine = "vbee".to_string();
             modified = true;
         }
+        if settings.render_profile.anti_copyright.flip_horizontal {
+            settings.render_profile.anti_copyright.flip_horizontal = false;
+            modified = true;
+        }
 
         modified
     }
@@ -560,44 +564,52 @@ impl ProjectManager {
         Ok(save_path)
     }
 
+    // Thứ tự khóa toàn cục của ProjectManager — luôn giữ đúng thứ tự này:
+    //   current_project -> undo_stack -> redo_stack -> modified.
+    // Không bao giờ lấy khóa có ưu tiên cao hơn khi đang giữ khóa ưu tiên thấp hơn.
+    // (`current_path` chỉ được lấy khi đang giữ `current_project` hoặc khi không giữ khóa nào,
+    // không bao giờ theo chiều ngược lại.)
     fn record_snapshot(&self) {
-        if let Some(proj) = self.current_project.lock().unwrap().as_ref() {
-            let mut undo = self.undo_stack.lock().unwrap();
-            if undo.len() >= MAX_UNDO_STACK {
-                undo.pop_front();
-            }
-            undo.push_back(proj.clone());
-            self.redo_stack.lock().unwrap().clear();
-            *self.modified.lock().unwrap() = true;
+        // Lấy snapshot rồi THẢ khóa current_project trước khi chạm undo/redo, tránh
+        // đảo thứ tự khóa với undo()/redo() (deadlock).
+        let proj = self.current_project.lock().unwrap().clone();
+        let Some(proj) = proj else { return };
+        let mut undo = self.undo_stack.lock().unwrap();
+        if undo.len() >= MAX_UNDO_STACK {
+            undo.pop_front();
         }
+        undo.push_back(proj);
+        drop(undo);
+        self.redo_stack.lock().unwrap().clear();
+        *self.modified.lock().unwrap() = true;
     }
 
     pub fn undo(&self) -> Option<Project> {
+        // Đúng thứ tự khóa toàn cục: current_project -> undo_stack -> redo_stack -> modified.
+        let mut current = self.current_project.lock().unwrap();
         let mut undo = self.undo_stack.lock().unwrap();
-        if let Some(prev) = undo.pop_back() {
-            if let Some(curr) = self.current_project.lock().unwrap().clone() {
-                self.redo_stack.lock().unwrap().push_back(curr);
-            }
-            *self.current_project.lock().unwrap() = Some(prev.clone());
-            *self.modified.lock().unwrap() = true;
-            Some(prev)
-        } else {
-            None
+        let prev = undo.pop_back()?;
+        let mut redo = self.redo_stack.lock().unwrap();
+        if let Some(curr) = current.as_ref() {
+            redo.push_back(curr.clone());
         }
+        *current = Some(prev.clone());
+        *self.modified.lock().unwrap() = true;
+        Some(prev)
     }
 
     pub fn redo(&self) -> Option<Project> {
+        // Đúng thứ tự khóa toàn cục: current_project -> undo_stack -> redo_stack -> modified.
+        let mut current = self.current_project.lock().unwrap();
+        let mut undo = self.undo_stack.lock().unwrap();
         let mut redo = self.redo_stack.lock().unwrap();
-        if let Some(next) = redo.pop_back() {
-            if let Some(curr) = self.current_project.lock().unwrap().clone() {
-                self.undo_stack.lock().unwrap().push_back(curr);
-            }
-            *self.current_project.lock().unwrap() = Some(next.clone());
-            *self.modified.lock().unwrap() = true;
-            Some(next)
-        } else {
-            None
+        let next = redo.pop_back()?;
+        if let Some(curr) = current.as_ref() {
+            undo.push_back(curr.clone());
         }
+        *current = Some(next.clone());
+        *self.modified.lock().unwrap() = true;
+        Some(next)
     }
 
     pub fn can_undo(&self) -> bool {

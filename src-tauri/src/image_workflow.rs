@@ -426,6 +426,18 @@ pub struct ImageWorkflowService {
     app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
     api_token: Arc<RwLock<Option<String>>>,
 }
+
+/// Session id được ghép trực tiếp thành tên thư mục con dưới `base_dir`. Nếu id chứa
+/// `/`, `\`, `..`, `:` hoặc ký tự lạ thì có thể ghi/xoá ra ngoài thư mục session
+/// (path traversal) — nên chỉ chấp nhận ASCII alphanumeric, `_`, `-`, độ dài 1..=100.
+fn is_valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 100
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 fn save_rgb_jpeg_buffered(img: &image::RgbImage, path: &Path) -> Result<()> {
     let file = std::fs::File::create(path)?;
     let mut writer = std::io::BufWriter::with_capacity(128 * 1024, file);
@@ -458,23 +470,46 @@ impl ImageWorkflowService {
         let mut t = self.api_token.write().await;
         *t = Some(api_token);
     }
-    fn session_dir(&self, session_id: &str) -> PathBuf {
-        self.base_dir.join(session_id)
+    /// Trả None nếu session id không hợp lệ (path traversal) — mọi thao tác file phía dưới
+    /// coi None như no-op thay vì chạm vào đường dẫn ngoài `base_dir`.
+    fn session_dir(&self, session_id: &str) -> Option<PathBuf> {
+        if !is_valid_session_id(session_id) {
+            log::warn!(
+                "Bỏ qua session id không hợp lệ (nghi path traversal): {:?}",
+                session_id
+            );
+            return None;
+        }
+        Some(self.base_dir.join(session_id))
     }
-    fn session_file(&self, session_id: &str) -> PathBuf {
-        self.session_dir(session_id).join("session.json")
+    fn session_file(&self, session_id: &str) -> Option<PathBuf> {
+        self.session_dir(session_id).map(|dir| dir.join("session.json"))
+    }
+    /// Kiểm tra đường dẫn đã resolve vẫn nằm trong `base_dir` (chống symlink/..).
+    fn is_within_base(&self, path: &Path) -> bool {
+        let Ok(base) = std::fs::canonicalize(&self.base_dir) else {
+            return false;
+        };
+        let Ok(target) = std::fs::canonicalize(path) else {
+            return false;
+        };
+        target.starts_with(&base)
     }
     pub fn save_session_to_disk(&self, session: &DownloadCropSessionData) {
-        let dir = self.session_dir(&session.session_id);
-        let _ = std::fs::create_dir_all(&dir);
-        let file = self.session_file(&session.session_id);
+        let Some(dir) = self.session_dir(&session.session_id) else {
+            return;
+        };
+        if std::fs::create_dir_all(&dir).is_err() || !self.is_within_base(&dir) {
+            return;
+        }
+        let file = dir.join("session.json");
         if let Ok(json_str) = serde_json::to_string_pretty(session) {
             let _ = std::fs::write(file, json_str);
         }
     }
     pub fn load_session_from_disk(&self, session_id: &str) -> Option<DownloadCropSessionData> {
-        let file = self.session_file(session_id);
-        if file.exists() {
+        let file = self.session_file(session_id)?;
+        if file.exists() && self.is_within_base(&file) {
             if let Ok(content) = std::fs::read_to_string(file) {
                 if let Ok(mut data) = serde_json::from_str::<DownloadCropSessionData>(&content) {
                     // Tự động phục hồi giải phóng trạng thái busy khi load lại từ disk sau restart/crash
@@ -510,6 +545,14 @@ impl ImageWorkflowService {
         None
     }
     pub async fn get_or_create_session(&self, id: &str, launch_origin: Option<&str>) -> DownloadCropSessionData {
+        // id không hợp lệ: không đọc/ghi đĩa, không cache — chỉ trả session tạm trong RAM.
+        if !is_valid_session_id(id) {
+            log::warn!(
+                "Từ chối tạo session với id không hợp lệ (nghi path traversal): {:?}",
+                id
+            );
+            return default_session(id, launch_origin);
+        }
         let mut map = self.sessions.write().await;
         if let Some(s) = map.get(id) {
             return s.clone();
@@ -528,10 +571,13 @@ impl ImageWorkflowService {
     pub async fn delete_session(&self, id: &str) -> bool {
         let mut map = self.sessions.write().await;
         let existed_mem = map.remove(id).is_some();
-        let dir = self.session_dir(id);
-        let existed_disk = dir.exists();
+        let Some(dir) = self.session_dir(id) else {
+            return existed_mem;
+        };
+        // Chỉ xoá khi thư mục thật sự nằm trong base_dir (chặn symlink/.. thoát ra ngoài).
+        let existed_disk = dir.exists() && self.is_within_base(&dir);
         if existed_disk {
-            let _ = std::fs::remove_dir_all(dir);
+            let _ = std::fs::remove_dir_all(&dir);
         }
         existed_mem || existed_disk
     }
@@ -542,6 +588,9 @@ impl ImageWorkflowService {
         id: &str,
         busy_status: &str,
     ) -> Result<(DownloadCropSessionData, String), String> {
+        if !is_valid_session_id(id) {
+            return Err("Session ID không hợp lệ".to_string());
+        }
         let mut map = self.sessions.write().await;
         let session = match map.get_mut(id) {
             Some(s) => s,
@@ -577,6 +626,9 @@ impl ImageWorkflowService {
     where
         F: FnOnce(&mut DownloadCropSessionData),
     {
+        if !is_valid_session_id(id) {
+            return None;
+        }
         let mut map = self.sessions.write().await;
         if let Some(s) = map.get_mut(id) {
             f(s);
@@ -1992,6 +2044,64 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn workflow_session_id_validation_rejects_path_traversal() {
+        assert!(is_valid_session_id("session_abc-123"));
+        assert!(is_valid_session_id("s1"));
+        assert!(!is_valid_session_id(""));
+        assert!(!is_valid_session_id(".."));
+        assert!(!is_valid_session_id("../escape"));
+        assert!(!is_valid_session_id("..\\escape"));
+        assert!(!is_valid_session_id("C:\\Windows"));
+        assert!(!is_valid_session_id("a/b"));
+        assert!(!is_valid_session_id("a\\b"));
+        assert!(!is_valid_session_id("session.json"));
+        assert!(!is_valid_session_id(&"a".repeat(101)));
+        assert!(is_valid_session_id(&"a".repeat(100)));
+    }
+
+    fn workflow_service_with_base(base_dir: PathBuf) -> ImageWorkflowService {
+        ImageWorkflowService {
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            base_dir,
+            app_handle: Arc::new(RwLock::new(None)),
+            api_token: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    #[tokio::test]
+    async fn workflow_session_file_ops_ignore_traversal_ids() {
+        let root = std::env::temp_dir().join(format!("mk-wf-traversal-{}", uuid::Uuid::new_v4()));
+        let base = root.join("sessions");
+        std::fs::create_dir_all(&base).unwrap();
+        let victim = root.join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("keep.txt"), b"keep").unwrap();
+        let svc = workflow_service_with_base(base.clone());
+
+        // Id đi ngược ra ngoài base_dir: mọi thao tác file phải là no-op (không xoá victim).
+        let traversal = format!("..{}\\victim", std::path::MAIN_SEPARATOR);
+        assert!(!svc.delete_session(&traversal).await);
+        assert!(victim.join("keep.txt").exists());
+        assert!(svc.load_session_from_disk(&traversal).is_none());
+        assert!(svc.update_session(&traversal, |s| s.status = "hacked".into()).await.is_none());
+        assert!(svc.begin_exclusive_operation(&traversal, "cropping").await.is_err());
+        let mut evil = default_session(&traversal, None);
+        evil.watermarks_cleaned = true;
+        svc.save_session_to_disk(&evil);
+        assert!(!root.join("victim").join("session.json").exists());
+
+        // Id hợp lệ: ghi/đọc/xoá hoạt động bình thường, giới hạn trong base_dir.
+        let ok = default_session("session_ok-1", None);
+        svc.save_session_to_disk(&ok);
+        assert!(base.join("session_ok-1").join("session.json").exists());
+        assert!(svc.load_session_from_disk("session_ok-1").is_some());
+        assert!(svc.delete_session("session_ok-1").await);
+        assert!(!base.join("session_ok-1").exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn test_crop_slice_preserves_pixels_across_source_boundary() {

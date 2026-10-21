@@ -186,7 +186,7 @@ export function createDefaultRenderProfile(): RenderProfile {
       hue_shift: true,
       vignette: true,
       micro_crop: true,
-      flip_horizontal: true,
+      flip_horizontal: false,
       running_text: "@maikastudio",
       running_watermark: true,
       running_opacity: 30,

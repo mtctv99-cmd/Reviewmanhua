@@ -26,7 +26,7 @@ describe("createDefaultRenderProfile", () => {
     expect(p.anti_copyright.hue_shift).toBe(true);
     expect(p.anti_copyright.vignette).toBe(true);
     expect(p.anti_copyright.micro_crop).toBe(true);
-    expect(p.anti_copyright.flip_horizontal).toBe(true);
+    expect(p.anti_copyright.flip_horizontal).toBe(false);
     expect(p.anti_copyright.running_text).toBe("@maikastudio");
     expect(p.anti_copyright.running_watermark).toBe(true);
     expect(p.anti_copyright.running_opacity).toBe(30);

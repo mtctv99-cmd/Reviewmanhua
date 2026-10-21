@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { formatEta, cleanRenderMessage } from "../editorUtils";
+import { formatEta, cleanRenderMessage, normalizeAISettings } from "../editorUtils";
+import type { AISettings } from "../editorTypes";
 
 describe("formatEta", () => {
   it("returns empty string for duration under 1 second", () => {
@@ -34,5 +35,56 @@ describe("cleanRenderMessage", () => {
   it("preserves message without frame count parentheses", () => {
     expect(cleanRenderMessage("Đang chuẩn bị render…")).toBe("Đang chuẩn bị render…");
     expect(cleanRenderMessage("Đang ghép và hậu kỳ")).toBe("Đang ghép và hậu kỳ");
+  });
+});
+
+describe("normalizeAISettings — round-trip persistence", () => {
+  it("keeps models.fallback_model/embedding and full memory_rag so Save does not reset them", () => {
+    const normalized = normalizeAISettings({
+      models: {
+        main_model: "gemini-3.8-flash",
+        fallback_model: "deepseek-chat",
+        embedding: "text-embedding-3-small",
+      },
+      memory_rag: {
+        enabled: false,
+        mode: "custom",
+        top_k: 12,
+        prefer_recent_frames: false,
+      },
+    });
+
+    expect(normalized.models).toEqual({
+      main_model: "gemini-3.8-flash",
+      fallback_model: "deepseek-chat",
+      embedding: "text-embedding-3-small",
+    });
+    expect(normalized.memory_rag).toEqual({
+      enabled: false,
+      mode: "custom",
+      top_k: 12,
+      prefer_recent_frames: false,
+    });
+  });
+
+  it("falls back to backend-compatible defaults when fields are absent (old settings.json)", () => {
+    // settings.json cũ có thể thiếu field -> cast để mô phỏng payload runtime.
+    const legacy = {
+      models: { main_model: "m1" },
+      memory_rag: { top_k: 6 },
+    } as unknown as Partial<AISettings>;
+    const normalized = normalizeAISettings(legacy);
+
+    expect(normalized.models).toEqual({
+      main_model: "m1",
+      fallback_model: "gemini-3.8-flash",
+      embedding: "local",
+    });
+    expect(normalized.memory_rag).toEqual({
+      enabled: true,
+      mode: "story",
+      top_k: 6,
+      prefer_recent_frames: true,
+    });
   });
 });

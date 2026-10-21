@@ -100,13 +100,25 @@ export type ToolItem = {
   kind: string;
 };
 
+/**
+ * Khớp MemoryRagSettings trong src-tauri/src/models.rs (serde-defaulted).
+ * Phải giữ đủ field để normalize/save không reset cấu hình người dùng.
+ */
 export type MemoryRagSettings = {
+  enabled: boolean;
+  mode: string;
   top_k: number;
+  prefer_recent_frames: boolean;
 };
 
+/**
+ * Khớp AiModels trong src-tauri/src/models.rs. fallback_model + embedding
+ * từng bị normalize bỏ mất -> mỗi lần Save bị serde(default) ghi đè.
+ */
 export type AIModelRoles = {
   main_model: string;
-  fallback_model?: string;
+  fallback_model: string;
+  embedding: string;
 };
 
 export type NarrationCallProfile = {

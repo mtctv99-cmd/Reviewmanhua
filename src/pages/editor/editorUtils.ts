@@ -73,10 +73,15 @@ export const EMPTY_AI_SETTINGS: AISettings = {
     },
   ],
   memory_rag: {
+    enabled: true,
+    mode: "story",
     top_k: 24,
+    prefer_recent_frames: true,
   },
   models: {
     main_model: "gemini-3.8-flash",
+    fallback_model: "gemini-3.8-flash",
+    embedding: "local",
   },
   narration_engine_v2: {
     batch_size: 4,
@@ -110,11 +115,30 @@ function clampReviewerMaxChars(n: number): number {
 }
 
 
-function normalizeMemoryRagSettings(value?: Partial<MemoryRagSettings> | null): MemoryRagSettings {  const topK = typeof value?.top_k === "number" && Number.isFinite(value.top_k)
-    ? Math.min(40, Math.max(1, Math.round(value?.top_k ?? 24)))
-    : EMPTY_AI_SETTINGS.memory_rag.top_k;
+/**
+ * Giữ đủ field của MemoryRagSettings (models.rs). Chỉ normalize/clamp field có
+ * ràng buộc số; các field còn lại giữ nguyên giá trị đã lưu để Save không bị
+ * serde(default) ghi đè.
+ */
+function normalizeMemoryRagSettings(value?: Partial<MemoryRagSettings> | null): MemoryRagSettings {
+  const topK =
+    typeof value?.top_k === "number" && Number.isFinite(value.top_k)
+      ? Math.min(40, Math.max(1, Math.round(value.top_k)))
+      : EMPTY_AI_SETTINGS.memory_rag.top_k;
   return {
+    enabled:
+      typeof value?.enabled === "boolean"
+        ? value.enabled
+        : EMPTY_AI_SETTINGS.memory_rag.enabled,
+    mode:
+      typeof value?.mode === "string" && value.mode.trim()
+        ? value.mode.trim()
+        : EMPTY_AI_SETTINGS.memory_rag.mode,
     top_k: topK,
+    prefer_recent_frames:
+      typeof value?.prefer_recent_frames === "boolean"
+        ? value.prefer_recent_frames
+        : EMPTY_AI_SETTINGS.memory_rag.prefer_recent_frames,
   };
 }
 
@@ -201,6 +225,14 @@ export function normalizeAISettings(value?: Partial<AISettings> | null): AISetti
     EMPTY_AI_SETTINGS.models.main_model,
   );
 
+  // Giữ nguyên fallback_model/embedding đã lưu (AiModels trong models.rs).
+  // Trước đây bị bỏ khỏi state -> POST thiếu -> backend serde(default) reset.
+  const storedModelString = (key: string): string | null =>
+    typeof models[key] === "string" ? (models[key] as string).trim() : null;
+  const fallbackModel =
+    storedModelString("fallback_model") ?? EMPTY_AI_SETTINGS.models.fallback_model;
+  const embedding = storedModelString("embedding") ?? EMPTY_AI_SETTINGS.models.embedding;
+
   return {
     provider: value?.provider?.trim() || EMPTY_AI_SETTINGS.provider,
     engine_mode:
@@ -220,6 +252,8 @@ export function normalizeAISettings(value?: Partial<AISettings> | null): AISetti
     memory_rag: normalizeMemoryRagSettings(value?.memory_rag),
     models: {
       main_model: mainModel,
+      fallback_model: fallbackModel,
+      embedding,
     },
     narration_engine_v2: normalizeNarrationEngineV2(value?.narration_engine_v2),
     narration_engine_v3: normalizeNarrationEngineV3(value?.narration_engine_v3),

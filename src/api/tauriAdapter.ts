@@ -108,13 +108,9 @@ async function dispatchIpcRoute(path: string, init?: any): Promise<Response | nu
       const data = await invoke("get_job_status", { jobId });
       return mockJsonResponse(data);
     }
-    if (cleanPath === "/tools/merge-videos/run" && method === "POST") {
-      const data = await invoke("merge_videos", {
-        videoPaths: body?.video_paths || [],
-        outputPath: body?.output_path || "",
-      });
-      return mockJsonResponse(data);
-    }
+    // /tools/merge-videos/run KHÔNG map qua IPC: HTTP handler đã hiện thực đúng
+    // contract { payload: { input_files, output_file } } -> job { id } mà
+    // MergeVideosModal cần. Trả null để fetchJson fallback sang HTTP server.
 
     // 6. Story & Character Memory
     if (cleanPath === "/story/stories" && method === "GET") {

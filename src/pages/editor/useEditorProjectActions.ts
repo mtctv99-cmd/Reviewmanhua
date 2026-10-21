@@ -7,6 +7,18 @@ import type { ApiResponse, Frame, ProjectSummary } from "./editorTypes";
 
 const logger = createLogger("EditorProjectActions");
 
+/**
+ * Lỗi autosave chưa settle trước khi đóng dự án — handleReturnToStart PHẢI
+ * rethrow thay vì fallback sang closeProject(false) (tránh âm thầm bỏ text).
+ */
+type AutosaveBlockedError = Error & { code?: "AUTOSAVE_PENDING" };
+
+function markAutosaveBlockedError(error: Error): AutosaveBlockedError {
+  const blocked = error as AutosaveBlockedError;
+  blocked.code = "AUTOSAVE_PENDING";
+  return blocked;
+}
+
 type UseEditorProjectActionsArgs = {
   project: ProjectSummary | null;
   frames: Frame[];
@@ -74,15 +86,25 @@ export function useEditorProjectActions({
     }
 
     clearSaveTextResetTimer();
-    discardPendingAutosaves();
 
     if (saveChanges) {
+      // Flush draft/autosave TRƯỚC khi discard; nếu không lưu được thì abort
+      // việc đóng (không âm thầm đóng rồi mất text).
       try {
-        await ensureAutosavesSettled("Tự động lưu vừa thất bại. Hãy lưu lại thành công trước khi rời dự án.");
+        await ensureAutosavesSettled(
+          "Tự động lưu vừa thất bại. Hãy lưu lại thành công trước khi rời dự án.",
+        );
       } catch (err) {
-        logger.warn("Pre-close autosave check failed", { error: err });
+        const message =
+          err instanceof Error ? err.message : "Tự động lưu vừa thất bại.";
+        logger.warn("Pre-close autosave check failed; aborting close", { error: err });
+        setStatusText(message);
+        throw markAutosaveBlockedError(new Error(message));
       }
     }
+
+    // Chỉ bỏ draft SAU khi đã flush autosave thành công (khi cần lưu).
+    discardPendingAutosaves();
 
     await fetchJson("/projects/close", {
       method: "POST",
@@ -119,6 +141,10 @@ export function useEditorProjectActions({
       // Nếu có path hoặc có thể lưu -> lưu và đóng, ngược lại đóng ngay
       await closeProject(true);
     } catch (reason) {
+      if (reason instanceof Error && (reason as AutosaveBlockedError).code === "AUTOSAVE_PENDING") {
+        // Không được discard text chưa lưu: báo lỗi ra cho người dùng.
+        throw reason;
+      }
       // Nếu không lưu được (do draft chưa có file), đóng ngay lập tức
       await closeProject(false);
     }
@@ -201,6 +227,18 @@ export function useEditorProjectActions({
     }
     const index = frameDeletePending;
     setFrameDeletePending(null);
+    // Flush text đang gõ trước khi reindex (best-effort), rồi bỏ draft còn sót
+    // để PATCH pending không ghi nhầm sang frame khác sau khi index dịch.
+    try {
+      await ensureAutosavesSettled(
+        "Không lưu kịp nội dung đang sửa trước khi xóa dòng.",
+      );
+    } catch (err) {
+      logger.warn("Flush autosave before frame delete failed; discarding drafts", {
+        error: err,
+      });
+    }
+    discardPendingAutosaves();
     try {
       await fetchJson(`/projects/current/frames/${index}/delete`, { method: "POST" });
       setFrames((prev) => prev.filter((frame) => frame.index !== index).map((frame, i) => ({ ...frame, index: i })));
@@ -220,9 +258,20 @@ export function useEditorProjectActions({
     } catch {
       setStatusText("Không xóa được dòng.");
     }
-  }, [frameDeletePending, frames.length, setFrames, setSelectedFrameIndex, setStatusText]);
+  }, [
+    discardPendingAutosaves,
+    ensureAutosavesSettled,
+    frameDeletePending,
+    frames.length,
+    setFrames,
+    setSelectedFrameIndex,
+    setStatusText,
+  ]);
 
   const handleUndo = useCallback(async () => {
+    // Undo cũng dịch/khôi phục index frame: bỏ draft + timer theo index cũ
+    // trước khi refresh trạng thái để không PATCH nhầm frame.
+    discardPendingAutosaves();
     try {
       await fetchJson<ApiResponse<{ applied: boolean; frame_count: number }>>("/projects/current/undo", {
         method: "POST",
@@ -233,9 +282,10 @@ export function useEditorProjectActions({
     } catch {
       setStatusText("Hoàn tác thất bại.");
     }
-  }, [refreshWorkspaceState, setStatusText]);
+  }, [discardPendingAutosaves, refreshWorkspaceState, setStatusText]);
 
   const handleRedo = useCallback(async () => {
+    discardPendingAutosaves();
     try {
       await fetchJson<ApiResponse<{ applied: boolean; frame_count: number }>>("/projects/current/redo", {
         method: "POST",
@@ -246,10 +296,13 @@ export function useEditorProjectActions({
     } catch {
       setStatusText("Làm lại thất bại.");
     }
-  }, [refreshWorkspaceState, setStatusText]);
+  }, [discardPendingAutosaves, refreshWorkspaceState, setStatusText]);
 
   const confirmClearAllFrames = useCallback(async () => {
     setClearAllPending(false);
+    // Clear-all xóa mọi text; bỏ draft + debounce timer trước để text đã xóa
+    // không bị PATCH pending hồi sinh sau khi backend clear.
+    discardPendingAutosaves();
     try {
       await fetchJson<ApiResponse<{ ok: boolean; frame_count: number }>>("/projects/current/frames/clear-all", {
         method: "POST",
@@ -261,9 +314,21 @@ export function useEditorProjectActions({
     } catch {
       setStatusText("Không xóa sạch được dự án.");
     }
-  }, [setFrames, setSelectedFrameIndex, setStatusText]);
+  }, [discardPendingAutosaves, setFrames, setSelectedFrameIndex, setStatusText]);
 
   const handleInsertFrame = useCallback(async (index: number) => {
+    // Chèn dòng làm index của mọi frame phía sau dịch +1: flush text đang gõ
+    // (best-effort) rồi bỏ draft còn sót trước khi splice local state.
+    try {
+      await ensureAutosavesSettled(
+        "Không lưu kịp nội dung đang sửa trước khi chèn dòng.",
+      );
+    } catch (err) {
+      logger.warn("Flush autosave before frame insert failed; discarding drafts", {
+        error: err,
+      });
+    }
+    discardPendingAutosaves();
     try {
       const response = await fetchJson<ApiResponse<Frame>>("/projects/current/frames", {
         method: "POST",
@@ -278,7 +343,14 @@ export function useEditorProjectActions({
     } catch {
       setStatusText("Không chèn được dòng.");
     }
-  }, [frames, setFrames, setSelectedFrameIndex, setStatusText]);
+  }, [
+    discardPendingAutosaves,
+    ensureAutosavesSettled,
+    frames,
+    setFrames,
+    setSelectedFrameIndex,
+    setStatusText,
+  ]);
 
   const handleOpenProject = useCallback(async () => {
     if (openProjectPending) {

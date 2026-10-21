@@ -4,7 +4,10 @@ import { fetchJson } from "../../api/client";
 import { apiCache } from "../../utils/requestCache";
 import type { ApiResponse, Frame, ProjectSummary } from "./editorTypes";
 
-const MAX_CONCURRENT_AUTOSAVES = 10;
+/** Debounce gõ phím trước khi PATCH text lên backend. */
+const AUTOSAVE_DEBOUNCE_MS = 300;
+/** Giới hạn chờ khi flush trước Save/Close để không treo UI. */
+const AUTOSAVE_FLUSH_TIMEOUT_MS = 5000;
 
 type UseFrameAutosaveArgs = {
   setFrames: React.Dispatch<React.SetStateAction<Frame[]>>;
@@ -25,6 +28,12 @@ export function useFrameAutosave({ setFrames, setProject, setStatusText }: UseFr
   const saveTextResetTimerRef = useRef<number | null>(null);
   const lastAutosaveSucceededRef = useRef(true);
   const draftTextsRef = useRef<Map<number, string>>(new Map());
+  /**
+   * Tăng mỗi lần discard/cleanup: các promise autosave đang bay của "thế hệ" cũ
+   * sẽ không được phép cập nhật state nữa (tránh hồi sinh draft đã bị bỏ, hoặc
+   * ghi đè trạng thái sau khi index frame đã đổi).
+   */
+  const autosaveEpochRef = useRef(0);
 
   const touchDraftTexts = useCallback(() => {
     setDraftTextsVersion((current) => current + 1);
@@ -103,6 +112,7 @@ export function useFrameAutosave({ setFrames, setProject, setStatusText }: UseFr
       return;
     }
 
+    const epoch = autosaveEpochRef.current;
     pendingAutosaveCountRef.current += 1;
     setShowAutosaveIndicator(true);
     setAutosaveError(null);
@@ -110,11 +120,8 @@ export function useFrameAutosave({ setFrames, setProject, setStatusText }: UseFr
     setSaveText("Đang lưu…");
 
     const queue = frameAutosaveQueueRef.current;
-    if (queue.size >= MAX_CONCURRENT_AUTOSAVES) {
-      pendingAutosaveCountRef.current -= 1;
-      return;
-    }
-
+    // Không drop khi nhiều frame cùng chờ: mỗi frame có chain riêng nên vẫn
+    // giữ thứ tự, tránh mất draft như biến thể cũ (queue.size >= 10 -> return).
     const previous = queue.get(frameIndex) ?? Promise.resolve();
     const next = previous
       .catch(() => undefined)
@@ -127,10 +134,14 @@ export function useFrameAutosave({ setFrames, setProject, setStatusText }: UseFr
             timeout: 10000,
           },
         );
+        if (autosaveEpochRef.current !== epoch) {
+          return;
+        }
         lastAutosaveSucceededRef.current = true;
         setAutosaveError(null);
 
         apiCache.clear("/projects/current");
+        apiCache.clear("/projects/current/frames");
         apiCache.clear("/projects/current/frames/paginated?skip=0&limit=50");
 
         if (frameTextRevisionRef.current.get(frameIndex) !== revision || !response.data) {
@@ -154,6 +165,9 @@ export function useFrameAutosave({ setFrames, setProject, setStatusText }: UseFr
         );
       })
       .catch((reason) => {
+        if (autosaveEpochRef.current !== epoch) {
+          return;
+        }
         lastAutosaveSucceededRef.current = false;
         const errorMsg = reason instanceof Error ? reason.message : "Tự động lưu thất bại.";
         setStatusText(errorMsg);
@@ -165,7 +179,7 @@ export function useFrameAutosave({ setFrames, setProject, setStatusText }: UseFr
         if (queue.get(frameIndex) === next) {
           queue.delete(frameIndex);
         }
-        if (pendingAutosaveCountRef.current === 0) {
+        if (autosaveEpochRef.current === epoch && pendingAutosaveCountRef.current === 0) {
           finalizeAutosaveState();
           setShowAutosaveIndicator(false);
         }
@@ -184,33 +198,79 @@ export function useFrameAutosave({ setFrames, setProject, setStatusText }: UseFr
     setProjectDirtyState(true);
     draftTextsRef.current.set(frameIndex, text);
     // ❌ Removed touchDraftTexts() - causes typing lag by triggering re-renders on every keystroke
-    // touchDraftTexts() is now only called when autosave completes (line 143)
+    // touchDraftTexts() is now only called when autosave completes
 
     cancelPendingFrameAutosave(frameIndex);
     const timerId = window.setTimeout(() => {
       frameAutosaveTimerRef.current.delete(frameIndex);
       queueFrameTextAutosave(frameIndex, text, revision);
-    }, 300);
+    }, AUTOSAVE_DEBOUNCE_MS);
     frameAutosaveTimerRef.current.set(frameIndex, timerId);
   }, [cancelPendingFrameAutosave, queueFrameTextAutosave, setProjectDirtyState]);
 
+  /**
+   * Flush mọi thứ đang chờ autosave: hủy debounce timer (300ms) và đẩy draft
+   * vào queue PATCH ngay, rồi chờ tới khi queue rỗng. Dùng trước Save/Close và
+   * trước các thao tác làm đổi index frame.
+   *
+   * Nếu quá AUTOSAVE_FLUSH_TIMEOUT_MS: đánh dấu autosave thất bại và ném lỗi
+   * để caller (Save/Close) phản ứng, KHÔNG âm thầm coi như đã lưu.
+   */
   const flushPendingAutosaves = useCallback(async () => {
-    const pending = Array.from(frameAutosaveQueueRef.current.values());
-    if (!pending.length) {
-      return;
+    const queue = frameAutosaveQueueRef.current;
+
+    // 1) Dequeue các draft còn nằm trong debounce window.
+    for (const [frameIndex, timerId] of Array.from(frameAutosaveTimerRef.current.entries())) {
+      window.clearTimeout(timerId);
+      frameAutosaveTimerRef.current.delete(frameIndex);
+      const pendingText = draftTextsRef.current.get(frameIndex);
+      if (pendingText === undefined) {
+        continue;
+      }
+      const revision = frameTextRevisionRef.current.get(frameIndex) ?? 0;
+      queueFrameTextAutosave(frameIndex, pendingText, revision);
     }
-    const timeoutPromise = new Promise<void>((_, reject) =>
-      setTimeout(() => reject(new Error("Autosave timeout (5s)")), 5000),
-    );
-    await Promise.race([Promise.allSettled(pending), timeoutPromise]);
-  }, []);
+
+    // 2) Retry các draft đã thất bại trước đó (không còn timer/queue entry) để
+    // Save/Close không bị kẹt bởi một lần autosave lỗi tạm thời.
+    for (const [frameIndex, pendingText] of Array.from(draftTextsRef.current.entries())) {
+      if (frameAutosaveTimerRef.current.has(frameIndex) || queue.has(frameIndex)) {
+        continue;
+      }
+      const revision = frameTextRevisionRef.current.get(frameIndex) ?? 0;
+      queueFrameTextAutosave(frameIndex, pendingText, revision);
+    }
+
+    // 3) Chờ queue rỗng, kể cả task mới được chain thêm trong lúc chờ.
+    const deadline = Date.now() + AUTOSAVE_FLUSH_TIMEOUT_MS;
+    while (queue.size > 0) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        lastAutosaveSucceededRef.current = false;
+        setProjectDirtyState(true);
+        throw new Error("Tự động lưu quá thời gian chờ (5s).");
+      }
+      const pending = Array.from(queue.values());
+      let timerId: number | null = null;
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise<void>((resolve) => {
+          timerId = window.setTimeout(resolve, remaining);
+        }),
+      ]);
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    }
+  }, [queueFrameTextAutosave, setProjectDirtyState]);
 
   const ensureAutosavesSettled = useCallback(async (failureMessage: string) => {
     try {
       await flushPendingAutosaves();
-    } catch {
-      frameAutosaveQueueRef.current.clear();
-      pendingAutosaveCountRef.current = 0;
+    } catch (reason) {
+      lastAutosaveSucceededRef.current = false;
+      const detail = reason instanceof Error ? reason.message : "";
+      throw new Error(detail ? `${failureMessage} ${detail}` : failureMessage);
     }
 
     if (pendingAutosaveCountRef.current > 0) {
@@ -231,6 +291,7 @@ export function useFrameAutosave({ setFrames, setProject, setStatusText }: UseFr
   }, [clearSaveTextResetTimer]);
 
   const cleanupAutosaveResources = useCallback(() => {
+    autosaveEpochRef.current += 1;
     clearSaveTextResetTimer();
     frameAutosaveQueueRef.current.clear();
     frameAutosaveTimerRef.current.forEach((timerId) => {
@@ -241,14 +302,36 @@ export function useFrameAutosave({ setFrames, setProject, setStatusText }: UseFr
     pendingAutosaveCountRef.current = 0;
   }, [clearSaveTextResetTimer]);
 
+  /**
+   * Bỏ mọi autosave/draft đang chờ VÀ xóa draft buffer client-side.
+   *
+   * Bắt buộc dùng trước các thao tác làm đổi index frame (xóa/chèn/clear-all/
+   * đóng/mở project): draft + timer được keyed bằng frame.index nên nếu còn
+   * pending, PATCH sẽ ghi vào frame khác sau khi reindex, hoặc text đã xóa bị
+   * hồi sinh. Epoch tăng để promise đang bay không cập nhật state nữa.
+   */
   const discardPendingAutosaves = useCallback(() => {
+    autosaveEpochRef.current += 1;
     frameAutosaveQueueRef.current.clear();
     frameAutosaveTimerRef.current.forEach((timerId) => {
       window.clearTimeout(timerId);
     });
     frameAutosaveTimerRef.current.clear();
     pendingAutosaveCountRef.current = 0;
-  }, []);
+    // KHÔNG reset lastAutosaveSucceededRef ở đây: discard không phải một lần
+    // autosave thất bại; giữ nguyên để Save ngay sau thao tác cấu trúc (đã flush
+    // thành công trước đó) không bị chặn oan. Epoch đã đủ để chặn state cũ.
+    if (draftTextsRef.current.size > 0) {
+      for (const frameIndex of draftTextsRef.current.keys()) {
+        frameTextRevisionRef.current.set(
+          frameIndex,
+          (frameTextRevisionRef.current.get(frameIndex) ?? 0) + 1,
+        );
+      }
+      draftTextsRef.current.clear();
+      touchDraftTexts();
+    }
+  }, [touchDraftTexts]);
 
   return {
     saveText,

@@ -8,6 +8,7 @@ import { CropToolWindowRoot } from "./app/CropToolWindowRoot";
 import { MergeToolWindowRoot } from "./app/MergeToolWindowRoot";
 import { ThemeProvider } from "./theme/ThemeContext";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { Toaster } from "./components/ui";
 import type { DownloadCropLaunchOrigin } from "./features/downloadCrop/downloadCropShared";
 
 import "./styles/tokens.css";
@@ -29,39 +30,36 @@ import "./styles/pixel-theme.css";
 
 initTauriAdapter();
 
+/**
+ * Tool window (download/crop/merge) có store toast riêng theo module nên cần
+ * <Toaster/> ngay trong cây của cửa sổ đó; App (main window) đã tự render
+ * Toaster bên trong nên chỉ dùng helper này cho tool windows.
+ */
+function renderToolWindow(rootEl: HTMLElement, content: React.ReactNode) {
+  ReactDOM.createRoot(rootEl).render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        <ThemeProvider>
+          <Toaster />
+          {content}
+        </ThemeProvider>
+      </ErrorBoundary>
+    </React.StrictMode>,
+  );
+}
+
 function render() {
   const rootEl = document.getElementById("root") as HTMLElement;
 
   if (downloadTool) {
-    ReactDOM.createRoot(rootEl).render(
-      <React.StrictMode>
-        <ErrorBoundary>
-          <ThemeProvider>
-            <DownloadToolWindowRoot launchOrigin={downloadTool.launchOrigin} />
-          </ThemeProvider>
-        </ErrorBoundary>
-      </React.StrictMode>,
-    );
+    renderToolWindow(rootEl, <DownloadToolWindowRoot launchOrigin={downloadTool.launchOrigin} />);
   } else if (cropTool) {
-    ReactDOM.createRoot(rootEl).render(
-      <React.StrictMode>
-        <ErrorBoundary>
-          <ThemeProvider>
-            <CropToolWindowRoot sessionId={cropTool.sessionId} launchOrigin={cropTool.launchOrigin} />
-          </ThemeProvider>
-        </ErrorBoundary>
-      </React.StrictMode>,
+    renderToolWindow(
+      rootEl,
+      <CropToolWindowRoot sessionId={cropTool.sessionId} launchOrigin={cropTool.launchOrigin} />,
     );
   } else if (mergeTool) {
-    ReactDOM.createRoot(rootEl).render(
-      <React.StrictMode>
-        <ErrorBoundary>
-          <ThemeProvider>
-            <MergeToolWindowRoot />
-          </ThemeProvider>
-        </ErrorBoundary>
-      </React.StrictMode>,
-    );
+    renderToolWindow(rootEl, <MergeToolWindowRoot />);
   } else {
     ReactDOM.createRoot(rootEl).render(
       <React.StrictMode>

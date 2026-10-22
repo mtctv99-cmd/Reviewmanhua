@@ -1,6 +1,7 @@
 use crate::events::EventHub;
 use crate::image_workflow::{
     default_session, DownloadCropDraft, DownloadCropFile, ImageWorkflowService,
+    FALLBACK_IMAGE_HEIGHT, FALLBACK_IMAGE_WIDTH,
 };
 use crate::models::*;
 use crate::settings::{ProjectManager, SettingsManager};
@@ -59,6 +60,53 @@ const ALLOWED_ORIGINS: &[&str] = &[
     "http://localhost:5173",
     "http://127.0.0.1:5173",
 ];
+
+const WATERMARK_MARKER: &str = ".watermarks_cleaned";
+
+fn watermark_manifest(files: &[DownloadCropFile]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    let mut entries = files
+        .iter()
+        .map(|file| {
+            let path = std::path::Path::new(&file.path);
+            let metadata = std::fs::metadata(path).ok()?;
+            let modified = metadata
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos();
+            Some((file.path.clone(), metadata.len(), modified))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut digest = Sha256::new();
+    for (path, size, modified) in entries {
+        digest.update(path.as_bytes());
+        digest.update([0]);
+        digest.update(size.to_le_bytes());
+        digest.update(modified.to_le_bytes());
+    }
+    Some(format!("v2:{}:{:x}", files.len(), digest.finalize()))
+}
+
+fn watermark_manifest_is_cached(directory: &std::path::Path, files: &[DownloadCropFile]) -> bool {
+    let Some(expected) = watermark_manifest(files) else {
+        return false;
+    };
+    std::fs::read_to_string(directory.join(WATERMARK_MARKER))
+        .map(|stored| stored.trim() == expected)
+        .unwrap_or(false)
+}
+
+fn write_watermark_manifest(directory: &std::path::Path, files: &[DownloadCropFile]) -> std::io::Result<()> {
+    let manifest = watermark_manifest(files).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "Không thể lập fingerprint cho toàn bộ ảnh")
+    })?;
+    std::fs::write(directory.join(WATERMARK_MARKER), manifest)
+}
 
 fn extract_request_token(req: &Request) -> Option<String> {
     // Ưu tiên header X-MK-Token (không lọt vào log); query ?token= chỉ giữ cho
@@ -999,6 +1047,44 @@ async fn clear_memories(State(state): State<Arc<HttpState>>, Json(body): Json<Va
 }
 
 #[cfg(test)]
+mod watermark_manifest_tests {
+    use super::*;
+
+    fn file(path: &std::path::Path, name: &str, index: usize) -> DownloadCropFile {
+        DownloadCropFile {
+            index,
+            name: name.to_string(),
+            path: path.to_string_lossy().into_owned(),
+            asset_url: String::new(),
+            width: 1,
+            height: 1,
+        }
+    }
+
+    #[test]
+    fn watermark_cache_invalidates_when_file_set_or_contents_change() {
+        let dir = std::env::temp_dir().join(format!("mk-watermark-manifest-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("001.jpg");
+        std::fs::write(&first, b"first-image").unwrap();
+        let files = vec![file(&first, "001.jpg", 1)];
+
+        assert!(!watermark_manifest_is_cached(&dir, &files));
+        write_watermark_manifest(&dir, &files).unwrap();
+        assert!(watermark_manifest_is_cached(&dir, &files));
+
+        let second = dir.join("002.jpg");
+        std::fs::write(&second, b"second-image").unwrap();
+        let expanded = vec![files[0].clone(), file(&second, "002.jpg", 2)];
+        assert!(!watermark_manifest_is_cached(&dir, &expanded));
+
+        std::fs::write(&first, b"replaced-image-with-new-size").unwrap();
+        assert!(!watermark_manifest_is_cached(&dir, &files));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
 mod story_memory_contract_tests {
     use super::*;
 
@@ -1667,21 +1753,18 @@ async fn clean_watermarks_workflow_crop(
         return Json(ApiResponse::error("Phiên chưa có file ảnh nào để xóa watermark."));
     }
 
-    if force {
-        if let Some(first_file) = files.first() {
-            if let Some(parent) = std::path::Path::new(&first_file.path).parent() {
-                let marker = parent.join(".watermarks_cleaned");
-                let _ = std::fs::remove_file(marker);
-            }
-        }
-        // Force chạy lại: bỏ cache trong session trước khi quét, để nếu OCR/inpaint lỗi
-        // thì request sau không bị coi là "đã làm sạch" và trả thành công giả.
+    let source_dir = std::path::Path::new(&files[0].path)
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let manifest_cached = watermark_manifest_is_cached(source_dir, &files);
+    if force || !manifest_cached {
+        // Cache hỏng, cũ hoặc force được yêu cầu: bỏ marker và session flag.
+        let _ = std::fs::remove_file(source_dir.join(WATERMARK_MARKER));
         let _ = state.image_service.update_session(&id, |s| {
             s.watermarks_cleaned = false;
         }).await;
-    } else if session.watermarks_cleaned {
-        // ⚡ Cache: Nếu session đã làm sạch trước đó, trả về thành công ngay lập tức không tốn CPU quét lại
-        println!("[MK STUDIO WATERMARK] ⚡ Session '{}' đã được làm sạch trước đó (cached). Bỏ qua không quét lại.", id);
+    } else if session.watermarks_cleaned || manifest_cached {
+        println!("[MK STUDIO WATERMARK] ⚡ Session '{}' đã quét bộ ảnh hiện tại (cached). Bỏ qua quét lại.", id);
         return Json(ApiResponse::success(serde_json::json!({
             "session_id": id,
             "cleaned_files_count": files.len(),
@@ -1696,18 +1779,14 @@ async fn clean_watermarks_workflow_crop(
     match wm_service.process_and_clean_files(&files, Some(&state.event_hub)).await {
         Ok(cleaned_boxes_count) => {
             println!("[MK STUDIO WATERMARK] ✅ Đã hoàn tất xóa watermark: phát hiện và xử lý {} vùng chữ/logo!", cleaned_boxes_count);
-            // Xóa inpaint tại chỗ, giữ nguyên tuyệt đối kích thước ảnh và các đường dao cắt
+            let manifest_saved = write_watermark_manifest(source_dir, &files).is_ok();
+            // Chỉ báo đã sạch/cache khi toàn bộ lô xử lý xong và fingerprint ghi được.
             let _ = state.image_service.update_session(&id, |s| {
-                s.watermarks_cleaned = true;
+                s.watermarks_cleaned = manifest_saved;
                 s.updated_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
             }).await;
-
-            // Đánh dấu marker .watermarks_cleaned trong thư mục ảnh nguồn để mở lại không quét lại
-            if let Some(first_file) = files.first() {
-                if let Some(parent) = std::path::Path::new(&first_file.path).parent() {
-                    let marker = parent.join(".watermarks_cleaned");
-                    let _ = std::fs::write(marker, b"cleaned");
-                }
+            if !manifest_saved {
+                log::warn!("[Watermark] Không ghi được manifest cache; phiên sẽ quét lại lần sau.");
             }
 
             // Báo cho frontend qua event hub để reload lại session data
@@ -2225,14 +2304,32 @@ async fn scraper_callback(
 
 
 /// Đọc dimension thật của danh sách ảnh (header-only, chạy ngoài async runtime).
-async fn probe_dims_many(paths: &[String]) -> Result<Vec<(u32, u32)>, String> {
+async fn probe_dims_many(paths: &[String]) -> Vec<(u32, u32)> {
     let owned = paths.to_vec();
     tokio::task::spawn_blocking(move || {
         owned.iter().map(|p| {
+            // Ảnh lỗi header/dung lượng lạ chỉ fallback kích thước, KHÔNG phá cả chapter
             crate::image_workflow::probe_image_dimensions_robust(std::path::Path::new(p))
-                .map_err(|e| format!("Không đọc được kích thước ảnh {}: {}", p, e))
-        }).collect::<Result<Vec<_>, String>>()
-    }).await.map_err(|e| format!("Không thể kiểm tra ảnh: {}", e))?
+                .unwrap_or((FALLBACK_IMAGE_WIDTH, FALLBACK_IMAGE_HEIGHT))
+        }).collect::<Vec<_>>()
+    }).await.unwrap_or_else(|_| vec![(FALLBACK_IMAGE_WIDTH, FALLBACK_IMAGE_HEIGHT); paths.len()])
+}
+
+/// Số thứ tự file lớn nhất đã có trong thư mục đích, để đợt tải sau đánh số tiếp
+/// thay vì ghi đè 0001.jpg của đợt trước (nguyên nhân "mất chapter" khi tải nhiều lượt).
+fn max_existing_numeric_stem(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_file() { return None; }
+            p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<usize>().ok())
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 async fn download_workflow_chapter(
@@ -2311,6 +2408,16 @@ async fn download_workflow_chapter(
     let mut final_next_url = None;
     let mut last_error_msg: Option<String> = None;
 
+    // Đợt tải mới vào thư mục đã có ảnh: đánh số tiếp sau file lớn nhất, không ghi đè 0001.jpg cũ
+    let file_base = if downloaded_files.is_empty() {
+        max_existing_numeric_stem(&download_dir)
+    } else {
+        0
+    };
+    if file_base > 0 {
+        log::info!("[DownloadCrop] Thư mục đã có {} ảnh — đánh số tiếp từ {}", file_base, file_base + 1);
+    }
+
     for ch_idx in 0..total_chapters_to_download {
         if current_url.is_empty() {
             break;
@@ -2330,7 +2437,7 @@ async fn download_workflow_chapter(
             });
         }).await;
 
-        let start_file_idx = downloaded_files.len();
+        let start_file_idx = file_base + downloaded_files.len();
 
         match state
             .image_service
@@ -2346,20 +2453,17 @@ async fn download_workflow_chapter(
         {
             Ok((paths, next_opt)) => {
                 let ch_file_count = paths.len();
-                // Đọc kích thước thật của từng ảnh — hết thời fake 800×1200
-                let dims = match probe_dims_many(&paths).await {
-                    Ok(dims) => dims,
-                    Err(msg) => {
-                        state.image_service.update_session(&id, |s| {
-                            s.status = prev_status.clone();
-                            s.error = Some(msg.clone());
-                        }).await;
-                        return Json(ApiResponse::error(&msg));
-                    }
-                };
+                if ch_file_count == 0 {
+                    last_error_msg = Some(format!(
+                        "Chap {} không có ảnh nào sau khi lọc (trang có thể đổi cấu trúc hoặc chặn truy cập)",
+                        current_url
+                    ));
+                    break;
+                }
+                // Đọc kích thước thật; ảnh lỗi chỉ fallback kích thước, không phá cả chapter
+                let dims = probe_dims_many(&paths).await;
                 for (i, path_str) in paths.iter().enumerate() {
-                    let (width, height) =
-                        dims[i];
+                    let (width, height) = dims.get(i).copied().unwrap_or((FALLBACK_IMAGE_WIDTH, FALLBACK_IMAGE_HEIGHT));
                     let filename = std::path::Path::new(path_str)
                         .file_name()
                         .unwrap_or_default()
@@ -2397,6 +2501,15 @@ async fn download_workflow_chapter(
             Err(e) => {
                 log::warn!("Tải chap {cur_ch_num} thất bại từ {current_url}: {e}");
                 last_error_msg = Some(e.to_string());
+                // Một chap lỗi không được giết cả loạt: nhảy sang chap kế tiếp nếu suy ra được URL
+                if cur_ch_num < total_chapters_to_download {
+                    if let Some(next) = crate::image_workflow::increment_chapter_url(&current_url) {
+                        log::warn!("Bỏ qua chap lỗi, thử tải tiếp: {}", next);
+                        current_url = next;
+                        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                        continue;
+                    }
+                }
                 break;
             }
         }
@@ -2586,7 +2699,11 @@ async fn load_workflow_from_dir(
     };
 
     let count = downloaded_files.len();
-    let has_clean_marker = std::path::Path::new(&source_dir).join(".watermarks_cleaned").exists();
+    let source_path = std::path::Path::new(&source_dir);
+    let has_clean_marker = watermark_manifest_is_cached(source_path, &downloaded_files);
+    if !has_clean_marker {
+        let _ = std::fs::remove_file(source_path.join(WATERMARK_MARKER));
+    }
     let updated = state.image_service.update_session(&id, |s| {
         s.status = "downloaded".to_string();
         s.source_dir = Some(source_dir.clone());

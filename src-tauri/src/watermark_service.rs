@@ -32,6 +32,8 @@ struct OcrImageResult {
     path: String,
     #[serde(default)]
     words: Vec<OcrWord>,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -112,15 +114,16 @@ impl WatermarkService {
         let mut results = Vec::with_capacity(recognized.len());
         for image_result in recognized {
             let path = PathBuf::from(image_result.path);
-            let image = match image::open(&path) {
-                Ok(img) => img,
-                Err(e) => {
-                    log::warn!("Cannot inspect OCR candidate background {:?}: {}", path, e);
-                    continue;
-                }
-            };
+            if let Some(error) = image_result.error {
+                anyhow::bail!("OCR lỗi trên ảnh {:?}: {error}", path);
+            }
+            let image = image::open(&path)
+                .map_err(|e| anyhow::anyhow!("Không mở được ảnh OCR {:?}: {e}", path))?;
             let boxes = Self::ad_text_line_boxes(&image, image_result.words);
             results.push((path, boxes));
+        }
+        if results.len() != paths.len() {
+            anyhow::bail!("OCR trả {} kết quả cho {} ảnh", results.len(), paths.len());
         }
         Ok(results)
     }
@@ -161,14 +164,30 @@ impl WatermarkService {
             );
         }
         let results: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)?;
+        let mut failed = Vec::new();
+        if results.len() != images.len() {
+            anyhow::bail!(
+                "Inpaint worker trả {} kết quả cho {} ảnh",
+                results.len(),
+                images.len()
+            );
+        }
         for result in results {
             if result.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                let error = result
+                    .get("error")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("unknown inpaint error");
                 log::warn!(
                     "OCR inpaint skipped for {:?}: {}",
                     result.get("path"),
-                    result.get("error").unwrap_or(&serde_json::Value::Null)
+                    error
                 );
+                failed.push(format!("{:?}: {error}", result.get("path")));
             }
+        }
+        if !failed.is_empty() {
+            anyhow::bail!("Inpaint thất bại trên {} ảnh: {}", failed.len(), failed.join("; "));
         }
         Ok(())
     }
@@ -243,6 +262,9 @@ impl WatermarkService {
             raw_y1: u32,
             is_strong: bool,
             is_ad: bool,
+            /// Banner "trần": dải nền hai bên hộp chữ là màu phẳng không kết cấu
+            /// (trắng/đen/glow mờ) — khác hẳn bóng thoại luôn có viền/họa tiết bao quanh.
+            bare_banner: bool,
         }
 
         let mut candidates = Vec::new();
@@ -283,6 +305,12 @@ impl WatermarkService {
 
             let is_strong = Self::is_strong_ad_or_anti_reup(&text) || Self::is_explicit_url_or_brand(&text);
             let is_ad = is_strong || Self::is_clear_ad_or_credit_text(&text);
+            let bare_banner = Self::side_band_featureless(image, raw_x0, raw_y0, raw_x1, raw_y1);
+            if std::env::var("MK_WATERMARK_DEBUG").is_ok() {
+                eprintln!(
+                    "[wm-debug] line ({raw_x0},{raw_y0})-({raw_x1},{raw_y1}) bare={bare_banner} strong={is_strong} ad={is_ad} text={text:?}"
+                );
+            }
             candidates.push(LineCandidate {
                 raw_x0,
                 raw_y0,
@@ -290,22 +318,30 @@ impl WatermarkService {
                 raw_y1,
                 is_strong,
                 is_ad,
+                bare_banner,
             });
         }
 
-        // Lan truyền ad block: Các dòng nằm kề sát (khoảng cách dọc <= 55px, chồng lấn ngang) với 1 dòng strong ad
+        // Lan truyền ad block: dòng giống banner trần (nền phẳng 2 bên) tuyển luôn cả dòng strong;
+        // nhờ thế các dòng chữ OCR lỗi từ trong cùng banner (thông báo về chapter…) cũng bị gộp theo.
         let n = candidates.len();
-        let mut in_strong_block = vec![false; n];
+        let mut in_ad_block = vec![false; n];
         for i in 0..n {
-            if candidates[i].is_strong {
-                in_strong_block[i] = true;
+            if candidates[i].is_strong
+                || (candidates[i].is_ad && candidates[i].bare_banner)
+            {
+                in_ad_block[i] = true;
             }
         }
         for _ in 0..2 {
             for i in 0..n {
-                if in_strong_block[i] {
+                if in_ad_block[i] {
                     for j in 0..n {
-                        if !in_strong_block[j] && candidates[j].is_ad {
+                        // Nhận cả dòng KHÔNG khớp từ khóa (chữ OCR lỗi kiểu "THÔNG BÁO VÊ
+                        // CHAPTER") miễn là nó cũng là banner trần và kề sát dòng seed.
+                        if !in_ad_block[j]
+                            && (candidates[j].is_ad || candidates[j].bare_banner)
+                        {
                             let y_gap = if candidates[j].raw_y0 >= candidates[i].raw_y1 {
                                 candidates[j].raw_y0 - candidates[i].raw_y1
                             } else if candidates[i].raw_y0 >= candidates[j].raw_y1 {
@@ -316,7 +352,7 @@ impl WatermarkService {
                             let x_overlap = candidates[i].raw_x1.min(candidates[j].raw_x1)
                                 .saturating_sub(candidates[i].raw_x0.max(candidates[j].raw_x0));
                             if y_gap <= 55 && x_overlap >= 30 {
-                                in_strong_block[j] = true;
+                                in_ad_block[j] = true;
                             }
                         }
                     }
@@ -326,20 +362,24 @@ impl WatermarkService {
 
         let mut result = Vec::new();
         for (i, c) in candidates.into_iter().enumerate() {
-            if !c.is_ad && !in_strong_block[i] {
+            if !c.is_ad && !in_ad_block[i] {
                 continue;
             }
 
-            // Tầng 1: Vị trí - Dòng strong ad hoặc nằm trong banner strong ad được xóa ở bất kỳ vị trí nào.
+            // Tầng 1: Vị trí - Dòng strong ad hoặc nằm trong banner ad được xóa ở bất kỳ vị trí nào.
             // Các dòng quảng cáo/tuyển dụng chung chỉ xóa ở vùng biên (12% đầu hoặc 12% cuối ảnh).
             let is_edge = c.raw_y0 < (height * 12 / 100) || c.raw_y1 > (height * 88 / 100);
-            if !is_edge && !c.is_strong && !in_strong_block[i] {
+            if !is_edge && !c.is_strong && !in_ad_block[i] {
                 continue;
             }
 
-            // Tầng 3: Speech bubble guard - Không xóa nếu là bóng thoại
+            // Tầng 3: Speech bubble guard - chỉ giữ khi THẬT SỰ là bóng thoại:
+            // banner chữ đỏ, hoặc banner trần trên nền phẳng (trắng/đen/glow) đều không được bảo vệ.
             if Self::looks_like_speech_bubble(image, c.raw_x0, c.raw_y0, c.raw_x1, c.raw_y1) {
-                continue;
+                let is_red_ad_text = Self::has_red_ad_text(image, c.raw_x0, c.raw_y0, c.raw_x1, c.raw_y1);
+                if !is_red_ad_text && !c.bare_banner {
+                    continue;
+                }
             }
 
             // Tầng 4: Mở rộng nhẹ box bao trọn nét viền chữ
@@ -475,6 +515,10 @@ impl WatermarkService {
             "dang tai",
             "cap nhat tai",
             "theo doi tai",
+            "chap moi nhat",
+            "don xem chap",
+            "truyen moi",
+            "trans team",
         ];
 
         // Ngoại lệ: "nhóm dịch chuyển" là kỹ năng/hành động trong truyện, không phải nhóm dịch truyện
@@ -570,6 +614,83 @@ impl WatermarkService {
             }
         }
         edits + u8::from(i < aa.len() || j < bb.len()) <= 1
+    }
+
+    /// true khi hai dải nền dọc hai bên hộp chữ gần như phẳng (trắng/đen/glow mờ,
+    /// hầu như không có hàng nào chứa cạnh sáng-tối mạnh): banner chữ trần trên trang.
+    /// Bóng thoại luôn có viền cong/họa tiết cắt qua dải biên → trả false (được bảo vệ).
+    /// Dùng để miễn bubble-guard cho banner trên nền trắng mà vẫn bảo vệ thoại trong bóng có viền.
+    fn side_band_featureless(image: &DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+        let (w, h) = image.dimensions();
+        if x1 <= x0 || y1 <= y0 || w == 0 || h == 0 {
+            return true;
+        }
+        let text_h = y1.saturating_sub(y0).max(1);
+        let pad_x = (text_h * 2).max(18);
+        let pad_y = (text_h / 2).max(8);
+        let rx0 = x0.saturating_sub(pad_x);
+        let ry0 = y0.saturating_sub(pad_y).max(1);
+        let rx1 = (x1 + pad_x).min(w.saturating_sub(1));
+        let ry1 = (y1 + pad_y).min(h.saturating_sub(1));
+        if rx1 <= rx0 || ry1 <= ry0 {
+            return true;
+        }
+        let inset = (text_h / 4).max(4);
+        let ix0 = x0.saturating_sub(inset).min(rx1);
+        let ix1 = (x1 + inset).min(rx1).max(ix0);
+
+        let luminance = |p: &Rgba<u8>| -> u32 {
+            (77 * p[0] as u32 + 150 * p[1] as u32 + 29 * p[2] as u32) >> 8
+        };
+
+        let total_rows = (ry1 - ry0) as usize;
+        let mut rows_with_edge = 0usize;
+        for y in ry0..ry1 {
+            let mut row_has_edge = false;
+            for (band_x0, band_x1) in [(rx0, ix0), (ix1, rx1)] {
+                if band_x1 <= band_x0 {
+                    continue;
+                }
+                for x in band_x0..band_x1 {
+                    let lum = luminance(&image.get_pixel(x, y));
+                    let right = luminance(&image.get_pixel((x + 1).min(w - 1), y));
+                    if lum.abs_diff(right) >= 35 {
+                        row_has_edge = true;
+                        break;
+                    }
+                }
+                if row_has_edge {
+                    break;
+                }
+            }
+            if row_has_edge {
+                rows_with_edge += 1;
+            }
+        }
+        // Viền bóng thoại luôn cắt qua dải biên ở phần lớn số hàng (chord của vòng tròn/ellipse);
+        // nhiễu JPEG quanh chữ chỉ đánh dấu vài hàng lẻ tẻ. Ngưỡng 30% an toàn cho cả hai.
+        rows_with_edge * 100 < total_rows * 30
+    }
+
+    fn has_red_ad_text(image: &DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+        if x1 <= x0 || y1 <= y0 {
+            return false;
+        }
+        let mut red = 0usize;
+        let mut total = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = image.get_pixel(x, y);
+                let r = p[0] as i16;
+                let g = p[1] as i16;
+                let b = p[2] as i16;
+                if r >= 145 && r - g >= 65 && r - b >= 65 {
+                    red += 1;
+                }
+                total += 1;
+            }
+        }
+        total > 0 && red * 100 / total >= 8
     }
 
     fn looks_like_speech_bubble(image: &DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
@@ -682,20 +803,17 @@ impl WatermarkService {
 
         let outcomes: Vec<Result<usize, String>> = stream.buffer_unordered(2).collect().await;
         let failures: Vec<&String> = outcomes.iter().filter_map(|outcome| outcome.as_ref().err()).collect();
-        let succeeded = outcomes.len().saturating_sub(failures.len());
-        if succeeded == 0 && !outcomes.is_empty() {
+        if !failures.is_empty() {
             let detail = failures
                 .last()
                 .map(|e| e.as_str())
                 .unwrap_or("không rõ lỗi");
             return Err(anyhow!(
-                "Không thể quét/xóa watermark: OCR offline không chạy được trên toàn bộ {} lô ảnh ({}). Kiểm tra mk-ocr-worker rồi thử lại.",
+                "Quét watermark chưa hoàn tất: {}/{} lô thất bại ({}). Không ghi cache; thử lại để quét toàn bộ bộ ảnh.",
+                failures.len(),
                 outcomes.len(),
                 detail
             ));
-        }
-        for failure in &failures {
-            log::warn!("Watermark batch thất bại một phần: {}", failure);
         }
         Ok(cleaned_boxes_counter.load(AtomicOrdering::SeqCst))
     }
@@ -1335,6 +1453,117 @@ mod safety_tests {
     }
 
     #[test]
+    fn stacked_banner_on_white_page_is_removed_end_to_end() {
+        // Mô phỏng trang 0001.jpg (900x926): banner đen nền trắng 4 dòng + dòng URL,
+        // tất cả phải được chọn dù bubble-guard ăn điểm trắng.
+        let mut image = DynamicImage::new_rgb8(900, 926);
+        for y in 0..926 {
+            for x in 0..900 {
+                image.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let words = vec![
+            ocr_word("MỜI NGƯỜI THEO DÕI FANPAGE CỦA", 29.0, 70.0, 875.0, 134.0),
+            ocr_word("NHÓM ĐỂ NHẬN THÔNG BÁO VỀ CHAPTER,", 29.0, 136.0, 875.0, 211.0),
+            ocr_word("LỊCH RA MẮT, THÔNG TIN VỀ BỘ TRUYỆN", 45.0, 200.0, 861.0, 280.0),
+            ocr_word("MÌNH ĐANG THEO DÕI NHÉ!", 177.0, 281.0, 729.0, 341.0),
+            ocr_word("https://www.facebook.com/mongtiengioi.transteam", 26.0, 405.0, 882.0, 463.0),
+        ];
+        let boxes = WatermarkService::ad_text_line_boxes(&image, words);
+        assert!(boxes.len() >= 5, "cả 5 dòng banner phải được chọn: {boxes:?}");
+    }
+
+    #[test]
+    fn mid_page_red_banner_without_strong_keyword_is_removed() {
+        // Mô phỏng 0005.jpg: "ĐÓN XEM CHAP MỚI NHẤT TẠI: KÊNH ▶ MỘNG TIÊN GIỚI"
+        // chữ đỏ viền đậm, nằm giữa trang, nền trắng.
+        let mut image = DynamicImage::new_rgb8(900, 2465);
+        for y in 0..2465 {
+            for x in 0..900 {
+                image.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let words = vec![
+            ocr_word("ĐÓN XEM CHAP MỚI NHẤT TẠI:", 114.0, 426.0, 821.0, 518.0),
+            ocr_word("KÊNH MÔNG TIÊN GIÓI", 138.0, 508.0, 801.0, 599.0),
+        ];
+        let boxes = WatermarkService::ad_text_line_boxes(&image, words);
+        assert_eq!(boxes.len(), 2, "cả 2 dòng banner đỏ giữa trang phải được chọn: {boxes:?}");
+    }
+
+    #[test]
+    fn dialogue_below_banner_is_not_dragged_into_ad_block() {
+        // Bong bóng thoại ngay dưới banner (0005.jpg, "CÓ THỂ A NGỪU CẠ...")
+        // không được dính vào block banner vì khe dọc từ 599 -> 729 là 130px > 55px.
+        let mut image = DynamicImage::new_rgb8(900, 2465);
+        for y in 0..2465 {
+            for x in 0..900 {
+                image.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let words = vec![
+            ocr_word("ĐÓN XEM CHAP MỚI NHẤT TẠI:", 114.0, 426.0, 821.0, 518.0),
+            ocr_word("KÊNH MÔNG TIÊN GIÓI", 138.0, 508.0, 801.0, 599.0),
+            ocr_word("CÓ THÊ A NGUU CA", 155.0, 729.0, 493.0, 801.0),
+        ];
+        let boxes = WatermarkService::ad_text_line_boxes(&image, words);
+        assert_eq!(boxes.len(), 2, "bong bóng thoại đường dưới không bị kéo vào banner: {boxes:?}");
+        // Đảm bảo dòng thoại (y≈729/2465 ≈ 296/1000) không nằm trong box nào
+        for b in &boxes {
+            let y_min = b[0] * 2465 / 1000;
+            let y_max = b[2] * 2465 / 1000;
+            assert!(
+                y_max < 700,
+                "box {b:?} phủ xuống vùng thoại (y {y_min}..{y_max})"
+            );
+        }
+    }
+
+    fn ocr_word(text: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> super::OcrWord {
+        super::OcrWord {
+            polygon: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+            text: text.into(),
+            confidence: 0.97,
+        }
+    }
+
+    #[test]
+    fn red_ad_banner_on_white_panel_is_not_rejected_as_speech_bubble() {
+        let mut image = DynamicImage::new_rgb8(756, 1700);
+        for y in 0..1700 {
+            for x in 0..756 {
+                image.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        // Simulate the OCR box for red banner line "GIÓI DÊ UNG HÔ NHÓM".
+        for y in 1336..1389 {
+            for x in 75..428 {
+                image.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        for y in 1345..1380 {
+            for x in 100..405 {
+                image.put_pixel(x, y, Rgba([220, 20, 20, 255]));
+            }
+        }
+
+        assert!(WatermarkService::looks_like_speech_bubble(&image, 75, 1336, 428, 1389));
+        assert!(WatermarkService::has_red_ad_text(&image, 75, 1336, 428, 1389));
+    }
+
+    #[test]
+    fn debug_real_page_classification() {
+        let Ok(sample) = std::env::var("MK_OCR_DEBUG_IMAGE") else {
+            return;
+        };
+        let result = WatermarkService::detect_ad_text_with_ocr(&[PathBuf::from(sample)])
+            .expect("ocr worker ok");
+        for (path, boxes) in &result {
+            eprintln!("=== {path:?} -> {boxes:?}");
+        }
+    }
+
+    #[test]
     fn ad_text_filter_matches_domains_and_translator_invites() {
         assert!(WatermarkService::is_clear_ad_or_credit_text("UTOON.NET"));
         assert!(WatermarkService::is_clear_ad_or_credit_text("RESET-SCAN"));
@@ -1344,6 +1573,9 @@ mod safety_tests {
         ));
         assert!(WatermarkService::is_clear_ad_or_credit_text(
             "Dịch bởi Nhóm ABC"
+        ));
+        assert!(WatermarkService::is_clear_ad_or_credit_text(
+            "GIÓI DÊ UNG HÔ NHÓM"
         ));
         assert!(WatermarkService::is_clear_ad_or_credit_text(
             "TRUYÊN DUOC DÄNG TAI DÔC"
@@ -1370,6 +1602,20 @@ mod safety_tests {
         assert!(!WatermarkService::is_clear_ad_or_credit_text(
             "Hahaha wwwww thật buồn cười"
         ));
+    }
+
+    #[test]
+    fn bundled_ocr_detects_red_translation_ad_sample_when_configured() {
+        let Ok(sample) = std::env::var("MK_OCR_AD_SMOKE_IMAGE") else {
+            return;
+        };
+        let result = WatermarkService::detect_ad_text_with_ocr(&[PathBuf::from(sample)])
+            .expect("bundled OCR worker should return valid UTF-8 JSON");
+        let boxes = result.first().map(|(_, boxes)| boxes).cloned().unwrap_or_default();
+        assert!(
+            boxes.iter().any(|b| b[0] > 100 && b[0] < 900),
+            "expected mid-page translation ad to be selected: {boxes:?}"
+        );
     }
 
     #[test]

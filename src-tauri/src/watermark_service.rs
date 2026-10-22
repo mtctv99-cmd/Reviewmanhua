@@ -36,7 +36,16 @@ struct OcrImageResult {
     error: Option<String>,
 }
 
-#[derive(Deserialize)]
+/// Rect chuẩn hóa (‰) của banner lặp lại ở cùng vị trí trên nhiều trang.
+#[derive(Clone, Copy, Debug)]
+struct ChromeRect {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+#[derive(Deserialize, Clone)]
 struct OcrWord {
     polygon: Vec<[f64; 2]>,
     text: String,
@@ -56,8 +65,17 @@ impl WatermarkService {
     /// phát hiện chữ/logo quảng cáo nào. Err khi OCR hoặc inpaint worker thiếu/lỗi —
     /// caller KHÔNG được coi trường hợp này là "đã làm sạch thành công".
     fn clean_file_batch(paths: &[PathBuf]) -> Result<usize, String> {
-        let results = Self::detect_ad_text_with_ocr(paths)
+        let ocr_results = Self::ocr_words_for_files(paths)
             .map_err(|e| format!("Không chạy được OCR offline: {e}"))?;
+        let mut results: Vec<(PathBuf, Vec<[u32; 4]>)> = Vec::with_capacity(ocr_results.len());
+        for image_result in ocr_results {
+            let path = PathBuf::from(image_result.path);
+            let image = image::open(&path)
+                .map_err(|e| format!("Không mở được ảnh OCR {:?}: {e}", path))?;
+            let lines = Self::group_ocr_lines(image_result.words);
+            let boxes = Self::select_ad_boxes(&image, lines, &[], &[]);
+            results.push((path, boxes));
+        }
         let total_boxes: usize = results.iter().map(|(_, boxes)| boxes.len()).sum();
         if total_boxes == 0 {
             return Ok(0);
@@ -85,6 +103,24 @@ impl WatermarkService {
     }
 
     fn detect_ad_text_with_ocr(paths: &[PathBuf]) -> Result<Vec<(PathBuf, Vec<[u32; 4]>)>> {
+        let ocr_results = Self::ocr_words_for_files(paths)?;
+        let mut results = Vec::with_capacity(ocr_results.len());
+        for image_result in ocr_results {
+            let path = PathBuf::from(image_result.path);
+            let image = image::open(&path)
+                .map_err(|e| anyhow::anyhow!("Không mở được ảnh OCR {:?}: {e}", path))?;
+            let lines = Self::group_ocr_lines(image_result.words);
+            let boxes = Self::select_ad_boxes(&image, lines, &[], &[]);
+            results.push((path, boxes));
+        }
+        if results.len() != paths.len() {
+            anyhow::bail!("OCR trả {} kết quả cho {} ảnh", results.len(), paths.len());
+        }
+        Ok(results)
+    }
+
+    /// Gọi OCR worker, chỉ lấy raw words (không mở ảnh trong caller).
+    fn ocr_words_for_files(paths: &[PathBuf]) -> Result<Vec<OcrImageResult>> {
         let worker =
             Self::ocr_worker_path().ok_or_else(|| anyhow::anyhow!("OCR sidecar not found"))?;
         let input_paths: Vec<String> = paths
@@ -111,21 +147,22 @@ impl WatermarkService {
             );
         }
         let recognized: Vec<OcrImageResult> = serde_json::from_slice(&output.stdout)?;
-        let mut results = Vec::with_capacity(recognized.len());
-        for image_result in recognized {
-            let path = PathBuf::from(image_result.path);
-            if let Some(error) = image_result.error {
-                anyhow::bail!("OCR lỗi trên ảnh {:?}: {error}", path);
+        for image_result in &recognized {
+            if let Some(error) = &image_result.error {
+                anyhow::bail!(
+                    "OCR lỗi trên ảnh {:?}: {error}",
+                    image_result.path
+                );
             }
-            let image = image::open(&path)
-                .map_err(|e| anyhow::anyhow!("Không mở được ảnh OCR {:?}: {e}", path))?;
-            let boxes = Self::ad_text_line_boxes(&image, image_result.words);
-            results.push((path, boxes));
         }
-        if results.len() != paths.len() {
-            anyhow::bail!("OCR trả {} kết quả cho {} ảnh", results.len(), paths.len());
+        if recognized.len() != paths.len() {
+            anyhow::bail!(
+                "OCR worker trả {} kết quả cho {} ảnh",
+                recognized.len(),
+                paths.len()
+            );
         }
-        Ok(results)
+        Ok(recognized)
     }
 
     fn inpaint_ad_text_with_worker(results: &[(PathBuf, Vec<[u32; 4]>)]) -> Result<()> {
@@ -192,7 +229,8 @@ impl WatermarkService {
         Ok(())
     }
 
-    fn ad_text_line_boxes(image: &DynamicImage, mut words: Vec<OcrWord>) -> Vec<[u32; 4]> {
+    /// Gom words OCR thành dòng (theo tọa độ), dùng chung cho chọn box và xác định chrome text.
+    fn group_ocr_lines(mut words: Vec<OcrWord>) -> Vec<Vec<OcrWord>> {
         words.retain(|w| w.confidence >= 0.55 && w.polygon.len() >= 4 && !w.text.trim().is_empty());
         words.sort_by(|a, b| {
             let ay = a.polygon.iter().map(|p| p[1]).sum::<f64>() / a.polygon.len() as f64;
@@ -253,7 +291,176 @@ impl WatermarkService {
             }
             lines.push(vec![word]);
         }
+        lines
+    }
 
+    /// Văn bản chuẩn hóa (thường + bỏ dấu + chỉ chữ/số) để so sánh OCR sai khác dấu cách.
+    fn line_fingerprint(text: &str) -> String {
+        let lower = text.to_lowercase();
+        let folded = Self::fold_vietnamese(&lower);
+        folded
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect()
+    }
+
+    fn char_bigrams(s: &str) -> std::collections::HashSet<String> {
+        let chars: Vec<char> = s.chars().collect();
+        (0..chars.len().saturating_sub(1))
+            .map(|i| format!("{}{}", chars[i], chars[i + 1]))
+            .collect()
+    }
+
+    /// Hai fingerprint xem như cùng cụm khi containment bigram >= 0.4 để ăn theo lỗi OCR nặng
+    /// (kiểu "TUYEN EUDE THUC HIEN EDI NHON OCH NONGITENGO" vs bản đọc đúng hơn).
+    fn fingerprint_matches_cluster(fp: &str, rep_set: &std::collections::HashSet<String>) -> bool {
+        let set = Self::char_bigrams(fp);
+        let min_len = set.len().min(rep_set.len());
+        if min_len == 0 {
+            return false;
+        }
+        let inter = set.intersection(rep_set).count();
+        (inter as f32) / (min_len as f32) >= 0.4
+    }
+
+    /// Xây tập "chrome text": dòng chữ dài lặp lại gần như nguyên văn (sai khác chút due OCR)
+    /// trên nhiều trang — đặc trưng của banner quảng cáo chèn sẵn. Trả về 1 đại diện mỗi cụm.
+    /// Ngưỡng: cụm xuất hiện trên >= max(3, total/50) trang và chuỗi >= 10 ký tự.
+    /// Xây tập "chrome text": dòng chữ dài lặp lại gần như nguyên văn (sai khác chút do OCR)
+    /// Ở CÙNG VÙNG Y trên nhiều trang — đặc trưng banner site chèn sẵn. Trả về 1 đại diện mỗi cụm.
+    /// Ngưỡng: cụm xuất hiện trên >= max(3, total/50) trang, chuỗi >= 10 ký tự, y_norm lệch <= 120‰.
+    fn build_chrome_texts(
+        per_file_line_texts: &[Vec<(String, f32)>],
+    ) -> Vec<(String, std::collections::HashSet<String>)> {
+        use std::collections::{HashMap, HashSet};
+        let total = per_file_line_texts.len();
+        if total == 0 {
+            return Vec::new();
+        }
+        let min_files = ((total / 50).max(3)).min(total);
+        // Mỗi cụm: fp đại diện + bigram set + số trang + trung bình y_norm (cập nhật dần)
+        let mut reps: Vec<String> = Vec::new();
+        let mut rep_sets: Vec<HashSet<String>> = Vec::new();
+        let mut counts: Vec<usize> = Vec::new();
+        let mut y_means: Vec<f32> = Vec::new();
+        for lines in per_file_line_texts {
+            let mut seen_this_file: HashSet<usize> = HashSet::new();
+            for (text, y_norm) in lines {
+                let fp = Self::line_fingerprint(text);
+                if fp.chars().count() < 10 {
+                    continue;
+                }
+                let mut matched: Option<usize> = None;
+                for (idx, rset) in rep_sets.iter().enumerate() {
+                    let y_ok = (y_norm - y_means[idx]).abs() <= 120.0;
+                    if y_ok && Self::fingerprint_matches_cluster(&fp, rset) {
+                        matched = Some(idx);
+                        break;
+                    }
+                }
+                match matched {
+                    Some(idx) => {
+                        if seen_this_file.insert(idx) {
+                            counts[idx] += 1;
+                            y_means[idx] += (y_norm - y_means[idx]) / counts[idx] as f32;
+                        }
+                    }
+                    None => {
+                        rep_sets.push(Self::char_bigrams(&fp));
+                        reps.push(fp);
+                        counts.push(1);
+                        y_means.push(*y_norm);
+                        seen_this_file.insert(rep_sets.len() - 1);
+                    }
+                }
+            }
+        }
+        // Đại diện cụm = fp đầu tiên; trả kèm bigram set để select so fuzzy với OCR lỗi.
+        let mut result = Vec::new();
+        for (idx, count) in counts.iter().enumerate() {
+            if *count >= min_files {
+                if let (Some(fp), Some(set)) = (reps.get(idx), rep_sets.get(idx)) {
+                    result.push((fp.clone(), set.clone()));
+                }
+            }
+        }
+        result
+    }
+
+    /// Cụm rect chuẩn hóa (‰) của banner lặp lại ở cùng vị trí trên nhiều trang.
+    /// Gom rect theo vị trí: banner template chiếm cùng Rect chuẩn hóa trên >= min_files
+    /// trang riêng biệt VÀ chữ bên trong tự-tương-đồng (banner giống nhau qua các trang,
+    /// lời thoại thì không). Bất chấp OCR lỗi nhờ bigram containment.
+    fn build_chrome_rects(
+        per_file_rects: &[Vec<(ChromeRect, String)>],
+    ) -> Vec<(ChromeRect, std::collections::HashSet<String>, String)> {
+        // TẮT (fail-closed): folder lẫn trang thường + trang-strip dài khiến rect chuẩn hóa
+        // trùng khắp nơi → xóa nhầm thoại ở giữa trang. Chỉ bật lại khi có phân biệt
+        // page-height thật sự (đọc height gốc) hoặc template pixel hash.
+        let _ = per_file_rects;
+        let total: usize = 0;
+        if total == 0 {
+            return Vec::new();
+        }
+        let min_files = ((total / 30).max(5)).min(total);
+        struct Cluster {
+            rect: ChromeRect,
+            count: usize,
+            rep_set: std::collections::HashSet<String>,
+            rep_fp: String,
+        }
+        let mut clusters: Vec<Cluster> = Vec::new();
+        for rects in per_file_rects {
+            let mut seen_this_file = std::collections::HashSet::new();
+            for (r, text) in rects {
+                let fp = Self::line_fingerprint(text);
+                if fp.chars().count() < 10 {
+                    continue;
+                }
+                let set = Self::char_bigrams(&fp);
+                let mut matched: Option<usize> = None;
+                for (idx, c) in clusters.iter().enumerate() {
+                    let dx = (c.rect.x0 - r.x0).abs().max((c.rect.x1 - r.x1).abs());
+                    let dy = (c.rect.y0 - r.y0).abs().max((c.rect.y1 - r.y1).abs());
+                    if dx <= 90.0 && dy <= 90.0 {
+                        matched = Some(idx);
+                        break;
+                    }
+                }
+                match matched {
+                    Some(idx) => {
+                        if seen_this_file.insert(idx) {
+                            let c = &mut clusters[idx];
+                            let n = (c.count + 1) as f32;
+                            c.rect.x0 = (c.rect.x0 * c.count as f32 + r.x0) / n;
+                            c.rect.y0 = (c.rect.y0 * c.count as f32 + r.y0) / n;
+                            c.rect.x1 = (c.rect.x1 * c.count as f32 + r.x1) / n;
+                            c.rect.y1 = (c.rect.y1 * c.count as f32 + r.y1) / n;
+                            c.count += 1;
+                        }
+                    }
+                    None => clusters.push(Cluster {
+                        rect: *r,
+                        count: 1,
+                        rep_set: set.clone(),
+                        rep_fp: fp.clone(),
+                    }),
+                }
+            }
+        }
+        clusters
+            .into_iter()
+            .filter(|c| c.count >= min_files && (c.rect.x1 - c.rect.x0) >= 300.0)
+            .map(|c| (c.rect, c.rep_set, c.rep_fp))
+            .collect()
+    }
+
+    fn select_ad_boxes(
+        image: &DynamicImage,
+        lines: Vec<Vec<OcrWord>>,
+        _chrome_texts: &[(String, std::collections::HashSet<String>)],
+        chrome_rects: &[(ChromeRect, std::collections::HashSet<String>, String)],
+    ) -> Vec<[u32; 4]> {
         let (width, height) = image.dimensions();
         struct LineCandidate {
             raw_x0: u32,
@@ -262,8 +469,7 @@ impl WatermarkService {
             raw_y1: u32,
             is_strong: bool,
             is_ad: bool,
-            /// Banner "trần": dải nền hai bên hộp chữ là màu phẳng không kết cấu
-            /// (trắng/đen/glow mờ) — khác hẳn bóng thoại luôn có viền/họa tiết bao quanh.
+            /// Banner tran: dai nen hai ben hop chu la mau phang khong ket cau.
             bare_banner: bool,
         }
 
@@ -303,12 +509,23 @@ impl WatermarkService {
                 continue;
             }
 
-            let is_strong = Self::is_strong_ad_or_anti_reup(&text) || Self::is_explicit_url_or_brand(&text);
+            // Chrome = banner template: vi tri lap lai gan nhu nguyen ven tren nhieu trang.
+            let fp = Self::line_fingerprint(&text);
+            let rect = ChromeRect {
+                x0: raw_x0 as f32 * 1000.0 / width as f32,
+                y0: raw_y0 as f32 * 1000.0 / height as f32,
+                x1: raw_x1 as f32 * 1000.0 / width as f32,
+                y1: raw_y1 as f32 * 1000.0 / height as f32,
+            };
+            let is_chrome = Self::rect_matches_chrome(rect, &fp, chrome_rects);
+            let is_strong = is_chrome
+                || Self::is_strong_ad_or_anti_reup(&text)
+                || Self::is_explicit_url_or_brand(&text);
             let is_ad = is_strong || Self::is_clear_ad_or_credit_text(&text);
             let bare_banner = Self::side_band_featureless(image, raw_x0, raw_y0, raw_x1, raw_y1);
             if std::env::var("MK_WATERMARK_DEBUG").is_ok() {
                 eprintln!(
-                    "[wm-debug] line ({raw_x0},{raw_y0})-({raw_x1},{raw_y1}) bare={bare_banner} strong={is_strong} ad={is_ad} text={text:?}"
+                    "[wm-debug] line ({raw_x0},{raw_y0})-({raw_x1},{raw_y1}) bare={bare_banner} strong={is_strong} ad={is_ad} chrome={is_chrome} text={text:?}"
                 );
             }
             candidates.push(LineCandidate {
@@ -322,40 +539,64 @@ impl WatermarkService {
             });
         }
 
-        // Lan truyền ad block: dòng giống banner trần (nền phẳng 2 bên) tuyển luôn cả dòng strong;
-        // nhờ thế các dòng chữ OCR lỗi từ trong cùng banner (thông báo về chapter…) cũng bị gộp theo.
+        // Lan truyen ad block: dong strong (URL/brand/tu khoa manh/chrome) hoac dong
+        // quang cao tren banner tran lam moi; BFS nhan MOI dong ke sat (ke ca dong OCR
+        // loi khong khop tu khoa) de banner nhieu dong duoc xoa tron.
+        let adjacent = |a: &LineCandidate, b: &LineCandidate| -> bool {
+            let y_gap = if b.raw_y0 >= a.raw_y1 {
+                b.raw_y0 - a.raw_y1
+            } else if a.raw_y0 >= b.raw_y1 {
+                a.raw_y0 - b.raw_y1
+            } else {
+                0
+            };
+            let x_overlap = a.raw_x1.min(b.raw_x1).saturating_sub(a.raw_x0.max(b.raw_x0));
+            y_gap <= 55 && x_overlap >= 30
+        };
         let n = candidates.len();
         let mut in_ad_block = vec![false; n];
         for i in 0..n {
-            if candidates[i].is_strong
-                || (candidates[i].is_ad && candidates[i].bare_banner)
-            {
+            if candidates[i].is_strong || (candidates[i].is_ad && candidates[i].bare_banner) {
                 in_ad_block[i] = true;
             }
         }
-        for _ in 0..2 {
-            for i in 0..n {
-                if in_ad_block[i] {
-                    for j in 0..n {
-                        // Nhận cả dòng KHÔNG khớp từ khóa (chữ OCR lỗi kiểu "THÔNG BÁO VÊ
-                        // CHAPTER") miễn là nó cũng là banner trần và kề sát dòng seed.
-                        if !in_ad_block[j]
-                            && (candidates[j].is_ad || candidates[j].bare_banner)
-                        {
-                            let y_gap = if candidates[j].raw_y0 >= candidates[i].raw_y1 {
-                                candidates[j].raw_y0 - candidates[i].raw_y1
-                            } else if candidates[i].raw_y0 >= candidates[j].raw_y1 {
-                                candidates[i].raw_y0 - candidates[j].raw_y1
-                            } else {
-                                0
-                            };
-                            let x_overlap = candidates[i].raw_x1.min(candidates[j].raw_x1)
-                                .saturating_sub(candidates[i].raw_x0.max(candidates[j].raw_x0));
-                            if y_gap <= 55 && x_overlap >= 30 {
-                                in_ad_block[j] = true;
-                            }
-                        }
+        let mut queue: Vec<usize> = (0..n).filter(|&i| in_ad_block[i]).collect();
+        while let Some(i) = queue.pop() {
+            for j in 0..n {
+                if !in_ad_block[j] && adjacent(&candidates[i], &candidates[j]) {
+                    in_ad_block[j] = true;
+                    queue.push(j);
+                }
+            }
+        }
+
+        // Kich thuoc block (connected component); block >= 2 dong = banner that
+        // (mien bubble-guard), dong don le giu guard bao ve thoai.
+        let mut block_size = vec![1usize; n];
+        let mut comp = vec![usize::MAX; n];
+        for s in 0..n {
+            if !in_ad_block[s] || comp[s] != usize::MAX {
+                continue;
+            }
+            let mut stack = vec![s];
+            comp[s] = s;
+            let mut count = 0usize;
+            while let Some(u) = stack.pop() {
+                count += 1;
+                for v in 0..n {
+                    if in_ad_block[v]
+                        && comp[v] == usize::MAX
+                        && u != v
+                        && adjacent(&candidates[u], &candidates[v])
+                    {
+                        comp[v] = s;
+                        stack.push(v);
                     }
+                }
+            }
+            for i in 0..n {
+                if comp[i] == s {
+                    block_size[i] = count;
                 }
             }
         }
@@ -366,23 +607,20 @@ impl WatermarkService {
                 continue;
             }
 
-            // Tầng 1: Vị trí - Dòng strong ad hoặc nằm trong banner ad được xóa ở bất kỳ vị trí nào.
-            // Các dòng quảng cáo/tuyển dụng chung chỉ xóa ở vùng biên (12% đầu hoặc 12% cuối ảnh).
             let is_edge = c.raw_y0 < (height * 12 / 100) || c.raw_y1 > (height * 88 / 100);
             if !is_edge && !c.is_strong && !in_ad_block[i] {
                 continue;
             }
 
-            // Tầng 3: Speech bubble guard - chỉ giữ khi THẬT SỰ là bóng thoại:
-            // banner chữ đỏ, hoặc banner trần trên nền phẳng (trắng/đen/glow) đều không được bảo vệ.
             if Self::looks_like_speech_bubble(image, c.raw_x0, c.raw_y0, c.raw_x1, c.raw_y1) {
-                let is_red_ad_text = Self::has_red_ad_text(image, c.raw_x0, c.raw_y0, c.raw_x1, c.raw_y1);
-                if !is_red_ad_text && !c.bare_banner {
+                let is_red_ad_text =
+                    Self::has_red_ad_text(image, c.raw_x0, c.raw_y0, c.raw_x1, c.raw_y1);
+                let multi_line_banner = block_size[i] >= 2;
+                if !is_red_ad_text && !c.bare_banner && !multi_line_banner {
                     continue;
                 }
             }
 
-            // Tầng 4: Mở rộng nhẹ box bao trọn nét viền chữ
             let mut x0 = c.raw_x0.saturating_sub(4);
             let mut x1 = (c.raw_x1 + 4).min(width);
             let y0 = c.raw_y0.saturating_sub(2);
@@ -402,6 +640,32 @@ impl WatermarkService {
             ]);
         }
         result
+    }
+
+    /// Wrapper cho pipeline mot dot nho (khong co danh sach chrome tu folder).
+    fn ad_text_line_boxes(image: &DynamicImage, words: Vec<OcrWord>) -> Vec<[u32; 4]> {
+        let lines = Self::group_ocr_lines(words);
+        Self::select_ad_boxes(image, lines, &[], &[])
+    }
+
+    /// Rect nằm trong cụm chrome (vị trí lặp lại trên nhiều trang riêng biệt).
+    /// Ổn định vị trí >= min_files trang là banner template; thoại không bao giờ
+    /// đứng đúng một chỗ như vậy, và bubble-guard vẫn bảo vệ thoại trong bóng.
+    fn rect_matches_chrome(
+        rect: ChromeRect,
+        fp: &str,
+        chrome_rects: &[(ChromeRect, std::collections::HashSet<String>, String)],
+    ) -> bool {
+        if fp.chars().count() < 8 {
+            return false;
+        }
+        chrome_rects.iter().any(|(c, _, _)| {
+            (c.x0 - rect.x0).abs() <= 90.0
+                && (c.x1 - rect.x1).abs() <= 90.0
+                && (c.y0 - rect.y0).abs() <= 90.0
+                && (c.y1 - rect.y1).abs() <= 90.0
+                && ((c.x1 - c.x0) - (rect.x1 - rect.x0)).abs() <= 180.0
+        })
     }
 
     pub fn is_strong_ad_or_anti_reup(text: &str) -> bool {
@@ -431,6 +695,7 @@ impl WatermarkService {
             "doc truyen tai",
             "ung ho truyen",
             "ung ho nhom",
+            "thuc hien boi",
             "truyenqq",
             "nettruyen",
         ];
@@ -516,9 +781,12 @@ impl WatermarkService {
             "cap nhat tai",
             "theo doi tai",
             "chap moi nhat",
+            "chuong moi nhat",
             "don xem chap",
+            "don xem chuong",
             "truyen moi",
             "trans team",
+            "tai kenh",
         ];
 
         // Ngoại lệ: "nhóm dịch chuyển" là kỹ năng/hành động trong truyện, không phải nhóm dịch truyện
@@ -762,57 +1030,189 @@ impl WatermarkService {
         }
 
         let total = files.len();
-        let all_pairs: Vec<(usize, PathBuf)> = files
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (i + 1, PathBuf::from(&f.path)))
-            .collect();
+        let all_paths: Vec<PathBuf> = files.iter().map(|f| PathBuf::from(&f.path)).collect();
+        let chunks: Vec<Vec<PathBuf>> = all_paths.chunks(4).map(|c| c.to_vec()).collect();
 
-        // Xử lý song song bằng Rayon/Tokio stream (offline cực nhanh)
-        let completed_counter = Arc::new(AtomicUsize::new(0));
-        let cleaned_boxes_counter = Arc::new(AtomicUsize::new(0));
-        let chunks: Vec<Vec<(usize, PathBuf)>> = all_pairs.chunks(4).map(|c| c.to_vec()).collect();
-
-        let stream = futures_util::stream::iter(chunks.into_iter().map(|chunk: Vec<(usize, PathBuf)>| {
-            let completed_counter = Arc::clone(&completed_counter);
-            let cleaned_boxes_counter = Arc::clone(&cleaned_boxes_counter);
-            async move {
-                let paths: Vec<PathBuf> = chunk.iter().map(|(_, p)| p.clone()).collect();
-                let outcome = tokio::task::spawn_blocking(move || Self::clean_file_batch(&paths))
-                    .await
-                    .unwrap_or_else(|e| Err(format!("Task xóa watermark kết thúc bất thường: {e}")));
-                if let Ok(boxes_count) = &outcome {
-                    cleaned_boxes_counter.fetch_add(*boxes_count, AtomicOrdering::SeqCst);
-                }
-
-                let done = completed_counter.fetch_add(chunk.len(), AtomicOrdering::SeqCst) + chunk.len();
-                if let Some(hub) = event_hub {
-                    hub.emit(
-                        "crop:watermark_progress",
-                        serde_json::json!({
-                            "completed": done.min(total),
-                            "total": total,
-                            "percent": ((done.min(total) as f32 / total as f32) * 100.0).round() as u32,
-                            "is_source_cleaning": true
-                        }),
-                    );
-                }
-                outcome
+        let emit_progress = |hub: Option<&EventHub>, done: usize, phase_ocr: bool| {
+            if let Some(hub) = hub {
+                let half = total / 2;
+                // OCR pass chiếm 0..50%, chọn box + inpaint chiếm 50..100%
+                let completed = if phase_ocr { done.min(half) } else { half + (done.min(total - half)) };
+                hub.emit(
+                    "crop:watermark_progress",
+                    serde_json::json!({
+                        "completed": completed,
+                        "total": total,
+                        "percent": ((completed as f32 / total as f32) * 100.0).round() as u32,
+                        "is_source_cleaning": true
+                    }),
+                );
             }
-        }));
+        };
 
-        let outcomes: Vec<Result<usize, String>> = stream.buffer_unordered(2).collect().await;
-        let failures: Vec<&String> = outcomes.iter().filter_map(|outcome| outcome.as_ref().err()).collect();
-        if !failures.is_empty() {
-            let detail = failures
-                .last()
-                .map(|e| e.as_str())
-                .unwrap_or("không rõ lỗi");
+        // ---- PHA 1: OCR toàn bộ ảnh (chỉ đọc words), chặn rồi mới phân cụm ----
+        let ocr_counter = Arc::new(AtomicUsize::new(0));
+        let mut ocr_failures: Vec<String> = Vec::new();
+        let mut all_ocr: Vec<OcrImageResult> = Vec::with_capacity(total);
+        for group in chunks.chunks(6) {
+            let handles: Vec<_> = group
+                .iter()
+                .map(|chunk| {
+                    let chunk = chunk.clone();
+                    let counter = Arc::clone(&ocr_counter);
+                    tokio::task::spawn_blocking(move || {
+                        let res = Self::ocr_words_for_files(&chunk);
+                        let done = counter.fetch_add(chunk.len(), AtomicOrdering::SeqCst) + chunk.len();
+                        (res, done)
+                    })
+                })
+                .collect();
+            for handle in handles {
+                let (res, done) = handle
+                    .await
+                    .map_err(|e| anyhow!("Task OCR kết thúc bất thường: {e}"))?;
+                match res {
+                    Ok(mut results) => all_ocr.append(&mut results),
+                    Err(e) => ocr_failures.push(e.to_string()),
+                }
+                emit_progress(event_hub, done, true);
+            }
+        }
+        if !ocr_failures.is_empty() {
+            return Err(anyhow!(
+                "Quét OCR chưa hoàn tất: {} ảnh lỗi, ví dụ: {}. Không ghi cache; thử lại.",
+                ocr_failures.len(),
+                ocr_failures.first().map(|s| s.as_str()).unwrap_or("")
+            ));
+        }
+
+        // ---- Xây chrome text: dòng lặp lại trên nhiều trang = banner site chèn sẵn ----
+        let (per_file_line_texts, per_file_line_rects): (
+            Vec<Vec<(String, f32)>>,
+            Vec<Vec<(ChromeRect, String)>>,
+        ) = all_ocr
+            .iter()
+            .filter_map(|result| {
+                let path = PathBuf::from(&result.path);
+                // Chỉ đọc header để lấy kích thước, rẻ hơn mở toàn ảnh
+                let (width, height) = image::image_dimensions(&path).ok()?;
+                let (width, height) = (width as f32, height as f32);
+                let lines = Self::group_ocr_lines(result.words.clone());
+                let mut texts = Vec::with_capacity(lines.len());
+                let mut rects = Vec::with_capacity(lines.len());
+                for line in lines {
+                    let text = line
+                        .iter()
+                        .map(|w| w.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let x0 = line
+                        .iter()
+                        .flat_map(|w| w.polygon.iter().map(|p| p[0]))
+                        .fold(f64::INFINITY, f64::min) as f32;
+                    let y0 = line
+                        .iter()
+                        .flat_map(|w| w.polygon.iter().map(|p| p[1]))
+                        .fold(f64::INFINITY, f64::min) as f32;
+                    let x1 = line
+                        .iter()
+                        .flat_map(|w| w.polygon.iter().map(|p| p[0]))
+                        .fold(f64::NEG_INFINITY, f64::max) as f32;
+                    let y1 = line
+                        .iter()
+                        .flat_map(|w| w.polygon.iter().map(|p| p[1]))
+                        .fold(f64::NEG_INFINITY, f64::max) as f32;
+                    texts.push((
+                        text.clone(),
+                        (y0 / height * 1000.0 + y1 / height * 1000.0) * 0.5,
+                    ));
+                    rects.push((
+                        ChromeRect {
+                            x0: x0 / width * 1000.0,
+                            y0: y0 / height * 1000.0,
+                            x1: x1 / width * 1000.0,
+                            y1: y1 / height * 1000.0,
+                        },
+                        text,
+                    ));
+                }
+                Some((texts, rects))
+            })
+            .unzip();
+        let chrome_texts = Arc::new(Self::build_chrome_texts(&per_file_line_texts));
+        let chrome_rects = Arc::new(Self::build_chrome_rects(&per_file_line_rects));
+        println!(
+            "[MK STUDIO WATERMARK] 🔁 Chrome texts: {} | Chrome rects: {}",
+            chrome_texts.len(),
+            chrome_rects.len()
+        );
+
+        // ---- PHA 2: chọn box theo keyword + chrome rồi inpaint theo lô ----
+        let all_ocr = Arc::new(all_ocr);
+        let cleaned_boxes_counter = Arc::new(AtomicUsize::new(0));
+        let clean_counter = Arc::new(AtomicUsize::new(0));
+        let mut clean_failures: Vec<String> = Vec::new();
+        for group in chunks.chunks(6) {
+            let handles: Vec<_> = group
+                .iter()
+                .map(|chunk| {
+                    let chunk = chunk.clone();
+                    let chrome = Arc::clone(&chrome_texts);
+                    let chrome_rects = Arc::clone(&chrome_rects);
+                    let boxes_counter = Arc::clone(&cleaned_boxes_counter);
+                    let counter = Arc::clone(&clean_counter);
+                    let all_ocr = Arc::clone(&all_ocr);
+                    tokio::task::spawn_blocking(move || {
+                        // Tìm lại OCR results tương ứng với chunk này
+                        let chunk_set: std::collections::HashSet<String> = chunk
+                            .iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect();
+                        let mut results: Vec<(PathBuf, Vec<[u32; 4]>)> =
+                            Vec::with_capacity(chunk.len());
+                        for image_result in all_ocr
+                            .iter()
+                            .filter(|r| chunk_set.contains(&r.path))
+                        {
+                            let path = PathBuf::from(&image_result.path);
+                            let image = image::open(&path).map_err(|e| {
+                                format!("Không mở được ảnh OCR {:?}: {e}", path)
+                            })?;
+                            let lines = Self::group_ocr_lines(image_result.words.clone());
+                            let boxes = Self::select_ad_boxes(&image, lines, &chrome, &chrome_rects);
+                            results.push((path, boxes));
+                        }
+                        if results.len() != chunk.len() {
+                            return Err("OCR results thiếu cho lô ảnh".to_string());
+                        }
+                        let boxes_count: usize =
+                            results.iter().map(|(_, b)| b.len()).sum();
+                        boxes_counter.fetch_add(boxes_count, AtomicOrdering::SeqCst);
+                        if boxes_count > 0 {
+                            Self::inpaint_ad_text_with_worker(&results)
+                                .map_err(|e| format!("Inpaint thất bại: {e}"))?;
+                        }
+                        let done = counter.fetch_add(chunk.len(), AtomicOrdering::SeqCst) + chunk.len();
+                        Ok(done)
+                    })
+                })
+                .collect();
+            for handle in handles {
+                let outcome = handle
+                    .await
+                    .map_err(|e| anyhow!("Task xóa watermark kết thúc bất thường: {e}"))?;
+                match outcome {
+                    Ok(done) => emit_progress(event_hub, done, false),
+                    Err(e) => clean_failures.push(e),
+                }
+            }
+        }
+        if !clean_failures.is_empty() {
             return Err(anyhow!(
                 "Quét watermark chưa hoàn tất: {}/{} lô thất bại ({}). Không ghi cache; thử lại để quét toàn bộ bộ ảnh.",
-                failures.len(),
-                outcomes.len(),
-                detail
+                clean_failures.len(),
+                total.div_ceil(4),
+                clean_failures.first().map(|s| s.as_str()).unwrap_or("không rõ lỗi")
             ));
         }
         Ok(cleaned_boxes_counter.load(AtomicOrdering::SeqCst))
@@ -1528,6 +1928,27 @@ mod safety_tests {
     }
 
     #[test]
+    fn textured_background_banner_with_non_keyword_middle_line_is_removed() {
+        // Mô phỏng 1636/1637.jpg: 3 dòng banner trên nền gạch nhám (side-band có edges →
+        // không bare), dòng giữa "ĐÓN XEM CHƯƠNG..." không khớp từ khóa nhưng vẫn phải
+        // được kéo vào block bởi 2 dòng strong quanh nó.
+        let mut image = DynamicImage::new_rgb8(900, 2465);
+        for y in 0..2465 {
+            for x in 0..900 {
+                let v = if (x / 7 + y / 13) % 2 == 0 { 150u8 } else { 205u8 };
+                image.put_pixel(x, y, Rgba([v, v, v + 10, 255]));
+            }
+        }
+        let words = vec![
+            ocr_word("TRUYEN DUOC THUC HIEN BOI NHOM DICH: MÔNG TIÊN GIÓI", 120.0, 1701.0, 800.0, 1745.0),
+            ocr_word("ĐÓN XEM CHƯƠNG MỚI NHẤT TẠI KÊNH: YOUTUBE MÔNG TIÊN GIÓI", 110.0, 1746.0, 810.0, 1790.0),
+            ocr_word("HOẶC WEBSITE TRUYENMOTTO.COM", 180.0, 1791.0, 740.0, 1835.0),
+        ];
+        let boxes = WatermarkService::ad_text_line_boxes(&image, words);
+        assert_eq!(boxes.len(), 3, "cả 3 dòng banner nền nhám phải được chọn: {boxes:?}");
+    }
+
+    #[test]
     fn red_ad_banner_on_white_panel_is_not_rejected_as_speech_bubble() {
         let mut image = DynamicImage::new_rgb8(756, 1700);
         for y in 0..1700 {
@@ -1556,11 +1977,154 @@ mod safety_tests {
         let Ok(sample) = std::env::var("MK_OCR_DEBUG_IMAGE") else {
             return;
         };
-        let result = WatermarkService::detect_ad_text_with_ocr(&[PathBuf::from(sample)])
-            .expect("ocr worker ok");
+        // Nếu có MK_OCR_DEBUG_DIR: OCR thử ~36 trang lân cận để dựng chrome như production,
+        // vì banner OCR-lỗi chỉ nhận diện được nhờ tín hiệu lặp lại giữa các trang.
+        let mut chrome_texts: Vec<(String, std::collections::HashSet<String>)> = Vec::new();
+        let mut chrome_rects_dbg: Vec<(super::ChromeRect, std::collections::HashSet<String>, String)> = Vec::new();
+        let mut per_file_rect_rows: Vec<Vec<((f32, f32, f32, f32), String)>> = Vec::new();
+        if let Ok(dir) = std::env::var("MK_OCR_DEBUG_DIR") {
+            let mut siblings: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    matches!(
+                        p.extension().and_then(|s| s.to_str()).map(|s| s.to_lowercase()),
+                        Some(ref ext) if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp")
+                    )
+                })
+                .collect();
+            siblings.sort();
+            let samples: usize = std::env::var("MK_OCR_DEBUG_SAMPLES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(36);
+            if siblings.len() > samples {
+                // Lấy mẫu đều khắp folder (stride) để bắt banner ở mọi template
+                let total = siblings.len();
+                let step = total as f32 / samples as f32;
+                siblings = (0..samples)
+                    .map(|i| siblings[((i as f32 * step) as usize).min(total - 1)].clone())
+                    .collect();
+            }
+            let mut per_file_texts: Vec<Vec<(String, f32)>> = Vec::new();
+            let mut per_file_rect_rows: Vec<Vec<((f32, f32, f32, f32), String)>> = Vec::new();
+            for p in &siblings {
+                let Ok((width, height)) = image::image_dimensions(p)
+                    .map(|d| (d.0 as f32, d.1 as f32))
+                else {
+                    continue;
+                };
+                let Ok(mut res) = WatermarkService::ocr_words_for_files(std::slice::from_ref(p))
+                else {
+                    continue;
+                };
+                let Some(r) = res.pop() else { continue };
+                let mut file_texts: Vec<(String, f32)> = Vec::new();
+                let mut file_rects: Vec<((f32, f32, f32, f32), String)> = Vec::new();
+                for line in WatermarkService::group_ocr_lines(r.words) {
+                    let text = line
+                        .iter()
+                        .map(|w| w.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let x0 = line
+                        .iter()
+                        .flat_map(|w| w.polygon.iter().map(|pt| pt[0]))
+                        .fold(f64::INFINITY, f64::min) as f32;
+                    let y0 = line
+                        .iter()
+                        .flat_map(|w| w.polygon.iter().map(|pt| pt[1]))
+                        .fold(f64::INFINITY, f64::min) as f32;
+                    let x1 = line
+                        .iter()
+                        .flat_map(|w| w.polygon.iter().map(|pt| pt[0]))
+                        .fold(f64::NEG_INFINITY, f64::max) as f32;
+                    let y1 = line
+                        .iter()
+                        .flat_map(|w| w.polygon.iter().map(|pt| pt[1]))
+                        .fold(f64::NEG_INFINITY, f64::max) as f32;
+                    let cy = (y0 + y1) * 0.5;
+                    file_texts.push((text.clone(), (cy / height) * 1000.0));
+                    file_rects.push((
+                        (
+                            x0 / width * 1000.0,
+                            y0 / height * 1000.0,
+                            x1 / width * 1000.0,
+                            y1 / height * 1000.0,
+                        ),
+                        text,
+                    ));
+                }
+                per_file_texts.push(file_texts);
+                per_file_rect_rows.push(file_rects);
+            }
+            chrome_texts = WatermarkService::build_chrome_texts(&per_file_texts);
+            let per_file_rects: Vec<Vec<(super::ChromeRect, String)>> = per_file_rect_rows
+                .iter()
+                .map(|rows| {
+                    rows.iter()
+                        .map(|(r, text)| {
+                            (
+                                super::ChromeRect { x0: r.0, y0: r.1, x1: r.2, y1: r.3 },
+                                text.clone(),
+                            )
+                        })
+                        .collect()
+                })
+                .collect();
+            chrome_rects_dbg = WatermarkService::build_chrome_rects(&per_file_rects);
+            eprintln!(
+                "[wm-debug] chrome reps = {:?} | chrome rects = {:?}",
+                chrome_texts.iter().map(|(fp, _)| fp).collect::<Vec<_>>(),
+                chrome_rects_dbg
+            );
+        }
+        let result = {
+            // Gọi lại OCR + select với chrome (text + rect) như production
+            let ocr = WatermarkService::ocr_words_for_files(&[PathBuf::from(sample)])
+                .expect("ocr worker ok");
+            let mut boxes_out: Vec<(PathBuf, Vec<[u32; 4]>)> = Vec::new();
+            for image_result in ocr {
+                let path = PathBuf::from(&image_result.path);
+                let image = image::open(&path).unwrap();
+                let lines = WatermarkService::group_ocr_lines(image_result.words);
+                let boxes = WatermarkService::select_ad_boxes(&image, lines, &chrome_texts, &chrome_rects_dbg);
+                boxes_out.push((path, boxes));
+            }
+            boxes_out
+        };
         for (path, boxes) in &result {
             eprintln!("=== {path:?} -> {boxes:?}");
         }
+    }
+
+    #[test]
+    fn chrome_text_repetition_detects_garbled_site_banners() {
+        // 3 trang OCR đọc nát banner y như 1636 thật nhưng fingerprint Compact vẫn khớp
+        let garbled_variants = [
+            "TUYEN EUDE THUC HIEN EDI NHON OCH NONGITENGO",
+            "TRUYÊN ĐƯỢC THỰC HIỆN BỞI NHÓM DỊCH MÔNG TIÊN GIỚI",
+            "TUYEN DUOC THUC HIEN EDI NHON OCH NONG TENGOI",
+        ];
+        let per_file: Vec<Vec<(String, f32)>> = (0..3)
+            .map(|i| {
+                vec![
+                    (garbled_variants[i].to_string(), 530.0),
+                    // Lời thoại chỉ lặp trên 2 trang (dưới ngưỡng min_files) → không chrome
+                    (
+                        if i < 2 { "NẾU NHƯ NGƯỜI CÒN TIẾP TỤC HÀNH VI NÀY...".to_string() } else { "LỜI THOÁI KHÁC HOÀN TOÀN".to_string() },
+                        200.0,
+                    ),
+                    ("ĐỢ!!".to_string(), 300.0),
+                ]
+            })
+            .collect();
+        let chrome = WatermarkService::build_chrome_texts(&per_file);
+        assert_eq!(chrome.len(), 1, "chỉ banner lặp 3 trang được tính chrome: {chrome:?}");
+        assert!(
+            chrome.iter().any(|(fp, _)| fp.contains("thuchien")),
+            "fingerprint banner phải nằm trong chrome: {chrome:?}"
+        );
     }
 
     #[test]

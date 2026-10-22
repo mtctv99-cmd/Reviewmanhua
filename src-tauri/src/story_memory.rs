@@ -1104,7 +1104,7 @@ mod tests {
                 translated_vi: String::new(),
                 kind: "dialogue".into(),
                 speaker_id: "boy".into(),
-            }],
+            bbox_2d: None, }],
             ..Default::default()
         }
     }
@@ -1169,7 +1169,7 @@ mod tests {
         let mut frame = observation(0);
         frame.characters[0].appearance = "áo xanh".into();
         frame.characters[0].name.clear();
-        frame.ocr_typed = vec![OcrItem { text: "老夫可是52级的职业者".into(), translated_vi: "Lão phu là chức nghiệp giả cấp 52!".into(), kind: "dialogue".into(), speaker_id: "unknown_speaker".into() }];
+        frame.ocr_typed = vec![OcrItem { text: "老夫可是52级的职业者".into(), translated_vi: "Lão phu là chức nghiệp giả cấp 52!".into(), kind: "dialogue".into(), speaker_id: "unknown_speaker".into(), bbox_2d: None, }];
         snapshot.observe("A", &[frame.clone()], &[MemoryProposal { kind: "fact".into(), key: "lão giả: lời tự xưng cấp bậc".into(), value: "chức nghiệp giả cấp 52".into(), source_frame: 0, source_quote: "老夫可是52级的职业者".into(), confidence: 0.95 }]);
         assert_eq!(snapshot.facts[0].status, "confirmed");
         let id = snapshot.entities[0].id.clone();
@@ -1197,7 +1197,7 @@ mod tests {
     fn fact_quote_and_value_must_share_evidence_and_candidates_can_be_promoted() {
         let mut s = StoryMemorySnapshot::default();
         let mut f = observation(0);
-        f.ocr_typed.push(OcrItem { text: "骷髅战士".into(), translated_vi: "Chiến Sĩ Khô Lâu".into(), kind: "system".into(), speaker_id: "system".into() });
+        f.ocr_typed.push(OcrItem { text: "骷髅战士".into(), translated_vi: "Chiến Sĩ Khô Lâu".into(), kind: "system".into(), speaker_id: "system".into(), bbox_2d: None, });
         let mut p = MemoryProposal { kind: "glossary".into(), key: "骷髅战士".into(), value: "Chiến Sĩ Khô Lâu".into(), source_frame: 0, source_quote: "Cao Dương".into(), confidence: 0.95 };
         s.observe("A", &[f.clone()], &[p.clone()]);
         assert_eq!(s.facts[0].status, "candidate");

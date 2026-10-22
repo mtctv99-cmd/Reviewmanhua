@@ -453,7 +453,7 @@ mod tests {
             ocr_typed: lines.iter().map(|(text, kind, speaker)| super::super::types::OcrItem {
                 text: (*text).into(), translated_vi: (*text).into(),
                 kind: (*kind).into(), speaker_id: (*speaker).into(),
-            }).collect(),
+            bbox_2d: None, }).collect(),
             ..Default::default()
         }
     }
@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn out_of_order_ocr_is_reordered_by_gate() {
-        let frame = ocr_frame(&[("Đầu tiên", "narration", ""), ("Sau đó", "dialogue", "Lan")]);
+        let frame = ocr_frame(&[("Đầu tiên", "dialogue", "Lan"), ("Sau đó", "dialogue", "Lan")]);
         let (out, warnings) = apply_gate(&HashMap::from([(7, "\"Sau đó\" \"Đầu tiên\"".into())]), &[frame], "", 50);
         assert!(out[&7].find("\"Đầu tiên\"").unwrap() < out[&7].find("\"Sau đó\"").unwrap());
         assert!(out[&7].contains("Lan nói: \"Sau đó\""));
@@ -571,16 +571,16 @@ mod tests {
 
     #[test]
     fn ocr_sequence_validator_requires_all_occurrences_in_order() {
-        let frame = ocr_frame(&[("Đầu", "narration", ""), ("Cuối", "dialogue", "Lan")]);
-        assert!(validate_ocr_sequence("Lời dẫn: \"Đầu\" Lan nói: \"Cuối\"", &frame));
-        assert!(!validate_ocr_sequence("Lan nói: \"Cuối\" Lời dẫn: \"Đầu\"", &frame));
-        assert!(!validate_ocr_sequence("Lời dẫn: \"Đầu\"", &frame));
+        let frame = ocr_frame(&[("Đầu", "dialogue", "Lan"), ("Cuối", "dialogue", "Lan")]);
+        assert!(validate_ocr_sequence("Lan nói: \"Đầu\" Lan nói: \"Cuối\"", &frame));
+        assert!(!validate_ocr_sequence("Lan nói: \"Cuối\" Lan nói: \"Đầu\"", &frame));
+        assert!(!validate_ocr_sequence("Lan nói: \"Đầu\"", &frame));
     }
 
     #[test]
     fn punctuation_ocr_is_recognized_after_restore_without_duplicate_warning() {
         use super::super::types::OcrItem;
-        let frame=FrameEvidence {frame_index:2930,ocr_typed:vec![OcrItem{text:"!".into(),translated_vi:String::new(),kind:"dialogue".into(),speaker_id:String::new()}],..Default::default()};
+        let frame=FrameEvidence {frame_index:2930,ocr_typed:vec![OcrItem{text:"!".into(),translated_vi:String::new(),kind:"dialogue".into(),speaker_id:String::new(),bbox_2d:None}],..Default::default()};
         assert!(!ocr_present("Con quái vật gầm!", "!"));
         let (out,warnings)=apply_gate(&HashMap::from([(2930,"Con quái vật gầm!".into())]),&[frame.clone()],"",500);
         assert_eq!(out[&2930].matches("\"!\"").count(),1);
@@ -592,7 +592,7 @@ mod tests {
     #[test]
     fn preserves_story_interjections_and_omits_sfx_from_mandatory_restore() {
         use super::super::types::OcrItem;
-        let ev=FrameEvidence {frame_index:0,ocr_typed:vec![OcrItem {text:"Hả?".into(),translated_vi:"Hả?".into(),kind:"dialogue".into(),speaker_id:"unknown_speaker".into()},OcrItem {text:"Rầm!".into(),translated_vi:"Rầm!".into(),kind:"sound_effect".into(),speaker_id:String::new()}],..Default::default()};
+        let ev=FrameEvidence {frame_index:0,ocr_typed:vec![OcrItem {text:"Hả?".into(),translated_vi:"Hả?".into(),kind:"dialogue".into(),speaker_id:"unknown_speaker".into(), bbox_2d: None, },OcrItem {text:"Rầm!".into(),translated_vi:"Rầm!".into(),kind:"sound_effect".into(),speaker_id:String::new(), bbox_2d: None, }],..Default::default()};
         let (out,_)=apply_gate(&HashMap::from([(0,"Anh ta giật mình.".into())]),&[ev.clone()],"",180);
         assert!(out[&0].contains("Hả?"));
         // Sound effect "Rầm!" không bắt buộc, gate không tự ý nhồi ép vào script khi writer đã mô tả bằng lời
@@ -628,12 +628,12 @@ mod tests {
                 translated_vi: "Võ học: 《Lan Sơn Quyền》".into(),
                 kind: "system".into(),
                 speaker_id: "system".into(),
-            }, OcrItem {
+            bbox_2d: None, }, OcrItem {
                 text: "夏国,\n安城一中".into(),
                 translated_vi: "Hạ Quốc,\nTrường số 1 An Thành".into(),
                 kind: "narration".into(),
                 speaker_id: "narrator".into(),
-            }],
+            bbox_2d: None, }],
             ..Default::default()
         };
         let scripts = HashMap::from([(3, "teacher_invigilator nói: \"Võ học: 《Lan Sơn Quyền》\" \"Hạ Quốc, Trường số 1 An Thành\"".into())]);
@@ -663,7 +663,7 @@ mod tests {
     }
     #[test]
     fn source_sound_effect_interjection_quote_is_sanitized_if_not_in_prose() {
-        let frame = FrameEvidence { frame_index: 0, ocr_typed: vec![super::super::types::OcrItem { text: "呼——".into(), translated_vi: "Phù...".into(), kind: "sound_effect".into(), speaker_id: "unknown_speaker".into() }], ..Default::default() };
+        let frame = FrameEvidence { frame_index: 0, ocr_typed: vec![super::super::types::OcrItem { text: "呼——".into(), translated_vi: "Phù...".into(), kind: "sound_effect".into(), speaker_id: "unknown_speaker".into(), bbox_2d: None, }], ..Default::default() };
         let input = "Cậu thở phào nhẹ nhõm.";
         let (scripts, _) = apply_gate(&HashMap::from([(0, input.into())]), &[frame], "", 500);
         assert_eq!(scripts[&0], input);
@@ -733,7 +733,7 @@ mod tests {
             ocr_typed: vec![OcrItem {
                 text: ocr.into(), translated_vi: ocr.into(),
                 kind: "dialogue".into(), speaker_id: "hero".into(),
-            }],
+            bbox_2d: None, }],
             ..Default::default()
         };
         let only_ocr = HashMap::from([(5, format!("Nói: \"{ocr}\""))]);
@@ -748,20 +748,20 @@ mod tests {
     }
 
     #[test]
-    fn gate_rebuilds_missing_narration_and_system_ocr_from_evidence() {
+    fn gate_does_not_rebuild_optional_author_narration() {
         use super::super::types::{FrameEvidence, OcrItem};
         let ev = FrameEvidence {
             frame_index: 21,
             ocr_typed: vec![
-                OcrItem { text: "Mọi người đều gọi ông ta là lão ma".into(), translated_vi: "Mọi người đều gọi ông ta là lão ma".into(), kind: "narration".into(), speaker_id: "narrator".into() },
-                OcrItem { text: "Cảnh báo: phong ấn đã vỡ".into(), translated_vi: "Cảnh báo: phong ấn đã vỡ".into(), kind: "system".into(), speaker_id: "system".into() },
+                OcrItem { text: "Mọi người đều gọi ông ta là lão ma".into(), translated_vi: "Mọi người đều gọi ông ta là lão ma".into(), kind: "narration".into(), speaker_id: "narrator".into(), bbox_2d: None, },
+                OcrItem { text: "Cảnh báo: phong ấn đã vỡ".into(), translated_vi: "Cảnh báo: phong ấn đã vỡ".into(), kind: "system".into(), speaker_id: "system".into(), bbox_2d: None, },
             ],
             ..Default::default()
         };
         let scripts = HashMap::from([(21, "Ông ta sống có nhân tính hơn phần đông tu sĩ.".to_string())]);
         let (out, warnings) = apply_gate(&scripts, &[ev], "", 200);
         let text = out.get(&21).unwrap();
-        assert!(text.contains("\"Mọi người đều gọi ông ta là lão ma\""));
+        assert!(!text.contains("Mọi người đều gọi ông ta là lão ma"));
         assert!(text.contains("\"Cảnh báo: phong ấn đã vỡ\""));
         assert!(warnings.iter().any(|w| w.contains("dựng lại từ evidence")));
     }
@@ -771,7 +771,7 @@ mod tests {
         use super::super::types::{FrameEvidence, OcrItem};
         let ev = FrameEvidence {
             frame_index: 37,
-            ocr_typed: vec![OcrItem { text: "Ta cần biết sự thật[cite: 2].".into(), translated_vi: "".into(), kind: "dialogue".into(), speaker_id: "hero".into() }],
+            ocr_typed: vec![OcrItem { text: "Ta cần biết sự thật[cite: 2].".into(), translated_vi: "".into(), kind: "dialogue".into(), speaker_id: "hero".into(), bbox_2d: None, }],
             ..Default::default()
         };
         let scripts = HashMap::from([(37, "Hắn hỏi: \"Ta cần biết sự thật[cite: 2].\"".to_string())]);

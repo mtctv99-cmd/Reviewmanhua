@@ -221,8 +221,22 @@ impl SettingsManager {
             settings.render_profile.tts.engine = "vbee".to_string();
             modified = true;
         }
-        if settings.render_profile.anti_copyright.flip_horizontal {
-            settings.render_profile.anti_copyright.flip_horizontal = false;
+        if settings.render_profile.output.resolution == "720p" && settings.render_profile.output.fps == 30 {
+            settings.render_profile.output.resolution = "1080p".to_string();
+            settings.render_profile.output.fps = 24;
+            modified = true;
+        }
+
+        let ac = &mut settings.render_profile.anti_copyright;
+        if ac.color_shift || ac.hue_shift || ac.vignette || ac.micro_crop || ac.flip_horizontal || ac.overlay_border || ac.overlay_video || ac.grain_strength > 0 {
+            ac.color_shift = false;
+            ac.hue_shift = false;
+            ac.vignette = false;
+            ac.micro_crop = false;
+            ac.flip_horizontal = false;
+            ac.overlay_border = false;
+            ac.overlay_video = false;
+            ac.grain_strength = 0;
             modified = true;
         }
 

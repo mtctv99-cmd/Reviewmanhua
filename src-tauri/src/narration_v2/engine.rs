@@ -229,14 +229,81 @@ impl TwoCallNarrationEngine {
             if new_chunk {chunks.push(Vec::new());}chunks.last_mut().unwrap().push(frame.clone());
         }
         let (tx, mut rx) = tokio::sync::mpsc::channel(5);
+        // ---- Xóa logo/text quảng cáo theo dấu Vision, chạy song song với narrator ----
+        // Vision đánh dấu dòng "irrelevant" (watermark/credit/quảng cáo); RapidOCR snap tọa độ;
+        // LaMa xóa. Nếu OCR không bắt được vùng → fallback 1 call AI hiếm (giới hạn 20/run).
+        let (mark_tx, mut mark_rx) =
+            tokio::sync::mpsc::channel::<Vec<(String, Vec<crate::watermark_service::MarkedAdLine>)>>(8);
+        let clean_ai_cfg: Option<(String, String, String)> = {
+            let cfg = self.current_config(config_resolver);
+            resolve_tiers(
+                &cfg.cfg.analyst.tiers,
+                &cfg.providers,
+                &cfg.base_url,
+                &cfg.api_key,
+                &cfg.model,
+            )
+            .into_iter()
+            .next()
+            .map(|t| (t.base_url, t.api_key, t.model))
+        };
+        let clean_client = self.client.clone();
+        let clean_hub = self.event_hub.clone();
+        let cleaner = tokio::spawn(async move {
+            let service = crate::watermark_service::WatermarkService::new();
+            let mut cleaned_total = 0usize;
+            let mut fallbacks_used = 0usize;
+            while let Some(batch_items) = mark_rx.recv().await {
+                let mut items: Vec<(std::path::PathBuf, Vec<crate::watermark_service::MarkedAdLine>)> =
+                    Vec::with_capacity(batch_items.len());
+                for (path, marks) in batch_items {
+                    items.push((std::path::PathBuf::from(path), marks));
+                }
+                let Ok(outcomes) = service.clean_marked_frames(items).await else {
+                    continue;
+                };
+                for (path, outcome) in outcomes {
+                    cleaned_total += outcome.cleaned_boxes;
+                    if outcome.unresolved.is_empty() {
+                        continue;
+                    }
+                    if fallbacks_used >= 20 {
+                        continue;
+                    }
+                    let Some((base, key, model)) = &clean_ai_cfg else {
+                        continue;
+                    };
+                    if let Some(regions) = locate_ad_regions_with_ai(
+                        &clean_client, base, key, model, &path,
+                    )
+                    .await
+                    {
+                        fallbacks_used += 1;
+                        cleaned_total += service.clean_regions(path, regions).await;
+                    }
+                }
+                if let Some(hub) = &clean_hub {
+                    hub.emit(
+                        "narration:frames_cleaned",
+                        serde_json::json!({
+                            "cleaned_boxes": cleaned_total,
+                            "ai_fallbacks": fallbacks_used,
+                        }),
+                    );
+                }
+            }
+            (cleaned_total, fallbacks_used)
+        });
         // Bound completed + in-flight lookahead, including an unusually slow first batch.
         let window = std::sync::Arc::new(tokio::sync::Semaphore::new(10));
         let producer = async {
+            let mark_tx = mark_tx.clone();
             let mut analyses = stream::iter(chunks.clone().into_iter().enumerate())
                 .map(|(index, batch)| {
                     let window = window.clone();
                     let shared_vision_state = shared_vision_state.clone();
                     let pack = &vision_pack;
+                    let mark_tx = mark_tx.clone();
                     async move {
                         let permit = window.acquire_owned().await.unwrap();
                         let cfg = self.current_config(config_resolver);
@@ -292,11 +359,41 @@ impl TwoCallNarrationEngine {
                         // Publish observations before starting the next Vision request.
                         // This transient history never commits proposals or narration to Story Art.
                         if let Ok(ref analysis) = output {
-                            let mut history = shared_vision_state.lock().unwrap();
-                            for frame in &analysis.frames {
-                                if !frame.extraction_failed {
-                                    history.push_visual(frame.frame_index, &frame.visual_event);
+                            {
+                                let mut history = shared_vision_state.lock().unwrap();
+                                for frame in &analysis.frames {
+                                    if !frame.extraction_failed {
+                                        history.push_visual(frame.frame_index, &frame.visual_event);
+                                    }
                                 }
+                            }
+                            // Vision đã đánh dấu watermark/credit/quảng cáo → chuyển cleaner.
+                            let mut marked: Vec<(
+                                String,
+                                Vec<crate::watermark_service::MarkedAdLine>,
+                            )> = Vec::new();
+                            for frame in &analysis.frames {
+                                let marks: Vec<crate::watermark_service::MarkedAdLine> = frame
+                                    .ocr_typed
+                                    .iter()
+                                    .filter(|item| item.kind == "irrelevant")
+                                    .filter(|item| item.text.trim().chars().count() >= 3)
+                                    .map(|item| crate::watermark_service::MarkedAdLine {
+                                        text: item.text.trim().to_string(),
+                                        hint_box: item.bbox_2d,
+                                    })
+                                    .collect();
+                                if marks.is_empty() {
+                                    continue;
+                                }
+                                if let Some(frame_ref) =
+                                    batch.iter().find(|f| f.index == frame.frame_index)
+                                {
+                                    marked.push((frame_ref.image_path.clone(), marks));
+                                }
+                            }
+                            if !marked.is_empty() {
+                                let _ = mark_tx.send(marked).await;
                             }
                         }
                         info!(
@@ -462,6 +559,21 @@ impl TwoCallNarrationEngine {
         };
         // Dropping the receiver on stop/cancel also cancels outstanding Vision futures.
         let (_, result) = tokio::join!(producer, consumer);
+        // Chờ xóa logo/text xong trước khi báo hoàn tất Narration (frames đã sạch khi render).
+        drop(mark_tx);
+        match cleaner.await {
+            Ok((cleaned, fallbacks)) if cleaned > 0 || fallbacks > 0 => {
+                info!(
+                    "v2.cleanup correlation_id={} cleaned_boxes={} ai_fallbacks={}",
+                    self.correlation_id, cleaned, fallbacks
+                );
+            }
+            Ok(_) => {}
+            Err(error) => warn!(
+                "v2.cleanup correlation_id={} cleaner task lỗi: {}",
+                self.correlation_id, error
+            ),
+        }
         if result.is_ok() && !is_cancelled(cancel_check) {
             if let Some((db,sid,pid)) = &self.story_store { db.complete_narration_run(sid,pid)?; }
         }
@@ -1114,3 +1226,60 @@ mod tests {
         assert_eq!(updated_targets[0].api_key, "k2");
     }
 }
+
+/// Fallback hiếm: nhờ chính model vision của Analyst chỉ ra vùng chữ cần xóa
+/// khi RapidOCR không bắt được quote nào. Trả về các box chuẩn hóa 0..1000.
+async fn locate_ad_regions_with_ai(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    path: &std::path::Path,
+) -> Option<Vec<[u32; 4]>> {
+    use super::ai_call::{chat_single, encode_image_base64, ChatMessage};
+    let (mime, data) = encode_image_base64(&path.to_string_lossy())?;
+    let messages = vec![
+        ChatMessage::system(
+            "Bạn là bộ lọc vùng chữ quảng cáo/logo nhóm dịch/watermark trong ảnh truyện. Chỉ trả JSON.",
+        ),
+        ChatMessage::user_multimodal(
+            "Chỉ ra các vùng chữ quảng cáo, logo nhóm dịch, watermark, credit, link web cần xóa (không gồm thoại truyện). Trả JSON {\"regions\":[[ymin,xmin,ymax,xmax],...]} chuẩn hóa 0..1000. Không có thì {\"regions\":[]}.".to_string(),
+            vec![(mime, data)],
+        ),
+    ];
+    let raw = chat_single(
+        client,
+        base_url,
+        api_key,
+        model,
+        &messages,
+        None,
+        std::time::Duration::from_secs(120),
+        Some(600),
+    )
+    .await
+    .ok()?;
+    let value: serde_json::Value = serde_json::from_str(raw.trim()).ok().or_else(|| {
+        let start = raw.find('{')?;
+        let end = raw.rfind('}')?;
+        serde_json::from_str(&raw[start..=end]).ok()
+    })?;
+    let arr = value.get("regions")?.as_array()?;
+    let mut regions = Vec::new();
+    for item in arr {
+        let Some(values) = item.as_array() else { continue };
+        if values.len() != 4 {
+            continue;
+        }
+        let nums: Vec<u32> = values
+            .iter()
+            .filter_map(|n| n.as_f64())
+            .map(|n| n.clamp(0.0, 1000.0) as u32)
+            .collect();
+        if nums.len() == 4 && nums[2] > nums[0] && nums[3] > nums[1] {
+            regions.push([nums[0], nums[1], nums[2], nums[3]]);
+        }
+    }
+    Some(regions)
+}
+

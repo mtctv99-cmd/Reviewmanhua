@@ -25,46 +25,50 @@ fn reader_chapter_identity(url: &str) -> Option<(String, String)> {
 
 fn is_chapter_image_path(url_path: &str, series: &str, chapter: &str) -> bool {
     let clean = url_path.trim_start_matches('/');
+    let lower = clean.to_lowercase();
+    // Loại thumbnail bìa/ebook, avatar bình luận, ảnh cover/thumb gợi ý
+    if lower.contains("/ebook/") || lower.contains("/avatar/") || lower.contains("/cover/") || lower.contains("/thumb/") {
+        return false;
+    }
     let segments: Vec<&str> = clean.split('/').collect();
+    let fname_lower = segments.last().map(|s| s.to_lowercase()).unwrap_or_default();
+    let has_series_name = fname_lower.starts_with(&format!("chap_{}-", series.to_lowercase()))
+        || fname_lower.starts_with(&format!("chap_{}_", series.to_lowercase()));
+
+    // Thư mục dạng số chương: "351", "fix1-351", "351.1"
+    fn folder_is_chapter_like(folder: &str) -> bool {
+        let f = folder.trim_start_matches("fix");
+        let f = f.trim_start_matches('-');
+        let head = f.split('.').next().unwrap_or(f);
+        !head.is_empty() && head.chars().all(|c| c.is_ascii_digit())
+    }
+
     if let Some(pos) = segments.iter().position(|&s| s == series) {
         if let Some(&folder) = segments.get(pos + 1) {
-            // Khớp chính xác (e.g. "340", "1")
             if folder == chapter {
                 return true;
             }
-            // Khớp có tiền tố fix (e.g. "fix1-0", "fix-1")
             if folder.ends_with(&format!("-{}", chapter)) {
                 return true;
             }
-            // Khớp chap lẻ có dấu chấm (e.g. "340.1", "340.2" hoặc "fix1-340.1")
             if let Some(int_part) = folder.split('.').next() {
                 if int_part == chapter || int_part.ends_with(&format!("-{}", chapter)) {
                     return true;
                 }
             }
-
-            // Nếu folder chứa số chương khác thì chắc chắn là chương khác -> loại bỏ
-            let stripped = folder.trim_start_matches("fix").trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches('-');
-            let main_chap = stripped.split('.').next().unwrap_or(stripped);
-            if !main_chap.is_empty() && main_chap.chars().all(|c| c.is_ascii_digit()) && main_chap != chapter {
+            // Folder mang số chương KHÁC: từ chối ở lớp chặt (lớp nới lỏng xử lý sau nếu cả trang rỗng)
+            if folder_is_chapter_like(folder) {
                 return false;
             }
         }
-        // Trường hợp webmaster tải lên thư mục CDN lệch số chap (e.g. chap 416 nằm ở folder 420, chap 422 nằm ở 182)
-        // Miễn là đường dẫn thuộc series này, không phải thumbnail/avatar/ebook, và tên file chứa chap_{chapter}
-        let lower = clean.to_lowercase();
-        if !lower.contains("/ebook/") && !lower.contains("/avatar/") && !lower.contains("/cover/") && !lower.contains("/thumb/") {
-            if let Some(fname) = segments.last() {
-                if fname.starts_with(&format!("chap_{}-", chapter)) || fname.starts_with(&format!("chap_{}_", chapter)) {
-                    return true;
-                }
-            }
-        }
+        // Folder không mang số chương -> nhận theo tên file chuẩn của series
+        return has_series_name;
     }
-    false
+    // Không có segment series (CDN thư mục ngày img.truyenvua.com/{date}/chap_{series}-...)
+    has_series_name
 }
 
-fn increment_chapter_url(url: &str) -> Option<String> {
+pub(crate) fn increment_chapter_url(url: &str) -> Option<String> {
     let regex = Regex::new(r"(?i)(?:_|/|chap(?:ter)?[-_/]?)(\d+)(?:\.html)?$").ok()?;
     let captures = regex.captures(url)?;
     let number = captures.get(1)?;
@@ -1745,6 +1749,25 @@ impl ImageWorkflowService {
                     .map(|parsed| is_chapter_image_path(parsed.path(), &series, &chapter))
                     .unwrap_or(false)
             });
+            // Lớp 2: web đôi khi xếp ảnh vào thư mục lệch số chương (vd chap 357 nằm ở folder 403).
+            // Chỉ nới lỏng khi lớp chặt không còn ảnh nào, và chỉ nhận file mang đúng id truyện.
+            if image_urls.is_empty() {
+                let prefix_a = format!("chap_{}-", series.to_lowercase());
+                let prefix_b = format!("chap_{}_", series.to_lowercase());
+                image_urls.retain(|image_url| {
+                    let Ok(parsed) = reqwest::Url::parse(image_url) else { return false };
+                    let path_lower = parsed.path().to_lowercase();
+                    if path_lower.contains("/ebook/") || path_lower.contains("/avatar/")
+                        || path_lower.contains("/cover/") || path_lower.contains("/thumb/") {
+                        return false;
+                    }
+                    let fname = path_lower.rsplit('/').next().unwrap_or("");
+                    fname.starts_with(&prefix_a) || fname.starts_with(&prefix_b)
+                });
+                if !image_urls.is_empty() {
+                    log::info!("[ImageWorkflow] Dùng lớp lọc nới lỏng (folder CDN lệch số chương): {}", url);
+                }
+            }
             if image_urls.is_empty() {
                 return Err(anyhow!("Trang không có ảnh nội dung của chương đang tải: {}. Đã chặn ảnh bìa/thumbnail.", url));
             }
@@ -2041,6 +2064,11 @@ mod tests {
         assert!(!super::is_chapter_image_path("/18865/10/0.jpg", "18865", "1"));
         assert!(!super::is_chapter_image_path("/11951/341.1/chap_11951-time.PNG", "11951", "340"));
         assert!(!super::is_chapter_image_path("/ebook/190x247/cover.jpg", "13414", "0"));
+
+        // CDN thư mục ngày (img.truyenvua.com/{date}/chap_{series}-...) không có segment series:
+        // nhận theo tên file để không bỏ trắng các chap 354+ của Vạn Cổ Tối Cường Tông
+        assert!(super::is_chapter_image_path("/07-09-2024/chap_11262-time_1725721158-66dc6a463cbda.jpeg", "11262", "354"));
+        assert!(!super::is_chapter_image_path("/07-09-2024/other_99999-time_1.jpeg", "11262", "354"));
     }
 
     use super::*;

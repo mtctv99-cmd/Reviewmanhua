@@ -827,8 +827,8 @@ pub struct OutputProfile {
 impl Default for OutputProfile {
     fn default() -> Self {
         Self {
-            resolution: "720p".to_string(),
-            fps: 30,
+            resolution: "1080p".to_string(),
+            fps: 24,
             quality_preset: "fast".to_string(),
         }
     }
@@ -923,15 +923,15 @@ pub struct AntiCopyrightProfile {
     pub grain_strength: u32,
     #[serde(default = "default_crop_percent")]
     pub crop_percent: u32,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub color_shift: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub hue_shift: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub vignette: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub micro_crop: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub flip_horizontal: bool,
     #[serde(default = "default_running_text")]
     pub running_text: String,
@@ -945,7 +945,7 @@ pub struct AntiCopyrightProfile {
     pub overlay_border: bool,
     #[serde(default = "default_border_style")]
     pub border_style: String,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub overlay_video: bool,
     #[serde(default = "default_overlay_video_path")]
     pub overlay_video_path: String,
@@ -979,10 +979,10 @@ impl Default for AntiCopyrightProfile {
             preset: "aggressive".to_string(),
             grain_strength: 0,
             crop_percent: 8,
-            color_shift: true,
-            hue_shift: true,
-            vignette: true,
-            micro_crop: true,
+            color_shift: false,
+            hue_shift: false,
+            vignette: false,
+            micro_crop: false,
             flip_horizontal: false,
             running_text: "@maikastudio".to_string(),
             running_watermark: true,
@@ -990,7 +990,7 @@ impl Default for AntiCopyrightProfile {
             watermark_motion: "jump".to_string(),
             overlay_border: false,
             border_style: "none".to_string(),
-            overlay_video: true,
+            overlay_video: false,
             overlay_video_path: default_overlay_video_path(),
             overlay_video_speed: 1.0,
             overlay_video_chromakey: default_overlay_video_chromakey(),

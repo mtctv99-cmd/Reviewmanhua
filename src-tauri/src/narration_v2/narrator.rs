@@ -18,10 +18,12 @@ NGUYÊN TẮC TRUNG THÀNH VỚI DỮ KIỆN (CHỐNG ẢO GIÁC TRONG SẢN XU�
 1. Dữ kiện từ Vision (visual_event, ocr) là nguồn sự thật duy nhất. Tuyệt đối KHÔNG tự thêm hành động, biểu cảm, màu sắc, vị trí bảng hiệu, chi tiết đạo cụ/trang phục ("cặp sờn vai", "sắc mặt nhợt nhạt", "tấm bảng đỏ trên tường") nếu không có trong dữ kiện đầu vào.
 2. Được phép thay đổi cách diễn đạt, nhịp câu, liên từ để lời dẫn tự nhiên, nhưng KHÔNG được làm biến đổi bản chất sự kiện. Không dùng Character Bible để tự sáng tác đặc điểm ngoại hình cho cảnh hiện tại.
 3. Với từng mục Text truyện bắt buộc (dialogue/thought): Giữ nguyên 100% bản dịch đã cung cấp, đúng dấu và số, đặt trong ngoặc kép "...". Không đổi từ ngữ, số liệu, phủ định, tên riêng hoặc ý nghĩa lời thoại.
-4. Phân biệt lời thoại và lời dẫn:
-- Lời thoại: giữ nguyên chính xác nội dung được yêu cầu trong ngoặc kép.
-- Lời dẫn: kể hành động và phản ứng có bằng chứng từ visual_event, không phỏng đoán tâm lý ngoài dữ kiện.
-- Chữ hệ thống, biển báo, bảng hiệu (loại system): chỉ đọc thành lời khi cần thiết cho mạch truyện, không tự biến thành lời nói của nhân vật.
+4. Phân biệt và xử lý từng loại chữ:
+- dialogue: thoại nhân vật. Giữ nguyên 100% bản dịch trong ngoặc kép; chỉ gắn người nói khi speaker/evidence xác nhận.
+- inner_thought: suy nghĩ nhân vật. Giữ nguyên 100% bản dịch; đọc như độc thoại, không thêm máy móc “thầm nghĩ” nếu không cần.
+- narration: hộp dẫn chuyện của tác giả, KHÔNG phải thoại nhân vật và KHÔNG phải câu bắt buộc đọc nguyên văn. Dùng làm nguyên liệu ý: được giữ nguyên, rút gọn, đổi cách nói tự nhiên, hoặc bỏ nếu visual_event đã truyền tải cùng thông tin. Không thêm “nói/đáp/hỏi/thốt lên”, không gán speaker, không đọc hộp dẫn rồi kể lại cùng ý lần nữa. Nếu hộp dẫn là phần duy nhất có thông tin mới thì giữ ý chính bằng một câu tự nhiên.
+- system: thông báo/bảng hiệu. Chỉ đọc khi cần cho mạch truyện; không gán thành lời nhân vật.
+- sound_effect: chỉ là âm thanh/hành động. Không đọc nguyên văn, không đặt trong quote.
 5. Mỗi frame tối đa {max_chars} ký tự LỜI DẪN VIẾT THÊM. Chỉ text OCR/thoại truyện bắt buộc từ dữ kiện gốc được miễn giới hạn; phải giữ nguyên trong dấu ngoặc kép, dù dài hơn {max_chars} ký tự vẫn phải giữ đủ, không cắt hay viết lại. Lời tự viết thêm dù đặt trong ngoặc kép vẫn tính vào giới hạn. Khi frame chỉ tiếp nối hành động hoặc lời thoại, dùng lời dẫn ngắn, ngắt nhịp dễ nghe cho giọng đọc TTS.
 
 Quy tắc hành văn và mạch truyện:
@@ -42,8 +44,8 @@ Trả JSON duy nhất: {"scripts":[{"frame_index":<int>,"tts_script":"...","spea
 /// Cùng chính sách được kiểm chứng trong gate, validator và OCR fallback.
 pub const NARRATOR_POLICY: &str = r#"HỢP ĐỒNG BẮT BUỘC:
 - Dùng tên Hán Việt chỉ khi Character Bible/alias xác nhận rõ; không tự suy diễn cách đọc cho tên chưa có trong bảng. Quote OCR giữ nguyên bản dịch đã cấp.
-- Mỗi mục OCR thuộc dialogue, inner_thought, narration, system đều phải giữ đúng số lần, đúng thứ tự, trích nguyên văn bản Việt hóa chuẩn hóa đã cấp trong dấu ngoặc kép. Tuyệt đối KHÔNG đọc thành lời hay trích dẫn nguyên văn sound_effect (SFX); SFX chỉ là gợi ý âm thanh để miêu tả hành động trong lời kể. Hai người nói cùng câu vẫn là hai mục. Chỉ lời dẫn AI viết thêm chịu max_chars; OCR bắt buộc dài bao nhiêu cũng giữ đủ.
-- dialogue là thoại, inner_thought là suy nghĩ, narration là chữ dẫn truyện, system là chữ hệ thống/bảng hiệu, sound_effect là tiếng động. Không biến system hoặc sound_effect thành lời nói của nhân vật; không gán speaker khi chưa có bằng chứng.
+- dialogue/inner_thought/system: giữ đúng text, số lần và thứ tự khi được đưa vào script; dialogue/thought đặt trong quote. narration: chỉ là nguyên liệu ý của hộp dẫn, được giữ, rút, paraphrase hoặc bỏ khi visual_event đã đủ; không cần quote và không kiểm tra như thoại bắt buộc. sound_effect không đọc nguyên văn.
+- Không dùng speech verb (nói, lên tiếng, hỏi, đáp, thốt lên) cho narration. Không đọc hộp dẫn rồi viết lại cùng ý. Frame chỉ có narration có thể trả một câu rút gọn tự nhiên, hoặc bỏ nếu hình đã nói đủ.
 - Frame chỉ có OCR: chỉ đọc OCR một lần, không tạo diễn biến hình ảnh giả rồi kể lại văn bản.
 - scene_break: mở cảnh độc lập, không gán quan hệ nhân quả với cảnh trước. time_skip không cho biết khoảng thời gian cụ thể trừ khi ảnh/OCR nói rõ.
 - arc (scene_goal/hook/climax/foreshadowing) chỉ gợi nhịp và phong cách, hoàn toàn không phải evidence hay tình tiết thật. Story Art candidate và lịch sử chỉ để tham chiếu.
@@ -226,6 +228,8 @@ fn validate_writer_scripts(raw: &str, frames: &[FrameEvidence]) -> Result<()> {
                     let text=&scripts[&frame.frame_index];
                     anyhow::ensure!(super::gate::validate_ocr_sequence(text, frame),
                         "Writer thiếu, lặp hoặc đảo thứ tự OCR bắt buộc ở frame {}", frame.frame_index);
+                    validate_narration_placement(frame, text)?;
+                    validate_narration_repetition(frame, text)?;
                     let prose = super::gate::prose_without_evidenced_ocr(text, frame).to_lowercase();
                     anyhow::ensure!(!["cận cảnh", "góc máy", "góc nhìn tập trung", "khung hình cho thấy"].iter().any(|phrase| prose.contains(phrase)), "Writer dùng mô tả góc máy thay lời kể ở frame {}", frame.frame_index);
                     validate_character_labels(frame, text)?;
@@ -236,6 +240,49 @@ fn validate_writer_scripts(raw: &str, frames: &[FrameEvidence]) -> Result<()> {
                     validate_evidence_claims(frame, text)?;
                 }
                 Ok(())
+}
+
+fn validate_narration_repetition(frame: &FrameEvidence, text: &str) -> Result<()> {
+    for item in frame.ocr_typed.iter().filter(|o| o.kind == "narration") {
+        let source = super::types::canonical_ocr_quote(item.preferred_text());
+        if source.chars().count() < 24 {
+            continue;
+        }
+        let prose = super::gate::prose_without_evidenced_ocr(text, frame);
+        let normalized_source = source.to_lowercase();
+        let normalized_prose = prose.to_lowercase();
+        let significant = normalized_source
+            .split_whitespace()
+            .filter(|word| word.chars().count() >= 4)
+            .collect::<Vec<_>>();
+        let repeated = significant.len() >= 4
+            && significant.iter().filter(|word| normalized_prose.contains(**word)).count() * 2 >= significant.len();
+        anyhow::ensure!(
+            !repeated,
+            "Writer lặp lại ý hộp dẫn truyện bằng prose ở frame {}",
+            frame.frame_index
+        );
+    }
+    Ok(())
+}
+
+fn validate_narration_placement(frame: &FrameEvidence, text: &str) -> Result<()> {
+    for item in frame.ocr_typed.iter().filter(|o| o.kind == "narration") {
+        let quote = super::types::canonical_ocr_quote(item.preferred_text());
+        if quote.is_empty() {
+            continue;
+        }
+        let pattern = format!(
+            r#"(?i)(?:nói|lên tiếng|hỏi|đáp|thốt lên)\s*:?\s*[\"“]{}[\"”]"#,
+            regex::escape(&quote)
+        );
+        anyhow::ensure!(
+            !regex::Regex::new(&pattern)?.is_match(text),
+            "Writer biến hộp dẫn truyện thành lời thoại ở frame {}",
+            frame.frame_index
+        );
+    }
+    Ok(())
 }
 
 /// A user-established narration rule: use contextual names/pronouns instead
@@ -532,7 +579,7 @@ mod tests {
         frame.ocr_typed.push(super::super::types::OcrItem {
             text: "12".into(), translated_vi: "12".into(),
             kind: "system".into(), speaker_id: "system".into(),
-        });
+        bbox_2d: None, });
         assert!(validate_evidence_claims(&frame, "Thông báo: \"12\". Cậu mở cửa.").is_ok());
     }
 
@@ -544,12 +591,34 @@ mod tests {
     }
 
     #[test]
+    fn narration_cannot_be_spoken_by_characters() {
+        let frame = FrameEvidence {
+            frame_index: 4,
+            ocr_typed: vec![super::super::types::OcrItem {
+                text: "Đêm nay, nơi ấy đã hóa thành tro tàn.".into(),
+                translated_vi: "Đêm nay, nơi ấy đã hóa thành tro tàn.".into(),
+                kind: "narration".into(),
+                speaker_id: "unknown_speaker".into(),
+            bbox_2d: None, }],
+            ..Default::default()
+        };
+        assert!(validate_narration_placement(
+            &frame,
+            "Người kia nói: \"Đêm nay, nơi ấy đã hóa thành tro tàn.\""
+        ).is_err());
+        assert!(validate_narration_placement(
+            &frame,
+            "Đêm nay, nơi ấy đã hóa thành tro tàn."
+        ).is_ok());
+    }
+
+    #[test]
     fn system_and_sfx_cannot_be_spoken_by_characters() {
         for kind in ["system", "sound_effect"] {
             let frame = FrameEvidence { frame_index: 4, ocr_typed: vec![super::super::types::OcrItem {
                 text: "Bùm!".into(), translated_vi: "Bùm!".into(),
                 kind: kind.into(), speaker_id: "".into(),
-            }], ..Default::default() };
+            bbox_2d: None, }], ..Default::default() };
             if kind == "sound_effect" {
                 assert!(validate_evidence_claims(&frame, "Nam nói: \"Bùm!\"").is_err());
             } else {
@@ -563,7 +632,7 @@ mod tests {
     fn fallback_ocr_only_does_not_create_an_event_or_repeat_ocr() {
         let frame = FrameEvidence { frame_index: 4, ocr_typed: vec![super::super::types::OcrItem {
             text: "Trở về!".into(), translated_vi: "Trở về!".into(), kind: "dialogue".into(), speaker_id: "unknown_speaker".into(),
-        }], ..Default::default() };
+        bbox_2d: None, }], ..Default::default() };
         let out = fallback_scripts(&[frame]);
         assert_eq!(out[&4], "\"Trở về!\"");
     }
@@ -583,7 +652,7 @@ mod tests {
     fn camera_prose_is_rejected_but_source_dialogue_is_preserved() {
         let frame = FrameEvidence { frame_index: 10, ..Default::default() };
         assert!(validate_writer_scripts(r#"{"scripts":[{"frame_index":10,"tts_script":"Cận cảnh con quái thú."}]}"#, &[frame.clone()]).is_err());
-        let frame = FrameEvidence { ocr_typed: vec![super::super::types::OcrItem { text: "Cận cảnh con quái thú.".into(), translated_vi: "Cận cảnh con quái thú.".into(), kind: "dialogue".into(), speaker_id: String::new() }], ..frame };
+        let frame = FrameEvidence { ocr_typed: vec![super::super::types::OcrItem { text: "Cận cảnh con quái thú.".into(), translated_vi: "Cận cảnh con quái thú.".into(), kind: "dialogue".into(), speaker_id: String::new(), bbox_2d: None, }], ..frame };
         assert!(validate_writer_scripts(r#"{"scripts":[{"frame_index":10,"tts_script":"Cậu nói: \"Cận cảnh con quái thú.\""}]}"#, &[frame]).is_ok());
     }
 
@@ -645,7 +714,7 @@ mod tests {
                 translated_vi: String::new(),
                 kind: "inner_thought".into(),
                 speaker_id: "male_protagonist".into(),
-            }],
+            bbox_2d: None, }],
             ..Default::default()
         };
         let out = fallback_scripts(&[frame]);
@@ -699,23 +768,17 @@ mod tests {
             frame_index: 4,
             ocr_typed: vec![
                 super::super::types::OcrItem {
-                    text: "Người phụ nữ đã trở về.".into(),
-                    translated_vi: "Người phụ nữ đã trở về.".into(),
-                    kind: "narration".into(),
-                    speaker_id: "unknown_speaker".into(),
-                },
-                super::super::types::OcrItem {
                     text: "Nam tử, tiến lên!".into(),
                     translated_vi: "Nam tử, tiến lên!".into(),
                     kind: "dialogue".into(),
                     speaker_id: "unknown_speaker".into(),
-                },
+                bbox_2d: None, },
             ],
             ..Default::default()
         };
         assert!(validate_character_labels(&frame, "Người đàn ông bước tới.").is_err());
         assert!(validate_character_labels(&frame, "Nam tử bước tới.").is_err());
-        assert!(validate_character_labels(&frame, "Ông ta nói. Cô ta bước tới. \"Người phụ nữ đã trở về.\" \"Nam tử, tiến lên!\"").is_ok());
+        assert!(validate_character_labels(&frame, "Ông ta nói. Cô ta bước tới. \"Nam tử, tiến lên!\"").is_ok());
         assert!(validate_character_labels(&frame, "Thanh niên bước tới.").is_ok());
     }
 

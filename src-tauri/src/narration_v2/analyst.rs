@@ -24,14 +24,15 @@ QUY TẮC PHÂN TÍCH VISION & DỮ KIỆN KHÁCH QUAN:
 5. OCR & Chữ truyện:
 - Giữ nguyên text theo chữ gốc đọc được (không đoán chữ bị khuất/mờ).
 - translated_vi phải dịch đúng nghĩa, trung thực, tự nhiên; không đoán chữ bị khuất/mờ hoặc thêm ý ngoài nguyên bản. Tên võ học dịch/phiên âm nhất quán khi có căn cứ. Chỉ chuẩn hóa tên theo alias chính xác đã cấp; không tự tạo tên Hán Việt khi thiếu alias. Trường text giữ nguyên chữ đọc được từ ảnh.
-- Phân loại đúng: dialogue (thoại bong bóng), inner_thought (suy nghĩ nội tâm), narration (hộp dẫn chuyện), system (bảng thông báo hệ thống, biển hiệu, bảng đếm ngược), sound_effect (SFX âm thanh), hoặc irrelevant (watermark, credit, số trang).
+- Phân loại đúng: dialogue (thoại bong bóng), inner_thought (suy nghĩ nội tâm), narration (hộp dẫn chuyện), system (bảng thông báo hệ thống, biển hiệu, bảng đếm ngược), sound_effect (SFX âm thanh), hoặc irrelevant (watermark, credit, số trang, logo/quảng cáo nhóm dịch, link web).
+- Mọi chữ quảng cáo/watermark/credit/link web PHẢI gắn type "irrelevant"; nếu xác định được vùng trên ảnh, thêm trường tuỳ chọn bbox_2d [ymin,xmin,ymax,xmax] chuẩn hóa 0..1000 (không chắc thì bỏ trống, tuyệt đối không đoán bừa).
 - Chỉ gán speaker_id khi đuôi bong bóng chỉ rõ người nói hoặc bối cảnh chứng minh chắc chắn; nếu chưa rõ, để unknown_speaker. Không gán lời nhân vật này cho người khác. Chữ trên bảng hiệu/giao diện hệ thống là text loại system, không phải lời nói của nhân vật.
 5. Mỗi frame đầu vào phải có đúng một kết quả, giữ nguyên thứ tự và frame_index. Không được bỏ frame hoặc gộp frame.
 6. Ví dụ liên tục: F1 quái thú dựng khiên; F2 cùng quái thú vẫn trong khiên, không thấy thay đổi; F3 ảnh gần hơn, khiên có vết nứt nhìn thấy. visual_event lần lượt: "Quái thú dựng khiên phòng thủ"; "Cùng quái thú tiếp tục giữ khiên, chưa thấy thay đổi"; "Khiên của cùng quái thú xuất hiện vết nứt". Không suy ra vết nứt nếu ảnh không có; không gọi F3 là quái thú mới xuất hiện.
 
 Không dùng main/thanh niên/tóc đen làm ID chung cho nhiều người. Mỗi người có ID riêng; name là tên chuẩn khi có căn cứ, confidence phản ánh độ chắc chắn. Nhận diện nhân vật: dùng đúng tên/alias trong Bible cho cùng một người. Với người chưa xác định, speaker_id=unknown_speaker; visual_event dùng vai trò hoặc đặc điểm nhìn thấy để Writer gọi tự nhiên.
 
-Định dạng: {"frames":[{"frame_index":<int>,"frame_type":"action|dialogue_heavy|narration_only|text_heavy|mixed","visual_event":"","location":"","emotion":"","camera_focus":"","importance":0.5,"scene_tension":0.5,"confidence":0.8,"scene_transition":"","characters":[{"id":"","name":"","confidence":0.9,"appearance":""}],"ocr":[{"text":"","translated_vi":"","type":"dialogue","speaker_id":""}]}],"arc":{"scene_goal":"","narrative_hook":"","climax_target":"","foreshadowing":[]}}.
+Định dạng: {"frames":[{"frame_index":<int>,"frame_type":"action|dialogue_heavy|narration_only|text_heavy|mixed","visual_event":"","location":"","emotion":"","camera_focus":"","importance":0.5,"scene_tension":0.5,"confidence":0.8,"scene_transition":"","characters":[{"id":"","name":"","confidence":0.9,"appearance":""}],"ocr":[{"text":"","translated_vi":"","type":"dialogue","speaker_id":"","bbox_2d":[ymin,xmin,ymax,xmax]}]} (bbox_2d chỉ dành cho dòng irrelevant khi xác định được vùng)],"arc":{"scene_goal":"","narrative_hook":"","climax_target":"","foreshadowing":[]}}.
 memory_updates là danh sách cập nhật Story Art trong cùng JSON gốc (ngoài frames và arc). Mỗi mục gồm kind, key, value, source_frame, source_quote, confidence. kind là fact, relation, glossary, goal, thread hoặc state. key ghi rõ chủ thể và thuộc tính, tránh main/thanh niên chung chung. value và source_quote phải CHÉP NGUYÊN các đoạn liên tục có thể kiểm chứng trong visual_event, OCR gốc hoặc translated_vi của chính source_frame. source_quote phải trực tiếp hỗ trợ value; không viết lại thành câu tổng kết. Một lời tự xưng chỉ chứng minh điều người đó nói, không tự xác nhận chân lý. Không có dữ kiện mới thì memory_updates=[].
 Cấp độ, số lượng, vị trí và trạng thái đang thay đổi phải dùng kind=state, key giữ ổn định theo tên nhân vật + thuộc tính; không ghi mỗi mốc thành fact bất biến. Text 呼/呼—— có thể là thở/phù, không tự coi là gió nếu hình ảnh không xác nhận; khi chưa rõ, chỉ ghi tiếng âm thanh và giữ người phát tiếng chưa xác định.
 Chỉ trả JSON với frames, arc và memory_updates."#;
@@ -385,6 +386,21 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
                 continue;
             }
 
+            let bbox_2d = obj
+                .get("bbox_2d")
+                .or_else(|| obj.get("box_2d"))
+                .and_then(|v| v.as_array())
+                .filter(|arr| arr.len() == 4)
+                .and_then(|arr| {
+                    let nums: Vec<u32> = arr
+                        .iter()
+                        .filter_map(|n| n.as_f64())
+                        .map(|n| n.clamp(0.0, 1000.0) as u32)
+                        .collect();
+                    (nums.len() == 4).then_some([nums[0], nums[1], nums[2], nums[3]])
+                })
+                .filter(|b| b[2] > b[0] && b[3] > b[1]);
+
             let kind_raw = normalize_ocr_kind(obj.get("type").and_then(|v| v.as_str()).unwrap_or("dialogue"));
             let kind = if VALID_OCR_KINDS.contains(&kind_raw) {
                 kind_raw.to_string()
@@ -402,6 +418,7 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
                     .trim()
                     .to_string(),
                 translated_vi,
+                bbox_2d,
             });
         }
     }
@@ -500,6 +517,22 @@ mod tests {
         assert_eq!(normalize_transition("SCENE_BREAK"), "scene_break");
         assert_eq!(normalize_transition(""), "");
         assert_eq!(normalize_transition("random"), "");
+    }
+
+    #[test]
+    fn test_coerce_frame_parses_optional_bbox_for_irrelevant() {
+        let raw = serde_json::json!({
+            "visual_event": "",
+            "ocr": [
+                {"text": "TRUYỆN ĐƯỢC THỰC HIỆN BỞI NHÓM DỊCH", "type": "irrelevant", "bbox_2d": [500, 80, 520, 910]},
+                {"text": "ĐỪNG ĐI MỘT MÌNH", "type": "dialogue"}
+            ]
+        });
+        let frame = coerce_frame(Some(&raw), 3);
+        assert_eq!(frame.ocr_typed.len(), 2);
+        assert_eq!(frame.ocr_typed[0].bbox_2d, Some([500, 80, 520, 910]));
+        assert_eq!(frame.ocr_typed[0].kind, "irrelevant");
+        assert_eq!(frame.ocr_typed[1].bbox_2d, None);
     }
 
     #[test]

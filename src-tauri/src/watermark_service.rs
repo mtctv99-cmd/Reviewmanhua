@@ -45,6 +45,31 @@ struct ChromeRect {
     y1: f32,
 }
 
+/// Một dòng chữ vision đánh dấu cần xóa.
+#[derive(Debug, Clone)]
+pub struct MarkedAdLine {
+    pub text: String,
+    /// Gợi ý vùng từ vision (0..1000, [ymin,xmin,ymax,xmax]); chỉ dùng khi OCR không khớp.
+    pub hint_box: Option<[u32; 4]>,
+}
+
+/// Kết quả xóa của một frame.
+#[derive(Debug, Clone, Default)]
+pub struct FrameCleanOutcome {
+    pub cleaned_boxes: usize,
+    /// Quote không tìm được vị trí bằng OCR → caller có thể gọi AI fallback lấy vùng.
+    pub unresolved: Vec<MarkedAdLine>,
+}
+
+#[derive(Debug, Clone)]
+struct OcrLineInfo {
+    text: String,
+    fp: String,
+    rect_px: [u32; 4],
+    rect_norm: [u32; 4],
+    center_norm: (f32, f32),
+}
+
 #[derive(Deserialize, Clone)]
 struct OcrWord {
     polygon: Vec<[f64; 2]>,
@@ -332,7 +357,7 @@ impl WatermarkService {
     fn build_chrome_texts(
         per_file_line_texts: &[Vec<(String, f32)>],
     ) -> Vec<(String, std::collections::HashSet<String>)> {
-        use std::collections::{HashMap, HashSet};
+        use std::collections::HashSet;
         let total = per_file_line_texts.len();
         if total == 0 {
             return Vec::new();
@@ -1017,6 +1042,358 @@ impl WatermarkService {
         }
 
         false
+    }
+
+    // ============================================================
+    // XÓA THEO DẤU TỪ VISION (Narration V2 Analyst)
+    // Vision quyết định NGỮ NGHĨA (dòng nào là quảng cáo/watermark),
+    // RapidOCR quyết định TỌA ĐỘ chính xác, LaMa xóa.
+    // ============================================================
+
+    fn collect_line_infos(
+        image: &DynamicImage,
+        words: Vec<OcrWord>,
+    ) -> Vec<OcrLineInfo> {
+        let (width, height) = image.dimensions();
+        let (width_f, height_f) = (width.max(1) as f32, height.max(1) as f32);
+        let mut infos = Vec::new();
+        for line in Self::group_ocr_lines(words) {
+            let text = line
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if text.trim().is_empty() {
+                continue;
+            }
+            let x0 = line
+                .iter()
+                .flat_map(|w| w.polygon.iter().map(|p| p[0]))
+                .fold(f64::INFINITY, f64::min)
+                .floor()
+                .max(0.0) as u32;
+            let y0 = line
+                .iter()
+                .flat_map(|w| w.polygon.iter().map(|p| p[1]))
+                .fold(f64::INFINITY, f64::min)
+                .floor()
+                .max(0.0) as u32;
+            let x1 = line
+                .iter()
+                .flat_map(|w| w.polygon.iter().map(|p| p[0]))
+                .fold(f64::NEG_INFINITY, f64::max)
+                .ceil()
+                .min(width as f64) as u32;
+            let y1 = line
+                .iter()
+                .flat_map(|w| w.polygon.iter().map(|p| p[1]))
+                .fold(f64::NEG_INFINITY, f64::max)
+                .ceil()
+                .min(height as f64) as u32;
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            infos.push(OcrLineInfo {
+                fp: Self::line_fingerprint(&text),
+                text,
+                rect_px: [x0, y0, x1, y1],
+                rect_norm: [
+                    (y0 as f32 * 1000.0 / height_f) as u32,
+                    (x0 as f32 * 1000.0 / width_f) as u32,
+                    (y1 as f32 * 1000.0 / height_f).ceil() as u32,
+                    (x1 as f32 * 1000.0 / width_f).ceil() as u32,
+                ],
+                center_norm: (
+                    (x0 as f32 + x1 as f32) * 0.5 * 1000.0 / width_f,
+                    (y0 as f32 + y1 as f32) * 0.5 * 1000.0 / height_f,
+                ),
+            });
+        }
+        infos
+    }
+
+    fn fingerprint_score(line_fp: &str, quote_fp: &str) -> f32 {
+        if quote_fp.chars().count() >= 6
+            && (line_fp.contains(quote_fp) || quote_fp.contains(line_fp))
+        {
+            return 1.0;
+        }
+        let a = Self::char_bigrams(line_fp);
+        let b = Self::char_bigrams(quote_fp);
+        let min_len = a.len().min(b.len());
+        if min_len == 0 {
+            return 0.0;
+        }
+        a.intersection(&b).count() as f32 / min_len as f32
+    }
+
+    /// Khớp 1 quote vision với các dòng OCR: ưu tiên dòng nằm trong hint_box.
+    fn match_mark_to_lines(mark: &MarkedAdLine, lines: &[OcrLineInfo]) -> Vec<usize> {
+        let quote_fp = Self::line_fingerprint(&mark.text);
+        if quote_fp.chars().count() < 3 {
+            return Vec::new();
+        }
+        let mut matched: Vec<(usize, f32)> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| (i, Self::fingerprint_score(&line.fp, &quote_fp)))
+            .filter(|(_, score)| *score >= 0.55)
+            .collect();
+        matched.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+        if let Some(hint) = mark.hint_box {
+            let inside: Vec<usize> = matched
+                .iter()
+                .filter(|(i, _)| {
+                    let (cx, cy) = lines[*i].center_norm;
+                    cx >= hint[1] as f32 - 30.0
+                        && cx <= hint[3] as f32 + 30.0
+                        && cy >= hint[0] as f32 - 30.0
+                        && cy <= hint[2] as f32 + 30.0
+                })
+                .map(|(i, _)| *i)
+                .collect();
+            if !inside.is_empty() {
+                return inside;
+            }
+        }
+        matched.into_iter().map(|(i, _)| i).collect()
+    }
+
+    fn norm_box_to_pixels(b: [u32; 4], width: u32, height: u32) -> [u32; 4] {
+        [
+            ((b[1] as f32 / 1000.0) * width as f32).floor() as u32,
+            ((b[0] as f32 / 1000.0) * height as f32).floor() as u32,
+            (((b[3] as f32 / 1000.0) * width as f32).ceil() as u32).min(width),
+            (((b[2] as f32 / 1000.0) * height as f32).ceil() as u32).min(height),
+        ]
+    }
+
+    /// Vùng có "mực chữ" đủ dày không (dùng để chặn AI vẽ bừa vùng trống).
+    fn region_has_text_ink(
+        image: &DynamicImage,
+        box_px: [u32; 4],
+        pad: u32,
+    ) -> bool {
+        let (width, height) = image.dimensions();
+        let x0 = box_px[0].saturating_sub(pad);
+        let y0 = box_px[1].saturating_sub(pad);
+        let x1 = (box_px[2] + pad).min(width);
+        let y1 = (box_px[3] + pad).min(height);
+        if x1 <= x0 || y1 <= y0 {
+            return false;
+        }
+        let mut ink = 0usize;
+        let mut total = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = image.get_pixel(x, y);
+                let lo = p[0].min(p[1]).min(p[2]);
+                let hi = p[0].max(p[1]).max(p[2]);
+                let lum = (77 * p[0] as u32 + 150 * p[1] as u32 + 29 * p[2] as u32) >> 8;
+                if lum < 90 || hi.saturating_sub(lo) >= 58 {
+                    ink += 1;
+                }
+                total += 1;
+            }
+        }
+        total > 0 && ink * 100 / total >= 3
+    }
+
+    /// Xóa các vùng chữ được vision đánh dấu trên MỘT frame.
+    /// OCR snap lại quote → box chính xác; guard bóng thoại; hint_box chỉ dùng khi OCR bó tay.
+    fn clean_marked_frame_sync(
+        path: &Path,
+        marks: &[MarkedAdLine],
+    ) -> Result<FrameCleanOutcome, String> {
+        if marks.is_empty() {
+            return Ok(FrameCleanOutcome::default());
+        }
+        let image = image::open(path)
+            .map_err(|e| format!("Không mở được frame {:?}: {e}", path))?;
+        let (width, height) = image.dimensions();
+        let mut ocr = Self::ocr_words_for_files(&[path.to_path_buf()])
+            .map_err(|e| format!("Không chạy được OCR offline: {e}"))?;
+        let words = ocr.pop().map(|r| r.words).unwrap_or_default();
+        let lines = Self::collect_line_infos(&image, words);
+
+        let mut boxes: Vec<[u32; 4]> = Vec::new();
+        let mut unresolved: Vec<MarkedAdLine> = Vec::new();
+        for mark in marks {
+            let matched = Self::match_mark_to_lines(mark, &lines);
+            if !matched.is_empty() {
+                for idx in matched {
+                    let line = &lines[idx];
+                    if std::env::var("MK_WATERMARK_DEBUG").is_ok() {
+                        eprintln!(
+                            "[wm-mark] quote={:?} -> line={:?} rect={:?}",
+                            mark.text, line.text, line.rect_px
+                        );
+                    }
+                    let is_bubble =
+                        Self::looks_like_speech_bubble(
+                            &image,
+                            line.rect_px[0],
+                            line.rect_px[1],
+                            line.rect_px[2],
+                            line.rect_px[3],
+                        );
+                    let keep = is_bubble
+                        && !Self::has_red_ad_text(
+                            &image,
+                            line.rect_px[0],
+                            line.rect_px[1],
+                            line.rect_px[2],
+                            line.rect_px[3],
+                        );
+                    if keep {
+                        continue;
+                    }
+                    boxes.push(line.rect_norm);
+                }
+                continue;
+            }
+            if let Some(hint) = mark.hint_box {
+                let hint_px = Self::norm_box_to_pixels(hint, width, height);
+                let is_bubble =
+                    Self::looks_like_speech_bubble(&image, hint_px[0], hint_px[1], hint_px[2], hint_px[3]);
+                if !is_bubble && Self::region_has_text_ink(&image, hint_px, 4) {
+                    boxes.push(hint);
+                    continue;
+                }
+            }
+            unresolved.push(mark.clone());
+        }
+
+        boxes.sort();
+        boxes.dedup();
+        if !boxes.is_empty() {
+            Self::inpaint_ad_text_with_worker(&[(path.to_path_buf(), boxes.clone())])
+                .map_err(|e| format!("Inpaint thất bại: {e}"))?;
+        }
+        Ok(FrameCleanOutcome {
+            cleaned_boxes: boxes.len(),
+            unresolved,
+        })
+    }
+
+    /// Xóa các vùng (0..1000) do AI fallback trả về: snap vào dòng OCR giao vùng,
+    /// không có dòng nào thì dùng chính vùng nếu có mực chữ.
+    fn clean_regions_sync(path: &Path, regions: &[[u32; 4]]) -> Result<usize, String> {
+        if regions.is_empty() {
+            return Ok(0);
+        }
+        let image = image::open(path)
+            .map_err(|e| format!("Không mở được frame {:?}: {e}", path))?;
+        let (width, height) = image.dimensions();
+        let mut ocr = Self::ocr_words_for_files(&[path.to_path_buf()])
+            .map_err(|e| format!("Không chạy được OCR offline: {e}"))?;
+        let words = ocr.pop().map(|r| r.words).unwrap_or_default();
+        let lines = Self::collect_line_infos(&image, words);
+
+        let mut boxes: Vec<[u32; 4]> = Vec::new();
+        for region in regions {
+            let region_px = Self::norm_box_to_pixels(*region, width, height);
+            let mut snapped = false;
+            for line in &lines {
+                let ix0 = line.rect_px[0].max(region_px[0]);
+                let iy0 = line.rect_px[1].max(region_px[1]);
+                let ix1 = line.rect_px[2].min(region_px[2]);
+                let iy1 = line.rect_px[3].min(region_px[3]);
+                if ix1 <= ix0 || iy1 <= iy0 {
+                    continue;
+                }
+                let line_area =
+                    (line.rect_px[2] - line.rect_px[0]).max(1) * (line.rect_px[3] - line.rect_px[1]).max(1);
+                let inter_area = (ix1 - ix0) * (iy1 - iy0);
+                if inter_area * 100 / line_area < 30 {
+                    continue;
+                }
+                if Self::looks_like_speech_bubble(
+                    &image,
+                    line.rect_px[0],
+                    line.rect_px[1],
+                    line.rect_px[2],
+                    line.rect_px[3],
+                ) && !Self::has_red_ad_text(
+                    &image,
+                    line.rect_px[0],
+                    line.rect_px[1],
+                    line.rect_px[2],
+                    line.rect_px[3],
+                ) {
+                    continue;
+                }
+                boxes.push(line.rect_norm);
+                snapped = true;
+            }
+            if !snapped
+                && Self::region_has_text_ink(&image, region_px, 4)
+                && !Self::looks_like_speech_bubble(
+                    &image,
+                    region_px[0],
+                    region_px[1],
+                    region_px[2],
+                    region_px[3],
+                )
+            {
+                boxes.push(*region);
+            }
+        }
+        boxes.sort();
+        boxes.dedup();
+        if boxes.is_empty() {
+            return Ok(0);
+        }
+        Self::inpaint_ad_text_with_worker(&[(path.to_path_buf(), boxes.clone())])
+            .map_err(|e| format!("Inpaint thất bại: {e}"))?;
+        Ok(boxes.len())
+    }
+
+    /// Xóa theo dấu vision cho nhiều frame (tuần tự từng frame, chạy trên blocking pool).
+    pub async fn clean_marked_frames(
+        &self,
+        items: Vec<(PathBuf, Vec<MarkedAdLine>)>,
+    ) -> Result<Vec<(PathBuf, FrameCleanOutcome)>> {
+        let mut outcomes = Vec::with_capacity(items.len());
+        for (path, marks) in items {
+            let path_for_task = path.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                let marks_for_err = marks.clone();
+                match Self::clean_marked_frame_sync(&path_for_task, &marks) {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        log::warn!(
+                            "[Watermark] Không xóa được frame {:?}: {}",
+                            path_for_task,
+                            error
+                        );
+                        FrameCleanOutcome {
+                            cleaned_boxes: 0,
+                            unresolved: marks_for_err,
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap_or_default();
+            outcomes.push((path, outcome));
+        }
+        Ok(outcomes)
+    }
+
+    /// Xóa vùng do AI fallback trả về (kết quả = số box đã xóa, lỗi coi như 0).
+    pub async fn clean_regions(&self, path: PathBuf, regions: Vec<[u32; 4]>) -> usize {
+        tokio::task::spawn_blocking(move || {
+            match Self::clean_regions_sync(&path, &regions) {
+                Ok(count) => count,
+                Err(error) => {
+                    log::warn!("[Watermark] AI-region inpaint lỗi {:?}: {}", path, error);
+                    0
+                }
+            }
+        })
+        .await
+        .unwrap_or(0)
     }
 
     /// Quét và xóa watermark trực tiếp trên danh sách file ảnh gốc của dải truyện (chạy ngầm trong lúc preview)
@@ -1946,6 +2323,83 @@ mod safety_tests {
         ];
         let boxes = WatermarkService::ad_text_line_boxes(&image, words);
         assert_eq!(boxes.len(), 3, "cả 3 dòng banner nền nhám phải được chọn: {boxes:?}");
+    }
+
+    fn line_info(text: &str, rect_px: [u32; 4], rect_norm: [u32; 4]) -> super::OcrLineInfo {
+        super::OcrLineInfo {
+            text: text.to_string(),
+            fp: WatermarkService::line_fingerprint(text),
+            rect_px,
+            rect_norm,
+            center_norm: (
+                (rect_px[0] as f32 + rect_px[2] as f32) / 2.0,
+                (rect_px[1] as f32 + rect_px[3] as f32) / 2.0,
+            ),
+        }
+    }
+
+    #[test]
+    fn marked_frame_cleanup_smoke_on_real_image_when_configured() {
+        let Ok(sample) = std::env::var("MK_MARKED_SMOKE_IMAGE") else {
+            return;
+        };
+        let quote = std::env::var("MK_MARKED_SMOKE_QUOTE").unwrap_or_default();
+        let hint = std::env::var("MK_MARKED_SMOKE_HINT").ok().and_then(|raw| {
+            let nums: Vec<u32> = raw
+                .split(',')
+                .filter_map(|n| n.trim().parse::<u32>().ok())
+                .collect();
+            (nums.len() == 4).then_some([nums[0], nums[1], nums[2], nums[3]])
+        });
+        let temp = std::env::temp_dir().join(format!(
+            "mk-marked-smoke-{}.jpg",
+            std::process::id()
+        ));
+        std::fs::copy(&sample, &temp).expect("copy sample");
+        let original_dims = image::image_dimensions(&temp).unwrap();
+        let outcome = WatermarkService::clean_marked_frame_sync(
+            &temp,
+            &[super::MarkedAdLine { text: quote, hint_box: hint }],
+        )
+        .expect("cleaner ok");
+        let cleaned_dims = image::image_dimensions(&temp).unwrap();
+        assert_eq!(cleaned_dims, original_dims, "inpaint phải giữ nguyên kích thước");
+        eprintln!(
+            "[marked-smoke] cleaned_boxes={} unresolved={:?}",
+            outcome.cleaned_boxes, outcome.unresolved
+        );
+        assert!(outcome.cleaned_boxes >= 1, "phải xóa được ít nhất 1 box");
+        let _ = std::fs::remove_file(temp);
+    }
+
+    #[test]
+    fn mark_matching_uses_quote_and_prefers_hint_region() {
+        let lines = vec![
+            line_info("TRUYEN DUOC THUC HIEN BOI NHOM DICH", [80, 500, 820, 530], [500, 80, 530, 820]),
+            line_info("DUNG DI MOT MINH", [200, 700, 500, 730], [700, 200, 730, 500]),
+        ];
+        let mark = super::MarkedAdLine {
+            text: "Truyện được thực hiện bởi nhóm dịch".to_string(),
+            hint_box: Some([490, 60, 540, 840]),
+        };
+        let matched = WatermarkService::match_mark_to_lines(&mark, &lines);
+        assert_eq!(matched, vec![0], "quote phải khớp dòng banner, không dính thoại");
+
+        let no_hint = super::MarkedAdLine {
+            text: "Dừng đi một mình".to_string(),
+            hint_box: None,
+        };
+        assert_eq!(WatermarkService::match_mark_to_lines(&no_hint, &lines), vec![1]);
+    }
+
+    #[test]
+    fn mark_matching_returns_empty_for_unreadable_quote() {
+        let lines = vec![line_info("DUNG DI MOT MINH", [0, 0, 800, 40], [0, 0, 40, 800])];
+        let mark = super::MarkedAdLine {
+            text: "TUYEN EUDE THUC HIEN EDI NHON OCH NONGITENGO".to_string(),
+            hint_box: None,
+        };
+        assert!(WatermarkService::match_mark_to_lines(&mark, &lines).is_empty());
     }
 
     #[test]

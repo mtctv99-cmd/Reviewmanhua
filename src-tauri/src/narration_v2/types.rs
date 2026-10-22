@@ -11,17 +11,23 @@ pub struct OcrItem {
     pub speaker_id: String,
     #[serde(default)]
     pub translated_vi: String,
+    /// Vùng chữ (nếu vision xác định được), chuẩn hóa 0..1000 [ymin,xmin,ymax,xmax].
+    /// Chỉ là gợi ý; pipeline xóa logo sẽ snap lại bằng RapidOCR để có tọa độ chính xác.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox_2d: Option<[u32; 4]>,
 }
 
-/// Chữ truyện OCR bắt buộc phải xuất hiện nguyên văn trong script.
+/// OCR text that must survive verbatim in script.
 #[derive(Debug, Clone)]
 pub struct MustIncludeLine {
     pub speaker: String,
     pub text: String,
-    pub kind: String, // dialogue | inner_thought | narration | system
+    pub kind: String, // dialogue | inner_thought | system
 }
 
-pub const INCLUDE_OCR_KINDS: &[&str] = &["dialogue", "inner_thought", "narration", "system"];
+/// Author narration is context material: Writer may keep, trim, paraphrase, or omit it
+/// when visual evidence already carries the same information.
+pub const INCLUDE_OCR_KINDS: &[&str] = &["dialogue", "inner_thought", "system"];
 
 impl OcrItem {
     pub fn is_must_include(&self) -> bool {

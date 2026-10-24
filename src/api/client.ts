@@ -106,18 +106,33 @@ export async function fetchJson<T>(
     const controller = new AbortController();
     const timeoutId =
       timeout > 0 ? setTimeout(() => controller.abort(), timeout) : undefined;
+    let adapterTimeoutId: ReturnType<typeof setTimeout> | undefined;
 
     const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
     logger.debug('API request started', { path, requestId, timeout, attempt });
 
     try {
-      // Route through Tauri adapter if available, otherwise fallback to real fetch
-      const response = window.mkStudioFetch
-        ? await window.mkStudioFetch(path, {
-            ...init,
-            headers: { ...authHeaders, ...(init?.headers ?? {}) },
-          })
-        : await fetch(`${getBackendUrl()}${path}`, {
+      // Route through Tauri adapter if available, otherwise fallback to real fetch.
+      // Adapter không nhận AbortSignal nên phải race với timer, nếu không autosave có thể treo.
+      const adapter = window.mkStudioFetch;
+      const response = await (adapter
+        ? (() => {
+            const call = adapter(path, {
+              ...init,
+              headers: { ...authHeaders, ...(init?.headers ?? {}) },
+            });
+            if (timeout <= 0) return call;
+            return Promise.race([
+              call,
+              new Promise<Response>((_, reject) => {
+                adapterTimeoutId = setTimeout(
+                  () => reject(new DOMException(`Request timeout after ${timeout}ms`, 'AbortError')),
+                  timeout,
+                );
+              }),
+            ]);
+          })()
+        : fetch(`${getBackendUrl()}${path}`, {
             ...init,
             ...(timeout > 0 ? { signal: controller.signal } : {}),
             headers: {
@@ -126,9 +141,12 @@ export async function fetchJson<T>(
               ...authHeaders,
               ...(init?.headers ?? {}),
             },
-          });
+          }));
       if (timeoutId !== undefined) {
         clearTimeout(timeoutId);
+      }
+      if (adapterTimeoutId !== undefined) {
+        clearTimeout(adapterTimeoutId);
       }
 
       const contentType = response.headers.get("content-type") ?? "";
@@ -185,6 +203,9 @@ export async function fetchJson<T>(
     } catch (error: unknown) {
       if (timeoutId !== undefined) {
         clearTimeout(timeoutId);
+      }
+      if (adapterTimeoutId !== undefined) {
+        clearTimeout(adapterTimeoutId);
       }
       const err = error instanceof Error ? error : new Error(String(error));
       if ((err as Error & { isBusinessError?: boolean }).isBusinessError) {

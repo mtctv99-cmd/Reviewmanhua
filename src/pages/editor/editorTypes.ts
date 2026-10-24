@@ -30,6 +30,7 @@ export type PipelineState = {
   caption?: string;
   retrieved_context_count?: number;
   needs_review?: boolean;
+  warnings?: string[];
   render_zoom?: { center_x: number; center_y: number } | null;
   tts?: {
     audio_path?: string;
@@ -183,6 +184,7 @@ export type NarrationEngineV2Settings = {
   max_script_chars: number;
   analyst: { tiers: NarrationTierV2[] };
   narrator: { tiers: NarrationTierV2[] };
+  qc: { tiers: NarrationTierV2[] };
 };
 
 export type AIModelCatalog = {

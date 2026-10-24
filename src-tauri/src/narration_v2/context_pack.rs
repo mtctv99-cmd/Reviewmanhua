@@ -61,6 +61,10 @@ pub struct ContextPack {
     pub vision_history: Vec<String>,
     /// 3 từ đầu của các câu kể gần nhất — narrator cấm dùng lại.
     pub banned_openings: Vec<String>,
+    /// Analyst tóm tắt diễn biến batch hiện tại (nối mạch, không phải evidence mới).
+    pub scene_brief: String,
+    /// Cách gọi an toàn cho người trong batch (tên chuẩn hoặc nhãn tuổi/giới).
+    pub scene_cast: Vec<String>,
     pub max_script_chars: usize,
     pub session_window_size: usize,
 }
@@ -77,6 +81,9 @@ pub struct StoryPromptContext {
     pub world_notes: String,
     pub lore_digest: String,
     pub session_window_size: usize,
+    /// Danh sách tên chuẩn + alias từ Character Bible, để Speaker Lock nhận diện
+    /// nhân vật chưa xuất hiện rõ trong batch hiện tại.
+    pub cast: Vec<(String, Vec<String>)>,
 }
 
 /// Cắt giữ tối đa `max` ký tự (theo char), tránh cắt giữa char boundary.
@@ -104,6 +111,22 @@ impl ContextPack {
         } else {
             self.bible_digest.trim().to_string()
         }
+    }
+
+    /// Tóm tắt batch + cách gọi an toàn do Analyst trả (nguồn phụ, không phải evidence mới).
+    pub fn render_scene_brief(&self) -> String {
+        let brief = self.scene_brief.trim();
+        if brief.is_empty() && self.scene_cast.is_empty() {
+            return String::new();
+        }
+        let mut out = brief.to_string();
+        if !self.scene_cast.is_empty() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&format!("Cách gọi trong batch: {}", self.scene_cast.join(", ")));
+        }
+        out
     }
 
     /// N câu kể cuối (mặc định 2) để narrator nối mạch.

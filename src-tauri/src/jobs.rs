@@ -88,7 +88,12 @@ impl JobManager {
         let mut summary = story_ctx.summary_so_far.clone();
         let mut bible = format_character_bible(&story_ctx.characters);
         let mut name_aliases: Vec<(String,String)> = story_ctx.characters.iter().flat_map(|c| c.aliases.iter().map(|a| (a.clone(),c.name.clone()))).collect();
-        let world_notes = story_ctx.world_notes.clone();
+        let mut world_notes = story_ctx.world_notes.clone();
+        let mut cast: Vec<(String, Vec<String>)> = story_ctx
+            .characters
+            .iter()
+            .map(|c| (c.name.clone(), c.aliases.clone()))
+            .collect();
         let mut tone = String::new();
         let mut style_guide = String::new();
         let mut lore_digest = String::new();
@@ -98,6 +103,9 @@ impl JobManager {
                     summary = profile.summary.clone();
                 }
                 tone = profile.tone.clone();
+                if !profile.world_notes.trim().is_empty() {
+                    world_notes = profile.world_notes.clone();
+                }
                 if !profile.tts_notes.trim().is_empty() {
                     style_guide.push_str(&format!("\nGhi chú chuẩn bị lời đọc TTS (không đổi nội dung thoại gốc): {}", profile.tts_notes));
                 }
@@ -125,6 +133,7 @@ impl JobManager {
                             .collect();
                         bible = format_character_bible(&mems);
                         name_aliases = mems.iter().flat_map(|c| c.aliases.iter().map(|a| (a.clone(),c.name.clone()))).collect();
+                        cast = mems.iter().map(|c| (c.name.clone(), c.aliases.clone())).collect();
                     }
                 }
             }
@@ -147,6 +156,7 @@ impl JobManager {
             world_notes,
             lore_digest,
             session_window_size,
+            cast,
         })
     }
 
@@ -394,7 +404,8 @@ impl JobManager {
                 .with_source_evidence(project.chapters.iter().flat_map(|c|c.scenes.iter()).filter_map(|s|s.pipeline_state.as_ref()?.narration.as_ref().and_then(|n|serde_json::from_value(n.evidence.clone()).ok())).collect())
                 .with_source_identity(project.chapters.iter().flat_map(|c|c.scenes.iter().map(move|s|(c.id.clone(),s.id.clone(),c.chapter_number as usize))).enumerate().collect())
                 .with_source_narrations(source_narrations)
-                .with_source_images(chapter.scenes.iter().map(|s|s.image_path.clone()).collect());
+                .with_source_images(chapter.scenes.iter().map(|s|s.image_path.clone()).collect())
+                .with_speaker_lock();
 
             // Chỉ sinh lời dẫn cho frame còn thiếu khi không `force` (fill-missing).
             // Hỗ trợ "Continue/Review" và Resume: frame đã có text được giữ nguyên,
@@ -459,6 +470,7 @@ impl JobManager {
                                 sc.narration_text = res.narration_text.clone();
                                 sc.audio_path = None;
                                 let pst = sc.pipeline_state.get_or_insert_with(Default::default);
+                                pst.needs_review = !res.warnings.is_empty();
                                 {
                                     pst.narration = Some(crate::models::NarrationState { evidence: serde_json::to_value(res)?, prompt_version: "narra-contract-v3".into(), text: res.narration_text.clone(), provider: res.writer_provider.clone(), model: res.writer_model.clone(), generated_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() });
                                 }
@@ -483,6 +495,8 @@ impl JobManager {
                                         "narration_text": res.narration_text.clone(),
                                         "text": res.narration_text.clone(),
                                         "status": "completed",
+                                        "needs_review": !res.warnings.is_empty(),
+                                        "warnings": res.warnings.clone(),
                                     },
                                     "progress_detail": {
                                         "phase": "text",
@@ -978,7 +992,8 @@ impl JobManager {
                     .with_source_evidence(expected_project.chapters.iter().flat_map(|c|c.scenes.iter()).filter_map(|s|s.pipeline_state.as_ref()?.narration.as_ref().and_then(|n|serde_json::from_value(n.evidence.clone()).ok())).collect())
                     .with_source_identity(expected_project.chapters.iter().flat_map(|c|c.scenes.iter().map(move|s|(c.id.clone(),s.id.clone(),c.chapter_number as usize))).enumerate().collect())
                     .with_source_narrations(scenes_init.iter().enumerate().filter(|(_,s)| !s.narration_text.trim().is_empty()).map(|(i,s)| (i,s.narration_text.clone())).collect())
-                    .with_source_images(scenes.iter().map(|s|s.image_path.clone()).collect());
+                    .with_source_images(scenes.iter().map(|s|s.image_path.clone()).collect())
+                    .with_speaker_lock();
 
                 let cancel_fn = {
                     let f = cancel_flag.clone();
@@ -1008,6 +1023,7 @@ impl JobManager {
                                 sc.narration_text = res.narration_text.clone();
                                 sc.audio_path = None;
                                 let pst = sc.pipeline_state.get_or_insert_with(Default::default);
+                                pst.needs_review = !res.warnings.is_empty();
                                 {
                                     pst.narration = Some(crate::models::NarrationState { evidence: serde_json::to_value(res)?, prompt_version: "narra-contract-v3".into(), text: res.narration_text.clone(), provider: res.writer_provider.clone(), model: res.writer_model.clone(), generated_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() });
                                 }
@@ -1047,6 +1063,8 @@ impl JobManager {
                                         "narration_text": res.narration_text.clone(),
                                         "text": res.narration_text.clone(),
                                         "status": "completed",
+                                        "needs_review": !res.warnings.is_empty(),
+                                        "warnings": res.warnings.clone(),
                                     },
                                     "progress_detail": {
                                         "phase": "text",

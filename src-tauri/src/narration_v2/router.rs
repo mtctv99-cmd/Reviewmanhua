@@ -195,7 +195,14 @@ pub fn resolve_tiers(
     } else if let Some(p) = default_active_provider {
         (p.base_url.clone(), p.api_key.clone())
     } else {
-        ("https://hub.maika.sbs/v1".to_string(), "sk-sp-unlimited-master-key".to_string())
+        // Không nhúng key vào mã nguồn: hub nội bộ cấu hình qua biến môi trường.
+        let url = std::env::var("MK_STUDIO_HUB_URL")
+            .unwrap_or_else(|_| "https://hub.maika.sbs/v1".to_string());
+        let key = std::env::var("MK_STUDIO_HUB_KEY").unwrap_or_default();
+        if key.is_empty() {
+            log::warn!("v2.router: không có provider AI hợp lệ và thiếu MK_STUDIO_HUB_KEY; request sẽ không xác thực được");
+        }
+        (url, key)
     };
 
     let effective_fallback_model = if fallback_model.trim().is_empty() {

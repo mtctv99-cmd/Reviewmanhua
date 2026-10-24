@@ -17,17 +17,40 @@ pub struct OcrItem {
     pub bbox_2d: Option<[u32; 4]>,
 }
 
+/// Kết quả xác thực người nói của Speaker Lock cho một mục OCR (theo index trong ocr_typed).
+/// Tách khỏi OcrItem để không phá các literal/test cũ và để Vision output giữ nguyên gốc.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SpeakerNote {
+    #[serde(default)]
+    pub index: usize,
+    #[serde(default)]
+    pub name: String,
+    /// "" | "confirmed" | "probable" | "unknown"
+    #[serde(default)]
+    pub status: String,
+    /// "vision" | "single_panel" | "alternation" | "unresolved"
+    #[serde(default)]
+    pub source: String,
+    /// Nhân vật bị gọi tên bên trong quote (người được gọi, không phải người nói).
+    #[serde(default)]
+    pub addressed: String,
+}
+
 /// OCR text that must survive verbatim in script.
 #[derive(Debug, Clone)]
 pub struct MustIncludeLine {
     pub speaker: String,
     pub text: String,
     pub kind: String, // dialogue | inner_thought | system
+    /// "" | "confirmed" | "probable" | "unknown" — do speaker_lock điền.
+    pub status: String,
+    /// Người được gọi tên bên trong quote (nếu có).
+    pub addressed: String,
 }
 
-/// Author narration is context material: Writer may keep, trim, paraphrase, or omit it
-/// when visual evidence already carries the same information.
-pub const INCLUDE_OCR_KINDS: &[&str] = &["dialogue", "inner_thought", "system"];
+/// Author narration and signage/system text are context material: Writer may keep,
+/// trim, paraphrase, or omit them. Only spoken lines are verbatim-mandatory.
+pub const INCLUDE_OCR_KINDS: &[&str] = &["dialogue", "inner_thought"];
 
 impl OcrItem {
     pub fn is_must_include(&self) -> bool {
@@ -85,6 +108,9 @@ pub struct FrameEvidence {
     pub characters_visible: Vec<String>,
     #[serde(default)]
     pub characters: Vec<FrameCharacter>,
+    /// Speaker Lock: ghi chú người nói theo index của ocr_typed (rỗng khi tắt Speaker Lock).
+    #[serde(default)]
+    pub speaker_meta: Vec<SpeakerNote>,
 }
 
 impl FrameEvidence {
@@ -101,20 +127,23 @@ impl FrameEvidence {
     /// để tránh ép Narrator phải đọc nguyên văn trong ngoặc kép.
     pub fn must_include_lines(&self) -> Vec<MustIncludeLine> {
         let mut lines = Vec::new();
-        for item in &self.ocr_typed {
+        for (index, item) in self.ocr_typed.iter().enumerate() {
             if !item.is_must_include() {
                 continue;
             }
+            let note = self.speaker_meta.iter().find(|n| n.index == index);
             // Outer speech uses double quotes; inner title quotes must not break that structure.
             // Original OCR remains unchanged in ocr_typed.
             let text = canonical_ocr_quote(item.preferred_text());
-            if text.is_empty() {
+            if text.is_empty() || is_pure_interjection_or_punctuation(&text) {
                 continue;
             }
             lines.push(MustIncludeLine {
                 speaker: item.speaker_id.clone(),
                 text,
                 kind: item.kind.clone(),
+                status: note.map(|n| n.status.clone()).unwrap_or_default(),
+                addressed: note.map(|n| n.addressed.clone()).unwrap_or_default(),
             });
         }
         lines
@@ -236,6 +265,10 @@ pub struct AnalystOutput {
     pub frames: Vec<FrameEvidence>,
     pub arc: ArcPlan,
     pub memory_proposals: Vec<crate::story_memory::MemoryProposal>,
+    /// Tóm tắt diễn biến cả batch (Analyst) — để Writer nối mạch, không phải evidence mới.
+    pub scene_brief: String,
+    /// Cách gọi an toàn cho người xuất hiện trong batch (tên chuẩn hoặc nhãn tuổi/giới).
+    pub scene_cast: Vec<String>,
 }
 
 /// Frame input cho engine.
@@ -246,7 +279,7 @@ pub struct FrameRef {
 }
 
 /// Kết quả narration của một frame.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FrameResult {
     #[serde(default)] pub chapter_id: String,
     #[serde(default)] pub scene_id: String,
@@ -265,6 +298,9 @@ pub struct FrameResult {
     pub narration_text: String,
     #[serde(default)]
     pub error: String,
+    /// Cảnh báo gate của riêng frame này — UI dùng để đánh dấu "cần review".
+    #[serde(default)]
+    pub warnings: Vec<String>,
     #[serde(default)]
     pub scene_purpose: String,
     #[serde(default)]
@@ -279,6 +315,9 @@ pub struct FrameResult {
     pub ocr_typed: Vec<OcrItem>,
     #[serde(default)]
     pub characters_visible: Vec<String>,
+    /// Speaker Lock: trạng thái người nói theo index OCR (giữ qua FrameResult để QC/repair dùng lại).
+    #[serde(default)]
+    pub speaker_meta: Vec<SpeakerNote>,
 }
 
 impl FrameResult {

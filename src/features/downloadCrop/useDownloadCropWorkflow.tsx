@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, lazy, Suspense } from "react
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 
-import { fetchJson, getDesktopBridge } from "../../api/client";
+import { fetchJson, getDesktopBridge, NO_TIMEOUT } from "../../api/client";
 import type { ApiResponse } from "../../api/types";
 import { showToast } from "../../components/ui";
 import { createLogger } from "../../lib/logger";
@@ -266,6 +266,7 @@ export function useDownloadCropWorkflow(options: UseDownloadCropWorkflowOptions)
         {
           method: "POST",
           body: JSON.stringify({ source_dir: pick.path }),
+          timeout: NO_TIMEOUT,
         },
       ).then((loaded) => {
         const fileCount = loaded.data.downloaded_files?.length || 0;

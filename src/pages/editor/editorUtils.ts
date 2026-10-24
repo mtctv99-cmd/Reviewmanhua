@@ -101,6 +101,12 @@ export const EMPTY_AI_SETTINGS: AISettings = {
         { provider_id: "server_hub_cloud", model: "gemini-3.1-pro" },
       ],
     },
+    qc: {
+      tiers: [
+        { provider_id: "server_hub_cloud", model: "gemini-3.1-pro" },
+        { provider_id: "server_hub_cloud", model: "gemini-3.8-flash" },
+      ],
+    },
   },
   narration_engine_v3: {
     ...EMPTY_NARRATION_ENGINE_V3,
@@ -183,9 +189,12 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     const num = typeof raw === "number" ? raw : Number(raw);
     return Number.isFinite(num) ? Math.min(max, Math.max(min, Math.round(num))) : fallback;
   };
-  const siteTiers = (site: "analyst" | "narrator"): { tiers: NarrationTierV2[] } => {
+  const siteTiers = (site: "analyst" | "narrator" | "qc"): { tiers: NarrationTierV2[] } => {
     const tiersRaw = value?.[site]?.tiers;
-    return { tiers: Array.isArray(tiersRaw) ? tiersRaw.map(normalizeTier) : [] };
+    if (!Array.isArray(tiersRaw)) {
+      return { tiers: site === "qc" ? base.qc.tiers.map(normalizeTier) : [] };
+    }
+    return { tiers: tiersRaw.map(normalizeTier) };
   };
   return {
     batch_size: clampNum(value?.batch_size, 1, 8, base.batch_size),
@@ -194,6 +203,7 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     max_script_chars: clampNum(value?.max_script_chars, 80, 400, base.max_script_chars),
     analyst: siteTiers("analyst"),
     narrator: siteTiers("narrator"),
+    qc: siteTiers("qc"),
   };
 }
 
@@ -413,6 +423,14 @@ export function buildFramePatch(payload: Record<string, unknown>): Partial<Frame
   }
   if (typeof payload.needs_review === "boolean") {
     pipelineStatePatch.needs_review = payload.needs_review;
+    changed = true;
+  }
+  if (Array.isArray(payload.warnings)) {
+    const warnings = payload.warnings.filter((item): item is string => typeof item === "string");
+    pipelineStatePatch.warnings = warnings;
+    if (warnings.length > 0) {
+      pipelineStatePatch.needs_review = true;
+    }
     changed = true;
   }
   if (payloadPipelineState) {

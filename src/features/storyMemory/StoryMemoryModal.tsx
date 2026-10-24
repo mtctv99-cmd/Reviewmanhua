@@ -104,10 +104,12 @@ export function StoryMemoryModal({
 
   // Story profile tab state
   const [storyProfile, setStoryProfile] = useState<{
+    summary: string;
     tone: string;
     style_guide: string;
     narration_notes: string;
     tts_notes: string;
+    world_notes: string;
     forbidden_patterns: string[];
     writing_language: string;
     vision_session_id: string;
@@ -319,10 +321,12 @@ export function StoryMemoryModal({
       const res = await fetchJson<ApiResponse<any>>(`/story/stories/${activeStoryId}/profile`);
       if (res.ok && res.data) {
         setStoryProfile({
+          summary: res.data.summary ?? "",
           tone: res.data.tone ?? "neutral",
           style_guide: res.data.style_guide ?? "",
           narration_notes: res.data.narration_notes ?? "",
           tts_notes: res.data.tts_notes ?? "",
+          world_notes: res.data.world_notes ?? "",
           forbidden_patterns: res.data.forbidden_patterns ?? [],
           writing_language: res.data.writing_language ?? "vi",
           vision_session_id: res.data.vision_session_id ?? "",
@@ -1154,6 +1158,10 @@ export function StoryMemoryModal({
                     <p>{context.summary}</p>
                   </details>
                 ))}
+                <label className="input-label">Tóm tắt truyện (dùng cho mọi lần chạy Narra)</label>
+                <TextArea rows={4} value={storyProfile.summary} onChange={(e) => setStoryProfile((p) => p ? { ...p, summary: e.target.value } : p)} />
+                <label className="input-label">Thế giới quan</label>
+                <TextArea rows={3} value={storyProfile.world_notes} onChange={(e) => setStoryProfile((p) => p ? { ...p, world_notes: e.target.value } : p)} />
                 <label className="input-label">Tone</label>
                 <input className="modern-input" value={storyProfile.tone} onChange={(e) => setStoryProfile((p) => p ? { ...p, tone: e.target.value } : p)} />
                 <label className="input-label">Style guide</label>

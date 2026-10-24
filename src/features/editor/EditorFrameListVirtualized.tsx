@@ -189,7 +189,7 @@ const FrameRow = memo(function FrameRow({
           show={isFrameRunning || isCompleted || frame.pipeline_state?.status === 'completed' || frame.pipeline_state?.status === 'failed'}
         />
         {frame.pipeline_state?.needs_review && frame.pipeline_state?.status !== "failed" && (
-          <div className="frame-status-note warn frame-needs-review-badge" role="status" title="Cần xem lại">
+          <div className="frame-status-note warn frame-needs-review-badge" role="status" title={frame.pipeline_state?.warnings?.join("\n") || "Cần xem lại"}>
             ⚠ Cần review
           </div>
         )}

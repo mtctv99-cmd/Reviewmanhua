@@ -228,7 +228,7 @@ const FrameRow = memo(function FrameRow({
         />
         {/* Task 20.3 — needs_review badge (Requirements: 21.2, 21.3) */}
         {frame.pipeline_state?.needs_review && frame.pipeline_state?.status !== "failed" && (
-          <div className="frame-status-note warn frame-needs-review-badge" role="status" title="Cần xem lại">
+          <div className="frame-status-note warn frame-needs-review-badge" role="status" title={frame.pipeline_state?.warnings?.join("\n") || "Cần xem lại"}>
             ⚠ Cần review
           </div>
         )}

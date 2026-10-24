@@ -76,6 +76,7 @@ async fn live_story_memory_reaches_next_batch_fallback_chapter_and_rewind() {
             cfg.clone(),
             providers.clone(),
         )
+        .without_qc()
         .with_story_store(Some(db.clone()), Some(&story.id), pid)
         .with_source_images(vec![image.to_string_lossy().into()])
     };

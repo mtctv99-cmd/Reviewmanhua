@@ -262,10 +262,15 @@ export function CropModal({
 
   const [autoRemoveWatermark, setAutoRemoveWatermark] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem("mk_crop_auto_clean_watermark");
-      return saved !== null ? saved === "true" : true;
+      const migrationKey = "mk_crop_auto_clean_watermark_v2";
+      if (localStorage.getItem(migrationKey) !== "1") {
+        localStorage.setItem(migrationKey, "1");
+        localStorage.setItem("mk_crop_auto_clean_watermark", "false");
+        return false;
+      }
+      return localStorage.getItem("mk_crop_auto_clean_watermark") === "true";
     } catch {
-      return true;
+      return false;
     }
   });
 
@@ -1572,6 +1577,8 @@ export function CropModal({
 
           body: JSON.stringify({ source_dir: pick.path }),
 
+          timeout: NO_TIMEOUT,
+
         },
 
       );
@@ -1890,6 +1897,10 @@ export function CropModal({
 
   async function handleSaveCrop(promptForNewDir = true) {
     if (!session) {
+      return;
+    }
+    if (session.files_stale) {
+      setError("Thư mục ảnh đã thay đổi so với phiên (ảnh bị xoá hoặc đổi tên). Hãy nạp lại thư mục trước khi cắt/xuất.");
       return;
     }
 
@@ -2657,6 +2668,12 @@ export function CropModal({
             </div>
           ) : null}
 
+          {session?.files_stale ? (
+            <div className="download-crop-banner error" role="alert" style={{ margin: "8px 12px" }}>
+              Thư mục ảnh đã thay đổi: {session.disk_file_count ?? "?"} ảnh trên đĩa nhưng phiên đang giữ {session.downloaded_files.length} ảnh. Ảnh bị xoá/đổi tên sẽ hiện lỗi và cuts không còn đúng. Hãy đóng cửa sổ và nạp lại thư mục trước khi cắt.
+            </div>
+          ) : null}
+
           {step === "crop" && session && (session.downloaded_files?.length ?? 0) > 0 ? (
 
             <div className="download-crop-content download-crop-content--crop download-crop-content--fill">
@@ -2822,9 +2839,9 @@ export function CropModal({
 
                   onClick={() => void handleSaveCrop()}
 
-                  disabled={busyState !== 'idle'}
+                  disabled={busyState !== 'idle' || Boolean(session?.files_stale)}
 
-                  title="Lưu & xuất [Ctrl+S]"
+                  title={session?.files_stale ? "Thư mục ảnh đã thay đổi — nạp lại thư mục trước khi xuất" : "Lưu & xuất [Ctrl+S]"}
 
                   aria-busy={busyState === 'crop' || undefined}
 

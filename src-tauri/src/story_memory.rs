@@ -930,8 +930,48 @@ impl StoryDb {
         // The explicit regeneration boundary is authoritative for memory rewind.
         let conn = self.conn.lock().unwrap();
         let tx = conn.unchecked_transaction()?;
+        // Batch vắt qua biên (first_frame < boundary <= last_frame) chứa cả frame
+        // trước biên: cắt phần sau biên thay vì xóa cả batch, tránh mất dữ kiện
+        // của các frame vẫn được giữ.
+        let (prior_summary, prior_recent, prior_last): (String, String, i64) = tx
+            .query_row(
+                "SELECT summary,recent_json,last_frame FROM story_context_checkpoints WHERE story_id=?1 AND project_id=?2 AND last_frame<?3 ORDER BY last_frame DESC LIMIT 1",
+                params![story, project, first as i64],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .unwrap_or_else(|| (String::new(), "[]".to_string(), -1));
+        let overlapping = {
+            let mut stmt = tx.prepare("SELECT first_frame,last_frame,revision,payload FROM story_memory_batches WHERE story_id=?1 AND project_id=?2 AND status='committed' AND first_frame<?3 AND last_frame>=?3")?;
+            let rows = stmt
+                .query_map(params![story, project, first as i64], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (old_first, old_last, revision, payload) in overlapping {
+            let mut batch: StoryBatchCommit = match serde_json::from_str(&payload) {
+                Ok(batch) => batch,
+                Err(_) => continue,
+            };
+            batch.results.retain(|r| r.frame_index < first);
+            batch.proposals.retain(|p| p.source_frame < first);
+            tx.execute(
+                "DELETE FROM story_memory_batches WHERE story_id=?1 AND project_id=?2 AND first_frame=?3 AND last_frame=?4",
+                params![story, project, old_first, old_last],
+            )?;
+            if let Some(new_last) = batch.results.last().map(|r| r.frame_index) {
+                batch.summary = prior_summary.clone();
+                batch.recent = serde_json::from_str(&prior_recent).unwrap_or_default();
+                let new_first = batch.results.first().map(|r| r.frame_index).unwrap_or(0);
+                tx.execute("INSERT INTO story_memory_batches(story_id,project_id,first_frame,last_frame,revision,fingerprint,payload,status) VALUES(?1,?2,?3,?4,?5,?6,?7,'committed')",params![story,project,new_first as i64,new_last as i64,revision,batch.fingerprint,serde_json::to_string(&batch)?])?;
+            }
+        }
         tx.execute("DELETE FROM story_memory_batches WHERE story_id=?1 AND project_id=?2 AND last_frame>=?3",params![story,project,first as i64])?;
         tx.execute("DELETE FROM story_memory_checkpoints WHERE story_id=?1 AND project_id=?2 AND last_frame>=?3",params![story,project,first as i64])?;
+        // Context đang trỏ tới batch bị cắt → lùi về checkpoint trước biên.
+        tx.execute("UPDATE story_project_context SET summary=?3,recent_json=?4,last_frame=?5,updated_at=unixepoch() WHERE story_id=?1 AND project_id=?2 AND last_frame>=?6",params![story,project,prior_summary,prior_recent,prior_last,first as i64])?;
         // Descendant checkpoints embed ancestor evidence, even when their own
         // frame ranges are older than the rewound frame. Invalidate all of them.
         tx.execute("WITH RECURSIVE descendants(project_id) AS (
@@ -1116,10 +1156,12 @@ mod tests {
             chapter_number: 0,
             frame_index: i,
             narration_text: "Cao Dương rời đi.".into(),
+            warnings: vec![],
             characters: e.characters,
             visual_event: e.visual_event,
             ocr_typed: e.ocr_typed,
             characters_visible: vec![],
+            speaker_meta: vec![],
             writer_provider: String::new(),
             writer_model: String::new(),
             error: String::new(),
@@ -1382,6 +1424,70 @@ mod tests {
             .unwrap()
             .timeline
             .is_empty());
+    }
+
+    #[test]
+    fn rewind_truncates_overlapping_batch_and_keeps_earlier_evidence() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("Rewind").unwrap();
+        db.ensure_project_lineage(&story.id, "A").unwrap();
+        db.prepare_narration_run(&story.id, "A", 0, "fp").unwrap();
+        let b1 = StoryBatchCommit {
+            story_id: story.id.clone(),
+            project_id: "A".into(),
+            fingerprint: "fp".into(),
+            results: vec![result(0), result(1), result(2)],
+            proposals: vec![MemoryProposal {
+                kind: "fact".into(),
+                key: "chiếc túi".into(),
+                value: "trao túi".into(),
+                source_frame: 0,
+                source_quote: "trao túi".into(),
+                confidence: 0.95,
+            }],
+            summary: "trước biên".into(),
+            recent: vec!["trước biên".into()],
+        };
+        db.stage_story_batch(&b1).unwrap();
+        db.commit_story_batch(&b1).unwrap();
+        let b2 = StoryBatchCommit {
+            story_id: story.id.clone(),
+            project_id: "A".into(),
+            fingerprint: "fp".into(),
+            results: vec![result(3), result(4)],
+            proposals: vec![MemoryProposal {
+                kind: "fact".into(),
+                key: "sau biên".into(),
+                value: "sau biên".into(),
+                source_frame: 4,
+                source_quote: "sau biên".into(),
+                confidence: 0.95,
+            }],
+            summary: "sau biên".into(),
+            recent: vec!["sau biên".into()],
+        };
+        db.stage_story_batch(&b2).unwrap();
+        db.commit_story_batch(&b2).unwrap();
+
+        db.prepare_story_memory(&story.id, "A", 1, "fp").unwrap();
+        let text = db
+            .story_memory_snapshot(&story.id, Some("A"), None)
+            .unwrap()
+            .render("");
+        assert!(text.contains("trao túi"), "{text}");
+        assert!(!text.contains("sau biên"), "{text}");
+
+        let batches: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM story_memory_batches WHERE story_id=?1 AND project_id='A'",
+                params![story.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(batches, 1);
     }
 
     #[test]

@@ -5,7 +5,9 @@ pub mod engine;
 pub mod gate;
 pub mod json_parse;
 pub mod narrator;
+pub mod qc;
 pub mod router;
+pub mod speaker_lock;
 pub mod types;
 
 pub use engine::{DynamicAiConfig, TwoCallNarrationEngine};

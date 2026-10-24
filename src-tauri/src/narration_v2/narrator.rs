@@ -22,15 +22,16 @@ NGUYÊN TẮC TRUNG THÀNH VỚI DỮ KIỆN (CHỐNG ẢO GIÁC TRONG SẢN XU�
 - dialogue: thoại nhân vật. Giữ nguyên 100% bản dịch trong ngoặc kép; chỉ gắn người nói khi speaker/evidence xác nhận.
 - inner_thought: suy nghĩ nhân vật. Giữ nguyên 100% bản dịch; đọc như độc thoại, không thêm máy móc “thầm nghĩ” nếu không cần.
 - narration: hộp dẫn chuyện của tác giả, KHÔNG phải thoại nhân vật và KHÔNG phải câu bắt buộc đọc nguyên văn. Dùng làm nguyên liệu ý: được giữ nguyên, rút gọn, đổi cách nói tự nhiên, hoặc bỏ nếu visual_event đã truyền tải cùng thông tin. Không thêm “nói/đáp/hỏi/thốt lên”, không gán speaker, không đọc hộp dẫn rồi kể lại cùng ý lần nữa. Nếu hộp dẫn là phần duy nhất có thông tin mới thì giữ ý chính bằng một câu tự nhiên.
-- system: thông báo/bảng hiệu. Chỉ đọc khi cần cho mạch truyện; không gán thành lời nhân vật.
+- system: thông báo/bảng hiệu. Chỉ đọc khi cần cho mạch truyện; không gán thành lời nhân vật. Nếu đọc, giữ đúng nghĩa nhìn thấy nhưng được phép lược bớt; không bắt buộc nguyên văn, không đoán chữ mờ.
 - sound_effect: chỉ là âm thanh/hành động. Không đọc nguyên văn, không đặt trong quote.
 5. Mỗi frame tối đa {max_chars} ký tự LỜI DẪN VIẾT THÊM. Chỉ text OCR/thoại truyện bắt buộc từ dữ kiện gốc được miễn giới hạn; phải giữ nguyên trong dấu ngoặc kép, dù dài hơn {max_chars} ký tự vẫn phải giữ đủ, không cắt hay viết lại. Lời tự viết thêm dù đặt trong ngoặc kép vẫn tính vào giới hạn. Khi frame chỉ tiếp nối hành động hoặc lời thoại, dùng lời dẫn ngắn, ngắt nhịp dễ nghe cho giọng đọc TTS.
 
 Quy tắc hành văn và mạch truyện:
 - Kể hành động và trạng thái có bằng chứng, không mô tả góc máy. Ngoài trích dẫn OCR, không dùng "cận cảnh", "góc máy", "góc nhìn tập trung", "khung hình cho thấy".
-- LỒNG THOẠI VÀO LỜI KỂ: tránh mở mọi quote bằng mẫu lặp "<Tên> nói/đáp:". Khi speaker đã chắc và cảnh có hành động phù hợp, đặt hành động ngắn trước thoại rồi trích nguyên văn. Khi không rõ speaker, không đoán tên hoặc gán hành động; đọc quote trung tính. Không thêm lời dẫn cho đủ độ dài.
+- LỒNG THOẠI VÀO LỜI KỂ: tránh mở mọi quote bằng mẫu lặp "<Tên> nói/đáp:". Khi speaker đã chắc và cảnh có hành động phù hợp, đặt hành động ngắn trước thoại rồi trích nguyên văn. Khi không rõ speaker, không đoán tên hoặc gán hành động; đọc quote trung tính. Không thêm lời dẫn cho đủ độ dài. Cấm dùng quá một lần trong cả batch mẫu "Nhìn/Thấy/Quay nhìn + chủ thể, + đại từ" và mẫu "ánh mắt/cái nhìn + … , + đại từ"; thay bằng hành động cụ thể khác nhau có evidence.
+- BONG BÓNG BỊ CẮT TRANG: nếu quote ở frame kết thúc bằng dấu phẩy/hai chấm/chấm phẩy và frame kế tiếp mở đầu bằng chữ thường nối tiếp ý đó, hãy đặt phần nối tiếp ngay sau quote đầu trong cùng frame (thành quote thứ hai nếu cần). Frame kế chỉ kể hành động/trạng thái nhìn thấy, KHÔNG lặp lại phần quote đã nối; nếu không có gì để kể, dùng một câu nối trung tính ngắn từ evidence. Không để frame nào rỗng.
 - Đọc cả batch để nhận ra chủ thể và thay đổi, nhưng viết từng frame riêng theo evidence. Giữ cùng một tên/đại từ cho cùng nhân vật trong batch; đổi cách gọi chỉ khi có bằng chứng hoặc cần phân biệt hai người. Không mặc định nhân vật chính là chủ thể của frame.
-- CÁCH GỌI NHÂN VẬT: dùng tên đã xác nhận khi cần phân biệt hoặc mạch kể đã giới thiệu tên; nếu không, dùng đại từ/xưng hô tự nhiên theo quan hệ đã biết (anh, cô, ông ta, cô ta) hoặc vai trò nhìn thấy. Dùng một cách gọi ổn định cho cùng người; không đổi qua lại giữa tên, “thanh niên”, “main” nếu không có lý do. Chỉ gọi “cô ta/ông ta” khi giới tính thể hiện rõ; nếu không rõ, dùng tên đã xác nhận hoặc cách gọi trung tính. Không gộp nhiều người dưới một nhãn chung. Không chèn tên trước mọi câu thoại; tránh lặp nhãn nhân vật.
+- CÁCH GỌI NHÂN VẬT: tên chuẩn là chính khi đã xác nhận; nhãn tuổi/giới là lớp luân phiên để tránh lặp. Nam trẻ: thanh niên, hắn ta, hắn, cậu ta; nữ trẻ: cô gái, cô ta; nam già: ông lão, ông ta, lão ta; nữ già: bà lão, bà ta; chưa rõ: kẻ đó, người kia. Khi đã biết tên vẫn có thể xen nhãn nếu hợp ngoại hình, nhưng không mâu thuẫn rõ (không gọi người trẻ là ông lão). Dùng một cách gọi ổn định cho cùng người trong cảnh; không đổi qua lại giữa tên, “thanh niên”, “main”. Không lặp tên ở mọi câu; không lặp nhãn quá 2 câu liên tiếp. Cấm “gã”, “người đàn ông”, “người phụ nữ”, “nam tử”, “nữ tử”, “lão giả”, ID kỹ thuật và chuỗi ngoại hình dài làm chủ thể. Nếu chưa rõ tuổi/giới, dùng “kẻ đó/người kia”; có thể dùng đại từ/xưng hô tự nhiên theo quan hệ đã biết (anh, cô, ông ta, cô ta). Không gộp nhiều người dưới một nhãn chung; tránh lặp nhãn nhân vật.
 - GIỌNG RECAP LINH HOẠT: kể chủ động bằng động từ và hành động cụ thể; giữ tên/đại từ nhất quán. Chỉ dùng dí dỏm/cà khịa nhẹ khi chi tiết hài hước có trong evidence và hợp tone truyện. Không tự gán tính cách làm màu/gáy sớm/tấu hài nếu evidence không thể hiện; không đùa ở cảnh bi kịch. Câu kể tự nhiên, gọn, dễ đọc TTS; ưu tiên giọng riêng đã lưu của story.
 - CÁCH NỐI MẠCH: nối chủ thể/hành động trực tiếp khi cùng cảnh và cùng hành động có bằng chứng; không cần từ nối ở mọi frame. Dùng một từ nối ngắn chỉ khi quan hệ thời gian/đối lập đã rõ. Nếu chuyển cảnh, mở bằng thông tin của cảnh mới; không mang nhân quả từ cảnh cũ. Nếu không có thay đổi mới, có thể dùng câu nối ngắn hoặc chỉ đọc OCR, không bịa diễn biến. Tránh lặp máy móc "Lúc này", "Ngay sau đó", "tiếp tục".
 - CẤU TRÚC MỖI FRAME: chọn một nhịp chính: (a) hành động/thay đổi → phản ứng có evidence → OCR quote; (b) OCR quote → phản ứng có evidence; hoặc (c) chỉ OCR quote. Không ép đủ ba phần. Khi thoại là trọng tâm, đặt quote đúng chỗ theo thứ tự nguồn; lời dẫn trước/sau chỉ giải thích chủ thể hoặc phản ứng thấy được, không diễn giải lại câu thoại.
@@ -44,7 +45,7 @@ Trả JSON duy nhất: {"scripts":[{"frame_index":<int>,"tts_script":"...","spea
 /// Cùng chính sách được kiểm chứng trong gate, validator và OCR fallback.
 pub const NARRATOR_POLICY: &str = r#"HỢP ĐỒNG BẮT BUỘC:
 - Dùng tên Hán Việt chỉ khi Character Bible/alias xác nhận rõ; không tự suy diễn cách đọc cho tên chưa có trong bảng. Quote OCR giữ nguyên bản dịch đã cấp.
-- dialogue/inner_thought/system: giữ đúng text, số lần và thứ tự khi được đưa vào script; dialogue/thought đặt trong quote. narration: chỉ là nguyên liệu ý của hộp dẫn, được giữ, rút, paraphrase hoặc bỏ khi visual_event đã đủ; không cần quote và không kiểm tra như thoại bắt buộc. sound_effect không đọc nguyên văn.
+- dialogue/inner_thought: giữ đúng text, số lần và thứ tự khi được đưa vào script; đặt trong quote. narration: chỉ là nguyên liệu ý của hộp dẫn, được giữ, rút, paraphrase hoặc bỏ khi visual_event đã đủ; không cần quote và không kiểm tra như thoại bắt buộc. system (bảng hiệu/thông báo): đọc khi cần, được lược bớt, không bắt buộc nguyên văn. sound_effect không đọc nguyên văn.
 - Không dùng speech verb (nói, lên tiếng, hỏi, đáp, thốt lên) cho narration. Không đọc hộp dẫn rồi viết lại cùng ý. Frame chỉ có narration có thể trả một câu rút gọn tự nhiên, hoặc bỏ nếu hình đã nói đủ.
 - Frame chỉ có OCR: chỉ đọc OCR một lần, không tạo diễn biến hình ảnh giả rồi kể lại văn bản.
 - scene_break: mở cảnh độc lập, không gán quan hệ nhân quả với cảnh trước. time_skip không cho biết khoảng thời gian cụ thể trừ khi ảnh/OCR nói rõ.
@@ -187,6 +188,13 @@ impl BatchNarrator {
             }
         }
 
+        let scene_brief = pack.render_scene_brief();
+        if !scene_brief.is_empty() {
+            user_text.push_str(&format!(
+                "\n=== TÓM TẮT BATCH (Analyst; chỉ để nối mạch, không phải evidence mới) ===\n{scene_brief}\n"
+            ));
+        }
+        user_text.push_str(&render_batch_scene_map(frames));
         user_text.push_str("\n=== DỮ KIỆN TỪNG FRAME (viết theo thứ tự này) ===\n");
         for ev in frames {
             user_text.push_str(&render_frame_block(ev));
@@ -198,6 +206,14 @@ impl BatchNarrator {
                 user_text.push_str(&format!("- {e}\n"));
             }
         }
+
+        user_text.push_str("\n=== QUY TẮC NGƯỜI NÓI (BẮT BUỘC) ===\n");
+        if frames.iter().any(|f| !f.speaker_meta.is_empty()) {
+            user_text.push_str("- Mục có [người nói: X (đã xác minh)] hoặc (suy ra từ ngữ cảnh): PHẢI gán quote cho đúng X; CẤM gán cho nhân vật khác, cấm đổi sang người khác trong cùng câu.\n");
+        }
+        user_text.push_str("- Mục không ghi người nói hoặc [người nói: KHÔNG RÕ]: đọc quote trung tính, TUYỆT ĐỐI không chèn tên nhân vật nào sát trước/sau quote, không dùng mẫu \"X nói/đáp/hỏi/thốt lên\", không gán hành động/cử chỉ cho một nhân vật cụ thể trong khung.\n");
+        user_text.push_str("- Tên nhân vật xuất hiện BÊN TRONG quote là người đang được gọi, KHÔNG phải người nói; không biến nó thành chủ thể của câu kể.\n");
+        user_text.push_str("- Không dùng lại ID kỹ thuật (char_..., entity_...) trong lời kể.\n");
 
         user_text.push_str("\n=== SOÁT GIỌNG ĐỌC TRƯỚC KHI TRẢ JSON ===\nĐọc scripts liền nhau: chủ thể có ổn định không; đại từ có rõ không; từ nối có evidence không; quote có giữ đúng nguồn/thứ tự không; phần dẫn có lặp quote hoặc thêm sự kiện không. Cắt lời đệm và câu lặp. Chỉ dùng từ nối thời gian/đối lập/nhân quả khi quan hệ được evidence xác nhận. Mỗi frame có script riêng; câu ngắn hoặc chỉ có OCR là hợp lệ nếu tự nhiên.\n");
 
@@ -224,9 +240,10 @@ fn validate_writer_scripts(raw: &str, frames: &[FrameEvidence]) -> Result<()> {
                     return Err(anyhow!("Narrator thiếu hoặc sai frame_index: cần {} frame theo đúng ID đầu vào", batch_len));
                 }
                 anyhow::ensure!(frames.iter().all(|f|!super::gate::sanitize_with_evidence(&scripts[&f.frame_index], f).is_empty()),"Writer trả text không hợp lệ sau sanitizer");
-                for frame in frames {
+                for (pos, frame) in frames.iter().enumerate() {
                     let text=&scripts[&frame.frame_index];
-                    anyhow::ensure!(super::gate::validate_ocr_sequence(text, frame),
+                    let prev = pos.checked_sub(1).and_then(|i| frames.get(i));
+                    anyhow::ensure!(super::gate::validate_ocr_sequence_with_prev(text, frame, prev),
                         "Writer thiếu, lặp hoặc đảo thứ tự OCR bắt buộc ở frame {}", frame.frame_index);
                     validate_narration_placement(frame, text)?;
                     validate_narration_repetition(frame, text)?;
@@ -239,10 +256,21 @@ fn validate_writer_scripts(raw: &str, frames: &[FrameEvidence]) -> Result<()> {
                     }
                     validate_evidence_claims(frame, text)?;
                 }
+                // Mẫu mở lặp là lỗi văn phong rõ ràng → trả feedback để Writer viết lại,
+                // thay vì chỉ log cảnh báo như gate.
+                let template_frames = frames.iter().filter(|f| {
+                    scripts.get(&f.frame_index).is_some_and(|text| super::gate::has_template_opening(text))
+                }).count();
+                anyhow::ensure!(template_frames < 3, "Writer lặp mẫu mở \"Nhìn/Thấy + chủ thể, + đại từ\" ở {template_frames} frame trong batch; đổi sang hành động cụ thể khác nhau");
                 Ok(())
 }
 
 fn validate_narration_repetition(frame: &FrameEvidence, text: &str) -> Result<()> {
+    // Panel chỉ có chữ: hộp dẫn là evidence duy nhất; engine sẽ thay bằng lời dẫn
+    // nguồn nếu Writer bỏ sót, nên không chặn/retry Writer ở đây.
+    if frame.visual_event.trim().is_empty() {
+        return Ok(());
+    }
     for item in frame.ocr_typed.iter().filter(|o| o.kind == "narration") {
         let source = super::types::canonical_ocr_quote(item.preferred_text());
         if source.chars().count() < 24 {
@@ -266,6 +294,44 @@ fn validate_narration_repetition(frame: &FrameEvidence, text: &str) -> Result<()
     Ok(())
 }
 
+/// Panel chỉ có chữ (không có visual_event): lời dẫn nguồn là nội dung duy nhất.
+pub(super) fn text_only_narration_source(ev: &FrameEvidence) -> Option<String> {
+    if !ev.visual_event.trim().is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for item in ev.ocr_typed.iter().filter(|o| o.kind == "narration") {
+        let text = item.preferred_text().split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() || parts.iter().any(|part| part == &text) {
+            continue;
+        }
+        parts.push(text);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
+
+/// Script có truyền đạt ít nhất một nửa từ khoá chính của panel chỉ chữ không.
+pub(super) fn text_only_narration_covered(ev: &FrameEvidence, text: &str) -> bool {
+    let Some(source) = text_only_narration_source(ev) else {
+        return true;
+    };
+    let significant: Vec<String> = source
+        .split_whitespace()
+        .filter(|word| word.chars().count() >= 4)
+        .map(|word| word.to_lowercase())
+        .collect();
+    if significant.is_empty() {
+        return true;
+    }
+    let prose = text.to_lowercase();
+    let hits = significant.iter().filter(|word| prose.contains(word.as_str())).count();
+    hits * 2 >= significant.len()
+}
+
 fn validate_narration_placement(frame: &FrameEvidence, text: &str) -> Result<()> {
     for item in frame.ocr_typed.iter().filter(|o| o.kind == "narration") {
         let quote = super::types::canonical_ocr_quote(item.preferred_text());
@@ -287,15 +353,37 @@ fn validate_narration_placement(frame: &FrameEvidence, text: &str) -> Result<()>
 
 /// A user-established narration rule: use contextual names/pronouns instead
 /// of generic gender labels. Mandatory OCR is removed before checking prose.
+/// Nhãn giới tính chung chung là lỗi văn phong, KHÔNG phải lỗi dữ kiện: chỉ cảnh báo để
+/// gate viết lại tất định, không reject cứng (reject cứng từng làm run chết sau 480 s).
 fn validate_character_labels(frame: &FrameEvidence, text: &str) -> Result<()> {
     let prose = super::gate::prose_without_evidenced_ocr(text, frame).to_lowercase();
-    anyhow::ensure!(
-        !["người đàn ông", "người phụ nữ", "nam tử", "nữ tử", "lão giả"]
-            .iter()
-            .any(|label| prose.contains(label)),
-        "Writer dùng nhãn nhân vật bị cấm; hãy dùng tên hoặc cách gọi tự nhiên theo ngữ cảnh ở frame {}",
-        frame.frame_index
-    );
+    static BANNED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let banned = BANNED.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(?:gã|người đàn ông|người phụ nữ|nam tử|nữ tử|lão giả)\b").unwrap()
+    });
+    if banned.is_match(&prose) {
+        log::warn!(
+            "v2.writer.generic_label frame={} (gate sẽ viết lại bằng đại từ/handle)",
+            frame.frame_index
+        );
+    }
+    let tech_id = ["entity_", "char_", "male_", "female_", "unknown_speaker"]
+        .iter()
+        .any(|prefix| prose.contains(prefix));
+    let long_label = frame
+        .ocr_typed
+        .iter()
+        .map(|item| item.speaker_id.trim().to_lowercase())
+        .filter(|label| label.chars().count() > 20)
+        .any(|label| prose.contains(&label));
+    if tech_id || long_label {
+        log::warn!(
+            "v2.writer.label_leak frame={} tech_id={} long_label={}",
+            frame.frame_index,
+            tech_id,
+            long_label
+        );
+    }
     Ok(())
 }
 
@@ -358,6 +446,82 @@ fn save_writer_failure(raw: &str, frames: &[FrameEvidence], reason: &str) -> Opt
     Some(path)
 }
 
+/// Nhãn an toàn để đưa vào prompt/fallback. ID kỹ thuật hoặc mô tả ngoại hình dài
+/// không bao giờ được đọc thành tên người nói.
+fn display_speaker_label(speaker: &str) -> &str {
+    let s = speaker.trim();
+    if s.is_empty() || matches!(s, "?" | "unknown_speaker" | "unknown" | "system" | "narrator") {
+        return "chưa rõ";
+    }
+    if s.contains('_') || s.chars().any(|c| c.is_ascii_digit()) || s.chars().count() > 16 {
+        return "kẻ đó";
+    }
+    s
+}
+
+/// Bản đồ cảnh tất định từ Analyst: chặn trôi chủ thể/địa điểm giữa các frame.
+fn render_batch_scene_map(frames: &[FrameEvidence]) -> String {
+    struct Scene {
+        first: usize,
+        last: usize,
+        location: String,
+        cast: Vec<String>,
+    }
+    let mut scenes: Vec<Scene> = Vec::new();
+    for ev in frames {
+        if scenes.is_empty() || ev.scene_transition == "scene_break" {
+            scenes.push(Scene {
+                first: ev.frame_index,
+                last: ev.frame_index,
+                location: String::new(),
+                cast: Vec::new(),
+            });
+        }
+        let scene = scenes.last_mut().expect("scene vừa được tạo");
+        scene.last = ev.frame_index;
+        if scene.location.is_empty() && !ev.location.trim().is_empty() {
+            scene.location = ev.location.trim().to_string();
+        }
+        let labels = ev
+            .speaker_meta
+            .iter()
+            .map(|note| note.name.trim())
+            .chain(ev.characters_visible.iter().map(|name| name.trim()))
+            .filter(|name| {
+                let label = display_speaker_label(name);
+                !matches!(label, "chưa rõ" | "kẻ đó")
+            })
+            .map(str::to_string);
+        for label in labels {
+            if !scene.cast.contains(&label) && scene.cast.len() < 6 {
+                scene.cast.push(label);
+            }
+        }
+    }
+    if scenes.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::from("=== BẢN ĐỒ CẢNH CỦA BATCH (tất định từ Analyst) ===\n");
+    for (i, scene) in scenes.iter().take(12).enumerate() {
+        let location = if scene.location.is_empty() { "chưa rõ" } else { scene.location.as_str() };
+        let cast = if scene.cast.is_empty() { "chưa rõ".to_string() } else { scene.cast.join(", ") };
+        out.push_str(&format!(
+            "- Cảnh {}: F{}–F{}, địa điểm: {}, nhân vật: {}\n",
+            i + 1,
+            scene.first,
+            scene.last,
+            location,
+            cast
+        ));
+    }
+    if scenes.len() > 12 {
+        out.push_str(&format!("- … {} cảnh nữa\n", scenes.len() - 12));
+    }
+    out.push_str("Mỗi frame thuộc đúng cảnh ghi ở trên. Không đổi chủ thể/địa điểm giữa các frame cùng cảnh; sang cảnh mới thì mở bằng thông tin của cảnh đó. Bản đồ này chỉ gom dữ kiện Analyst, không phải sự kiện mới.\n");
+    out
+}
+
 fn render_frame_block(ev: &FrameEvidence) -> String {
     let mut block = format!("--- FRAME {} ---\n", ev.frame_index);
 
@@ -413,8 +577,19 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
                 "system" => "Chữ hệ thống",
                 _ => "Thoại",
             };
-            let speaker = if m.speaker.is_empty() { "?" } else { &m.speaker };
-            block.push_str(&format!("  {}. {tag} [{speaker}]: \"{}\"\n", i + 1, m.text));
+            // Speaker Lock: chỉ rõ người nói đã xác thực, hoặc cấm đoán khi chưa rõ.
+            let speaker = match m.status.as_str() {
+                "confirmed" => format!("người nói: {} (đã xác minh)", m.speaker),
+                "probable" => format!("người nói: {} (suy ra từ ngữ cảnh)", m.speaker),
+                "unknown" => "người nói: KHÔNG RÕ".to_string(),
+                _ => format!("người nói: {}", display_speaker_label(&m.speaker)),
+            };
+            let addressed = if m.addressed.is_empty() {
+                String::new()
+            } else {
+                format!(" | trong quote có gọi tên {} (người được gọi, KHÔNG phải người nói)", m.addressed)
+            };
+            block.push_str(&format!("  {}. {tag} [{speaker}{addressed}]: \"{}\"\n", i + 1, m.text));
         }
     }
 
@@ -532,9 +707,8 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
                 .iter()
                 .filter(|m| !m.text.is_empty() && !has_foreign_script(&m.text))
                 .map(|m| {
-                    let speaker = m.speaker.trim();
-                    let known = !speaker.is_empty() && !speaker.contains('_')
-                        && !["?", "unknown_speaker", "system", "narrator"].contains(&speaker);
+                    let speaker = display_speaker_label(&m.speaker);
+                    let known = !matches!(speaker, "chưa rõ" | "kẻ đó");
                     match m.kind.as_str() {
                         "dialogue" if known => format!("{speaker} nói: \"{}\"", m.text),
                         "inner_thought" if known => format!("{speaker} thầm nghĩ: \"{}\"", m.text),
@@ -569,6 +743,42 @@ mod tests {
         let frame = FrameEvidence { frame_index: 4, ..Default::default() };
         let raw = r#"{"scripts":[{"frame_index":4,"tts_script":"Anh đứng dậy."}],"memory_updates":[]}"#;
         assert!(validate_writer_scripts(raw, &[frame]).unwrap_err().to_string().contains("memory_updates"));
+    }
+
+    #[test]
+    fn writer_accepts_merged_split_bubble_without_duplicate_quote() {
+        let ocr = |frame_index: usize, text: &str| FrameEvidence {
+            frame_index,
+            ocr_typed: vec![super::super::types::OcrItem {
+                text: text.into(),
+                translated_vi: text.into(),
+                kind: "dialogue".into(),
+                speaker_id: "Mạc Huy Anh".into(),
+                bbox_2d: None,
+            }],
+            ..Default::default()
+        };
+        let frames = [
+            ocr(7, "Một lộ trình độc đạo, được tạo ra vì mục đích riêng biệt,"),
+            ocr(8, "đang dẫn dắt bước chân ta."),
+        ];
+        let raw = r#"{"scripts":[
+            {"frame_index":7,"tts_script":"\"Một lộ trình độc đạo, được tạo ra vì mục đích riêng biệt,\" \"đang dẫn dắt bước chân ta.\""},
+            {"frame_index":8,"tts_script":"Cậu tiếp tục leo lên."}]}"#;
+        assert!(validate_writer_scripts(raw, &frames).is_ok());
+    }
+
+    #[test]
+    fn writer_retries_when_template_openings_repeat() {
+        let frames: Vec<FrameEvidence> = (1..=3)
+            .map(|frame_index| FrameEvidence { frame_index, ..Default::default() })
+            .collect();
+        let raw = r#"{"scripts":[
+            {"frame_index":1,"tts_script":"Nhìn cô gái, hắn cau mày."},
+            {"frame_index":2,"tts_script":"Nhìn ông lão, hắn lùi lại."},
+            {"frame_index":3,"tts_script":"Thấy thanh niên, hắn siết nắm đấm."}]}"#;
+        let error = validate_writer_scripts(raw, &frames).unwrap_err().to_string();
+        assert!(error.contains("lặp mẫu mở"), "{error}");
     }
 
     #[test]
@@ -610,6 +820,43 @@ mod tests {
             &frame,
             "Đêm nay, nơi ấy đã hóa thành tro tàn."
         ).is_ok());
+    }
+
+    #[test]
+    fn text_only_panel_may_repeat_its_narration_evidence() {
+        let mut frame = FrameEvidence {
+            frame_index: 4,
+            ocr_typed: vec![super::super::types::OcrItem {
+                text: "Từ xưa đến nay, nhân loại trên Lam Tinh vẫn luôn phải đối mặt với thiên tai.".into(),
+                translated_vi: "Từ xưa đến nay, nhân loại trên Lam Tinh vẫn luôn phải đối mặt với thiên tai.".into(),
+                kind: "narration".into(),
+                speaker_id: String::new(),
+                bbox_2d: None,
+            }],
+            ..Default::default()
+        };
+        let script = "Nhân loại trên Lam Tinh từ xưa đến nay luôn phải đối mặt với thiên tai.";
+        assert!(validate_narration_repetition(&frame, script).is_ok());
+        assert!(text_only_narration_covered(&frame, script));
+        assert!(!text_only_narration_covered(&frame, "Khung cảnh chìm trong im lặng."));
+        assert_eq!(
+            text_only_narration_source(&frame).as_deref(),
+            Some("Từ xưa đến nay, nhân loại trên Lam Tinh vẫn luôn phải đối mặt với thiên tai.")
+        );
+        frame.ocr_typed.push(super::super::types::OcrItem {
+            text: "Từ xưa đến nay, nhân loại trên Lam Tinh vẫn luôn phải đối mặt với thiên tai.\n".into(),
+            translated_vi: "Từ xưa đến nay, nhân loại trên Lam Tinh vẫn luôn phải đối mặt với thiên tai.\n".into(),
+            kind: "narration".into(),
+            speaker_id: String::new(),
+            bbox_2d: None,
+        });
+        assert_eq!(
+            text_only_narration_source(&frame).as_deref(),
+            Some("Từ xưa đến nay, nhân loại trên Lam Tinh vẫn luôn phải đối mặt với thiên tai.")
+        );
+        frame.visual_event = "Bầu trời tối.".into();
+        assert!(text_only_narration_source(&frame).is_none());
+        assert!(validate_narration_repetition(&frame, script).is_err());
     }
 
     #[test]
@@ -776,10 +1023,37 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert!(validate_character_labels(&frame, "Người đàn ông bước tới.").is_err());
-        assert!(validate_character_labels(&frame, "Nam tử bước tới.").is_err());
-        assert!(validate_character_labels(&frame, "Ông ta nói. Cô ta bước tới. \"Nam tử, tiến lên!\"").is_ok());
-        assert!(validate_character_labels(&frame, "Thanh niên bước tới.").is_ok());
+        // Nhãn chung chung chỉ cảnh báo; viết lại tất định nằm ở gate.
+        assert!(validate_character_labels(&frame, "Người đàn ông bước tới.").is_ok());
+        assert!(validate_character_labels(&frame, "Nam tử bước tới.").is_ok());
+        let (rewritten, changed) = super::super::gate::soften_generic_labels("Người đàn ông bước tới.", &frame);
+        assert!(changed > 0);
+        assert_eq!(rewritten, "Hắn ta bước tới.");
+        assert!(!rewritten.to_lowercase().contains("gã"));
+        let (g, _) = super::super::gate::soften_generic_labels("Gã bước tới.", &frame);
+        assert_eq!(g, "Hắn ta bước tới.");
+        // OCR gốc trong quote không bị gate viết lại (chỉ thoại bắt buộc giữ nguyên).
+        let quoted = "Anh ta gọi: \"Nam tử, tiến lên!\"";
+        assert_eq!(super::super::gate::soften_generic_labels(quoted, &frame).1, 0);
+    }
+
+    #[test]
+    fn fallback_does_not_speak_long_or_technical_labels() {
+        for speaker in ["Bàn tay mở rộng có luồng năng lượng ba", "male_subordinate", "char001"] {
+            let frame = FrameEvidence {
+                frame_index: 1,
+                ocr_typed: vec![super::super::types::OcrItem {
+                    text: "Lẽ nào...".into(),
+                    translated_vi: "Lẽ nào...".into(),
+                    kind: "dialogue".into(),
+                    speaker_id: speaker.into(),
+                    bbox_2d: None,
+                }],
+                ..Default::default()
+            };
+            let out = fallback_scripts(&[frame]);
+            assert_eq!(out[&1], "\"Lẽ nào...\"", "speaker={speaker}");
+        }
     }
 
     #[test]
@@ -805,8 +1079,44 @@ mod tests {
         assert!(system.contains("CÁCH GỌI NHÂN VẬT"));
         assert!(system.contains("thanh niên"));
         assert!(system.contains("cô ta"));
+        assert!(system.contains("ông lão"));
+        assert!(system.contains("Cấm “gã”"));
         assert!(system.contains("dùng đại từ/xưng hô tự nhiên theo quan hệ đã biết"));
         assert!(system.contains("Dùng một cách gọi ổn định cho cùng người"));
+    }
+
+    #[test]
+    fn scene_map_groups_frames_and_keeps_cast() {
+        let frames = vec![
+            FrameEvidence { frame_index: 1, location: "Sơn cốc".into(), characters_visible: vec!["Mạc Huy Anh".into()], ..Default::default() },
+            FrameEvidence { frame_index: 2, location: "Sơn cốc".into(), ..Default::default() },
+            FrameEvidence { frame_index: 3, scene_transition: "scene_break".into(), location: "Thành trấn".into(), characters_visible: vec!["entity_123".into()], ..Default::default() },
+        ];
+        let map = render_batch_scene_map(&frames);
+        assert!(map.contains("Cảnh 1: F1–F2, địa điểm: Sơn cốc, nhân vật: Mạc Huy Anh"), "{map}");
+        assert!(map.contains("Cảnh 2: F3–F3, địa điểm: Thành trấn, nhân vật: chưa rõ"), "{map}");
+    }
+
+    #[test]
+    fn prompt_includes_analyst_batch_brief_and_safe_cast() {
+        let narrator = BatchNarrator::new(Client::new(), 10);
+        let pack = ContextPack {
+            scene_brief: "Mạc Huy Anh rút kiếm chặn đòn.".into(),
+            scene_cast: vec!["Mạc Huy Anh".into(), "thanh niên".into()],
+            ..Default::default()
+        };
+        let messages = narrator.build_messages(
+            &[FrameEvidence { frame_index: 1, ..Default::default() }],
+            &pack,
+            &[],
+            &[],
+        );
+        let super::super::ai_call::MessageContent::Text(text) = &messages[1].content else {
+            panic!("expected text context");
+        };
+        assert!(text.contains("TÓM TẮT BATCH"));
+        assert!(text.contains("Mạc Huy Anh rút kiếm chặn đòn."));
+        assert!(text.contains("Cách gọi trong batch: Mạc Huy Anh, thanh niên"));
     }
 
     #[test]

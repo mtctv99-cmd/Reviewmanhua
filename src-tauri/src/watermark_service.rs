@@ -494,6 +494,8 @@ impl WatermarkService {
             raw_y1: u32,
             is_strong: bool,
             is_ad: bool,
+            /// Banner credit đọc nát: xoá cả cụm chữ quanh dòng này, không chỉ dòng OCR.
+            is_fuzzy_credit: bool,
             /// Banner tran: dai nen hai ben hop chu la mau phang khong ket cau.
             bare_banner: bool,
         }
@@ -543,7 +545,14 @@ impl WatermarkService {
                 y1: raw_y1 as f32 * 1000.0 / height as f32,
             };
             let is_chrome = Self::rect_matches_chrome(rect, &fp, chrome_rects);
+            // OCR nát banner credit: cần thêm tín hiệu đỏ của chữ/icon YouTube để tránh
+            // coi thoại thường là quảng cáo (Levenshtein mờ vẫn có thể khớp 1 cụm).
+            let is_fuzzy_credit = (raw_x1 - raw_x0) >= 250
+                && (raw_y1 - raw_y0) <= 90
+                && Self::fuzzy_credit_keyword_hits(&text) >= 1
+                && Self::red_pixel_ratio(image, raw_x0, raw_y0, raw_x1, raw_y1) >= 0.05;
             let is_strong = is_chrome
+                || is_fuzzy_credit
                 || Self::is_strong_ad_or_anti_reup(&text)
                 || Self::is_explicit_url_or_brand(&text);
             let is_ad = is_strong || Self::is_clear_ad_or_credit_text(&text);
@@ -560,6 +569,7 @@ impl WatermarkService {
                 raw_y1,
                 is_strong,
                 is_ad,
+                is_fuzzy_credit,
                 bare_banner,
             });
         }
@@ -627,8 +637,7 @@ impl WatermarkService {
         }
 
         let mut result = Vec::new();
-        for (i, c) in candidates.into_iter().enumerate() {
-            if !c.is_ad && !in_ad_block[i] {
+        for (i, c) in candidates.into_iter().enumerate() {            if !c.is_ad && !in_ad_block[i] {
                 continue;
             }
 
@@ -641,15 +650,25 @@ impl WatermarkService {
                 let is_red_ad_text =
                     Self::has_red_ad_text(image, c.raw_x0, c.raw_y0, c.raw_x1, c.raw_y1);
                 let multi_line_banner = block_size[i] >= 2;
-                if !is_red_ad_text && !c.bare_banner && !multi_line_banner {
+                if !is_red_ad_text && !c.bare_banner && !multi_line_banner && !c.is_fuzzy_credit {
                     continue;
                 }
             }
 
             let mut x0 = c.raw_x0.saturating_sub(4);
             let mut x1 = (c.raw_x1 + 4).min(width);
-            let y0 = c.raw_y0.saturating_sub(2);
-            let y1 = (c.raw_y1 + 2).min(height);
+            let mut y0 = c.raw_y0.saturating_sub(2);
+            let mut y1 = (c.raw_y1 + 2).min(height);
+
+            if c.is_fuzzy_credit {
+                // Banner credit 3 dòng + icon; OCR thường chỉ bắt 1 dòng nên mở rộng
+                // quanh dòng đó để xoá trọn cụm thay vì để sót 2 dòng còn lại.
+                let text_h = (c.raw_y1 - c.raw_y0).max(1);
+                y0 = c.raw_y0.saturating_sub(text_h * 3);
+                y1 = (c.raw_y1 + text_h * 3).min(height);
+                x0 = c.raw_x0.saturating_sub(text_h * 4);
+                x1 = (c.raw_x1 + text_h * 4).min(width);
+            }
 
             if is_edge {
                 let icon_pad = c.raw_y1.saturating_sub(c.raw_y0).saturating_mul(5) / 4;
@@ -664,10 +683,242 @@ impl WatermarkService {
                 (x1 as f64 * 1000.0 / width as f64).ceil().min(1000.0) as u32,
             ]);
         }
+        // Banner credit có icon YouTube đỏ nhưng OCR không đọc được chữ: dò icon,
+        // rồi xoá cả dải 3 dòng quanh nó (chỉ nhận vùng có chữ trắng dày).
+        result.extend(Self::find_credit_badge_regions(image));
         result
     }
 
-    /// Wrapper cho pipeline mot dot nho (khong co danh sach chrome tu folder).
+    fn find_credit_badge_regions(image: &DynamicImage) -> Vec<[u32; 4]> {
+        let Some(rgb) = image.as_rgb8() else {
+            return Vec::new();
+        };
+        let (w, h) = rgb.dimensions();
+        if w < 200 || h < 200 {
+            return Vec::new();
+        }
+        let buf = rgb.as_raw();
+        let stride = w as usize;
+        let idx = |x: u32, y: u32| (y as usize * stride + x as usize) * 3;
+        let is_red = |x: u32, y: u32| {
+            let i = idx(x, y);
+            buf[i] >= 170 && buf[i + 1] <= 95 && buf[i + 2] <= 95
+        };
+
+        // 2D prefix của mask đỏ để kiểm tra mật độ hình chữ nhật trong O(1).
+        let w1 = stride + 1;
+        let mut pref = vec![0u32; w1 * (h as usize + 1)];
+        for y in 1..=h as usize {
+            let mut row_sum = 0u32;
+            for x in 1..=stride {
+                if is_red(x as u32 - 1, y as u32 - 1) {
+                    row_sum += 1;
+                }
+                pref[y * w1 + x] = pref[(y - 1) * w1 + x] + row_sum;
+            }
+        }
+        let area = |x0: u32, y0: u32, x1: u32, y1: u32| -> u32 {
+            let (x0, y0, x1, y1) = (x0 as usize, y0 as usize, x1 as usize, y1 as usize);
+            pref[y1 * w1 + x1] + pref[y0 * w1 + x0]
+                - pref[y0 * w1 + x1]
+                - pref[y1 * w1 + x0]
+        };
+        let white_ratio = |x0: u32, y0: u32, x1: u32, y1: u32| -> f32 {
+            let mut whites = 0usize;
+            let mut total = 0usize;
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let i = idx(xx, yy);
+                    if buf[i] > 200 && buf[i + 1] > 200 && buf[i + 2] > 200 {
+                        whites += 1;
+                    }
+                    total += 1;
+                }
+            }
+            if total == 0 {
+                0.0
+            } else {
+                whites as f32 / total as f32
+            }
+        };
+
+        let mut regions: Vec<[u32; 4]> = Vec::new();
+        for y in 2..h.saturating_sub(2) {
+            let mut x = 0u32;
+            while x < w {
+                if !is_red(x, y) {
+                    x += 1;
+                    continue;
+                }
+                let start = x;
+                while x < w && is_red(x, y) {
+                    x += 1;
+                }
+                let run_w = x - start;
+                if !(35..=85).contains(&run_w) || start <= 20 || x >= w - 20 {
+                    continue;
+                }
+                let mut badge_h = 0u32;
+                for hh in 22..=45u32 {
+                    if y + hh > h {
+                        break;
+                    }
+                    let cov = area(start, y, x, y + hh) as f32 / (run_w * hh) as f32;
+                    if cov < 0.8 {
+                        continue;
+                    }
+                    let wr = white_ratio(start, y, x, y + hh);
+                    if (0.04..=0.5).contains(&wr) {
+                        badge_h = hh;
+                    }
+                }
+                if badge_h == 0 {
+                    continue;
+                }
+                // Chỉ nhận huy hiệu thật: có mũi tên play trắng nằm giữa nền đỏ.
+                if !Self::badge_has_play_triangle(buf, stride, start, y, run_w, badge_h) {
+                    continue;
+                }
+                // Icon phải tách khỏi dải đỏ phía trên/dưới (tránh mảng đỏ trong tranh).
+                let above = if y >= 3 {
+                    area(start, y - 3, x, y) as f32 / (run_w * 3) as f32
+                } else {
+                    1.0
+                };
+                let below = if y + badge_h + 3 <= h {
+                    area(start, y + badge_h, x, y + badge_h + 3) as f32 / (run_w * 3) as f32
+                } else {
+                    1.0
+                };
+                if above > 0.5 || below > 0.5 {
+                    continue;
+                }
+
+                let pad_y = (badge_h as f32 * 2.5) as u32;
+                let ry0 = y.saturating_sub(pad_y);
+                let ry1 = (y + badge_h + pad_y).min(h);
+                let rx0 = start.saturating_sub(run_w * 12);
+                let rx1 = (x + run_w * 6).min(w);
+                // Nền trắng tuyền vẫn hợp lệ (banner nằm trên khoảng trống trắng);
+                // chống mảng đỏ trong tranh đã do kiểm tra mũi tên play đảm nhiệm.
+                if white_ratio(rx0, ry0, rx1, ry1) < 0.02 {
+                    continue;
+                }
+                let overlaps = regions.iter().any(|r| {
+                    let (ox0, oy0, ox1, oy1) = Self::denorm_region(*r, w, h);
+                    !(rx1 <= ox0 || rx0 >= ox1 || ry1 <= oy0 || ry0 >= oy1)
+                });
+                if overlaps {
+                    continue;
+                }
+                regions.push([
+                    (ry0 as f64 * 1000.0 / h as f64).floor() as u32,
+                    (rx0 as f64 * 1000.0 / w as f64).floor() as u32,
+                    (ry1 as f64 * 1000.0 / h as f64).ceil().min(1000.0) as u32,
+                    (rx1 as f64 * 1000.0 / w as f64).ceil().min(1000.0) as u32,
+                ]);
+                if std::env::var("MK_WATERMARK_DEBUG").is_ok() {
+                    eprintln!(
+                        "[wm-badge] badge=({},{} {}x{}) region=({},{})-({},{})",
+                        start, y, run_w, badge_h, rx0, ry0, rx1, ry1
+                    );
+                }
+            }
+        }
+        regions
+    }
+
+    /// Đổi rect 0..1000 về pixel để so chồng lấn.
+    fn denorm_region(r: [u32; 4], w: u32, h: u32) -> (u32, u32, u32, u32) {
+        (
+            (r[1] as u64 * w as u64 / 1000) as u32,
+            (r[0] as u64 * h as u64 / 1000) as u32,
+            (r[3] as u64 * w as u64 / 1000) as u32,
+            (r[2] as u64 * h as u64 / 1000) as u32,
+        )
+    }
+
+    /// Mũi tên play trắng của huy hiệu YouTube: một đốm trắng nhỏ, gần giữa,
+    /// không dính viền và không chạy hết bề ngang (mảng đỏ trong tranh thì có).
+    fn badge_has_play_triangle(
+        buf: &[u8],
+        stride: usize,
+        x0: u32,
+        y0: u32,
+        w: u32,
+        h: u32,
+    ) -> bool {
+        if w == 0 || h == 0 {
+            return false;
+        }
+        let idx = |x: u32, y: u32| (y as usize * stride + x as usize) * 3;
+        let mut seen = vec![false; (w * h) as usize];
+        let mut stack: Vec<(u32, u32)> = Vec::new();
+        for cy in 0..h {
+            for cx in 0..w {
+                let pos = (cy * w + cx) as usize;
+                if seen[pos] {
+                    continue;
+                }
+                let (px, py) = (x0 + cx, y0 + cy);
+                let i = idx(px, py);
+                let white = buf[i] > 200 && buf[i + 1] > 200 && buf[i + 2] > 200;
+                if !white {
+                    seen[pos] = true;
+                    continue;
+                }
+                let (mut min_x, mut max_x, mut min_y, mut max_y) = (cx, cx, cy, cy);
+                let mut area = 0u32;
+                let mut sum_x = 0f32;
+                let mut sum_y = 0f32;
+                seen[pos] = true;
+                stack.push((cx, cy));
+                while let Some((sx, sy)) = stack.pop() {
+                    area += 1;
+                    sum_x += sx as f32;
+                    sum_y += sy as f32;
+                    min_x = min_x.min(sx);
+                    max_x = max_x.max(sx);
+                    min_y = min_y.min(sy);
+                    max_y = max_y.max(sy);
+                    for (nx, ny) in [
+                        (sx.wrapping_sub(1), sy),
+                        (sx + 1, sy),
+                        (sx, sy.wrapping_sub(1)),
+                        (sx, sy + 1),
+                    ] {
+                        if nx >= w || ny >= h {
+                            continue;
+                        }
+                        let np = (ny * w + nx) as usize;
+                        if seen[np] {
+                            continue;
+                        }
+                        seen[np] = true;
+                        let i = idx(x0 + nx, y0 + ny);
+                        if buf[i] > 200 && buf[i + 1] > 200 && buf[i + 2] > 200 {
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+                let frac_area = area as f32 / (w * h) as f32;
+                let cw = (max_x - min_x + 1) as f32 / w as f32;
+                let ch = (max_y - min_y + 1) as f32 / h as f32;
+                let gx = sum_x / area as f32 / w as f32;
+                let gy = sum_y / area as f32 / h as f32;
+                if (0.015..=0.12).contains(&frac_area)
+                    && (0.15..=0.6).contains(&cw)
+                    && (0.15..=0.75).contains(&ch)
+                    && (0.25..=0.75).contains(&gx)
+                    && (0.2..=0.8).contains(&gy)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn ad_text_line_boxes(image: &DynamicImage, words: Vec<OcrWord>) -> Vec<[u32; 4]> {
         let lines = Self::group_ocr_lines(words);
         Self::select_ad_boxes(image, lines, &[], &[])
@@ -725,7 +976,72 @@ impl WatermarkService {
             "nettruyen",
         ];
 
-        strong_phrases.iter().any(|p| phrase.contains(p))
+        if strong_phrases.iter().any(|p| phrase.contains(p)) {
+            return true;
+        }
+
+        false
+    }
+
+    /// Đếm số cụm khóa quảng cáo khớp mờ trong text OCR nát. Dùng cửa sổ trượt +
+    /// Levenshtein để không coi mọi câu tiếng Việt là quảng cáo như bigram containment.
+    fn fuzzy_credit_keyword_hits(text: &str) -> usize {
+        const KEYS: [&str; 7] = [
+            "truyenduoc",
+            "thuchienboi",
+            "nhomdich",
+            "mongtiengioi",
+            "chuongmoinhat",
+            "truyenqqq",
+            "website",
+        ];
+        let compact: String = Self::fold_vietnamese(&text.to_lowercase())
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if compact.chars().count() < 10 {
+            return 0;
+        }
+        KEYS.iter()
+            .filter(|key| Self::best_window_match(&compact, key) >= 0.55)
+            .count()
+    }
+
+    fn best_window_match(text: &str, key: &str) -> f32 {
+        let t: Vec<char> = text.chars().collect();
+        let k: Vec<char> = key.chars().collect();
+        let n = k.len();
+        if t.len() < 3 || n < 3 {
+            return 0.0;
+        }
+        let mut best = 0.0f32;
+        let min_w = n.saturating_sub(4).max(3);
+        let max_w = (n + 4).min(t.len());
+        for w in min_w..=max_w {
+            for start in 0..=t.len().saturating_sub(w) {
+                let dist = Self::levenshtein(&t[start..start + w], &k);
+                let score = 1.0 - dist as f32 / w.max(n) as f32;
+                if score > best {
+                    best = score;
+                }
+            }
+        }
+        best
+    }
+
+    fn levenshtein(a: &[char], b: &[char]) -> usize {
+        let (a, b) = if a.len() < b.len() { (b, a) } else { (a, b) };
+        let mut prev: Vec<usize> = (0..=b.len()).collect();
+        let mut cur = vec![0usize; b.len() + 1];
+        for (i, ca) in a.iter().enumerate() {
+            cur[0] = i + 1;
+            for (j, cb) in b.iter().enumerate() {
+                let cost = usize::from(ca != cb);
+                cur[j + 1] = (cur[j] + 1).min(prev[j + 1] + 1).min(prev[j] + cost);
+            }
+            std::mem::swap(&mut prev, &mut cur);
+        }
+        prev[b.len()]
     }
 
     pub fn is_explicit_url_or_brand(text: &str) -> bool {
@@ -846,6 +1162,7 @@ impl WatermarkService {
                 | 'ű' | 'ǔ' => 'u',
                 'ỳ' | 'ý' | 'ỵ' | 'ỷ' | 'ỹ' | 'ÿ' => 'y',
                 'đ' | 'ð' => 'd',
+                'ç' | 'ć' => 'c',
                 other => other,
             })
             .collect()
@@ -966,8 +1283,12 @@ impl WatermarkService {
     }
 
     fn has_red_ad_text(image: &DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+        Self::red_pixel_ratio(image, x0, y0, x1, y1) >= 0.08
+    }
+
+    fn red_pixel_ratio(image: &DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) -> f32 {
         if x1 <= x0 || y1 <= y0 {
-            return false;
+            return 0.0;
         }
         let mut red = 0usize;
         let mut total = 0usize;
@@ -983,7 +1304,11 @@ impl WatermarkService {
                 total += 1;
             }
         }
-        total > 0 && red * 100 / total >= 8
+        if total == 0 {
+            0.0
+        } else {
+            red as f32 / total as f32
+        }
     }
 
     fn looks_like_speech_bubble(image: &DynamicImage, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
@@ -2582,6 +2907,36 @@ mod safety_tests {
     }
 
     #[test]
+    fn ad_text_filter_matches_garbled_credit_banner() {
+        // OCR thật trên folder 400-450: banner "TRUYỆN ĐƯỢC THỰC HIỆN BỞI NHÓM DỊCH
+        // MÔNG TIÊN GIỚI / ĐÓN XEM CHƯƠNG MỚI NHẤT TẠI KÊNH..." đọc thành chuỗi nát.
+        assert!(WatermarkService::fuzzy_credit_keyword_hits(
+            "TRIYEN QUC THUC HEN BUI HOM DIEHINONGTIENGII"
+        ) >= 1);
+        assert!(WatermarkService::fuzzy_credit_keyword_hits(
+            "COM EN CHLOME NONHAT TAIGONHO"
+        ) >= 1);
+        assert!(WatermarkService::fuzzy_credit_keyword_hits(
+            "TRUYEN BUÇC HUC HEN B N-N OICHNO TE, Q"
+        ) >= 1);
+        assert!(WatermarkService::fuzzy_credit_keyword_hits(
+            "HOle MEESTTE S UANEICCETBIM"
+        ) >= 1);
+        assert_eq!(
+            WatermarkService::fuzzy_credit_keyword_hits(
+                "TA BIET ROI, KHONG BIET VI LY DO GI, MAY TEN NAY DANG DONG KICH"
+            ),
+            0
+        );
+        assert_eq!(
+            WatermarkService::fuzzy_credit_keyword_hits(
+                "NHANH CHONG THANH HOANG NHUNG CHIEN LUC KHONG U"
+            ),
+            0
+        );
+    }
+
+    #[test]
     fn ad_text_filter_matches_domains_and_translator_invites() {
         assert!(WatermarkService::is_clear_ad_or_credit_text("UTOON.NET"));
         assert!(WatermarkService::is_clear_ad_or_credit_text("RESET-SCAN"));
@@ -2768,5 +3123,71 @@ mod safety_tests {
         assert_ne!(image.get_pixel(34, 20), logo_before);
         assert_eq!(image.get_pixel(10, 10), outside_before);
         assert_eq!(image.dimensions(), (100, 40));
+    }
+
+    /// Làm sạch 1 ảnh (copy sang temp) khi được chỉ định, để kiểm tra bằng mắt trước khi chạy hàng loạt.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clean_single_image_when_configured() {
+        let (Ok(src), Ok(out)) =
+            (std::env::var("MK_CLEAN_ONE_IN"), std::env::var("MK_CLEAN_ONE_OUT"))
+        else {
+            return;
+        };
+        let src = PathBuf::from(src);
+        let temp = std::env::temp_dir().join(format!("mk-clean-one-{}.jpg", std::process::id()));
+        std::fs::copy(&src, &temp).expect("copy ảnh nguồn");
+        let (width, height) = crate::image_workflow::probe_image_dimensions_robust(&temp).unwrap();
+        let file = crate::image_workflow::DownloadCropFile {
+            index: 1,
+            name: "frame_0001.jpg".into(),
+            path: temp.to_string_lossy().to_string(),
+            asset_url: String::new(),
+            width,
+            height,
+        };
+        WatermarkService::new()
+            .process_and_clean_files(&[file], None)
+            .await
+            .expect("clean 1 ảnh thất bại");
+        std::fs::copy(&temp, &out).expect("copy ảnh kết quả");
+        let _ = std::fs::remove_file(temp);
+    }
+
+    /// Chạy cleanup thật trên cả thư mục khi được chỉ định (dùng để xử lý hàng loạt có backup).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clean_folder_when_configured() {        let Ok(dir) = std::env::var("MK_CLEAN_DIR") else {
+            return;
+        };
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(&dir).expect("MK_CLEAN_DIR phải đọc được").flatten() {
+            let p = entry.path();
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp") {
+                continue;
+            }
+            let (width, height) = crate::image_workflow::probe_image_dimensions_robust(&p)
+                .unwrap_or((0, 0));
+            let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let index = name
+                .split('.')
+                .next()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(files.len() + 1);
+            files.push(crate::image_workflow::DownloadCropFile {
+                index,
+                name,
+                path: p.to_string_lossy().to_string(),
+                asset_url: String::new(),
+                width,
+                height,
+            });
+        }
+        files.sort_by_key(|f| f.index);
+        let service = WatermarkService::new();
+        let cleaned = service
+            .process_and_clean_files(&files, None)
+            .await
+            .expect("clean folder thất bại");
+        eprintln!("[clean-folder] files={} cleaned_boxes={}", files.len(), cleaned);
     }
 }

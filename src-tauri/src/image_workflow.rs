@@ -384,6 +384,12 @@ pub struct DownloadCropSessionData {
     /// Đã quét và làm sạch watermark/logo trên file ảnh gốc chưa
     #[serde(default)]
     pub watermarks_cleaned: bool,
+    /// Số file ảnh đang có trong thư mục nguồn tại lần kiểm tra gần nhất.
+    #[serde(default)]
+    pub disk_file_count: Option<usize>,
+    /// true khi danh sách file trong phiên không còn khớp thư mục (bị xoá/đổi tên).
+    #[serde(default)]
+    pub files_stale: bool,
     /// Unix seconds — cập nhật mỗi lần mutate, dùng cho sort + phát hiện busy treo.
     #[serde(default)]
     pub updated_at: u64,
@@ -415,6 +421,8 @@ pub fn default_session(id: &str, launch_origin: Option<&str>) -> DownloadCropSes
         source_dir: None,
         next_url: None,
         watermarks_cleaned: false,
+        disk_file_count: None,
+        files_stale: false,
         updated_at: 0,
     }
 }
@@ -423,6 +431,40 @@ fn now_unix_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// So tên file trong phiên với thư mục nguồn. Chỉ đọc tên (không đọc ảnh), để phát hiện
+/// ảnh bị xoá/đổi tên sau khi phiên được lưu — tránh cắt/xuất từ danh sách cũ.
+fn refresh_file_staleness(data: &mut DownloadCropSessionData) {
+    let dir = data
+        .source_dir
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            data.downloaded_files
+                .first()
+                .and_then(|f| Path::new(&f.path).parent().map(Path::to_path_buf))
+        });
+    let Some(dir) = dir else { return };
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    let disk: std::collections::HashSet<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let ext = Path::new(&name).extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+            matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp").then_some(name)
+        })
+        .collect();
+    data.disk_file_count = Some(disk.len());
+    data.files_stale = data.downloaded_files.iter().any(|f| {
+        Path::new(&f.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| !disk.contains(n))
+            .unwrap_or(true)
+    });
 }
 pub struct ImageWorkflowService {
     sessions: Arc<RwLock<HashMap<String, DownloadCropSessionData>>>,
@@ -521,14 +563,14 @@ impl ImageWorkflowService {
                         data.status = "idle".to_string();
                     }
 
-                    // Tự động đồng bộ lại kích thước thật trên disk nếu ảnh bị thay đổi/khôi phục
+                    // Đọc lại JSON là đủ: kích thước đã lưu từ lần nạp thư mục. Chỉ probe file
+                    // thiếu metadata; probe toàn bộ ở đây làm mở phiên 300 ảnh trên ổ mạng quá 30s.
                     if !data.downloaded_files.is_empty() {
                         let mut total_h = 0u32;
                         let mut max_w = 0u32;
                         for f in &mut data.downloaded_files {
-                            let p = Path::new(&f.path);
-                            if p.exists() {
-                                if let Ok((w, h)) = probe_image_dimensions_robust(p) {
+                            if f.width == 0 || f.height == 0 {
+                                if let Ok((w, h)) = probe_image_dimensions_robust(Path::new(&f.path)) {
                                     f.width = w;
                                     f.height = h;
                                 }
@@ -541,6 +583,8 @@ impl ImageWorkflowService {
                             data.stitched_height = total_h;
                         }
                     }
+
+                    refresh_file_staleness(&mut data);
 
                     return Some(data);
                 }

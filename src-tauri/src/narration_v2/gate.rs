@@ -17,22 +17,63 @@ pub fn apply_gate(
     let mut cleaned = HashMap::with_capacity(frames.len());
     let mut warnings = Vec::new();
     let mut prev_opening = opening_words(prev_script);
+    let mut prev_text = prev_script.to_string();
+    let mut template_openings = 0usize;
 
-    for ev in frames {
+    for (pos, ev) in frames.iter().enumerate() {
         let fid = ev.frame_index;
         let mut text = sanitize_with_evidence(scripts.get(&fid).map(|s| s.as_str()).unwrap_or(""), ev);
+
+        // Bong bóng bị cắt trang: quote đầu của frame này là phần nối của frame trước.
+        let mut must = ev.must_include_lines();
+        let continuation = pos
+            .checked_sub(1)
+            .and_then(|i| frames.get(i))
+            .and_then(|prev_ev| {
+                must.first()
+                    .filter(|first| quote_continues_prev_frame(prev_ev, prev_ev.frame_index, &first.text, fid))
+                    .cloned()
+            });
+        let required_for_soften: Vec<String> = must
+            .iter()
+            .skip(usize::from(continuation.is_some()))
+            .map(|line| line.text.clone())
+            .collect();
+
+        // Nhãn giới tính chung chung → viết lại tất định, không reject cứng.
+        let (softened, softened_count) = soften_generic_labels(&text, ev);
+        if softened_count > 0 {
+            // An toàn: chỉ nhận bản viết lại nếu chuỗi OCR bắt buộc còn nguyên.
+            if required_for_soften.is_empty() || ocr_sequence_matches(&softened, &required_for_soften) {
+                text = softened;
+                warnings.push(format!("frame {fid}: viết lại {softened_count} nhãn nhân vật chung chung"));
+            } else {
+                warnings.push(format!("frame {fid}: giữ nguyên nhãn chung chung để bảo toàn OCR"));
+            }
+        }
+
+        if let Some(cont) = continuation {
+            if continuation_merged(&prev_text, &cont.text) {
+                must.remove(0);
+                warnings.push(format!("frame {fid}: quote nối tiếp đã gộp vào frame trước"));
+            } else {
+                // Writer bỏ phần nối → khôi phục nguyên văn, không để mất chữ.
+                text = format!("{} \"{}\"", text.trim_end(), cont.text);
+                warnings.push(format!("frame {fid}: khôi phục quote nối tiếp bị bỏ"));
+            }
+        }
 
         // Script rỗng → dựng lại từ facts
         if text.is_empty() {
             cleaned.insert(fid,String::new());
+            prev_text.clear();
             warnings.push(format!("frame {fid}: Writer trả text không hợp lệ sau sanitizer"));
             continue;
         }
+        let source_quotes = must.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
 
         // If a required source quote is missing, rebuild from ordered Analyst
         // evidence. Appending it at the end can change chronology or speaker.
-        let must = ev.must_include_lines();
-        let source_quotes = must.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
         let missing_required = !ocr_sequence_matches(&text, &source_quotes);
         if missing_required {
             let fallback = super::narrator::fallback_scripts(std::slice::from_ref(ev));
@@ -81,12 +122,98 @@ pub fn apply_gate(
         }
         prev_opening = opening;
 
+        if has_template_opening(&text) {
+            template_openings += 1;
+        }
+
+        prev_text = text.clone();
         cleaned.insert(fid, text);
+    }
+
+    if template_openings >= 3 {
+        warnings.push(format!(
+            "batch: {template_openings} frame mở bằng mẫu Nhìn/Thấy + chủ thể + đại từ; cần biến tấu hành động"
+        ));
     }
 
     (cleaned, warnings)
 }
 
+
+/// Viết lại tất định nhãn giới tính chung chung (thay vì reject và làm chết run).
+/// Ưu tiên handle ngắn, an toàn trong evidence; nếu không có thì dùng nhãn tuổi/giới.
+pub fn soften_generic_labels(text: &str, frame: &FrameEvidence) -> (String, usize) {
+    let handle = frame
+        .speaker_meta
+        .iter()
+        .map(|n| n.name.trim())
+        .find(|n| {
+            let len = n.chars().count();
+            (4..=16).contains(&len)
+                && !n.contains('_')
+                && !n.chars().any(|c| c.is_ascii_digit())
+        });
+    let male = handle.unwrap_or("hắn ta");
+    let replacements: [(&str, &str); 6] = [
+        ("người đàn ông", male),
+        ("người phụ nữ", "cô ta"),
+        ("nam tử", male),
+        ("nữ tử", "cô ta"),
+        ("lão giả", handle.unwrap_or("ông lão")),
+        ("gã", male),
+    ];
+    let mut out = String::with_capacity(text.len());
+    let mut changed = 0usize;
+    let mut in_quote = false;
+    let mut buffer = String::new();
+    let flush = |buffer: &mut String, in_quote: bool, out: &mut String, changed: &mut usize| {
+        if buffer.is_empty() { return; }
+        if in_quote {
+            out.push_str(buffer);
+        } else {
+            let mut seg = buffer.clone();
+            for (label, pronoun) in replacements {
+                if !seg.to_lowercase().contains(label) { continue; }
+                if let Ok(re) = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(label))) {
+                    let hits = re.find_iter(&seg).count();
+                    if hits > 0 {
+                        let source = seg.clone();
+                        seg = re
+                            .replace_all(&seg, |caps: &regex::Captures| {
+                                let start = caps.get(0).map(|m| m.start()).unwrap_or(0);
+                                let at_start = source[..start]
+                                    .chars()
+                                    .next_back()
+                                    .map_or(true, |c| matches!(c, '.' | '!' | '?' | '\n' | ':' | ';'));
+                                let mut chars = pronoun.chars();
+                                match chars.next() {
+                                    Some(first) if at_start => {
+                                        first.to_uppercase().collect::<String>() + chars.as_str()
+                                    }
+                                    _ => pronoun.to_string(),
+                                }
+                            })
+                            .into_owned();
+                        *changed += hits;
+                    }
+                }
+            }
+            out.push_str(&seg);
+        }
+        buffer.clear();
+    };
+    for ch in text.chars() {
+        if ch == '"' || ch == '“' || ch == '”' {
+            flush(&mut buffer, in_quote, &mut out, &mut changed);
+            out.push(ch);
+            in_quote = !in_quote;
+        } else {
+            buffer.push(ch);
+        }
+    }
+    flush(&mut buffer, in_quote, &mut out, &mut changed);
+    (out, changed)
+}
 
 /// Sanitizer deterministic nhiều lớp cho một script.
 pub fn sanitize(text: &str) -> String {
@@ -270,6 +397,45 @@ pub(super) fn validate_ocr_sequence(script: &str, frame: &FrameEvidence) -> bool
     )
 }
 
+/// Bong bóng thoại bị cắt sang frame sau: quote cuối của frame trước kết bằng
+/// `,`/`:`/`;` và quote đầu của frame hiện tại bắt đầu bằng chữ thường.
+/// Khi đó Writer được phép đã nối trọn câu vào frame trước, không bắt buộc
+/// quote này xuất hiện lại ở frame sau.
+pub(super) fn quote_continues_prev_frame(prev: &FrameEvidence, prev_index: usize, current: &str, current_index: usize) -> bool {
+    if prev_index + 1 != current_index {
+        return false;
+    }
+    let must = prev.must_include_lines();
+    let Some(last) = must.last() else { return false; };
+    let tail = last.text.trim_end();
+    if !(tail.ends_with(',') || tail.ends_with(':') || tail.ends_with(';')) {
+        return false;
+    }
+    current.trim_start().chars().next().is_some_and(char::is_lowercase)
+}
+
+/// Writer đã thực sự đưa phần nối tiếp vào frame trước chưa? Nếu chưa, gate phải
+/// khôi phục quote này để không mất chữ của tác giả.
+pub(super) fn continuation_merged(prev_script: &str, continuation: &str) -> bool {
+    let head = continuation.split_whitespace().take(4).collect::<Vec<_>>().join(" ");
+    !head.is_empty() && prev_script.to_lowercase().contains(&head.to_lowercase())
+}
+
+/// Như `validate_ocr_sequence` nhưng bỏ quote nối tiếp đã được gộp vào frame trước.
+pub(super) fn validate_ocr_sequence_with_prev(
+    script: &str,
+    frame: &FrameEvidence,
+    prev: Option<&FrameEvidence>,
+) -> bool {
+    let mut required = frame.must_include_lines().into_iter().map(|line| line.text).collect::<Vec<_>>();
+    if let (Some(prev), Some(first)) = (prev, required.first()) {
+        if quote_continues_prev_frame(prev, prev.frame_index, first, frame.frame_index) {
+            required.remove(0);
+        }
+    }
+    ocr_sequence_matches(script, &required)
+}
+
 /// Remove only the mandatory OCR occurrences from generated prose validation.
 /// A repeated source line is removed at most as often as it appeared in Vision.
 pub(super) fn prose_without_evidenced_ocr(script: &str, frame: &FrameEvidence) -> String {
@@ -412,6 +578,20 @@ fn uuid_re() -> &'static Regex {
     })
 }
 
+/// Mẫu mở đầu máy móc: "Nhìn X, hắn/cô ta …" — lặp nhiều frame thì giọng đọc rất dở.
+fn template_opening_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?i)^\s*(?:nhìn|thấy|quay nhìn|nhìn thấy|liếc|chứng kiến|đưa mắt)\b[^,:."“”]{0,40},\s*(?:anh|hắn|cô|bà|ông|nó|cậu|gã|cô ta|hắn ta|nàng|lão)\b"#)
+            .unwrap()
+    })
+}
+
+/// Dùng cho validator Writer: đếm frame mở bằng mẫu lặp để trả feedback retry.
+pub fn has_template_opening(text: &str) -> bool {
+    template_opening_re().is_match(text)
+}
+
 fn collapse_whitespace(text: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"\s+").unwrap());
@@ -456,6 +636,84 @@ mod tests {
             bbox_2d: None, }).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn split_bubble_continuation_is_not_required_twice() {
+        let prev = FrameEvidence {
+            frame_index: 7,
+            ocr_typed: vec![super::super::types::OcrItem {
+                text: "Một lộ trình độc đạo, được tạo ra vì mục đích riêng biệt,".into(),
+                translated_vi: "Một lộ trình độc đạo, được tạo ra vì mục đích riêng biệt,".into(),
+                kind: "dialogue".into(), speaker_id: "Mạc Huy Anh".into(), bbox_2d: None,
+            }],
+            ..Default::default()
+        };
+        let next = FrameEvidence {
+            frame_index: 8,
+            ocr_typed: vec![super::super::types::OcrItem {
+                text: "đang dẫn dắt bước chân ta.".into(),
+                translated_vi: "đang dẫn dắt bước chân ta.".into(),
+                kind: "dialogue".into(), speaker_id: "Mạc Huy Anh".into(), bbox_2d: None,
+            }],
+            ..Default::default()
+        };
+        let scripts = HashMap::from([
+            (7, "\"Một lộ trình độc đạo, được tạo ra vì mục đích riêng biệt,\" \"đang dẫn dắt bước chân ta.\"".to_string()),
+            (8, "Cậu tiếp tục leo lên.".to_string()),
+        ]);
+        let (out, warnings) = apply_gate(&scripts, &[prev, next], "", 180);
+        assert_eq!(out[&8], "Cậu tiếp tục leo lên.");
+        assert!(!warnings.iter().any(|w| w.contains("dựng lại từ evidence")), "{warnings:?}");
+    }
+
+    #[test]
+    fn dropped_continuation_is_restored_instead_of_lost() {
+        let prev = FrameEvidence {
+            frame_index: 7,
+            ocr_typed: vec![super::super::types::OcrItem {
+                text: "Một lộ trình độc đạo, được tạo ra vì mục đích riêng biệt,".into(),
+                translated_vi: "Một lộ trình độc đạo, được tạo ra vì mục đích riêng biệt,".into(),
+                kind: "dialogue".into(), speaker_id: "Mạc Huy Anh".into(), bbox_2d: None,
+            }],
+            ..Default::default()
+        };
+        let next = FrameEvidence {
+            frame_index: 8,
+            ocr_typed: vec![super::super::types::OcrItem {
+                text: "đang dẫn dắt bước chân ta.".into(),
+                translated_vi: "đang dẫn dắt bước chân ta.".into(),
+                kind: "dialogue".into(), speaker_id: "Mạc Huy Anh".into(), bbox_2d: None,
+            }],
+            ..Default::default()
+        };
+        let scripts = HashMap::from([
+            (7, "\"Một lộ trình độc đạo, được tạo ra vì mục đích riêng biệt,\"".to_string()),
+            (8, "Cậu tiếp tục leo lên.".to_string()),
+        ]);
+        let (out, warnings) = apply_gate(&scripts, &[prev, next], "", 180);
+        assert!(out[&8].contains("đang dẫn dắt bước chân ta."), "{}", out[&8]);
+        assert!(warnings.iter().any(|w| w.contains("khôi phục quote nối tiếp")), "{warnings:?}");
+    }
+
+    #[test]
+    fn repeated_look_template_openings_are_reported() {
+        let frames = [1usize, 2, 3].map(|frame_index| FrameEvidence { frame_index, ..Default::default() });
+        let scripts = HashMap::from([
+            (1, "Nhìn cô gái, hắn cau mày.".to_string()),
+            (2, "Nhìn ông lão, hắn lùi lại.".to_string()),
+            (3, "Thấy thanh niên, hắn siết nắm đấm.".to_string()),
+        ]);
+        let (_, warnings) = apply_gate(&scripts, &frames, "", 200);
+        assert!(warnings.iter().any(|w| w.contains("mẫu Nhìn/Thấy")), "{warnings:?}");
+    }
+
+    #[test]
+    fn pure_punctuation_dialogue_is_not_mandatory() {
+        let frame = ocr_frame(&[("......", "dialogue", "Lan"), ("Đi thôi!", "dialogue", "Lan")]);
+        let must = frame.must_include_lines();
+        assert_eq!(must.len(), 1);
+        assert_eq!(must[0].text, "Đi thôi!");
     }
 
     #[test]
@@ -541,7 +799,7 @@ mod tests {
 
     #[test]
     fn ocr_technical_id_citation_and_internal_quotes_survive_sanitizer() {
-        let frame = ocr_frame(&[("character_001 [cite: 12] gọi \"Lan\"", "system", "system")]);
+        let frame = ocr_frame(&[("character_001 [cite: 12] gọi \"Lan\"", "dialogue", "Lan")]);
         let canonical = frame.must_include_lines()[0].text.clone();
         let raw = format!("Thông báo: \"{canonical}\"");
         assert_eq!(sanitize_with_evidence(&raw, &frame), raw);
@@ -552,7 +810,7 @@ mod tests {
 
     #[test]
     fn unrelated_quotes_count_as_prose_and_duplicate_ocr_is_stable() {
-        let frame = ocr_frame(&[("Có!", "system", ""), ("Có!", "system", "")]);
+        let frame = ocr_frame(&[("Có!", "dialogue", "Lan"), ("Có!", "dialogue", "Mai")]);
         let scripts = HashMap::from([(7, "\"Có!\" \"Có!\" \"Câu tự viết thêm này dài\"".into())]);
         let (out, _) = apply_gate(&scripts, &[frame.clone()], "", 2);
         assert_eq!(ocr_quote_count(&out[&7], "Có!"), 2);
@@ -578,13 +836,13 @@ mod tests {
     }
 
     #[test]
-    fn punctuation_ocr_is_recognized_after_restore_without_duplicate_warning() {
+    fn punctuation_only_ocr_is_not_forced_into_script() {
         use super::super::types::OcrItem;
         let frame=FrameEvidence {frame_index:2930,ocr_typed:vec![OcrItem{text:"!".into(),translated_vi:String::new(),kind:"dialogue".into(),speaker_id:String::new(),bbox_2d:None}],..Default::default()};
         assert!(!ocr_present("Con quái vật gầm!", "!"));
         let (out,warnings)=apply_gate(&HashMap::from([(2930,"Con quái vật gầm!".into())]),&[frame.clone()],"",500);
-        assert_eq!(out[&2930].matches("\"!\"").count(),1);
-        assert!(warnings.iter().any(|w|w.contains("dựng lại từ evidence")));
+        assert_eq!(out[&2930], "Con quái vật gầm!");
+        assert!(!warnings.iter().any(|w|w.contains("dựng lại từ evidence")));
         let (again,warnings)=apply_gate(&out,&[frame],"",500);
         assert_eq!(again,out);assert!(warnings.is_empty());
     }
@@ -761,9 +1019,10 @@ mod tests {
         let scripts = HashMap::from([(21, "Ông ta sống có nhân tính hơn phần đông tu sĩ.".to_string())]);
         let (out, warnings) = apply_gate(&scripts, &[ev], "", 200);
         let text = out.get(&21).unwrap();
+        assert_eq!(text, "Ông ta sống có nhân tính hơn phần đông tu sĩ.");
         assert!(!text.contains("Mọi người đều gọi ông ta là lão ma"));
-        assert!(text.contains("\"Cảnh báo: phong ấn đã vỡ\""));
-        assert!(warnings.iter().any(|w| w.contains("dựng lại từ evidence")));
+        assert!(!text.contains("Cảnh báo: phong ấn đã vỡ"));
+        assert!(!warnings.iter().any(|w| w.contains("dựng lại từ evidence")));
     }
 
     #[test]

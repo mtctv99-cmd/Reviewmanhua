@@ -100,6 +100,7 @@ impl StoryDb {
             ("tts_notes", "TEXT NOT NULL DEFAULT ''"),
             ("writing_language", "TEXT NOT NULL DEFAULT 'vi'"),
             ("forbidden_patterns", "TEXT NOT NULL DEFAULT '[]'"),
+            ("world_notes", "TEXT NOT NULL DEFAULT ''"),
         ] {
             let exists = conn.prepare("PRAGMA table_info(stories)")?
                 .query_map([], |row| row.get::<_, String>(1))?
@@ -166,7 +167,7 @@ impl StoryDb {
 
     pub fn get_story_profile(&self, story_id: &str) -> Result<StoryProfile> {
         let conn = self.conn.lock().unwrap();
-        let mut profile = conn.query_row("SELECT id, name, summary, tone, style_guide, created_at, updated_at, narration_notes, tts_notes, writing_language, forbidden_patterns FROM stories WHERE id = ?1", params![story_id], |row| {
+        let mut profile = conn.query_row("SELECT id, name, summary, tone, style_guide, created_at, updated_at, narration_notes, tts_notes, writing_language, forbidden_patterns, world_notes FROM stories WHERE id = ?1", params![story_id], |row| {
             Ok(StoryProfile {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -179,6 +180,7 @@ impl StoryDb {
                 tts_notes: row.get(8)?,
                 writing_language: row.get(9)?,
                 forbidden_patterns: serde_json::from_str(&row.get::<_, String>(10)?).map_err(|e| rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(e)))?,
+                world_notes: row.get(11)?,
                 vision_session_id: String::new(),
                 writer_session_id: String::new(),
                 sessions: Vec::new(),
@@ -388,8 +390,8 @@ impl StoryDb {
         let conn = self.conn.lock().unwrap();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
         let changed = conn.execute(
-            "UPDATE stories SET name=COALESCE(?1,name), summary=COALESCE(?2,summary), tone=COALESCE(?3,tone), style_guide=COALESCE(?4,style_guide), narration_notes=COALESCE(?5,narration_notes), tts_notes=COALESCE(?6,tts_notes), writing_language=COALESCE(?7,writing_language), forbidden_patterns=COALESCE(?10,forbidden_patterns), updated_at=?8 WHERE id=?9",
-            params![body["name"].as_str(), body["summary"].as_str(), body["tone"].as_str(), body["style_guide"].as_str(), body["narration_notes"].as_str(), body["tts_notes"].as_str(), body["writing_language"].as_str(), now, story_id, forbidden_patterns],
+            "UPDATE stories SET name=COALESCE(?1,name), summary=COALESCE(?2,summary), tone=COALESCE(?3,tone), style_guide=COALESCE(?4,style_guide), narration_notes=COALESCE(?5,narration_notes), tts_notes=COALESCE(?6,tts_notes), writing_language=COALESCE(?7,writing_language), forbidden_patterns=COALESCE(?10,forbidden_patterns), world_notes=COALESCE(?11,world_notes), updated_at=?8 WHERE id=?9",
+            params![body["name"].as_str(), body["summary"].as_str(), body["tone"].as_str(), body["style_guide"].as_str(), body["narration_notes"].as_str(), body["tts_notes"].as_str(), body["writing_language"].as_str(), now, story_id, forbidden_patterns, body["world_notes"].as_str()],
         )?;
         anyhow::ensure!(changed == 1, "Story not found: {story_id}");
         Ok(())
@@ -802,6 +804,8 @@ pub struct StoryProfile {
     pub writing_language: String,
     #[serde(default)]
     pub forbidden_patterns: Vec<String>,
+    #[serde(default)]
+    pub world_notes: String,
     pub vision_session_id: String,
     pub writer_session_id: String,
     #[serde(default)]
@@ -1063,13 +1067,15 @@ mod tests {
         let story = db.create_story("Tên truyện").unwrap();
         db.update_story_profile(&story.id, "Tên truyện", "Tóm tắt gốc", "neutral", "").unwrap();
         db.patch_story_profile(&story.id, &serde_json::json!({
-            "tone": "kịch tính", "narration_notes": "Giữ tên nhân vật", "tts_notes": "Đọc chậm", "writing_language": "vi"
+            "tone": "kịch tính", "narration_notes": "Giữ tên nhân vật", "tts_notes": "Đọc chậm", "writing_language": "vi",
+            "world_notes": "Võ Đang đứng đầu chính đạo, triều đình suy yếu."
         })).unwrap();
         let profile = db.get_story_profile(&story.id).unwrap();
         assert_eq!(profile.name, "Tên truyện");
         assert_eq!(profile.summary, "Tóm tắt gốc");
         assert_eq!(profile.narration_notes, "Giữ tên nhân vật");
         assert_eq!(profile.tts_notes, "Đọc chậm");
+        assert_eq!(profile.world_notes, "Võ Đang đứng đầu chính đạo, triều đình suy yếu.");
         assert!(profile.sessions.is_empty());
         let primary = db.ensure_ai_session(&story.id, "writer", "hub", "Hub", "gemini").unwrap();
         assert_eq!(primary, db.ensure_ai_session(&story.id, "writer", "hub", "Hub", "gemini").unwrap());

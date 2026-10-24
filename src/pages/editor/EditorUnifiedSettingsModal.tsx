@@ -58,7 +58,7 @@ const RENDER_TABS: RenderTabSpec[] = [
   { id: "intro_outro", label: "Intro / Outro", description: "Ghép đoạn mở đầu và kết thúc kênh" },
 ];
 
-type V2Site = "analyst" | "narrator";
+type V2Site = "analyst" | "narrator" | "qc";
 
 const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
   {
@@ -70,6 +70,11 @@ const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
     key: "narrator",
     label: "2. Viết dẫn chuyện (Narrator)",
     sub: "Kịch bản recap truyện (Model Text / LLM)",
+  },
+  {
+    key: "qc",
+    label: "3. QC mỗi 10 frame",
+    sub: "Soát lỗi cuối, khuyến nghị model mạnh (Text)",
   },
 ];
 

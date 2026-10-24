@@ -2713,6 +2713,8 @@ async fn load_workflow_from_dir(
         s.stitched_width = stitched_width;
         s.stitched_height = stitched_height;
         s.watermarks_cleaned = has_clean_marker;
+        s.disk_file_count = Some(count);
+        s.files_stale = false;
     }).await;
 
     let session = updated.unwrap_or_else(|| {
@@ -2725,6 +2727,8 @@ async fn load_workflow_from_dir(
         s.stitched_height = stitched_height;
         s.source_dir = Some(source_dir.clone());
         s.watermarks_cleaned = has_clean_marker;
+        s.disk_file_count = Some(count);
+        s.files_stale = false;
         s
     });
 

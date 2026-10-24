@@ -94,6 +94,8 @@ export type DownloadCropSession = {
   save_dir_locked?: boolean;
   linked_project_path?: string | null;
   watermarks_cleaned?: boolean;
+  disk_file_count?: number | null;
+  files_stale?: boolean;
 };
 
 export type CropSessionSummary = {

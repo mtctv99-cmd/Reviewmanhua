@@ -161,7 +161,7 @@ export function createDefaultRenderProfile(): RenderProfile {
       margin_px: 8,
       max_width_pct: 8,
     },
-    output: { resolution: "720p", fps: 30, quality_preset: "fast" },
+    output: { resolution: "1080p", fps: 24, quality_preset: "fast" },
     subtitle: {
       enabled: false,
       font: "",
@@ -179,13 +179,12 @@ export function createDefaultRenderProfile(): RenderProfile {
     anti_copyright: {
       enabled: true,
       preset: "aggressive",
-      // ponytail: bong bóng overlay đủ kháng bản quyền; mặc định grain=0 để H.264 nén nhẹ và nét chữ
       grain_strength: 0,
       crop_percent: 8,
-      color_shift: true,
-      hue_shift: true,
-      vignette: true,
-      micro_crop: true,
+      color_shift: false,
+      hue_shift: false,
+      vignette: false,
+      micro_crop: false,
       flip_horizontal: false,
       running_text: "@maikastudio",
       running_watermark: true,

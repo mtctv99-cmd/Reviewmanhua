@@ -17,15 +17,10 @@ async fn test_real_project_narration_e2e() {
     let settings: serde_json::Value = serde_json::from_str(&settings_str).unwrap();
 
     let ai_cfg = &settings["ai"];
-    let mut providers: Vec<AiProvider> = serde_json::from_value(ai_cfg["providers"].clone()).unwrap_or_default();
+    let providers: Vec<AiProvider> = serde_json::from_value(ai_cfg["providers"].clone()).unwrap_or_default();
     if !providers.iter().any(|p| p.id == "server_hub_cloud" && p.enabled) {
-        providers.insert(0, AiProvider {
-            id: "server_hub_cloud".to_string(),
-            name: "Server Hub".to_string(),
-            base_url: "https://hub.maika.sbs/v1".to_string(),
-            api_key: "sk-sp-unlimited-master-key".to_string(),
-            enabled: true,
-        });
+        println!("server_hub_cloud provider not configured, skipping");
+        return;
     }
 
     println!("Providers: {}", providers.len());

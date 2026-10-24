@@ -49,8 +49,20 @@ async fn main() -> anyhow::Result<()> {
     anyhow::ensure!(ai.providers.iter().any(|p| p.id == analyst_provider && p.enabled), "Analyst provider is missing or disabled");
     let use_sessions = std::env::var("NARRA_BENCH_USE_SESSIONS").is_ok_and(|s| s == "1");
     ai.narration_engine_v2.analyst.tiers = vec![mk_studio_lib::models::NarrationTier {
-        provider_id: analyst_provider, model: analyst_model.clone(),
+        provider_id: analyst_provider.clone(), model: analyst_model.clone(),
     }];
+    if let Ok(list) = std::env::var("NARRA_BENCH_ANALYST_MODELS") {
+        let tiers = list
+            .split(',')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(|m| mk_studio_lib::models::NarrationTier {
+                provider_id: analyst_provider.clone(),
+                model: m.to_string(),
+            })
+            .collect::<Vec<_>>();
+        if !tiers.is_empty() { ai.narration_engine_v2.analyst.tiers = tiers; }
+    }
     ai.narration_engine_v2.narrator.tiers = vec![mk_studio_lib::models::NarrationTier {
         provider_id: "server_hub_cloud".to_string(), model: writer_model.clone(),
     }];
@@ -58,6 +70,31 @@ async fn main() -> anyhow::Result<()> {
         ai.narration_engine_v2.narrator.tiers.push(mk_studio_lib::models::NarrationTier {
             provider_id: "server_hub_cloud".into(), model,
         });
+    }
+    // Danh sách writer model dự phòng "a,b,c" — giữ đủ tier như bản production.
+    if let Ok(list) = std::env::var("NARRA_BENCH_WRITER_MODELS") {
+        let tiers = list
+            .split(',')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(|m| mk_studio_lib::models::NarrationTier {
+                provider_id: "server_hub_cloud".to_string(),
+                model: m.to_string(),
+            })
+            .collect::<Vec<_>>();
+        if !tiers.is_empty() { ai.narration_engine_v2.narrator.tiers = tiers; }
+    }
+    if let Ok(list) = std::env::var("NARRA_BENCH_QC_MODELS") {
+        let tiers = list
+            .split(',')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(|m| mk_studio_lib::models::NarrationTier {
+                provider_id: "server_hub_cloud".to_string(),
+                model: m.to_string(),
+            })
+            .collect::<Vec<_>>();
+        if !tiers.is_empty() { ai.narration_engine_v2.qc.tiers = tiers; }
     }
     let engine = TwoCallNarrationEngine::new(
         ai.api_key.clone(),
@@ -68,6 +105,8 @@ async fn main() -> anyhow::Result<()> {
     );
     let vision_sessions = std::env::var("NARRA_BENCH_VISION_SESSION").map_or(true, |s| s != "0");
     let engine = if use_sessions { if vision_sessions { engine.with_vision_sessions() } else { engine } } else { engine.without_sessions() };
+    let speaker_lock = std::env::var("NARRA_BENCH_SPEAKER_LOCK").is_ok_and(|s| s == "1");
+    let engine = if speaker_lock { engine.with_speaker_lock() } else { engine };
     let batch_size = ai.narration_engine_v2.batch_size;
     let frames = paths
         .iter()
@@ -107,6 +146,7 @@ async fn main() -> anyhow::Result<()> {
             description: c.description,
         }).collect();
         context.bible_digest = format_character_bible(&chars);
+        context.cast = chars.iter().map(|c| (c.name.clone(), c.aliases.clone())).collect();
         context.session_window_size = 10;
     }
     let result = engine
@@ -142,6 +182,7 @@ async fn main() -> anyhow::Result<()> {
         "input_dir": input_dir,
         "endpoint": endpoint,
         "use_sessions": use_sessions,
+        "speaker_lock": speaker_lock,
         "vision_sessions": use_sessions && vision_sessions,
         "input_frames": paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>(),
         "configured_batch_size": batch_size,

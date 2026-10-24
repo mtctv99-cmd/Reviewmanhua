@@ -88,6 +88,9 @@ pub struct PipelineState {
     pub tts: Option<TtsState>,
     pub sync: Option<SyncState>,
     pub narration: Option<NarrationState>,
+    /// Gate có cảnh báo cho frame này (nhãn bị viết lại, quote cụt, fallback...).
+    #[serde(default)]
+    pub needs_review: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -436,6 +439,8 @@ pub struct NarrationEngineV2 {
     pub analyst: NarrationCallSiteV2,
     /// Tầng fallback cho Call 2 (BatchNarrator).
     pub narrator: NarrationCallSiteV2,
+    /// Tầng cho QC cuối mỗi 10 frame. Rỗng = dùng lại tiers của narrator.
+    pub qc: NarrationCallSiteV2,
 }
 
 impl Default for NarrationEngineV2 {
@@ -470,6 +475,18 @@ impl Default for NarrationEngineV2 {
                     NarrationTier {
                         provider_id: "server_hub_cloud".to_string(),
                         model: "gemini-3.1-pro".to_string(),
+                    },
+                ],
+            },
+            qc: NarrationCallSiteV2 {
+                tiers: vec![
+                    NarrationTier {
+                        provider_id: "server_hub_cloud".to_string(),
+                        model: "gemini-3.1-pro".to_string(),
+                    },
+                    NarrationTier {
+                        provider_id: "server_hub_cloud".to_string(),
+                        model: "gemini-3.8-flash".to_string(),
                     },
                 ],
             },

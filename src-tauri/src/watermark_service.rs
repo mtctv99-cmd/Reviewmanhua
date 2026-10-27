@@ -2046,15 +2046,62 @@ impl WatermarkService {
             .collect())
     }
 
-    /// Quét và xóa watermark trực tiếp trên danh sách file ảnh gốc của dải truyện (chạy ngầm trong lúc preview)
+    /// Pha OCR + chọn box + AI xác nhận, KHÔNG sửa ảnh.
+    pub async fn detect_ad_boxes(
+        &self,
+        files: &[DownloadCropFile],
+        event_hub: Option<&EventHub>,
+        ai: Option<&AiVerifyConfig>,
+    ) -> Result<Vec<(PathBuf, Vec<[u32; 4]>)>> {
+        self.compute_ad_boxes(files, event_hub, ai).await
+    }
+
+    /// Inpaint các box đã chọn lên file gốc — gọi lúc lưu/xuất.
+    pub async fn apply_ad_boxes(results: &[(PathBuf, Vec<[u32; 4]>)]) -> Result<usize> {
+        let mut total = 0usize;
+        let chunks: Vec<&[(PathBuf, Vec<[u32; 4]>)]> = results.chunks(4).collect();
+        for group in chunks.chunks(6) {
+            let handles: Vec<_> = group
+                .iter()
+                .map(|chunk| {
+                    let owned: Vec<(PathBuf, Vec<[u32; 4]>)> = chunk.to_vec();
+                    tokio::task::spawn_blocking(move || -> Result<usize> {
+                        let count: usize = owned.iter().map(|(_, b)| b.len()).sum();
+                        if count > 0 {
+                            Self::inpaint_ad_text_with_worker(&owned)?;
+                        }
+                        Ok(count)
+                    })
+                })
+                .collect();
+            for handle in handles {
+                total += handle
+                    .await
+                    .map_err(|e| anyhow!("Task inpaint kết thúc bất thường: {e}"))??;
+            }
+        }
+        Ok(total)
+    }
+
+    /// Quét và xoá ngay (luồng cũ) = detect + apply.
     pub async fn process_and_clean_files(
         &self,
         files: &[DownloadCropFile],
         event_hub: Option<&EventHub>,
         ai: Option<&AiVerifyConfig>,
     ) -> Result<usize> {
+        let results = self.compute_ad_boxes(files, event_hub, ai).await?;
+        Self::apply_ad_boxes(&results).await
+    }
+
+    async fn compute_ad_boxes(
+        &self,
+        files: &[DownloadCropFile],
+        event_hub: Option<&EventHub>,
+        ai: Option<&AiVerifyConfig>,
+    ) -> Result<Vec<(PathBuf, Vec<[u32; 4]>)>> {
         if files.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
 
         let total = files.len();
@@ -2175,11 +2222,12 @@ impl WatermarkService {
             chrome_rects.len()
         );
 
-        // ---- PHA 2: chọn box theo keyword + chrome rồi inpaint theo lô ----
+        // ---- PHA 2: chọn box theo keyword + chrome (+ AI xác nhận) ----
         let all_ocr = Arc::new(all_ocr);
-        let cleaned_boxes_counter = Arc::new(AtomicUsize::new(0));
+        let collected: Arc<std::sync::Mutex<Vec<(PathBuf, Vec<[u32; 4]>)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::with_capacity(total)));
         let clean_counter = Arc::new(AtomicUsize::new(0));
-        let mut clean_failures: Vec<String> = Vec::new();
+        let mut failures: Vec<String> = Vec::new();
         for group in chunks.chunks(6) {
             let handles: Vec<_> = group
                 .iter()
@@ -2188,22 +2236,20 @@ impl WatermarkService {
                     let chunk_len = chunk.len();
                     let chrome = Arc::clone(&chrome_texts);
                     let chrome_rects = Arc::clone(&chrome_rects);
-                    let boxes_counter = Arc::clone(&cleaned_boxes_counter);
                     let counter = Arc::clone(&clean_counter);
                     let all_ocr = Arc::clone(&all_ocr);
+                    let collected = Arc::clone(&collected);
                     let ai_cfg = ai.cloned();
                     tokio::spawn(async move {
                         let computed = tokio::task::spawn_blocking(move || {
-                            // Tìm lại OCR results tương ứng với chunk này
                             let chunk_set: std::collections::HashSet<String> = chunk
                                 .iter()
                                 .map(|p| p.to_string_lossy().into_owned())
                                 .collect();
                             let mut results: Vec<(PathBuf, Vec<[u32; 4]>)> =
                                 Vec::with_capacity(chunk.len());
-                            for image_result in all_ocr
-                                .iter()
-                                .filter(|r| chunk_set.contains(&r.path))
+                            for image_result in
+                                all_ocr.iter().filter(|r| chunk_set.contains(&r.path))
                             {
                                 let path = PathBuf::from(&image_result.path);
                                 let image = image::open(&path).map_err(|e| {
@@ -2221,25 +2267,13 @@ impl WatermarkService {
                         })
                         .await
                         .map_err(|e| anyhow!("Task chọn box kết thúc bất thường: {e}"))??;
-
-                        // AI xác nhận từng vùng có thật là credit/quảng cáo không.
-                        // Lỗi AI → giữ nguyên box heuristic (hành vi cũ).
                         let results = match ai_cfg.as_ref() {
                             Some(cfg) => Self::ai_filter_boxes(cfg, computed).await,
                             None => computed,
                         };
-                        let boxes_count: usize =
-                            results.iter().map(|(_, b)| b.len()).sum();
-                        boxes_counter.fetch_add(boxes_count, AtomicOrdering::SeqCst);
-                        if boxes_count > 0 {
-                            tokio::task::spawn_blocking(move || {
-                                Self::inpaint_ad_text_with_worker(&results)
-                            })
-                            .await
-                            .map_err(|e| anyhow!("Task inpaint kết thúc bất thường: {e}"))??;
-                        }
-                        let done = counter.fetch_add(chunk_len, AtomicOrdering::SeqCst) + chunk_len;
-                        Ok::<usize, anyhow::Error>(done)
+                        collected.lock().unwrap().extend(results);
+                        counter.fetch_add(chunk_len, AtomicOrdering::SeqCst);
+                        Ok::<(), anyhow::Error>(())
                     })
                 })
                 .collect();
@@ -2247,21 +2281,36 @@ impl WatermarkService {
                 let outcome = handle
                     .await
                     .map_err(|e| anyhow!("Task xóa watermark kết thúc bất thường: {e}"))?;
-                match outcome {
-                    Ok(done) => emit_progress(event_hub, done, false),
-                    Err(e) => clean_failures.push(e.to_string()),
+                if let Err(e) = outcome {
+                    failures.push(e.to_string());
                 }
+                emit_progress(event_hub, clean_counter.load(AtomicOrdering::SeqCst), false);
             }
         }
-        if !clean_failures.is_empty() {
+        if !failures.is_empty() {
             return Err(anyhow!(
-                "Quét watermark chưa hoàn tất: {}/{} lô thất bại ({}). Không ghi cache; thử lại để quét toàn bộ bộ ảnh.",
-                clean_failures.len(),
+                "Quét watermark chưa hoàn tất: {}/{} lô thất bại ({})",
+                failures.len(),
                 total.div_ceil(4),
-                clean_failures.first().map(|s| s.as_str()).unwrap_or("không rõ lỗi")
+                failures.first().map(|s| s.as_str()).unwrap_or("không rõ lỗi")
             ));
         }
-        Ok(cleaned_boxes_counter.load(AtomicOrdering::SeqCst))
+        let mut results = Arc::try_unwrap(collected)
+            .map_err(|_| anyhow!("Không gom được danh sách box"))?
+            .into_inner()
+            .map_err(|_| anyhow!("Danh sách box bị lỗi đồng bộ"))?;
+        let order: std::collections::HashMap<String, usize> = all_paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.to_string_lossy().into_owned(), i))
+            .collect();
+        results.sort_by_key(|(p, _)| {
+            order
+                .get(&p.to_string_lossy().into_owned())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+        Ok(results)
     }
 
     /// Quét và xóa watermark cho toàn bộ danh sách frame đã cắt
@@ -3592,6 +3641,50 @@ mod safety_tests {
         )
         .await;
         eprintln!("[ai-verify-test] in={boxes:?} kept={:?}", out[0].1);
+    }
+
+    /// Detect không được sửa ảnh; chỉ trả box để preview.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn detect_boxes_does_not_modify_files_when_configured() {
+        let Ok(dir) = std::env::var("MK_DETECT_DIR") else {
+            return;
+        };
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(&dir).expect("MK_DETECT_DIR").flatten() {
+            let p = entry.path();
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp") {
+                continue;
+            }
+            let (width, height) = crate::image_workflow::probe_image_dimensions_robust(&p)
+                .unwrap_or((0, 0));
+            files.push(crate::image_workflow::DownloadCropFile {
+                index: files.len() + 1,
+                name: p.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                path: p.to_string_lossy().to_string(),
+                asset_url: String::new(),
+                width,
+                height,
+            });
+        }
+        let before: Vec<u64> = files
+            .iter()
+            .map(|f| std::fs::metadata(&f.path).unwrap().modified().unwrap()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
+            .collect();
+        let boxes = WatermarkService::new()
+            .detect_ad_boxes(&files, None, None)
+            .await
+            .expect("detect thất bại");
+        let total: usize = boxes.iter().map(|(_, b)| b.len()).sum();
+        eprintln!("[detect-test] files={} boxes={}", boxes.len(), total);
+        let after: Vec<u64> = files
+            .iter()
+            .map(|f| std::fs::metadata(&f.path).unwrap().modified().unwrap()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
+            .collect();
+        assert_eq!(before, after, "detect không được ghi file");
+        assert!(total > 0, "phải phát hiện ít nhất một vùng");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -96,6 +96,14 @@ export type DownloadCropSession = {
   watermarks_cleaned?: boolean;
   disk_file_count?: number | null;
   files_stale?: boolean;
+  watermark_boxes?: WatermarkBoxMark[];
+};
+
+/** Vùng watermark/credit chờ duyệt trước khi xoá lúc lưu/xuất. */
+export type WatermarkBoxMark = {
+  file: string;
+  box_2d: [number, number, number, number]; // [ymin,xmin,ymax,xmax] 0..1000
+  skipped?: boolean;
 };
 
 export type CropSessionSummary = {

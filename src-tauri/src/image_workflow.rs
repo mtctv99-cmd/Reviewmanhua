@@ -390,9 +390,22 @@ pub struct DownloadCropSessionData {
     /// true khi danh sách file trong phiên không còn khớp thư mục (bị xoá/đổi tên).
     #[serde(default)]
     pub files_stale: bool,
+    /// Vùng watermark/credit phát hiện được nhưng CHƯA xoá; chỉ inpaint lúc lưu/xuất.
+    #[serde(default)]
+    pub watermark_boxes: Vec<WatermarkBoxMark>,
     /// Unix seconds — cập nhật mỗi lần mutate, dùng cho sort + phát hiện busy treo.
     #[serde(default)]
     pub updated_at: u64,
+}
+
+/// Một vùng watermark/credit chờ xoá (toạ độ 0..1000 theo ảnh nguồn).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatermarkBoxMark {
+    pub file: String,
+    pub box_2d: [u32; 4],
+    /// Người dùng bấm X để bỏ qua vùng này.
+    #[serde(default)]
+    pub skipped: bool,
 }
 /// Session mặc định (một nguồn duy nhất thay vì lặp literal "C:\\MK_Studio\\..." ở nhiều nơi).
 pub fn default_session(id: &str, launch_origin: Option<&str>) -> DownloadCropSessionData {
@@ -423,6 +436,7 @@ pub fn default_session(id: &str, launch_origin: Option<&str>) -> DownloadCropSes
         watermarks_cleaned: false,
         disk_file_count: None,
         files_stale: false,
+        watermark_boxes: Vec::new(),
         updated_at: 0,
     }
 }

@@ -95,6 +95,7 @@ import {
 
 } from "../downloadCrop/downloadCropShared";
 
+import type { WatermarkBoxMark } from "../downloadCrop/downloadCropShared";
 import { CropImportFolderModal } from "./CropImportFolderModal";
 
 import { workflowAssetUrl, workflowAssetPreviewUrl } from "../downloadCrop/workflowAsset";
@@ -141,6 +142,11 @@ function clampAutoScrollSpeed(value: number) {
 
 
 /** Memoized preview image component to prevent unnecessary re-renders during zoom. */
+type CropPreviewMark = {
+  box: [number, number, number, number];
+  skipped: boolean;
+  onToggle: () => void;
+};
 
 const CropPreviewImage = memo(function CropPreviewImage({
   assetUrl,
@@ -153,6 +159,7 @@ const CropPreviewImage = memo(function CropPreviewImage({
   canvasW,
   cacheBust,
   isVisible = true,
+  marks = [],
 }: {
   assetUrl: string;
   name: string;
@@ -164,7 +171,10 @@ const CropPreviewImage = memo(function CropPreviewImage({
   canvasW: number;
   cacheBust?: number;
   isVisible?: boolean;
+  marks?: CropPreviewMark[];
 }) {
+  void name;
+  void index;
   const leftPx = Math.max(0, ((canvasW - width) / 2) * scale);
   const topPx = top * scale;
   const widthPx = width * scale;
@@ -189,24 +199,83 @@ const CropPreviewImage = memo(function CropPreviewImage({
   const finalUrl = cacheBust ? `${basePreviewUrl}&_t=${cacheBust}` : basePreviewUrl;
 
   return (
-    <img
-      src={finalUrl}
-      alt=""
-      className="download-crop-preview-image"
-      loading="lazy"
-      decoding="async"
-      style={{
-        position: "absolute",
-        top: `${topPx}px`,
-        left: `${leftPx}px`,
-        width: `${widthPx}px`,
-        height: `${heightPx}px`,
-      }}
-    />
+    <>
+      <img
+        src={finalUrl}
+        alt=""
+        className="download-crop-preview-image"
+        loading="lazy"
+        decoding="async"
+        style={{
+          position: "absolute",
+          top: `${topPx}px`,
+          left: `${leftPx}px`,
+          width: `${widthPx}px`,
+          height: `${heightPx}px`,
+        }}
+      />
+      {marks.length > 0 ? (
+        <div
+          style={{
+            position: "absolute",
+            top: `${topPx}px`,
+            left: `${leftPx}px`,
+            width: `${widthPx}px`,
+            height: `${heightPx}px`,
+            pointerEvents: "none",
+          }}
+        >
+          {marks.map((mark, i) => {
+            const [ymin, xmin, ymax, xmax] = mark.box;
+            return (
+              <div
+                key={`wm-${i}-${ymin}-${xmin}`}
+                style={{
+                  position: "absolute",
+                  top: `${(ymin / 1000) * 100}%`,
+                  left: `${(xmin / 1000) * 100}%`,
+                  width: `${((xmax - xmin) / 1000) * 100}%`,
+                  height: `${((ymax - ymin) / 1000) * 100}%`,
+                  border: mark.skipped ? "1px dashed rgba(148,163,184,0.9)" : "2px solid rgba(239,68,68,0.95)",
+                  background: mark.skipped ? "transparent" : "rgba(239,68,68,0.12)",
+                  pointerEvents: "none",
+                }}
+              >
+                <button
+                  type="button"
+                  title={mark.skipped ? "Bật lại vùng này" : "Bỏ qua, không xoá vùng này"}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    mark.onToggle();
+                  }}
+                  style={{
+                    position: "absolute",
+                    top: -10,
+                    right: -10,
+                    width: 18,
+                    height: 18,
+                    lineHeight: "16px",
+                    fontSize: 12,
+                    borderRadius: "50%",
+                    border: "1px solid #fff",
+                    background: mark.skipped ? "#64748b" : "#dc2626",
+                    color: "#fff",
+                    cursor: "pointer",
+                    pointerEvents: "auto",
+                    padding: 0,
+                  }}
+                >
+                  {mark.skipped ? "+" : "×"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+    </>
   );
 });
-
-
 
 type CropModalProps = {
 
@@ -1843,25 +1912,25 @@ export function CropModal({
     }
   }
 
-  const runCleanWatermarks = useCallback(async (silent = false, force = false): Promise<void> => {
+  const runDetectWatermarks = useCallback(async (silent = false, force = false): Promise<void> => {
     if (!session || cleanWatermarkBusyRef.current) return;
-    if (session.watermarks_cleaned && !force) return;
+    if ((session.watermark_boxes?.length ?? 0) > 0 && !force) return;
     const sid = session.session_id;
 
     cleanWatermarkBusyRef.current = true;
     setCleanWatermarkBusy(true);
     setWatermarkProgress({ completed: 0, total: session.downloaded_files?.length || 1, percent: 0 });
     if (!silent) {
-      showToast.info("Đang quét xóa logo offline trên các trang truyện...");
+      showToast.info("Đang quét vùng logo/text để duyệt (chưa xoá)...");
     }
 
     try {
-      const resp = await fetchJson<ApiResponse<{ cleaned_files_count: number; cleaned_boxes_count?: number; is_cached?: boolean }>>(
-        `/workflows/download-crop/${sid}/clean-watermarks`,
+      const resp = await fetchJson<ApiResponse<{ boxes?: WatermarkBoxMark[]; count?: number }>>(
+        `/workflows/download-crop/${sid}/detect-watermarks`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ force, ai_verify: aiVerifyWatermark }),
+          body: JSON.stringify({ ai_verify: aiVerifyWatermark }),
           timeout: 0,
         }
       );
@@ -1870,30 +1939,79 @@ export function CropModal({
       setCleanWatermarkBusy(false);
       setWatermarkProgress(null);
 
-      // Cập nhật session flag
-      setSession((prev) => (prev ? { ...prev, watermarks_cleaned: true } : prev));
-      setCacheBustKey(Date.now());
+      const boxes = resp.data?.boxes ?? [];
+      setSession((prev) => (prev ? { ...prev, watermark_boxes: boxes, watermarks_cleaned: false } : prev));
       if (!silent) {
-        if (resp.data?.is_cached) {
-          showToast.info("Thư mục truyện đã được làm sạch trước đó.");
-        } else {
-          showToast.success(`Đã quét xong: xử lý ${resp.data?.cleaned_boxes_count ?? 0} vùng chữ/logo trên ${resp.data?.cleaned_files_count ?? 0} trang truyện.`);
-        }
+        showToast.success(`Phát hiện ${boxes.length} vùng chờ duyệt. Bấm × trên khung để bỏ vùng không muốn xoá.`);
       }
     } catch (reason) {
       cleanWatermarkBusyRef.current = false;
       setCleanWatermarkBusy(false);
       setWatermarkProgress(null);
       if (!silent) {
-        showToast.error(reason instanceof Error ? reason.message : "Xóa logo thất bại.");
+        showToast.error(reason instanceof Error ? reason.message : "Quét vùng logo thất bại.");
       }
     }
   }, [session, aiVerifyWatermark]);
+
+  const toggleWatermarkBox = useCallback((file: string, markIndex: number) => {
+    setSession((prev) => {
+      if (!prev) return prev;
+      let seen = -1;
+      const next = (prev.watermark_boxes ?? []).map((mark) => {
+        if (mark.file !== file) return mark;
+        seen += 1;
+        return seen === markIndex ? { ...mark, skipped: !mark.skipped } : mark;
+      });
+      void fetchJson(`/workflows/download-crop/${prev.session_id}/set-watermark-boxes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ boxes: next }),
+        timeout: 0,
+      }).catch(() => {});
+      return { ...prev, watermark_boxes: next };
+    });
+  }, []);
+
+  const applyWatermarkBoxes = useCallback(async (): Promise<void> => {
+    if (!session) return;
+    const pending = (session.watermark_boxes ?? []).filter((mark) => !mark.skipped);
+    if (pending.length === 0) return;
+    showToast.info(`Đang xoá ${pending.length} vùng đã duyệt trên ảnh nguồn...`);
+    await fetchJson(`/workflows/download-crop/${session.session_id}/apply-watermarks`, {
+      method: "POST",
+      timeout: 0,
+    });
+    setSession((prev) => (prev ? { ...prev, watermark_boxes: [], watermarks_cleaned: true } : prev));
+    setCacheBustKey(Date.now());
+  }, [session]);
+
+
+  /** Box watermark đã phát hiện, nhóm theo file để vẽ đè lên preview. */
+  const watermarkMarksByFile = useMemo(() => {
+    const map = new Map<string, CropPreviewMark[]>();
+    const seen = new Map<string, number>();
+    for (const mark of session?.watermark_boxes ?? []) {
+      const markIndex = seen.get(mark.file) ?? 0;
+      seen.set(mark.file, markIndex + 1);
+      const list = map.get(mark.file) ?? [];
+      list.push({
+        box: mark.box_2d,
+        skipped: Boolean(mark.skipped),
+        onToggle: () => toggleWatermarkBox(mark.file, markIndex),
+      });
+      map.set(mark.file, list);
+    }
+    return map;
+  }, [session?.watermark_boxes, toggleWatermarkBox]);
 
   // Tự động chạy ngầm xóa logo khi nạp Preview nếu người dùng bật tùy chọn
   useEffect(() => {
     const sid = session?.session_id;
     if (!sid || step !== "crop" || !session.downloaded_files?.length) {
+      return;
+    }
+    if ((session.watermark_boxes?.length ?? 0) > 0) {
       return;
     }
     if (session.watermarks_cleaned) {
@@ -1907,9 +2025,9 @@ export function CropModal({
     }
 
     autoCleanStartedForSessionRef.current = sid;
-    const p = runCleanWatermarks(true);
+    const p = runDetectWatermarks(true);
     cleanWatermarkPromiseRef.current = p;
-  }, [session?.session_id, session?.watermarks_cleaned, session?.downloaded_files?.length, step, autoRemoveWatermark, runCleanWatermarks]);
+  }, [session?.session_id, session?.watermarks_cleaned, session?.watermark_boxes, session?.downloaded_files?.length, step, autoRemoveWatermark, runDetectWatermarks]);
 
   async function handleSaveCrop(promptForNewDir = true) {
     if (!session) {
@@ -1934,6 +2052,16 @@ export function CropModal({
       } catch {
         // tiếp tục cắt
       }
+    }
+
+    // Xoá các vùng đã duyệt lên ảnh nguồn NGAY TRƯỚC khi cắt/lưu.
+    try {
+      await applyWatermarkBoxes();
+    } catch (reason) {
+      setBusyState("idle");
+      setSliceProgress(null);
+      setError(reason instanceof Error ? reason.message : "Xoá vùng đã duyệt thất bại.");
+      return;
     }
 
     let targetSaveDir = saveDir;
@@ -2536,7 +2664,7 @@ export function CropModal({
                   border: `1px solid ${autoRemoveWatermark ? "rgba(249, 115, 22, 0.4)" : "var(--border-subtle, rgba(255,255,255,0.08))"}`,
                   userSelect: "none",
                 }}
-                title="Tự động quét và xóa logo/quảng cáo ngầm khi nạp ảnh; tự cache không quét lại"
+                title="Tự động quét vùng logo/quảng cáo khi nạp ảnh; khung hiện trên preview, chỉ xoá khi Lưu/Xuất"
               >
                 <input
                   type="checkbox"
@@ -2544,24 +2672,24 @@ export function CropModal({
                   onChange={(e) => updateAutoRemoveWatermark(e.target.checked)}
                   style={{ cursor: "pointer", accentColor: "var(--accent, #f97316)" }}
                 />
-                <span style={{ fontWeight: autoRemoveWatermark ? 600 : 400 }}>Tự xóa logo ngầm</span>
+                <span style={{ fontWeight: autoRemoveWatermark ? 600 : 400 }}>Đánh dấu logo ngầm</span>
                 {cleanWatermarkBusy && (
                   <span style={{ fontSize: "11px", color: "var(--accent, #f97316)", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                     <span className="crop-ai-spinner crop-ai-inline-spinner" style={{ width: "10px", height: "10px" }} />
                     {watermarkProgress ? `${watermarkProgress.percent}%` : "đang chạy"}
                   </span>
                 )}
-                {session?.watermarks_cleaned && !cleanWatermarkBusy && (
+                {(session?.watermark_boxes?.length ?? 0) > 0 && !cleanWatermarkBusy && (
                   <span
                     style={{ fontSize: "11px", color: "var(--success, #22c55e)", fontWeight: 500, cursor: "pointer", textDecoration: "underline" }}
-                    title="Bấm vào để quét lại toàn bộ ảnh (xóa triệt để, bỏ qua cache)"
+                    title="Bấm vào để quét lại; vùng nào không đúng thì bấm × để bỏ qua."
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      runCleanWatermarks(false, true);
+                      runDetectWatermarks(false, true);
                     }}
                   >
-                    ✓ Đã sạch (Quét lại)
+                    ✓ {session?.watermark_boxes?.filter((mark) => !mark.skipped).length ?? 0} vùng chờ xoá (Quét lại)
                   </span>
                 )}
               </label>
@@ -2937,6 +3065,7 @@ export function CropModal({
                             canvasW={layoutCanvasW}
                             cacheBust={cacheBustKey}
                             isVisible={isVisible}
+                            marks={watermarkMarksByFile.get(file.path) ?? []}
                           />
                         );
                       })}

@@ -271,6 +271,18 @@ pub async fn start_http_server(state: Arc<HttpState>, port: u16) {
         .route("/workflows/download-crop/{id}/finalize", post(finalize_workflow))
         .route("/workflows/download-crop/{id}/suggest", post(suggest_workflow_crop))
         .route("/workflows/download-crop/{id}/clean-watermarks", post(clean_watermarks_workflow_crop))
+        .route(
+            "/workflows/download-crop/{id}/detect-watermarks",
+            post(detect_watermarks_workflow_crop),
+        )
+        .route(
+            "/workflows/download-crop/{id}/set-watermark-boxes",
+            post(set_watermark_boxes_workflow_crop),
+        )
+        .route(
+            "/workflows/download-crop/{id}/apply-watermarks",
+            post(apply_watermarks_workflow_crop),
+        )
         .route("/workflows/download-crop/{id}/cancel", post(cancel_workflow_session))
         .route("/workflows/download-crop/{id}/project-link", post(link_workflow_project))
         .route("/workflows/download-crop/series/{id}", get(get_workflow_single_series).delete(delete_workflow_series))
@@ -1737,6 +1749,191 @@ async fn cancel_workflow_session(
     Json(ApiResponse::success(serde_json::to_value(updated).unwrap_or_default()))
 }
 
+fn build_ai_verify_config(
+    state: &Arc<HttpState>,
+    ai_verify: bool,
+) -> Option<crate::watermark_service::AiVerifyConfig> {
+    if !ai_verify {
+        return None;
+    }
+    let settings = state.settings_manager.get_settings();
+    let ai = &settings.ai;
+    let targets = crate::narration_v2::router::resolve_tiers(
+        &ai.narration_engine_v2.analyst.tiers,
+        &ai.providers,
+        &ai.base_url,
+        &ai.api_key,
+        &ai.models.main_model,
+    )
+    .into_iter()
+    .filter(|t| !crate::narration_v2::analyst::is_known_non_vision_target(t))
+    .collect::<Vec<_>>();
+    if targets.is_empty() {
+        log::warn!("[Watermark] ai_verify bật nhưng không có tier vision hợp lệ; dùng heuristic.");
+        return None;
+    }
+    println!(
+        "[MK STUDIO WATERMARK] 🤖 AI xác nhận vùng xoá qua {} tier (vision)",
+        targets.len()
+    );
+    Some(crate::watermark_service::AiVerifyConfig {
+        targets,
+        timeout_secs: ai.narration_engine_v2.analyst_timeout_secs.max(60),
+    })
+}
+
+/// Quét vùng watermark nhưng KHÔNG sửa ảnh; trả box để preview + duyệt.
+async fn detect_watermarks_workflow_crop(
+    State(state): State<Arc<HttpState>>,
+    AxPath(id): AxPath<String>,
+    body: Option<Json<Value>>,
+) -> Json<ApiResponse<Value>> {
+    let ai_verify = body
+        .as_ref()
+        .and_then(|b| b.get("ai_verify"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let session = state.image_service.get_or_create_session(&id, None).await;
+    let files = session.downloaded_files.clone();
+    if files.is_empty() {
+        return Json(ApiResponse::error("Phiên chưa có file ảnh nào để quét watermark."));
+    }
+    let ai = build_ai_verify_config(&state, ai_verify);
+    println!(
+        "[MK STUDIO WATERMARK] 🔍 Quét vùng logo/text (không xoá) trên {} file, session '{}'",
+        files.len(),
+        id
+    );
+    match crate::watermark_service::WatermarkService::new()
+        .detect_ad_boxes(&files, Some(&state.event_hub), ai.as_ref())
+        .await
+    {
+        Ok(results) => {
+            let marks: Vec<crate::image_workflow::WatermarkBoxMark> = results
+                .iter()
+                .flat_map(|(path, boxes)| {
+                    let file = path.to_string_lossy().into_owned();
+                    boxes.iter().map(move |b| crate::image_workflow::WatermarkBoxMark {
+                        file: file.clone(),
+                        box_2d: *b,
+                        skipped: false,
+                    })
+                })
+                .collect();
+            let count = marks.len();
+            let for_state = marks.clone();
+            let _ = state
+                .image_service
+                .update_session(&id, move |s| {
+                    s.watermark_boxes = for_state;
+                    s.watermarks_cleaned = false;
+                })
+                .await;
+            println!("[MK STUDIO WATERMARK] 🔍 Phát hiện {count} vùng chờ duyệt.");
+            Json(ApiResponse::success(serde_json::json!({
+                "session_id": id,
+                "boxes": marks,
+                "count": count,
+            })))
+        }
+        Err(e) => {
+            log::warn!("[Watermark] Lỗi quét vùng logo: {}", e);
+            Json(ApiResponse::error(&format!("Quét vùng logo thất bại: {}", e)))
+        }
+    }
+}
+
+/// Lưu danh sách box người dùng đã duyệt (kèm cờ skipped khi bấm X).
+async fn set_watermark_boxes_workflow_crop(
+    State(state): State<Arc<HttpState>>,
+    AxPath(id): AxPath<String>,
+    Json(body): Json<Value>,
+) -> Json<ApiResponse<Value>> {
+    let marks = body.get("boxes").cloned().unwrap_or(Value::Array(Vec::new()));
+    let parsed: Vec<crate::image_workflow::WatermarkBoxMark> =
+        match serde_json::from_value(marks) {
+            Ok(v) => v,
+            Err(e) => return Json(ApiResponse::error(&format!("Danh sách box không hợp lệ: {e}"))),
+        };
+    let count = parsed.len();
+    let _ = state
+        .image_service
+        .update_session(&id, move |s| {
+            s.watermark_boxes = parsed;
+        })
+        .await;
+    Json(ApiResponse::success(serde_json::json!({ "count": count })))
+}
+
+/// Inpaint các box chưa bị bỏ qua lên ảnh nguồn — gọi trước khi lưu/xuất.
+async fn apply_watermarks_workflow_crop(
+    State(state): State<Arc<HttpState>>,
+    AxPath(id): AxPath<String>,
+) -> Json<ApiResponse<Value>> {
+    let session = state.image_service.get_or_create_session(&id, None).await;
+    let files = session.downloaded_files.clone();
+    if files.is_empty() {
+        return Json(ApiResponse::error("Phiên chưa có file ảnh nào."));
+    }
+    let mut grouped: std::collections::HashMap<String, Vec<[u32; 4]>> =
+        std::collections::HashMap::new();
+    for mark in session.watermark_boxes.iter().filter(|m| !m.skipped) {
+        grouped.entry(mark.file.clone()).or_default().push(mark.box_2d);
+    }
+    let results: Vec<(std::path::PathBuf, Vec<[u32; 4]>)> = grouped
+        .into_iter()
+        .map(|(file, boxes)| (std::path::PathBuf::from(file), boxes))
+        .collect();
+    if results.is_empty() {
+        return Json(ApiResponse::success(serde_json::json!({
+            "session_id": id,
+            "cleaned_boxes_count": 0,
+        })));
+    }
+    println!(
+        "[MK STUDIO WATERMARK] 🧹 Xoá {} vùng đã duyệt trên {} ảnh nguồn (session '{}')",
+        results.iter().map(|(_, b)| b.len()).sum::<usize>(),
+        results.len(),
+        id
+    );
+    match crate::watermark_service::WatermarkService::apply_ad_boxes(&results).await {
+        Ok(count) => {
+            let source_dir = std::path::Path::new(&files[0].path)
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .to_path_buf();
+            let manifest_saved = write_watermark_manifest(&source_dir, &files).is_ok();
+            let _ = state
+                .image_service
+                .update_session(&id, move |s| {
+                    s.watermarks_cleaned = manifest_saved;
+                    s.watermark_boxes.clear();
+                    s.updated_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                })
+                .await;
+            state.event_hub.emit(
+                "crop:watermarks_cleaned",
+                serde_json::json!({
+                    "session_id": id,
+                    "cleaned_files_count": files.len(),
+                    "cleaned_boxes_count": count,
+                }),
+            );
+            Json(ApiResponse::success(serde_json::json!({
+                "session_id": id,
+                "cleaned_boxes_count": count,
+            })))
+        }
+        Err(e) => {
+            log::warn!("[Watermark] Lỗi xoá vùng đã duyệt: {}", e);
+            Json(ApiResponse::error(&format!("Xoá watermark thất bại: {}", e)))
+        }
+    }
+}
+
 async fn clean_watermarks_workflow_crop(
     State(state): State<Arc<HttpState>>,
     AxPath(id): AxPath<String>,
@@ -1783,36 +1980,7 @@ async fn clean_watermarks_workflow_crop(
     println!("[MK STUDIO WATERMARK] 🧹 Bắt đầu chạy ngầm xóa logo (100% offline) trên {} file ảnh gốc của session '{}' (force={})", files.len(), id, force);
     let wm_service = crate::watermark_service::WatermarkService::new();
 
-    // AI xác nhận từng vùng trước khi xoá (tuỳ chọn). Không có tier vision → bỏ qua.
-    let ai_verify_cfg = if ai_verify {
-        let settings = state.settings_manager.get_settings();
-        let ai = &settings.ai;
-        let targets = crate::narration_v2::router::resolve_tiers(
-            &ai.narration_engine_v2.analyst.tiers,
-            &ai.providers,
-            &ai.base_url,
-            &ai.api_key,
-            &ai.models.main_model,
-        )
-        .into_iter()
-        .filter(|t| !crate::narration_v2::analyst::is_known_non_vision_target(t))
-        .collect::<Vec<_>>();
-        if targets.is_empty() {
-            log::warn!("[Watermark] ai_verify bật nhưng không có tier vision hợp lệ; dùng heuristic.");
-            None
-        } else {
-            println!(
-                "[MK STUDIO WATERMARK] 🤖 AI xác nhận vùng xoá qua {} tier (vision)",
-                targets.len()
-            );
-            Some(crate::watermark_service::AiVerifyConfig {
-                targets,
-                timeout_secs: ai.narration_engine_v2.analyst_timeout_secs.max(60),
-            })
-        }
-    } else {
-        None
-    };
+    let ai_verify_cfg = build_ai_verify_config(&state, ai_verify);
 
     match wm_service
         .process_and_clean_files(&files, Some(&state.event_hub), ai_verify_cfg.as_ref())

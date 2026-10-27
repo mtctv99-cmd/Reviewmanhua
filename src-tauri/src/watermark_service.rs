@@ -480,6 +480,67 @@ impl WatermarkService {
             .collect()
     }
 
+    /// Bounding box pixel của một dòng OCR.
+    fn line_bounds(line: &[OcrWord]) -> Option<(u32, u32, u32, u32)> {
+        let x0 = line
+            .iter()
+            .flat_map(|w| w.polygon.iter().map(|p| p[0]))
+            .fold(f64::INFINITY, f64::min)
+            .max(0.0) as u32;
+        let y0 = line
+            .iter()
+            .flat_map(|w| w.polygon.iter().map(|p| p[1]))
+            .fold(f64::INFINITY, f64::min)
+            .max(0.0) as u32;
+        let x1 = line
+            .iter()
+            .flat_map(|w| w.polygon.iter().map(|p| p[0]))
+            .fold(f64::NEG_INFINITY, f64::max)
+            .ceil() as u32;
+        let y1 = line
+            .iter()
+            .flat_map(|w| w.polygon.iter().map(|p| p[1]))
+            .fold(f64::NEG_INFINITY, f64::max)
+            .ceil() as u32;
+        if x1 <= x0 || y1 <= y0 {
+            None
+        } else {
+            Some((x0, y0, x1, y1))
+        }
+    }
+
+    /// Trang chụp màn hình fanpage Facebook: OCR thấy nút UI của Facebook.
+    /// Hai tín hiệu trở lên mới kết luận, để câu thoại ("theo dõi", "trang này")
+    /// không kích hoạt nhầm.
+    fn is_facebook_ad_page(lines: &[Vec<OcrWord>]) -> bool {
+        const MARKERS: [&str; 8] = [
+            "searchthispage",
+            "follow",
+            "sendmessage",
+            "theodoi",
+            "nhantin",
+            "luotthich",
+            "nguoitheodoi",
+            "trangnay",
+        ];
+        let mut hits = 0;
+        for line in lines {
+            let raw = line
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let folded: String = Self::fold_vietnamese(&raw.to_lowercase())
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect();
+            if MARKERS.iter().any(|m| folded.contains(m)) {
+                hits += 1;
+            }
+        }
+        hits >= 2
+    }
+
     fn select_ad_boxes(
         image: &DynamicImage,
         lines: Vec<Vec<OcrWord>>,
@@ -487,6 +548,28 @@ impl WatermarkService {
         chrome_rects: &[(ChromeRect, std::collections::HashSet<String>, String)],
     ) -> Vec<[u32; 4]> {
         let (width, height) = image.dimensions();
+        // Trang quảng cáo Facebook nguyên trang: OCR đọc được cả nút giao diện
+        // ("Follow" / "Search this Page"). Khi đó xoá mọi dòng OCR bắt được
+        // (slogan, tên trang, URL, chữ trong logo) — tranh nền giữ nguyên.
+        if Self::is_facebook_ad_page(&lines) {
+            return lines
+                .iter()
+                .filter_map(|line| {
+                    let (x0, y0, x1, y1) = Self::line_bounds(line)?;
+                    let pad = 4u32;
+                    let x0 = x0.saturating_sub(pad);
+                    let y0 = y0.saturating_sub(pad);
+                    let x1 = (x1 + pad).min(width);
+                    let y1 = (y1 + pad).min(height);
+                    Some([
+                        (y0 as f64 * 1000.0 / height as f64).floor() as u32,
+                        (x0 as f64 * 1000.0 / width as f64).floor() as u32,
+                        (y1 as f64 * 1000.0 / height as f64).ceil().min(1000.0) as u32,
+                        (x1 as f64 * 1000.0 / width as f64).ceil().min(1000.0) as u32,
+                    ])
+                })
+                .collect();
+        }
         struct LineCandidate {
             raw_x0: u32,
             raw_y0: u32,
@@ -2573,6 +2656,32 @@ mod safety_tests {
         ];
         let boxes = WatermarkService::ad_text_line_boxes(&image, words);
         assert!(boxes.len() >= 5, "cả 5 dòng banner phải được chọn: {boxes:?}");
+    }
+
+    #[test]
+    fn facebook_ad_page_removes_all_ocr_lines() {
+        // 489/0001.jpg: trang fanpage quảng cáo — logo script + "Follow" +
+        // "Search this Page". Mọi dòng OCR phải bị xoá, không cần classifier.
+        let mut image = DynamicImage::new_rgb8(900, 957);
+        for y in 0..957 {
+            for x in 0..900 {
+                image.put_pixel(x, y, Rgba([240, 240, 240, 255]));
+            }
+        }
+        let lines = vec![
+            vec![ocr_word("Gia", 202.0, 112.0, 331.0, 207.0)],
+            vec![ocr_word("Follow", 795.0, 353.0, 869.0, 377.0)],
+            vec![ocr_word("Search this Page", 727.0, 393.0, 869.0, 423.0)],
+        ];
+        assert!(WatermarkService::is_facebook_ad_page(&lines));
+        let boxes = WatermarkService::select_ad_boxes(&image, lines, &[], &[]);
+        assert_eq!(boxes.len(), 3, "phải xoá cả 3 dòng OCR: {boxes:?}");
+    }
+
+    #[test]
+    fn story_page_with_single_follow_word_is_not_ad_page() {
+        let lines = vec![vec![ocr_word("Theo dõi", 100.0, 100.0, 200.0, 140.0)]];
+        assert!(!WatermarkService::is_facebook_ad_page(&lines));
     }
 
     #[test]

@@ -89,7 +89,9 @@ fn watermark_manifest(files: &[DownloadCropFile]) -> Option<String> {
         digest.update(size.to_le_bytes());
         digest.update(modified.to_le_bytes());
     }
-    Some(format!("v2:{}:{:x}", files.len(), digest.finalize()))
+    // v3: đổi thuật toán xoá watermark (badge YouTube, trang QC Facebook). Marker
+    // v2 do bản cũ ghi phải hết hiệu lực để sau khi cập nhật app quét lại bộ ảnh.
+    Some(format!("v3:{}:{:x}", files.len(), digest.finalize()))
 }
 
 fn watermark_manifest_is_cached(directory: &std::path::Path, files: &[DownloadCropFile]) -> bool {

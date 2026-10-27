@@ -281,6 +281,22 @@ export function CropModal({
     } catch {}
   };
 
+  const [aiVerifyWatermark, setAiVerifyWatermark] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem("mk_crop_ai_verify_watermark");
+      return stored === null ? true : stored === "true";
+    } catch {
+      return true;
+    }
+  });
+
+  const updateAiVerifyWatermark = (enabled: boolean) => {
+    setAiVerifyWatermark(enabled);
+    try {
+      localStorage.setItem("mk_crop_ai_verify_watermark", String(enabled));
+    } catch {}
+  };
+
   const cleanWatermarkBusyRef = useRef(false);
   const cleanWatermarkPromiseRef = useRef<Promise<void> | null>(null);
   const autoCleanStartedForSessionRef = useRef<string | null>(null);
@@ -1845,7 +1861,7 @@ export function CropModal({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ force }),
+          body: JSON.stringify({ force, ai_verify: aiVerifyWatermark }),
           timeout: 0,
         }
       );
@@ -1872,7 +1888,7 @@ export function CropModal({
         showToast.error(reason instanceof Error ? reason.message : "Xóa logo thất bại.");
       }
     }
-  }, [session]);
+  }, [session, aiVerifyWatermark]);
 
   // Tự động chạy ngầm xóa logo khi nạp Preview nếu người dùng bật tùy chọn
   useEffect(() => {
@@ -2548,6 +2564,31 @@ export function CropModal({
                     ✓ Đã sạch (Quét lại)
                   </span>
                 )}
+              </label>
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  fontSize: "12px",
+                  color: aiVerifyWatermark ? "var(--text-primary)" : "var(--text-muted)",
+                  cursor: "pointer",
+                  marginLeft: "12px",
+                  padding: "2px 8px",
+                  borderRadius: "4px",
+                  background: aiVerifyWatermark ? "rgba(59, 130, 246, 0.12)" : "rgba(255, 255, 255, 0.04)",
+                  border: `1px solid ${aiVerifyWatermark ? "rgba(59, 130, 246, 0.4)" : "var(--border-subtle, rgba(255,255,255,0.08))"}`,
+                  userSelect: "none",
+                }}
+                title="Gửi từng vùng nghi ngờ cho model vision xác nhận là credit/quảng cáo trước khi xoá. Cần cấu hình AI trong Settings; lỗi mạng thì quay về rule offline."
+              >
+                <input
+                  type="checkbox"
+                  checked={aiVerifyWatermark}
+                  onChange={(e) => updateAiVerifyWatermark(e.target.checked)}
+                  style={{ cursor: "pointer", accentColor: "#3b82f6" }}
+                />
+                <span style={{ fontWeight: aiVerifyWatermark ? 600 : 400 }}>AI xác nhận vùng xoá</span>
               </label>
             </div>
           )}

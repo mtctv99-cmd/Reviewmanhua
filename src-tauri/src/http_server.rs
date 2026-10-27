@@ -1747,6 +1747,11 @@ async fn clean_watermarks_workflow_crop(
         .and_then(|b| b.get("force"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let ai_verify = body
+        .as_ref()
+        .and_then(|b| b.get("ai_verify"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let session = state.image_service.get_or_create_session(&id, None).await;
     let files = session.downloaded_files.clone();
@@ -1778,7 +1783,41 @@ async fn clean_watermarks_workflow_crop(
     println!("[MK STUDIO WATERMARK] 🧹 Bắt đầu chạy ngầm xóa logo (100% offline) trên {} file ảnh gốc của session '{}' (force={})", files.len(), id, force);
     let wm_service = crate::watermark_service::WatermarkService::new();
 
-    match wm_service.process_and_clean_files(&files, Some(&state.event_hub)).await {
+    // AI xác nhận từng vùng trước khi xoá (tuỳ chọn). Không có tier vision → bỏ qua.
+    let ai_verify_cfg = if ai_verify {
+        let settings = state.settings_manager.get_settings();
+        let ai = &settings.ai;
+        let targets = crate::narration_v2::router::resolve_tiers(
+            &ai.narration_engine_v2.analyst.tiers,
+            &ai.providers,
+            &ai.base_url,
+            &ai.api_key,
+            &ai.models.main_model,
+        )
+        .into_iter()
+        .filter(|t| !crate::narration_v2::analyst::is_known_non_vision_target(t))
+        .collect::<Vec<_>>();
+        if targets.is_empty() {
+            log::warn!("[Watermark] ai_verify bật nhưng không có tier vision hợp lệ; dùng heuristic.");
+            None
+        } else {
+            println!(
+                "[MK STUDIO WATERMARK] 🤖 AI xác nhận vùng xoá qua {} tier (vision)",
+                targets.len()
+            );
+            Some(crate::watermark_service::AiVerifyConfig {
+                targets,
+                timeout_secs: ai.narration_engine_v2.analyst_timeout_secs.max(60),
+            })
+        }
+    } else {
+        None
+    };
+
+    match wm_service
+        .process_and_clean_files(&files, Some(&state.event_hub), ai_verify_cfg.as_ref())
+        .await
+    {
         Ok(cleaned_boxes_count) => {
             println!("[MK STUDIO WATERMARK] ✅ Đã hoàn tất xóa watermark: phát hiện và xử lý {} vùng chữ/logo!", cleaned_boxes_count);
             let manifest_saved = write_watermark_manifest(source_dir, &files).is_ok();

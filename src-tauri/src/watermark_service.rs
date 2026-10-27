@@ -27,6 +27,14 @@ pub struct WatermarkScanResult {
     pub watermarks: Vec<WatermarkBox>,
 }
 
+/// AI xác nhận từng vùng trước khi xoá: chỉ xoá vùng model nói là credit/QC.
+/// Không cấu hình hoặc gọi lỗi → giữ hành vi heuristic cũ.
+#[derive(Clone)]
+pub struct AiVerifyConfig {
+    pub targets: Vec<crate::narration_v2::router::TierTarget>,
+    pub timeout_secs: u64,
+}
+
 #[derive(Deserialize)]
 struct OcrImageResult {
     path: String,
@@ -1913,11 +1921,137 @@ impl WatermarkService {
         .unwrap_or(0)
     }
 
+    /// AI xác nhận box heuristic: mỗi lần gửi tối đa 8 dải cắt (text + cảnh quanh nó).
+    /// Chỉ giữ box model kết luận "credit"; "story"/"unknown" bị bỏ.
+    /// Lỗi AI (mạng, JSON) → giữ nguyên box của lần chọn heuristic.
+    async fn ai_filter_boxes(
+        cfg: &AiVerifyConfig,
+        per_file: Vec<(PathBuf, Vec<[u32; 4]>)>,
+    ) -> Vec<(PathBuf, Vec<[u32; 4]>)> {
+        const BATCH: usize = 8;
+        let client = reqwest::Client::new();
+        let mut out = Vec::with_capacity(per_file.len());
+        for (path, boxes) in per_file {
+            if boxes.is_empty() {
+                out.push((path, boxes));
+                continue;
+            }
+            let image = match image::open(&path) {
+                Ok(image) => image,
+                Err(_) => {
+                    out.push((path, boxes));
+                    continue;
+                }
+            };
+            let mut kept = Vec::new();
+            for chunk in boxes.chunks(BATCH) {
+                match Self::ai_judge_boxes(&client, cfg, &image, chunk).await {
+                    Ok(flags) if flags.len() == chunk.len() => {
+                        for (box_2d, is_credit) in chunk.iter().zip(flags) {
+                            if is_credit {
+                                kept.push(*box_2d);
+                            }
+                        }
+                    }
+                    _ => kept.extend_from_slice(chunk),
+                }
+            }
+            out.push((path, kept));
+        }
+        out
+    }
+
+    async fn ai_judge_boxes(
+        client: &reqwest::Client,
+        cfg: &AiVerifyConfig,
+        image: &DynamicImage,
+        boxes: &[[u32; 4]],
+    ) -> Result<Vec<bool>> {
+        use base64::Engine;
+        use image::codecs::jpeg::JpegEncoder;
+        use image::imageops::FilterType;
+
+        let (w, h) = image.dimensions();
+        let strip_w = 520u32;
+        let pad = 6u32;
+        let mut strips: Vec<DynamicImage> = Vec::with_capacity(boxes.len());
+        for b in boxes {
+            let x0 = ((b[1] as u64 * w as u64) / 1000) as u32;
+            let y0 = ((b[0] as u64 * h as u64) / 1000) as u32;
+            let x1 = (((b[3] as u64 * w as u64) / 1000) as u32).min(w);
+            let y1 = (((b[2] as u64 * h as u64) / 1000) as u32).min(h);
+            let (cx0, cy0) = (x0.saturating_sub(pad), y0.saturating_sub(pad));
+            let (cx1, cy1) = ((x1 + pad).min(w), (y1 + pad).min(h));
+            if cx1 <= cx0 || cy1 <= cy0 {
+                return Err(anyhow!("box rỗng"));
+            }
+            let crop = image.crop_imm(cx0, cy0, cx1 - cx0, cy1 - cy0);
+            let scale = strip_w as f32 / crop.width().max(1) as f32;
+            let nh = ((crop.height() as f32 * scale).round() as u32).clamp(28, 320);
+            strips.push(crop.resize_exact(strip_w, nh, FilterType::Triangle));
+        }
+        let gap = 10u32;
+        let total_h: u32 = strips.iter().map(|s| s.height()).sum::<u32>()
+            + gap * (strips.len().saturating_sub(1) as u32);
+        let mut canvas =
+            image::RgbImage::from_pixel(strip_w, total_h.max(1), image::Rgb([255, 255, 255]));
+        let mut y = 0i64;
+        for strip in &strips {
+            image::imageops::overlay(&mut canvas, &strip.to_rgb8(), 0, y);
+            y += strip.height() as i64 + gap as i64;
+        }
+        let mut buf = Vec::new();
+        JpegEncoder::new_with_quality(&mut buf, 88)
+            .encode_image(&DynamicImage::ImageRgb8(canvas))?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
+        let prompt = format!(
+            "Ảnh gồm {} dải cắt xếp dọc từ trên xuống, mỗi dải là một vùng chữ lấy từ trang truyện tranh. \
+             Phân loại từng dải theo thứ tự: \"credit\" nếu là credit/quảng cáo của nhóm dịch, website, kênh YouTube, \
+             mời theo dõi, cảnh báo reup/ăn cắp, hoặc logo thương hiệu; \"story\" nếu là lời thoại nhân vật, lời kể, \
+             text hệ thống/nhiệm vụ/thông báo bên trong cốt truyện. \
+             Chỉ trả JSON đúng định dạng: {{\"verdicts\":[...]}} với đúng {} phần tử, mỗi phần tử là \"credit\" hoặc \"story\", không giải thích.",
+            strips.len(),
+            strips.len()
+        );
+        let messages = vec![crate::narration_v2::ai_call::ChatMessage::user_multimodal(
+            prompt,
+            vec![("image/jpeg".to_string(), b64)],
+        )];
+        let (raw, _tier) = crate::narration_v2::router::chat_complete_tiered(
+            client,
+            &cfg.targets,
+            &messages,
+            cfg.timeout_secs,
+            Some(600),
+        )
+        .await?;
+        let data = crate::narration_v2::json_parse::parse_json_object(&raw).ok_or_else(|| {
+            anyhow!(
+                "AI trả JSON không hợp lệ: {}",
+                raw.chars().take(160).collect::<String>()
+            )
+        })?;
+        let arr = data
+            .get("verdicts")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| anyhow!("AI thiếu mảng 'verdicts'"))?;
+        Ok(arr
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .unwrap_or("unknown")
+                    .to_lowercase()
+                    .starts_with("credit")
+            })
+            .collect())
+    }
+
     /// Quét và xóa watermark trực tiếp trên danh sách file ảnh gốc của dải truyện (chạy ngầm trong lúc preview)
     pub async fn process_and_clean_files(
         &self,
         files: &[DownloadCropFile],
         event_hub: Option<&EventHub>,
+        ai: Option<&AiVerifyConfig>,
     ) -> Result<usize> {
         if files.is_empty() {
             return Ok(0);
@@ -2051,43 +2185,61 @@ impl WatermarkService {
                 .iter()
                 .map(|chunk| {
                     let chunk = chunk.clone();
+                    let chunk_len = chunk.len();
                     let chrome = Arc::clone(&chrome_texts);
                     let chrome_rects = Arc::clone(&chrome_rects);
                     let boxes_counter = Arc::clone(&cleaned_boxes_counter);
                     let counter = Arc::clone(&clean_counter);
                     let all_ocr = Arc::clone(&all_ocr);
-                    tokio::task::spawn_blocking(move || {
-                        // Tìm lại OCR results tương ứng với chunk này
-                        let chunk_set: std::collections::HashSet<String> = chunk
-                            .iter()
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .collect();
-                        let mut results: Vec<(PathBuf, Vec<[u32; 4]>)> =
-                            Vec::with_capacity(chunk.len());
-                        for image_result in all_ocr
-                            .iter()
-                            .filter(|r| chunk_set.contains(&r.path))
-                        {
-                            let path = PathBuf::from(&image_result.path);
-                            let image = image::open(&path).map_err(|e| {
-                                format!("Không mở được ảnh OCR {:?}: {e}", path)
-                            })?;
-                            let lines = Self::group_ocr_lines(image_result.words.clone());
-                            let boxes = Self::select_ad_boxes(&image, lines, &chrome, &chrome_rects);
-                            results.push((path, boxes));
-                        }
-                        if results.len() != chunk.len() {
-                            return Err("OCR results thiếu cho lô ảnh".to_string());
-                        }
+                    let ai_cfg = ai.cloned();
+                    tokio::spawn(async move {
+                        let computed = tokio::task::spawn_blocking(move || {
+                            // Tìm lại OCR results tương ứng với chunk này
+                            let chunk_set: std::collections::HashSet<String> = chunk
+                                .iter()
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .collect();
+                            let mut results: Vec<(PathBuf, Vec<[u32; 4]>)> =
+                                Vec::with_capacity(chunk.len());
+                            for image_result in all_ocr
+                                .iter()
+                                .filter(|r| chunk_set.contains(&r.path))
+                            {
+                                let path = PathBuf::from(&image_result.path);
+                                let image = image::open(&path).map_err(|e| {
+                                    anyhow!("Không mở được ảnh OCR {:?}: {e}", path)
+                                })?;
+                                let lines = Self::group_ocr_lines(image_result.words.clone());
+                                let boxes =
+                                    Self::select_ad_boxes(&image, lines, &chrome, &chrome_rects);
+                                results.push((path, boxes));
+                            }
+                            if results.len() != chunk.len() {
+                                return Err(anyhow!("OCR results thiếu cho lô ảnh"));
+                            }
+                            Ok::<Vec<(PathBuf, Vec<[u32; 4]>)>, anyhow::Error>(results)
+                        })
+                        .await
+                        .map_err(|e| anyhow!("Task chọn box kết thúc bất thường: {e}"))??;
+
+                        // AI xác nhận từng vùng có thật là credit/quảng cáo không.
+                        // Lỗi AI → giữ nguyên box heuristic (hành vi cũ).
+                        let results = match ai_cfg.as_ref() {
+                            Some(cfg) => Self::ai_filter_boxes(cfg, computed).await,
+                            None => computed,
+                        };
                         let boxes_count: usize =
                             results.iter().map(|(_, b)| b.len()).sum();
                         boxes_counter.fetch_add(boxes_count, AtomicOrdering::SeqCst);
                         if boxes_count > 0 {
-                            Self::inpaint_ad_text_with_worker(&results)
-                                .map_err(|e| format!("Inpaint thất bại: {e}"))?;
+                            tokio::task::spawn_blocking(move || {
+                                Self::inpaint_ad_text_with_worker(&results)
+                            })
+                            .await
+                            .map_err(|e| anyhow!("Task inpaint kết thúc bất thường: {e}"))??;
                         }
-                        let done = counter.fetch_add(chunk.len(), AtomicOrdering::SeqCst) + chunk.len();
-                        Ok(done)
+                        let done = counter.fetch_add(chunk_len, AtomicOrdering::SeqCst) + chunk_len;
+                        Ok::<usize, anyhow::Error>(done)
                     })
                 })
                 .collect();
@@ -2097,7 +2249,7 @@ impl WatermarkService {
                     .map_err(|e| anyhow!("Task xóa watermark kết thúc bất thường: {e}"))?;
                 match outcome {
                     Ok(done) => emit_progress(event_hub, done, false),
-                    Err(e) => clean_failures.push(e),
+                    Err(e) => clean_failures.push(e.to_string()),
                 }
             }
         }
@@ -3373,6 +3525,76 @@ mod safety_tests {
 
     /// Làm sạch 1 ảnh (copy sang temp) khi được chỉ định, để kiểm tra bằng mắt trước khi chạy hàng loạt.
     #[tokio::test(flavor = "multi_thread")]
+    async fn ai_verify_failure_keeps_heuristic_boxes() {
+        // AI không gọi được (provider chết) → giữ nguyên box heuristic, không chặn xoá.
+        let mut image = DynamicImage::new_rgb8(200, 100);
+        for y in 0..100 {
+            for x in 0..200 {
+                image.put_pixel(x, y, Rgba([250, 250, 250, 255]));
+            }
+        }
+        let temp = std::env::temp_dir().join(format!("mk-ai-verify-{}.jpg", std::process::id()));
+        image.save(&temp).expect("lưu ảnh test");
+        let cfg = super::AiVerifyConfig {
+            targets: vec![crate::narration_v2::router::TierTarget {
+                provider_id: "dead".into(),
+                label: "dead".into(),
+                base_url: "http://127.0.0.1:9/v1".into(),
+                api_key: "k".into(),
+                model: "m".into(),
+            }],
+            timeout_secs: 2,
+        };
+        let boxes = vec![[0u32, 0u32, 100u32, 100u32]];
+        let out = WatermarkService::ai_filter_boxes(&cfg, vec![(temp.clone(), boxes.clone())]).await;
+        assert_eq!(out[0].1, boxes, "AI lỗi thì phải giữ box heuristic");
+        let _ = std::fs::remove_file(temp);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ai_verify_sample_when_configured() {
+        let Ok(path) = std::env::var("MK_AI_VERIFY_IN") else {
+            return;
+        };
+        let app_dir = std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
+            .join("mk-studio-v2");
+        let manager = crate::settings::SettingsManager::new(&app_dir).expect("đọc settings");
+        let settings = manager.get_settings();
+        let ai = &settings.ai;
+        let targets = crate::narration_v2::router::resolve_tiers(
+            &ai.narration_engine_v2.analyst.tiers,
+            &ai.providers,
+            &ai.base_url,
+            &ai.api_key,
+            &ai.models.main_model,
+        )
+        .into_iter()
+        .filter(|t| !crate::narration_v2::analyst::is_known_non_vision_target(t))
+        .collect::<Vec<_>>();
+        assert!(!targets.is_empty(), "không có tier vision");
+        let cfg = super::AiVerifyConfig {
+            targets,
+            timeout_secs: ai.narration_engine_v2.analyst_timeout_secs.max(60),
+        };
+        let boxes = std::env::var("MK_AI_VERIFY_BOX")
+            .ok()
+            .and_then(|raw| {
+                let parts: Vec<u32> = raw
+                    .split(',')
+                    .filter_map(|v| v.trim().parse().ok())
+                    .collect();
+                (parts.len() == 4).then(|| vec![[parts[0], parts[1], parts[2], parts[3]]])
+            })
+            .unwrap_or_else(|| vec![[0, 0, 100, 100]]);
+        let out = WatermarkService::ai_filter_boxes(
+            &cfg,
+            vec![(std::path::PathBuf::from(path), boxes.clone())],
+        )
+        .await;
+        eprintln!("[ai-verify-test] in={boxes:?} kept={:?}", out[0].1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn clean_single_image_when_configured() {
         let (Ok(src), Ok(out)) =
             (std::env::var("MK_CLEAN_ONE_IN"), std::env::var("MK_CLEAN_ONE_OUT"))
@@ -3392,7 +3614,7 @@ mod safety_tests {
             height,
         };
         WatermarkService::new()
-            .process_and_clean_files(&[file], None)
+            .process_and_clean_files(&[file], None, None)
             .await
             .expect("clean 1 ảnh thất bại");
         std::fs::copy(&temp, &out).expect("copy ảnh kết quả");
@@ -3431,7 +3653,7 @@ mod safety_tests {
         files.sort_by_key(|f| f.index);
         let service = WatermarkService::new();
         let cleaned = service
-            .process_and_clean_files(&files, None)
+            .process_and_clean_files(&files, None, None)
             .await
             .expect("clean folder thất bại");
         eprintln!("[clean-folder] files={} cleaned_boxes={}", files.len(), cleaned);

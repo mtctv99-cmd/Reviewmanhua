@@ -509,19 +509,14 @@ impl WatermarkService {
         }
     }
 
-    /// Trang chụp màn hình fanpage Facebook: OCR thấy nút UI của Facebook.
-    /// Hai tín hiệu trở lên mới kết luận, để câu thoại ("theo dõi", "trang này")
-    /// không kích hoạt nhầm.
+    /// Trang chụp màn hình fanpage Facebook: chỉ nhận câu chữ UI đặc trưng của
+    /// Facebook. Không dùng từ chung ("theo dõi", "trang này") vì text hệ thống
+    /// trong truyện cũng có thể chứa và sẽ bị xoá oan cả trang.
     fn is_facebook_ad_page(lines: &[Vec<OcrWord>]) -> bool {
-        const MARKERS: [&str; 8] = [
+        const MARKERS: [&str; 3] = [
             "searchthispage",
-            "follow",
+            "timkiemtrentrang",
             "sendmessage",
-            "theodoi",
-            "nhantin",
-            "luotthich",
-            "nguoitheodoi",
-            "trangnay",
         ];
         let mut hits = 0;
         for line in lines {
@@ -538,7 +533,7 @@ impl WatermarkService {
                 hits += 1;
             }
         }
-        hits >= 2
+        hits >= 1
     }
 
     /// Nới box ngang theo đúng dải chữ (viền trắng/chữ đỏ) trong khoảng y của box.
@@ -656,6 +651,8 @@ impl WatermarkService {
             is_fuzzy_credit: bool,
             /// Banner tran: dai nen hai ben hop chu la mau phang khong ket cau.
             bare_banner: bool,
+            /// Text hệ thống/nhiệm vụ của truyện: tuyệt đối không xoá.
+            is_system_text: bool,
         }
 
         let mut candidates = Vec::new();
@@ -709,15 +706,17 @@ impl WatermarkService {
                 && (raw_y1 - raw_y0) <= 90
                 && Self::fuzzy_credit_keyword_hits(&text) >= 1
                 && Self::red_pixel_ratio(image, raw_x0, raw_y0, raw_x1, raw_y1) >= 0.05;
-            let is_strong = is_chrome
-                || is_fuzzy_credit
-                || Self::is_strong_ad_or_anti_reup(&text)
-                || Self::is_explicit_url_or_brand(&text);
-            let is_ad = is_strong || Self::is_clear_ad_or_credit_text(&text);
+            let is_system_text = Self::is_story_system_text(&text);
+            let is_strong = !is_system_text
+                && (is_chrome
+                    || is_fuzzy_credit
+                    || Self::is_strong_ad_or_anti_reup(&text)
+                    || Self::is_explicit_url_or_brand(&text));
+            let is_ad = !is_system_text && (is_strong || Self::is_clear_ad_or_credit_text(&text));
             let bare_banner = Self::side_band_featureless(image, raw_x0, raw_y0, raw_x1, raw_y1);
             if std::env::var("MK_WATERMARK_DEBUG").is_ok() {
                 eprintln!(
-                    "[wm-debug] line ({raw_x0},{raw_y0})-({raw_x1},{raw_y1}) bare={bare_banner} strong={is_strong} ad={is_ad} chrome={is_chrome} text={text:?}"
+                    "[wm-debug] line ({raw_x0},{raw_y0})-({raw_x1},{raw_y1}) bare={bare_banner} strong={is_strong} ad={is_ad} system={is_system_text} chrome={is_chrome} text={text:?}"
                 );
             }
             candidates.push(LineCandidate {
@@ -729,6 +728,7 @@ impl WatermarkService {
                 is_ad,
                 is_fuzzy_credit,
                 bare_banner,
+                is_system_text,
             });
         }
 
@@ -756,7 +756,10 @@ impl WatermarkService {
         let mut queue: Vec<usize> = (0..n).filter(|&i| in_ad_block[i]).collect();
         while let Some(i) = queue.pop() {
             for j in 0..n {
-                if !in_ad_block[j] && adjacent(&candidates[i], &candidates[j]) {
+                if !in_ad_block[j]
+                    && !candidates[j].is_system_text
+                    && adjacent(&candidates[i], &candidates[j])
+                {
                     in_ad_block[j] = true;
                     queue.push(j);
                 }
@@ -1259,6 +1262,22 @@ impl WatermarkService {
         }
 
         Self::looks_like_fuzzy_domain(&lower, &compact)
+    }
+
+    /// Text thông báo hệ thống / nhiệm vụ của truyện — không phải credit nhóm dịch.
+    /// Dùng để chặn xoá oan (thoại thường nằm trong bóng, loại text này thì không).
+    fn is_story_system_text(text: &str) -> bool {
+        let folded = Self::fold_vietnamese(&text.to_lowercase());
+        const KEYS: [&str; 7] = [
+            "he thong",
+            "nhiem vu",
+            "chuc mung",
+            "phan thuong",
+            "kinh nghiem",
+            "cap do",
+            "moc su kien",
+        ];
+        KEYS.iter().any(|k| folded.contains(k))
     }
 
     pub fn is_clear_ad_or_credit_text(text: &str) -> bool {
@@ -2749,6 +2768,29 @@ mod safety_tests {
     }
 
     #[test]
+    fn story_system_text_is_not_cleaned_nor_dragged_into_banner_block() {
+        // Text nhiệm vụ/hệ thống không nằm trong bóng thoại; banner credit ngay trên
+        // nó từng kéo theo và xoá oan.
+        let mut image = DynamicImage::new_rgb8(900, 2465);
+        for y in 0..2465 {
+            for x in 0..900 {
+                image.put_pixel(x, y, Rgba([250, 250, 250, 255]));
+            }
+        }
+        let words = vec![
+            ocr_word("TRUYENQQKO.COM", 240.0, 700.0, 660.0, 760.0),
+            ocr_word("HỆ THỐNG THÔNG BÁO", 300.0, 800.0, 620.0, 860.0),
+            ocr_word("NHIỆM VỤ: CỨU LẤY THÔN DÂN", 240.0, 860.0, 660.0, 920.0),
+        ];
+        let boxes = WatermarkService::ad_text_line_boxes(&image, words);
+        assert_eq!(boxes.len(), 1, "chỉ xoá banner, giữ text hệ thống: {boxes:?}");
+        assert!(
+            boxes[0][0] < 1000 * 790 / 2465,
+            "box phải nằm ở dòng banner: {boxes:?}"
+        );
+    }
+
+    #[test]
     fn facebook_ad_page_removes_all_ocr_lines() {
         // 489/0001.jpg: trang fanpage quảng cáo — logo script + "Follow" +
         // "Search this Page". Mọi dòng OCR phải bị xoá, không cần classifier.
@@ -2769,8 +2811,13 @@ mod safety_tests {
     }
 
     #[test]
-    fn story_page_with_single_follow_word_is_not_ad_page() {
-        let lines = vec![vec![ocr_word("Theo dõi", 100.0, 100.0, 200.0, 140.0)]];
+    fn story_page_with_generic_follow_words_is_not_ad_page() {
+        // Text hệ thống/nhiệm vụ có thể chứa "theo dõi", "trang này" — không được
+        // coi là trang quảng cáo Facebook rồi xoá sạch cả trang.
+        let lines = vec![
+            vec![ocr_word("HỆ THỐNG: THEO DÕI TRANG NÀY", 100.0, 100.0, 600.0, 140.0)],
+            vec![ocr_word("NHIỆM VỤ MỚI ĐÃ MỞ", 120.0, 150.0, 580.0, 190.0)],
+        ];
         assert!(!WatermarkService::is_facebook_ad_page(&lines));
     }
 

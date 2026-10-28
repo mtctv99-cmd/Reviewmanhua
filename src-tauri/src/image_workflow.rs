@@ -403,6 +403,9 @@ pub struct DownloadCropSessionData {
 pub struct WatermarkBoxMark {
     pub file: String,
     pub box_2d: [u32; 4],
+    /// Box từng từ để inpaint bám viền chữ; rỗng = xoá nguyên box_2d.
+    #[serde(default)]
+    pub mask_boxes: Vec<[u32; 4]>,
     /// Người dùng bấm X để bỏ qua vùng này.
     #[serde(default)]
     pub skipped: bool,

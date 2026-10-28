@@ -1811,11 +1811,12 @@ async fn detect_watermarks_workflow_crop(
         Ok(results) => {
             let marks: Vec<crate::image_workflow::WatermarkBoxMark> = results
                 .iter()
-                .flat_map(|(path, boxes)| {
+                .flat_map(|(path, items)| {
                     let file = path.to_string_lossy().into_owned();
-                    boxes.iter().map(move |b| crate::image_workflow::WatermarkBoxMark {
+                    items.iter().map(move |item| crate::image_workflow::WatermarkBoxMark {
                         file: file.clone(),
-                        box_2d: *b,
+                        box_2d: item.box_2d,
+                        mask_boxes: item.masks.clone(),
                         skipped: false,
                     })
                 })
@@ -1885,7 +1886,12 @@ async fn apply_watermarks_workflow_crop(
     let mut grouped: std::collections::HashMap<String, Vec<[u32; 4]>> =
         std::collections::HashMap::new();
     for mark in marks.iter().filter(|m| !m.skipped) {
-        grouped.entry(mark.file.clone()).or_default().push(mark.box_2d);
+        let entry = grouped.entry(mark.file.clone()).or_default();
+        if mark.mask_boxes.is_empty() {
+            entry.push(mark.box_2d);
+        } else {
+            entry.extend(mark.mask_boxes.iter().copied());
+        }
     }
     let results: Vec<(std::path::PathBuf, Vec<[u32; 4]>)> = grouped
         .into_iter()

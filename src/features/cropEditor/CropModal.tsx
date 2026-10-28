@@ -2016,6 +2016,7 @@ export function CropModal({
           boxes: pending.map((mark) => ({
             file: mark.file,
             box_2d: mark.box_2d,
+            mask_boxes: mark.mask_boxes ?? [],
             skipped: false,
           })),
         }),

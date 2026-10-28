@@ -156,13 +156,13 @@ pub fn get_or_extract_overlay_video(custom_path: &str) -> Option<PathBuf> {
     None
 }
 
-const EMBEDDED_CAT_GIF: &[u8] = include_bytes!("../assets/overlays/cat_240x240.gif");
+const EMBEDDED_SHIBA_GIF: &[u8] = include_bytes!("../assets/overlays/shiba_dog.gif");
 
-pub fn get_or_extract_cat_gif() -> Option<PathBuf> {
+pub fn get_or_extract_shiba_gif() -> Option<PathBuf> {
     for candidate in [
-        PathBuf::from("src-tauri/assets/overlays/cat_240x240.gif"),
-        PathBuf::from("assets/overlays/cat_240x240.gif"),
-        PathBuf::from("../assets/overlays/cat_240x240.gif"),
+        PathBuf::from("src-tauri/assets/overlays/shiba_dog.gif"),
+        PathBuf::from("assets/overlays/shiba_dog.gif"),
+        PathBuf::from("../assets/overlays/shiba_dog.gif"),
     ] {
         if candidate.exists() {
             return Some(candidate);
@@ -171,27 +171,27 @@ pub fn get_or_extract_cat_gif() -> Option<PathBuf> {
 
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(parent) = exe_path.parent() {
-            let p1 = parent.join("assets").join("overlays").join("cat_240x240.gif");
+            let p1 = parent.join("assets").join("overlays").join("shiba_dog.gif");
             if p1.exists() {
                 return Some(p1);
             }
-            let p2 = parent.join("cat_240x240.gif");
+            let p2 = parent.join("shiba_dog.gif");
             if p2.exists() {
                 return Some(p2);
             }
         }
     }
 
-    let temp_cat = std::env::temp_dir().join("mk_studio_cat_240x240.gif");
-    if temp_cat.exists() {
-        if let Ok(meta) = std::fs::metadata(&temp_cat) {
-            if meta.len() == EMBEDDED_CAT_GIF.len() as u64 {
-                return Some(temp_cat);
+    let temp_shiba = std::env::temp_dir().join("mk_studio_shiba_dog.gif");
+    if temp_shiba.exists() {
+        if let Ok(meta) = std::fs::metadata(&temp_shiba) {
+            if meta.len() == EMBEDDED_SHIBA_GIF.len() as u64 {
+                return Some(temp_shiba);
             }
         }
     }
-    if std::fs::write(&temp_cat, EMBEDDED_CAT_GIF).is_ok() {
-        return Some(temp_cat);
+    if std::fs::write(&temp_shiba, EMBEDDED_SHIBA_GIF).is_ok() {
+        return Some(temp_shiba);
     }
 
     None
@@ -476,11 +476,11 @@ impl RenderEngine {
             next_input_idx += 1;
         }
 
-        let cat_gif_path = get_or_extract_cat_gif();
-        let cat_input_idx = if let Some(ref cat_p) = cat_gif_path {
+        let shiba_gif_path = get_or_extract_shiba_gif();
+        let shiba_input_idx = if let Some(ref shiba_p) = shiba_gif_path {
             let idx = next_input_idx;
             next_input_idx += 1;
-            cmd.args(["-ignore_loop", "0", "-i", cat_p.to_str().unwrap_or_default()]);
+            cmd.args(["-ignore_loop", "0", "-i", shiba_p.to_str().unwrap_or_default()]);
             Some(idx)
         } else {
             None
@@ -502,14 +502,13 @@ impl RenderEngine {
         );
         let mut final_video_label = "vbase".to_string();
 
-        if let Some(c_idx) = cat_input_idx {
-            let cat_w = if out_w >= 1000 { 96 } else { ((out_w as f32 * 0.088).max(36.0)) as u32 };
-            let cat_h = cat_w;
+        if let Some(c_idx) = shiba_input_idx {
+            let shiba_w = if out_w >= 1000 { 96 } else { ((out_w as f32 * 0.088).max(36.0)) as u32 };
             let margin = 4;
             scale_filter.push_str(&format!(
-                ";[{c_idx}:v]scale={cat_w}:{cat_h}[catgif];[{final_video_label}][catgif]overlay=(main_w-overlay_w)/2:main_h-overlay_h-{margin}:shortest=1[vcat]"
+                ";[{c_idx}:v]scale={shiba_w}:-1[shibagif];[{final_video_label}][shibagif]overlay=(main_w-overlay_w)/2:main_h-overlay_h-{margin}:shortest=1[vshiba]"
             ));
-            final_video_label = "vcat".to_string();
+            final_video_label = "vshiba".to_string();
         }
 
         if let Some(l_idx) = logo_input_idx {
@@ -925,8 +924,8 @@ impl RenderEngine {
             idx
         });
 
-        let cat_gif_path = get_or_extract_cat_gif();
-        let cat_gif_idx = cat_gif_path.as_ref().map(|path| {
+        let shiba_gif_path = get_or_extract_shiba_gif();
+        let shiba_gif_idx = shiba_gif_path.as_ref().map(|path| {
             let idx = next_input_idx;
             next_input_idx += 1;
             cmd.args(["-ignore_loop", "0", "-i", path.to_str().unwrap_or_default()]);
@@ -1030,15 +1029,14 @@ impl RenderEngine {
             video_label = "vfinal".to_string();
         }
 
-        if let Some(idx) = cat_gif_idx {
-            let cat_w = if out_w >= 1000 { 96 } else { ((out_w as f32 * 0.088).max(36.0)) as u32 };
-            let cat_h = cat_w;
+        if let Some(idx) = shiba_gif_idx {
+            let shiba_w = if out_w >= 1000 { 96 } else { ((out_w as f32 * 0.088).max(36.0)) as u32 };
             let margin = 4;
-            filter_parts.push(format!("[{idx}:v]scale={cat_w}:{cat_h}[catgif]"));
+            filter_parts.push(format!("[{idx}:v]scale={shiba_w}:-1[shibagif]"));
             filter_parts.push(format!(
-                "[{video_label}][catgif]overlay=(main_w-overlay_w)/2:main_h-overlay_h-{margin}:shortest=1[vcat]"
+                "[{video_label}][shibagif]overlay=(main_w-overlay_w)/2:main_h-overlay_h-{margin}:shortest=1[vshiba]"
             ));
-            video_label = "vcat".to_string();
+            video_label = "vshiba".to_string();
         }
 
         cmd.args([

@@ -153,12 +153,12 @@ pub fn soften_generic_labels(text: &str, frame: &FrameEvidence) -> (String, usiz
                 && !n.contains('_')
                 && !n.chars().any(|c| c.is_ascii_digit())
         });
-    let male = handle.unwrap_or("hắn ta");
+    let male = handle.unwrap_or("kẻ đó");
     let replacements: [(&str, &str); 6] = [
         ("người đàn ông", male),
-        ("người phụ nữ", "cô ta"),
+        ("người phụ nữ", "người đó"),
         ("nam tử", male),
-        ("nữ tử", "cô ta"),
+        ("nữ tử", "người đó"),
         ("lão giả", handle.unwrap_or("ông lão")),
         ("gã", male),
     ];
@@ -626,6 +626,15 @@ fn incomplete_quotes(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generic_label_without_handle_stays_neutral() {
+        let frame = FrameEvidence::default();
+        let (out, changed) = soften_generic_labels("Ba gã mặc áo choàng xanh.", &frame);
+        assert_eq!(changed, 1);
+        assert!(out.contains("Ba kẻ đó"), "{out}");
+        assert!(!out.contains("hắn ta"), "{out}");
+    }
 
     fn ocr_frame(lines: &[(&str, &str, &str)]) -> FrameEvidence {
         FrameEvidence {

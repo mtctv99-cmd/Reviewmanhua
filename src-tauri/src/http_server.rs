@@ -1896,7 +1896,7 @@ async fn apply_watermarks_workflow_crop(
         results.len(),
         id
     );
-    match crate::watermark_service::WatermarkService::apply_ad_boxes(&results).await {
+    match crate::watermark_service::WatermarkService::apply_ad_boxes(&results, Some(&state.event_hub)).await {
         Ok(count) => {
             let source_dir = std::path::Path::new(&files[0].path)
                 .parent()

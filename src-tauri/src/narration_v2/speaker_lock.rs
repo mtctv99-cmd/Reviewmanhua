@@ -48,6 +48,8 @@ pub struct SpeakerStats {
     pub from_vision: usize,
     pub from_single_panel: usize,
     pub from_alternation: usize,
+    pub from_continuity: usize,
+    pub from_appearance: usize,
     pub addressed_marks: usize,
     pub violations: usize,
     pub repaired: usize,
@@ -56,10 +58,10 @@ pub struct SpeakerStats {
 impl SpeakerStats {
     pub fn summary(&self) -> String {
         format!(
-            "frames={} items={} confirmed={} probable={} unknown={} (vision={} panel={} alternation={}) addressed={} violations={} repaired={}",
+            "frames={} items={} confirmed={} probable={} unknown={} (vision={} panel={} alternation={} continuity={} appearance={}) addressed={} violations={} repaired={}",
             self.frames, self.items, self.confirmed, self.probable, self.unknown,
-            self.from_vision, self.from_single_panel, self.from_alternation,
-            self.addressed_marks, self.violations, self.repaired
+            self.from_vision, self.from_single_panel, self.from_alternation, self.from_continuity,
+            self.from_appearance, self.addressed_marks, self.violations, self.repaired
         )
     }
 }
@@ -69,6 +71,7 @@ pub struct CastLedger {
     slots: Vec<CastSlot>,
     last_speaker: String,
     last_speaker_frame: usize,
+    last_location: String,
 }
 
 pub fn normalize_key(s: &str) -> String {
@@ -89,6 +92,29 @@ fn looks_like_raw_id(s: &str) -> bool {
     t.starts_with("char_")
         || t.starts_with("entity_")
         || (t.len() > 24 && t.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+fn locations_match(a: &str, b: &str) -> bool {
+    let a = a.trim().to_lowercase();
+    let b = b.trim().to_lowercase();
+    a.is_empty() || b.is_empty() || a == b || a.contains(&b) || b.contains(&a)
+}
+
+/// Vision đôi khi trả speaker_id bằng mô tả ngoại hình ("Râu quai nón", "Người cầm
+/// micro"). Đó không phải tên riêng; không được biến thành canonical name.
+fn is_descriptor_label(s: &str) -> bool {
+    const DESCRIPTOR_STARTS: &[&str] = &[
+        "râu", "tóc", "áo", "quần", "mắt", "da", "mặt", "thân", "người", "kẻ",
+        "gã", "cô", "ông", "bà", "anh", "chị", "em", "lão", "thiếu nữ", "thanh niên",
+        "nam sinh", "nữ sinh", "đàn ông", "phụ nữ", "học sinh", "giáo viên",
+        "hiệu trưởng", "pháp sư", "chiến sĩ", "quái", "thú", "bóng", "vị",
+    ];
+    let lower = s.trim().to_lowercase();
+    let first = lower.split_whitespace().next().unwrap_or("");
+    DESCRIPTOR_STARTS.contains(&first)
+        || lower.contains("râu ")
+        || lower.contains("tóc ")
+        || lower.contains(" mặc ")
 }
 
 /// Nhân vật chưa có tên riêng: dựng "handle" ngắn từ ngoại hình để Writer có cách gọi
@@ -170,7 +196,7 @@ impl CastLedger {
             let raw = ocr.speaker_id.trim();
             if is_unknown(raw) { continue; }
             let name = canonicalize(strip_technical_prefix(raw));
-            if name.trim().is_empty() { continue; }
+            if name.trim().is_empty() || is_descriptor_label(&name) { continue; }
             observed.push((name, vec![raw.to_string()]));
         }
         for (name, hints) in observed {
@@ -245,6 +271,48 @@ impl CastLedger {
         best.map(|(_, name)| name)
     }
 
+    /// Khớp mô tả ngoại hình với slot đã biết bằng token, tránh biến mô tả thành tên.
+    fn find_by_appearance(&self, descriptor: &str) -> Option<&CastSlot> {
+        const STOP: &[&str] = &[
+            "và", "với", "của", "một", "cái", "chiếc", "màu", "bên", "trong",
+            "ngoài", "đang", "cầm", "mặc", "trên", "dưới", "hai", "ba",
+        ];
+        let tokens: std::collections::HashSet<String> = descriptor
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| word.chars().count() >= 2 && !STOP.contains(word))
+            .map(str::to_string)
+            .collect();
+        if tokens.len() < 2 {
+            return None;
+        }
+        let mut best: Option<(f32, &CastSlot)> = None;
+        let mut tied = false;
+        for slot in &self.slots {
+            if slot.canonical.trim().is_empty() || is_descriptor_label(&slot.canonical) {
+                continue;
+            }
+            let hay = slot.keys.join(" ").to_lowercase();
+            let hits = tokens.iter().filter(|token| hay.contains(token.as_str())).count();
+            if hits < 2 {
+                continue;
+            }
+            let score = hits as f32 / tokens.len() as f32;
+            if score < 0.6 {
+                continue;
+            }
+            match best {
+                Some((best_score, _)) if score + 0.001 < best_score => {}
+                Some((best_score, _)) if (score - best_score).abs() <= 0.001 => tied = true,
+                _ => {
+                    tied = false;
+                    best = Some((score, slot));
+                }
+            }
+        }
+        if tied { None } else { best.map(|(_, slot)| slot) }
+    }
+
     /// Xác thực người nói cho toàn batch. Trả thống kê để log/báo cáo.
     pub fn resolve_batch(
         &mut self,
@@ -300,8 +368,28 @@ impl CastLedger {
                             .unwrap_or(0.9);
                         let status = if conf >= 0.85 { "confirmed" } else { "probable" };
                         resolved = Some((canonical, status, "vision"));
-                    } else if !looks_like_raw_id(&raw) && candidate.chars().count() > 1 {
+                    } else if !looks_like_raw_id(&raw)
+                        && candidate.chars().count() > 1
+                        && !is_descriptor_label(&candidate)
+                    {
                         resolved = Some((candidate, "probable", "vision"));
+                    }
+                }
+
+                if resolved.is_none() && !is_unknown(&raw) {
+                    if let Some(slot) = self.find_by_appearance(&raw) {
+                        resolved = Some((slot.canonical.clone(), "probable", "appearance"));
+                    }
+                }
+                if resolved.is_none() && is_unknown(&raw) {
+                    // Người nói không rõ nhưng trong khung có đúng một ngoại hình khớp cast.
+                    let matches: std::collections::HashSet<String> = panel
+                        .iter()
+                        .filter(|(handle, _)| is_descriptor_label(handle))
+                        .filter_map(|(handle, _)| self.find_by_appearance(handle).map(|slot| slot.canonical.clone()))
+                        .collect();
+                    if matches.len() == 1 {
+                        resolved = Some((matches.into_iter().next().unwrap(), "probable", "appearance"));
                     }
                 }
 
@@ -310,8 +398,20 @@ impl CastLedger {
                         .iter()
                         .filter(|(n, _)| addressed.is_empty() || n != &addressed)
                         .collect();
+                    let continuity_scene = !self.last_speaker.is_empty()
+                        && frame_index == self.last_speaker_frame + 1
+                        && ev.scene_transition != "scene_break"
+                        && locations_match(&ev.location, &self.last_location);
                     if candidates.len() == 1 && candidates[0].1 >= 0.5 {
-                        resolved = Some((candidates[0].0.clone(), "probable", "single_panel"));
+                        let candidate = candidates[0].0.clone();
+                        if continuity_scene
+                            && (self.find(&candidate).is_none() || is_descriptor_label(&candidate))
+                        {
+                            // Ứng viên chỉ là mô tả ngoại hình, không phải tên: nối người nói frame trước.
+                            resolved = Some((self.last_speaker.clone(), "probable", "continuity"));
+                        } else {
+                            resolved = Some((candidate, "probable", "single_panel"));
+                        }
                     } else if alternation
                         && candidates.len() == 2
                         && dialogue_count == 1
@@ -324,6 +424,15 @@ impl CastLedger {
                         {
                             resolved = Some((other.0.clone(), "probable", "alternation"));
                         }
+                    } else if continuity_scene
+                        && (candidates.is_empty()
+                            || candidates
+                                .iter()
+                                .any(|(n, _)| normalize_key(n) == normalize_key(&self.last_speaker)))
+                    {
+                        // Cùng cảnh, frame kế tiếp, không có ai khác trong khung: giữ người nói
+                        // của frame trước thay vì bỏ trống để Writer gọi bằng mô tả ngoại hình.
+                        resolved = Some((self.last_speaker.clone(), "probable", "continuity"));
                     }
                 }
 
@@ -334,6 +443,8 @@ impl CastLedger {
                         match source {
                             "single_panel" => stats.from_single_panel += 1,
                             "alternation" => stats.from_alternation += 1,
+                            "continuity" => stats.from_continuity += 1,
+                            "appearance" => stats.from_appearance += 1,
                             _ => stats.from_vision += 1,
                         }
                         frame_speaker = name.clone();
@@ -359,6 +470,7 @@ impl CastLedger {
                 self.last_speaker = frame_speaker;
                 self.last_speaker_frame = frame_index;
             }
+            self.last_location = ev.location.trim().to_string();
         }
         stats
     }
@@ -562,6 +674,49 @@ mod tests {
         ledger.resolve_batch(&mut facts, &|s| s.to_string(), true);
         assert_eq!(facts[0].ocr_typed[0].speaker_id, "Thanh niên tóc bạc");
         assert!(ledger.vocabulary().iter().any(|n| n == "Thanh niên tóc bạc"));
+    }
+
+    #[test]
+    fn descriptor_labels_are_recognized() {
+        assert!(is_descriptor_label("Râu quai nón"));
+        assert!(is_descriptor_label("Người cầm micro"));
+        assert!(!is_descriptor_label("Lục Vân"));
+    }
+
+    #[test]
+    fn unknown_speaker_resolves_from_single_matching_appearance() {
+        let mut ledger = CastLedger::new();
+        let mut facts = vec![
+            frame(2, vec![("Lục Vân", 0.95, "Đàn ông trung niên, râu quai nón dày, tóc nâu, áo khoác đen, cầm micro")], vec![]),
+            frame(3, vec![
+                ("", 0.8, "Đàn ông trung niên có râu quai nón, tóc nâu ngắn, áo khoác đen, cầm micro"),
+                ("", 0.8, "Hình bóng đen mặc áo choàng viền vàng, tỏa hào quang"),
+            ], vec![dialogue("Ta không nói nhảm nhiều nữa.", UNKNOWN)]),
+        ];
+        let stats = ledger.resolve_batch(&mut facts, &|s| s.to_string(), true);
+        assert_eq!(facts[1].ocr_typed[0].speaker_id, "Lục Vân");
+        assert_eq!(facts[1].speaker_meta[0].source, "appearance");
+        assert_eq!(stats.from_appearance, 1);
+    }
+
+    #[test]
+    fn following_unknown_frame_continues_previous_speaker() {
+        let mut ledger = CastLedger::new();
+        let mut first = frame(2, vec![("Lục Vân", 0.95, "đàn ông trung niên, râu quai nón")], vec![dialogue("Hôm nay chuyển chức!", UNKNOWN)]);
+        first.location = "Sân trường học / Khán đài".into();
+        let mut second = frame(3, vec![("", 0.8, "Râu quai nón rậm")], vec![dialogue("Ta không nói nhảm nhiều nữa.", "Râu quai nón")]);
+        second.location = "Sân trường học".into();
+        let mut third = frame(4, vec![], vec![dialogue("Các ngươi mau rời đi.", UNKNOWN)]);
+        third.location = "Sân trường học".into();
+        let mut facts = vec![first, second, third];
+        let stats = ledger.resolve_batch(&mut facts, &|s| s.to_string(), true);
+        assert_eq!(facts[0].ocr_typed[0].speaker_id, "Lục Vân");
+        assert_eq!(facts[1].ocr_typed[0].speaker_id, "Lục Vân");
+        assert_eq!(facts[1].speaker_meta[0].source, "appearance");
+        assert_eq!(facts[2].ocr_typed[0].speaker_id, "Lục Vân");
+        assert_eq!(facts[2].speaker_meta[0].source, "continuity");
+        assert_eq!(stats.from_appearance, 1);
+        assert_eq!(stats.from_continuity, 1);
     }
 
     #[test]

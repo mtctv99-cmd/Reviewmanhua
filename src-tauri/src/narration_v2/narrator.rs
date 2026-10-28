@@ -1028,10 +1028,10 @@ mod tests {
         assert!(validate_character_labels(&frame, "Nam tử bước tới.").is_ok());
         let (rewritten, changed) = super::super::gate::soften_generic_labels("Người đàn ông bước tới.", &frame);
         assert!(changed > 0);
-        assert_eq!(rewritten, "Hắn ta bước tới.");
+        assert_eq!(rewritten, "Kẻ đó bước tới.");
         assert!(!rewritten.to_lowercase().contains("gã"));
         let (g, _) = super::super::gate::soften_generic_labels("Gã bước tới.", &frame);
-        assert_eq!(g, "Hắn ta bước tới.");
+        assert_eq!(g, "Kẻ đó bước tới.");
         // OCR gốc trong quote không bị gate viết lại (chỉ thoại bắt buộc giữ nguyên).
         let quoted = "Anh ta gọi: \"Nam tử, tiến lên!\"";
         assert_eq!(super::super::gate::soften_generic_labels(quoted, &frame).1, 0);

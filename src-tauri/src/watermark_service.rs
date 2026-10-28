@@ -2057,27 +2057,51 @@ impl WatermarkService {
     }
 
     /// Inpaint các box đã chọn lên file gốc — gọi lúc lưu/xuất.
-    pub async fn apply_ad_boxes(results: &[(PathBuf, Vec<[u32; 4]>)]) -> Result<usize> {
+    pub async fn apply_ad_boxes(
+        results: &[(PathBuf, Vec<[u32; 4]>)],
+        event_hub: Option<&EventHub>,
+    ) -> Result<usize> {
         let mut total = 0usize;
+        let total_files = results.len();
+        let mut done_files = 0usize;
         let chunks: Vec<&[(PathBuf, Vec<[u32; 4]>)]> = results.chunks(4).collect();
         for group in chunks.chunks(6) {
             let handles: Vec<_> = group
                 .iter()
                 .map(|chunk| {
                     let owned: Vec<(PathBuf, Vec<[u32; 4]>)> = chunk.to_vec();
-                    tokio::task::spawn_blocking(move || -> Result<usize> {
+                    let len = owned.len();
+                    tokio::task::spawn_blocking(move || -> Result<(usize, usize)> {
                         let count: usize = owned.iter().map(|(_, b)| b.len()).sum();
                         if count > 0 {
                             Self::inpaint_ad_text_with_worker(&owned)?;
                         }
-                        Ok(count)
+                        Ok((count, len))
                     })
                 })
                 .collect();
             for handle in handles {
-                total += handle
+                let (count, len) = handle
                     .await
                     .map_err(|e| anyhow!("Task inpaint kết thúc bất thường: {e}"))??;
+                total += count;
+                done_files += len;
+                if let Some(hub) = event_hub {
+                    let percent = if total_files == 0 {
+                        100
+                    } else {
+                        ((done_files as f32 / total_files as f32) * 100.0).round() as u32
+                    };
+                    hub.emit(
+                        "crop:watermark_progress",
+                        serde_json::json!({
+                            "completed": done_files,
+                            "total": total_files,
+                            "percent": percent,
+                            "is_source_cleaning": true
+                        }),
+                    );
+                }
             }
         }
         Ok(total)
@@ -2091,7 +2115,7 @@ impl WatermarkService {
         ai: Option<&AiVerifyConfig>,
     ) -> Result<usize> {
         let results = self.compute_ad_boxes(files, event_hub, ai).await?;
-        Self::apply_ad_boxes(&results).await
+        Self::apply_ad_boxes(&results, event_hub).await
     }
 
     async fn compute_ad_boxes(

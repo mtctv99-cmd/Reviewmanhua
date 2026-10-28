@@ -76,6 +76,7 @@ impl JobManager {
         story_brain: &StoryBrainService,
         story_db: Option<&Arc<StoryDb>>,
         story_id_opt: Option<&str>,
+        project_id: Option<&str>,
         session_window_size: usize,
     ) -> Result<crate::narration_v2::context_pack::StoryPromptContext> {
         use crate::narration_v2::context_pack::{cap_text, format_character_bible};
@@ -145,6 +146,50 @@ impl JobManager {
                     .collect::<Vec<_>>()
                     .join("\n\n");
                 lore_digest = cap_text(&joined, 1200);
+            }
+            // Story Art đã xác nhận thêm nhân vật ngoài Character Bible (hiệu trưởng,
+            // phụ huynh, anh/chị...). Không đưa vào Bible thì Analyst/Writer chỉ thấy
+            // 3 nhân vật thiết kế và gọi người khác bằng mô tả ngoại hình.
+            if let Some(pid) = project_id {
+                if let Ok(snapshot) = db.story_memory_snapshot(sid, Some(pid), None) {
+                    let mut known: std::collections::HashSet<String> =
+                        cast.iter().map(|(name, _)| name.trim().to_lowercase()).collect();
+                    let mut extra = Vec::new();
+                    for entity in snapshot.entities.iter().filter(|entity| {
+                        entity.status == "confirmed" && entity.name.trim().chars().count() >= 2
+                    }) {
+                        let name = entity.name.trim().to_string();
+                        let key = name.to_lowercase();
+                        if !known.insert(key) {
+                            continue;
+                        }
+                        let role = snapshot
+                            .facts
+                            .iter()
+                            .find(|fact| {
+                                fact.status == "confirmed"
+                                    && fact.key.starts_with(&name)
+                                    && (fact.key.contains("chức vụ")
+                                        || fact.key.contains("chức_nghiệp")
+                                        || fact.key.contains("danh hiệu"))
+                            })
+                            .map(|fact| fact.value.lines().next().unwrap_or("").trim().to_string())
+                            .filter(|value| !value.is_empty());
+                        let appearance = cap_text(&entity.appearance, 160);
+                        extra.push(match role {
+                            Some(role) => format!("- {name} | ngoại hình: {appearance} | vai trò: {role}"),
+                            None => format!("- {name} | ngoại hình: {appearance}"),
+                        });
+                        cast.push((name, Vec::new()));
+                    }
+                    if !extra.is_empty() {
+                        if !bible.trim().is_empty() {
+                            bible.push_str("\n\n");
+                        }
+                        bible.push_str("=== STORY ART CAST (đã xác nhận; dùng đúng tên này khi nhận ra ngoại hình) ===\n");
+                        bible.push_str(&extra.join("\n"));
+                    }
+                }
             }
         }
         Ok(crate::narration_v2::context_pack::StoryPromptContext {
@@ -377,6 +422,7 @@ impl JobManager {
             &self.story_brain,
             self.story_db.as_ref(),
             project.story_id.as_deref(),
+            Some(project.project_id.as_str()),
             project.session_window_size,
         )?;
 
@@ -970,6 +1016,7 @@ impl JobManager {
                     &story_brain,
                     story_db.as_ref(),
                     linked_story_id.as_deref(),
+                    Some(context_project_id.as_str()),
                     session_window_size,
                 )?;
 

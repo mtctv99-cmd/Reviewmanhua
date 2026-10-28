@@ -1973,17 +1973,31 @@ export function CropModal({
     });
   }, []);
 
-  const applyWatermarkBoxes = useCallback(async (): Promise<void> => {
-    if (!session) return;
+  const applyWatermarkBoxes = useCallback(async (): Promise<number> => {
+    if (!session) return 0;
     const pending = (session.watermark_boxes ?? []).filter((mark) => !mark.skipped);
-    if (pending.length === 0) return;
-    showToast.info(`Đang xoá ${pending.length} vùng đã duyệt trên ảnh nguồn...`);
-    await fetchJson(`/workflows/download-crop/${session.session_id}/apply-watermarks`, {
-      method: "POST",
-      timeout: 0,
+    if (pending.length === 0) return 0;
+    // Hiện popup tiến trình ngay từ bước xoá vùng đã duyệt.
+    setBusyState("crop");
+    setCleanWatermarkBusy(true);
+    setWatermarkProgress({
+      completed: 0,
+      total: session.downloaded_files?.length || 1,
+      percent: 0,
     });
+    setSliceProgress(null);
+    try {
+      await fetchJson(`/workflows/download-crop/${session.session_id}/apply-watermarks`, {
+        method: "POST",
+        timeout: 0,
+      });
+    } finally {
+      setCleanWatermarkBusy(false);
+      setWatermarkProgress(null);
+    }
     setSession((prev) => (prev ? { ...prev, watermark_boxes: [], watermarks_cleaned: true } : prev));
     setCacheBustKey(Date.now());
+    return pending.length;
   }, [session]);
 
 
@@ -2054,16 +2068,6 @@ export function CropModal({
       }
     }
 
-    // Xoá các vùng đã duyệt lên ảnh nguồn NGAY TRƯỚC khi cắt/lưu.
-    try {
-      await applyWatermarkBoxes();
-    } catch (reason) {
-      setBusyState("idle");
-      setSliceProgress(null);
-      setError(reason instanceof Error ? reason.message : "Xoá vùng đã duyệt thất bại.");
-      return;
-    }
-
     let targetSaveDir = saveDir;
 
     // Luôn mở hộp thoại chọn thư mục lưu khi người dùng bấm Lưu & xuất
@@ -2080,6 +2084,17 @@ export function CropModal({
         setError("Không mở được hộp thoại chọn thư mục lưu.");
         return;
       }
+    }
+
+    // Xoá vùng đã duyệt lên ảnh nguồn trước khi cắt; popup tiến trình bật từ đây.
+    try {
+      await applyWatermarkBoxes();
+    } catch (reason) {
+      setBusyState("idle");
+      setCleanWatermarkBusy(false);
+      setWatermarkProgress(null);
+      setError(reason instanceof Error ? reason.message : "Xoá vùng đã duyệt thất bại.");
+      return;
     }
 
     const requestId = saveCropRequestIdRef.current + 1;

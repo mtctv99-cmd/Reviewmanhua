@@ -562,7 +562,7 @@ impl WatermarkService {
         let stride = w as usize;
         let (y0, y1) = (y0.min(h), y1.min(h));
         let band = y1.saturating_sub(y0).max(1);
-        let need = (band / 6).max(4);
+        let need = (band / 4).max(4);
         let mut cols = vec![0u32; w as usize];
         for y in y0..y1 {
             for x in 0..w {
@@ -587,7 +587,7 @@ impl WatermarkService {
         while r + 1 < w && !is_text(r) {
             r += 1;
         }
-        let gap = 40u32;
+        let gap = 18u32;
         let mut nl = l;
         let mut miss = 0;
         while nl > 0 {
@@ -824,19 +824,24 @@ impl WatermarkService {
                 }
             }
 
-            let mut x0 = c.raw_x0.saturating_sub(4);
-            let mut x1 = (c.raw_x1 + 4).min(width);
-            let mut y0 = c.raw_y0.saturating_sub(2);
-            let mut y1 = (c.raw_y1 + 2).min(height);
+            // Bám sát chữ: lề ngang ~1/6 chiều cao dòng, lề dọc ~1/8 (đủ phủ viền
+            // outline/khử răng cưa nhưng không lấn sang tranh).
+            let line_h = c.raw_y1.saturating_sub(c.raw_y0).max(1);
+            let pad_x = (line_h / 6).clamp(4, 10);
+            let pad_y_box = (line_h / 8).clamp(2, 8);
+            let mut x0 = c.raw_x0.saturating_sub(pad_x);
+            let mut x1 = (c.raw_x1 + pad_x).min(width);
+            let mut y0 = c.raw_y0.saturating_sub(pad_y_box);
+            let mut y1 = (c.raw_y1 + pad_y_box).min(height);
 
             if c.is_fuzzy_credit && block_size[i] < 2 {
                 // Chỉ nới khi OCR bắt được ĐÚNG 1 dòng của banner nhiều dòng.
                 // OCR theo lát giờ đọc đủ cả cụm nên các dòng còn lại tự có box riêng.
                 let text_h = (c.raw_y1 - c.raw_y0).max(1);
-                y0 = c.raw_y0.saturating_sub(text_h + text_h / 2);
-                y1 = (c.raw_y1 + text_h + text_h / 2).min(height);
-                x0 = c.raw_x0.saturating_sub(text_h * 2);
-                x1 = (c.raw_x1 + text_h * 2).min(width);
+                y0 = c.raw_y0.saturating_sub(text_h);
+                y1 = (c.raw_y1 + text_h).min(height);
+                x0 = c.raw_x0.saturating_sub(text_h + text_h / 2);
+                x1 = (c.raw_x1 + text_h + text_h / 2).min(width);
             }
 
             if is_edge {
@@ -973,14 +978,14 @@ impl WatermarkService {
 
                 // Xoá sát huy hiệu: đủ phủ icon + chữ ngay cạnh, không lan cả dải
                 // (OCR theo lát đã cung cấp box riêng cho từng dòng banner).
-                let pad_y = (badge_h as f32 * 1.3) as u32;
+                let pad_y = (badge_h as f32 * 0.9) as u32;
                 let ry0 = y.saturating_sub(pad_y);
                 let ry1 = (y + badge_h + pad_y).min(h);
                 let (rx0, rx1) = Self::expand_to_text_run(
                     image,
-                    start.saturating_sub(run_w * 3),
+                    start.saturating_sub(run_w * 5 / 2),
                     ry0,
-                    (x + run_w * 2).min(w),
+                    (x + run_w * 3 / 2).min(w),
                     ry1,
                 );
                 // Nền trắng tuyền vẫn hợp lệ (banner nằm trên khoảng trống trắng);

@@ -1869,15 +1869,22 @@ async fn set_watermark_boxes_workflow_crop(
 async fn apply_watermarks_workflow_crop(
     State(state): State<Arc<HttpState>>,
     AxPath(id): AxPath<String>,
+    body: Option<Json<Value>>,
 ) -> Json<ApiResponse<Value>> {
     let session = state.image_service.get_or_create_session(&id, None).await;
     let files = session.downloaded_files.clone();
     if files.is_empty() {
         return Json(ApiResponse::error("Phiên chưa có file ảnh nào."));
     }
+    // Frontend có thể gửi danh sách đã lọc (bỏ vùng nằm trong khúc loại).
+    let override_marks: Option<Vec<crate::image_workflow::WatermarkBoxMark>> = body
+        .as_ref()
+        .and_then(|b| b.get("boxes"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let marks = override_marks.unwrap_or_else(|| session.watermark_boxes.clone());
     let mut grouped: std::collections::HashMap<String, Vec<[u32; 4]>> =
         std::collections::HashMap::new();
-    for mark in session.watermark_boxes.iter().filter(|m| !m.skipped) {
+    for mark in marks.iter().filter(|m| !m.skipped) {
         grouped.entry(mark.file.clone()).or_default().push(mark.box_2d);
     }
     let results: Vec<(std::path::PathBuf, Vec<[u32; 4]>)> = grouped

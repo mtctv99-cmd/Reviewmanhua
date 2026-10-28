@@ -145,6 +145,7 @@ function clampAutoScrollSpeed(value: number) {
 type CropPreviewMark = {
   box: [number, number, number, number];
   skipped: boolean;
+  autoSkipped?: boolean;
   onToggle: () => void;
 };
 
@@ -227,6 +228,7 @@ const CropPreviewImage = memo(function CropPreviewImage({
         >
           {marks.map((mark, i) => {
             const [ymin, xmin, ymax, xmax] = mark.box;
+            const inactive = mark.skipped || mark.autoSkipped;
             return (
               <div
                 key={`wm-${i}-${ymin}-${xmin}`}
@@ -236,14 +238,20 @@ const CropPreviewImage = memo(function CropPreviewImage({
                   left: `${(xmin / 1000) * 100}%`,
                   width: `${((xmax - xmin) / 1000) * 100}%`,
                   height: `${((ymax - ymin) / 1000) * 100}%`,
-                  border: mark.skipped ? "1px dashed rgba(148,163,184,0.9)" : "2px solid rgba(239,68,68,0.95)",
-                  background: mark.skipped ? "transparent" : "rgba(239,68,68,0.12)",
+                  border: inactive ? "1px dashed rgba(148,163,184,0.9)" : "2px solid rgba(239,68,68,0.95)",
+                  background: inactive ? "transparent" : "rgba(239,68,68,0.12)",
                   pointerEvents: "none",
                 }}
               >
                 <button
                   type="button"
-                  title={mark.skipped ? "Bật lại vùng này" : "Bỏ qua, không xoá vùng này"}
+                  title={
+                    mark.autoSkipped
+                      ? "Vùng nằm trong khúc loại, sẽ không xoá"
+                      : mark.skipped
+                        ? "Bật lại vùng này"
+                        : "Bỏ qua, không xoá vùng này"
+                  }
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -259,7 +267,7 @@ const CropPreviewImage = memo(function CropPreviewImage({
                     fontSize: 12,
                     borderRadius: "50%",
                     border: "1px solid #fff",
-                    background: mark.skipped ? "#64748b" : "#dc2626",
+                    background: inactive ? "#64748b" : "#dc2626",
                     color: "#fff",
                     cursor: "pointer",
                     pointerEvents: "auto",
@@ -1973,9 +1981,23 @@ export function CropModal({
     });
   }, []);
 
+  /** Box nằm trong khúc bị loại thì không cần xoá (không xuất ra video). */
+  const boxInExcludedRange = useCallback(
+    (file: string, box: [number, number, number, number]) => {
+      if (!excludedRanges.length) return false;
+      const layout = fileLayouts.find((f) => f.path === file);
+      if (!layout) return false;
+      const yMid = layout.top + ((box[0] + box[2]) / 2000) * layout.height;
+      return excludedRanges.some((r) => yMid >= r.start && yMid <= r.end);
+    },
+    [excludedRanges, fileLayouts],
+  );
+
   const applyWatermarkBoxes = useCallback(async (): Promise<number> => {
     if (!session) return 0;
-    const pending = (session.watermark_boxes ?? []).filter((mark) => !mark.skipped);
+    const pending = (session.watermark_boxes ?? []).filter(
+      (mark) => !mark.skipped && !boxInExcludedRange(mark.file, mark.box_2d),
+    );
     if (pending.length === 0) return 0;
     // Hiện popup tiến trình ngay từ bước xoá vùng đã duyệt.
     setBusyState("crop");
@@ -1989,6 +2011,14 @@ export function CropModal({
     try {
       await fetchJson(`/workflows/download-crop/${session.session_id}/apply-watermarks`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          boxes: pending.map((mark) => ({
+            file: mark.file,
+            box_2d: mark.box_2d,
+            skipped: false,
+          })),
+        }),
         timeout: 0,
       });
     } finally {
@@ -1998,7 +2028,7 @@ export function CropModal({
     setSession((prev) => (prev ? { ...prev, watermark_boxes: [], watermarks_cleaned: true } : prev));
     setCacheBustKey(Date.now());
     return pending.length;
-  }, [session]);
+  }, [session, boxInExcludedRange]);
 
 
   /** Box watermark đã phát hiện, nhóm theo file để vẽ đè lên preview. */
@@ -2012,12 +2042,22 @@ export function CropModal({
       list.push({
         box: mark.box_2d,
         skipped: Boolean(mark.skipped),
+        autoSkipped: boxInExcludedRange(mark.file, mark.box_2d),
         onToggle: () => toggleWatermarkBox(mark.file, markIndex),
       });
       map.set(mark.file, list);
     }
     return map;
-  }, [session?.watermark_boxes, toggleWatermarkBox]);
+  }, [session?.watermark_boxes, toggleWatermarkBox, boxInExcludedRange]);
+
+  /** Số vùng thực sự sẽ bị xoá (bỏ vùng người dùng bấm X và vùng trong khúc loại). */
+  const pendingWatermarkCount = useMemo(
+    () =>
+      (session?.watermark_boxes ?? []).filter(
+        (mark) => !mark.skipped && !boxInExcludedRange(mark.file, mark.box_2d),
+      ).length,
+    [session?.watermark_boxes, boxInExcludedRange],
+  );
 
   // Tự động chạy ngầm xóa logo khi nạp Preview nếu người dùng bật tùy chọn
   useEffect(() => {
@@ -2694,7 +2734,7 @@ export function CropModal({
                     {watermarkProgress ? `${watermarkProgress.percent}%` : "đang chạy"}
                   </span>
                 )}
-                {(session?.watermark_boxes?.length ?? 0) > 0 && !cleanWatermarkBusy && (
+                {pendingWatermarkCount > 0 && !cleanWatermarkBusy && (
                   <span
                     style={{ fontSize: "11px", color: "var(--success, #22c55e)", fontWeight: 500, cursor: "pointer", textDecoration: "underline" }}
                     title="Bấm vào để quét lại; vùng nào không đúng thì bấm × để bỏ qua."
@@ -2704,7 +2744,7 @@ export function CropModal({
                       runDetectWatermarks(false, true);
                     }}
                   >
-                    ✓ {session?.watermark_boxes?.filter((mark) => !mark.skipped).length ?? 0} vùng chờ xoá (Quét lại)
+                    ✓ {pendingWatermarkCount} vùng chờ xoá (Quét lại)
                   </span>
                 )}
               </label>

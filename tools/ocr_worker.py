@@ -6,6 +6,49 @@ import rapidocr
 from rapidocr import RapidOCR
 from rapidocr.utils.typings import LangRec, ModelType, OCRVersion
 
+# Ảnh truyện dài (20k-90k px) bị det thu nhỏ còn vài trăm px nên chữ banner
+# nhỏ hơn 1px, OCR không đọc được. Cắt thành lát để giữ độ phân giải.
+TILE_HEIGHT = 2400
+TILE_STEP = 2000
+TILE_TRIGGER = 2200
+
+
+def _collect_words(result, offset_y, skip_before):
+    words = []
+    if result.txts is None or result.boxes is None:
+        return words
+    for polygon, text, confidence in zip(result.boxes, result.txts, result.scores):
+        points = [[float(p[0]), float(p[1]) + offset_y] for p in polygon]
+        center_y = sum(p[1] for p in points) / len(points)
+        if center_y < skip_before:
+            continue
+        words.append({"polygon": points, "text": text, "confidence": float(confidence)})
+    return words
+
+
+def read_words(engine, path):
+    """None khi không giải mã được ảnh, để caller fallback sang engine(path)."""
+    import cv2
+    import numpy as np
+
+    raw = np.fromfile(path, dtype=np.uint8)
+    if raw.size == 0:
+        return None
+    image = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+    if image is None:
+        return None
+    height, width = image.shape[:2]
+    if max(height, width) <= TILE_TRIGGER:
+        return _collect_words(engine(image), 0, 0.0)
+    words = []
+    y = 0
+    while y < height:
+        tile = image[y : min(y + TILE_HEIGHT, height)]
+        # Bỏ dòng nằm trong phần chồng lấn với lát trước để không nhân đôi.
+        words.extend(_collect_words(engine(tile), y, y + 120.0 if y else 0.0))
+        y += TILE_STEP
+    return words
+
 
 def main():
     sys.stdin.reconfigure(encoding="utf-8")
@@ -37,23 +80,14 @@ def main():
     response = []
     for path in request.get("images", []):
         try:
-            result = engine(path)
+            words = read_words(engine, path)
+            if words is None:
+                result = engine(path)
+                words = _collect_words(result, 0, 0.0)
         except Exception as error:
             response.append({"path": path, "words": [], "error": str(error)})
             continue
-        response.append(
-            {
-                "path": path,
-                "words": [
-                    {"polygon": polygon.tolist(), "text": text, "confidence": confidence}
-                    for polygon, text, confidence in zip(
-                        result.boxes if result.boxes is not None else [],
-                        result.txts if result.txts is not None else [],
-                        result.scores if result.scores is not None else [],
-                    )
-                ],
-            }
-        )
+        response.append({"path": path, "words": words})
     json.dump(response, sys.stdout, ensure_ascii=False)
 
 
@@ -114,23 +148,15 @@ def inpaint_with_lama(session, image_bgr, boxes):
         bw = cx1 - cx0
         bh = cy1 - cy0
 
-        # Nếu banner chiếm trên 40% bề ngang trang truyện, mở rộng toàn bộ bề ngang w
-        # để LaMa có đầy đủ bối cảnh hai bên đối xứng, tránh tạo seam line cắt đôi tranh
-        if bw > w * 0.4:
-            sq_x0 = 0
-            sq_x1 = w
-            side = w
-            center_y = (cy0 + cy1) // 2
-            sq_y0 = max(0, min(h - side, center_y - side // 2)) if h >= side else 0
-            sq_y1 = min(h, sq_y0 + side)
-        else:
-            side = max(bw + 80, bh + 80, 256)
-            center_x = (cx0 + cx1) // 2
-            center_y = (cy0 + cy1) // 2
-            sq_x0 = max(0, min(w - side, center_x - side // 2)) if w >= side else 0
-            sq_y0 = max(0, min(h - side, center_y - side // 2)) if h >= side else 0
-            sq_x1 = min(w, sq_x0 + side)
-            sq_y1 = min(h, sq_y0 + side)
+        # Crop sát cluster (không mở full bề ngang) để inpaint không đụng tranh
+        # ngoài vùng chữ; context hai bên lấy từ vùng vuông quanh box.
+        side = max(bw + 40, bh + 40, 192)
+        center_x = (cx0 + cx1) // 2
+        center_y = (cy0 + cy1) // 2
+        sq_x0 = max(0, min(w - side, center_x - side // 2)) if w >= side else 0
+        sq_y0 = max(0, min(h - side, center_y - side // 2)) if h >= side else 0
+        sq_x1 = min(w, sq_x0 + side)
+        sq_y1 = min(h, sq_y0 + side)
 
         sub = work[sq_y0:sq_y1, sq_x0:sq_x1]
         sh, sw = sub.shape[:2]

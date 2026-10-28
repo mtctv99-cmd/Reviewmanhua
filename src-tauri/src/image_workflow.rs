@@ -403,9 +403,12 @@ pub struct DownloadCropSessionData {
 pub struct WatermarkBoxMark {
     pub file: String,
     pub box_2d: [u32; 4],
-    /// Box từng từ để inpaint bám viền chữ; rỗng = xoá nguyên box_2d.
+    /// Box từng đoạn chữ để inpaint bám viền chữ; rỗng = xoá nguyên box_2d.
     #[serde(default)]
     pub mask_boxes: Vec<[u32; 4]>,
+    /// Đường viền bám chữ (0..10000) để preview vẽ khung.
+    #[serde(default)]
+    pub polygon: Vec<[u32; 2]>,
     /// Người dùng bấm X để bỏ qua vùng này.
     #[serde(default)]
     pub skipped: bool,

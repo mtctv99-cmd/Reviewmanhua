@@ -144,6 +144,7 @@ function clampAutoScrollSpeed(value: number) {
 /** Memoized preview image component to prevent unnecessary re-renders during zoom. */
 type CropPreviewMark = {
   box: [number, number, number, number];
+  polygon?: [number, number][];
   skipped: boolean;
   autoSkipped?: boolean;
   onToggle: () => void;
@@ -229,6 +230,9 @@ const CropPreviewImage = memo(function CropPreviewImage({
           {marks.map((mark, i) => {
             const [ymin, xmin, ymax, xmax] = mark.box;
             const inactive = mark.skipped || mark.autoSkipped;
+            const stroke = inactive ? "rgba(148,163,184,0.9)" : "rgba(239,68,68,0.95)";
+            const fill = inactive ? "transparent" : "rgba(239,68,68,0.12)";
+            const hasPolygon = (mark.polygon?.length ?? 0) >= 3;
             return (
               <div
                 key={`wm-${i}-${ymin}-${xmin}`}
@@ -238,11 +242,37 @@ const CropPreviewImage = memo(function CropPreviewImage({
                   left: `${(xmin / 1000) * 100}%`,
                   width: `${((xmax - xmin) / 1000) * 100}%`,
                   height: `${((ymax - ymin) / 1000) * 100}%`,
-                  border: inactive ? "1px dashed rgba(148,163,184,0.9)" : "2px solid rgba(239,68,68,0.95)",
-                  background: inactive ? "transparent" : "rgba(239,68,68,0.12)",
+                  border: hasPolygon
+                    ? "none"
+                    : inactive
+                      ? "1px dashed rgba(148,163,184,0.9)"
+                      : "2px solid rgba(239,68,68,0.95)",
+                  background: hasPolygon ? "transparent" : fill,
                   pointerEvents: "none",
                 }}
               >
+                {hasPolygon ? (
+                  <svg
+                    viewBox="0 0 10000 10000"
+                    preserveAspectRatio="none"
+                    style={{
+                      position: "absolute",
+                      top: `${(-ymin / (ymax - ymin || 1)) * 100}%`,
+                      left: `${(-xmin / (xmax - xmin || 1)) * 100}%`,
+                      width: `${(1000 / (xmax - xmin || 1)) * 100}%`,
+                      height: `${(1000 / (ymax - ymin || 1)) * 100}%`,
+                      overflow: "visible",
+                    }}
+                  >
+                    <polygon
+                      points={mark.polygon!.map(([x, y]) => `${x},${y}`).join(" ")}
+                      fill={fill}
+                      stroke={stroke}
+                      strokeWidth={2}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  </svg>
+                ) : null}
                 <button
                   type="button"
                   title={
@@ -2017,6 +2047,7 @@ export function CropModal({
             file: mark.file,
             box_2d: mark.box_2d,
             mask_boxes: mark.mask_boxes ?? [],
+            polygon: mark.polygon ?? [],
             skipped: false,
           })),
         }),
@@ -2042,6 +2073,7 @@ export function CropModal({
       const list = map.get(mark.file) ?? [];
       list.push({
         box: mark.box_2d,
+        polygon: mark.polygon,
         skipped: Boolean(mark.skipped),
         autoSkipped: boxInExcludedRange(mark.file, mark.box_2d),
         onToggle: () => toggleWatermarkBox(mark.file, markIndex),

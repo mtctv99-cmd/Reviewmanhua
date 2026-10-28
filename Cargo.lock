@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "mk-studio-v2"
-version = "2.3.4"
+version = "2.3.5"
 dependencies = [
  "aes",
  "anyhow",

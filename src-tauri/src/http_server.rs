@@ -1817,6 +1817,7 @@ async fn detect_watermarks_workflow_crop(
                         file: file.clone(),
                         box_2d: item.box_2d,
                         mask_boxes: item.masks.clone(),
+                        polygon: item.polygon.clone(),
                         skipped: false,
                     })
                 })

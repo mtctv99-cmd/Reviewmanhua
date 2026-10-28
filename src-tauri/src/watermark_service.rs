@@ -31,8 +31,10 @@ pub struct WatermarkScanResult {
 #[derive(Clone, Debug)]
 pub struct AdBoxes {
     pub box_2d: [u32; 4],
-    /// Box từng từ (0..1000); rỗng = dùng nguyên box_2d.
+    /// Box từng đoạn chữ (0..1000); rỗng = dùng nguyên box_2d.
     pub masks: Vec<[u32; 4]>,
+    /// Đường viền bám chữ (0..10000) để preview vẽ khung như vẽ tay.
+    pub polygon: Vec<[u32; 2]>,
 }
 
 /// AI xác nhận từng vùng trước khi xoá: chỉ xoá vùng model nói là credit/QC.
@@ -1184,6 +1186,63 @@ impl WatermarkService {
     fn ad_text_line_boxes(image: &DynamicImage, words: Vec<OcrWord>) -> Vec<[u32; 4]> {
         let lines = Self::group_ocr_lines(words);
         Self::select_ad_boxes(image, lines, &[], &[])
+    }
+
+    /// Đường viền polygon theo từng dòng chữ OCR trong box (0..10000).
+    /// Dùng box từ OCR nên không dính mảng trắng của tranh nền.
+    fn text_contour(words: &[OcrWord], box_2d: [u32; 4], w: u32, h: u32) -> Vec<[u32; 2]> {
+        let (bx0, by0, bx1, by1) = Self::denorm_region(box_2d, w, h);
+        // (xmin, ymin, xmax, ymax) của từng dòng
+        let mut lines: Vec<(u32, u32, u32, u32)> = Vec::new();
+        for word in words {
+            let Some((wx0, wy0, wx1, wy1)) = Self::line_bounds(std::slice::from_ref(word)) else {
+                continue;
+            };
+            let cx = (wx0 + wx1) / 2;
+            let cy = (wy0 + wy1) / 2;
+            if cx < bx0 || cx > bx1 || cy < by0 || cy > by1 {
+                continue;
+            }
+            let mut merged = false;
+            for line in lines.iter_mut() {
+                let ov = line.3.min(wy1).saturating_sub(line.1.max(wy0));
+                let min_h = (line.3 - line.1).min(wy1 - wy0).max(1);
+                if ov * 2 >= min_h {
+                    line.0 = line.0.min(wx0);
+                    line.1 = line.1.min(wy0);
+                    line.2 = line.2.max(wx1);
+                    line.3 = line.3.max(wy1);
+                    merged = true;
+                    break;
+                }
+            }
+            if !merged {
+                lines.push((wx0, wy0, wx1, wy1));
+            }
+        }
+        if lines.len() < 1 {
+            return Vec::new();
+        }
+        lines.sort_by_key(|l| l.1);
+        let to_norm = |x: u32, y: u32| -> [u32; 2] {
+            [
+                ((x as f64 * 10000.0 / w as f64) as u32).min(10000),
+                ((y as f64 * 10000.0 / h as f64) as u32).min(10000),
+            ]
+        };
+        let pad = 3u32;
+        let mut pts: Vec<[u32; 2]> = Vec::new();
+        // Cạnh trái: đi từ trên xuống, mỗi dòng 2 điểm để tạo bậc thang.
+        for (x0, y0, _, y1) in &lines {
+            pts.push(to_norm(x0.saturating_sub(pad), y0.saturating_sub(pad)));
+            pts.push(to_norm(x0.saturating_sub(pad), (y1 + pad).min(h)));
+        }
+        // Cạnh phải: đi từ dưới lên.
+        for (_, y0, x1, y1) in lines.iter().rev() {
+            pts.push(to_norm((x1 + pad).min(w), (y1 + pad).min(h)));
+            pts.push(to_norm((x1 + pad).min(w), y0.saturating_sub(pad)));
+        }
+        pts
     }
 
     /// Mask bám viền chữ: trong mỗi box credit, dò pixel chữ (trắng/đỏ) rồi cắt
@@ -2464,7 +2523,11 @@ impl WatermarkService {
                                 let ad_boxes: Vec<AdBoxes> = boxes
                                     .into_iter()
                                     .zip(masks)
-                                    .map(|(box_2d, masks)| AdBoxes { box_2d, masks })
+                                    .map(|(box_2d, masks)| AdBoxes {
+                                        box_2d,
+                                        masks,
+                                        polygon: Self::text_contour(&image_result.words, box_2d, image.width(), image.height()),
+                                    })
                                     .collect();
                                 results.push((path, ad_boxes));
                             }
@@ -3820,6 +3883,7 @@ mod safety_tests {
         let boxes = vec![super::AdBoxes {
             box_2d: [0u32, 0u32, 100u32, 100u32],
             masks: Vec::new(),
+            polygon: Vec::new(),
         }];
         let out = WatermarkService::ai_filter_boxes(&cfg, vec![(temp.clone(), boxes.clone())]).await;
         assert_eq!(
@@ -3867,7 +3931,7 @@ mod safety_tests {
             .unwrap_or_else(|| vec![[0, 0, 100, 100]]);
         let items: Vec<super::AdBoxes> = boxes
             .iter()
-            .map(|b| super::AdBoxes { box_2d: *b, masks: Vec::new() })
+            .map(|b| super::AdBoxes { box_2d: *b, masks: Vec::new(), polygon: Vec::new() })
             .collect();
         let out = WatermarkService::ai_filter_boxes(
             &cfg,

@@ -103,8 +103,10 @@ export type DownloadCropSession = {
 export type WatermarkBoxMark = {
   file: string;
   box_2d: [number, number, number, number]; // [ymin,xmin,ymax,xmax] 0..1000
-  /** Box từng từ để inpaint bám viền chữ; rỗng = xoá nguyên box_2d. */
+  /** Box từng đoạn chữ để inpaint bám viền chữ; rỗng = xoá nguyên box_2d. */
   mask_boxes?: [number, number, number, number][];
+  /** Đường viền bám chữ (0..10000) để vẽ khung preview. */
+  polygon?: [number, number][];
   skipped?: boolean;
 };
 

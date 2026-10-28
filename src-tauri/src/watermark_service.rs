@@ -577,8 +577,10 @@ impl WatermarkService {
         for y in y0..y1 {
             for x in 0..w {
                 let i = (y as usize * stride + x as usize) * 3;
-                let white = buf[i] > 200 && buf[i + 1] > 200 && buf[i + 2] > 200;
-                let red = buf[i] >= 180 && buf[i + 1] <= 100 && buf[i + 2] <= 100;
+                let (r, g, b) = (buf[i], buf[i + 1], buf[i + 2]);
+                // Ruột chữ sáng hoặc đỏ; viền tối quanh chữ không cần tính.
+                let white = r > 200 && g > 200 && b > 200;
+                let red = r >= 180 && g <= 100 && b <= 100;
                 if white || red {
                     cols[x as usize] += 1;
                 }
@@ -597,7 +599,7 @@ impl WatermarkService {
         while r + 1 < w && !is_text(r) {
             r += 1;
         }
-        let gap = 14u32;
+        let gap = 18u32;
         let mut nl = l;
         let mut miss = 0;
         while nl > 0 {
@@ -862,7 +864,9 @@ impl WatermarkService {
 
             // OCR hay chỉ đọc nửa dòng banner (nửa trái nhiều chữ hoa bị bỏ). Dò viền
             // chữ trắng/đỏ trong đúng dải y của dòng để phủ hết câu, không lan ra tranh.
-            if c.is_ad || c.is_strong {
+            // Chỉ nới khi OCR chỉ đọc được một phần dòng (box hẹp hơn 45% trang);
+            // dòng đã đọc gần đủ thì giữ nguyên, tránh lan sang áo/nền sáng.
+            if (c.is_ad || c.is_strong) && (c.raw_x1 - c.raw_x0) < width * 45 / 100 {
                 let (rx0, rx1) = Self::expand_to_text_run(image, x0, y0, x1, y1);
                 x0 = rx0;
                 x1 = rx1;
@@ -882,7 +886,7 @@ impl WatermarkService {
         );
         // Gộp các dòng của cùng một banner thành MỘT box: khung preview gọn,
         // mask phủ luôn khe giữa các dòng.
-        let merged = Self::merge_ad_boxes(result, width, height);
+        let merged = Self::merge_ad_boxes(image, result, width, height);
         if std::env::var("MK_WATERMARK_DEBUG").is_ok() {
             eprintln!("[wm-merged] {merged:?} size={}x{}", width, height);
         }
@@ -891,7 +895,12 @@ impl WatermarkService {
 
     /// Gộp box các dòng kề nhau (cùng banner) thành một box bao trùm.
     /// Đầu vào là pixel [y0,x0,y1,x1]; đầu ra chuẩn hoá 0..1000 (làm tròn 1 lần).
-    fn merge_ad_boxes(boxes: Vec<[u32; 4]>, w: u32, h: u32) -> Vec<[u32; 4]> {
+    fn merge_ad_boxes(
+        image: &DynamicImage,
+        boxes: Vec<[u32; 4]>,
+        w: u32,
+        h: u32,
+    ) -> Vec<[u32; 4]> {
         let mut px: Vec<(u32, u32, u32, u32)> = boxes
             .iter()
             .map(|b| (b[1], b[0], b[3], b[2]))
@@ -935,6 +944,7 @@ impl WatermarkService {
                 let y0 = y0.saturating_sub(2);
                 let x1 = (x1 + 3).min(w);
                 let y1 = (y1 + 2).min(h);
+
                 // Làm tròn ra ngoài (floor/ceil) để không cắt mất mép chữ.
                 [
                     (y0 as f64 * 1000.0 / h as f64).floor() as u32,
@@ -1190,7 +1200,13 @@ impl WatermarkService {
 
     /// Đường viền polygon theo từng dòng chữ OCR trong box (0..10000).
     /// Dùng box từ OCR nên không dính mảng trắng của tranh nền.
-    fn text_contour(words: &[OcrWord], box_2d: [u32; 4], w: u32, h: u32) -> Vec<[u32; 2]> {
+    fn text_contour(
+        image: &DynamicImage,
+        words: &[OcrWord],
+        box_2d: [u32; 4],
+        w: u32,
+        h: u32,
+    ) -> Vec<[u32; 2]> {
         let (bx0, by0, bx1, by1) = Self::denorm_region(box_2d, w, h);
         // (xmin, ymin, xmax, ymax) của từng dòng
         let mut lines: Vec<(u32, u32, u32, u32)> = Vec::new();
@@ -1224,6 +1240,18 @@ impl WatermarkService {
             return Vec::new();
         }
         lines.sort_by_key(|l| l.1);
+        // Nới từng dòng theo dải chữ thật (OCR có thể chỉ đọc nửa dòng).
+        for line in lines.iter_mut() {
+            let (rx0, rx1) = Self::expand_to_text_run(
+                image,
+                line.0.saturating_sub(3),
+                line.1.saturating_sub(2),
+                (line.2 + 3).min(w),
+                (line.3 + 2).min(h),
+            );
+            line.0 = rx0;
+            line.2 = rx1;
+        }
         let to_norm = |x: u32, y: u32| -> [u32; 2] {
             [
                 ((x as f64 * 10000.0 / w as f64) as u32).min(10000),
@@ -2526,7 +2554,13 @@ impl WatermarkService {
                                     .map(|(box_2d, masks)| AdBoxes {
                                         box_2d,
                                         masks,
-                                        polygon: Self::text_contour(&image_result.words, box_2d, image.width(), image.height()),
+                                        polygon: Self::text_contour(
+                                            &image,
+                                            &image_result.words,
+                                            box_2d,
+                                            image.width(),
+                                            image.height(),
+                                        ),
                                     })
                                     .collect();
                                 results.push((path, ad_boxes));

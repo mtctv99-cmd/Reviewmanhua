@@ -34,6 +34,9 @@ pub struct SpeakerNote {
     /// Nhân vật bị gọi tên bên trong quote (người được gọi, không phải người nói).
     #[serde(default)]
     pub addressed: String,
+    /// ID Vision bền vững của người nói (rỗng khi mơ hồ/không có).
+    #[serde(default)]
+    pub char_id: String,
 }
 
 /// OCR text that must survive verbatim in script.
@@ -46,6 +49,8 @@ pub struct MustIncludeLine {
     pub status: String,
     /// Người được gọi tên bên trong quote (nếu có).
     pub addressed: String,
+    /// ID Vision của người nói — chỉ dùng cho directive/gate, không vào lời kể.
+    pub char_id: String,
 }
 
 /// Author narration and signage/system text are context material: Writer may keep,
@@ -144,10 +149,75 @@ impl FrameEvidence {
                 kind: item.kind.clone(),
                 status: note.map(|n| n.status.clone()).unwrap_or_default(),
                 addressed: note.map(|n| n.addressed.clone()).unwrap_or_default(),
+                char_id: note.map(|n| n.char_id.clone()).unwrap_or_default(),
             });
         }
         lines
     }
+}
+
+/// Chuẩn hoá dấu ba chấm thô ("...", "....") thành "…" — TTS không đọc "chấm chấm chấm".
+pub fn normalize_ellipsis(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut dots = 0usize;
+    for ch in text.chars() {
+        if ch == '.' {
+            dots += 1;
+            continue;
+        }
+        match dots {
+            0 => {}
+            1 => out.push('.'),
+            2 => out.push_str(".."),
+            _ => out.push('…'),
+        }
+        dots = 0;
+        out.push(ch);
+    }
+    match dots {
+        1 => out.push('.'),
+        2 => out.push_str(".."),
+        3.. => out.push('…'),
+        _ => {}
+    }
+    out
+}
+
+/// Gộp lặp tên ("Quân Quân Chưởng môn") do model/sửa lỗi sinh ra. Chỉ gộp từ lặp
+/// liền kề bắt đầu bằng chữ hoa; quote OCR phải gọi hàm ngoài vùng ngoặc kép.
+pub fn collapse_repeated_name_words(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev: Option<String> = None;
+    let mut word = String::new();
+    let flush = |out: &mut String, prev: &mut Option<String>, word: &mut String| {
+        if word.is_empty() { return; }
+        let key = word.to_lowercase();
+        let capitalized = word.chars().next().is_some_and(char::is_uppercase);
+        let repeat = capitalized && prev.as_deref() == Some(key.as_str());
+        if !repeat {
+            out.push_str(word);
+            *prev = Some(key);
+        }
+        word.clear();
+    };
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            word.push(ch);
+        } else {
+            flush(&mut out, &mut prev, &mut word);
+            if !ch.is_whitespace() {
+                prev = None;
+            }
+            out.push(ch);
+        }
+    }
+    flush(&mut out, &mut prev, &mut word);
+    // Từ bị bỏ để lại hai khoảng trắng liền nhau: gộp phần giữa, giữ nguyên hai đầu.
+    if out.trim().is_empty() { return out; }
+    let head = out.len() - out.trim_start().len();
+    let tail = out.trim_end().len();
+    let core = out[head..tail].split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{}{}{}", &out[..head], core, &out[tail..])
 }
 
 /// Chuẩn hóa duy nhất cho prompt, validator, fallback và deterministic gate.
@@ -269,6 +339,10 @@ pub struct AnalystOutput {
     pub scene_brief: String,
     /// Cách gọi an toàn cho người xuất hiện trong batch (tên chuẩn hoặc nhãn tuổi/giới).
     pub scene_cast: Vec<String>,
+    /// Lời kể do call gộp sinh cùng evidence. Rỗng = chưa có, dùng Writer fallback.
+    pub scripts: std::collections::BTreeMap<usize, String>,
+    /// Label tier đã trả lời call gộp (provenance cho writer_provider/writer_model).
+    pub source_tier: String,
 }
 
 /// Frame input cho engine.

@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use super::ai_call::ChatMessage;
-use super::context_pack::{cap_text, ContextPack};
+use super::context_pack::{cap_text, cap_text_marked, ContextPack};
 use super::json_parse::parse_json_object;
 use super::router::{chat_complete_tiered_with_validator, TierTarget};
 use super::types::{is_pure_interjection_or_punctuation, FrameEvidence, FrameResult};
@@ -44,11 +44,11 @@ pub const QC_SYSTEM_PROMPT: &str = r#"Bạn là người soát cuối (QC) cho l
 NGỮ CẢNH: Story Art/Character Bible/tóm tắt/lore là canon để xác định tên, xưng hô, quan hệ và người nói; dùng đúng, không suy rộng. Không dùng ngữ cảnh để thêm sự kiện, hành động, biểu cảm không có trong frame. Khi ngữ cảnh mâu thuẫn evidence của frame, evidence frame thắng.
 
 LỖI CHẶN (passed=false, nêu rõ frame + problems):
-1. Thiếu, lặp sai số lần, đảo thứ tự hoặc sửa chữ của dòng nằm trong "DANH SÁCH BẮT BUỘC" của frame. CHỈ các dòng đó mới bắt buộc. Dòng ghi "narration - phải kể lại ý" chỉ cần truyền đạt đúng ý chính (tên nơi chốn/nhân vật/con số), không cần nguyên văn; câu chung chung không có thông tin đó là lỗi chặn. Tuyệt đối KHÔNG báo lỗi vì thiếu/lược narration, system, sound_effect, hay thán từ cụt như "Á!", "Ư!", "Ha ha" khi chúng nằm ở "OCR THAM KHẢO". Không báo lỗi khác biệt dấu câu cuối quote nếu chữ giữ nguyên.
+1. Thiếu, lặp sai số lần, đảo thứ tự hoặc sửa chữ của dòng thoại trong "DANH SÁCH BẮT BUỘC". Với "narration - phải kể lại ý", đối chiếu nội dung truyện, luật thế giới, quan hệ, nguyên nhân và số liệu; thiếu thông tin mới quan trọng là lỗi chặn dù frame có hình minh họa. Được diễn đạt lại, gộp ý trùng đã kể; không bắt buộc nguyên văn. Không báo lỗi vì lược system, sound_effect hay thán từ cụt nằm ở "OCR THAM KHẢO". Không báo lỗi khác biệt dấu câu cuối quote nếu chữ giữ nguyên.
 2. Bịa dữ kiện: thêm hành động, biểu cảm, màu sắc, vật thể, quan hệ, động cơ, thời lượng không có trong visual_event/OCR của chính frame.
 3. Sai người nói: người nói KHÔNG RÕ mà câu kể gán tên/hành động của họ ngay sát quote như thể họ nói; biến tên được gọi trong quote thành người nói. Người nói đã xác minh trong Speaker Meta phải khớp đúng người đó. Câu mô tả người NGHE phản ứng rồi trích quote của người khác là hợp lệ, không tính lỗi.
 4. Script rỗng hoặc lộ ID kỹ thuật (char_..., entity_..., unknown_speaker).
-5. Vượt 180 ký tự lời dẫn viết thêm (quote bắt buộc không tính).
+5. Vượt {max_chars} ký tự lời dẫn viết thêm (quote bắt buộc không tính).
 
 LỖI TƯ VẤN (KHÔNG chặn, passed vẫn true, ghi vào issues): sắc thái từ ngữ chưa hay, nhịp câu chưa mượt, ngữ pháp/đại từ/cách xưng hô (kể cả "gã", "hắn ta"), câu hơi cụt, tone chưa đậm. Tuyệt đối không dùng các lỗi này để đặt passed=false.
 
@@ -63,7 +63,7 @@ NGỮ CẢNH: Story Art/Character Bible/tóm tắt/lore/giọng văn là canon �
 
 QUY TẮC:
 1. Chỉ trả các frame được yêu cầu, mỗi frame đúng một lần.
-2. Giữ nguyên văn, đủ số lần, đúng thứ tự mọi dòng trong "DANH SÁCH BẮT BUỘC"; đặt trong quote. Không sửa chữ trong quote. Không cần chèn narration/system/thán từ cụt nếu không có trong danh sách bắt buộc.
+2. Giữ nguyên văn, đủ số lần, đúng thứ tự thoại trong "DANH SÁCH BẮT BUỘC"; đặt trong quote. Với narration, kể lại đầy đủ ý quan trọng theo đúng evidence, không bắt buộc nguyên văn. Không cần chèn system/thán từ cụt nếu không có trong danh sách bắt buộc.
 3. Không bịa thêm hành động, biểu cảm, màu sắc, vật thể, quan hệ, động cơ không có trong Sự kiện/OCR của chính frame.
 4. Sửa đúng lỗi QC nêu; không đổi frame không có lỗi, không đổi ý ngoài lỗi.
 5. Không gán speaker cho người nói KHÔNG RÕ. Không biến tên được gọi trong quote thành người nói. Nếu Speaker Meta đã xác minh người nói, phải giữ đúng người đó.
@@ -239,7 +239,7 @@ fn push_frame_evidence(user: &mut String, result: &FrameResult) {
             user.push_str(&format!("- [{}]{}: \"{}\"\n", line.kind, speaker, line.text));
         }
     }
-    if ev.visual_event.trim().is_empty() {
+    {
         for item in ev.ocr_typed.iter().filter(|o| o.kind == "narration") {
             let text = item.preferred_text().trim();
             if text.is_empty() {
@@ -264,10 +264,18 @@ fn push_frame_evidence(user: &mut String, result: &FrameResult) {
         if item.is_must_include() && !optional_interjection {
             continue;
         }
-        if ev.visual_event.trim().is_empty() && item.kind == "narration" {
+        if item.kind == "narration" {
             continue;
         }
-        let speaker = if item.speaker_id.trim().is_empty() { "KHÔNG RÕ" } else { item.speaker_id.trim() };
+        let raw_speaker = item.speaker_id.trim();
+        let speaker = if raw_speaker.is_empty()
+            || (super::speaker_lock::is_identity_label(raw_speaker)
+                && !super::speaker_lock::is_generic_handle(raw_speaker))
+        {
+            "KHÔNG RÕ"
+        } else {
+            raw_speaker
+        };
         let tag = if optional_interjection { "thán từ, không bắt buộc" } else { item.kind.as_str() };
         user.push_str(&format!("- OCR [{}] ({}): \"{}\"\n", tag, speaker, text));
     }
@@ -275,10 +283,18 @@ fn push_frame_evidence(user: &mut String, result: &FrameResult) {
         if note.name.trim().is_empty() {
             continue;
         }
+        let name = note.name.trim();
+        let name = if super::speaker_lock::is_identity_label(name)
+            && !super::speaker_lock::is_generic_handle(name)
+        {
+            "KHÔNG RÕ"
+        } else {
+            name
+        };
         user.push_str(&format!(
             "Speaker Meta OCR[#{}]: {} ({})\n",
             note.index,
-            note.name.trim(),
+            name,
             if note.status.trim().is_empty() { "chưa rõ" } else { note.status.trim() }
         ));
     }
@@ -286,11 +302,12 @@ fn push_frame_evidence(user: &mut String, result: &FrameResult) {
 
 fn push_pack_context(user: &mut String, pack: &ContextPack) {
     if !pack.live_memory.trim().is_empty() {
-        user.push_str(&format!("=== STORY ART ĐANG HOẠT ĐỘNG (canon) ===\n{}\n\n", cap_text(&pack.live_memory, 3000)));
+        let memory = cap_text_marked(&pack.live_memory, 8000);
+        user.push_str(&format!("=== STORY ART ĐANG HOẠT ĐỘNG (canon) ===\n{memory}\n\n"));
     }
     let summary = pack.render_story_summary();
     if !summary.is_empty() {
-        user.push_str(&format!("=== TÓM TẮT TRUYỆN ===\n{}\n\n", cap_text(&summary, 1200)));
+        user.push_str(&format!("=== TÓM TẮT TRUYỆN ===\n{}\n\n", cap_text_marked(&summary, 1200)));
     }
     let tone_style = pack.render_tone_style();
     if !tone_style.is_empty() {
@@ -298,21 +315,21 @@ fn push_pack_context(user: &mut String, pack: &ContextPack) {
     }
     let world = pack.render_world_notes();
     if !world.is_empty() {
-        user.push_str(&format!("=== THẾ GIỚI QUAN ===\n{}\n\n", cap_text(&world, 800)));
+        user.push_str(&format!("=== THẾ GIỚI QUAN ===\n{}\n\n", cap_text_marked(&world, 800)));
     }
     let lore = pack.render_lore();
     if !lore.is_empty() {
-        user.push_str(&format!("=== LORE BỔ SUNG ===\n{}\n\n", cap_text(&lore, 1500)));
+        user.push_str(&format!("=== LORE BỔ SUNG ===\n{}\n\n", cap_text_marked(&lore, 1500)));
     }
     let bible = pack.render_bible();
     if !bible.trim().is_empty() {
-        user.push_str(&format!("=== CHARACTER BIBLE (quy tắc tên/xưng hô) ===\n{}\n\n", cap_text(&bible, 2000)));
+        user.push_str(&format!("=== CHARACTER BIBLE (quy tắc tên/xưng hô) ===\n{}\n\n", cap_text_marked(&bible, 2000)));
     }
     let aliases = pack.render_name_aliases();
     if !aliases.is_empty() {
         user.push_str(&format!("=== ALIAS TÊN RIÊNG ĐÃ XÁC NHẬN (khớp chính xác) ===\n{aliases}\n\n"));
     }
-    let history = pack.render_summary_tail(1500);
+    let history = pack.render_summary_tail_marked(1500);
     if !history.is_empty() {
         user.push_str(&format!("=== DIỄN BIẾN TRƯỚC ĐÓ ===\n{history}\n\n"));
     }
@@ -342,7 +359,12 @@ fn build_messages(
         user.push_str(&format!("SCRIPT HIỆN TẠI: \"{}\"\n", result.narration_text));
     }
     user.push_str("\nTrả JSON đúng mẫu. Chỉ sửa frame vi phạm.");
-    vec![ChatMessage::system(QC_SYSTEM_PROMPT), ChatMessage::user_text(user)]
+    vec![
+        ChatMessage::system(
+            QC_SYSTEM_PROMPT.replace("{max_chars}", &pack.max_script_chars.to_string()),
+        ),
+        ChatMessage::user_text(user),
+    ]
 }
 
 fn build_repair_messages(
@@ -449,6 +471,20 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn qc_checks_caption_meaning_even_when_visual_event_exists() {
+        let mut frame = flagged_frame();
+        frame.visual_event = "Chiến binh tấn công".into();
+        frame.ocr_typed.push(OcrItem {
+            text: "击杀怪物获得经验".into(), translated_vi: "Tiêu diệt quái vật để nhận kinh nghiệm".into(),
+            kind: "narration".into(), speaker_id: String::new(), bbox_2d: None,
+        });
+        let mut rendered = String::new();
+        push_frame_evidence(&mut rendered, &frame);
+        assert!(rendered.contains("[narration - phải kể lại ý, không cần nguyên văn]"));
+        assert!(rendered.contains("Tiêu diệt quái vật để nhận kinh nghiệm"));
     }
 
     #[test]

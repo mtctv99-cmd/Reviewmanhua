@@ -25,6 +25,12 @@ SERIES_ID = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_SERIES
 START_CHAP = int(sys.argv[3]) if len(sys.argv) > 3 else DEFAULT_START
 END_CHAP = int(sys.argv[4]) if len(sys.argv) > 4 else DEFAULT_END
 OUTPUT_DIR = sys.argv[5] if len(sys.argv) > 5 else DEFAULT_OUT
+# argv[6] (tuỳ chọn): JSON {"chap": so_anh_ky_vong} để phát hiện trang bị trả thiếu và fetch lại
+EXPECTED_FILE = sys.argv[6] if len(sys.argv) > 6 else None
+EXPECTED = {}
+if EXPECTED_FILE:
+    with open(EXPECTED_FILE, encoding="utf-8") as f:
+        EXPECTED = {int(k): v for k, v in json.load(f).items()}
 
 
 def chapter_url(ch):
@@ -62,6 +68,12 @@ def extract_chapter_images(html):
                 break
         if not chosen or chosen.startswith('data:') or chosen.startswith('blob:'):
             continue
+        # CDN trả 404 nếu thiếu query token: ưu tiên biến thể có "?..." của cùng ảnh
+        m_src = re.search(r'src\s*=\s*["\']([^"\']+)["\']', body, re.I)
+        if m_src:
+            alt = m_src.group(1).strip()
+            if '?' in alt and '?' not in chosen and alt.split('?')[0] == chosen.split('?')[0]:
+                chosen = alt
         low = chosen.lower()
         if any(x in low for x in ('icon', 'logo', 'avatar', '/cover/', '/ebook/', 'recommend', 'qr', '/assets/', 'bp.blogspot.com', 'comment')):
             continue
@@ -156,32 +168,45 @@ def main():
 
     for idx, ch in enumerate(range(START_CHAP, END_CHAP + 1), 1):
         url = chapter_url(ch)
-        html = fetch_html(url)
-        if not html:
-            print(f"[{idx}/{total_chapters}] Chap {ch}: LỖI TẢI TRANG HTML")
-            continue
+        exp = EXPECTED.get(ch, 0)
+        limit = max(1, int(exp * 0.6))
 
-        urls = [u for u in extract_chapter_images(html) if keep_chapter_image(u, ch)]
+        def fetch_one(u):
+            data = download_image_bytes(u, url)
+            if not data:
+                return None
+            ok, ext = is_valid_image(data)
+            if ok and not is_ad_banner(data):
+                return (data, ext, hashlib.sha256(data).hexdigest())
+            return None
+
+        urls, unique = [], []
+        for attempt in range(3):
+            html = fetch_html(url)
+            if not html:
+                time.sleep(4)
+                continue
+            urls = [u for u in extract_chapter_images(html) if keep_chapter_image(u, ch)]
+            if exp and len(urls) < limit:
+                # Trang bị trả thiếu (site làm chậm/giới hạn) -> thử lại
+                time.sleep(4)
+                continue
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                results = list(pool.map(fetch_one, urls))
+            # Lọc trùng nội dung trong chap (banner lặp, ảnh bìa lặp cuối chap)
+            seen_hashes = set()
+            unique = []
+            for r in results:
+                if r and r[2] not in seen_hashes:
+                    seen_hashes.add(r[2])
+                    unique.append((r[0], r[1]))
+            if not exp or len(unique) >= int(exp * 0.5):
+                break
+            time.sleep(4)
+
         if not urls:
             print(f"[{idx}/{total_chapters}] Chap {ch}: CẢNH BÁO không tìm thấy ảnh")
             continue
-
-        downloaded = []
-        for u in urls:
-            data = download_image_bytes(u, url)
-            if data:
-                ok, ext = is_valid_image(data)
-                if ok and not is_ad_banner(data):
-                    downloaded.append((data, ext, hashlib.sha256(data).hexdigest()))
-            time.sleep(0.06)
-
-        # Lọc trùng nội dung trong chap (banner quảng cáo lặp, ảnh bìa lặp cuối chap)
-        seen_hashes = set()
-        unique = []
-        for data, ext, h in downloaded:
-            if h not in seen_hashes:
-                seen_hashes.add(h)
-                unique.append((data, ext))
 
         saved = []
         for data, ext in unique:
@@ -190,6 +215,8 @@ def main():
             with open(os.path.join(OUTPUT_DIR, name), "wb") as f:
                 f.write(data)
             saved.append(name)
+        if exp and len(saved) < int(exp * 0.5):
+            print(f"[{idx}/{total_chapters}] Chap {ch}: THIẾU ({len(saved)}/{exp} ảnh)")
 
         catalog.append({"chapter": ch, "url": url, "found": len(urls), "saved": len(saved), "files": saved})
         if idx % 5 == 0 or idx == total_chapters:

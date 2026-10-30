@@ -13,7 +13,9 @@ async fn live_story_memory_reaches_next_batch_fallback_chapter_and_rewind() {
     let seen = observed.clone();
     let app=Router::new().route("/chat/completions",post(move|Json(body):Json<serde_json::Value>|{
         let seen=seen.clone();async move{
-            let model=body["model"].as_str().unwrap().to_string();let messages=body["messages"].to_string();let vision=model=="vision";
+            let model=body["model"].as_str().unwrap().to_string();let messages=body["messages"].to_string();
+            // Không còn trạm Writer riêng: fallback dùng cùng model Vision.
+            let vision=messages.contains("=== PHÂN TÍCH");
             let marker=if vision{"Frame "}else{"--- FRAME "};let tail=messages.split(marker).last().unwrap();let fid:usize=tail.chars().take_while(|c|c.is_ascii_digit()).collect::<String>().parse().unwrap();
             seen.lock().unwrap().push((model.clone(),fid,messages.clone()));
             let content=if vision {
@@ -45,16 +47,6 @@ async fn live_story_memory_reaches_next_batch_fallback_chapter_and_rewind() {
         provider_id: "mock".into(),
         model: "vision".into(),
     }];
-    cfg.narrator.tiers = vec![
-        NarrationTier {
-            provider_id: "mock".into(),
-            model: "broken".into(),
-        },
-        NarrationTier {
-            provider_id: "mock".into(),
-            model: "writer".into(),
-        },
-    ];
     let providers = vec![AiProvider {
         id: "mock".into(),
         name: "Mock".into(),
@@ -82,7 +74,7 @@ async fn live_story_memory_reaches_next_batch_fallback_chapter_and_rewind() {
     };
     let saved = Arc::new(Mutex::new(Vec::<FrameResult>::new()));
     let saved_callback = saved.clone();
-    let done = move |results: &[FrameResult]| {
+    let done = move |results: &[FrameResult], _tts_ready: bool| {
         saved_callback.lock().unwrap().extend_from_slice(results);
         Ok(())
     };
@@ -103,7 +95,7 @@ async fn live_story_memory_reaches_next_batch_fallback_chapter_and_rewind() {
         .unwrap();
     assert_eq!(results.len(), 2);
     assert_eq!(saved.lock().unwrap().len(), 2);
-    assert_eq!(results[1].writer_model, "writer");
+    assert_eq!(results[1].writer_model, "vision");
     assert!(results[1].memory_revision > 0);
     let snapshot = db
         .story_memory_snapshot(&story.id, Some("A"), None)
@@ -115,7 +107,7 @@ async fn live_story_memory_reaches_next_batch_fallback_chapter_and_rewind() {
     let messages = observed.lock().unwrap().clone();
     let second = messages
         .iter()
-        .find(|(m, i, _)| m == "writer" && *i == 1)
+        .find(|(_, i, text)| *i == 1 && text.contains("TRI THỨC CÓ NGUỒN"))
         .unwrap();
     assert!(second.2.contains("Không tự gọi người tóc đen"));
     assert!(second.2.contains("TRI THỨC CÓ NGUỒN"));

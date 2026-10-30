@@ -991,7 +991,7 @@ mod tests {
         settings.ai.narration_engine_v2.analyst.tiers = vec![crate::models::NarrationTier {
             provider_id: "g_custom".into(), model: "gpt-5.6-quick".into(),
         }];
-        settings.ai.narration_engine_v2.narrator.tiers.clear();
+        settings.ai.narration_engine_v2.qc.tiers.clear();
         let expected = serde_json::to_value(&settings.ai.narration_engine_v2).unwrap();
         SettingsManager::migrate_to_latest_defaults(&mut settings);
         assert_eq!(serde_json::to_value(&settings.ai.narration_engine_v2).unwrap(), expected);
@@ -1000,7 +1000,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_vision_writer_tiers_survive_reopening_settings() {
+    fn saved_vision_and_qc_tiers_survive_reopening_settings() {
         let dir = std::env::temp_dir().join(format!("mk-tier-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let manager = SettingsManager::new(&dir).unwrap();
@@ -1008,7 +1008,7 @@ mod tests {
         settings.ai.narration_engine_v2.analyst.tiers = vec![crate::models::NarrationTier {
             provider_id: "server_hub_cloud".into(), model: "qwen3-vl-4b".into(),
         }];
-        settings.ai.narration_engine_v2.narrator.tiers = vec![
+        settings.ai.narration_engine_v2.qc.tiers = vec![
             crate::models::NarrationTier { provider_id: "server_hub_cloud".into(), model: "gpt-5.6-quick".into() },
             crate::models::NarrationTier { provider_id: "server_hub_cloud".into(), model: "deepseek-flash".into() },
         ];

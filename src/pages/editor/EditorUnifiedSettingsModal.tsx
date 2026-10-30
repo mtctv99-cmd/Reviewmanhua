@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { X, Plus, Trash, ArrowUp, ArrowDown, Sparkle, VideoCamera, SpeakerHigh } from "@phosphor-icons/react";
 import { Button, Modal, Spinner, showToast } from "../../components/ui";
 import { fetchJson, getBackendUrl } from "../../api/client";
@@ -58,23 +58,18 @@ const RENDER_TABS: RenderTabSpec[] = [
   { id: "intro_outro", label: "Intro / Outro", description: "Ghép đoạn mở đầu và kết thúc kênh" },
 ];
 
-type V2Site = "analyst" | "narrator" | "qc";
+type V2Site = "analyst" | "qc";
 
 const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
   {
     key: "analyst",
-    label: "1. Phân tích ảnh (Analyst)",
-    sub: "Vision, OCR & bối cảnh (Yêu cầu model có Vision)",
-  },
-  {
-    key: "narrator",
-    label: "2. Viết dẫn chuyện (Narrator)",
-    sub: "Kịch bản recap truyện (Model Text / LLM)",
+    label: "1. Sinh lời kể + OCR (1 call)",
+    sub: "Model nhận ảnh đọc OCR và viết lời kể trong cùng một call (bắt buộc model nhận ảnh)",
   },
   {
     key: "qc",
-    label: "3. QC mỗi 10 frame",
-    sub: "Soát lỗi cuối, khuyến nghị model mạnh (Text)",
+    label: "2. QC mỗi 10 frame",
+    sub: "Soát lỗi cuối; frame fail được sinh lại đúng 1 frame",
   },
 ];
 
@@ -112,7 +107,8 @@ export function EditorUnifiedSettingsModal({
 
   // AI
   const formBusy = aiSettingsLoading || aiSettingsSaving;
-  const providers = aiSettings.providers || [];
+  // Giữ identity ổn định: mảng mới mỗi render sẽ làm effect tải model chạy lại.
+  const providers = useMemo(() => aiSettings.providers || [], [aiSettings.providers]);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState("");
   const [newUrl, setNewUrl] = useState("");
@@ -120,7 +116,6 @@ export function EditorUnifiedSettingsModal({
   const [addingLoading, setAddingLoading] = useState(false);
   const [providerModelsCache, setProviderModelsCache] = useState<Record<string, string[]>>({});
   const [providerModelsError, setProviderModelsError] = useState<Record<string, string>>({});
-  const [providerModelsLoading, setProviderModelsLoading] = useState<Record<string, boolean>>({});
   const [providerSubTab, setProviderSubTab] = useState<"ai_provider" | "tts_server">("ai_provider");
 
   function slugify(name: string, index: number): string {
@@ -195,11 +190,13 @@ export function EditorUnifiedSettingsModal({
   }
 
   const [loadingProviderId, setLoadingProviderId] = useState<string | null>(null);
+  // Ref thay cho providerModelsLoading trong deps: tránh effect chạy lại vô hạn.
+  const inFlightProviderIdsRef = useRef<Set<string>>(new Set());
 
   const handleFetchProviderModels = useCallback(async (provider: AiProvider) => {
-    if (!provider.base_url || providerModelsLoading[provider.id]) return;
+    if (!provider.base_url || inFlightProviderIdsRef.current.has(provider.id)) return;
+    inFlightProviderIdsRef.current.add(provider.id);
     setLoadingProviderId(provider.id);
-    setProviderModelsLoading((prev) => ({ ...prev, [provider.id]: true }));
     setProviderModelsError((prev) => {
       const next = { ...prev };
       delete next[provider.id];
@@ -233,19 +230,20 @@ export function EditorUnifiedSettingsModal({
         [provider.id]: err instanceof Error ? err.message : "Không tải được danh sách model.",
       }));
     } finally {
-      setProviderModelsLoading((prev) => ({ ...prev, [provider.id]: false }));
+      inFlightProviderIdsRef.current.delete(provider.id);
       setLoadingProviderId(null);
     }
-  }, [providerModelsLoading]);
+  }, []);
 
   useEffect(() => {
-    if (!open || providers.length === 0) return;
+    if (!open) return;
 
     providers.forEach((provider) => {
-      if (!provider.base_url || providerModelsLoading[provider.id]) return;
+      // Chỉ tải provider chưa có cache và chưa lỗi; ref chặn gọi trùng khi đang bay.
+      if (!provider.base_url || providerModelsCache[provider.id]?.length || providerModelsError[provider.id]) return;
       void handleFetchProviderModels(provider);
     });
-  }, [open, providers, providerModelsLoading, handleFetchProviderModels]);
+  }, [open, providers, providerModelsCache, providerModelsError, handleFetchProviderModels]);
 
   useEffect(() => {
     if (!open) {

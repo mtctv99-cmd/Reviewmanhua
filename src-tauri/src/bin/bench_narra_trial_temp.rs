@@ -37,7 +37,6 @@ async fn main() -> anyhow::Result<()> {
         ai.narration_engine_v2.batch_size = batch_size.clamp(1, 8);
     }
     let analyst_provider_id = std::env::var("NARRA_BENCH_ANALYST_PROVIDER").unwrap_or_else(|_| "server_hub_cloud".into());
-    let writer_provider_id = std::env::var("NARRA_BENCH_WRITER_PROVIDER").unwrap_or_else(|_| "server_hub_cloud".into());
     if let Ok(ep) = std::env::var("NARRA_BENCH_ENDPOINT") {
         if let Some(hub) = ai.providers.iter_mut().find(|provider| provider.id == analyst_provider_id) {
             hub.base_url = ep;
@@ -48,13 +47,9 @@ async fn main() -> anyhow::Result<()> {
         .map(|p| p.base_url.clone())
         .unwrap_or_default();
     let analyst_model = std::env::var("NARRA_BENCH_ANALYST_MODEL").unwrap_or_else(|_| "gemini-3.8-flash".into());
-    let writer_model = std::env::var("NARRA_BENCH_WRITER_MODEL").unwrap_or_else(|_| "deepseek-chat".into());
     let use_sessions = std::env::var("NARRA_BENCH_USE_SESSIONS").map_or(true, |s| s != "0");
     ai.narration_engine_v2.analyst.tiers = vec![mk_studio_lib::models::NarrationTier {
         provider_id: analyst_provider_id.clone(), model: analyst_model.clone(),
-    }];
-    ai.narration_engine_v2.narrator.tiers = vec![mk_studio_lib::models::NarrationTier {
-        provider_id: writer_provider_id.clone(), model: writer_model.clone(),
     }];
     let engine = TwoCallNarrationEngine::new(
         ai.api_key.clone(),
@@ -133,7 +128,7 @@ async fn main() -> anyhow::Result<()> {
         "input_frames": paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>(),
         "configured_batch_size": batch_size,
         "analyst_model_tier_1": ai.narration_engine_v2.analyst.tiers.first().map(|t| format!("{}/{}", t.provider_id, t.model)),
-        "writer_model_tier_1": ai.narration_engine_v2.narrator.tiers.first().map(|t| format!("{}/{}", t.provider_id, t.model)),
+        "writer_model_tier_1": ai.narration_engine_v2.analyst.tiers.first().map(|t| format!("{}/{}", t.provider_id, t.model)),
         "elapsed_sec": elapsed.as_secs_f64(),
         "analyst_sec": analyst_secs,
         "writer_sec": writer_secs,
@@ -148,7 +143,7 @@ async fn main() -> anyhow::Result<()> {
     let out_path = repo.join(format!(
         "test_output/benchmark_narra_{}_{}_{}_f{}_b{}_{}.json",
         if endpoint.starts_with("http://192.168.1.117") { "lan" } else { "cloud" },
-        analyst_model.replace('/', "_"), writer_model.replace('/', "_"), frames.len(), batch_size,
+        analyst_model.replace('/', "_"), analyst_model.replace('/', "_"), frames.len(), batch_size,
         if !use_sessions { "stateless" } else if vision_sessions { "session" } else { "writer-session" }
     ));
     std::fs::write(&out_path, serde_json::to_vec_pretty(&report)?)?;

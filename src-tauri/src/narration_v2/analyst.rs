@@ -36,7 +36,7 @@ Không dùng main/thanh niên/tóc đen làm ID chung cho nhiều người. Mỗ
 scene_brief: 2–3 câu tóm tắt diễn biến CẢ batch chỉ từ dữ kiện đã ghi (ai làm gì, thay đổi chính, kết quả thấy được); không thêm suy diễn, không dùng từ ngữ hoa mỹ. scene_cast: cách gọi an toàn cho từng người xuất hiện trong batch — tên chuẩn nếu chắc, nếu không thì nhãn tuổi/giới ("thanh niên", "cô gái", "ông lão", "bà lão", "kẻ đó"); cấm ID kỹ thuật, cấm chuỗi ngoại hình dài, cấm "gã".
 memory_updates là danh sách cập nhật Story Art trong cùng JSON gốc (ngoài frames và arc). Mỗi mục gồm kind, key, value, source_frame, source_quote, confidence. kind là fact, relation, glossary, goal, thread hoặc state. key ghi rõ chủ thể và thuộc tính, tránh main/thanh niên chung chung. value và source_quote phải CHÉP NGUYÊN các đoạn liên tục có thể kiểm chứng trong visual_event, OCR gốc hoặc translated_vi của chính source_frame. source_quote phải trực tiếp hỗ trợ value; không viết lại thành câu tổng kết. Một lời tự xưng chỉ chứng minh điều người đó nói, không tự xác nhận chân lý. Không có dữ kiện mới thì memory_updates=[].
 Cấp độ, số lượng, vị trí và trạng thái đang thay đổi phải dùng kind=state, key giữ ổn định theo tên nhân vật + thuộc tính; không ghi mỗi mốc thành fact bất biến. Text 呼/呼—— có thể là thở/phù, không tự coi là gió nếu hình ảnh không xác nhận; khi chưa rõ, chỉ ghi tiếng âm thanh và giữ người phát tiếng chưa xác định.
-Chỉ trả JSON với frames, arc và memory_updates."#;
+Chỉ trả JSON với frames (mỗi frame có thêm tts_script), arc và memory_updates."#;
 
 pub const ANALYST_POLICY: &str = r#"CHÍNH SÁCH GROUNDING BẮT BUỘC:
 - scene_transition chỉ là "", "scene_break", "time_skip". scene_break cần chứng cứ thay cảnh; time_skip cần chứng cứ thời gian trôi qua từ ảnh hoặc OCR, không tự suy luận từ hai frame kề nhau.
@@ -44,6 +44,28 @@ pub const ANALYST_POLICY: &str = r#"CHÍNH SÁCH GROUNDING BẮT BUỘC:
 - source_quote và value trong memory_updates phải trích trực tiếp từ visual_event, OCR gốc hoặc translated_vi cùng source_frame. Lời nhân vật tự nhận là lời tự nhận, không được tự nâng thành sự thật khách quan.
 - Nếu frame chỉ có chữ truyện mà không quan sát được hành động: visual_event để rỗng, vẫn trả đầy đủ OCR theo thứ tự; không chép OCR thành một visual_event giả. Một frame như vậy hợp lệ nếu có OCR bắt buộc.
 - Mỗi lần OCR xuất hiện là một phần tử riêng, kể cả hai bong bóng có text giống nhau. Phân loại dialogue, inner_thought, narration, system, sound_effect và irrelevant đúng nguồn."#;
+
+/// Call gộp: Analyst vừa đọc ảnh/OCR vừa viết lời kể trong cùng JSON.
+pub const SINGLE_CALL_NARRATION_RULES: &str = r#"=== VIẾT LỜI KỂ TRONG CÙNG JSON (BẮT BUỘC) ===
+Mỗi frame thêm trường "tts_script". Quy tắc:
+1. Mỗi frame trả lời đủ: ai đang LÀM GÌ, NÓI GÌ, NGHĨ GÌ (nếu ảnh có); không bỏ sự kiện hình ảnh.
+2. Mọi câu dialogue/inner_thought phải xuất hiện NGUYÊN VĂN trong ngoặc kép, khớp 100% translated_vi của chính frame. Không đổi một chữ, không gộp hai lượt của hai người, không chuyển thành kể gián tiếp.
+3. Nêu người nói tự nhiên trong câu: "Mạc Huy Anh nói:", "hắn thầm nghĩ:", "ông lão quát:". Không dùng nhãn khô "Tên:" đứng một mình. Nếu câu trước đã nêu đúng người thì bỏ nhãn.
+4. Không gọi người bằng ngoại hình: cấm "kẻ có râu", "người búi tóc", "kẻ bịt mặt", "người đội nón", "tóc bạc", "áo xanh". Chỉ dùng tên trong Bible hoặc nhãn chung: thanh niên, cô gái, ông lão, ông già, ông ta, bà lão, tên đó, hắn, main, kẻ đó, người đối diện.
+5. Không bịa hành động, suy nghĩ, địa điểm, quan hệ ngoài ảnh + Story Art. Không dùng "cận cảnh", "góc máy", "khung hình".
+6. Câu hoàn chỉnh cho TTS; 1-4 câu/frame, không quá 4 lượt thoại. Không markdown, không mã kỹ thuật (char_, entity_, unknown_*), không emoji.
+7. Chỉ trả JSON một object; trong mỗi frame có cả evidence cũ và "tts_script". Không thêm lời ngoài JSON.
+8. Khi một người nói liền nhiều mảnh quote do bong bóng bị cắt, chỉ nêu người nói một lần ở mảnh đầu; các mảnh đặt sát nhau, không lặp "Tên nói:".
+9. Giữ nguyên dấu câu cuối trong quote như bản dịch OCR; không thêm dấu chấm vào trong quote, không tách câu làm gãy quote.
+10. OCR type=dialogue phải dùng động từ nói/hỏi/đáp/quát/hô; không đổi thành "thầm nghĩ/thầm than". Chỉ dùng dấu hiệu nội tâm khi type=inner_thought.
+11. Cảnh đám đông: quote nói về một nhân vật ở ngôi thứ ba ("hắn", "ma đầu", "tên này") thì người nói KHÔNG phải nhân vật đó; dùng nhãn đám đông (đám tu sĩ, các tu sĩ) hoặc unknown_speaker, không gán tên người bị nhắc.
+12. Bảng danh xưng dạng "Tên - Chức danh/Môn phái" (OCR narration/system) là Story Art: phải kể lại trong frame, không bỏ im lặng.
+13. Nếu frame có OCR kind=narration (hộp dẫn truyện của tác giả): `tts_script` phải kể lại ĐẦY ĐỦ mọi dòng narration theo đúng thứ tự, sát nguyên ý, chỉ thêm tối đa một mệnh đề dẫn cảnh ngắn. Không thay narration bằng mô tả hình ảnh chung ("hình ảnh minh họa...", "khung cảnh..."), không bỏ dòng narration thứ hai trở đi. Nếu frame chỉ có narration + system thì chỉ kể narration, không thêm ngoại hình."#;
+
+/// Luật kể đứng ĐẦU system prompt, trước hướng dẫn Analyst, để model không bỏ qua.
+pub fn system_prompt() -> String {
+    format!("{SINGLE_CALL_NARRATION_RULES}\n{ANALYST_SYSTEM_PROMPT}\n{ANALYST_POLICY}")
+}
 
 const VALID_OCR_KINDS: &[&str] = &[
     "dialogue",
@@ -136,7 +158,13 @@ impl SceneAnalyst {
         anyhow::ensure!(!vision_targets.is_empty(), "Các tier Vision đã chọn đều là model chỉ nhận text. Hãy chọn model hỗ trợ ảnh trong thiết lập Vision.");
 
         let messages = self.build_messages(frames, pack).await?;
-        let dynamic_max_tokens = (frames.len() * 1200).max(6000).min(16000) as u32;
+        // ~1.5k token/frame đủ cho visual_event + OCR + tts_script. Budget cũ 2.5k/frame
+        // làm provider sinh quá lâu và tự timeout upstream trước khi kịp chia frame.
+        let dynamic_max_tokens = (frames.len() * 1500).max(6000).min(16000) as u32;
+        // Router chia đôi budget cho session + stateless recovery (router.rs:437-439):
+        // cap 120s cho mỗi bên 60s, đủ cho cold ~41s; cap 90s sẽ bóp session còn 45s.
+        // Vẫn chặn mỗi tầng ở 120s thay vì 180s để batch lỗi sớm rơi về chia từng frame.
+        let request_timeout = self.timeout.min(Duration::from_secs(120));
         let batch_len = frames.len();
 
         let (raw_text, tier) = chat_complete_tiered_with_validator(
@@ -146,7 +174,7 @@ impl SceneAnalyst {
             Duration::from_secs(super::router::DEFAULT_TIER_COOLDOWN_SECS),
             &messages,
             Some(session_id),
-            self.timeout.as_secs(),
+            request_timeout.as_secs(),
             Some(dynamic_max_tokens),
             |raw| {
                 let Some(data) = parse_json_object(raw) else {
@@ -176,6 +204,34 @@ impl SceneAnalyst {
                             return Err(anyhow!("Thiếu phân tích cho frame_index {}", f.index));
                         }
                     }
+                    let has_scripts = arr.iter().any(|item| {
+                        item.get("tts_script")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|s| !s.trim().is_empty())
+                    });
+                    if has_scripts {
+                        // Giữ frame hợp lệ thay vì reject cả batch: 1 frame thiếu script
+                        // hoặc lộ ID kỹ thuật sẽ rỗng và được fallback/QC cứu riêng.
+                        for f in frames {
+                            let raw_frame = arr.iter().find(|item| {
+                                item.get("frame_index").and_then(|v| v.as_u64()).map(|v| v as usize)
+                                    == Some(f.index)
+                            });
+                            let script = raw_frame
+                                .and_then(|item| item.get("tts_script"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim();
+                            if script.is_empty() {
+                                warn!("v2.analyst.missing_script frame={} batch_kept", f.index);
+                            } else if ["char_", "entity_", "unknown_speaker", "unknown_"]
+                                .iter()
+                                .any(|prefix| script.contains(prefix))
+                            {
+                                warn!("v2.analyst.script_has_id frame={} batch_kept", f.index);
+                            }
+                        }
+                    }
                 } else {
                     return Err(anyhow!("Thiếu trường 'frames' trong JSON"));
                 }
@@ -188,7 +244,9 @@ impl SceneAnalyst {
 
         info!("v2.analyst.completed batch={} tier={}", frames.len(), tier);
 
-        Ok(self.parse_response(&raw_text, frames))
+        let mut output = self.parse_response(&raw_text, frames);
+        output.source_tier = tier;
+        Ok(output)
     }
 
     async fn build_messages(&self, frames: &[FrameRef], pack: &ContextPack) -> Result<Vec<ChatMessage>> {
@@ -199,12 +257,18 @@ impl SceneAnalyst {
             frames.len(),
             indices.join(", ")
         );
+        if pack.max_script_chars > 0 {
+            user_text.push_str(&format!(
+                "\n=== GIỚI HẠN LỜI KỂ ===\nPhần lời kể thêm (ngoài thoại OCR bắt buộc) tối đa {} ký tự/frame; vượt sẽ bị cắt và mất câu.\n",
+                pack.max_script_chars
+            ));
+        }
         user_text.push_str(&format!("\n=== STORY ART ĐANG HOẠT ĐỘNG ===\n{}\n", pack.live_memory));
         user_text.push_str("\nCập nhật bộ nhớ trong JSON memory_updates: [{kind: fact|relation|glossary|goal|thread|state, key, value, source_frame, source_quote, confidence}]. source_quote phải chép từ OCR/visual_event của frame đang đọc. Không coi suy diễn là fact. Nhân vật dùng ID bền vững trong Story Art; người chưa biết tên giữ ID, không đoán tên hay main. Chỉ đề xuất điều mới có bằng chứng; không cần lặp mọi dữ kiện.\n");
 
         let story_summary = pack.render_story_summary();
         if !story_summary.is_empty() {
-            user_text.push_str(&format!("\n=== TÓM TẮT CỐT TRUYỆN CHÍNH ===\n{story_summary}\n"));
+            user_text.push_str(&format!("\n=== TÓM TẮT CỐT TRUYỆN CHÍNH ===\n{}\n", super::context_pack::cap_text_marked(&story_summary, 4000)));
         }
 
         let tone_style = pack.render_tone_style();
@@ -214,7 +278,7 @@ impl SceneAnalyst {
 
         let world = pack.render_world_notes();
         if !world.is_empty() {
-            user_text.push_str(&format!("\n=== THẾ GIỚI QUAN ===\n{}\n", super::context_pack::cap_text(&world, 800)));
+            user_text.push_str(&format!("\n=== THẾ GIỚI QUAN ===\n{}\n", super::context_pack::cap_text_marked(&world, 800)));
         }
 
         let lore = pack.render_lore();
@@ -222,14 +286,14 @@ impl SceneAnalyst {
             user_text.push_str(&format!("\n=== LORE BỔ SUNG ===\n{lore}\n"));
         }
 
-        user_text.push_str(&format!("\n=== CHARACTER BIBLE (BỘ TRUYỆN NÀY) ===\n{}\n", pack.render_bible()));
+        user_text.push_str(&format!("\n=== CHARACTER BIBLE (BỘ TRUYỆN NÀY) ===\n{}\n", super::context_pack::cap_text_marked(&pack.render_bible(), 6000)));
 
         let aliases_text = pack.render_name_aliases();
         if !aliases_text.is_empty() {
             user_text.push_str(&format!("\n=== BẢNG CHUYỂN NGỮ TÊN RIÊNG & ĐỊA DANH (BẮT BUỘC ÁP DỤNG TRONG OCR TRANSLATED_VI VÀ VISUAL_EVENT) ===\nMọi tên tiếng Anh/Hàn/Romaja hoặc biến thể bên trái BẮT BUỘC phải đổi sang tên Hán Việt bên phải; tuyệt đối không để nguyên Romaja:\n{}\n", aliases_text));
         }
 
-        let summary = pack.render_summary_tail(1200);
+        let summary = pack.render_summary_tail_marked(1200);
         if !summary.is_empty() {
             user_text.push_str(&format!("\n=== DIỄN BIẾN TRƯỚC ĐÓ (ROLLING SUMMARY) ===\n{summary}\n"));
         }
@@ -243,10 +307,33 @@ impl SceneAnalyst {
             user_text.push_str(&format!("\n=== DIỄN BIẾN VISUAL CÁC FRAME TRƯỚC ===\n{history}\n"));
         }
 
+        let prev_brief = pack.previous_scene_brief.trim();
+        if !prev_brief.is_empty() || !pack.previous_scene_cast.is_empty() {
+            user_text.push_str("\n=== TÓM TẮT BATCH TRƯỚC (chỉ để nối mạch; không phải bằng chứng cho ảnh hiện tại) ===\n");
+            if !prev_brief.is_empty() {
+                user_text.push_str(&format!("{prev_brief}\n"));
+            }
+            if !pack.previous_scene_cast.is_empty() {
+                user_text.push_str(&format!("Cách gọi an toàn: {}\n", pack.previous_scene_cast.join(", ")));
+            }
+        }
+        let last_location = pack.last_location.trim();
+        let last_emotion = pack.last_emotion.trim();
+        if !last_location.is_empty() || !last_emotion.is_empty() {
+            user_text.push_str("\n=== BỐI CẢNH GẦN NHẤT ===\n");
+            if !last_location.is_empty() {
+                user_text.push_str(&format!("Địa điểm: {last_location}\n"));
+            }
+            if !last_emotion.is_empty() {
+                user_text.push_str(&format!("Cảm xúc: {last_emotion}\n"));
+            }
+        }
+
         user_text.push_str("\n=== DANH SÁCH ẢNH GỬI KÈM (theo thứ tự) ===\n");
         for (i, f) in frames.iter().enumerate() {
             user_text.push_str(&format!("  • Ảnh {}: Frame {}\n", i + 1, f.index));
         }
+        user_text.push('\n');
 
         let image_paths: Vec<String> = frames.iter().map(|f| f.image_path.clone()).collect();
         let images: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
@@ -261,7 +348,7 @@ impl SceneAnalyst {
         anyhow::ensure!(images.len() == frames.len(),
             "Vision chỉ đọc được {}/{} ảnh nguồn; dừng để tránh ghép sai thứ tự ảnh", images.len(), frames.len());
         Ok(vec![
-            ChatMessage::system(format!("{}\n{}", ANALYST_SYSTEM_PROMPT, ANALYST_POLICY)),
+            ChatMessage::system(system_prompt()),
             ChatMessage::user_multimodal(user_text, images),
         ])
     }
@@ -280,6 +367,8 @@ impl SceneAnalyst {
                 memory_proposals: Vec::new(),
                 scene_brief: String::new(),
                 scene_cast: Vec::new(),
+                scripts: Default::default(),
+                source_tier: String::new(),
             };
         };
 
@@ -317,8 +406,18 @@ impl SceneAnalyst {
             arc.to_guidance_lines().len()
         );
 
-        let memory_proposals = data.get("memory_updates").and_then(|v|serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-        let scene_brief = super::context_pack::cap_text(
+        // Một item hỏng không được xóa toàn bộ cập nhật Story Art của batch.
+    let memory_proposals = data
+        .get("memory_updates")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+        let scene_brief = super::context_pack::cap_text_marked(
             &scrub_foreign_script(data.get("scene_brief").and_then(|v| v.as_str()).unwrap_or("")),
             600,
         );
@@ -334,13 +433,44 @@ impl SceneAnalyst {
                         && !s.contains('_')
                         && !s.chars().any(|c| c.is_ascii_digit())
                         && !s.eq_ignore_ascii_case("gã")
+                        && (!super::speaker_lock::is_identity_label(s)
+                            || super::speaker_lock::is_generic_handle(s))
                         && s.chars().count() <= 32)
                     .take(8)
                     .map(str::to_string)
                     .collect()
             })
             .unwrap_or_default();
-        AnalystOutput { frames: parsed, arc, memory_proposals, scene_brief, scene_cast }
+        let scripts = data
+            .get("frames")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .enumerate()
+                    .filter_map(|(pos, item)| {
+                        let index = item
+                            .get("frame_index")
+                            .and_then(|v| v.as_u64())
+                            .map(|v| v as usize)
+                            .or_else(|| frames.get(pos).map(|f| f.index))?;
+                        let text = item
+                            .get("tts_script")
+                            .or_else(|| item.get("script"))
+                            .or_else(|| item.get("narration"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        // ID kỹ thuật không được đi vào TTS; bỏ script này để
+                        // fallback/QC dựng lại từ evidence.
+                        let has_id = ["char_", "entity_", "unknown_speaker", "unknown_"]
+                            .iter()
+                            .any(|prefix| text.contains(prefix));
+                        (!text.is_empty() && !has_id).then(|| (index, text.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        AnalystOutput { frames: parsed, arc, memory_proposals, scene_brief, scene_cast, scripts, source_tier: String::new() }
     }
 }
 
@@ -437,6 +567,9 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
                 (text, translated_vi)
             };
 
+            let text = super::types::normalize_ellipsis(&text);
+            let translated_vi = super::types::normalize_ellipsis(&translated_vi);
+
             if text.is_empty() && translated_vi.is_empty() {
                 continue;
             }
@@ -487,8 +620,15 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
         appearance: c.get("appearance").and_then(|v| v.as_str()).unwrap_or_default().trim().to_string(),
     }).collect()).unwrap_or_default();
     let characters_visible = characters.iter().filter_map(|c| {
-        if c.confidence >= 0.85 && !c.name.is_empty() { Some(c.name.clone()) }
-        else if !c.appearance.is_empty() { Some(c.appearance.clone()) } else { None }
+        if c.confidence >= 0.85 && !c.name.is_empty()
+            && (!super::speaker_lock::is_identity_label(&c.name)
+                || super::speaker_lock::is_generic_handle(&c.name)) {
+            Some(c.name.clone())
+        } else if !c.appearance.is_empty() {
+            Some("người trong cảnh".to_string())
+        } else {
+            None
+        }
     }).collect::<Vec<_>>();
     for ocr in &mut ocr_typed {
         let key = identity_key(&ocr.speaker_id);
@@ -496,11 +636,32 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
             ocr.speaker_id = "unknown_speaker".to_string();
             continue;
         }
-        if let Some(character) = characters.iter().find(|c| {
-            (!c.id.is_empty() && identity_key(&c.id) == key)
-                || (!c.name.is_empty() && identity_key(&c.name) == key)
-        }) {
-            ocr.speaker_id = if character.confidence >= 0.85 && !character.name.is_empty() {
+        // Khớp id trước (id là duy nhất), rồi mới tới name. Một tên dùng cho nhiều
+        // người thì giữ nguyên speaker_id thô để Speaker Lock phân xử bằng id.
+        let by_id = characters
+            .iter()
+            .find(|c| !c.id.is_empty() && identity_key(&c.id) == key);
+        let name_matches: Vec<&super::types::FrameCharacter> = characters
+            .iter()
+            .filter(|c| !c.name.is_empty() && identity_key(&c.name) == key)
+            .collect();
+        let character = match by_id {
+            Some(c) => {
+                let same_name = characters
+                    .iter()
+                    .filter(|other| !other.name.is_empty() && identity_key(&other.name) == identity_key(&c.name))
+                    .count();
+                (same_name <= 1).then_some(c)
+            }
+            None if name_matches.len() == 1 => Some(name_matches[0]),
+            None => None,
+        };
+        if let Some(character) = character {
+            ocr.speaker_id = if character.confidence >= 0.85
+                && !character.name.is_empty()
+                && (!super::speaker_lock::is_identity_label(&character.name)
+                    || super::speaker_lock::is_generic_handle(&character.name))
+            {
                 character.name.clone()
             } else {
                 "unknown_speaker".to_string()
@@ -555,6 +716,41 @@ fn normalize_transition(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::narration_v2::ai_call::{ContentPart, MessageContent};
+    use crate::narration_v2::context_pack::ContextPack;
+
+    #[tokio::test]
+    async fn narration_rules_come_first_in_system_prompt() {
+        let prompt = system_prompt();
+        assert!(prompt.starts_with("=== VIẾT LỜI KỂ"), "{prompt}");
+        assert!(prompt.contains("không lặp \"Tên nói:\""), "{prompt}");
+
+        let dir = std::env::temp_dir().join(format!("mk_narra_prompt_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("one.png");
+        image::RgbImage::new(1, 1).save(&path).unwrap();
+        let analyst = SceneAnalyst::new(Client::new(), 5);
+        let frames = [FrameRef { index: 0, image_path: path.to_string_lossy().into_owned() }];
+        let messages = analyst.build_messages(&frames, &ContextPack::default()).await.unwrap();
+        match &messages[0].content {
+            MessageContent::Text(text) => assert!(text.starts_with("=== VIẾT LỜI KỂ"), "{text}"),
+            _ => panic!("system message must be text"),
+        }
+        match &messages[1].content {
+            MessageContent::Parts(parts) => {
+                let text = parts
+                    .iter()
+                    .find_map(|part| match part {
+                        ContentPart::Text(text) => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(!text.contains("=== VIẾT LỜI KỂ"), "{text}");
+                assert!(!text.contains("không lặp \"Tên nói:\""), "{text}");
+            }
+            _ => panic!("user message must be multimodal"),
+        }
+    }
 
     #[test]
     fn preserves_identity_and_rejects_uncertain_speaker_mapping() {
@@ -564,7 +760,7 @@ mod tests {
             "ocr":[{"text":"Thu hồi!","type":"dialogue","speaker_id":"char_001"},
                 {"text":"Tôi đi trước!","type":"dialogue","speaker_id":"char_002"}]})), 75);
         assert_eq!(frame.characters.len(), 2);
-        assert_eq!(frame.characters_visible, vec!["Lâm Mặc Ngữ", "tóc vàng"]);
+        assert_eq!(frame.characters_visible, vec!["Lâm Mặc Ngữ", "người trong cảnh"]);
         assert_eq!(frame.ocr_typed[0].speaker_id, "Lâm Mặc Ngữ");
         assert_eq!(frame.ocr_typed[1].speaker_id, "unknown_speaker");
     }
@@ -621,6 +817,66 @@ mod tests {
     }
 
     #[test]
+    fn parses_tts_script_from_combined_response() {
+        let analyst = SceneAnalyst::new(Client::new(), 10);
+        let frames = [FrameRef { index: 7, image_path: "frame.jpg".into() }];
+        let raw = serde_json::json!({
+            "frames": [{
+                "frame_index": 7,
+                "visual_event": "Sở Hưu rút kiếm.",
+                "tts_script": "Sở Hưu rút kiếm: \"Đến đây!\""
+            }]
+        })
+        .to_string();
+        let out = analyst.parse_response(&raw, &frames);
+        assert_eq!(out.scripts.get(&7).map(String::as_str), Some("Sở Hưu rút kiếm: \"Đến đây!\""));
+    }
+
+    #[test]
+    fn partial_or_leaky_scripts_do_not_reject_whole_batch() {
+        let analyst = SceneAnalyst::new(Client::new(), 10);
+        let frames = [
+            FrameRef { index: 1, image_path: "a.jpg".into() },
+            FrameRef { index: 2, image_path: "b.jpg".into() },
+        ];
+        let raw = serde_json::json!({
+            "frames": [
+                {"frame_index": 1, "visual_event": "Hắn bước vào.", "tts_script": "Hắn bước vào sân."},
+                {"frame_index": 2, "visual_event": "Cô gái quay lại."}
+            ]
+        })
+        .to_string();
+        let out = analyst.parse_response(&raw, &frames);
+        assert_eq!(out.frames.len(), 2);
+        assert_eq!(out.scripts.get(&1).map(String::as_str), Some("Hắn bước vào sân."));
+        assert!(!out.scripts.contains_key(&2));
+
+        let leaky = serde_json::json!({
+            "frames": [{"frame_index": 1, "visual_event": "Hắn bước vào.", "tts_script": "char_01 bước vào."}]
+        })
+        .to_string();
+        let out = analyst.parse_response(&leaky, &frames[..1]);
+        assert!(out.scripts.is_empty());
+    }
+
+    #[test]
+    fn duplicate_character_names_keep_raw_speaker_id() {
+        let frame = coerce_frame(Some(&serde_json::json!({
+            "visual_event": "Hai người đứng đối diện",
+            "characters": [
+                {"id": "char_01", "name": "Trần Bình", "confidence": 0.95},
+                {"id": "char_02", "name": "Trần Bình", "confidence": 0.95}
+            ],
+            "ocr": [
+                {"text": "Đi!", "type": "dialogue", "speaker_id": "char_02"},
+                {"text": "Chờ!", "type": "dialogue", "speaker_id": "Trần Bình"}
+            ]
+        })), 1);
+        assert_eq!(frame.ocr_typed[0].speaker_id, "char_02");
+        assert_eq!(frame.ocr_typed[1].speaker_id, "Trần Bình");
+    }
+
+    #[test]
     fn blank_speaker_id_becomes_unknown_and_low_confidence_is_not_named() {
         let frame = coerce_frame(Some(&serde_json::json!({
             "visual_event": "Hai người đứng đối diện",
@@ -632,6 +888,22 @@ mod tests {
         })), 4);
         assert_eq!(frame.ocr_typed[0].speaker_id, "unknown_speaker");
         assert_eq!(frame.ocr_typed[1].speaker_id, "unknown_speaker");
+    }
+
+    #[test]
+    fn unknown_character_speaker_id_is_kept_for_speaker_lock() {
+        use super::super::speaker_lock::CastLedger;
+        let mut frame = coerce_frame(Some(&serde_json::json!({
+            "visual_event": "Ngải gia chủ đứng giữa sảnh",
+            "characters": [{"id": "char_9", "name": "Người áo xám", "confidence": 0.9}],
+            "ocr": [{"text": "Đi!", "type": "dialogue", "speaker_id": "Ngải gia chủ"}]
+        })), 1);
+        assert_eq!(frame.ocr_typed[0].speaker_id, "Ngải gia chủ");
+        let mut ledger = CastLedger::new();
+        ledger.seed_cast(&[("Ngải gia chủ".into(), vec![])]);
+        let mut facts = vec![frame];
+        ledger.resolve_batch(&mut facts, &|s| s.to_string(), true);
+        assert_eq!(facts[0].speaker_meta[0].status, "confirmed");
     }
 
     #[test]

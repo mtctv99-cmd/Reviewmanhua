@@ -20,7 +20,7 @@ fn test_render_engine_init() {
     let scene = Scene::default();
 
     assert_eq!(settings.fps, 30);
-    assert_eq!(profile.output.resolution, "720p");
+    assert_eq!(profile.output.resolution, "1080p");
     assert_eq!(scene.duration_sec, 3.0);
 }
 

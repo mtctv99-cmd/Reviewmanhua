@@ -180,10 +180,8 @@ export type NarrationTierV2 = {
 export type NarrationEngineV2Settings = {
   batch_size: number;
   analyst_timeout_secs: number;
-  narrator_timeout_secs: number;
   max_script_chars: number;
   analyst: { tiers: NarrationTierV2[] };
-  narrator: { tiers: NarrationTierV2[] };
   qc: { tiers: NarrationTierV2[] };
 };
 

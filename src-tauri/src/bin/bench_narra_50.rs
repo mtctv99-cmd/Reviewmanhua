@@ -44,7 +44,6 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "http://192.168.1.117:18080/v1".to_string());
     hub.unwrap().base_url = endpoint.clone();
     let analyst_model = std::env::var("NARRA_BENCH_ANALYST_MODEL").unwrap_or_else(|_| "gemini-3.8-flash".into());
-    let writer_model = std::env::var("NARRA_BENCH_WRITER_MODEL").unwrap_or_else(|_| "gemini-3.8-flash".into());
     let analyst_provider = std::env::var("NARRA_BENCH_ANALYST_PROVIDER").unwrap_or_else(|_| "server_hub_cloud".into());
     anyhow::ensure!(ai.providers.iter().any(|p| p.id == analyst_provider && p.enabled), "Analyst provider is missing or disabled");
     let use_sessions = std::env::var("NARRA_BENCH_USE_SESSIONS").is_ok_and(|s| s == "1");
@@ -63,27 +62,6 @@ async fn main() -> anyhow::Result<()> {
             .collect::<Vec<_>>();
         if !tiers.is_empty() { ai.narration_engine_v2.analyst.tiers = tiers; }
     }
-    ai.narration_engine_v2.narrator.tiers = vec![mk_studio_lib::models::NarrationTier {
-        provider_id: "server_hub_cloud".to_string(), model: writer_model.clone(),
-    }];
-    if let Ok(model) = std::env::var("NARRA_BENCH_WRITER_FALLBACK_MODEL") {
-        ai.narration_engine_v2.narrator.tiers.push(mk_studio_lib::models::NarrationTier {
-            provider_id: "server_hub_cloud".into(), model,
-        });
-    }
-    // Danh sách writer model dự phòng "a,b,c" — giữ đủ tier như bản production.
-    if let Ok(list) = std::env::var("NARRA_BENCH_WRITER_MODELS") {
-        let tiers = list
-            .split(',')
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(|m| mk_studio_lib::models::NarrationTier {
-                provider_id: "server_hub_cloud".to_string(),
-                model: m.to_string(),
-            })
-            .collect::<Vec<_>>();
-        if !tiers.is_empty() { ai.narration_engine_v2.narrator.tiers = tiers; }
-    }
     if let Ok(list) = std::env::var("NARRA_BENCH_QC_MODELS") {
         let tiers = list
             .split(',')
@@ -96,6 +74,29 @@ async fn main() -> anyhow::Result<()> {
             .collect::<Vec<_>>();
         if !tiers.is_empty() { ai.narration_engine_v2.qc.tiers = tiers; }
     }
+    let benchmark_story_id = std::env::var("NARRA_BENCH_SESSION_ID").unwrap_or_else(|_| format!(
+        "benchmark-50-{}",
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    ));
+    let source_story_id = std::env::var("NARRA_BENCH_STORY_ID").ok();
+    // Production parity: dùng đúng story store (run/fingerprint/session/journal như app).
+    let story_store = std::env::var("NARRA_BENCH_STORY_STORE").is_ok_and(|s| s == "1");
+    anyhow::ensure!(!story_store || source_story_id.is_some(), "NARRA_BENCH_STORY_STORE=1 cần NARRA_BENCH_STORY_ID");
+    // Ghi run/journal vào story store: bắt buộc DB copy, không đụng DB production.
+    anyhow::ensure!(
+        !story_store || std::env::var_os("NARRA_BENCH_STORY_DB").is_some(),
+        "NARRA_BENCH_STORY_STORE=1 cần NARRA_BENCH_STORY_DB trỏ bản copy của story_context.db"
+    );
+    let story_project_id = std::env::var("NARRA_BENCH_PROJECT_ID").unwrap_or_else(|_| benchmark_story_id.clone());
+    let story_db = if source_story_id.is_some() || story_store {
+        let path = match std::env::var_os("NARRA_BENCH_STORY_DB") {
+            Some(path) => PathBuf::from(path),
+            None => PathBuf::from(std::env::var("APPDATA")?).join("mk-studio-v2/story_context.db"),
+        };
+        Some(std::sync::Arc::new(StoryDb::new(&path)?))
+    } else {
+        None
+    };
     let engine = TwoCallNarrationEngine::new(
         ai.api_key.clone(),
         ai.base_url.clone(),
@@ -107,7 +108,18 @@ async fn main() -> anyhow::Result<()> {
     let engine = if use_sessions { if vision_sessions { engine.with_vision_sessions() } else { engine } } else { engine.without_sessions() };
     let speaker_lock = std::env::var("NARRA_BENCH_SPEAKER_LOCK").is_ok_and(|s| s == "1");
     let engine = if speaker_lock { engine.with_speaker_lock() } else { engine };
+    let engine = match (story_store, story_db.clone(), source_story_id.as_deref()) {
+        (true, Some(db), Some(sid)) => engine.with_story_store(Some(db), Some(sid), &story_project_id),
+        _ => engine,
+    };
     let batch_size = ai.narration_engine_v2.batch_size;
+    // Bench không có project/chapter: gán scene giả để result.scene_id không rỗng.
+    let bench_identity: std::collections::BTreeMap<usize, (String, String, usize)> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, _)| (i, (benchmark_story_id.clone(), format!("bench_scene_{}", i / batch_size.max(1)), 0)))
+        .collect();
+    let engine = engine.with_source_identity(bench_identity);
     let frames = paths
         .iter()
         .enumerate()
@@ -124,18 +136,12 @@ async fn main() -> anyhow::Result<()> {
         starts.push((step.to_string(), first, last, now));
     };
     let started = Instant::now();
-    let benchmark_story_id = std::env::var("NARRA_BENCH_SESSION_ID").unwrap_or_else(|_| format!(
-        "benchmark-50-{}",
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
-    ));
     let tier_fallbacks = Mutex::new(Vec::new());
     let on_fallback = |from: &str, to: &str, reason: &str| {
         tier_fallbacks.lock().unwrap().push(json!({"from":from,"to":to,"reason":reason}));
     };
-    let source_story_id = std::env::var("NARRA_BENCH_STORY_ID").ok();
     let mut context = StoryPromptContext::default();
-    if let Some(sid) = source_story_id.as_deref() {
-        let db = StoryDb::new(&PathBuf::from(std::env::var("APPDATA")?).join("mk-studio-v2/story_context.db"))?;
+    if let (Some(sid), Some(db)) = (source_story_id.as_deref(), story_db.as_deref()) {
         let profile = db.get_story_profile(sid)?;
         context.story_summary = profile.summary;
         context.tone = profile.tone;
@@ -179,6 +185,8 @@ async fn main() -> anyhow::Result<()> {
         "timestamp_unix": chrono_free_utc(),
         "story_id": benchmark_story_id,
         "source_story_id": source_story_id,
+        "story_store": story_store,
+        "project_id": story_project_id,
         "input_dir": input_dir,
         "endpoint": endpoint,
         "use_sessions": use_sessions,
@@ -187,8 +195,8 @@ async fn main() -> anyhow::Result<()> {
         "input_frames": paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>(),
         "configured_batch_size": batch_size,
         "analyst_model_tier_1": ai.narration_engine_v2.analyst.tiers.first().map(|t| format!("{}/{}", t.provider_id, t.model)),
-        "writer_model_tier_1": ai.narration_engine_v2.narrator.tiers.first().map(|t| format!("{}/{}", t.provider_id, t.model)),
-        "writer_tiers": ai.narration_engine_v2.narrator.tiers,
+        "writer_model_tier_1": ai.narration_engine_v2.analyst.tiers.first().map(|t| format!("{}/{}", t.provider_id, t.model)),
+        "writer_tiers": ai.narration_engine_v2.analyst.tiers,
         "tier_fallbacks": tier_fallbacks.into_inner().unwrap(),
         "elapsed_sec": elapsed.as_secs_f64(),
         "stage_start_count": calls.len(),
@@ -205,7 +213,7 @@ async fn main() -> anyhow::Result<()> {
     let out_path = repo.join(format!(
         "test_output/benchmark_narra_{}_{}_{}_f{}_b{}_{}.json",
         if endpoint.starts_with("http://192.168.1.117") { "lan" } else { "cloud" },
-        analyst_model.replace('/', "_"), writer_model.replace('/', "_"), frames.len(), batch_size,
+        analyst_model.replace('/', "_"), analyst_model.replace('/', "_"), frames.len(), batch_size,
         if !use_sessions { "stateless" } else if vision_sessions { "session" } else { "writer-session" }
     ));
     std::fs::write(&out_path, serde_json::to_vec_pretty(&report)?)?;

@@ -25,7 +25,7 @@ pub fn format_character_bible(chars: &[CharacterMemory]) -> String {
             entry.push_str(&format!(" | Giới tính: {}. Xưng hô theo bối cảnh và ghi chú nhân vật, không áp đặt thể loại.", c.gender.trim()));
         }
         if !c.appearance.trim().is_empty() {
-            entry.push_str(&format!("\n  * ĐẶC ĐIỂM NHẬN DẠNG (soi ảnh): {}", c.appearance.trim()));
+            entry.push_str(&format!("\n  * ĐẶC ĐIỂM NHẬN DẠNG (chỉ để soi ảnh; CẤM dùng trong lời kể): {}", c.appearance.trim()));
         }
         if !c.speech_style.trim().is_empty() {
             entry.push_str(&format!("\n  * CÁCH XƯNG HÔ/NÓI NĂNG: {}", c.speech_style.trim()));
@@ -65,6 +65,14 @@ pub struct ContextPack {
     pub scene_brief: String,
     /// Cách gọi an toàn cho người trong batch (tên chuẩn hoặc nhãn tuổi/giới).
     pub scene_cast: Vec<String>,
+    /// Tóm tắt batch trước — Vision dùng nối mạch, không phải evidence mới.
+    pub previous_scene_brief: String,
+    /// Cách gọi an toàn của batch trước.
+    pub previous_scene_cast: Vec<String>,
+    /// Địa điểm gần nhất Vision đã ghi.
+    pub last_location: String,
+    /// Cảm xúc gần nhất Vision đã ghi.
+    pub last_emotion: String,
     pub max_script_chars: usize,
     pub session_window_size: usize,
 }
@@ -98,6 +106,33 @@ pub fn cap_text(s: &str, max: usize) -> String {
         .map(|(i, _)| i)
         .unwrap_or(s.len());
     s[..cut].trim().to_string()
+}
+
+/// Như `cap_text` nhưng nói rõ đã cắt bao nhiêu ký tự — Story Art không bị cắt im lặng.
+pub fn cap_text_marked(s: &str, max: usize) -> String {
+    let s = s.trim();
+    let total = s.chars().count();
+    if s.is_empty() || total <= max {
+        return s.to_string();
+    }
+    let mut out = cap_text(s, max);
+    out.push_str(&format!(" [… đã cắt {} ký tự; phần đầy đủ ở Story Art]", total - max));
+    out
+}
+
+/// Alias nằm trong tên chuẩn ("chưởng môn" ⊂ "Quân Chưởng môn") làm thay thế lặp
+/// vô hạn ("Quân Quân Chưởng môn"); bỏ các cặp đó.
+pub(super) fn alias_inside_name(alias: &str, name: &str) -> bool {
+    fn words(s: &str) -> String {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+    let alias = words(alias);
+    let name = words(name);
+    !alias.is_empty() && alias != name && format!(" {name} ").contains(&format!(" {alias} "))
 }
 
 impl ContextPack {
@@ -158,6 +193,18 @@ impl ContextPack {
         }
     }
 
+    /// Như `render_summary_tail` nhưng ghi rõ số ký tự đã cắt.
+    pub fn render_summary_tail_marked(&self, max: usize) -> String {
+        let summary = self.render_summary();
+        let count = summary.chars().count();
+        if count <= max {
+            summary
+        } else {
+            let tail: String = summary.chars().skip(count - max).collect();
+            format!("{tail} [… đã cắt {} ký tự; phần đầy đủ ở Story Art]", count - max)
+        }
+    }
+
     pub fn render_vision_history(&self, n: usize) -> String {
         let start = self.vision_history.len().saturating_sub(n);
         self.vision_history[start..].join("\n")
@@ -193,7 +240,7 @@ impl ContextPack {
         for (alias, canonical) in &self.name_aliases {
             let a = alias.trim();
             let c = canonical.trim();
-            if a.is_empty() || c.is_empty() || a.eq_ignore_ascii_case(c) {
+            if a.is_empty() || c.is_empty() || a.eq_ignore_ascii_case(c) || alias_inside_name(a, c) {
                 continue;
             }
             let key = format!("{}::{}", a.to_lowercase(), c.to_lowercase());
@@ -280,6 +327,31 @@ mod tests {
         assert_eq!(cap_text(&text, 7), "Đời sốn");
         assert!(cap_text(&text, 20).chars().count() <= 20);
         assert_eq!(cap_text("ngắn", 20), "ngắn");
+    }
+
+    #[test]
+    fn cap_text_marked_reports_truncated_characters() {
+        let text = "x".repeat(900);
+        let out = cap_text_marked(&text, 800);
+        assert!(out.ends_with("phần đầy đủ ở Story Art]"), "{out}");
+        assert!(out.contains("đã cắt 100 ký tự"), "{out}");
+        assert_eq!(cap_text(&"Đời sống mới".repeat(30), 7), "Đời sốn");
+        assert_eq!(cap_text_marked("ngắn", 20), "ngắn");
+    }
+
+    #[test]
+    fn alias_inside_canonical_name_is_not_an_alias() {
+        assert!(alias_inside_name("chưởng môn", "Quân Chưởng môn"));
+        assert!(alias_inside_name("Quân", "Quân Chưởng môn"));
+        assert!(!alias_inside_name("thanh niên", "Quân Chưởng môn"));
+        let pack = ContextPack {
+            name_aliases: vec![
+                ("chưởng môn".to_string(), "Quân Chưởng môn".to_string()),
+                ("thanh niên".to_string(), "Quân Chưởng môn".to_string()),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(pack.render_name_aliases(), "- thanh niên => Quân Chưởng môn");
     }
 
     #[test]

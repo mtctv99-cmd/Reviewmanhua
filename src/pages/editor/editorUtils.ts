@@ -86,17 +86,9 @@ export const EMPTY_AI_SETTINGS: AISettings = {
   narration_engine_v2: {
     batch_size: 4,
     analyst_timeout_secs: 180,
-    narrator_timeout_secs: 120,
     max_script_chars: 180,
     analyst: {
       tiers: [
-        { provider_id: "server_hub_cloud", model: "gemini-3.8-flash" },
-        { provider_id: "server_hub_cloud", model: "gemini-3.1-pro" },
-      ],
-    },
-    narrator: {
-      tiers: [
-        { provider_id: "server_hub_cloud", model: "deepseek-chat" },
         { provider_id: "server_hub_cloud", model: "gemini-3.8-flash" },
         { provider_id: "server_hub_cloud", model: "gemini-3.1-pro" },
       ],
@@ -189,7 +181,7 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     const num = typeof raw === "number" ? raw : Number(raw);
     return Number.isFinite(num) ? Math.min(max, Math.max(min, Math.round(num))) : fallback;
   };
-  const siteTiers = (site: "analyst" | "narrator" | "qc"): { tiers: NarrationTierV2[] } => {
+  const siteTiers = (site: "analyst" | "qc"): { tiers: NarrationTierV2[] } => {
     const tiersRaw = value?.[site]?.tiers;
     if (!Array.isArray(tiersRaw)) {
       return { tiers: site === "qc" ? base.qc.tiers.map(normalizeTier) : [] };
@@ -199,10 +191,8 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
   return {
     batch_size: clampNum(value?.batch_size, 1, 8, base.batch_size),
     analyst_timeout_secs: clampNum(value?.analyst_timeout_secs, 30, 600, base.analyst_timeout_secs),
-    narrator_timeout_secs: clampNum(value?.narrator_timeout_secs, 30, 600, base.narrator_timeout_secs),
     max_script_chars: clampNum(value?.max_script_chars, 80, 400, base.max_script_chars),
     analyst: siteTiers("analyst"),
-    narrator: siteTiers("narrator"),
     qc: siteTiers("qc"),
   };
 }

@@ -58,3 +58,15 @@ temp_secure.mjs
 *.njsproj
 *.sln
 *.sw?
+
+# Temp debug & eval artifacts
+_chk.txt
+_expected_*.json
+.v2c/
+tools/*.jpg
+tools/*.txt
+tools/*.json
+tools/boxprev/
+scripts/run_chiton_*.py
+scripts/run_nghe_blocks.py
+scripts/scan_series.py

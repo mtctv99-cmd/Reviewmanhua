@@ -78,6 +78,7 @@ impl JobManager {
         story_id_opt: Option<&str>,
         project_id: Option<&str>,
         session_window_size: usize,
+        start_frame: Option<usize>,
     ) -> Result<crate::narration_v2::context_pack::StoryPromptContext> {
         use crate::narration_v2::context_pack::{cap_text, format_character_bible};
         // Runtime Brain is global; never feed another project's notes into a story-linked run.
@@ -151,7 +152,9 @@ impl JobManager {
             // phụ huynh, anh/chị...). Không đưa vào Bible thì Analyst/Writer chỉ thấy
             // 3 nhân vật thiết kế và gọi người khác bằng mô tả ngoại hình.
             if let Some(pid) = project_id {
-                if let Ok(snapshot) = db.story_memory_snapshot(sid, Some(pid), None) {
+                // Chỉ nhân vật đã xác nhận TRƯỚC frame bắt đầu: entity của frame sau
+                // không được vào bible/cast khi resume hoặc chạy lại từ đầu.
+                if let Ok(snapshot) = db.story_memory_snapshot(sid, Some(pid), start_frame) {
                     let mut known: std::collections::HashSet<String> =
                         cast.iter().map(|(name, _)| name.trim().to_lowercase()).collect();
                     let mut extra = Vec::new();
@@ -424,6 +427,7 @@ impl JobManager {
             project.story_id.as_deref(),
             Some(project.project_id.as_str()),
             project.session_window_size,
+            Some(start_idx),
         )?;
 
         let job_project = project.clone();
@@ -506,7 +510,7 @@ impl JobManager {
                     let project_manager_clone = project_manager_clone.clone();
 
 
-                    move |batch_results: &[crate::narration_v2::types::FrameResult]| {
+                    move |batch_results: &[crate::narration_v2::types::FrameResult], tts_ready: bool| {
 
                         // 1. Cập nhật state trong ProjectManager realtime
                         project_manager_clone.commit_job_update(&expected_project, |cur_proj| {
@@ -574,6 +578,9 @@ impl JobManager {
                                     }
                                 }),
                             );
+                        }
+                        if !tts_ready {
+                            anyhow::bail!("QC chưa hoàn tất cho nhóm frame; dừng trước TTS để tránh đọc text chưa duyệt");
                         }
                         Ok(())
                     }
@@ -1018,6 +1025,7 @@ impl JobManager {
                     linked_story_id.as_deref(),
                     Some(context_project_id.as_str()),
                     session_window_size,
+                    Some(first_gen_idx),
                 )?;
 
                 let seed_recent: Vec<String> = scenes
@@ -1061,7 +1069,7 @@ impl JobManager {
                     let final_scenes_shared_clone = final_scenes_for_narration.clone();
                     let streamed_up_to_clone = streamed_up_to.clone();
 
-                    move |batch_results: &[crate::narration_v2::types::FrameResult]| {
+                    move |batch_results: &[crate::narration_v2::types::FrameResult], tts_ready: bool| {
 
                         project_manager_clone.commit_job_update(&expected_project, |cur_proj| {
                             let mut flat: Vec<_> = cur_proj.chapters.iter_mut().flat_map(|c| c.scenes.iter_mut()).collect();
@@ -1126,6 +1134,11 @@ impl JobManager {
                             );
                         }
 
+                        if !tts_ready {
+                            dynamic_notify_for_batch.notify_waiters();
+                            anyhow::bail!("QC chưa hoàn tất cho nhóm frame; dừng trước TTS để tránh đọc text chưa duyệt");
+                        }
+
                         // Flush tất cả frame liên tục từ streamed_up_to đã có text vào TTS
                         flush_stream_scenes(&streamed_up_to_clone, &scenes_shared_clone, &narration_tx);
                         dynamic_notify_for_batch.notify_waiters();
@@ -1140,8 +1153,10 @@ impl JobManager {
                 let dynamic_notify_for_step = dynamic_notify_for_narration.clone();
                 let on_step_cb = move |stage: &str, f_start: usize, f_end: usize| {
                     dynamic_notify_for_step.notify_waiters();
-                    let s_txt = if stage == "analyst" {
-                        format!("Đang phân tích hình ảnh AI khung {}-{} / {}", f_start + 1, f_end + 1, total_scenes)
+                    let s_txt = if stage == "single" {
+                        format!("Đang đọc ảnh và viết lời dẫn AI khung {}-{} / {}", f_start + 1, f_end + 1, total_scenes)
+                    } else if stage == "qc" || stage == "qc_fix" {
+                        format!("Đang soát lời dẫn AI khung {}-{} / {}", f_start + 1, f_end + 1, total_scenes)
                     } else {
                         format!("Đang viết lời dẫn AI khung {}-{} / {}", f_start + 1, f_end + 1, total_scenes)
                     };

@@ -17,6 +17,11 @@ const RETRY_DELAY_SECS: u64 = 3;
 const MAX_TIER_RETRIES: u32 = 3;
 const MAX_STAGE_BUDGET_SECS: u64 = 480;
 
+/// Một tier không được giữ batch lâu hơn timeout cấu hình (sàn 30s cho test/ngắn).
+fn cap_tier_budget(calculated: Duration, timeout: Duration) -> Duration {
+    calculated.min(timeout.max(Duration::from_secs(30)))
+}
+
 
 /// Thời gian tạm ngưng (cooldown) mặc định khi một tầng bị lỗi (60 giây).
 pub const DEFAULT_TIER_COOLDOWN_SECS: u64 = 60;
@@ -51,7 +56,7 @@ impl TierHealthTracker {
     }
 
     pub fn with_role(mut self, role: &str) -> Self { self.role = role.to_string(); self }
-    fn health_key(&self, label: &str) -> String { format!("{}:{}",self.role,label) }
+    fn health_key(&self, target: &TierTarget) -> String { format!("{}:{}",self.role,target.health_key()) }
 
     pub fn with_current_providers(mut self, providers: Vec<AiProvider>) -> Self {
         if let Some((_, _, current)) = &mut self.story_sessions { *current = providers; }
@@ -93,30 +98,30 @@ impl TierHealthTracker {
     }
 
     /// Đánh dấu một tầng bị lỗi (bắt đầu cooldown).
-    pub fn mark_failed(&self, label: &str) {
+    pub fn mark_failed(&self, target: &TierTarget) {
         if let Ok(mut map) = self.failed_at.lock() {
-            map.insert(self.health_key(label), Instant::now());
+            map.insert(self.health_key(target), Instant::now());
         }
     }
 
-    fn mark_unavailable(&self, label: &str, delay: Duration) {
+    fn mark_unavailable(&self, target: &TierTarget, delay: Duration) {
         if let Ok(mut map) = self.unavailable_until.lock() {
-            map.insert(self.health_key(label), Instant::now() + delay);
+            map.insert(self.health_key(target), Instant::now() + delay);
         }
     }
 
     /// Đánh dấu một tầng thành công (xóa khỏi danh sách lỗi, hồi sinh hoàn toàn).
-    pub fn mark_success(&self, label: &str) {
-        if let Ok(mut map) = self.unavailable_until.lock() { map.remove(&self.health_key(label)); }
+    pub fn mark_success(&self, target: &TierTarget) {
+        if let Ok(mut map) = self.unavailable_until.lock() { map.remove(&self.health_key(target)); }
         if let Ok(mut map) = self.failed_at.lock() {
-            map.remove(&self.health_key(label));
+            map.remove(&self.health_key(target));
         }
     }
 
     /// Kiểm tra xem tầng có đang trong thời gian cooldown hay không.
-    pub fn is_in_cooldown(&self, label: &str, cooldown: Duration) -> bool {
+    pub fn is_in_cooldown(&self, target: &TierTarget, cooldown: Duration) -> bool {
         if let Ok(map) = self.failed_at.lock() {
-            if let Some(&failed_time) = map.get(&self.health_key(label)) {
+            if let Some(&failed_time) = map.get(&self.health_key(target)) {
                 if failed_time.elapsed() < cooldown {
                     return true;
                 }
@@ -133,8 +138,8 @@ impl TierHealthTracker {
         let mut in_cooldown = Vec::new();
 
         for target in targets {
-            if self.unavailable_until.lock().ok().and_then(|m| m.get(&self.health_key(&target.label)).copied()).is_some_and(|until| until > Instant::now()) { continue; }
-            if self.is_in_cooldown(&target.label, cooldown) {
+            if self.unavailable_until.lock().ok().and_then(|m| m.get(&self.health_key(target)).copied()).is_some_and(|until| until > Instant::now()) { continue; }
+            if self.is_in_cooldown(target, cooldown) {
                 in_cooldown.push(target);
             } else {
                 ready.push(target);
@@ -159,6 +164,19 @@ pub struct TierTarget {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+}
+
+impl TierTarget {
+    /// Khoá circuit breaker: provider_id + model. `label` do người dùng đặt tên nên
+    /// hai provider khác nhau có thể trùng label; dùng label sẽ chung cooldown.
+    fn health_key(&self) -> String {
+        let provider = if self.provider_id.trim().is_empty() {
+            self.base_url.trim_end_matches('/')
+        } else {
+            self.provider_id.as_str()
+        };
+        format!("{provider}:{}", self.model)
+    }
 }
 
 /// Resolve chuỗi tầng fallback thành danh sách đích gọi cụ thể.
@@ -278,13 +296,16 @@ pub fn resolve_tiers(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FailureKind { Quota, Permanent, RateLimit, Transport, Transient, Output }
+enum FailureKind { Quota, Permanent, Request, RateLimit, Transport, Transient, Output }
 fn failure_kind(error: &anyhow::Error) -> FailureKind {
     let detail = error.to_string().to_lowercase();
     if detail.contains("monthly usage limit") || detail.contains("insufficient_quota") || detail.contains("usage credits") || detail.contains("reached the free usage limit") || detail.contains("quota exhausted") || detail.contains("generaterequestsperdayperprojectpermodel") { return FailureKind::Quota; }
     if let Some(api) = error.downcast_ref::<super::ai_call::ApiFailure>() {
         if api.status == 429 || detail.contains("[429]") { return FailureKind::RateLimit; }
-        return if matches!(api.status, 401 | 403 | 404 | 400 | 422) { FailureKind::Permanent } else { FailureKind::Transient };
+        // 400/422 = request của lần gọi này hỏng (batch quá lớn, ảnh lỗi, content
+        // filter): không retry tầng này nhưng provider vẫn khoẻ.
+        if matches!(api.status, 400 | 422) { return FailureKind::Request; }
+        return if matches!(api.status, 401 | 403 | 404) { FailureKind::Permanent } else { FailureKind::Transient };
     }
     if detail.starts_with("empty upstream response") { return FailureKind::Transient; }
     if error.downcast_ref::<reqwest::Error>().is_some() || detail.contains("lỗi đọc dữ liệu") || detail.contains("request timeout") || detail.contains("request transport") { FailureKind::Transport } else { FailureKind::Output }
@@ -366,8 +387,8 @@ where
             cb(&target.label, &target.label, "Provider tạm thời chưa phản hồi; chờ 15 giây rồi thử hồi phục, giữ batch hiện tại.");
         }
         let now = tokio::time::Instant::now();
-        let earliest = ordered_targets.iter().filter(|t| recoverable.contains(&t.label) && !excluded.contains(&t.label))
-            .map(|t| not_before.get(&t.label).copied().unwrap_or(now + Duration::from_secs(15))).min().unwrap_or(now);
+        let earliest = ordered_targets.iter().filter(|t| recoverable.contains(&t.health_key()) && !excluded.contains(&t.health_key()))
+            .map(|t| not_before.get(&t.health_key()).copied().unwrap_or(now + Duration::from_secs(15))).min().unwrap_or(now);
         // Retain enough of the remaining stage budget for at least one actual
         // recovery call. Short stages cannot afford the full 15-second wait.
         let recovery_deadline = earliest.max(now + Duration::from_secs(15))
@@ -377,7 +398,7 @@ where
             break;
         }
     }
-    let round_targets: Vec<_> = ordered_targets.iter().copied().filter(|t| !excluded.contains(&t.label) && (recovery_round == 0 || recoverable.contains(&t.label))).collect();
+    let round_targets: Vec<_> = ordered_targets.iter().copied().filter(|t| !excluded.contains(&t.health_key()) && (recovery_round == 0 || recoverable.contains(&t.health_key()))).collect();
     let round_remaining = stage_deadline.saturating_duration_since(tokio::time::Instant::now());
     // The initial pass cannot consume the entire stage: a stalled last tier
     // must leave time for an earlier, transiently failed provider to recover.
@@ -390,15 +411,16 @@ where
     for (idx, target) in round_targets.iter().enumerate() {
         let tier_remaining = round_deadline.saturating_duration_since(tokio::time::Instant::now());
         let calculated = tier_remaining / (round_targets.len() - idx) as u32;
-        // Fair shares prevent the 45s floor from starving later providers.
-        let tier_budget = calculated;
+        // Fair shares prevent later providers starving, but a tier must never run
+        // longer than one configured request timeout (197-360s slices were possible).
+        let tier_budget = cap_tier_budget(calculated, timeout);
         let tier_deadline = tokio::time::Instant::now() + tier_budget;
         let mut feedback = None;
         for attempt in 0..=MAX_TIER_RETRIES {
             if tokio::time::Instant::now() >= tier_deadline {
                 break;
             }
-            if let Some(until) = not_before.get(&target.label) {
+            if let Some(until) = not_before.get(&target.health_key()) {
                 if *until >= tier_deadline {
                     history.push(format!("vòng {} / {} / bỏ qua retry: cooldown={}ms vượt thời gian tầng còn={}ms; bước còn={}ms",recovery_round+1,target.label,until.saturating_duration_since(tokio::time::Instant::now()).as_millis(),tier_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis(),stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
                     break;
@@ -501,7 +523,7 @@ where
             }
             match result {
                 Ok(content) => {
-                    if let Some(t) = tracker { t.mark_success(&target.label); }
+                    if let Some(t) = tracker { t.mark_success(target); }
                     info!("v2.router ok correlation_id={} tier={}/{} ({}) attempt={}/{} elapsed_ms={}",
                         correlation_id.unwrap_or("-"), idx + 1, ordered_targets.len(), target.label,
                         attempt + 1, MAX_TIER_RETRIES + 1, call_started.elapsed().as_millis());
@@ -513,31 +535,37 @@ where
                     history.push(format!("vòng {} / {} / lần {} / {}ms / {:?}: {}", recovery_round + 1, target.label, attempt + 1, call_started.elapsed().as_millis(), kind, last_err));
                     match kind {
                         FailureKind::Quota | FailureKind::Permanent => {
-                            excluded.insert(target.label.clone());
+                            excluded.insert(target.health_key());
                             let delay = error.downcast_ref::<super::ai_call::ApiFailure>().and_then(|failure| failure.retry_after).unwrap_or(Duration::from_secs(3600));
                             history.push(format!("{} / tạm ngưng {:?}: chờ={}ms; bước còn={}ms", target.label, kind, delay.as_millis(), stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
-                            if let Some(t) = tracker { t.mark_unavailable(&target.label, delay); }
+                            if let Some(t) = tracker { t.mark_unavailable(target, delay); }
+                        }
+                        FailureKind::Request => {
+                            // Request hỏng (400/422: batch quá lớn, ảnh lỗi, content
+                            // filter) là lỗi của lần gọi này, không phải provider chết:
+                            // bỏ retry tầng hiện tại, không đưa vào unavailable_until.
+                            history.push(format!("{} / bỏ tầng: lỗi request không retry; bước còn={}ms", target.label, stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
                         }
                         FailureKind::RateLimit => {
                             let delay = failure_delay(&error, attempt);
-                            not_before.insert(target.label.clone(), tokio::time::Instant::now() + delay);
-                            recoverable.insert(target.label.clone());
-                            if let Some(t) = tracker { t.mark_unavailable(&target.label, delay); }
+                            not_before.insert(target.health_key(), tokio::time::Instant::now() + delay);
+                            recoverable.insert(target.health_key());
+                            if let Some(t) = tracker { t.mark_unavailable(target, delay); }
                         }
-                        FailureKind::Transport | FailureKind::Transient => { recoverable.insert(target.label.clone()); }
+                        FailureKind::Transport | FailureKind::Transient => { recoverable.insert(target.health_key()); }
                         FailureKind::Output => { feedback = Some(last_err.chars().take(400).collect::<String>()); }
                     }
                     warn!("v2.router fail correlation_id={} tier={}/{} ({}) attempt={}/{} elapsed_ms={} err={}",
                         correlation_id.unwrap_or("-"), idx + 1, ordered_targets.len(), target.label,
                         attempt + 1, MAX_TIER_RETRIES + 1, call_started.elapsed().as_millis(), last_err);
-                    if matches!(kind, FailureKind::Quota | FailureKind::Permanent) {
+                    if matches!(kind, FailureKind::Quota | FailureKind::Permanent | FailureKind::Request) {
                         history.push(format!("{} / bỏ qua retry: {:?}; tầng còn={}ms; bước còn={}ms",target.label,kind,tier_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis(),stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
                         break;
                     }
                 }
             }
         }
-        if let Some(t) = tracker { t.mark_failed(&target.label); }
+        if let Some(t) = tracker { t.mark_failed(target); }
         if let Some(next) = round_targets.get(idx + 1) {
             if let Some(cb) = on_fallback { cb(&target.label, &next.label, &last_err); }
         }
@@ -581,6 +609,14 @@ mod tests {
         let targets = resolve_tiers(&tiers, &providers, "http://primary.test/v1", "k", "primary-model");
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].base_url, "http://ok.test/v1");
+    }
+
+    #[test]
+    fn tier_slice_never_exceeds_configured_timeout() {
+        let t = Duration::from_secs;
+        assert_eq!(cap_tier_budget(t(197), t(120)), t(120));
+        assert_eq!(cap_tier_budget(t(360), t(180)), t(180));
+        assert_eq!(cap_tier_budget(t(5), t(1)), t(5));
     }
 
     #[test]
@@ -820,6 +856,56 @@ mod tests {
         assert!(!tracker.prioritize_targets(&targets,Duration::ZERO).iter().any(|t|t.label=="quota"));
     }
 
+    #[test]
+    fn bad_request_is_request_failure_not_permanent() {
+        let bad = |status: u16| -> anyhow::Error {
+            super::super::ai_call::ApiFailure { status, retry_after: None, detail: "batch too large".into() }.into()
+        };
+        assert_eq!(failure_kind(&bad(400)), FailureKind::Request);
+        assert_eq!(failure_kind(&bad(422)), FailureKind::Request);
+        assert_eq!(failure_kind(&bad(401)), FailureKind::Permanent);
+    }
+
+    #[tokio::test]
+    async fn bad_request_skips_retry_without_excluding_provider() {
+        use axum::{routing::post, Router, Json};
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed = calls.clone();
+        let app = Router::new().route("/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
+            let observed = observed.clone();
+            async move {
+                let model = body["model"].as_str().unwrap().to_string();
+                observed.lock().unwrap().push(model.clone());
+                if model == "reject" {
+                    (axum::http::StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"batch too large"})))
+                } else {
+                    (axum::http::StatusCode::OK, Json(serde_json::json!({"choices":[{"message":{"content":"valid"}}]})))
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let targets: Vec<_> = ["reject", "fallback"].iter().map(|m| TierTarget {
+            provider_id: String::new(), label: (*m).into(), base_url: base.clone(),
+            api_key: String::new(), model: (*m).into(),
+        }).collect();
+        let tracker = TierHealthTracker::new();
+        let result = chat_complete_tiered_with_validator(
+            &Client::new(), &targets, Some(&tracker), Duration::ZERO,
+            &[super::super::ai_call::ChatMessage::user_text("batch")],
+            None, 30, None, |_| Ok(()), None, None,
+        ).await.unwrap();
+        server.abort();
+        assert_eq!(result.1, "fallback");
+        assert_eq!(*calls.lock().unwrap(), vec!["reject".to_string(), "fallback".to_string()], "400 không được retry");
+        assert!(
+            tracker.prioritize_targets(&targets, Duration::from_secs(60)).iter().any(|t| t.label == "reject"),
+            "provider không được vào unavailable_until"
+        );
+    }
+
+
     #[tokio::test]
     async fn slow_primary_leaves_time_for_fallback() {
         use axum::{routing::post, Router, Json};
@@ -914,8 +1000,8 @@ mod tests {
         assert_eq!(ordered1[0].label, "tier1");
 
         // 2. Gặp sự cố ở tier1 -> đánh dấu lỗi
-        tracker.mark_failed("tier1");
-        assert!(tracker.is_in_cooldown("tier1", Duration::from_secs(60)));
+        tracker.mark_failed(&targets[0]);
+        assert!(tracker.is_in_cooldown(&targets[0], Duration::from_secs(60)));
 
         // 3. Trong cooldown: tier2 tự động lên đầu, tránh gọi lại tier1
         let ordered2 = tracker.prioritize_targets(&targets, Duration::from_secs(60));
@@ -927,8 +1013,25 @@ mod tests {
         assert_eq!(ordered3[0].label, "tier1");
 
         // 5. Sau khi tier1 thành công -> xoá lỗi, hồi sinh hoàn toàn
-        tracker.mark_success("tier1");
-        assert!(!tracker.is_in_cooldown("tier1", Duration::from_secs(60)));
+        tracker.mark_success(&targets[0]);
+        assert!(!tracker.is_in_cooldown(&targets[0], Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn circuit_breaker_keys_by_provider_identity_not_display_label() {
+        // Hai provider khác nhau nhưng label trùng (tên user đặt) không được chung cooldown.
+        let a = TierTarget { provider_id: "a".into(), label: "Hub/pro".into(), base_url: "http://a".into(), api_key: String::new(), model: "pro".into() };
+        let b = TierTarget { provider_id: "b".into(), label: "Hub/pro".into(), base_url: "http://b".into(), api_key: String::new(), model: "pro".into() };
+        let tracker = TierHealthTracker::new();
+        tracker.mark_unavailable(&a, Duration::from_secs(3600));
+        let both = vec![a.clone(), b.clone()];
+        let ordered = tracker.prioritize_targets(&both, Duration::ZERO);
+        assert_eq!(ordered.len(), 1, "provider khoẻ không bị loại theo label trùng");
+        assert_eq!(ordered[0].provider_id, "b");
+        tracker.mark_success(&b);
+        assert!(!tracker.is_in_cooldown(&b, Duration::from_secs(60)));
+        let only_b = vec![b];
+        assert_eq!(tracker.prioritize_targets(&only_b, Duration::ZERO).len(), 1);
     }
 
     #[test]

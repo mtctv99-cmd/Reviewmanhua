@@ -31,7 +31,7 @@ async fn main()->Result<()> {
   let engine=TwoCallNarrationEngine::new(settings.ai.api_key.clone(),settings.ai.base_url.clone(),settings.ai.models.main_model.clone(),settings.ai.narration_engine_v2.clone(),settings.ai.providers.clone()).with_story_store(Some(db.clone()),Some(sid),&pid).with_source_images(scenes.iter().map(|s|s.image_path.clone()).collect());
   let frames:Vec<_>=(start..end).map(|i|FrameRef{index:i,image_path:scenes[i].image_path.clone()}).collect();
   let seeds=if part=="A" { scenes[..start].iter().rev().take(10).rev().map(|s|s.narration_text.clone()).collect() }else{vec![]};
-  let done=|results:&[mk_studio_lib::narration_v2::FrameResult]|{println!("part={} batch={}-{} frames={} elapsed={:.1}s",part,results.first().unwrap().frame_index+1,results.last().unwrap().frame_index+1,results.len(),started.elapsed().as_secs_f64());Ok(())};
+  let done=|results:&[mk_studio_lib::narration_v2::FrameResult], _tts_ready:bool|{println!("part={} batch={}-{} frames={} elapsed={:.1}s",part,results.first().unwrap().frame_index+1,results.last().unwrap().frame_index+1,results.len(),started.elapsed().as_secs_f64());Ok(())};
   let result=engine.run(&frames,sid,0,&context,seeds,None,Some(&done),None,None,None).await;
   match result {Ok(results)=>{collected.extend(results);},Err(error)=>{std::fs::write(out.join("error.txt"),error.to_string())?;break;}}
   previous_project=Some(pid);

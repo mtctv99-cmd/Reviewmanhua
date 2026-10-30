@@ -175,6 +175,7 @@ impl RenderSettings {
 // ============================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GlobalSettings {
     pub recent_files: Vec<String>,
     pub ai: AiSettings,
@@ -419,27 +420,24 @@ impl Default for NarrationTier {
     }
 }
 
-/// Cấu hình tầng fallback cho một call-site của Narration V2 (analyst | narrator).
+/// Cấu hình tầng fallback cho một call-site của Narration V2 (analyst | qc).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct NarrationCallSiteV2 {
     pub tiers: Vec<NarrationTier>,
 }
 
-/// V2 Two-Call Engine settings: ~0.4 LLM call/frame.
-/// Đây là engine narration DUY NHẤT sau khi bỏ legacy 5 trạm.
+/// V2 1-call + QC: Vision đọc ảnh, OCR và viết lời kể trong cùng một call.
+/// Đây là engine narration DUY NHẤT sau khi bỏ legacy 5 trạm và Writer riêng.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NarrationEngineV2 {
     pub batch_size: usize,
     pub analyst_timeout_secs: u64,
-    pub narrator_timeout_secs: u64,
     pub max_script_chars: usize,
-    /// Tầng fallback cho Call 1 (SceneAnalyst).
+    /// Tầng fallback cho call gộp Vision + lời kể.
     pub analyst: NarrationCallSiteV2,
-    /// Tầng fallback cho Call 2 (BatchNarrator).
-    pub narrator: NarrationCallSiteV2,
-    /// Tầng cho QC cuối mỗi 10 frame. Rỗng = dùng lại tiers của narrator.
+    /// Tầng cho QC cuối mỗi 10 frame. Rỗng = dùng lại tiers của analyst.
     pub qc: NarrationCallSiteV2,
 }
 
@@ -448,7 +446,6 @@ impl Default for NarrationEngineV2 {
         Self {
             batch_size: 4,
             analyst_timeout_secs: 180,
-            narrator_timeout_secs: 120,
             max_script_chars: 180,
             analyst: NarrationCallSiteV2 {
                 tiers: vec![
@@ -459,22 +456,6 @@ impl Default for NarrationEngineV2 {
                     NarrationTier {
                         provider_id: "server_hub_cloud".to_string(),
                         model: "gemini-3.8-flash".to_string(),
-                    },
-                ],
-            },
-            narrator: NarrationCallSiteV2 {
-                tiers: vec![
-                    NarrationTier {
-                        provider_id: "server_hub_cloud".to_string(),
-                        model: "deepseek-chat".to_string(),
-                    },
-                    NarrationTier {
-                        provider_id: "server_hub_cloud".to_string(),
-                        model: "gemini-3.8-flash".to_string(),
-                    },
-                    NarrationTier {
-                        provider_id: "server_hub_cloud".to_string(),
-                        model: "gemini-3.1-pro".to_string(),
                     },
                 ],
             },
@@ -1272,10 +1253,8 @@ mod ai_settings_tests {
             "narration_engine_v2": {
                 "batch_size": 5,
                 "analyst_timeout_secs": 180,
-                "narrator_timeout_secs": 120,
                 "max_script_chars": 180,
-                "analyst": { "tiers": [ { "provider_id": "local_qwen", "model": "qwen-vl" } ] },
-                "narrator": { "tiers": [] }
+                "analyst": { "tiers": [ { "provider_id": "local_qwen", "model": "qwen-vl" } ] }
             }
         });
 
@@ -1305,12 +1284,27 @@ mod ai_settings_tests {
             "narration_engine_v2": {
                 "enabled": true,
                 "max_sweep_rounds": 2,
-                "batch_size": 4
+                "batch_size": 4,
+                "narrator_timeout_secs": 120,
+                "narrator": { "tiers": [ { "provider_id": "old", "model": "old-writer" } ] }
             },
             "preset": "agent"
         });
         let ai: AiSettings = serde_json::from_value(legacy).expect("Key cũ phải bỏ qua được");
         assert_eq!(ai.narration_engine_v2.batch_size, 4);
+        let saved = serde_json::to_value(&ai.narration_engine_v2).unwrap();
+        assert!(saved.get("narrator").is_none());
+        assert!(saved.get("narrator_timeout_secs").is_none());
+    }
+
+    #[test]
+    fn global_settings_missing_top_level_key_uses_default() {
+        let settings: GlobalSettings = serde_json::from_value(serde_json::json!({
+            "ai": { "batch_size": 4 }
+        }))
+        .expect("Thiếu key top-level phải dùng Default, không reset cả file");
+        assert!(settings.recent_files.is_empty());
+        assert!(!settings.render_profile.tts.engine.is_empty());
     }
 }
 

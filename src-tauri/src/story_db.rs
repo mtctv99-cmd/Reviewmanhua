@@ -109,6 +109,21 @@ impl StoryDb {
                 conn.execute(&format!("ALTER TABLE stories ADD COLUMN {column} {definition}"), [])?;
             }
         }
+        // Tool ngoài/DB copy có thể ghi 'YYYY-MM-DD' vào cột INTEGER; row.get::<u64>()
+        // sẽ fail "Invalid column type Text" (bench story profile). Chuẩn hoá về epoch giây.
+        for (table, columns) in [
+            ("stories", &["created_at", "updated_at"][..]),
+            ("characters", &["created_at"][..]),
+            ("lore_docs", &["created_at"][..]),
+            ("memories", &["created_at", "updated_at"][..]),
+        ] {
+            for column in columns {
+                conn.execute(
+                    &format!("UPDATE {table} SET {column} = COALESCE(CAST(strftime('%s', {column}) AS INTEGER), 0) WHERE typeof({column}) = 'text'"),
+                    [],
+                )?;
+            }
+        }
         conn.execute_batch("CREATE TABLE IF NOT EXISTS story_run_state(story_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, fingerprint TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS story_context_checkpoints(story_id TEXT,project_id TEXT,last_frame INTEGER,summary TEXT,recent_json TEXT,fingerprint TEXT,PRIMARY KEY(story_id,project_id,last_frame));
             CREATE TABLE IF NOT EXISTS story_project_fingerprints(story_id TEXT NOT NULL, project_id TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(story_id,project_id));
@@ -179,7 +194,8 @@ impl StoryDb {
                 narration_notes: row.get(7)?,
                 tts_notes: row.get(8)?,
                 writing_language: row.get(9)?,
-                forbidden_patterns: serde_json::from_str(&row.get::<_, String>(10)?).map_err(|e| rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(e)))?,
+                // DB copy/tool ngoài có thể để '' thay vì '[]'; JSON hỏng không được chặn cả story.
+                forbidden_patterns: serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default(),
                 world_notes: row.get(11)?,
                 vision_session_id: String::new(),
                 writer_session_id: String::new(),
@@ -256,6 +272,13 @@ impl StoryDb {
         anyhow::ensure!(!project_id.trim().is_empty(), "Thiếu project ID");
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let existing: Option<Option<String>> = tx.query_row(
+            "SELECT predecessor_project_id FROM story_project_context WHERE story_id=?1 AND project_id=?2",
+            params![story_id, project_id], |r| r.get(0),
+        ).optional()?;
+        if existing.as_ref().is_some_and(|parent| parent.as_deref() == predecessor) {
+            return Ok(());
+        }
         let mut cursor = predecessor.map(str::to_string);
         let mut visited = std::collections::HashSet::new();
         while let Some(id) = cursor {
@@ -885,6 +908,35 @@ mod tests {
     }
 
     #[test]
+    fn text_timestamps_are_normalized_on_open() {
+        let path = std::env::temp_dir().join(format!("mk-studio-storydb-{}.db", uuid::Uuid::new_v4().simple()));
+        {
+            let db = StoryDb::new(&path).unwrap();
+            db.conn.lock().unwrap().execute(
+                "INSERT INTO stories (id,name,created_at,updated_at,forbidden_patterns) VALUES ('legacy','Legacy','2026-10-29','2026-10-29','')",
+                [],
+            ).unwrap();
+            db.conn.lock().unwrap().execute(
+                "INSERT INTO characters (id,story_id,canonical_name,created_at) VALUES ('c1','legacy','Nhân vật','2026-10-29')",
+                [],
+            ).unwrap();
+        }
+        let db = StoryDb::new(&path).unwrap();
+        let profile = db.get_story_profile("legacy").unwrap();
+        assert!(profile.created_at > 0, "{}", profile.created_at);
+        assert_eq!(profile.created_at, profile.updated_at);
+        assert!(profile.forbidden_patterns.is_empty());
+        assert!(db.list_stories().unwrap().iter().any(|s| s.id == "legacy"));
+        let text_columns: i64 = db.conn.lock().unwrap().query_row(
+            "SELECT (SELECT count(*) FROM stories WHERE typeof(created_at)='text') + (SELECT count(*) FROM characters WHERE typeof(created_at)='text')",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(text_columns, 0);
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn profile_forbidden_patterns_roundtrip_and_validation() {
         let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
         let story = db.create_story("S").unwrap();
@@ -1013,6 +1065,30 @@ mod tests {
         db.complete_narration_run(&story.id,"A").unwrap();
         assert!(db.prepare_narration_run(&story.id,"A",5,"new-fp").unwrap());
         assert_eq!(db.get_story_profile(&story.id).unwrap().project_contexts[0].last_frame,-1);
+    }
+
+    #[test]
+    fn unchanged_predecessor_preserves_context_and_memory_batches() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("S").unwrap();
+        db.ensure_project_lineage(&story.id, "A").unwrap();
+        db.ensure_project_lineage(&story.id, "B").unwrap();
+        db.set_project_predecessor(&story.id, "B", Some("A")).unwrap();
+        db.save_project_context(&story.id, "B", "saved", &["recent".into()], 4).unwrap();
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO story_memory_batches(story_id,project_id,first_frame,last_frame,fingerprint,payload,status) VALUES(?1,'B',0,4,'fp','{}','committed')",
+            rusqlite::params![story.id],
+        ).unwrap();
+        db.set_project_predecessor(&story.id, "B", Some("A")).unwrap();
+        let profile = db.get_story_profile(&story.id).unwrap();
+        let context = profile.project_contexts.iter().find(|p| p.project_id == "B").unwrap();
+        assert_eq!(context.summary, "saved");
+        assert_eq!(context.last_frame, 4);
+        let count: i64 = db.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM story_memory_batches WHERE story_id=?1 AND project_id='B'",
+            rusqlite::params![story.id], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]

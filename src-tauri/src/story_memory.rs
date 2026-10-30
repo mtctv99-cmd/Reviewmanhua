@@ -225,8 +225,11 @@ impl StoryMemorySnapshot {
                 self.scene_state
                     .insert("visible".into(), frame.characters_visible.join(", "));
             }
-            self.scene_state
-                .insert("last_event".into(), frame.visual_event.clone());
+            // Panel chỉ có chữ không có visual_event: giữ sự kiện gần nhất, đừng ghi đè rỗng.
+            if !frame.visual_event.trim().is_empty() {
+                self.scene_state
+                    .insert("last_event".into(), frame.visual_event.clone());
+            }
             self.last_project = project.into();
             self.last_frame = Some(frame.frame_index);
         }
@@ -418,8 +421,13 @@ impl StoryMemorySnapshot {
                 std::cmp::Reverse(e.source_frame),
             )
         });
-        for e in entities.into_iter().take(24) {
-            out.push_str(&format!(
+        // Giữ toàn bộ cast trong ngân sách ký tự thay vì cắt cứng 24 người:
+        // truyện dài có thể có hàng chục nhân vật, cắt theo số lượng sẽ mất cast.
+        let mut entity_chars = 0usize;
+        let entity_total = entities.len();
+        let mut entity_shown = 0usize;
+        for e in entities {
+            let line = format!(
                 "- ID={} | {} | {} | nhận dạng={}\n",
                 e.id,
                 if e.name.is_empty() {
@@ -428,7 +436,18 @@ impl StoryMemorySnapshot {
                     &e.name
                 },
                 e.status,
-                e.appearance
+                crate::narration_v2::context_pack::cap_text(&e.appearance, 400)
+            );
+            // Luôn in ít nhất một dòng (nhân vật/state/fact đầu tiên) để block không rỗng.
+            if entity_shown > 0 && entity_chars + line.chars().count() > 8000 { break; }
+            entity_chars += line.chars().count();
+            entity_shown += 1;
+            out.push_str(&line);
+        }
+        if entity_shown < entity_total {
+            out.push_str(&format!(
+                "[… còn {} nhân vật trong Story Art chưa đưa vào prompt]\n",
+                entity_total - entity_shown
             ));
         }
         out.push_str("TRẠNG THÁI CẢNH:\n");
@@ -447,11 +466,20 @@ impl StoryMemorySnapshot {
             (!pinned, project != self.last_project, !related, std::cmp::Reverse(frame), (*name).clone())
         });
         let mut state_chars = 0;
-        for (name, value) in states.into_iter().take(24) {
+        let state_total = states.len();
+        let mut state_shown = 0usize;
+        for (name, value) in states {
             let line = format!("- {}: {}\n", crate::narration_v2::context_pack::cap_text(name, 160), crate::narration_v2::context_pack::cap_text(value, 400));
-            if state_chars + line.chars().count() > 6000 { break; }
+            if state_shown > 0 && state_chars + line.chars().count() > 6000 { break; }
             state_chars += line.chars().count();
+            state_shown += 1;
             out.push_str(&line);
+        }
+        if state_shown < state_total {
+            out.push_str(&format!(
+                "[… còn {} trạng thái trong Story Art chưa đưa vào prompt]\n",
+                state_total - state_shown
+            ));
         }
         out.push_str("Trạng thái khác vẫn được lưu trong Story Art; phần trên chỉ là ngữ cảnh chọn cho batch hiện tại.\n");
         out.push_str("TRI THỨC CÓ NGUỒN:\n");
@@ -466,10 +494,29 @@ impl StoryMemorySnapshot {
                 std::cmp::Reverse(f.source_frame),
             )
         });
-        for f in facts.into_iter().take(32) {
-            out.push_str(&format!(
+        // Tri thức đã xác nhận: cắt theo ký tự, không theo 32 mục, để fact cũ
+        // vẫn còn trong prompt khi truyện đã tích lũy nhiều chương.
+        let mut fact_chars = 0usize;
+        let fact_total = facts.len();
+        let mut fact_shown = 0usize;
+        for f in facts {
+            let line = format!(
                 "- [{}] {} = {} ({} F{})\n",
-                f.kind, f.key, f.value, f.source_project, f.source_frame
+                f.kind,
+                crate::narration_v2::context_pack::cap_text(&f.key, 160),
+                crate::narration_v2::context_pack::cap_text(&f.value, 400),
+                f.source_project,
+                f.source_frame
+            );
+            if fact_shown > 0 && fact_chars + line.chars().count() > 12000 { break; }
+            fact_chars += line.chars().count();
+            fact_shown += 1;
+            out.push_str(&line);
+        }
+        if fact_shown < fact_total {
+            out.push_str(&format!(
+                "[… còn {} tri thức đã xác nhận trong Story Art chưa đưa vào prompt]\n",
+                fact_total - fact_shown
             ));
         }
         out.push_str("TÓM TẮT CHƯƠNG ĐÃ CHỐT:\n");
@@ -708,6 +755,9 @@ impl StoryDb {
             ))
         })?;
         let mut processed_batches = 0usize;
+        // Checkpoint ghi biên frame của CHÍNH project này, không lấy last_frame của
+        // batch cuối trong lineage (có thể thuộc project khác với frame lớn hơn).
+        let mut project_last_frame: Option<usize> = None;
         for row in batches {
             let (rev, p, last, payload) = row?;
             if project_id.is_some() && !allowed.contains(&p) {
@@ -724,6 +774,9 @@ impl StoryDb {
             );
             snapshot.revision = rev;
             processed_batches += 1;
+            if project_id == Some(p.as_str()) {
+                project_last_frame = Some(project_last_frame.map_or(last, |current| current.max(last)));
+            }
         }
 
         // A checkpoint may predate Character Bible edits. The Bible is canon
@@ -748,12 +801,15 @@ impl StoryDb {
 
         if let Some(project) = project_id {
             if (processed_batches >= 50 || before_frame.is_none()) && processed_batches > 0 {
-                let last_frame = snapshot.last_frame.unwrap_or(0);
-                if let Ok(snap_json) = serde_json::to_string(&snapshot) {
-                    let _ = conn.execute(
-                        "INSERT OR REPLACE INTO story_memory_checkpoints(story_id,project_id,revision,last_frame,snapshot_json) VALUES(?1,?2,?3,?4,?5)",
-                        params![story_id, project, snapshot.revision as i64, last_frame as i64, snap_json],
-                    );
+                // Chỉ ghi checkpoint khi đã fold batch của chính project; last_frame là
+                // biên frame của project để lần đọc sau (`last_frame < before`) đúng.
+                if let Some(last_frame) = project_last_frame {
+                    if let Ok(snap_json) = serde_json::to_string(&snapshot) {
+                        let _ = conn.execute(
+                            "INSERT OR REPLACE INTO story_memory_checkpoints(story_id,project_id,revision,last_frame,snapshot_json) VALUES(?1,?2,?3,?4,?5)",
+                            params![story_id, project, snapshot.revision as i64, last_frame as i64, snap_json],
+                        );
+                    }
                 }
             }
         }
@@ -986,6 +1042,16 @@ impl StoryDb {
         self.snapshot_cache.lock().unwrap().clear();
         Ok(())
     }
+    /// Project đã có batch committed nào kết thúc trước `before` chưa.
+    pub fn has_committed_batch_before(&self, story_id: &str, project_id: &str, before: usize) -> Result<bool> {
+        let exists: bool = self.conn.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM story_memory_batches WHERE story_id=?1 AND project_id=?2 AND status='committed' AND last_frame<?3)",
+            params![story_id, project_id, before as i64],
+            |r| r.get(0),
+        )?;
+        Ok(exists)
+    }
+
     pub fn stage_story_batch(&self, batch: &StoryBatchCommit) -> Result<()> {
         ensure!(!batch.results.is_empty(), "Batch rỗng");
         let first = batch.results.first().unwrap().frame_index;
@@ -1129,6 +1195,151 @@ impl StoryDb {
 mod tests {
     use super::*;
     use crate::narration_v2::types::{FrameCharacter, OcrItem};
+
+    #[test]
+    fn text_only_frame_keeps_last_scene_event() {
+        let mut snapshot = StoryMemorySnapshot::default();
+        snapshot.observe("project", &[FrameEvidence {
+            frame_index: 10,
+            visual_event: "Quái vật xuất hiện".into(),
+            ..Default::default()
+        }], &[]);
+        assert_eq!(snapshot.scene_state.get("last_event").map(String::as_str), Some("Quái vật xuất hiện"));
+        snapshot.observe("project", &[FrameEvidence {
+            frame_index: 11,
+            visual_event: String::new(),
+            ..Default::default()
+        }], &[]);
+        assert_eq!(snapshot.scene_state.get("last_event").map(String::as_str), Some("Quái vật xuất hiện"));
+    }
+
+    #[test]
+    fn oversized_first_entry_still_renders_its_block() {
+        let snapshot = StoryMemorySnapshot {
+            story_id: "s".into(),
+            entities: vec![StoryEntity {
+                id: "entity_1".into(),
+                name: "A".into(),
+                appearance: "x".repeat(20000),
+                status: "confirmed".into(),
+                user_locked: true,
+                ..Default::default()
+            }],
+            facts: vec![MemoryFact {
+                kind: "fact".into(),
+                key: "k".into(),
+                value: "v".repeat(20000),
+                status: "confirmed".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rendered = snapshot.render("");
+        assert!(rendered.contains("ID=entity_1"), "block nhân vật rỗng");
+        assert!(rendered.contains("- [fact] k = "), "block tri thức rỗng");
+    }
+
+    #[test]
+    fn unchanged_fingerprint_keeps_committed_context() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("Fingerprint").unwrap();
+        db.ensure_project_lineage(&story.id, "P").unwrap();
+        let batch = StoryBatchCommit {
+            story_id: story.id.clone(),
+            project_id: "P".into(),
+            fingerprint: "fp".into(),
+            proposals: Vec::new(),
+            results: vec![FrameResult {
+                frame_index: 10,
+                narration_text: "Hắn tới.".into(),
+                visual_event: "Hắn tới".into(),
+                ..Default::default()
+            }],
+            summary: "tóm tắt đã chốt".into(),
+            recent: vec!["Hắn tới.".into()],
+        };
+        db.stage_story_batch(&batch).unwrap();
+        db.commit_story_batch(&batch).unwrap();
+        assert!(db.has_committed_batch_before(&story.id, "P", 20).unwrap());
+        assert!(!db.has_committed_batch_before(&story.id, "P", 10).unwrap());
+
+        // Cleaner sửa ảnh nhưng fingerprint nguồn không đổi → không rewind/xoá checkpoint.
+        let changed = db.prepare_narration_run(&story.id, "P", 20, "fp").unwrap();
+        assert!(!changed);
+        let ctx = db
+            .get_story_profile(&story.id)
+            .unwrap()
+            .project_contexts
+            .into_iter()
+            .find(|c| c.project_id == "P")
+            .unwrap();
+        assert_eq!(ctx.last_frame, 10);
+        assert_eq!(ctx.summary, "tóm tắt đã chốt");
+    }
+
+    #[test]
+    fn render_marks_truncated_cast_instead_of_dropping_silently() {
+        let snapshot = StoryMemorySnapshot {
+            story_id: "story".into(),
+            entities: (0..120)
+                .map(|i| StoryEntity {
+                    id: format!("entity_{i}"),
+                    name: format!("Nhân vật {i}"),
+                    appearance: "x".repeat(120),
+                    status: "confirmed".into(),
+                    source_project: "project".into(),
+                    source_frame: i,
+                    observations: 1,
+                    user_locked: false,
+                })
+                .collect(),
+            last_project: "project".into(),
+            last_frame: Some(120),
+            ..Default::default()
+        };
+        let rendered = snapshot.render("");
+        assert!(rendered.contains("nhân vật trong Story Art chưa đưa vào prompt"), "{rendered}");
+    }
+
+    #[test]
+    fn render_keeps_large_cast_and_confirmed_facts() {
+        let snapshot = StoryMemorySnapshot {
+            story_id: "story".into(),
+            entities: (0..50)
+                .map(|i| StoryEntity {
+                    id: format!("entity_{i}"),
+                    name: format!("Nhân vật {i}"),
+                    appearance: String::new(),
+                    status: "confirmed".into(),
+                    source_project: "project".into(),
+                    source_frame: i,
+                    observations: 1,
+                    user_locked: false,
+                })
+                .collect(),
+            facts: (0..40)
+                .map(|i| MemoryFact {
+                    kind: "fact".into(),
+                    key: format!("Sự kiện {i}"),
+                    value: format!("Giá trị {i}"),
+                    status: "confirmed".into(),
+                    source_project: "project".into(),
+                    source_frame: i,
+                    source_quote: String::new(),
+                })
+                .collect(),
+            last_project: "project".into(),
+            last_frame: Some(40),
+            ..Default::default()
+        };
+        let rendered = snapshot.render("");
+        for i in 0..50 {
+            assert!(rendered.contains(&format!("Nhân vật {i}")), "thiếu nhân vật {i}");
+        }
+        for i in 0..40 {
+            assert!(rendered.contains(&format!("Sự kiện {i} = Giá trị {i}")), "thiếu fact {i}");
+        }
+    }
     fn observation(i: usize) -> FrameEvidence {
         FrameEvidence {
             frame_index: i,

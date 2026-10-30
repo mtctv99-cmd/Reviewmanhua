@@ -124,8 +124,8 @@ fn locations_match(a: &str, b: &str) -> bool {
 
 /// Nhãn chung owner cho phép dùng gọi nhân vật vô danh trong lời kể.
 pub const ALLOWED_HANDLES: &[&str] = &[
-    "thanh niên", "cô gái", "ông lão", "ông già", "bà lão", "hắn", "ông ta", "tên đó", "main",
-    "đám tu sĩ", "các tu sĩ", "tu sĩ", "đám người", "đám đông", "mọi người",
+    "thanh niên", "cô gái", "ông lão", "ông già", "bà lão", "hắn", "ông ta", "anh ta", "cậu ta", "hắn ta", "tên đó", "main",
+    "đám tu sĩ", "các tu sĩ", "tu sĩ", "đám người", "đám đông", "mọi người", "có người",
 ];
 
 /// Từ khoá tuổi/giới trong mô tả ngoại hình → nhãn chung. Tóc/râu/áo/quần/khăn/mắt/mặt
@@ -158,7 +158,12 @@ fn collective_handle(visual_event: &str) -> Option<(&'static str, &'static str)>
         .any(|phrase| contains_phrase(&key, phrase))
     {
         Some((COLLECTIVE_LABEL, COLLECTIVE_ID))
-    } else if contains_phrase(&key, "đám người") {
+    } else if contains_phrase(&key, "đám người")
+        || contains_phrase(&key, "đám đông")
+        || contains_phrase(&key, "vây xem")
+        || contains_phrase(&key, "bàn tán")
+        || contains_phrase(&key, "xung quanh")
+    {
         Some(("đám đông", "group:dam_nguoi"))
     } else if contains_phrase(&key, "mọi người") {
         Some(("mọi người", "group:moi_nguoi"))
@@ -171,17 +176,32 @@ fn collective_id(label: &str) -> &'static str {
     match label {
         "đám đông" => "group:dam_nguoi",
         "mọi người" => "group:moi_nguoi",
+        "có người" => "group:co_nguoi",
         _ => COLLECTIVE_ID,
     }
 }
 
-/// Quote nói về nhân vật ở ngôi thứ ba ("hắn", "ma đầu") trong cảnh đám đông:
+/// Quote nói về nhân vật ở ngôi thứ ba ("hắn", "anh ta", "cậu ta", "hắn ta"...) trong cảnh đám đông:
 /// không thể là lời của chính nhân vật đó.
 fn quote_excludes_named_speaker(quote: &str) -> bool {
-    let key = normalize_key(quote);
-    ["hắn", "nó", "tên này", "kẻ này", "ma đầu", "mộc đầu", "thằng này"]
-        .iter()
-        .any(|word| key == *word || key.starts_with(&format!("{word} ")) || key.ends_with(&format!(" {word}")) || key.contains(&format!(" {word} ")))
+    let raw_key = normalize_key(quote);
+    let normalized = raw_key.replace(
+        |c: char| c.is_ascii_punctuation() || matches!(c, '…' | '“' | '”' | '‘' | '’' | '«' | '»'),
+        " ",
+    );
+    let key = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    [
+        "hắn", "nó", "tên này", "kẻ này", "thằng này",
+        "anh ta", "cậu ta", "hắn ta",
+        "ma đầu", "mộc đầu",
+    ]
+    .iter()
+    .any(|word| {
+        key == *word
+            || key.starts_with(&format!("{word} "))
+            || key.ends_with(&format!(" {word}"))
+            || key.contains(&format!(" {word} "))
+    })
 }
 
 fn contains_phrase(hay: &str, needle: &str) -> bool {
@@ -721,6 +741,9 @@ impl CastLedger {
                         .filter(|(n, _)| {
                             let key = normalize_key(n);
                             if key == normalize_key(&addressed) { return false; }
+                            if quote_excludes_named_speaker(&quote_owned) && !is_generic_handle(n) {
+                                return false;
+                            }
                             !panel_ids(n)
                                 .iter()
                                 .any(|id| addressed_ids.iter().any(|a| a.eq_ignore_ascii_case(id)))
@@ -795,7 +818,8 @@ impl CastLedger {
 
                 // Chỉ hạ MỘT quote về đám đông khi chính quote đó nói về người khác ở
                 // ngôi thứ ba, hoặc chưa ai xác định được. Speaker đã xác định mà quote
-                // không nhắc ngôi thứ ba thì giữ nguyên.
+                // không nhắc ngôi thứ ba thì giữ nguyên trừ khi chỉ là suy đoán single_panel/continuity
+                // trong frame có đám đông đang bàn tán.
                 let named_resolved = resolved.as_ref().is_some_and(|(name, _, _)| {
                     !is_identity_label(name) && !is_generic_handle(name) && !is_descriptor_label(name)
                 });
@@ -803,6 +827,7 @@ impl CastLedger {
                     && ev.ocr_typed[*idx].kind == "dialogue"
                     && match resolved.as_ref() {
                         None => true,
+                        Some((_, _, source)) if *source == "single_panel" || *source == "continuity" => true,
                         Some(_) if named_resolved => quote_excludes_named_speaker(&quote_owned),
                         _ => false,
                     };
@@ -1640,5 +1665,30 @@ mod tests {
         assert_eq!(count, 1);
         assert!(fixed.contains("Dạ Tinh Thần"), "fixed={fixed}");
         assert!(verify_attribution(&fixed, &ev, &vocab).is_empty(), "fixed={fixed}");
+    }
+
+    #[test]
+    fn crowd_discussing_character_with_cau_ta_resolves_all_dialogues_to_collective() {
+        let mut ledger = CastLedger::new();
+        let mut facts = vec![FrameEvidence {
+            frame_index: 1240,
+            visual_event: "Bóng đen Lâm Mặc Ngữ đứng sừng sững, phía dưới đám tu sĩ vây xem nhìn lên xầm xì bàn tán đầy ngạc nhiên.".into(),
+            characters: vec![FrameCharacter {
+                id: "char_lam".into(),
+                name: "Lâm Mặc Ngữ".into(),
+                confidence: 0.95,
+                appearance: String::new(),
+            }],
+            ocr_typed: vec![
+                dialogue("Khô lâu của cậu ta hại như vậy sao!?", UNKNOWN),
+                dialogue("Đó là thức thần cấp Truyền Thuyết đấy! Cứ như vậy bị trảm sát sao?", UNKNOWN),
+                dialogue("Cậu ta cấp mấy rồi? Là chức nghiệp gì?", UNKNOWN),
+            ],
+            ..Default::default()
+        }];
+        ledger.resolve_batch(&mut facts, &|s| s.to_string(), true);
+        assert_eq!(facts[0].speaker_meta[0].name, COLLECTIVE_LABEL, "{:?}", facts[0].speaker_meta);
+        assert_eq!(facts[0].speaker_meta[1].name, COLLECTIVE_LABEL, "{:?}", facts[0].speaker_meta);
+        assert_eq!(facts[0].speaker_meta[2].name, COLLECTIVE_LABEL, "{:?}", facts[0].speaker_meta);
     }
 }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Một mục OCR mà Analyst trích xuất từ frame.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OcrItem {
     /// Nội dung gốc (giữ nguyên Trung/Anh/Việt)
     pub text: String,

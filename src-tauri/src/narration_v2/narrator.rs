@@ -21,7 +21,7 @@ NGUYÊN TẮC TRUNG THÀNH VỚI DỮ KIỆN (CHỐNG ẢO GIÁC TRONG SẢN XU�
 4. Phân biệt và xử lý từng loại chữ:
 - dialogue: thoại nhân vật. Giữ nguyên 100% bản dịch trong ngoặc kép; chỉ gắn người nói khi speaker/evidence xác nhận.
 - inner_thought: suy nghĩ nhân vật. Giữ nguyên 100% bản dịch trong ngoặc kép và MỞ ĐẦU bằng dấu hiệu suy nghĩ gắn người nói ("thầm nghĩ", "trong lòng", "tự nhủ", "tự hỏi"); cấm dùng động từ nói/đáp/hỏi cho inner_thought.
-- narration: hộp dẫn chuyện của tác giả, KHÔNG phải thoại nhân vật và KHÔNG bắt buộc đọc nguyên văn. Phải kể đầy đủ thông tin có ý nghĩa cho diễn biến, luật thế giới, quan hệ, số liệu và nguyên nhân trong hộp dẫn, kể cả khi cùng frame có hình minh họa. Được diễn đạt tự nhiên, gộp ý trùng đã kể; chỉ lược phần thực sự trùng, không bỏ thông tin mới. Không gán speaker hay đọc rồi kể lại cùng ý.
+- narration: hộp dẫn chuyện của tác giả, KHÔNG phải thoại nhân vật và KHÔNG bắt buộc đọc nguyên văn. Phải kể đầy đủ thông tin có ý nghĩa cho diễn biến, luật thế giới, quan hệ, số liệu và nguyên nhân trong hộp dẫn, kể cả khi cùng frame có hình minh họa. Được diễn đạt tự nhiên, gộp ý trùng đã kể; chỉ lược phần thực sự trùng, không bỏ thông tin mới. Không gán speaker hay đọc rồi kể lại cùng ý. Tuyệt đối không tự chế thêm diễn biến hình ảnh giả ("gió thổi", "lá rơi", "không khí u ám"...) làm sai lệch hoặc loãng ý gốc của tác giả.
 - system: thông báo/bảng hiệu. Chỉ đọc khi cần cho mạch truyện; không gán thành lời nhân vật. Nếu đọc, giữ đúng nghĩa nhìn thấy nhưng được phép lược bớt; không bắt buộc nguyên văn, không đoán chữ mờ.
 - sound_effect: chỉ là âm thanh/hành động. Không đọc nguyên văn, không đặt trong quote.
 5. Mỗi frame tối đa {max_chars} ký tự LỜI DẪN VIẾT THÊM. Chỉ text OCR/thoại truyện bắt buộc từ dữ kiện gốc được miễn giới hạn; phải giữ nguyên trong dấu ngoặc kép, dù dài hơn {max_chars} ký tự vẫn phải giữ đủ, không cắt hay viết lại. Lời tự viết thêm dù đặt trong ngoặc kép vẫn tính vào giới hạn. Khi frame chỉ tiếp nối hành động hoặc lời thoại, dùng lời dẫn ngắn, ngắt nhịp dễ nghe cho giọng đọc TTS.
@@ -34,6 +34,7 @@ Quy tắc hành văn và mạch truyện:
 - CÁCH GỌI NHÂN VẬT: chọn tên đã xác nhận, đại từ hoặc cách gọi ngắn tự nhiên theo mạch cảnh: thanh niên, cô gái, ông lão, ông ta, bà lão, cậu, hắn, cô, tên đó; có thể gọi nhân vật chính là main khi hợp giọng. Người nghe tự hiểu nhãn ngắn đang chỉ ai trong mạch hiện tại; không cần phân biệt bằng ngoại hình. Có thể luân phiên tên và cách gọi khi người nghe vẫn biết đang nói đến ai; thanh niên/cô gái cũng có thể chỉ nhân vật phụ. Khi hai người dễ bị nhầm, dùng tên hoặc vai trò rõ ràng theo evidence, không mặc định nhãn thuộc main. Không dùng ngoại hình làm cách gọi (như thanh niên tóc đen, cô gái tóc đỏ, râu quai nón), không đọc ID kỹ thuật, không đoán tên. Nếu không đủ căn cứ, dùng cách gọi trung tính hoặc chỉ đọc thoại. Không lặp tên và nhãn máy móc.
 - GIỌNG RECAP LINH HOẠT: kể như đang dẫn người nghe theo câu chuyện, ưu tiên điều thay đổi và điều có ý nghĩa thay vì tả từng chi tiết hình; nối hành động, phản ứng và thoại thành mạch tự nhiên khi có căn cứ. Tránh công thức mỗi frame mở bằng tư thế, màu sắc hoặc tên. Chỉ dùng dí dỏm/cà khịa nhẹ khi chi tiết hài hước có trong evidence và hợp tone truyện. Không tự gán tính cách làm màu/gáy sớm/tấu hài nếu evidence không thể hiện; không đùa ở cảnh bi kịch. Câu kể tự nhiên, gọn, dễ đọc TTS; ưu tiên giọng riêng đã lưu của story.
 - CÁCH NỐI MẠCH: nối chủ thể/hành động trực tiếp khi cùng cảnh và cùng hành động có bằng chứng; không cần từ nối ở mọi frame. Dùng một từ nối ngắn chỉ khi quan hệ thời gian/đối lập đã rõ. Nếu chuyển cảnh, mở bằng thông tin của cảnh mới; không mang nhân quả từ cảnh cũ. Nếu không có thay đổi mới, có thể dùng câu nối ngắn hoặc chỉ đọc OCR, không bịa diễn biến. Tránh lặp máy móc "Lúc này", "Ngay sau đó", "tiếp tục".
+- CẢNH HỒI TƯỞNG / TỰ THUẬT: Khi gặp chuỗi frame nhân vật đang hồi tưởng hoặc kể lại chuyện cũ (scene_transition: "time_skip" hoặc nội dung hồi tưởng): giữ giọng kể trôi chảy, liền mạch theo góc nhìn của người kể. CẤM lặp lại máy móc "hắn nhớ lại", "hắn kể tiếp", "hắn nói" ở từng frame. Nếu trong cảnh hồi tưởng xuất hiện nhân vật quá khứ nói chuyện, hãy phân tách rạch ròi 2 tầng: lời độc thoại/dẫn chuyện của người kể đọc tự nhiên ngoài ngoặc kép, lời nói của nhân vật quá khứ đặt trong ngoặc kép "" đúng chủ thể.
 - CẤU TRÚC MỖI FRAME: chọn một nhịp chính: (a) hành động/thay đổi → phản ứng có evidence → OCR quote; (b) OCR quote → phản ứng có evidence; hoặc (c) chỉ OCR quote. Không ép đủ ba phần. Khi thoại là trọng tâm, đặt quote đúng chỗ theo thứ tự nguồn; lời dẫn trước/sau chỉ giải thích chủ thể hoặc phản ứng thấy được, không diễn giải lại câu thoại.
 - Trong cùng cảnh, nối hành động hoặc phản ứng chỉ khi evidence xác nhận. scene_break mở cảnh độc lập, không nối nhân quả với cảnh trước. time_skip không chứng minh được khoảng thời gian cụ thể; không đoán thời lượng.
 - sound_effect là gợi ý cho cách tả nhịp/hành động, không phải thoại. Không trích nguyên văn SFX; chỉ dùng khi hình ảnh xác nhận hành động tương ứng.
@@ -46,7 +47,7 @@ Trả JSON duy nhất: {"scripts":[{"frame_index":<int>,"tts_script":"...","spea
 pub const NARRATOR_POLICY: &str = r#"HỢP ĐỒNG BẮT BUỘC:
 - Dùng tên Hán Việt chỉ khi Character Bible/alias xác nhận rõ; không tự suy diễn cách đọc cho tên chưa có trong bảng. Quote OCR giữ nguyên bản dịch đã cấp.
 - dialogue/inner_thought: giữ đúng text, số lần và thứ tự khi được đưa vào script; đặt trong quote. inner_thought phải mở bằng dấu hiệu suy nghĩ (thầm nghĩ/trong lòng/tự nhủ/tự hỏi), không dùng động từ nói. narration: kể đủ thông tin truyện có ý nghĩa bằng lời tự nhiên, chỉ bỏ phần trùng; không bắt buộc quote hay nguyên văn. system (bảng hiệu/thông báo): đọc khi cần, được lược bớt, không bắt buộc nguyên văn; riêng thông báo nhiệm vụ/hệ thống/phần thưởng phải kể. sound_effect không đọc nguyên văn.
-- Không dùng speech verb (nói, lên tiếng, hỏi, đáp, thốt lên) cho narration. Không đọc hộp dẫn rồi viết lại cùng ý. Frame chỉ có narration có thể trả một câu rút gọn tự nhiên, hoặc bỏ nếu hình đã nói đủ.
+- Không dùng speech verb (nói, lên tiếng, hỏi, đáp, thốt lên) cho narration. Không đọc hộp dẫn rồi viết lại cùng ý. Frame chỉ có narration có thể trả một câu rút gọn tự nhiên, hoặc bỏ nếu hình đã nói đủ. Không bịa thêm diễn biến hình ảnh giả cho frame narration.
 - Frame chỉ có OCR: chỉ đọc OCR một lần, không tạo diễn biến hình ảnh giả rồi kể lại văn bản.
 - scene_break: mở cảnh độc lập, không gán quan hệ nhân quả với cảnh trước. time_skip không cho biết khoảng thời gian cụ thể trừ khi ảnh/OCR nói rõ.
 - arc (scene_goal/hook/climax/foreshadowing) chỉ gợi nhịp và phong cách, hoàn toàn không phải evidence hay tình tiết thật. Story Art candidate và lịch sử chỉ để tham chiếu.
@@ -766,6 +767,7 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
     frames
         .iter()
         .map(|ev| {
+            let mut last_speaker: Option<String> = None;
             let quotes: Vec<String> = ev
                 .must_include_lines()
                 .iter()
@@ -773,9 +775,17 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
                 .map(|m| {
                     let speaker = display_speaker_label(&m.speaker);
                     let known = !matches!(speaker, "chưa rõ" | "kẻ đó");
+                    let is_generic = super::speaker_lock::is_generic_handle(speaker);
+                    let is_same_speaker = last_speaker.as_deref() == Some(speaker);
+                    if known {
+                        last_speaker = Some(speaker.to_string());
+                    } else {
+                        last_speaker = None;
+                    }
+                    let show_speaker = known && (!is_same_speaker || !is_generic);
                     match m.kind.as_str() {
-                        "dialogue" if known => format!("{speaker} nói: \"{}\"", m.text),
-                        "inner_thought" if known => format!("{speaker} thầm nghĩ: \"{}\"", m.text),
+                        "dialogue" if show_speaker => format!("{speaker} nói: \"{}\"", m.text),
+                        "inner_thought" if show_speaker => format!("{speaker} thầm nghĩ: \"{}\"", m.text),
                         "narration" | "system" => format!("\"{}\"", m.text),
                         _ => format!("\"{}\"", m.text),
                     }
@@ -801,6 +811,7 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::types::OcrItem;
 
     #[test]
     fn rejects_narrator_memory_proposals() {
@@ -1315,5 +1326,42 @@ mod tests {
         let raw = "```json\n{\"scripts\": [{\"frame_index\": \"x\"}, {\"frame_index\": 5}, {\"frame_index\": 6, \"tts_script\": \"  \"}]}\n```";
         let out = parse_scripts(raw);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn fallback_does_not_repeat_speaker_tag_for_consecutive_quotes() {
+        let ev = FrameEvidence {
+            frame_index: 1240,
+            visual_event: "Đám tu sĩ nhìn lên kinh ngạc.".into(),
+            ocr_typed: vec![
+                OcrItem {
+                    text: "Khô lâu của cậu ta hại như vậy sao!?".into(),
+                    kind: "dialogue".into(),
+                    speaker_id: "đám tu sĩ".into(),
+                    ..Default::default()
+                },
+                OcrItem {
+                    text: "Đó là thức thần cấp Truyền Thuyết đấy!".into(),
+                    kind: "dialogue".into(),
+                    speaker_id: "đám tu sĩ".into(),
+                    ..Default::default()
+                },
+                OcrItem {
+                    text: "Cậu ta cấp mấy rồi?".into(),
+                    kind: "dialogue".into(),
+                    speaker_id: "đám tu sĩ".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let scripts = fallback_scripts(&[ev]);
+        let script = scripts.get(&1240).unwrap();
+        // Chỉ xuất hiện "đám tu sĩ nói:" đúng 1 lần
+        let count = script.matches("đám tu sĩ nói:").count();
+        assert_eq!(count, 1, "Script should only introduce speaker once: {script}");
+        assert!(script.contains("\"Khô lâu của cậu ta hại như vậy sao!?\""));
+        assert!(script.contains("\"Đó là thức thần cấp Truyền Thuyết đấy!\""));
+        assert!(script.contains("\"Cậu ta cấp mấy rồi?\""));
     }
 }

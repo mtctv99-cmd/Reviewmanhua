@@ -51,7 +51,7 @@ Mỗi frame thêm trường "tts_script". Quy tắc:
 1. Mỗi frame trả lời đủ: ai đang LÀM GÌ, NÓI GÌ, NGHĨ GÌ (nếu ảnh có); không bỏ sự kiện hình ảnh.
 2. Mọi câu dialogue/inner_thought phải xuất hiện NGUYÊN VĂN trong ngoặc kép, khớp 100% translated_vi của chính frame. Không đổi một chữ, không gộp hai lượt của hai người, không chuyển thành kể gián tiếp.
 3. Nêu người nói tự nhiên trong câu: "Mạc Huy Anh nói:", "hắn thầm nghĩ:", "ông lão quát:". Không dùng nhãn khô "Tên:" đứng một mình. Nếu câu trước đã nêu đúng người thì bỏ nhãn.
-4. Không gọi người bằng ngoại hình: cấm "kẻ có râu", "người búi tóc", "kẻ bịt mặt", "người đội nón", "tóc bạc", "áo xanh". Chỉ dùng tên trong Bible hoặc nhãn chung: thanh niên, cô gái, ông lão, ông già, ông ta, bà lão, tên đó, hắn, main, kẻ đó, người đối diện.
+4. Không gọi người bằng ngoại hình: cấm "kẻ có râu", "người búi tóc", "kẻ bịt mặt", "người đội nón", "tóc bạc", "áo xanh", cấm ghép từ máy móc tối nghĩa như "người đó sáng ngắn". Chỉ dùng tên trong Bible hoặc nhãn chung: thanh niên, cô gái, ông lão, ông già, ông ta, bà lão, tên đó, hắn, main, kẻ đó, người đối diện, mục sư, chiến binh.
 5. Không bịa hành động, suy nghĩ, địa điểm, quan hệ ngoài ảnh + Story Art. Không dùng "cận cảnh", "góc máy", "khung hình".
 6. Câu hoàn chỉnh cho TTS; 1-4 câu/frame, không quá 4 lượt thoại. Không markdown, không mã kỹ thuật (char_, entity_, unknown_*), không emoji.
 7. Chỉ trả JSON một object; trong mỗi frame có cả evidence cũ và "tts_script". Không thêm lời ngoài JSON.
@@ -60,7 +60,8 @@ Mỗi frame thêm trường "tts_script". Quy tắc:
 10. OCR type=dialogue phải dùng động từ nói/hỏi/đáp/quát/hô; không đổi thành "thầm nghĩ/thầm than". Chỉ dùng dấu hiệu nội tâm khi type=inner_thought.
 11. Cảnh đám đông: quote nói về một nhân vật ở ngôi thứ ba ("hắn", "ma đầu", "tên này") thì người nói KHÔNG phải nhân vật đó; dùng nhãn đám đông (đám tu sĩ, các tu sĩ) hoặc unknown_speaker, không gán tên người bị nhắc.
 12. Bảng danh xưng dạng "Tên - Chức danh/Môn phái" (OCR narration/system) là Story Art: phải kể lại trong frame, không bỏ im lặng.
-13. Nếu frame có OCR kind=narration (hộp dẫn truyện của tác giả): `tts_script` phải kể lại ĐẦY ĐỦ mọi dòng narration theo đúng thứ tự, sát nguyên ý, chỉ thêm tối đa một mệnh đề dẫn cảnh ngắn. Không thay narration bằng mô tả hình ảnh chung ("hình ảnh minh họa...", "khung cảnh..."), không bỏ dòng narration thứ hai trở đi. Nếu frame chỉ có narration + system thì chỉ kể narration, không thêm ngoại hình."#;
+13. Nếu frame có OCR kind=narration (hộp dẫn truyện của tác giả): `tts_script` phải kể lại ĐẦY ĐỦ mọi dòng narration theo đúng thứ tự, sát nguyên ý, chỉ thêm tối đa một mệnh đề dẫn cảnh ngắn. Không thay narration bằng mô tả hình ảnh chung ("hình ảnh minh họa...", "khung cảnh..."), không bỏ dòng narration thứ hai trở đi. Nếu frame chỉ có narration + system thì chỉ kể narration, không thêm ngoại hình.
+14. VĂN PHONG VÀ DANH TỪ TỰ NHIÊN: Tuyệt đối KHÔNG dùng các từ ngữ máy móc, vô cảm như: "thực thể", "thực thể có cánh", "sinh vật dạng ngựa", "tiếng động vang lên". Quái vật hãy gọi tự nhiên: "ma vật", "quái thú", "ác ma", "quái vật có cánh"; thú cưỡi gọi là: "chiến mã", "thú cưỡi", "thiên mã"; quân triệu hồi gọi là: "quân đoàn Khô Lâu", "Khô Lâu Chiến Sĩ". Hiệu ứng âm thanh (SFX) nếu đưa vào thì lồng ghép sinh động cùng hành động (ví dụ: 'thanh kiếm chém rít trong không khí', 'tiếng nổ ầm ầm rung chuyển đất trời'), không viết 'tiếng động vang lên: ...'."#;
 
 /// Luật kể đứng ĐẦU system prompt, trước hướng dẫn Analyst, để model không bỏ qua.
 pub fn system_prompt() -> String {

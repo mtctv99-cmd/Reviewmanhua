@@ -1732,6 +1732,11 @@ pub fn story_session_id(story_id: &str, role: &str) -> String {
 /// Tránh gộp các frame rời rạc cách xa nhau (khi fill-missing) thành 1 batch,
 /// khiến AI hiểu sai mạch truyện.
 fn format_frame_event(frame_index: usize, script: &str, ev: Option<&FrameEvidence>) -> String {
+    // Tóm tắt nén hành động: loại bỏ hoàn toàn các câu thoại trong ngoặc kép để tiết kiệm token
+    static QUOTE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = QUOTE_RE.get_or_init(|| regex::Regex::new(r#""[^"]*"|“[^”]*”"#).unwrap());
+    let action_only = re.replace_all(script, "").trim().to_string();
+
     let snippet: String = ev
         .map(|e| e.visual_event.as_str())
         .unwrap_or("")
@@ -1739,10 +1744,18 @@ fn format_frame_event(frame_index: usize, script: &str, ev: Option<&FrameEvidenc
         .take(VISUAL_EVENT_SNIPPET_CHARS)
         .collect();
 
-    if snippet.is_empty() {
-        format!("F{frame_index}: {script}")
+    let text = if !action_only.is_empty() {
+        action_only
+    } else if !snippet.is_empty() {
+        snippet.clone()
     } else {
-        format!("F{frame_index} ({snippet}): {script}")
+        script.chars().take(60).collect()
+    };
+
+    if snippet.is_empty() {
+        format!("F{frame_index}: {text}")
+    } else {
+        format!("F{frame_index} ({snippet}): {text}")
     }
 }
 

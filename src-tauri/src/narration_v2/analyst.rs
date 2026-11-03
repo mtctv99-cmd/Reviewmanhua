@@ -369,18 +369,6 @@ impl SceneAnalyst {
             user_text.push_str(&format!("\n=== CÂU KỂ GẦN NHẤT (để theo mạch cảnh; không gán tên chỉ vì được nhắc ở đây) ===\n{recent}\n"));
         }
 
-        let last_location = pack.last_location.trim();
-        let last_emotion = pack.last_emotion.trim();
-        if !last_location.is_empty() || !last_emotion.is_empty() {
-            user_text.push_str("\n=== BỐI CẢNH GẦN NHẤT ===\n");
-            if !last_location.is_empty() {
-                user_text.push_str(&format!("Địa điểm: {last_location}\n"));
-            }
-            if !last_emotion.is_empty() {
-                user_text.push_str(&format!("Cảm xúc: {last_emotion}\n"));
-            }
-        }
-
         let indices: Vec<String> = frames.iter().map(|f| f.index.to_string()).collect();
         user_text.push_str(&format!(
             "\n=== PHÂN TÍCH {} FRAME LIÊN TIẾP: {} ===\n",

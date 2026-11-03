@@ -341,25 +341,25 @@ impl SceneAnalyst {
 
         let world = pack.render_world_notes();
         if !world.is_empty() {
-            user_text.push_str(&format!("\n=== THẾ GIỚI QUAN ===\n{}\n", super::context_pack::cap_text_marked(&world, 800)));
+            user_text.push_str(&format!("\n=== THẾ GIỚI QUAN ===\n{}\n", super::context_pack::cap_text_smart(&world, 1000)));
         }
 
         let lore = pack.render_lore();
         if !lore.is_empty() {
-            user_text.push_str(&format!("\n=== LORE BỔ SUNG ===\n{lore}\n"));
+            user_text.push_str(&format!("\n=== LORE BỔ SUNG ===\n{}\n", super::context_pack::cap_text_smart(&lore, 1500)));
         }
 
-        user_text.push_str(&format!("\n=== CHARACTER BIBLE (BỘ TRUYỆN NÀY) ===\n{}\n", super::context_pack::cap_text_marked(&pack.render_bible(), 6000)));
+        user_text.push_str(&format!("\n=== CHARACTER BIBLE (BỘ TRUYỆN NÀY) ===\n{}\n", pack.render_bible_smart(8000)));
 
         user_text.push_str(&format!("\n=== STORY ART ĐANG HOẠT ĐỘNG ===\n{}\n", pack.live_memory));
         user_text.push_str("\nCập nhật bộ nhớ trong JSON memory_updates: [{kind: fact|relation|glossary|goal|thread|state, key, value, source_frame, source_quote, confidence}]. source_quote phải chép từ OCR/visual_event của frame đang đọc. Không coi suy diễn là fact. Nhân vật dùng ID bền vững trong Story Art; người chưa biết tên giữ ID, không đoán tên. Chỉ đề xuất điều mới có bằng chứng; không cần lặp mọi dữ kiện.\n");
 
         let story_summary = pack.render_story_summary();
         if !story_summary.is_empty() {
-            user_text.push_str(&format!("\n=== TÓM TẮT CỐT TRUYỆN CHÍNH ===\n{}\n", super::context_pack::cap_text_marked(&story_summary, 4000)));
+            user_text.push_str(&format!("\n=== TÓM TẮT CỐT TRUYỆN CHÍNH ===\n{}\n", super::context_pack::cap_text_smart(&story_summary, 4000)));
         }
 
-        let summary = pack.render_summary_tail_marked(1200);
+        let summary = pack.render_summary_tail_smart(1500);
         if !summary.is_empty() {
             user_text.push_str(&format!("\n=== DIỄN BIẾN TRƯỚC ĐÓ (ROLLING SUMMARY) ===\n{summary}\n"));
         }

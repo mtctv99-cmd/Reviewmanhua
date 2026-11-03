@@ -108,6 +108,27 @@ pub fn cap_text(s: &str, max: usize) -> String {
     s[..cut].trim().to_string()
 }
 
+/// Cắt văn bản thông minh theo ranh giới câu (. ! ? \n), không cắt cụt giữa từ hoặc câu.
+pub fn cap_text_smart(s: &str, max: usize) -> String {
+    let s = s.trim();
+    let total = s.chars().count();
+    if s.is_empty() || total <= max {
+        return s.to_string();
+    }
+    let prefix: String = s.chars().take(max).collect();
+    if let Some(pos) = prefix.rfind(|c| c == '\n' || c == '.' || c == '!' || c == '?') {
+        let candidate = prefix[..=pos].trim();
+        if candidate.chars().count() >= max / 2 {
+            return candidate.to_string();
+        }
+    }
+    if let Some(pos) = prefix.rfind(char::is_whitespace) {
+        let candidate = prefix[..pos].trim();
+        return format!("{candidate}...");
+    }
+    prefix
+}
+
 /// Như `cap_text` nhưng nói rõ đã cắt bao nhiêu ký tự — Story Art không bị cắt im lặng.
 pub fn cap_text_marked(s: &str, max: usize) -> String {
     let s = s.trim();
@@ -180,6 +201,48 @@ impl ContextPack {
 
     pub fn render_summary(&self) -> String {
         self.summary_text.trim().to_string()
+    }
+
+    /// Cắt giữ phần đuôi của summary thông minh: bắt đầu ở đầu một câu hoàn chỉnh, không cụt lửng.
+    pub fn render_summary_tail_smart(&self, max: usize) -> String {
+        let summary = self.render_summary();
+        let count = summary.chars().count();
+        if count <= max {
+            return summary;
+        }
+        let raw_tail: String = summary.chars().skip(count - max).collect();
+        // Tìm điểm bắt đầu của câu kế tiếp (sau \n hoặc .!?) để không bị lửng câu đầu
+        if let Some(pos) = raw_tail.find(|c| c == '\n' || c == '.' || c == '!' || c == '?') {
+            let after = raw_tail[pos + 1..].trim_start();
+            if after.chars().count() >= max / 3 {
+                return after.to_string();
+            }
+        }
+        if let Some(pos) = raw_tail.find(char::is_whitespace) {
+            let after = raw_tail[pos + 1..].trim_start();
+            return format!("...{after}");
+        }
+        raw_tail
+    }
+
+    /// Trả về Character Bible thông minh: giữ nguyên vẹn từng mục nhân vật, không cắt ngang thông tin.
+    pub fn render_bible_smart(&self, max_chars: usize) -> String {
+        let bible = self.render_bible();
+        if bible.chars().count() <= max_chars {
+            return bible;
+        }
+        let mut entries = Vec::new();
+        let mut current_chars = 0;
+        for line in bible.split("\n- ") {
+            let entry = if line.starts_with("- ") { line.to_string() } else { format!("- {line}") };
+            let entry_len = entry.chars().count() + 1;
+            if current_chars + entry_len > max_chars && !entries.is_empty() {
+                break;
+            }
+            current_chars += entry_len;
+            entries.push(entry);
+        }
+        entries.join("\n")
     }
 
     /// Cắt giữ phần đuôi `max` ký tự của summary.

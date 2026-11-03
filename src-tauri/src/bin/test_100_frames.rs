@@ -1,6 +1,6 @@
-use mk_studio_lib::models::{Chapter, Project, RenderProfile, Scene};
 use mk_studio_lib::events::EventHub;
 use mk_studio_lib::jobs::JobManager;
+use mk_studio_lib::models::{Chapter, Project, RenderProfile, Scene};
 use mk_studio_lib::render_engine::RenderEngine;
 use mk_studio_lib::settings::{ProjectManager, SettingsManager};
 use mk_studio_lib::story_brain::StoryBrainService;
@@ -47,7 +47,10 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    println!(">>> Nạp {} ảnh truyện gốc, nhân bản lên 100 frames...", comic_files.len());
+    println!(
+        ">>> Nạp {} ảnh truyện gốc, nhân bản lên 100 frames...",
+        comic_files.len()
+    );
 
     let test_dir = root.join("test_output/test_100_frames");
     let _ = std::fs::remove_dir_all(&test_dir);
@@ -96,7 +99,10 @@ async fn main() -> anyhow::Result<()> {
 
     // 1. Test độc lập Batch TTS API với 100 câu
     let tts_start = Instant::now();
-    println!(">>> Đang gửi Batch TTS API 100 câu tới {}...", settings.vbee_tts.url);
+    println!(
+        ">>> Đang gửi Batch TTS API 100 câu tới {}...",
+        settings.vbee_tts.url
+    );
     let mut tts_pairs: Vec<(String, PathBuf)> = Vec::with_capacity(100);
     let tts_dir = test_dir.join("tts");
     std::fs::create_dir_all(&tts_dir)?;
@@ -106,11 +112,17 @@ async fn main() -> anyhow::Result<()> {
         tts_pairs.push((sc.narration_text.clone(), p));
     }
 
-    let slice_refs: Vec<(&str, &Path)> = tts_pairs.iter().map(|(t, p)| (t.as_str(), p.as_path())).collect();
+    let slice_refs: Vec<(&str, &Path)> = tts_pairs
+        .iter()
+        .map(|(t, p)| (t.as_str(), p.as_path()))
+        .collect();
     let batch_res = tts_service.synthesize_batch(&slice_refs, &settings).await;
     match batch_res {
         Ok(_) => {
-            println!(">>> [BATCH TTS THÀNH CÔNG] Hoàn thành 100 câu trong {:.2?}!", tts_start.elapsed());
+            println!(
+                ">>> [BATCH TTS THÀNH CÔNG] Hoàn thành 100 câu trong {:.2?}!",
+                tts_start.elapsed()
+            );
             let created_count = tts_pairs.iter().filter(|(_, p)| p.exists()).count();
             println!(">>> Số file audio tạo thành công: {} / 100", created_count);
         }
@@ -172,8 +184,17 @@ async fn main() -> anyhow::Result<()> {
         let mut last_pct = -1.0;
         while let Ok(evt) = rx.recv().await {
             if evt.event == "job.updated" {
-                let msg = evt.data.get("message").and_then(|v| v.as_str()).unwrap_or("");
-                let pct = evt.data.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0) * 100.0;
+                let msg = evt
+                    .data
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let pct = evt
+                    .data
+                    .get("progress")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
+                    * 100.0;
                 if (pct - last_pct).abs() >= 5.0 || pct >= 99.9 || pct == 0.0 {
                     last_pct = pct;
                     println!("[TIẾN ĐỘ] {:>5.1}% | {}", pct, msg);
@@ -192,23 +213,31 @@ async fn main() -> anyhow::Result<()> {
     profile.animation.auto_zoom_enabled = true;
 
     let start_render = Instant::now();
-    let job_res = job_mgr.run_full_pipeline(
-        Some("job_test_100_frames".to_string()),
-        project,
-        render_out_dir,
-        final_mp4.clone(),
-        profile,
-        false,
-    ).await;
+    let job_res = job_mgr
+        .run_full_pipeline(
+            Some("job_test_100_frames".to_string()),
+            project,
+            render_out_dir,
+            final_mp4.clone(),
+            profile,
+            false,
+        )
+        .await;
 
     match job_res {
         Ok(job_id) => {
             println!("============================================================");
-            println!(">>> HOÀN THÀNH 100 FRAMES TRONG: {:.2?}", start_render.elapsed());
+            println!(
+                ">>> HOÀN THÀNH 100 FRAMES TRONG: {:.2?}",
+                start_render.elapsed()
+            );
             println!(">>> Job ID: {}", job_id);
             println!(">>> Video đầu ra: {:?}", final_mp4);
             if final_mp4.exists() {
-                println!(">>> Dung lượng video: {:.2} MB", (std::fs::metadata(&final_mp4)?.len() as f64) / 1024.0 / 1024.0);
+                println!(
+                    ">>> Dung lượng video: {:.2} MB",
+                    (std::fs::metadata(&final_mp4)?.len() as f64) / 1024.0 / 1024.0
+                );
             }
             println!("============================================================");
         }

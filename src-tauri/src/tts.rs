@@ -1,5 +1,5 @@
-use crate::process_util;
 use crate::models::GlobalSettings;
+use crate::process_util;
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use log::warn;
@@ -115,7 +115,11 @@ impl TtsService {
 
     /// Batch TTS API: POST https://hub.maika.sbs/v1/audio/speech/batch
     /// Tối đa 100 câu / mẻ. Tự động chia chunks 100 câu.
-    pub async fn synthesize_batch(&self, items: &[(&str, &Path)], settings: &GlobalSettings) -> Result<()> {
+    pub async fn synthesize_batch(
+        &self,
+        items: &[(&str, &Path)],
+        settings: &GlobalSettings,
+    ) -> Result<()> {
         let mut items_with_speech = Vec::with_capacity(items.len());
         for (text, path) in items {
             let cleaned = Self::preprocess_text_for_tts(text);
@@ -127,13 +131,19 @@ impl TtsService {
                 self.synthesize(text, path, settings, true).await?;
             }
         }
-        self.synthesize_batch_files(&items_with_speech, settings).await?;
+        self.synthesize_batch_files(&items_with_speech, settings)
+            .await?;
         // Validate for every caller, including the Tauri command.
         for (index, (text, path)) in items.iter().enumerate() {
-            self.get_audio_duration(&settings.system.hardware.ffprobe_bin, path).await
+            self.get_audio_duration(&settings.system.hardware.ffprobe_bin, path)
+                .await
                 .map_err(|e| anyhow!("Batch TTS mục {} không có audio hợp lệ: {}", index + 1, e))?;
-            let hash=Self::calculate_hash(&Self::preprocess_text_for_tts(text),&settings.render_profile.tts.engine,&settings.render_profile.tts.voice_id);
-            fs::write(path.with_extension("meta"),hash)?;
+            let hash = Self::calculate_hash(
+                &Self::preprocess_text_for_tts(text),
+                &settings.render_profile.tts.engine,
+                &settings.render_profile.tts.voice_id,
+            );
+            fs::write(path.with_extension("meta"), hash)?;
         }
         Ok(())
     }
@@ -200,8 +210,13 @@ impl TtsService {
                     "inputs": cleaned_inputs
                 });
 
-                let mut req = self.client.post(&batch_url)
-                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                let mut req = self
+                    .client
+                    .post(&batch_url)
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    )
                     .timeout(Duration::from_secs(60 + (chunk.len() as u64) * 2))
                     .json(&req_body);
 
@@ -215,10 +230,14 @@ impl TtsService {
                 if let Ok(resp) = send_res {
                     if resp.status().is_success() {
                         if let Ok(batch_resp) = resp.json::<BatchTtsResponse>().await {
-	                            for res_item in batch_resp.results {
-	                                if res_item.index < chunk.len() && (res_item.status == "ok" || res_item.status == "success") {
+                            for res_item in batch_resp.results {
+                                if res_item.index < chunk.len()
+                                    && (res_item.status == "ok" || res_item.status == "success")
+                                {
                                     if let Some(ref b64) = res_item.audio_base64 {
-                                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD
+                                            .decode(b64.trim())
+                                        {
                                             if bytes.len() >= 128 {
                                                 let (_, out_p) = chunk[res_item.index];
                                                 if let Some(parent) = out_p.parent() {
@@ -240,7 +259,8 @@ impl TtsService {
 
                 // Fallback cho bất kỳ item nào chưa tạo thành công qua batch hoặc file rỗng
                 for (idx, (t, out_p)) in chunk.iter().enumerate() {
-                    let valid = out_p.exists() && out_p.metadata().map(|m| m.len() > 256).unwrap_or(false);
+                    let valid =
+                        out_p.exists() && out_p.metadata().map(|m| m.len() > 256).unwrap_or(false);
                     if !valid || !handled.contains(&idx) {
                         let _ = std::fs::remove_file(out_p);
                         let _ = self.synthesize(t, out_p, settings, true).await;
@@ -311,27 +331,39 @@ impl TtsService {
 
         let result = match engine.as_str() {
             "edge" => {
-                match self.synthesize_edge_retry(&cleaned, output_path, voice_id).await {
+                match self
+                    .synthesize_edge_retry(&cleaned, output_path, voice_id)
+                    .await
+                {
                     Ok(_) => Ok(()),
                     Err(e) => {
                         warn!("Edge TTS lỗi ({:?}), tự động chuyển sang Server Hub...", e);
-                        self.synthesize_vbee_retry(&cleaned, output_path, settings).await
+                        self.synthesize_vbee_retry(&cleaned, output_path, settings)
+                            .await
                     }
                 }
             }
             _ if voice_id.starts_with("vi-VN-") => {
-                match self.synthesize_edge_retry(&cleaned, output_path, voice_id).await {
+                match self
+                    .synthesize_edge_retry(&cleaned, output_path, voice_id)
+                    .await
+                {
                     Ok(_) => Ok(()),
                     Err(e) => {
                         warn!("Edge TTS voice lỗi ({:?}), fallback sang Server Hub...", e);
-                        self.synthesize_vbee_retry(&cleaned, output_path, settings).await
+                        self.synthesize_vbee_retry(&cleaned, output_path, settings)
+                            .await
                     }
                 }
             }
             "vbee" | "omnivoice" | "server_hub" | "openai" | "piper" | "tiktok" => {
-                self.synthesize_vbee_retry(&cleaned, output_path, settings).await
+                self.synthesize_vbee_retry(&cleaned, output_path, settings)
+                    .await
             }
-            _ => self.synthesize_vbee_retry(&cleaned, output_path, settings).await,
+            _ => {
+                self.synthesize_vbee_retry(&cleaned, output_path, settings)
+                    .await
+            }
         };
 
         if let Err(e) = result {
@@ -357,7 +389,11 @@ impl TtsService {
             match self.synthesize_vbee(text, output_path, settings).await {
                 Ok(_) => return Ok(()),
                 Err(e) => {
-                    warn!("Vbee/OmniVoice TTS attempt {} thất bại: {:?}", attempt + 1, e);
+                    warn!(
+                        "Vbee/OmniVoice TTS attempt {} thất bại: {:?}",
+                        attempt + 1,
+                        e
+                    );
                     last_err = e.to_string();
                     if attempt < max_retries - 1 {
                         let delay = 2000 * (attempt as u64 + 1);
@@ -366,10 +402,19 @@ impl TtsService {
                 }
             }
         }
-        Err(anyhow!("Vbee TTS thất bại sau {} lần thử: {}", max_retries, last_err))
+        Err(anyhow!(
+            "Vbee TTS thất bại sau {} lần thử: {}",
+            max_retries,
+            last_err
+        ))
     }
 
-    async fn synthesize_edge_retry(&self, text: &str, output_path: &Path, voice_id: &str) -> Result<()> {
+    async fn synthesize_edge_retry(
+        &self,
+        text: &str,
+        output_path: &Path,
+        voice_id: &str,
+    ) -> Result<()> {
         let max_retries = 3;
         let mut last_err = String::new();
 
@@ -386,7 +431,11 @@ impl TtsService {
                 }
             }
         }
-        Err(anyhow!("Edge TTS thất bại sau {} lần thử: {}", max_retries, last_err))
+        Err(anyhow!(
+            "Edge TTS thất bại sau {} lần thử: {}",
+            max_retries,
+            last_err
+        ))
     }
 
     /// Khớp chuẩn API OmniVoice / Vbee / Server Hub OpenAI audio speech
@@ -434,8 +483,13 @@ impl TtsService {
                 "model": model,
                 "inputs": [text]
             });
-            let mut batch_req = self.client.post(&batch_url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            let mut batch_req = self
+                .client
+                .post(&batch_url)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                )
                 .timeout(Duration::from_secs(30))
                 .json(&batch_body);
             if !api_key.is_empty() {
@@ -445,9 +499,15 @@ impl TtsService {
             if let Ok(resp) = batch_req.send().await {
                 if resp.status().is_success() {
                     if let Ok(batch_resp) = resp.json::<BatchTtsResponse>().await {
-                        if let Some(item_res) = batch_resp.results.into_iter().find(|r| r.index == 0 && r.status == "ok") {
+                        if let Some(item_res) = batch_resp
+                            .results
+                            .into_iter()
+                            .find(|r| r.index == 0 && r.status == "ok")
+                        {
                             if let Some(ref b64) = item_res.audio_base64 {
-                                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                                if let Ok(bytes) =
+                                    base64::engine::general_purpose::STANDARD.decode(b64.trim())
+                                {
                                     if bytes.len() >= 128 {
                                         if let Some(parent) = output_path.parent() {
                                             let _ = tokio::fs::create_dir_all(parent).await;
@@ -471,8 +531,13 @@ impl TtsService {
                 "input": text
             });
 
-            let mut req = self.client.post(&speech_url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            let mut req = self
+                .client
+                .post(&speech_url)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                )
                 .json(&single_body);
             if !api_key.is_empty() {
                 req = req.header("Authorization", format!("Bearer {}", api_key));
@@ -509,7 +574,9 @@ impl TtsService {
 
         let mut req = self.client.post(&gen_url).json(&body);
         if !api_key.is_empty() {
-            req = req.header("X-API-Key", api_key).header("Authorization", format!("Bearer {}", api_key));
+            req = req
+                .header("X-API-Key", api_key)
+                .header("Authorization", format!("Bearer {}", api_key));
         }
 
         let resp_res = req.send().await;
@@ -526,19 +593,31 @@ impl TtsService {
                             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                             let mut poll_req = self.client.get(&status_url);
                             if !api_key.is_empty() {
-                                poll_req = poll_req.header("X-API-Key", api_key).header("Authorization", format!("Bearer {}", api_key));
+                                poll_req = poll_req
+                                    .header("X-API-Key", api_key)
+                                    .header("Authorization", format!("Bearer {}", api_key));
                             }
                             if let Ok(poll_resp) = poll_req.send().await {
                                 if let Ok(poll_json) = poll_resp.json::<serde_json::Value>().await {
-                                    let status = poll_json.get("status").and_then(|s| s.as_str()).unwrap_or("").to_uppercase();
+                                    let status = poll_json
+                                        .get("status")
+                                        .and_then(|s| s.as_str())
+                                        .unwrap_or("")
+                                        .to_uppercase();
                                     if status == "COMPLETED" {
                                         let mut dl_req = self.client.get(&audio_url);
                                         if !api_key.is_empty() {
-                                            dl_req = dl_req.header("X-API-Key", api_key).header("Authorization", format!("Bearer {}", api_key));
+                                            dl_req = dl_req.header("X-API-Key", api_key).header(
+                                                "Authorization",
+                                                format!("Bearer {}", api_key),
+                                            );
                                         }
                                         let dl_resp = dl_req.send().await?;
                                         if !dl_resp.status().is_success() {
-                                            return Err(anyhow!("Tải audio TTS thất bại: HTTP {}", dl_resp.status()));
+                                            return Err(anyhow!(
+                                                "Tải audio TTS thất bại: HTTP {}",
+                                                dl_resp.status()
+                                            ));
                                         }
                                         let bytes = dl_resp.bytes().await?;
                                         if bytes.len() < 256 {
@@ -583,7 +662,9 @@ impl TtsService {
 
         let mut d_req = self.client.post(&direct_url).json(&direct_body);
         if !api_key.is_empty() {
-            d_req = d_req.header("Authorization", format!("Bearer {}", api_key)).header("x-api-key", api_key);
+            d_req = d_req
+                .header("Authorization", format!("Bearer {}", api_key))
+                .header("x-api-key", api_key);
         }
 
         let d_resp = d_req.send().await?;
@@ -608,7 +689,11 @@ impl TtsService {
     }
 
     async fn synthesize_edge(&self, text: &str, output_path: &Path, voice_id: &str) -> Result<()> {
-        let voice = if !voice_id.is_empty() { voice_id } else { "vi-VN-HoaiMyNeural" };
+        let voice = if !voice_id.is_empty() {
+            voice_id
+        } else {
+            "vi-VN-HoaiMyNeural"
+        };
         let url = format!(
             "https://tts.maika.sbs/api/tts?text={}&voice={}",
             urlencoding::encode(text),
@@ -634,26 +719,56 @@ impl TtsService {
     }
 
     pub async fn get_audio_duration(&self, ffprobe_bin: &str, audio_path: &Path) -> Result<f32> {
-        if !audio_path.is_file() { return Err(anyhow!("Không tìm thấy audio: {}", audio_path.display())); }
-        let probe = if Path::new(ffprobe_bin).is_file() { ffprobe_bin.to_string() } else { crate::ffmpeg_locator::FfmpegLocator::locate_ffprobe() };
-        let output = tokio::time::timeout(std::time::Duration::from_secs(20),
-            process_util::tokio_cmd(&probe).kill_on_drop(true)
-                .args(["-v", "error", "-select_streams", "a:0", "-show_entries",
-                    "stream=codec_type:format=duration", "-of", "json"])
-                .arg(audio_path).output()).await??;
+        if !audio_path.is_file() {
+            return Err(anyhow!("Không tìm thấy audio: {}", audio_path.display()));
+        }
+        let probe = if Path::new(ffprobe_bin).is_file() {
+            ffprobe_bin.to_string()
+        } else {
+            crate::ffmpeg_locator::FfmpegLocator::locate_ffprobe()
+        };
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            process_util::tokio_cmd(&probe)
+                .kill_on_drop(true)
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a:0",
+                    "-show_entries",
+                    "stream=codec_type:format=duration",
+                    "-of",
+                    "json",
+                ])
+                .arg(audio_path)
+                .output(),
+        )
+        .await??;
         if output.status.success() {
             let data: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-            let has_audio = data["streams"].as_array().is_some_and(|streams|
-                streams.iter().any(|s| s["codec_type"] == "audio"));
-            let duration = data["format"]["duration"].as_str().and_then(|s| s.parse::<f32>().ok());
+            let has_audio = data["streams"]
+                .as_array()
+                .is_some_and(|streams| streams.iter().any(|s| s["codec_type"] == "audio"));
+            let duration = data["format"]["duration"]
+                .as_str()
+                .and_then(|s| s.parse::<f32>().ok());
             if let Some(dur) = duration.filter(|d| has_audio && d.is_finite() && *d > 0.1) {
                 return Ok(dur);
             }
         }
-        Err(anyhow!("Audio TTS không có luồng âm thanh hoặc thời lượng hợp lệ: {}", audio_path.display()))
+        Err(anyhow!(
+            "Audio TTS không có luồng âm thanh hoặc thời lượng hợp lệ: {}",
+            audio_path.display()
+        ))
     }
 
-    pub fn add_silence_padding(audio_path: &Path, silence_sec: f32, ffmpeg_bin: &str, output_path: &Path) -> Result<()> {
+    pub fn add_silence_padding(
+        audio_path: &Path,
+        silence_sec: f32,
+        ffmpeg_bin: &str,
+        output_path: &Path,
+    ) -> Result<()> {
         if silence_sec <= 0.0 {
             std::fs::copy(audio_path, output_path)?;
             return Ok(());
@@ -662,9 +777,12 @@ impl TtsService {
         let status = process_util::std_cmd(ffmpeg_bin)
             .args([
                 "-y",
-                "-i", audio_path.to_str().unwrap(),
-                "-af", &format!("apad=pad_dur={}", silence_sec),
-                "-t", "120",
+                "-i",
+                audio_path.to_str().unwrap(),
+                "-af",
+                &format!("apad=pad_dur={}", silence_sec),
+                "-t",
+                "120",
                 output_path.to_str().unwrap(),
             ])
             .status()?;
@@ -691,7 +809,23 @@ impl TtsService {
             .map(|w| {
                 let t = w.trim_matches(|c| matches!(c, '"' | '`' | '\'' | '“' | '”' | '‘' | '’'));
                 // Từ chỉ còn dấu câu lẻ -> bỏ
-                if t.chars().all(|c| matches!(c, '"' | '`' | '\'' | '“' | '”' | '‘' | '’' | '*' | '#' | '~' | '_' | '>' | '<')) {
+                if t.chars().all(|c| {
+                    matches!(
+                        c,
+                        '"' | '`'
+                            | '\''
+                            | '“'
+                            | '”'
+                            | '‘'
+                            | '’'
+                            | '*'
+                            | '#'
+                            | '~'
+                            | '_'
+                            | '>'
+                            | '<'
+                    )
+                }) {
                     String::new()
                 } else {
                     t.to_string()
@@ -749,7 +883,6 @@ impl TtsService {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,24 +926,36 @@ mod tests {
 
     #[tokio::test]
     async fn audio_probe_accepts_pcm_and_rejects_corrupt_file() {
-        let dir = std::env::temp_dir().join(format!("tts-probe-{}",uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("tts-probe-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let valid = dir.join("valid.mp3"); // Hub returns WAV bytes even with an mp3 filename.
         let data_len = 8820u32;
         let mut wav = Vec::new();
-        wav.extend(b"RIFF"); wav.extend((36+data_len).to_le_bytes()); wav.extend(b"WAVEfmt ");
-        wav.extend(16u32.to_le_bytes()); wav.extend(1u16.to_le_bytes()); wav.extend(1u16.to_le_bytes());
-        wav.extend(22050u32.to_le_bytes()); wav.extend(44100u32.to_le_bytes());
-        wav.extend(2u16.to_le_bytes()); wav.extend(16u16.to_le_bytes()); wav.extend(b"data");
-        wav.extend(data_len.to_le_bytes()); wav.resize(44+data_len as usize,0);
-        std::fs::write(&valid,wav).unwrap();
-        let corrupt = dir.join("corrupt.mp3"); std::fs::write(&corrupt,vec![42u8;2048]).unwrap();
+        wav.extend(b"RIFF");
+        wav.extend((36 + data_len).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(22050u32.to_le_bytes());
+        wav.extend(44100u32.to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(data_len.to_le_bytes());
+        wav.resize(44 + data_len as usize, 0);
+        std::fs::write(&valid, wav).unwrap();
+        let corrupt = dir.join("corrupt.mp3");
+        std::fs::write(&corrupt, vec![42u8; 2048]).unwrap();
         let probe = crate::ffmpeg_locator::FfmpegLocator::locate_ffprobe();
         let service = TtsService::new();
-        let duration = service.get_audio_duration(&probe,&valid).await.unwrap();
-        assert!((duration-0.2).abs()<0.01);
-        assert!(service.get_audio_duration(&probe,&corrupt).await.is_err());
-        assert!(service.get_audio_duration(&probe,&dir.join("missing.mp3")).await.is_err());
+        let duration = service.get_audio_duration(&probe, &valid).await.unwrap();
+        assert!((duration - 0.2).abs() < 0.01);
+        assert!(service.get_audio_duration(&probe, &corrupt).await.is_err());
+        assert!(service
+            .get_audio_duration(&probe, &dir.join("missing.mp3"))
+            .await
+            .is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -841,11 +986,29 @@ mod tests {
 
     #[test]
     fn test_resolve_hub_tts_model_edge_and_vietnamese() {
-        assert_eq!(TtsService::resolve_hub_tts_model("vi-VN-HoaiMyNeural"), "vi-VN-HoaiMyNeural");
-        assert_eq!(TtsService::resolve_hub_tts_model("vi-VN-NamMinhNeural"), "vi-VN-NamMinhNeural");
-        assert_eq!(TtsService::resolve_hub_tts_model("edge"), "vi-VN-HoaiMyNeural");
-        assert_eq!(TtsService::resolve_hub_tts_model("edge:vi-VN-HoaiMyNeural"), "vi-VN-HoaiMyNeural");
-        assert_eq!(TtsService::resolve_hub_tts_model("piper:ngochuyennew"), "piper:ngochuyennew");
-        assert_eq!(TtsService::resolve_hub_tts_model("tiktok:vi_male"), "tiktok:vi_male");
+        assert_eq!(
+            TtsService::resolve_hub_tts_model("vi-VN-HoaiMyNeural"),
+            "vi-VN-HoaiMyNeural"
+        );
+        assert_eq!(
+            TtsService::resolve_hub_tts_model("vi-VN-NamMinhNeural"),
+            "vi-VN-NamMinhNeural"
+        );
+        assert_eq!(
+            TtsService::resolve_hub_tts_model("edge"),
+            "vi-VN-HoaiMyNeural"
+        );
+        assert_eq!(
+            TtsService::resolve_hub_tts_model("edge:vi-VN-HoaiMyNeural"),
+            "vi-VN-HoaiMyNeural"
+        );
+        assert_eq!(
+            TtsService::resolve_hub_tts_model("piper:ngochuyennew"),
+            "piper:ngochuyennew"
+        );
+        assert_eq!(
+            TtsService::resolve_hub_tts_model("tiktok:vi_male"),
+            "tiktok:vi_male"
+        );
     }
 }

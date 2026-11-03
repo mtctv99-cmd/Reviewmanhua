@@ -27,7 +27,9 @@ fn main() {
         .iter()
         .enumerate()
         .map(|(index, path)| {
-            let (width, height) = mk_studio_lib::image_workflow::probe_image_dimensions_robust(path).expect("probe image");
+            let (width, height) =
+                mk_studio_lib::image_workflow::probe_image_dimensions_robust(path)
+                    .expect("probe image");
             DownloadCropFile {
                 index,
                 name: path.file_name().unwrap().to_string_lossy().into_owned(),
@@ -39,11 +41,15 @@ fn main() {
         })
         .collect();
     let height: u32 = files.iter().map(|f| f.height).sum();
-    let row_means: Vec<Vec<f32>> = files.par_iter().map(|f| {
-        ImageWorkflowService::compute_row_means_gray(Path::new(&f.path)).unwrap_or_default()
-    }).collect();
+    let row_means: Vec<Vec<f32>> = files
+        .par_iter()
+        .map(|f| {
+            ImageWorkflowService::compute_row_means_gray(Path::new(&f.path)).unwrap_or_default()
+        })
+        .collect();
     let rows: Vec<f32> = row_means.into_iter().flatten().collect();
-    let (cuts, _, _, excluded_ranges) = ImageWorkflowService::compute_heuristic_cuts(&files, height);
+    let (cuts, _, _, excluded_ranges) =
+        ImageWorkflowService::compute_heuristic_cuts(&files, height);
     if args.len() > 3 {
         let bytes: Vec<u8> = rows.iter().flat_map(|v| v.to_le_bytes()).collect();
         fs::write(&args[3], bytes).expect("write row profile");

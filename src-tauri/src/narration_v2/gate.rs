@@ -249,14 +249,272 @@ pub fn apply_gate(
     (cleaned, warnings)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateErrorCode {
+    QuoteNotFound(String),
+    DialogueMissing(String),
+    ForbiddenAppearance(String),
+    ForbiddenCameraTerm(String),
+    ForbiddenTechnicalId(String),
+    BareSpeakerLabel(String),
+    TrailingDanglingPunctuation,
+}
+
+impl std::fmt::Display for GateErrorCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::QuoteNotFound(q) => write!(f, "QUOTE_NOT_FOUND: {q}"),
+            Self::DialogueMissing(d) => write!(f, "DIALOGUE_MISSING: {d}"),
+            Self::ForbiddenAppearance(a) => write!(f, "FORBIDDEN_APPEARANCE: {a}"),
+            Self::ForbiddenCameraTerm(c) => write!(f, "FORBIDDEN_CAMERA_TERM: {c}"),
+            Self::ForbiddenTechnicalId(t) => write!(f, "FORBIDDEN_TECHNICAL_ID: {t}"),
+            Self::BareSpeakerLabel(b) => write!(f, "BARE_SPEAKER_LABEL: {b}"),
+            Self::TrailingDanglingPunctuation => write!(f, "TRAILING_DANGLING_PUNCTUATION"),
+        }
+    }
+}
+
+pub fn validate_frame_script(script: &str, ev: &FrameEvidence) -> Vec<GateErrorCode> {
+    let mut issues = Vec::new();
+    let must = ev.must_include_lines();
+
+    // 1. Kiểm tra đủ thoại/dẫn chuyện OCR bắt buộc
+    for line in &must {
+        if !dialogue_present(script, &line.text) {
+            if line.kind == "dialogue" {
+                issues.push(GateErrorCode::DialogueMissing(line.text.clone()));
+            } else {
+                issues.push(GateErrorCode::QuoteNotFound(line.text.clone()));
+            }
+        }
+    }
+
+    // 2. Cấm ID kỹ thuật (char_*, entity_*, unknown_*)
+    static TECH_ID_RE: OnceLock<Regex> = OnceLock::new();
+    let tech_re = TECH_ID_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:char_\d+|entity_\d+|unknown_speaker|unknown_character)\b").unwrap()
+    });
+    for m in tech_re.find_iter(script) {
+        issues.push(GateErrorCode::ForbiddenTechnicalId(m.as_str().to_string()));
+    }
+
+    // 3. Cấm từ ngữ góc máy kỹ thuật
+    static CAMERA_RE: OnceLock<Regex> = OnceLock::new();
+    let cam_re = CAMERA_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:cận cảnh|góc máy|khung hình|khung tranh|hình ảnh cho thấy|bức ảnh|tấm hình)\b").unwrap()
+    });
+    for m in cam_re.find_iter(script) {
+        issues.push(GateErrorCode::ForbiddenCameraTerm(m.as_str().to_string()));
+    }
+
+    // 4. Cấm gọi bằng ngoại hình ngoài quote
+    let (_stripped, count) = strip_appearance_labels(script);
+    if count > 0 {
+        issues.push(GateErrorCode::ForbiddenAppearance(format!("{count} cụm ngoại hình")));
+    }
+
+    // 5. Cấm nhãn khô ("Tên:" đứng một mình không có động từ nói/hỏi/đáp/quát/hô/nghĩ)
+    static BARE_LABEL_RE: OnceLock<Regex> = OnceLock::new();
+    let bare_re = BARE_LABEL_RE.get_or_init(|| {
+        Regex::new(r"(?m)^\s*([A-Z\p{Lu}][\p{L}\s]{1,25}):\s*").unwrap()
+    });
+    const SPEECH_VERBS: &[&str] = &[
+        "nói", "hỏi", "đáp", "quát", "hô", "nghĩ", "gầm", "thốt", "than", "kêu", "bảo", "nhủ", "cười", "lẩm bẩm", "nhắc"
+    ];
+    for caps in bare_re.captures_iter(script) {
+        if let Some(label) = caps.get(1) {
+            let label_str = label.as_str().to_lowercase();
+            if !SPEECH_VERBS.iter().any(|v| label_str.contains(v)) {
+                issues.push(GateErrorCode::BareSpeakerLabel(caps[0].to_string()));
+            }
+        }
+    }
+
+    // 6. Cấm dấu lửng lơ ở cuối lời kể
+    let trimmed = script.trim();
+    if trimmed.ends_with("...") || trimmed.ends_with('…') || trimmed.ends_with('-') || trimmed.ends_with('–') || trimmed.ends_with('—') {
+        issues.push(GateErrorCode::TrailingDanglingPunctuation);
+    }
+
+    issues
+}
+
+/// Chuyển số nguyên không âm < 1.000.000 sang chữ tiếng Việt.
+pub fn u32_to_vietnamese_words(n: u32) -> String {
+    if n == 0 {
+        return "không".to_string();
+    }
+    const DIGITS: &[&str] = &["không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"];
+
+    fn read_under_thousand(num: u32, has_higher: bool) -> Vec<String> {
+        let mut words = Vec::new();
+        let hundreds = num / 100;
+        let remainder = num % 100;
+        let tens = remainder / 10;
+        let units = remainder % 10;
+
+        if hundreds > 0 {
+            words.push(format!("{} trăm", DIGITS[hundreds as usize]));
+        } else if has_higher && remainder > 0 {
+            words.push("không trăm".to_string());
+        }
+
+        if tens > 1 {
+            words.push(format!("{} mươi", DIGITS[tens as usize]));
+            if units == 1 {
+                words.push("mốt".to_string());
+            } else if units == 4 {
+                words.push("tư".to_string());
+            } else if units == 5 {
+                words.push("lăm".to_string());
+            } else if units > 0 {
+                words.push(DIGITS[units as usize].to_string());
+            }
+        } else if tens == 1 {
+            words.push("mười".to_string());
+            if units == 5 {
+                words.push("lăm".to_string());
+            } else if units > 0 {
+                words.push(DIGITS[units as usize].to_string());
+            }
+        } else if tens == 0 && units > 0 {
+            if hundreds > 0 || has_higher {
+                words.push("lẻ".to_string());
+            }
+            if units == 4 && (hundreds > 0 || has_higher) {
+                words.push("tư".to_string());
+            } else {
+                words.push(DIGITS[units as usize].to_string());
+            }
+        }
+
+        words
+    }
+
+    let mut parts = Vec::new();
+    let millions = n / 1_000_000;
+    let thousands = (n % 1_000_000) / 1000;
+    let remainder = n % 1000;
+
+    if millions > 0 {
+        parts.extend(read_under_thousand(millions, false));
+        parts.push("triệu".to_string());
+    }
+    if thousands > 0 {
+        parts.extend(read_under_thousand(thousands, millions > 0));
+        parts.push("nghìn".to_string());
+    }
+    if remainder > 0 {
+        parts.extend(read_under_thousand(remainder, millions > 0 || thousands > 0));
+    }
+
+    parts.join(" ")
+}
+
+pub fn normalize_numbers_to_words_vi(text: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"\b(\d{1,7})\b").unwrap());
+    re.replace_all(text, |caps: &regex::Captures| {
+        if let Ok(num) = caps[1].parse::<u32>() {
+            u32_to_vietnamese_words(num)
+        } else {
+            caps[0].to_string()
+        }
+    }).into_owned()
+}
+
+pub fn prepare_for_tts(text: &str) -> String {
+    let mut out = text.to_string();
+
+    // 1. Ký hiệu % -> "phần trăm", & -> "và"
+    out = out.replace('%', " phần trăm");
+    out = out.replace('&', " và ");
+
+    // 2. Chuyển số arab sang chữ tiếng Việt
+    out = normalize_numbers_to_words_vi(&out);
+
+    // 3. Xóa dấu ba chấm "..." hoặc "…" -> "."
+    static ELLIPSIS_RE: OnceLock<Regex> = OnceLock::new();
+    let ell_re = ELLIPSIS_RE.get_or_init(|| Regex::new(r"\.{3,}|…").unwrap());
+    out = ell_re.replace_all(&out, ".").into_owned();
+
+    // 4. Dọn gạch ngang lửng lơ
+    static DASH_RE: OnceLock<Regex> = OnceLock::new();
+    let dash_re = DASH_RE.get_or_init(|| Regex::new(r"\s+[-–—]+\s+").unwrap());
+    out = dash_re.replace_all(&out, ", ").into_owned();
+
+    // 5. Dọn dấu chấm kép liên tiếp hoặc cách nhau bởi khoảng trắng: ". ." hoặc ".." -> "."
+    static MULTI_DOT: OnceLock<Regex> = OnceLock::new();
+    let multi_dot = MULTI_DOT.get_or_init(|| Regex::new(r"\.\s*\.+").unwrap());
+    out = multi_dot.replace_all(&out, ".").into_owned();
+
+    // 6. Dọn khoảng trắng thừa trước ngoặc kép đóng: "Bệ hạ! " -> "Bệ hạ!"
+    static TRAILING_QUOTE_SPACE: OnceLock<Regex> = OnceLock::new();
+    let quote_space_re = TRAILING_QUOTE_SPACE.get_or_init(|| Regex::new(r#"\s+(["”])"#).unwrap());
+    out = quote_space_re.replace_all(&out, "$1").into_owned();
+
+    // 7. Dọn dấu chấm mồ côi ngay sau quote đã có dấu kết câu: "Bệ hạ!". -> "Bệ hạ!"
+    static DOT_AFTER_QUOTE: OnceLock<Regex> = OnceLock::new();
+    let dot_after_quote = DOT_AFTER_QUOTE.get_or_init(|| Regex::new(r#"([!?.])(["”])\s*\.+"#).unwrap());
+    out = dot_after_quote.replace_all(&out, "$1$2").into_owned();
+
+    // 8. Dọn khoảng trắng trước dấu câu: " từ ," -> " từ,"
+    static SPACE_BEFORE_PUNCT: OnceLock<Regex> = OnceLock::new();
+    let space_punct = SPACE_BEFORE_PUNCT.get_or_init(|| Regex::new(r"\s+([,.:;!?])").unwrap());
+    out = space_punct.replace_all(&out, "$1").into_owned();
+
+    // 9. Dọn dấu câu lặp: ", ," -> ", "
+    static DUP_PUNCT: OnceLock<Regex> = OnceLock::new();
+    let dup_punct = DUP_PUNCT.get_or_init(|| Regex::new(r"([,;])\s*[,;]+").unwrap());
+    out = dup_punct.replace_all(&out, "$1").into_owned();
+
+    // 10. Đảm bảo dấu cách sau dấu câu (ngoại trừ khi trước số hoặc dấu ngoặc kép đóng): ".Từ" -> ". Từ", "quát:\"" -> "quát: \""
+    static SPACE_AFTER_PUNCT: OnceLock<Regex> = OnceLock::new();
+    let space_after = SPACE_AFTER_PUNCT.get_or_init(|| Regex::new(r#"([.,!?:])([^\s0-9.,!?":”’])"#).unwrap());
+    out = space_after.replace_all(&out, "$1 $2").into_owned();
+
+    // 11. Dọn các nhãn kịch bản rò rỉ nội bộ hoặc mô tả góc máy
+    static SCRIPT_METADATA_RE: OnceLock<Regex> = OnceLock::new();
+    let meta_re = SCRIPT_METADATA_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:người\s+chưa\s+xác\s+định|nhân\s+vật\s+chưa\s+xác\s+định|bảng\s+giới\s+thiệu\s+ghi|bảng\s+danh\s+xưng\s+ghi)\s*").unwrap()
+    });
+    out = meta_re.replace_all(&out, "").into_owned();
+
+    // 12. Thay alias 'main' thành 'nhân vật chính' cho TTS
+    static MAIN_WORD_RE: OnceLock<Regex> = OnceLock::new();
+    let main_re = MAIN_WORD_RE.get_or_init(|| {
+        Regex::new(r"\b([Mm])ain\b").unwrap()
+    });
+    out = main_re.replace_all(&out, |caps: &regex::Captures| {
+        if &caps[1] == "M" { "Nhân vật chính" } else { "nhân vật chính" }
+    }).into_owned();
+
+    // 13. Dọn các cụm từ ngớ ngẩn lặp hoặc mô tả thừa
+    out = out.replace("quanh quanh thân", "quanh thân");
+    out = out.replace("Điềm nhiên thản nhiên", "Thản nhiên");
+    out = out.replace("điềm nhiên thản nhiên", "thản nhiên");
+    out = out.replace("người ngồi trên ghế", "người đó");
+    out = out.replace("Người ngồi trên ghế", "Người đó");
+    out = out.replace("các nhân vật bên dưới", "những người xung quanh");
+
+    let mut res = collapse_whitespace(out.trim());
+
+    // 14. Đảm bảo câu kết thúc bằng dấu chấm câu hợp lệ nếu chưa có
+    if !res.is_empty() && !res.ends_with(&['.', '!', '?', '"', '”'][..]) {
+        res.push('.');
+    }
+
+    res
+}
+
 
 const APPEARANCE_ROLE: &str = concat!(
     r"(?:thanh niên|thiếu niên|thiếu nữ|cô gái|cô nàng|chàng trai|nam sinh|nữ sinh|",
     r"cậu bé|cô bé|ông lão|bà lão|lão giả|người đàn ông|người phụ nữ|nữ nhân|nữ tử|nam tử|",
-    r"đại hán|hán tử|chưởng môn|trưởng lão|kẻ đó|kẻ|gã|người)"
+    r"đại hán|hán tử|chưởng môn|trưởng lão|kẻ đó|kẻ|gã|người|nhân vật)"
 );
 
-const APPEARANCE_COLOR: &str = "đen|trắng|bạc|đỏ|vàng|nâu|hồng|xanh|tím|lam|xám|tro";
+const APPEARANCE_COLOR: &str = "đen|trắng|bạc|đỏ|vàng|nâu|hồng|xanh|tím|lam|xám|tro|sáng|tối";
 
 fn appearance_phrase() -> String {
     format!(concat!(
@@ -270,7 +528,7 @@ fn appearance_phrase() -> String {
         r"|(?:đội|quấn|buộc)\s+(?:khăn|mũ|nón)\s+\S+",
         r"|khăn\s+(?:vải\s+)?(?:{color})",
         r"|(?:đeo\s+)?kính\s+\S+",
-        r"|(?:mặc|khoác)\s+(?:(?:trang|y)\s+phục\s+(?:màu\s+)?(?:{color})(?:\s+(?:nhạt|đậm|sẫm|{color}))?|(?:áo|bộ|đồ)\s+(?:(?:choàng|dài|ngắn|thô|rách)\s+)?(?:màu\s+)?(?:{color})(?:\s+viền\s+(?:{color}))?)",
+        r"|(?:mang|mặc|khoác)\s+(?:(?:trang|y)\s+phục\s+(?:màu\s+)?(?:{color})(?:\s+(?:nhạt|đậm|sẫm|{color}))?|(?:áo|bộ|đồ)\s+(?:(?:choàng|dài|ngắn|thô|rách)\s+)?(?:màu\s+)?(?:{color})(?:\s+viền\s+(?:{color}))?)",
         r"|(?:mặc|khoác)\s+(?:áo|bộ|đồ)\s+\S+",
         r"|áo\s+(?:{color})(?:\s+viền\s+(?:{color}))?",
         r"|quần\s+(?:{color}|ngắn|dài|ống|jean|tây|bò|thụng|áo)",
@@ -2492,5 +2750,81 @@ mod tests {
         assert!(out.contains("Hắn siết chặt tay."), "{out}");
         assert_eq!(out.matches("Sở Hưu nói:").count(), 1, "{out}");
         assert!(out.contains("Trong đám cùng thế hệ,") && out.contains("ai dám xưng vô địch?"), "{out}");
+    }
+
+    #[test]
+    fn test_u32_to_vietnamese_words() {
+        assert_eq!(u32_to_vietnamese_words(0), "không");
+        assert_eq!(u32_to_vietnamese_words(1), "một");
+        assert_eq!(u32_to_vietnamese_words(3), "ba");
+        assert_eq!(u32_to_vietnamese_words(10), "mười");
+        assert_eq!(u32_to_vietnamese_words(11), "mười một");
+        assert_eq!(u32_to_vietnamese_words(15), "mười lăm");
+        assert_eq!(u32_to_vietnamese_words(20), "hai mươi");
+        assert_eq!(u32_to_vietnamese_words(21), "hai mươi mốt");
+        assert_eq!(u32_to_vietnamese_words(24), "hai mươi tư");
+        assert_eq!(u32_to_vietnamese_words(25), "hai mươi lăm");
+        assert_eq!(u32_to_vietnamese_words(100), "một trăm");
+        assert_eq!(u32_to_vietnamese_words(105), "một trăm lẻ năm");
+        assert_eq!(u32_to_vietnamese_words(490), "bốn trăm chín mươi");
+        assert_eq!(u32_to_vietnamese_words(1000), "một nghìn");
+    }
+
+    #[test]
+    fn test_prepare_for_tts() {
+        let input = "Main tiến lên 3 bước, đạt 10% công lực... Người chưa xác định nói: Bảng giới thiệu ghi Diệp Lang Thiên. Hắn quát: \"Chết đi! \". .";
+        let out = prepare_for_tts(input);
+        assert!(out.contains("ba bước"), "{out}");
+        assert!(out.contains("mười phần trăm"), "{out}");
+        assert!(!out.contains("..."), "{out}");
+        assert!(!out.contains(". ."), "{out}");
+        assert!(!out.contains("! \""), "{out}");
+        assert!(!out.contains("!\"."), "{out}");
+        assert!(!out.contains("Người chưa xác định"), "{out}");
+        assert!(!out.contains("Bảng giới thiệu ghi"), "{out}");
+        assert!(out.contains("Nhân vật chính"), "{out}");
+        assert!(!out.contains("Main") && !out.contains("main"), "{out}");
+    }
+
+    #[test]
+    fn test_validate_frame_script_codes() {
+        let ev = FrameEvidence {
+            frame_index: 1,
+            ocr_typed: vec![
+                super::super::types::OcrItem {
+                    text: "Đi thôi!".into(),
+                    translated_vi: "Đi thôi!".into(),
+                    kind: "dialogue".into(),
+                    speaker_id: "Sở Hưu".into(),
+                    bbox_2d: None,
+                }
+            ],
+            ..Default::default()
+        };
+
+        // 1. Missing dialogue
+        let issues = validate_frame_script("Hắn không nói gì cả.", &ev);
+        assert!(issues.iter().any(|e| matches!(e, GateErrorCode::DialogueMissing(_))));
+
+        // 2. Camera term
+        let issues = validate_frame_script("Cận cảnh khuôn mặt. \"Đi thôi!\"", &ev);
+        assert!(issues.iter().any(|e| matches!(e, GateErrorCode::ForbiddenCameraTerm(_))));
+
+        // 3. Technical ID
+        let issues = validate_frame_script("char_1 nói: \"Đi thôi!\"", &ev);
+        assert!(issues.iter().any(|e| matches!(e, GateErrorCode::ForbiddenTechnicalId(_))));
+
+        // 4. Trailing dangling punctuation
+        let issues = validate_frame_script("\"Đi thôi!\"...", &ev);
+        assert!(issues.iter().any(|e| matches!(e, GateErrorCode::TrailingDanglingPunctuation)));
+
+        // 5. Bare speaker label ("Sở Hưu: \"Đi thôi!\"")
+        let issues = validate_frame_script("Sở Hưu: \"Đi thôi!\"", &ev);
+        assert!(issues.iter().any(|e| matches!(e, GateErrorCode::BareSpeakerLabel(_))));
+
+        // 6. Valid with "main" preserved
+        let valid_script = "Main quay đầu hô lớn: \"Đi thôi!\"";
+        let issues = validate_frame_script(valid_script, &ev);
+        assert!(issues.is_empty(), "{issues:?}");
     }
 }

@@ -42,9 +42,7 @@ pub fn kill_process_tree(pid: u32) {
     }
     #[cfg(not(windows))]
     {
-        let _ = std_cmd("kill")
-            .args(["-9", &format!("-{}", pid)])
-            .spawn();
+        let _ = std_cmd("kill").args(["-9", &format!("-{}", pid)]).spawn();
     }
 }
 
@@ -96,7 +94,11 @@ impl ProcessRegistry {
 
         if let Some(pids) = pids {
             for pid in pids {
-                log::info!("ProcessRegistry: Diệt cây tiến trình cho job '{}': PID {}", job_id, pid);
+                log::info!(
+                    "ProcessRegistry: Diệt cây tiến trình cho job '{}': PID {}",
+                    job_id,
+                    pid
+                );
                 kill_process_tree(pid);
             }
         }
@@ -114,7 +116,10 @@ impl ProcessRegistry {
         };
 
         for pid in all_pids {
-            log::info!("ProcessRegistry: Diệt tiến trình khi thoát app: PID {}", pid);
+            log::info!(
+                "ProcessRegistry: Diệt tiến trình khi thoát app: PID {}",
+                pid
+            );
             kill_process_tree(pid);
         }
     }

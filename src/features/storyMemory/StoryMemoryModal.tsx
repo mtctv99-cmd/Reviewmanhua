@@ -130,7 +130,11 @@ export function StoryMemoryModal({
     role: string;
     gender?: string;
     gender_hint?: string;
+    appearance?: string;
+    speech_style?: string;
+    description?: string;
   }>>([]);
+  const [editingCharacter, setEditingCharacter] = useState<{ id: string; canonical_name: string; gender: string; role: string; appearance: string; speech_style: string; description: string } | null>(null);
   const [charactersLoaded, setCharactersLoaded] = useState(false);
   const [charactersLoadedStoryId, setCharactersLoadedStoryId] = useState("");
   const [newCharName, setNewCharName] = useState("");
@@ -422,6 +426,21 @@ export function StoryMemoryModal({
     }
   }
 
+  async function handleSaveCharacter() {
+    if (!activeStoryId || !editingCharacter || !editingCharacter.canonical_name.trim()) return;
+    setCharSaving(true);
+    try {
+      const { id, ...body } = editingCharacter;
+      const res = await fetchJson<ApiResponse<boolean>>(`/story/stories/${activeStoryId}/characters/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+      if (!res.ok) throw new Error(res.error || "Không lưu được nhân vật");
+      setEditingCharacter(null);
+      await loadCharacters(true);
+      showToast.success("Đã lưu nhân vật.");
+    } catch (error) {
+      showToast.error(error instanceof Error ? error.message : "Không lưu được nhân vật.");
+    } finally { setCharSaving(false); }
+  }
+
   async function handleDeleteCharacter(characterId: string) {
     if (!characterId) return;
     if (!await askConfirm("Xóa nhân vật", "Xóa nhân vật này?")) return;
@@ -484,6 +503,7 @@ export function StoryMemoryModal({
     setProfileLoaded(false);
     setProfileLoadedStoryId("");
     setCharacters([]);
+    setEditingCharacter(null);
     setCharactersLoaded(false);
     setCharactersLoadedStoryId("");
     setLoreDocs([]);
@@ -1216,12 +1236,23 @@ export function StoryMemoryModal({
                             )}
                             {c.aliases && c.aliases.length > 0 && <div className="memory-char-aliases">Alias: {c.aliases.join(", ")}</div>}
                           </div>
+                          <Button variant="ghost" size="sm" aria-label={`Sửa nhân vật ${c.canonical_name}`} onClick={() => setEditingCharacter({ id: cid, canonical_name: c.canonical_name, gender: g, role: c.role || "", appearance: c.appearance || "", speech_style: c.speech_style || "", description: c.description || "" })}>Sửa</Button>
                           <Button variant="ghost" size="sm" onClick={() => void handleDeleteCharacter(cid)}>Xóa</Button>
                         </div>
                       );
                     })
                   )}
                 </div>
+                {editingCharacter && <div className="memory-char-edit">
+                  <label>Tên chuẩn<input className="modern-input" value={editingCharacter.canonical_name} onChange={e => setEditingCharacter({ ...editingCharacter, canonical_name: e.target.value })} /></label>
+                  <label>Giới tính<input className="modern-input" value={editingCharacter.gender} onChange={e => setEditingCharacter({ ...editingCharacter, gender: e.target.value })} /></label>
+                  <label>Vai trò<input className="modern-input" value={editingCharacter.role} onChange={e => setEditingCharacter({ ...editingCharacter, role: e.target.value })} /></label>
+                  <label>Đặc điểm nhận dạng<TextArea value={editingCharacter.appearance} onChange={e => setEditingCharacter({ ...editingCharacter, appearance: e.target.value })} /></label>
+                  <label>Cách xưng hô và nói năng<TextArea value={editingCharacter.speech_style} onChange={e => setEditingCharacter({ ...editingCharacter, speech_style: e.target.value })} /></label>
+                  <label>Mô tả<TextArea value={editingCharacter.description} onChange={e => setEditingCharacter({ ...editingCharacter, description: e.target.value })} /></label>
+                  <Button variant="primary" size="sm" loading={charSaving} onClick={() => void handleSaveCharacter()}>Lưu nhân vật</Button>
+                  <Button size="sm" onClick={() => setEditingCharacter(null)}>Hủy</Button>
+                </div>}
                 <div className="memory-char-add" style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                   <input
                     className="modern-input"

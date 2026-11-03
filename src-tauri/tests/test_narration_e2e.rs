@@ -17,18 +17,26 @@ async fn test_real_project_narration_e2e() {
     let settings: serde_json::Value = serde_json::from_str(&settings_str).unwrap();
 
     let ai_cfg = &settings["ai"];
-    let providers: Vec<AiProvider> = serde_json::from_value(ai_cfg["providers"].clone()).unwrap_or_default();
-    if !providers.iter().any(|p| p.id == "server_hub_cloud" && p.enabled) {
+    let providers: Vec<AiProvider> =
+        serde_json::from_value(ai_cfg["providers"].clone()).unwrap_or_default();
+    if !providers
+        .iter()
+        .any(|p| p.id == "server_hub_cloud" && p.enabled)
+    {
         println!("server_hub_cloud provider not configured, skipping");
         return;
     }
 
     println!("Providers: {}", providers.len());
     for p in &providers {
-        println!("Provider: {} ({}) enabled={}", p.name, p.base_url, p.enabled);
+        println!(
+            "Provider: {} ({}) enabled={}",
+            p.name, p.base_url, p.enabled
+        );
     }
 
-    let v2_cfg: NarrationEngineV2 = serde_json::from_value(ai_cfg["narration_engine_v2"].clone()).unwrap_or_default();
+    let v2_cfg: NarrationEngineV2 =
+        serde_json::from_value(ai_cfg["narration_engine_v2"].clone()).unwrap_or_default();
 
     let engine = TwoCallNarrationEngine::new(
         String::new(),
@@ -75,7 +83,9 @@ async fn test_real_project_narration_e2e() {
             })
             .collect()
     } else {
-        println!("No candidate project file found, creating synthetic comic frames for e2e test...");
+        println!(
+            "No candidate project file found, creating synthetic comic frames for e2e test..."
+        );
         let mut syn_frames = Vec::new();
         for i in 0..2usize {
             let p = test_dir.join(format!("syn_comic_frame_{}.jpg", i));
@@ -121,10 +131,17 @@ async fn test_real_project_narration_e2e() {
             println!("=== NARRATION RUN THÀNH CÔNG: {} frames ===", res.len());
             for r in &res {
                 println!("Frame {}: {}", r.frame_index + 1, r.narration_text);
-                let cleaned = mk_studio_lib::tts::TtsService::preprocess_text_for_tts(&r.narration_text);
-                assert!(!cleaned.is_empty(), "Lời dẫn sau khi làm sạch không được rỗng");
+                let cleaned =
+                    mk_studio_lib::tts::TtsService::preprocess_text_for_tts(&r.narration_text);
+                assert!(
+                    !cleaned.is_empty(),
+                    "Lời dẫn sau khi làm sạch không được rỗng"
+                );
                 assert!(!cleaned.contains("**"), "Lời dẫn không được chứa markdown");
-                assert!(!cleaned.contains("..."), "Lời dẫn không được chứa dấu ba chấm thô");
+                assert!(
+                    !cleaned.contains("..."),
+                    "Lời dẫn không được chứa dấu ba chấm thô"
+                );
             }
             assert_eq!(res.len(), frames.len());
         }

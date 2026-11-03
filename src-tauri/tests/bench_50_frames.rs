@@ -72,13 +72,19 @@ fn bench_50_frames_compare() {
     let ffmpeg_bin = root.join("bin/ffmpeg.exe").to_string_lossy().to_string();
     let ffprobe_bin = root.join("bin/ffprobe.exe").to_string_lossy().to_string();
 
-    assert!(PathBuf::from(&ffmpeg_bin).exists(), "Missing bin/ffmpeg.exe");
+    assert!(
+        PathBuf::from(&ffmpeg_bin).exists(),
+        "Missing bin/ffmpeg.exe"
+    );
 
     let test_dir = root.join("test_output/bench_50f");
     std::fs::create_dir_all(&test_dir).unwrap();
 
     let comic_files = get_comic_frames(&root);
-    assert!(!comic_files.is_empty(), "Không tìm thấy comic frames f827..f835");
+    assert!(
+        !comic_files.is_empty(),
+        "Không tìm thấy comic frames f827..f835"
+    );
 
     println!("Đã nạp {} frame ảnh truyện thực tế:", comic_files.len());
     for f in &comic_files {
@@ -93,9 +99,14 @@ fn bench_50_frames_compare() {
         if !a_path.exists() {
             let st = mk_studio_lib::process_util::std_cmd(&ffmpeg_bin)
                 .args([
-                    "-y", "-f", "lavfi", "-i",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
                     &format!("sine=frequency={}:duration={:.2}", 300 + i * 50, scene_dur),
-                    "-c:a", "aac", a_path.to_str().unwrap(),
+                    "-c:a",
+                    "aac",
+                    a_path.to_str().unwrap(),
                 ])
                 .status()
                 .unwrap();
@@ -135,7 +146,14 @@ fn bench_50_frames_compare() {
     println!("\n========================================================");
     println!(" BẮT ĐẦU BENCHMARK 50 FRAME (10 ẢNH TRUYỆN THỰC TẾ x 5F)");
     println!(" Hiệu ứng: Ken Burns + Lách bản quyền + Logo + Border + Overlay");
-    println!(" GPU wgpu compute: {}", if has_wgpu { "CÓ (Khả dụng)" } else { "KHÔNG (Fallback CPU)" });
+    println!(
+        " GPU wgpu compute: {}",
+        if has_wgpu {
+            "CÓ (Khả dụng)"
+        } else {
+            "KHÔNG (Fallback CPU)"
+        }
+    );
     println!(" Encoder Auto detect: {}", detected_enc);
     println!("========================================================\n");
 
@@ -146,7 +164,16 @@ fn bench_50_frames_compare() {
 
     let t0 = Instant::now();
     let res_cpu = engine.render_chunk_single_pass(
-        &scenes, &rs, &ffmpeg_bin, "libx264", &profile, &[], &out_cpu, &test_dir, None, None,
+        &scenes,
+        &rs,
+        &ffmpeg_bin,
+        "libx264",
+        &profile,
+        &[],
+        &out_cpu,
+        &test_dir,
+        None,
+        None,
     );
     let dur_cpu = t0.elapsed().as_secs_f64();
     assert!(res_cpu.is_ok(), "CPU render failed: {:?}", res_cpu.err());
@@ -162,13 +189,25 @@ fn bench_50_frames_compare() {
     println!("  > Dung lượng file: {} KB", size_cpu / 1024);
 
     // 2. NHÁNH CÓ VGA
-    println!("\n--- [2] Chạy nhánh CÓ VGA (Phần cứng: {}) ---", detected_enc);
+    println!(
+        "\n--- [2] Chạy nhánh CÓ VGA (Phần cứng: {}) ---",
+        detected_enc
+    );
     let out_vga = test_dir.join("render_50f_vga.mp4");
     let _ = std::fs::remove_file(&out_vga);
 
     let t1 = Instant::now();
     let res_vga = engine.render_chunk_single_pass(
-        &scenes, &rs, &ffmpeg_bin, &detected_enc, &profile, &[], &out_vga, &test_dir, None, None,
+        &scenes,
+        &rs,
+        &ffmpeg_bin,
+        &detected_enc,
+        &profile,
+        &[],
+        &out_vga,
+        &test_dir,
+        None,
+        None,
     );
     let dur_vga = t1.elapsed().as_secs_f64();
     assert!(res_vga.is_ok(), "VGA render failed: {:?}", res_vga.err());
@@ -186,12 +225,29 @@ fn bench_50_frames_compare() {
     println!("\n========================================================");
     println!(" TỔNG HỢP SO SÁNH 50 FRAME THỰC TẾ");
     println!("--------------------------------------------------------");
-    println!(" CPU (libx264):    {:>6.2} FPS | {:>6.3} s | {:>5} KB", fps_cpu, dur_cpu, size_cpu / 1024);
-    println!(" VGA ({}): {:>6.2} FPS | {:>6.3} s | {:>5} KB", detected_enc, fps_vga, dur_vga, size_vga / 1024);
+    println!(
+        " CPU (libx264):    {:>6.2} FPS | {:>6.3} s | {:>5} KB",
+        fps_cpu,
+        dur_cpu,
+        size_cpu / 1024
+    );
+    println!(
+        " VGA ({}): {:>6.2} FPS | {:>6.3} s | {:>5} KB",
+        detected_enc,
+        fps_vga,
+        dur_vga,
+        size_vga / 1024
+    );
     if fps_vga > fps_cpu {
-        println!(" => VGA nhanh hơn {:.1}% so với CPU", ((fps_vga - fps_cpu) / fps_cpu) * 100.0);
+        println!(
+            " => VGA nhanh hơn {:.1}% so với CPU",
+            ((fps_vga - fps_cpu) / fps_cpu) * 100.0
+        );
     } else {
-        println!(" => CPU nhanh hơn {:.1}% so với VGA (do overhead map GPU pipe trên chuỗi ngắn)", ((fps_cpu - fps_vga) / fps_vga) * 100.0);
+        println!(
+            " => CPU nhanh hơn {:.1}% so với VGA (do overhead map GPU pipe trên chuỗi ngắn)",
+            ((fps_cpu - fps_vga) / fps_vga) * 100.0
+        );
     }
     println!("========================================================\n");
 }
@@ -199,9 +255,15 @@ fn bench_50_frames_compare() {
 fn probe_frames(ffprobe: &str, file: &std::path::Path) -> u64 {
     let out = mk_studio_lib::process_util::std_cmd(ffprobe)
         .args([
-            "-v", "error", "-count_frames", "-select_streams", "v:0",
-            "-show_entries", "stream=nb_read_frames",
-            "-of", "default=noprint_wrappers=1",
+            "-v",
+            "error",
+            "-count_frames",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=nb_read_frames",
+            "-of",
+            "default=noprint_wrappers=1",
             file.to_str().unwrap(),
         ])
         .output()

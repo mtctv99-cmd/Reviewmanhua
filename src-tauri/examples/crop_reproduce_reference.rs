@@ -11,7 +11,10 @@ fn main() {
         .expect("read input dir")
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jpg")))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg"))
+        })
         .collect();
     paths.sort();
     let files: Vec<DownloadCropFile> = paths
@@ -58,8 +61,15 @@ fn main() {
         })
         .collect();
     let output = Path::new(&args[3]);
-    let frames = ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &cuts, &excluded, output)
-        .expect("execute crop/save");
-    println!("reference={} generated={} cuts={} excluded_sections={} output={}",
-        wanted.len(), frames.len(), cuts.len(), excluded.len(), output.display());
+    let frames =
+        ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &cuts, &excluded, output)
+            .expect("execute crop/save");
+    println!(
+        "reference={} generated={} cuts={} excluded_sections={} output={}",
+        wanted.len(),
+        frames.len(),
+        cuts.len(),
+        excluded.len(),
+        output.display()
+    );
 }

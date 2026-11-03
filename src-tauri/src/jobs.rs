@@ -1870,9 +1870,10 @@ impl JobManager {
         let ffmpeg_bin_cloned = ffmpeg_canonical.clone();
         let final_concat = final_mp4.clone();
         let engine_arc = self.render_engine.clone();
+        let concat_cancel_flag = cancel_flag.clone();
         let concat_res = tokio::task::spawn_blocking(move || {
             engine_arc
-                .concat_segments(&segments, &ffmpeg_bin_cloned, &final_concat)
+                .concat_segments(&segments, &ffmpeg_bin_cloned, &final_concat, Some(concat_cancel_flag), None)
                 .map_err(|e| format!("Lỗi ghép nối video (concat): {}", e))
         })
         .await
@@ -2019,7 +2020,7 @@ impl JobManager {
         let ffmpeg_bin_cloned = ffmpeg_bin.clone();
         let engine_arc = self.render_engine.clone();
         let merge_res = tokio::task::spawn_blocking(move || {
-            engine_arc.concat_segments(&paths, &ffmpeg_bin_cloned, &out_path)
+            engine_arc.concat_segments(&paths, &ffmpeg_bin_cloned, &out_path, None, None)
         })
         .await
         .map_err(|e| anyhow::anyhow!("Task panic khi merge video: {:?}", e))?;

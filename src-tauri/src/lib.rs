@@ -4,6 +4,7 @@ pub mod ai_client;
 pub mod events;
 pub mod ffmpeg_locator;
 pub mod frame_sync;
+pub mod gpu_render;
 pub mod http_server;
 pub mod image_workflow;
 pub mod jobs;
@@ -11,8 +12,8 @@ pub mod media_path;
 pub mod models;
 pub mod narration;
 pub mod narration_v2;
+pub mod process_util;
 pub mod render_engine;
-pub mod gpu_render;
 pub mod settings;
 pub mod static_frame;
 pub mod story_brain;
@@ -21,8 +22,6 @@ pub mod story_memory;
 pub mod system;
 pub mod tts;
 pub mod watermark_service;
-pub mod process_util;
-
 
 use ai_client::{AiClientService, GeneratedScene, ScriptGenerationRequest};
 use events::EventHub;
@@ -61,7 +60,9 @@ struct AppState {
 #[tauri::command]
 async fn get_system_capabilities(state: State<'_, AppState>) -> Result<SystemCapabilities, String> {
     let settings = state.settings_manager.get_settings();
-    Ok(SystemProbe::probe_system(&settings.system.hardware.ffmpeg_bin))
+    Ok(SystemProbe::probe_system(
+        &settings.system.hardware.ffmpeg_bin,
+    ))
 }
 
 // ============================================================
@@ -75,7 +76,10 @@ async fn get_settings(state: State<'_, AppState>) -> Result<GlobalSettings, Stri
 
 #[tauri::command]
 async fn save_settings(state: State<'_, AppState>, settings: GlobalSettings) -> Result<(), String> {
-    state.settings_manager.update_settings(settings).map_err(|e| e.to_string())
+    state
+        .settings_manager
+        .update_settings(settings)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -84,8 +88,14 @@ async fn get_render_profile(state: State<'_, AppState>) -> Result<RenderProfile,
 }
 
 #[tauri::command]
-async fn save_render_profile(state: State<'_, AppState>, profile: RenderProfile) -> Result<(), String> {
-    state.settings_manager.update_render_profile(profile).map_err(|e| e.to_string())
+async fn save_render_profile(
+    state: State<'_, AppState>,
+    profile: RenderProfile,
+) -> Result<(), String> {
+    state
+        .settings_manager
+        .update_render_profile(profile)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -104,7 +114,9 @@ async fn new_project(
     story_id: Option<String>,
     story_arc_name: Option<String>,
 ) -> Result<Project, String> {
-    Ok(state.project_manager.new_project(&title, story_id, story_arc_name))
+    Ok(state
+        .project_manager
+        .new_project(&title, story_id, story_arc_name))
 }
 
 #[tauri::command]
@@ -113,18 +125,31 @@ async fn set_project_story_arc(
     story_id: Option<String>,
     story_arc_name: Option<String>,
 ) -> Result<Project, String> {
-    state.project_manager.set_project_story_arc(story_id, story_arc_name).map_err(|e| e.to_string())
+    state
+        .project_manager
+        .set_project_story_arc(story_id, story_arc_name)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn load_project(state: State<'_, AppState>, path: String) -> Result<Project, String> {
-    state.project_manager.load_project(&PathBuf::from(path)).map_err(|e| e.to_string())
+    state
+        .project_manager
+        .load_project(&PathBuf::from(path))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn save_project(state: State<'_, AppState>, path_override: Option<String>) -> Result<String, String> {
+async fn save_project(
+    state: State<'_, AppState>,
+    path_override: Option<String>,
+) -> Result<String, String> {
     let p = path_override.map(PathBuf::from);
-    state.project_manager.save_project(p.as_deref()).map(|path| path.to_string_lossy().into_owned()).map_err(|e| e.to_string())
+    state
+        .project_manager
+        .save_project(p.as_deref())
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -144,23 +169,53 @@ async fn redo_project(state: State<'_, AppState>) -> Result<Option<Project>, Str
 }
 
 #[tauri::command]
-async fn add_scene(state: State<'_, AppState>, chapter_idx: usize, scene: Scene) -> Result<Project, String> {
-    state.project_manager.add_scene(chapter_idx, scene).map_err(|e| e.to_string())
+async fn add_scene(
+    state: State<'_, AppState>,
+    chapter_idx: usize,
+    scene: Scene,
+) -> Result<Project, String> {
+    state
+        .project_manager
+        .add_scene(chapter_idx, scene)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn update_scene(state: State<'_, AppState>, chapter_idx: usize, scene_idx: usize, scene: Scene) -> Result<Project, String> {
-    state.project_manager.update_scene(chapter_idx, scene_idx, scene).map_err(|e| e.to_string())
+async fn update_scene(
+    state: State<'_, AppState>,
+    chapter_idx: usize,
+    scene_idx: usize,
+    scene: Scene,
+) -> Result<Project, String> {
+    state
+        .project_manager
+        .update_scene(chapter_idx, scene_idx, scene)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn remove_scene(state: State<'_, AppState>, chapter_idx: usize, scene_idx: usize) -> Result<Project, String> {
-    state.project_manager.remove_scene(chapter_idx, scene_idx).map_err(|e| e.to_string())
+async fn remove_scene(
+    state: State<'_, AppState>,
+    chapter_idx: usize,
+    scene_idx: usize,
+) -> Result<Project, String> {
+    state
+        .project_manager
+        .remove_scene(chapter_idx, scene_idx)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn reorder_scenes(state: State<'_, AppState>, chapter_idx: usize, from_idx: usize, to_idx: usize) -> Result<Project, String> {
-    state.project_manager.reorder_scenes(chapter_idx, from_idx, to_idx).map_err(|e| e.to_string())
+async fn reorder_scenes(
+    state: State<'_, AppState>,
+    chapter_idx: usize,
+    from_idx: usize,
+    to_idx: usize,
+) -> Result<Project, String> {
+    state
+        .project_manager
+        .reorder_scenes(chapter_idx, from_idx, to_idx)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -169,43 +224,81 @@ async fn get_current_project(state: State<'_, AppState>) -> Result<Option<Projec
 }
 
 #[tauri::command]
-async fn import_images(state: State<'_, AppState>, chapter_idx: usize, paths: Vec<String>) -> Result<Project, String> {
-    let mut proj = state.project_manager.get_current_project().ok_or("Chưa mở dự án")?;
+async fn import_images(
+    state: State<'_, AppState>,
+    chapter_idx: usize,
+    paths: Vec<String>,
+) -> Result<Project, String> {
+    let mut proj = state
+        .project_manager
+        .get_current_project()
+        .ok_or("Chưa mở dự án")?;
     for path in paths {
         let scene = Scene {
-            id: format!("scene_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()),
+            id: format!(
+                "scene_{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis()
+            ),
             image_path: path,
             duration_sec: 3.0,
             zoom_center: [0.5, 0.5],
             base_zoom: 1.0,
             ..Default::default()
         };
-        proj = state.project_manager.add_scene(chapter_idx, scene).map_err(|e| e.to_string())?;
+        proj = state
+            .project_manager
+            .add_scene(chapter_idx, scene)
+            .map_err(|e| e.to_string())?;
     }
     Ok(proj)
 }
 
 #[tauri::command]
-async fn import_text(state: State<'_, AppState>, chapter_idx: usize, text: String) -> Result<Project, String> {
+async fn import_text(
+    state: State<'_, AppState>,
+    chapter_idx: usize,
+    text: String,
+) -> Result<Project, String> {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let mut proj = state.project_manager.get_current_project().ok_or("Chưa mở dự án")?;
+    let mut proj = state
+        .project_manager
+        .get_current_project()
+        .ok_or("Chưa mở dự án")?;
     for line in lines {
         let scene = Scene {
-            id: format!("scene_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()),
+            id: format!(
+                "scene_{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis()
+            ),
             narration_text: line.to_string(),
             duration_sec: 3.0,
             zoom_center: [0.5, 0.5],
             base_zoom: 1.0,
             ..Default::default()
         };
-        proj = state.project_manager.add_scene(chapter_idx, scene).map_err(|e| e.to_string())?;
+        proj = state
+            .project_manager
+            .add_scene(chapter_idx, scene)
+            .map_err(|e| e.to_string())?;
     }
     Ok(proj)
 }
 
 #[tauri::command]
-async fn clear_all_scenes(state: State<'_, AppState>, chapter_idx: usize) -> Result<Project, String> {
-    state.project_manager.clear_all_scenes(chapter_idx).map_err(|e| e.to_string())
+async fn clear_all_scenes(
+    state: State<'_, AppState>,
+    chapter_idx: usize,
+) -> Result<Project, String> {
+    state
+        .project_manager
+        .clear_all_scenes(chapter_idx)
+        .map_err(|e| e.to_string())
 }
 
 // ============================================================
@@ -224,7 +317,10 @@ async fn update_story_context(state: State<'_, AppState>, ctx: StoryContext) -> 
 }
 
 #[tauri::command]
-async fn generate_script(state: State<'_, AppState>, req: ScriptGenerationRequest) -> Result<Vec<GeneratedScene>, String> {
+async fn generate_script(
+    state: State<'_, AppState>,
+    req: ScriptGenerationRequest,
+) -> Result<Vec<GeneratedScene>, String> {
     let settings = state.settings_manager.get_settings();
     let base_url = &settings.ai.base_url;
     let api_key = match req.provider.to_lowercase().as_str() {
@@ -232,7 +328,11 @@ async fn generate_script(state: State<'_, AppState>, req: ScriptGenerationReques
         "gemini" => &settings.ai.api_key,
         _ => "",
     };
-    state.ai_service.generate_script(api_key, base_url, &req).await.map_err(|e| e.to_string())
+    state
+        .ai_service
+        .generate_script(api_key, base_url, &req)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -249,8 +349,13 @@ async fn run_pipeline_batch(
     let jid = job_id.clone();
 
     tokio::spawn(async move {
-        if let Err(e) = job_mgr.run_batch_narration(Some(jid.clone()), proj, opts).await {
-            job_mgr.fail_job(&jid,"pipeline.run-batch",&e.to_string()).await;
+        if let Err(e) = job_mgr
+            .run_batch_narration(Some(jid.clone()), proj, opts)
+            .await
+        {
+            job_mgr
+                .fail_job(&jid, "pipeline.run-batch", &e.to_string())
+                .await;
             log::error!("AI Batch Narration background job thất bại: {}", e);
         }
     });
@@ -273,14 +378,41 @@ async fn cancel_job(state: State<'_, AppState>, job_id: String) -> Result<bool, 
 // ============================================================
 
 #[tauri::command]
-async fn download_image(state: State<'_, AppState>, url: String, output_path: String) -> Result<(), String> {
-    state.image_service.download_image(&url, &PathBuf::from(output_path)).await.map_err(|e| e.to_string())
+async fn download_image(
+    state: State<'_, AppState>,
+    url: String,
+    output_path: String,
+) -> Result<(), String> {
+    state
+        .image_service
+        .download_image(&url, &PathBuf::from(output_path))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn crop_image(state: State<'_, AppState>, input_path: String, x: u32, y: u32, width: u32, height: u32, output_path: String) -> Result<(), String> {
+async fn crop_image(
+    state: State<'_, AppState>,
+    input_path: String,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    output_path: String,
+) -> Result<(), String> {
     let settings = state.settings_manager.get_settings();
-    state.image_service.crop_image(&settings.system.hardware.ffmpeg_bin, &PathBuf::from(input_path), x, y, width, height, &PathBuf::from(output_path)).map_err(|e| e.to_string())
+    state
+        .image_service
+        .crop_image(
+            &settings.system.hardware.ffmpeg_bin,
+            &PathBuf::from(input_path),
+            x,
+            y,
+            width,
+            height,
+            &PathBuf::from(output_path),
+        )
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -316,9 +448,15 @@ pub struct BatchTtsItem {
 }
 
 #[tauri::command]
-async fn synthesize_tts_batch(state: State<'_, AppState>, items: Vec<BatchTtsItem>) -> Result<Vec<String>, String> {
+async fn synthesize_tts_batch(
+    state: State<'_, AppState>,
+    items: Vec<BatchTtsItem>,
+) -> Result<Vec<String>, String> {
     let settings = state.settings_manager.get_settings();
-    let paths: Vec<PathBuf> = items.iter().map(|it| PathBuf::from(&it.output_path)).collect();
+    let paths: Vec<PathBuf> = items
+        .iter()
+        .map(|it| PathBuf::from(&it.output_path))
+        .collect();
     let slice_refs: Vec<(&str, &std::path::Path)> = items
         .iter()
         .zip(paths.iter())
@@ -334,16 +472,34 @@ async fn synthesize_tts_batch(state: State<'_, AppState>, items: Vec<BatchTtsIte
 }
 
 #[tauri::command]
-async fn synthesize_tts(state: State<'_, AppState>, text: String, output_path: String) -> Result<String, String> {
+async fn synthesize_tts(
+    state: State<'_, AppState>,
+    text: String,
+    output_path: String,
+) -> Result<String, String> {
     let settings = state.settings_manager.get_settings();
     let out = PathBuf::from(&output_path);
-    state.job_manager.get_tts_service().synthesize(&text, &out, &settings, false).await.map(|_| output_path).map_err(|e| e.to_string())
+    state
+        .job_manager
+        .get_tts_service()
+        .synthesize(&text, &out, &settings, false)
+        .await
+        .map(|_| output_path)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn get_audio_duration(state: State<'_, AppState>, file_path: String) -> Result<f32, String> {
     let settings = state.settings_manager.get_settings();
-    state.job_manager.get_tts_service().get_audio_duration(&settings.system.hardware.ffprobe_bin, &PathBuf::from(file_path)).await.map_err(|e| e.to_string())
+    state
+        .job_manager
+        .get_tts_service()
+        .get_audio_duration(
+            &settings.system.hardware.ffprobe_bin,
+            &PathBuf::from(file_path),
+        )
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -361,22 +517,40 @@ async fn preprocess_tts_text(text: String) -> Result<String, String> {
 // ============================================================
 
 #[tauri::command]
-async fn detect_ffmpeg_encoder(state: State<'_, AppState>, preferred: Option<String>) -> Result<String, String> {
+async fn detect_ffmpeg_encoder(
+    state: State<'_, AppState>,
+    preferred: Option<String>,
+) -> Result<String, String> {
     let settings = state.settings_manager.get_settings();
     let pref = preferred.unwrap_or_else(|| "auto".to_string());
-    Ok(RenderEngine::detect_best_encoder(&settings.system.hardware.ffmpeg_bin, &pref))
+    Ok(RenderEngine::detect_best_encoder(
+        &settings.system.hardware.ffmpeg_bin,
+        &pref,
+    ))
 }
 
 #[tauri::command]
 async fn probe_audio_duration(state: State<'_, AppState>, path: String) -> Result<f32, String> {
     let settings = state.settings_manager.get_settings();
-    state.job_manager.get_tts_service().get_audio_duration(&settings.system.hardware.ffprobe_bin, &PathBuf::from(path)).await.map_err(|e| e.to_string())
+    state
+        .job_manager
+        .get_tts_service()
+        .get_audio_duration(&settings.system.hardware.ffprobe_bin, &PathBuf::from(path))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn probe_image_dimensions(state: State<'_, AppState>, path: String) -> Result<(u32, u32), String> {
+async fn probe_image_dimensions(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<(u32, u32), String> {
     let settings = state.settings_manager.get_settings();
-    image_workflow::ImageWorkflowService::get_image_dimensions(&settings.system.hardware.ffmpeg_bin, &PathBuf::from(path)).map_err(|e| e.to_string())
+    image_workflow::ImageWorkflowService::get_image_dimensions(
+        &settings.system.hardware.ffmpeg_bin,
+        &PathBuf::from(path),
+    )
+    .map_err(|e| e.to_string())
 }
 
 // ============================================================
@@ -457,7 +631,11 @@ async fn merge_videos(
     input_files: Vec<String>,
     output_file: String,
 ) -> Result<String, String> {
-    state.job_manager.merge_videos(input_files, output_file, None).await.map_err(|e| e.to_string())
+    state
+        .job_manager
+        .merge_videos(input_files, output_file, None)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // ============================================================
@@ -471,69 +649,195 @@ async fn list_stories(state: State<'_, AppState>) -> Result<Vec<StorySummary>, S
 
 #[tauri::command]
 async fn create_story(state: State<'_, AppState>, name: String) -> Result<StorySummary, String> {
-    state.story_db.create_story(&name).map_err(|e| e.to_string())
+    state
+        .story_db
+        .create_story(&name)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn delete_story(state: State<'_, AppState>, story_id: String) -> Result<(), String> {
-    state.story_db.delete_story(&story_id).map_err(|e| e.to_string())
+    state
+        .story_db
+        .delete_story(&story_id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn get_story_profile(state: State<'_, AppState>, story_id: String) -> Result<StoryProfile, String> {
-    state.story_db.get_story_profile(&story_id).map_err(|e| e.to_string())
+async fn get_story_profile(
+    state: State<'_, AppState>,
+    story_id: String,
+) -> Result<StoryProfile, String> {
+    state
+        .story_db
+        .get_story_profile(&story_id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn patch_story_profile(state: State<'_, AppState>, story_id: String, body: serde_json::Value) -> Result<(), String> {
-    state.story_db.patch_story_profile(&story_id,&body).map_err(|e|e.to_string())
+async fn patch_story_profile(
+    state: State<'_, AppState>,
+    story_id: String,
+    body: serde_json::Value,
+) -> Result<(), String> {
+    state
+        .story_db
+        .patch_story_profile(&story_id, &body)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn update_story_profile(state: State<'_, AppState>, story_id: String, name: String, summary: String, tone: String, style_guide: String) -> Result<(), String> {
-    state.story_db.update_story_profile(&story_id, &name, &summary, &tone, &style_guide).map_err(|e| e.to_string())
+async fn update_story_profile(
+    state: State<'_, AppState>,
+    story_id: String,
+    name: String,
+    summary: String,
+    tone: String,
+    style_guide: String,
+) -> Result<(), String> {
+    state
+        .story_db
+        .update_story_profile(&story_id, &name, &summary, &tone, &style_guide)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn list_characters(state: State<'_, AppState>, story_id: String) -> Result<Vec<CharacterProfile>, String> {
-    state.story_db.list_characters(&story_id).map_err(|e| e.to_string())
+async fn list_characters(
+    state: State<'_, AppState>,
+    story_id: String,
+) -> Result<Vec<CharacterProfile>, String> {
+    state
+        .story_db
+        .list_characters(&story_id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn create_character(state: State<'_, AppState>, story_id: String, name: String, gender: String, role: String, appearance: String, speech_style: String, description: String) -> Result<CharacterProfile, String> {
-    state.story_db.create_character(&story_id, &name, &gender, &role, &appearance, &speech_style, &description).map_err(|e| e.to_string())
+async fn create_character(
+    state: State<'_, AppState>,
+    story_id: String,
+    name: String,
+    gender: String,
+    role: String,
+    appearance: String,
+    speech_style: String,
+    description: String,
+) -> Result<CharacterProfile, String> {
+    state
+        .story_db
+        .create_character(
+            &story_id,
+            &name,
+            &gender,
+            &role,
+            &appearance,
+            &speech_style,
+            &description,
+        )
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn update_character(state: State<'_, AppState>, char_id: String, name: String, gender: String, role: String, appearance: String, speech_style: String, description: String) -> Result<(), String> {
-    state.story_db.update_character(&char_id, &name, &gender, &role, &appearance, &speech_style, &description).map_err(|e| e.to_string())
+async fn update_character(
+    state: State<'_, AppState>,
+    char_id: String,
+    name: String,
+    gender: String,
+    role: String,
+    appearance: String,
+    speech_style: String,
+    description: String,
+) -> Result<(), String> {
+    state
+        .story_db
+        .update_character(
+            &char_id,
+            &name,
+            &gender,
+            &role,
+            &appearance,
+            &speech_style,
+            &description,
+        )
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn patch_story_character(state: State<'_, AppState>, story_id: String, char_id: String, body: serde_json::Value) -> Result<(), String> {
-    state.story_db.patch_story_character(&story_id, &char_id, &body).map_err(|e| e.to_string())
+async fn patch_story_character(
+    state: State<'_, AppState>,
+    story_id: String,
+    char_id: String,
+    body: serde_json::Value,
+) -> Result<(), String> {
+    state
+        .story_db
+        .patch_story_character(&story_id, &char_id, &body)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn delete_character(state: State<'_, AppState>, char_id: String, story_id: Option<String>) -> Result<(), String> {
-    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), None).map_err(|e| e.to_string())?;
-    state.story_db.delete_story_character(&id, &char_id).map_err(|e| e.to_string())
+async fn delete_character(
+    state: State<'_, AppState>,
+    char_id: String,
+    story_id: Option<String>,
+) -> Result<(), String> {
+    let id = http_server::resolve_memory_story(
+        &state.project_manager,
+        &state.story_db,
+        story_id.as_deref(),
+        None,
+    )
+    .map_err(|e| e.to_string())?;
+    state
+        .story_db
+        .delete_story_character(&id, &char_id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn list_lore_docs(state: State<'_, AppState>, story_id: String) -> Result<Vec<LoreDoc>, String> {
-    state.story_db.list_lore_docs(&story_id).map_err(|e| e.to_string())
+async fn list_lore_docs(
+    state: State<'_, AppState>,
+    story_id: String,
+) -> Result<Vec<LoreDoc>, String> {
+    state
+        .story_db
+        .list_lore_docs(&story_id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn create_lore_doc(state: State<'_, AppState>, story_id: String, doc_type: String, title: String, content: String, tags: Vec<String>, priority: i32) -> Result<LoreDoc, String> {
-    state.story_db.create_lore_doc(&story_id, &doc_type, &title, &content, &tags, priority).map_err(|e| e.to_string())
+async fn create_lore_doc(
+    state: State<'_, AppState>,
+    story_id: String,
+    doc_type: String,
+    title: String,
+    content: String,
+    tags: Vec<String>,
+    priority: i32,
+) -> Result<LoreDoc, String> {
+    state
+        .story_db
+        .create_lore_doc(&story_id, &doc_type, &title, &content, &tags, priority)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn delete_lore_doc(state: State<'_, AppState>, doc_id: String, story_id: Option<String>) -> Result<(), String> {
-    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), None).map_err(|e| e.to_string())?;
-    state.story_db.delete_story_lore_doc(&id, &doc_id).map_err(|e| e.to_string())
+async fn delete_lore_doc(
+    state: State<'_, AppState>,
+    doc_id: String,
+    story_id: Option<String>,
+) -> Result<(), String> {
+    let id = http_server::resolve_memory_story(
+        &state.project_manager,
+        &state.story_db,
+        story_id.as_deref(),
+        None,
+    )
+    .map_err(|e| e.to_string())?;
+    state
+        .story_db
+        .delete_story_lore_doc(&id, &doc_id)
+        .map_err(|e| e.to_string())
 }
 
 // ============================================================
@@ -541,44 +845,128 @@ async fn delete_lore_doc(state: State<'_, AppState>, doc_id: String, story_id: O
 // ============================================================
 
 #[tauri::command]
-async fn get_story_memory_state(state: State<'_, AppState>, story_id: String, project_id: Option<String>, before_frame: Option<usize>) -> Result<crate::story_memory::StoryMemorySnapshot, String> {
-    state.story_db.story_memory_snapshot(&story_id, project_id.as_deref(), before_frame).map_err(|e| e.to_string())
+async fn get_story_memory_state(
+    state: State<'_, AppState>,
+    story_id: String,
+    project_id: Option<String>,
+    before_frame: Option<usize>,
+) -> Result<crate::story_memory::StoryMemorySnapshot, String> {
+    state
+        .story_db
+        .story_memory_snapshot(&story_id, project_id.as_deref(), before_frame)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn review_story_memory(state: State<'_, AppState>, story_id: String, body: serde_json::Value) -> Result<(), String> {
-    state.story_db.review_story_memory(&story_id, &body).map_err(|e| e.to_string())?;
-    state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": story_id}));
+async fn review_story_memory(
+    state: State<'_, AppState>,
+    story_id: String,
+    body: serde_json::Value,
+) -> Result<(), String> {
+    state
+        .story_db
+        .review_story_memory(&story_id, &body)
+        .map_err(|e| e.to_string())?;
+    state.event_hub.emit(
+        "story-memory.updated",
+        serde_json::json!({"story_id": story_id}),
+    );
     Ok(())
 }
 
 #[tauri::command]
-async fn list_memories(state: State<'_, AppState>, story_id: Option<String>, project_id: Option<String>) -> Result<Vec<MemoryNote>, String> {
-    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), project_id.as_deref()).map_err(|e| e.to_string())?;
-    state.story_db.list_story_memories(&id).map_err(|e| e.to_string())
+async fn list_memories(
+    state: State<'_, AppState>,
+    story_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<Vec<MemoryNote>, String> {
+    let id = http_server::resolve_memory_story(
+        &state.project_manager,
+        &state.story_db,
+        story_id.as_deref(),
+        project_id.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    state
+        .story_db
+        .list_story_memories(&id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn add_memory(state: State<'_, AppState>, content: String, category: String, tags: Vec<String>, story_id: Option<String>, project_id: Option<String>) -> Result<MemoryNote, String> {
-    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), project_id.as_deref()).map_err(|e| e.to_string())?;
-    let note = state.story_db.add_story_memory(&id, &content, &category, &tags).map_err(|e| e.to_string())?;
-    state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": id}));
+async fn add_memory(
+    state: State<'_, AppState>,
+    content: String,
+    category: String,
+    tags: Vec<String>,
+    story_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<MemoryNote, String> {
+    let id = http_server::resolve_memory_story(
+        &state.project_manager,
+        &state.story_db,
+        story_id.as_deref(),
+        project_id.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    let note = state
+        .story_db
+        .add_story_memory(&id, &content, &category, &tags)
+        .map_err(|e| e.to_string())?;
+    state
+        .event_hub
+        .emit("story-memory.updated", serde_json::json!({"story_id": id}));
     Ok(note)
 }
 
 #[tauri::command]
-async fn update_memory(state: State<'_, AppState>, mem_id: String, content: String, category: String, tags: Vec<String>, story_id: Option<String>, project_id: Option<String>) -> Result<(), String> {
-    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), project_id.as_deref()).map_err(|e| e.to_string())?;
-    state.story_db.update_story_memory(&id, &mem_id, &content, &category, &tags).map_err(|e| e.to_string())?;
-    state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": id}));
+async fn update_memory(
+    state: State<'_, AppState>,
+    mem_id: String,
+    content: String,
+    category: String,
+    tags: Vec<String>,
+    story_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    let id = http_server::resolve_memory_story(
+        &state.project_manager,
+        &state.story_db,
+        story_id.as_deref(),
+        project_id.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    state
+        .story_db
+        .update_story_memory(&id, &mem_id, &content, &category, &tags)
+        .map_err(|e| e.to_string())?;
+    state
+        .event_hub
+        .emit("story-memory.updated", serde_json::json!({"story_id": id}));
     Ok(())
 }
 
 #[tauri::command]
-async fn delete_memory(state: State<'_, AppState>, mem_id: String, story_id: Option<String>, project_id: Option<String>) -> Result<(), String> {
-    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), project_id.as_deref()).map_err(|e| e.to_string())?;
-    state.story_db.delete_story_memory(&id, &mem_id).map_err(|e| e.to_string())?;
-    state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": id}));
+async fn delete_memory(
+    state: State<'_, AppState>,
+    mem_id: String,
+    story_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<(), String> {
+    let id = http_server::resolve_memory_story(
+        &state.project_manager,
+        &state.story_db,
+        story_id.as_deref(),
+        project_id.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    state
+        .story_db
+        .delete_story_memory(&id, &mem_id)
+        .map_err(|e| e.to_string())?;
+    state
+        .event_hub
+        .emit("story-memory.updated", serde_json::json!({"story_id": id}));
     Ok(())
 }
 
@@ -628,7 +1016,9 @@ async fn open_in_explorer(path: String) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         let target = if p.is_file() {
-            p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|| trimmed.to_owned())
+            p.parent()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_else(|| trimmed.to_owned())
         } else {
             trimmed
         };
@@ -677,7 +1067,10 @@ async fn notify_main_window(
 }
 
 #[tauri::command]
-async fn open_download_tool_window(app_handle: tauri::AppHandle, launch_origin: Option<String>) -> Result<(), String> {
+async fn open_download_tool_window(
+    app_handle: tauri::AppHandle,
+    launch_origin: Option<String>,
+) -> Result<(), String> {
     let origin = launch_origin.unwrap_or_else(|| "start_screen".to_string());
     let url = format!("/?downloadTool=1&launchOrigin={}", origin);
 
@@ -694,18 +1087,26 @@ async fn open_download_tool_window(app_handle: tauri::AppHandle, launch_origin: 
         let _ = win.destroy();
     }
 
-    tauri::WebviewWindowBuilder::new(&app_handle, "download_tool", tauri::WebviewUrl::App(url.into()))
-        .title("Tải truyện · MK Studio")
-        .inner_size(960.0, 640.0)
-        .min_inner_size(540.0, 400.0)
-        .build()
-        .map_err(|e| e.to_string())?;
+    tauri::WebviewWindowBuilder::new(
+        &app_handle,
+        "download_tool",
+        tauri::WebviewUrl::App(url.into()),
+    )
+    .title("Tải truyện · MK Studio")
+    .inner_size(960.0, 640.0)
+    .min_inner_size(540.0, 400.0)
+    .build()
+    .map_err(|e| e.to_string())?;
 
     Ok(())
 }
 
 #[tauri::command]
-async fn open_crop_tool_window(app_handle: tauri::AppHandle, session_id: Option<String>, launch_origin: Option<String>) -> Result<(), String> {
+async fn open_crop_tool_window(
+    app_handle: tauri::AppHandle,
+    session_id: Option<String>,
+    launch_origin: Option<String>,
+) -> Result<(), String> {
     let origin = launch_origin.unwrap_or_else(|| "start_screen".to_string());
     let sid = session_id.unwrap_or_default();
     let url = format!("/?cropTool=1&sessionId={}&launchOrigin={}", sid, origin);
@@ -741,24 +1142,42 @@ async fn open_merge_tool_window(app_handle: tauri::AppHandle) -> Result<(), Stri
         return Ok(());
     }
 
-    tauri::WebviewWindowBuilder::new(&app_handle, "merge_tool", tauri::WebviewUrl::App("/?mergeTool=1".into()))
-        .title("Ghép video · MK Studio")
-        .inner_size(780.0, 560.0)
-        .min_inner_size(480.0, 360.0)
-        .build()
-        .map_err(|e| e.to_string())?;
+    tauri::WebviewWindowBuilder::new(
+        &app_handle,
+        "merge_tool",
+        tauri::WebviewUrl::App("/?mergeTool=1".into()),
+    )
+    .title("Ghép video · MK Studio")
+    .inner_size(780.0, 560.0)
+    .min_inner_size(480.0, 360.0)
+    .build()
+    .map_err(|e| e.to_string())?;
 
     Ok(())
 }
 
 #[tauri::command]
-async fn clear_memories(state: State<'_, AppState>, story_id: Option<String>, project_id: Option<String>) -> Result<usize, String> {
-    let id = http_server::resolve_memory_story(&state.project_manager, &state.story_db, story_id.as_deref(), project_id.as_deref()).map_err(|e| e.to_string())?;
-    let count = state.story_db.clear_story_memories(&id).map_err(|e| e.to_string())?;
-    state.event_hub.emit("story-memory.updated", serde_json::json!({"story_id": id}));
+async fn clear_memories(
+    state: State<'_, AppState>,
+    story_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<usize, String> {
+    let id = http_server::resolve_memory_story(
+        &state.project_manager,
+        &state.story_db,
+        story_id.as_deref(),
+        project_id.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    let count = state
+        .story_db
+        .clear_story_memories(&id)
+        .map_err(|e| e.to_string())?;
+    state
+        .event_hub
+        .emit("story-memory.updated", serde_json::json!({"story_id": id}));
     Ok(count)
 }
-
 
 // ============================================================
 // APP ENTRY
@@ -793,9 +1212,17 @@ fn initialize_app_logger(app_dir: &std::path::Path) -> std::io::Result<()> {
     let mut builder = env_logger::Builder::new();
     builder
         .filter_level(log::LevelFilter::Info)
-        .target(env_logger::Target::Pipe(Box::new(AppLogWriter { file: log_file })))
+        .target(env_logger::Target::Pipe(Box::new(AppLogWriter {
+            file: log_file,
+        })))
         .format(|buf, record| {
-            writeln!(buf, "{} [{}] {}", buf.timestamp_millis(), record.level(), record.args())
+            writeln!(
+                buf,
+                "{} [{}] {}",
+                buf.timestamp_millis(),
+                record.level(),
+                record.args()
+            )
         })
         .parse_default_env();
     builder.try_init().map_err(std::io::Error::other)
@@ -812,7 +1239,9 @@ mod app_logger_tests {
         {
             let file = std::fs::File::create(&path).unwrap();
             let mut writer = AppLogWriter { file };
-            writer.write_all(b"2026-10-09T00:00:00.000Z [INFO] correlation_id=job_test\n").unwrap();
+            writer
+                .write_all(b"2026-10-09T00:00:00.000Z [INFO] correlation_id=job_test\n")
+                .unwrap();
             writer.flush().unwrap();
         }
         let contents = std::fs::read_to_string(&path).unwrap();
@@ -830,7 +1259,10 @@ pub fn run() {
     let app_dir = config_dir.join("mk-studio-v2");
 
     if let Err(e) = std::fs::create_dir_all(&app_dir) {
-        eprintln!("Không tạo được thư mục dữ liệu {:?}: {}; dừng khởi động", app_dir, e);
+        eprintln!(
+            "Không tạo được thư mục dữ liệu {:?}: {}; dừng khởi động",
+            app_dir, e
+        );
         return;
     }
 
@@ -841,7 +1273,10 @@ pub fn run() {
     let settings_manager = match SettingsManager::new(&app_dir) {
         Ok(manager) => Arc::new(manager),
         Err(e) => {
-            log::error!("Không khởi tạo được settings: {}; dừng khởi động an toàn", e);
+            log::error!(
+                "Không khởi tạo được settings: {}; dừng khởi động an toàn",
+                e
+            );
             return;
         }
     };
@@ -1005,5 +1440,3 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("Lỗi khi khởi chạy ứng dụng MK Studio v2");
 }
-
-

@@ -60,8 +60,15 @@ fn test_render_anti_copyright_post_processing() {
     assert!(res.is_ok(), "apply_post_with_bgm failed: {:?}", res.err());
     assert!(output.exists(), "Output video not found at {:?}", output);
     let meta = std::fs::metadata(&output).expect("Failed to get output metadata");
-    assert!(meta.len() > 1000, "Output video is too small: {} bytes", meta.len());
-    println!("SUCCESS: Anti-copyright render test passed! Output size: {} bytes", meta.len());
+    assert!(
+        meta.len() > 1000,
+        "Output video is too small: {} bytes",
+        meta.len()
+    );
+    println!(
+        "SUCCESS: Anti-copyright render test passed! Output size: {} bytes",
+        meta.len()
+    );
 }
 
 #[test]
@@ -146,7 +153,12 @@ fn test_render_native_engine_subpixel_zoom_blur_and_anticopyright() {
             &seg_mp4,
             root_dir,
         );
-        assert!(res.is_ok(), "render_scene failed for scene {}: {:?}", i, res.err());
+        assert!(
+            res.is_ok(),
+            "render_scene failed for scene {}: {:?}",
+            i,
+            res.err()
+        );
         assert!(seg_mp4.exists(), "Segment {} does not exist", i);
         segment_paths.push(seg_mp4);
     }
@@ -154,7 +166,11 @@ fn test_render_native_engine_subpixel_zoom_blur_and_anticopyright() {
     // Ghép các segment lại bằng engine.concat_segments
     let raw_concat_mp4 = root_dir.join("test_output/native_concat_raw.mp4");
     let concat_res = engine.concat_segments(&segment_paths, &ffmpeg_bin, &raw_concat_mp4);
-    assert!(concat_res.is_ok(), "concat_segments failed: {:?}", concat_res.err());
+    assert!(
+        concat_res.is_ok(),
+        "concat_segments failed: {:?}",
+        concat_res.err()
+    );
 
     // Áp dụng hậu kỳ lách bản quyền
     let final_mp4 = root_dir.join("test_output/test_native_engine_full.mp4");
@@ -166,12 +182,17 @@ fn test_render_native_engine_subpixel_zoom_blur_and_anticopyright() {
         1280,
         720,
     );
-    assert!(post_res.is_ok(), "apply_post_with_bgm failed: {:?}", post_res.err());
+    assert!(
+        post_res.is_ok(),
+        "apply_post_with_bgm failed: {:?}",
+        post_res.err()
+    );
     assert!(final_mp4.exists(), "Final mp4 not found!");
     let final_meta = std::fs::metadata(&final_mp4).unwrap();
     println!(
         "SUCCESS: Native MK Studio Render Engine test completed! Final video: {:?} ({} bytes)",
-        final_mp4, final_meta.len()
+        final_mp4,
+        final_meta.len()
     );
 }
 
@@ -204,7 +225,11 @@ fn test_forced_fallback_concat() {
     let out_mp4 = seg_dir.join("test_forced_fallback_out.mp4");
     let res = engine.concat_segments(&[seg1, seg2], &ffmpeg_bin, &out_mp4);
     println!("Forced fallback concat result: {:?}", res);
-    assert!(res.is_ok(), "concat_segments forced fallback failed: {:?}", res.err());
+    assert!(
+        res.is_ok(),
+        "concat_segments forced fallback failed: {:?}",
+        res.err()
+    );
 }
 
 #[test]
@@ -236,18 +261,29 @@ fn test_render_overlay_video_chromakey() {
         let gen = mk_studio_lib::process_util::std_cmd(&ffmpeg_bin)
             .args([
                 "-y",
-                "-f", "lavfi",
-                "-i", "testsrc=size=1280x720:rate=30",
-                "-f", "lavfi",
-                "-i", "anullsrc=r=48000:cl=stereo",
-                "-t", "5",
-                "-c:v", "libx264",
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=1280x720:rate=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+                "-t",
+                "5",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
                 input.to_str().unwrap(),
             ])
             .status();
-        assert!(gen.is_ok() && gen.unwrap().success(), "Failed to generate test base video");
+        assert!(
+            gen.is_ok() && gen.unwrap().success(),
+            "Failed to generate test base video"
+        );
     }
 
     let mut profile = RenderProfile::default();
@@ -262,10 +298,21 @@ fn test_render_overlay_video_chromakey() {
     let engine = RenderEngine::new();
     let res = engine.apply_post_with_bgm(&ffmpeg_bin, &input, &output, &profile, 1280, 720);
 
-    assert!(res.is_ok(), "apply_post_with_bgm with overlay video failed: {:?}", res.err());
+    assert!(
+        res.is_ok(),
+        "apply_post_with_bgm with overlay video failed: {:?}",
+        res.err()
+    );
     assert!(output.exists(), "Output video not found at {:?}", output);
     let meta = std::fs::metadata(&output).expect("Failed to get output metadata");
-    assert!(meta.len() > 10000, "Output video is too small: {} bytes", meta.len());
-    println!("SUCCESS: Embedded overlay video chromakey test passed! Output: {:?} ({} bytes)", output, meta.len());
+    assert!(
+        meta.len() > 10000,
+        "Output video is too small: {} bytes",
+        meta.len()
+    );
+    println!(
+        "SUCCESS: Embedded overlay video chromakey test passed! Output: {:?} ({} bytes)",
+        output,
+        meta.len()
+    );
 }
-

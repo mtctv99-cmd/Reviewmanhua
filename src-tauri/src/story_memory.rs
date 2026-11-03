@@ -417,7 +417,6 @@ impl StoryMemorySnapshot {
         entities.sort_by_key(|e| {
             (
                 !e.user_locked,
-                e.name.trim().is_empty(),
                 !(!e.name.is_empty() && topic.contains(&key(&e.name))),
                 std::cmp::Reverse(e.source_frame),
             )
@@ -427,14 +426,7 @@ impl StoryMemorySnapshot {
         let mut entity_chars = 0usize;
         let entity_total = entities.len();
         let mut entity_shown = 0usize;
-        let mut unnamed_shown = 0usize;
         for e in entities {
-            if e.name.trim().is_empty() {
-                if unnamed_shown >= 5 {
-                    continue;
-                }
-                unnamed_shown += 1;
-            }
             let line = format!(
                 "- ID={} | {} | {} | nhận dạng={}\n",
                 e.id,

@@ -6,14 +6,23 @@ use std::path::PathBuf;
 #[test]
 fn bench_vga_qsv_fullfx_chunk() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let ffmpeg_bin = manifest.join("../bin/ffmpeg.exe").to_string_lossy().to_string();
-    assert!(PathBuf::from(&ffmpeg_bin).exists(), "missing bin/ffmpeg.exe");
+    let ffmpeg_bin = manifest
+        .join("../bin/ffmpeg.exe")
+        .to_string_lossy()
+        .to_string();
+    assert!(
+        PathBuf::from(&ffmpeg_bin).exists(),
+        "missing bin/ffmpeg.exe"
+    );
 
     // 1. Probe GPU & Hardware Encoders
     let gpu_opt = mk_studio_lib::gpu_render::GpuRenderer::try_new();
     let has_wgpu = gpu_opt.is_some();
     let best_enc = FfmpegLocator::detect_best_encoder(&ffmpeg_bin, "auto");
-    println!("HW_PROBE has_wgpu={} detected_best_encoder={}", has_wgpu, best_enc);
+    println!(
+        "HW_PROBE has_wgpu={} detected_best_encoder={}",
+        has_wgpu, best_enc
+    );
 
     let root = manifest.parent().unwrap().to_path_buf();
     let dir = root.join("test_output/bench_vga_fullfx");
@@ -35,9 +44,14 @@ fn bench_vga_qsv_fullfx_chunk() {
         if !a.exists() {
             let st = mk_studio_lib::process_util::std_cmd(&ffmpeg_bin)
                 .args([
-                    "-y", "-f", "lavfi", "-i",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
                     &format!("sine=frequency={}:duration=2", 440 + i * 110),
-                    "-c:a", "aac", a.to_str().unwrap(),
+                    "-c:a",
+                    "aac",
+                    a.to_str().unwrap(),
                 ])
                 .status()
                 .unwrap();
@@ -95,18 +109,39 @@ fn bench_vga_qsv_fullfx_chunk() {
 
     let t_render_0 = std::time::Instant::now();
     let res = engine.render_chunk_single_pass(
-        &scenes, &rs, &ffmpeg_bin, &best_enc, &profile, &[], &out, &dir, None, None,
+        &scenes,
+        &rs,
+        &ffmpeg_bin,
+        &best_enc,
+        &profile,
+        &[],
+        &out,
+        &dir,
+        None,
+        None,
     );
     let t_render_sec = t_render_0.elapsed().as_secs_f64();
     assert!(res.is_ok(), "render failed: {:?}", res.err());
     assert!(out.exists());
     let bytes = std::fs::metadata(&out).unwrap().len();
 
-    let ffprobe = manifest.join("../bin/ffprobe.exe").to_string_lossy().to_string();
+    let ffprobe = manifest
+        .join("../bin/ffprobe.exe")
+        .to_string_lossy()
+        .to_string();
     let po = mk_studio_lib::process_util::std_cmd(&ffprobe)
-        .args(["-v", "error", "-count_frames", "-select_streams", "v:0",
-            "-show_entries", "stream=nb_read_frames,width,height,codec_name,avg_frame_rate",
-            "-of", "default=noprint_wrappers=1", out.to_str().unwrap()])
+        .args([
+            "-v",
+            "error",
+            "-count_frames",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=nb_read_frames,width,height,codec_name,avg_frame_rate",
+            "-of",
+            "default=noprint_wrappers=1",
+            out.to_str().unwrap(),
+        ])
         .output()
         .unwrap();
 

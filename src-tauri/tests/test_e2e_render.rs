@@ -1,7 +1,7 @@
-use std::path::PathBuf;
 use mk_studio_lib::ffmpeg_locator::FfmpegLocator;
 use mk_studio_lib::models::{RenderProfile, RenderSettings, Scene};
 use mk_studio_lib::render_engine::RenderEngine;
+use std::path::PathBuf;
 
 fn get_ffmpeg_bin() -> Option<String> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
@@ -64,9 +64,15 @@ fn test_e2e_full_render_and_concat_pipeline() {
         let _ = mk_studio_lib::process_util::std_cmd(&ffmpeg_bin)
             .args([
                 "-y",
-                "-f", "lavfi",
-                "-i", &format!("sine=frequency={}:duration=2:sample_rate=48000", 300 + i * 150),
-                "-c:a", "aac",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!(
+                    "sine=frequency={}:duration=2:sample_rate=48000",
+                    300 + i * 150
+                ),
+                "-c:a",
+                "aac",
                 audio_path.to_str().unwrap(),
             ])
             .status();
@@ -86,8 +92,12 @@ fn test_e2e_full_render_and_concat_pipeline() {
     // 3. Render 2 chunk độc lập
     let chunk1_path = test_dir.join("chunk_00000.mp4");
     let chunk2_path = test_dir.join("chunk_00001.mp4");
-    if chunk1_path.exists() { let _ = std::fs::remove_file(&chunk1_path); }
-    if chunk2_path.exists() { let _ = std::fs::remove_file(&chunk2_path); }
+    if chunk1_path.exists() {
+        let _ = std::fs::remove_file(&chunk1_path);
+    }
+    if chunk2_path.exists() {
+        let _ = std::fs::remove_file(&chunk2_path);
+    }
 
     let chunk1_scenes = &scenes[0..2];
     let chunk2_scenes = &scenes[2..3];
@@ -124,25 +134,42 @@ fn test_e2e_full_render_and_concat_pipeline() {
 
     // 4. Ghép nối 2 chunk thành video hoàn chỉnh
     let final_mp4 = test_dir.join("e2e_final_output.mp4");
-    if final_mp4.exists() { let _ = std::fs::remove_file(&final_mp4); }
+    if final_mp4.exists() {
+        let _ = std::fs::remove_file(&final_mp4);
+    }
 
-    let concat_res = engine.concat_segments(
-        &[chunk1_path, chunk2_path],
-        &ffmpeg_bin,
-        &final_mp4,
+    let concat_res = engine.concat_segments(&[chunk1_path, chunk2_path], &ffmpeg_bin, &final_mp4);
+    assert!(
+        concat_res.is_ok(),
+        "Concat video phải thành công: {:?}",
+        concat_res
     );
-    assert!(concat_res.is_ok(), "Concat video phải thành công: {:?}", concat_res);
     assert!(final_mp4.exists(), "Final MP4 phải tồn tại");
 
     let file_sz = std::fs::metadata(&final_mp4).unwrap().len();
-    assert!(file_sz > 50_000, "Final MP4 kích thước phải > 50KB, thực tế: {} bytes", file_sz);
+    assert!(
+        file_sz > 50_000,
+        "Final MP4 kích thước phải > 50KB, thực tế: {} bytes",
+        file_sz
+    );
 
     // 5. Kiểm tra metadata bằng probe
     let meta = FfmpegLocator::probe_media_meta(&ffmpeg_bin, &final_mp4);
     assert!(meta.video.is_some(), "Final video phải có video stream");
     assert!(meta.audio.is_some(), "Final video phải có audio stream");
     let v_meta = meta.video.as_ref().unwrap();
-    assert_eq!(v_meta.width, 1280, "Độ phân giải chiều rộng phải là 1280, thực tế: {}", v_meta.width);
-    assert_eq!(v_meta.height, 720, "Độ phân giải chiều cao phải là 720, thực tế: {}", v_meta.height);
-    println!(">>> Test e2e render pipeline hoàn tất thành công! Final MP4: {} bytes, {}x{}", file_sz, v_meta.width, v_meta.height);
+    assert_eq!(
+        v_meta.width, 1280,
+        "Độ phân giải chiều rộng phải là 1280, thực tế: {}",
+        v_meta.width
+    );
+    assert_eq!(
+        v_meta.height, 720,
+        "Độ phân giải chiều cao phải là 720, thực tế: {}",
+        v_meta.height
+    );
+    println!(
+        ">>> Test e2e render pipeline hoàn tất thành công! Final MP4: {} bytes, {}x{}",
+        file_sz, v_meta.width, v_meta.height
+    );
 }

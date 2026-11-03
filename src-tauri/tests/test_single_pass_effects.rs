@@ -1,6 +1,6 @@
-use std::path::PathBuf;
 use mk_studio_lib::models::{RenderProfile, RenderSettings, Scene};
 use mk_studio_lib::render_engine::RenderEngine;
+use std::path::PathBuf;
 
 fn get_ffmpeg_bin() -> Option<String> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
@@ -49,27 +49,29 @@ fn test_render_chunk_single_pass_all_effects() {
         let _ = mk_studio_lib::process_util::std_cmd(&ffmpeg_bin)
             .args([
                 "-y",
-                "-f", "lavfi",
-                "-i", "anullsrc=r=48000:cl=stereo",
-                "-t", "2",
-                "-c:a", "aac",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+                "-t",
+                "2",
+                "-c:a",
+                "aac",
                 audio_path.to_str().unwrap(),
             ])
             .status();
     }
 
-    let scenes = vec![
-        Scene {
-            id: "sc_1".to_string(),
-            image_path: img_path.to_string_lossy().to_string(),
-            duration_sec: 2.0,
-            narration_text: "Hello test scene".to_string(),
-            audio_path: Some(audio_path.to_string_lossy().to_string()),
-            zoom_center: [0.5, 0.5],
-            base_zoom: 1.0,
-            ..Default::default()
-        }
-    ];
+    let scenes = vec![Scene {
+        id: "sc_1".to_string(),
+        image_path: img_path.to_string_lossy().to_string(),
+        duration_sec: 2.0,
+        narration_text: "Hello test scene".to_string(),
+        audio_path: Some(audio_path.to_string_lossy().to_string()),
+        zoom_center: [0.5, 0.5],
+        base_zoom: 1.0,
+        ..Default::default()
+    }];
 
     let render_settings = RenderSettings::default();
     let mut profile = RenderProfile::default();
@@ -112,7 +114,11 @@ fn test_render_chunk_single_pass_all_effects() {
     );
 
     println!("render_chunk_single_pass result: {:?}", res);
-    assert!(res.is_ok(), "render_chunk_single_pass failed: {:?}", res.err());
+    assert!(
+        res.is_ok(),
+        "render_chunk_single_pass failed: {:?}",
+        res.err()
+    );
     assert!(out_chunk.exists(), "Chunk mp4 does not exist");
     let meta = std::fs::metadata(&out_chunk).unwrap();
     println!("SUCCESS: chunk created with size {} bytes", meta.len());
@@ -156,26 +162,28 @@ fn test_render_5s_preview_cat_bubbles_8pct() {
     let _ = mk_studio_lib::process_util::std_cmd(&ffmpeg_bin)
         .args([
             "-y",
-            "-f", "lavfi",
-            "-i", "anullsrc=r=48000:cl=stereo",
-            "-t", "5",
-            "-c:a", "aac",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo",
+            "-t",
+            "5",
+            "-c:a",
+            "aac",
             audio_path.to_str().unwrap(),
         ])
         .status();
 
-    let scenes = vec![
-        Scene {
-            id: "sc_preview".to_string(),
-            image_path: img_path.to_string_lossy().to_string(),
-            duration_sec: 5.0,
-            narration_text: "Preview 5s bong bóng 8%".to_string(),
-            audio_path: Some(audio_path.to_string_lossy().to_string()),
-            zoom_center: [0.5, 0.5],
-            base_zoom: 1.0,
-            ..Default::default()
-        }
-    ];
+    let scenes = vec![Scene {
+        id: "sc_preview".to_string(),
+        image_path: img_path.to_string_lossy().to_string(),
+        duration_sec: 5.0,
+        narration_text: "Preview 5s bong bóng 8%".to_string(),
+        audio_path: Some(audio_path.to_string_lossy().to_string()),
+        zoom_center: [0.5, 0.5],
+        base_zoom: 1.0,
+        ..Default::default()
+    }];
 
     let mut render_settings = RenderSettings::default();
     render_settings.out_w = 1280;

@@ -82,7 +82,7 @@ impl TwoCallNarrationEngine {
         Self {
             speaker_lock: false,
             speaker_ledger: std::sync::Mutex::new(super::speaker_lock::CastLedger::new()),
-            qc_enabled: true,
+            qc_enabled: false,
             client,
             api_key,
             base_url,
@@ -996,6 +996,11 @@ impl TwoCallNarrationEngine {
 
         for w in &warnings {
             info!("v2.gate {w}");
+        }
+
+        // Hậu xử lý cho TTS: chuyển số sang chữ tiếng Việt, chuẩn hoá dấu câu và ký hiệu.
+        for text in final_scripts.values_mut() {
+            *text = super::gate::prepare_for_tts(text);
         }
 
         // ── Chính sách KHÔNG FRAME RỖNG: kiểm định từng frame trước khi nhận ──

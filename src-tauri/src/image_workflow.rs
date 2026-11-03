@@ -14,8 +14,11 @@ use tokio::sync::RwLock;
 fn reader_chapter_identity(url: &str) -> Option<(String, String)> {
     let parsed = reqwest::Url::parse(url).ok()?;
     let host = parsed.host_str()?;
-    if !(host == "truyenggvn.com" || host.ends_with(".truyenggvn.com")
-        || host == "truyenvua.com" || host.ends_with(".truyenvua.com")) {
+    if !(host == "truyenggvn.com"
+        || host.ends_with(".truyenggvn.com")
+        || host == "truyenvua.com"
+        || host.ends_with(".truyenvua.com"))
+    {
         return None;
     }
     let regex = Regex::new(r"-(\d+)-chap-(\d+)\.html$").ok()?;
@@ -27,11 +30,18 @@ fn is_chapter_image_path(url_path: &str, series: &str, chapter: &str) -> bool {
     let clean = url_path.trim_start_matches('/');
     let lower = clean.to_lowercase();
     // Loại thumbnail bìa/ebook, avatar bình luận, ảnh cover/thumb gợi ý
-    if lower.contains("/ebook/") || lower.contains("/avatar/") || lower.contains("/cover/") || lower.contains("/thumb/") {
+    if lower.contains("/ebook/")
+        || lower.contains("/avatar/")
+        || lower.contains("/cover/")
+        || lower.contains("/thumb/")
+    {
         return false;
     }
     let segments: Vec<&str> = clean.split('/').collect();
-    let fname_lower = segments.last().map(|s| s.to_lowercase()).unwrap_or_default();
+    let fname_lower = segments
+        .last()
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
     let has_series_name = fname_lower.starts_with(&format!("chap_{}-", series.to_lowercase()))
         || fname_lower.starts_with(&format!("chap_{}_", series.to_lowercase()));
 
@@ -73,10 +83,13 @@ pub(crate) fn increment_chapter_url(url: &str) -> Option<String> {
     let captures = regex.captures(url)?;
     let number = captures.get(1)?;
     let next = number.as_str().parse::<u64>().ok()?.checked_add(1)?;
-    Some(format!("{}{}{}", &url[..number.start()], next, &url[number.end()..]))
+    Some(format!(
+        "{}{}{}",
+        &url[..number.start()],
+        next,
+        &url[number.end()..]
+    ))
 }
-
-
 
 /// Kích thước dự phòng khi không đọc được dimension thật của ảnh.
 pub const FALLBACK_IMAGE_WIDTH: u32 = 800;
@@ -87,7 +100,14 @@ pub async fn scrape_via_hidden_webview(
     app_handle: &tauri::AppHandle,
     url: &str,
     api_token: &str,
-    scraper_tasks: Arc<tokio::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<crate::http_server::ScraperCallbackPayload>>>>,
+    scraper_tasks: Arc<
+        tokio::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                tokio::sync::oneshot::Sender<crate::http_server::ScraperCallbackPayload>,
+            >,
+        >,
+    >,
     timeout_secs: u64,
 ) -> Result<(Vec<String>, Option<String>)> {
     let task_id = uuid::Uuid::new_v4().to_string();
@@ -175,13 +195,18 @@ pub async fn scrape_via_hidden_webview(
     );
 
     // Mở webview ẩn
-    let target_url: tauri::WebviewUrl = tauri::WebviewUrl::External(url.parse().map_err(|e| anyhow!("URL không hợp lệ: {}", e))?);
+    let target_url: tauri::WebviewUrl = tauri::WebviewUrl::External(
+        url.parse()
+            .map_err(|e| anyhow!("URL không hợp lệ: {}", e))?,
+    );
     let builder = tauri::WebviewWindowBuilder::new(app_handle, &label, target_url)
         .title("Scraper Engine")
         .visible(false)
         .initialization_script(&hook_js);
 
-    let win = builder.build().map_err(|e| anyhow!("Không thể khởi tạo Webview ẩn: {}", e))?;
+    let win = builder
+        .build()
+        .map_err(|e| anyhow!("Không thể khởi tạo Webview ẩn: {}", e))?;
 
     // Chờ kết quả từ oneshot channel với timeout
     let wait_res = tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await;
@@ -210,7 +235,9 @@ pub fn open_image_robust(path: &Path) -> Result<image::DynamicImage> {
         .map_err(|e| anyhow!("Không thể mở file {:?}: {}", path, e))?
         .with_guessed_format()
         .map_err(|e| anyhow!("Không đoán được định dạng ảnh {:?}: {}", path, e))?;
-    reader.decode().map_err(|e| anyhow!("Lỗi decode ảnh {:?}: {}", path, e))
+    reader
+        .decode()
+        .map_err(|e| anyhow!("Lỗi decode ảnh {:?}: {}", path, e))
 }
 
 /// Đọc kích thước ảnh robust tự động dò định dạng từ magic bytes mà không cần giải mã toàn bộ ảnh.
@@ -219,7 +246,9 @@ pub fn probe_image_dimensions_robust(path: &Path) -> Result<(u32, u32)> {
         .map_err(|e| anyhow!("Không thể mở file {:?}: {}", path, e))?
         .with_guessed_format()
         .map_err(|e| anyhow!("Không đoán được định dạng ảnh {:?}: {}", path, e))?;
-    reader.into_dimensions().map_err(|e| anyhow!("Lỗi probe kích thước ảnh {:?}: {}", path, e))
+    reader
+        .into_dimensions()
+        .map_err(|e| anyhow!("Lỗi probe kích thước ảnh {:?}: {}", path, e))
 }
 
 /// Đọc kích thước ảnh thật từ header file (nhanh, không decode toàn bộ).
@@ -231,11 +260,7 @@ pub fn probe_image_dimensions(path: &Path) -> Option<(u32, u32)> {
 
 /// Chạy ffmpeg với timeout và kiểm tra exit code, trả về lỗi rõ ràng thay vì nuốt im lặng.
 #[allow(dead_code)]
-fn run_ffmpeg_with_timeout(
-    ffmpeg_bin: &str,
-    args: &[&str],
-    timeout: Duration,
-) -> Result<()> {
+fn run_ffmpeg_with_timeout(ffmpeg_bin: &str, args: &[&str], timeout: Duration) -> Result<()> {
     let mut child = process_util::std_cmd(ffmpeg_bin)
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -252,8 +277,16 @@ fn run_ffmpeg_with_timeout(
                     .map_err(|e| anyhow!("Không đọc được output ffmpeg: {}", e))?;
                 if !status.success() {
                     let stderr = String::from_utf8_lossy(&output.stderr);
-                    let last_line = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
-                    return Err(anyhow!("ffmpeg thất bại (code {:?}): {}", status.code(), last_line));
+                    let last_line = stderr
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("");
+                    return Err(anyhow!(
+                        "ffmpeg thất bại (code {:?}): {}",
+                        status.code(),
+                        last_line
+                    ));
                 }
                 return Ok(());
             }
@@ -261,10 +294,7 @@ fn run_ffmpeg_with_timeout(
                 if started.elapsed() > timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(anyhow!(
-                        "ffmpeg vượt thời gian chờ {}s",
-                        timeout.as_secs()
-                    ));
+                    return Err(anyhow!("ffmpeg vượt thời gian chờ {}s", timeout.as_secs()));
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -306,7 +336,10 @@ fn supported_image_extension(bytes: &[u8]) -> Option<&'static str> {
         return Some("gif");
     }
     // AVIF: ....ftypavif / avis / mif1
-    if bytes.len() >= 16 && &bytes[4..8] == b"ftyp" && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis" || &bytes[8..12] == b"mif1") {
+    if bytes.len() >= 16
+        && &bytes[4..8] == b"ftyp"
+        && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis" || &bytes[8..12] == b"mif1")
+    {
         return Some("avif");
     }
     None
@@ -426,7 +459,12 @@ pub fn default_session(id: &str, launch_origin: Option<&str>) -> DownloadCropSes
             .map(|p| p.join("MK_Studio").to_string_lossy().to_string())
             .unwrap_or_else(|| "C:\\MK_Studio\\Downloads".to_string()),
         cropped_dir: dirs::download_dir()
-            .map(|p| p.join("MK_Studio").join("Cropped").to_string_lossy().to_string())
+            .map(|p| {
+                p.join("MK_Studio")
+                    .join("Cropped")
+                    .to_string_lossy()
+                    .to_string()
+            })
             .unwrap_or_else(|| "C:\\MK_Studio\\Cropped".to_string()),
         downloaded_files: Vec::new(),
         cropped_files: Vec::new(),
@@ -467,13 +505,19 @@ fn refresh_file_staleness(data: &mut DownloadCropSessionData) {
                 .and_then(|f| Path::new(&f.path).parent().map(Path::to_path_buf))
         });
     let Some(dir) = dir else { return };
-    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
     let disk: std::collections::HashSet<String> = entries
         .flatten()
         .filter(|e| e.path().is_file())
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
-            let ext = Path::new(&name).extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+            let ext = Path::new(&name)
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_lowercase();
             matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp").then_some(name)
         })
         .collect();
@@ -549,7 +593,8 @@ impl ImageWorkflowService {
         Some(self.base_dir.join(session_id))
     }
     fn session_file(&self, session_id: &str) -> Option<PathBuf> {
-        self.session_dir(session_id).map(|dir| dir.join("session.json"))
+        self.session_dir(session_id)
+            .map(|dir| dir.join("session.json"))
     }
     /// Kiểm tra đường dẫn đã resolve vẫn nằm trong `base_dir` (chống symlink/..).
     fn is_within_base(&self, path: &Path) -> bool {
@@ -579,7 +624,10 @@ impl ImageWorkflowService {
             if let Ok(content) = std::fs::read_to_string(file) {
                 if let Ok(mut data) = serde_json::from_str::<DownloadCropSessionData>(&content) {
                     // Tự động phục hồi giải phóng trạng thái busy khi load lại từ disk sau restart/crash
-                    if matches!(data.status.as_str(), "cropping" | "finalizing" | "downloading") {
+                    if matches!(
+                        data.status.as_str(),
+                        "cropping" | "finalizing" | "downloading"
+                    ) {
                         data.status = "idle".to_string();
                     }
 
@@ -590,7 +638,9 @@ impl ImageWorkflowService {
                         let mut max_w = 0u32;
                         for f in &mut data.downloaded_files {
                             if f.width == 0 || f.height == 0 {
-                                if let Ok((w, h)) = probe_image_dimensions_robust(Path::new(&f.path)) {
+                                if let Ok((w, h)) =
+                                    probe_image_dimensions_robust(Path::new(&f.path))
+                                {
                                     f.width = w;
                                     f.height = h;
                                 }
@@ -612,7 +662,11 @@ impl ImageWorkflowService {
         }
         None
     }
-    pub async fn get_or_create_session(&self, id: &str, launch_origin: Option<&str>) -> DownloadCropSessionData {
+    pub async fn get_or_create_session(
+        &self,
+        id: &str,
+        launch_origin: Option<&str>,
+    ) -> DownloadCropSessionData {
         // id không hợp lệ: không đọc/ghi đĩa, không cache — chỉ trả session tạm trong RAM.
         if !is_valid_session_id(id) {
             log::warn!(
@@ -677,8 +731,10 @@ impl ImageWorkflowService {
         };
         // Busy state có thể kẹt sau crash hoặc request trước: tự động phục hồi nếu quá 10 giây
         let stale_busy = now_unix_secs().saturating_sub(session.updated_at) > 10;
-        let is_busy =
-            matches!(session.status.as_str(), "cropping" | "finalizing" | "downloading");
+        let is_busy = matches!(
+            session.status.as_str(),
+            "cropping" | "finalizing" | "downloading"
+        );
         if is_busy && !stale_busy {
             return Err(format!(
                 "Phiên đang xử lý tác vụ khác ({}), vui lòng đợi.",
@@ -727,7 +783,9 @@ impl ImageWorkflowService {
                     let file = entry.path().join("session.json");
                     if file.exists() {
                         if let Ok(content) = std::fs::read_to_string(file) {
-                            if let Ok(data) = serde_json::from_str::<DownloadCropSessionData>(&content) {
+                            if let Ok(data) =
+                                serde_json::from_str::<DownloadCropSessionData>(&content)
+                            {
                                 results.push(data);
                             }
                         }
@@ -766,17 +824,22 @@ impl ImageWorkflowService {
         if w == 0 || h == 0 {
             return None;
         }
-        Some(img.as_raw().chunks_exact(w as usize * 3).map(|row| {
-            // Trắng: 100% pixel trên hàng đều có mọi kênh >= 240 (dung sai nén JPEG 240..255)
-            // Đen: 100% pixel trên hàng đều có mọi kênh <= 15 (dung sai nén JPEG 0..15)
-            if row.iter().all(|&channel| channel >= 240) {
-                Some(255)
-            } else if row.iter().all(|&channel| channel <= 15) {
-                Some(0)
-            } else {
-                None
-            }
-        }).collect())
+        Some(
+            img.as_raw()
+                .chunks_exact(w as usize * 3)
+                .map(|row| {
+                    // Trắng: 100% pixel trên hàng đều có mọi kênh >= 240 (dung sai nén JPEG 240..255)
+                    // Đen: 100% pixel trên hàng đều có mọi kênh <= 15 (dung sai nén JPEG 0..15)
+                    if row.iter().all(|&channel| channel >= 240) {
+                        Some(255)
+                    } else if row.iter().all(|&channel| channel <= 15) {
+                        Some(0)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+        )
     }
 
     pub fn detect_background_color_type(row_means: &[f32]) -> bool {
@@ -804,7 +867,12 @@ impl ImageWorkflowService {
         avg < 80.0
     }
 
-    pub fn bridge_small_holes(row_means: &[f32], is_gap: &mut [bool], max_hole_len: usize, is_dark: bool) {
+    pub fn bridge_small_holes(
+        row_means: &[f32],
+        is_gap: &mut [bool],
+        max_hole_len: usize,
+        is_dark: bool,
+    ) {
         let n = is_gap.len();
         let mut y = 0;
         while y < n {
@@ -841,7 +909,12 @@ impl ImageWorkflowService {
         }
     }
 
-    pub fn get_exact_edge(row_means: &[f32], start_y: usize, direction: i32, is_dark: bool) -> usize {
+    pub fn get_exact_edge(
+        row_means: &[f32],
+        start_y: usize,
+        direction: i32,
+        is_dark: bool,
+    ) -> usize {
         let h = row_means.len();
         let mut curr = start_y as i32;
         let threshold = if is_dark { 22.0 } else { 244.0 };
@@ -872,7 +945,10 @@ impl ImageWorkflowService {
         height: usize,
     ) -> (Vec<usize>, Vec<(usize, usize)>) {
         if height <= 2 || row_means.is_empty() {
-            log::info!("[Heuristic] Bỏ qua: ảnh rỗng hoặc quá ngắn (height={})", height);
+            log::info!(
+                "[Heuristic] Bỏ qua: ảnh rỗng hoặc quá ngắn (height={})",
+                height
+            );
             return (Vec::new(), Vec::new());
         }
 
@@ -893,7 +969,10 @@ impl ImageWorkflowService {
         let mut all_excluded = Vec::new();
 
         // 1. Quét rãnh sáng (Light gaps >= 254.0, min 40px)
-        let mut is_gap_light: Vec<bool> = row_means.iter().map(|&rm| rm >= LIGHT_GAP_THRESHOLD).collect();
+        let mut is_gap_light: Vec<bool> = row_means
+            .iter()
+            .map(|&rm| rm >= LIGHT_GAP_THRESHOLD)
+            .collect();
         Self::bridge_small_holes(row_means, &mut is_gap_light, 50, false);
 
         let mut y_light = 0;
@@ -918,7 +997,10 @@ impl ImageWorkflowService {
                 let e_start = Self::get_exact_edge(row_means, start, -1, false);
                 let e_end = Self::get_exact_edge(row_means, end, 1, false);
 
-                if e_start > 0 && e_end < height.saturating_sub(1) && e_end.saturating_sub(e_start) >= 8 {
+                if e_start > 0
+                    && e_end < height.saturating_sub(1)
+                    && e_end.saturating_sub(e_start) >= 8
+                {
                     // Dịch dao lùi vào phía rãnh bỏ (khúc chết) 3-8px để không chém sát mép tranh / góc chữ
                     let gap_len = e_end - e_start;
                     let pad = if gap_len >= 16 {
@@ -939,7 +1021,10 @@ impl ImageWorkflowService {
         }
 
         // 2. Quét rãnh tối (Dark gaps <= 14.0, min 40px)
-        let mut is_gap_dark: Vec<bool> = row_means.iter().map(|&rm| rm <= DARK_GAP_THRESHOLD).collect();
+        let mut is_gap_dark: Vec<bool> = row_means
+            .iter()
+            .map(|&rm| rm <= DARK_GAP_THRESHOLD)
+            .collect();
         Self::bridge_small_holes(row_means, &mut is_gap_dark, 50, true);
 
         let mut y_dark = 0;
@@ -964,7 +1049,10 @@ impl ImageWorkflowService {
                 let e_start = Self::get_exact_edge(row_means, start, -1, true);
                 let e_end = Self::get_exact_edge(row_means, end, 1, true);
 
-                if e_start > 0 && e_end < height.saturating_sub(1) && e_end.saturating_sub(e_start) >= 8 {
+                if e_start > 0
+                    && e_end < height.saturating_sub(1)
+                    && e_end.saturating_sub(e_start) >= 8
+                {
                     // Dịch dao lùi vào phía rãnh bỏ (khúc chết) 3-8px để không chém sát mép tranh / góc chữ
                     let gap_len = e_end - e_start;
                     let pad = if gap_len >= 16 {
@@ -1084,7 +1172,8 @@ impl ImageWorkflowService {
             .collect();
 
         let final_confs: Vec<f64> = vec![0.98; final_cuts.len()];
-        let final_reasons: Vec<String> = vec!["Đường phân khung tự động".to_string(); final_cuts.len()];
+        let final_reasons: Vec<String> =
+            vec!["Đường phân khung tự động".to_string(); final_cuts.len()];
 
         // Log chẩn đoán: tổng kết lần suggest này
         log::info!(
@@ -1100,7 +1189,10 @@ impl ImageWorkflowService {
 
     /// Gộp các khoảng [start, end] kề nhau hoặc chênh nhau <= `tol` px thành một.
     /// Trả về danh sách đã sort và không chồng lấn.
-    pub fn merge_excluded_ranges(mut ranges: Vec<(usize, usize)>, tol: usize) -> Vec<(usize, usize)> {
+    pub fn merge_excluded_ranges(
+        mut ranges: Vec<(usize, usize)>,
+        tol: usize,
+    ) -> Vec<(usize, usize)> {
         if ranges.is_empty() {
             return ranges;
         }
@@ -1159,7 +1251,14 @@ impl ImageWorkflowService {
         excluded_sections: &[usize],
         output_dir: &Path,
     ) -> Result<Vec<CroppedFrame>> {
-        Self::execute_crop_slices_with_callback(ffmpeg_bin, files, cuts, excluded_sections, output_dir, None)
+        Self::execute_crop_slices_with_callback(
+            ffmpeg_bin,
+            files,
+            cuts,
+            excluded_sections,
+            output_dir,
+            None,
+        )
     }
 
     pub fn execute_crop_slices_with_callback(
@@ -1189,7 +1288,11 @@ impl ImageWorkflowService {
             return Ok(Vec::new());
         }
         let total_h: f64 = files.iter().map(|f| f.height as f64).sum();
-        let max_w: u32 = files.iter().map(|f| f.width).max().unwrap_or(FALLBACK_IMAGE_WIDTH);
+        let max_w: u32 = files
+            .iter()
+            .map(|f| f.width)
+            .max()
+            .unwrap_or(FALLBACK_IMAGE_WIDTH);
 
         let mut sorted_cuts = cuts.to_vec();
         sorted_cuts.retain(|c| c.is_finite() && *c > 0.0 && *c < total_h);
@@ -1212,7 +1315,8 @@ impl ImageWorkflowService {
         impl FileBand {
             fn source_row(&self, y: f64, decoded_height: u32) -> u32 {
                 ((y - self.start_y).max(0.0) * decoded_height as f64 / self.height as f64)
-                    .round().clamp(0.0, decoded_height as f64) as u32
+                    .round()
+                    .clamp(0.0, decoded_height as f64) as u32
             }
         }
         let mut bands = Vec::with_capacity(files.len());
@@ -1299,7 +1403,11 @@ impl ImageWorkflowService {
                 match open_image_robust(&p) {
                     Ok(img) => Some((p, Arc::new(img.to_rgb8()))),
                     Err(e) => {
-                        log::error!("[MK STUDIO CROP] ❌ Không thể đọc/decode band ảnh {}: {}", f.path, e);
+                        log::error!(
+                            "[MK STUDIO CROP] ❌ Không thể đọc/decode band ảnh {}: {}",
+                            f.path,
+                            e
+                        );
                         None
                     }
                 }
@@ -1310,11 +1418,17 @@ impl ImageWorkflowService {
             let mut decoded_section_h = 0;
             for band in &task.intersecting_bands {
                 let image = loaded_images.get(&band.path).ok_or_else(|| {
-                    anyhow!("Không thể lưu khúc {} vì ảnh nguồn {:?} không đọc được.", task.index, band.path)
+                    anyhow!(
+                        "Không thể lưu khúc {} vì ảnh nguồn {:?} không đọc được.",
+                        task.index,
+                        band.path
+                    )
                 })?;
-                let legacy_dimensions = band.width == FALLBACK_IMAGE_WIDTH
-                    && band.height == FALLBACK_IMAGE_HEIGHT;
-                if !legacy_dimensions && (image.height() != band.height || image.width() != band.width) {
+                let legacy_dimensions =
+                    band.width == FALLBACK_IMAGE_WIDTH && band.height == FALLBACK_IMAGE_HEIGHT;
+                if !legacy_dimensions
+                    && (image.height() != band.height || image.width() != band.width)
+                {
                     anyhow::bail!(
                         "Kích thước ảnh nguồn {:?} không khớp session (session {}x{}, file {}x{}). Tải lại ảnh rồi thử lại.",
                         band.path,
@@ -1328,17 +1442,30 @@ impl ImageWorkflowService {
                 let bottom = band.source_row(task.y_end.min(band.end_y), image.height());
                 decoded_section_h += bottom.saturating_sub(top);
             }
-            anyhow::ensure!(decoded_section_h > 0, "Khúc {} quá nhỏ ở kích thước ảnh thật.", task.index);
+            anyhow::ensure!(
+                decoded_section_h > 0,
+                "Khúc {} quá nhỏ ở kích thước ảnh thật.",
+                task.index
+            );
             task.section_h = decoded_section_h;
         }
-        let max_w = loaded_images.values().map(|img| img.width()).max().unwrap_or(max_w);
+        let max_w = loaded_images
+            .values()
+            .map(|img| img.width())
+            .max()
+            .unwrap_or(max_w);
 
         let canonical_output = std::fs::canonicalize(output_dir)?;
         for band in &bands {
-            if band.path.file_name().and_then(|n| n.to_str())
+            if band
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
                 .is_some_and(|name| name.starts_with("frame_") && name.ends_with(".jpg"))
-                && std::fs::canonicalize(&band.path).ok()
-                    .and_then(|p| p.parent().map(Path::to_path_buf)) == Some(canonical_output.clone())
+                && std::fs::canonicalize(&band.path)
+                    .ok()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+                    == Some(canonical_output.clone())
             {
                 anyhow::bail!("Thư mục lưu trùng với thư mục ảnh nguồn: {:?}. Chọn thư mục khác để tránh mất ảnh gốc.", output_dir);
             }
@@ -1360,7 +1487,8 @@ impl ImageWorkflowService {
             .map(|task| {
                 let out_frame = if task.intersecting_bands.len() == 1 {
                     let band = &task.intersecting_bands[0];
-                    let cached_img = loaded_images.get(&band.path)
+                    let cached_img = loaded_images
+                        .get(&band.path)
                         .expect("Crop source was validated before writing frames");
                     let local_top = band.source_row(task.y_start, cached_img.height());
                     let local_bottom = band.source_row(task.y_end, cached_img.height());
@@ -1376,7 +1504,9 @@ impl ImageWorkflowService {
                         let src_y = local_top as usize + row;
                         let src_start = (src_y * src_w) * 3;
                         let dst_start = row * row_bytes;
-                        if src_start + row_bytes <= src_raw.len() && dst_start + row_bytes <= dst_raw.len() {
+                        if src_start + row_bytes <= src_raw.len()
+                            && dst_start + row_bytes <= dst_raw.len()
+                        {
                             dst_raw[dst_start..dst_start + row_bytes]
                                 .copy_from_slice(&src_raw[src_start..src_start + row_bytes]);
                         }
@@ -1464,10 +1594,7 @@ impl ImageWorkflowService {
             })
             .collect();
 
-        let output_frames = results?
-            .into_iter()
-            .flatten()
-            .collect();
+        let output_frames = results?.into_iter().flatten().collect();
 
         Ok(output_frames)
     }
@@ -1479,7 +1606,8 @@ impl ImageWorkflowService {
 
         // Tự động sử dụng SOCKS5 proxy của Cloudflare WARP nếu đang bật chế độ proxy (127.0.0.1:40000)
         // hoặc biến môi trường ALL_PROXY / HTTPS_PROXY
-        if let Ok(proxy_env) = std::env::var("ALL_PROXY").or_else(|_| std::env::var("HTTPS_PROXY")) {
+        if let Ok(proxy_env) = std::env::var("ALL_PROXY").or_else(|_| std::env::var("HTTPS_PROXY"))
+        {
             if let Ok(p) = reqwest::Proxy::all(&proxy_env) {
                 builder = builder.proxy(p);
             }
@@ -1502,7 +1630,16 @@ impl ImageWorkflowService {
         start_file_index: usize,
         cookie_header: Option<&str>,
         allow_url_increment: bool,
-        scraper_tasks: Option<Arc<tokio::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<crate::http_server::ScraperCallbackPayload>>>>>,
+        scraper_tasks: Option<
+            Arc<
+                tokio::sync::Mutex<
+                    std::collections::HashMap<
+                        String,
+                        tokio::sync::oneshot::Sender<crate::http_server::ScraperCallbackPayload>,
+                    >,
+                >,
+            >,
+        >,
     ) -> Result<(Vec<String>, Option<String>)> {
         let is_spa_site = url.contains("comix.to") || url.contains("/reader/");
         let mut image_urls = Vec::new();
@@ -1522,17 +1659,26 @@ impl ImageWorkflowService {
                 if resp.status().is_success() {
                     if let Ok(html) = resp.text().await {
                         // 1. Parser chuyên biệt cho Manwame / 51manga (dữ liệu mã hóa AES-128-CBC trong biến params)
-                        if url.contains("manwame.com") || url.contains("51manga.com") || html.contains("params = '") || html.contains("params = \"") {
+                        if url.contains("manwame.com")
+                            || url.contains("51manga.com")
+                            || html.contains("params = '")
+                            || html.contains("params = \"")
+                        {
                             let params_regex = Regex::new(r#"params\s*=\s*['"]([^'"]+)['"]"#)?;
                             if let Some(cap) = params_regex.captures(&html) {
                                 if let Some(param_val) = cap.get(1) {
-                                    if let Ok(decoded_bytes) = base64::engine::general_purpose::STANDARD.decode(param_val.as_str().trim()) {
+                                    if let Ok(decoded_bytes) =
+                                        base64::engine::general_purpose::STANDARD
+                                            .decode(param_val.as_str().trim())
+                                    {
                                         if decoded_bytes.len() > 16 {
-                                            use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+                                            use aes::cipher::{
+                                                block_padding::Pkcs7, BlockDecryptMut, KeyIvInit,
+                                            };
                                             type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
                                             let iv = &decoded_bytes[0..16];
                                             let ciphertext = &decoded_bytes[16..];
-                                            
+
                                             // Hỗ trợ danh sách key của các trang dùng chung CMS/framework (manwame, 51manga)
                                             let candidate_keys: [&[u8; 16]; 2] = [
                                                 b"9S8$vJnU2ANeSRoF", // 51manga.com
@@ -1540,17 +1686,40 @@ impl ImageWorkflowService {
                                             ];
 
                                             for key in candidate_keys {
-                                                if let Ok(decipher) = Aes128CbcDec::new_from_slices(key, iv) {
+                                                if let Ok(decipher) =
+                                                    Aes128CbcDec::new_from_slices(key, iv)
+                                                {
                                                     let mut buf = ciphertext.to_vec();
-                                                    if let Ok(decrypted_bytes) = decipher.decrypt_padded_mut::<Pkcs7>(&mut buf) {
-                                                        if let Ok(json_str) = std::str::from_utf8(decrypted_bytes) {
-                                                            if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(json_str) {
+                                                    if let Ok(decrypted_bytes) = decipher
+                                                        .decrypt_padded_mut::<Pkcs7>(&mut buf)
+                                                    {
+                                                        if let Ok(json_str) =
+                                                            std::str::from_utf8(decrypted_bytes)
+                                                        {
+                                                            if let Ok(json_val) =
+                                                                serde_json::from_str::<
+                                                                    serde_json::Value,
+                                                                >(
+                                                                    json_str
+                                                                )
+                                                            {
                                                                 // Format 1: 51manga (json.images = ["http...", ...])
-                                                                if let Some(img_arr) = json_val["images"].as_array() {
+                                                                if let Some(img_arr) =
+                                                                    json_val["images"].as_array()
+                                                                {
                                                                     for img_item in img_arr {
-                                                                        if let Some(img_str) = img_item.as_str() {
-                                                                            if !image_urls.contains(&img_str.to_string()) {
-                                                                                image_urls.push(img_str.to_string());
+                                                                        if let Some(img_str) =
+                                                                            img_item.as_str()
+                                                                        {
+                                                                            if !image_urls.contains(
+                                                                                &img_str
+                                                                                    .to_string(),
+                                                                            ) {
+                                                                                image_urls.push(
+                                                                                    img_str
+                                                                                        .to_string(
+                                                                                        ),
+                                                                                );
                                                                             }
                                                                         }
                                                                     }
@@ -1558,25 +1727,53 @@ impl ImageWorkflowService {
 
                                                                 // Format 2: Manwame (json.chapter_images + json.images_domain)
                                                                 if image_urls.is_empty() {
-                                                                    let host_opt = json_val["images_domain"]
+                                                                    let host_opt = json_val
+                                                                        ["images_domain"]
                                                                         .as_str()
-                                                                        .or_else(|| json_val["images_hosts"].get(0).and_then(|v| v.as_str()))
-                                                                        .or_else(|| json_val["cdnurl"].as_str())
-                                                                        .unwrap_or("https://s1.gimg.top");
-                                                                    let base64_flag = json_val["images_base64"].as_bool().unwrap_or(false);
-                                                                    
-                                                                    if let Some(arr) = json_val["chapter_images"].as_array() {
+                                                                        .or_else(|| {
+                                                                            json_val["images_hosts"]
+                                                                                .get(0)
+                                                                                .and_then(|v| {
+                                                                                    v.as_str()
+                                                                                })
+                                                                        })
+                                                                        .or_else(|| {
+                                                                            json_val["cdnurl"]
+                                                                                .as_str()
+                                                                        })
+                                                                        .unwrap_or(
+                                                                            "https://s1.gimg.top",
+                                                                        );
+                                                                    let base64_flag = json_val
+                                                                        ["images_base64"]
+                                                                        .as_bool()
+                                                                        .unwrap_or(false);
+
+                                                                    if let Some(arr) = json_val
+                                                                        ["chapter_images"]
+                                                                        .as_array()
+                                                                    {
                                                                         for img_item in arr {
-                                                                            if let Some(rel) = img_item.as_str() {
-                                                                                let final_rel = if base64_flag {
-                                                                                    let enc = urlencoding::encode(rel).to_string();
-                                                                                    base64::engine::general_purpose::STANDARD.encode(enc)
-                                                                                } else {
-                                                                                    rel.to_string()
-                                                                                };
+                                                                            if let Some(rel) =
+                                                                                img_item.as_str()
+                                                                            {
+                                                                                let final_rel =
+                                                                                    if base64_flag {
+                                                                                        let enc = urlencoding::encode(rel).to_string();
+                                                                                        base64::engine::general_purpose::STANDARD.encode(enc)
+                                                                                    } else {
+                                                                                        rel.to_string()
+                                                                                    };
                                                                                 let full_url = format!("{}/{}", host_opt.trim_end_matches('/'), final_rel.trim_start_matches('/'));
-                                                                                if !image_urls.contains(&full_url) {
-                                                                                    image_urls.push(full_url);
+                                                                                if !image_urls
+                                                                                    .contains(
+                                                                                        &full_url,
+                                                                                    )
+                                                                                {
+                                                                                    image_urls
+                                                                                        .push(
+                                                                                        full_url,
+                                                                                    );
                                                                                 }
                                                                             }
                                                                         }
@@ -1618,44 +1815,75 @@ impl ImageWorkflowService {
                                         if let Some(attr_cap) = attr_re.captures(body_str) {
                                             if let Some(src) = attr_cap.get(1) {
                                                 let src_str = src.as_str().trim();
-                                                if src_str.starts_with("data:") || src_str.starts_with("blob:") {
+                                                if src_str.starts_with("data:")
+                                                    || src_str.starts_with("blob:")
+                                                {
                                                     continue;
                                                 }
                                                 let lower = src_str.to_lowercase();
-                                                
+
                                                 // Lọc bỏ icon, avatar, tracking pixel, cover gợi ý ở footer, QR app
                                                 // bp.blogspot.com = meme/emoji reaction trong khung bình luận (truyenggvn, truyenvua...) — ảnh truyện không bao giờ nằm ở domain này
-                                                if lower.contains("icon") || lower.contains("logo") || lower.contains("avatar") || lower.contains("/cover/") || lower.contains("recommend") || lower.contains("qr") || lower.contains("/assets/") || lower.contains("bp.blogspot.com") || lower.contains("comment") {
+                                                if lower.contains("icon")
+                                                    || lower.contains("logo")
+                                                    || lower.contains("avatar")
+                                                    || lower.contains("/cover/")
+                                                    || lower.contains("recommend")
+                                                    || lower.contains("qr")
+                                                    || lower.contains("/assets/")
+                                                    || lower.contains("bp.blogspot.com")
+                                                    || lower.contains("comment")
+                                                {
                                                     continue;
                                                 }
                                                 // Match định dạng ảnh (kể cả có query string phía sau)
-                                                if lower.ends_with(".jpg") || lower.ends_with(".png") || lower.ends_with(".webp") || lower.ends_with(".jpeg") || lower.ends_with(".gif") || lower.ends_with(".avif")
-                                                    || lower.contains(".jpg?") || lower.contains(".webp?") || lower.contains(".png?") || lower.contains(".jpeg?") || lower.contains(".avif?")
+                                                if lower.ends_with(".jpg")
+                                                    || lower.ends_with(".png")
+                                                    || lower.ends_with(".webp")
+                                                    || lower.ends_with(".jpeg")
+                                                    || lower.ends_with(".gif")
+                                                    || lower.ends_with(".avif")
+                                                    || lower.contains(".jpg?")
+                                                    || lower.contains(".webp?")
+                                                    || lower.contains(".png?")
+                                                    || lower.contains(".jpeg?")
+                                                    || lower.contains(".avif?")
                                                 {
-                                                    let clean_url = src_str.split('?').next().unwrap_or(src_str);
+                                                    let clean_url = src_str
+                                                        .split('?')
+                                                        .next()
+                                                        .unwrap_or(src_str);
                                                     let filename = std::path::Path::new(clean_url)
                                                         .file_name()
                                                         .unwrap_or_default()
                                                         .to_string_lossy()
                                                         .to_string();
                                                     // Web manhua thường bị lỗi nhân bản ảnh (nhiều folder date khác nhau chứa cùng file name, e.g. 241_1.webp lặp 7 lần)
-                                                    if !filename.is_empty() && seen_filenames.contains(&filename) {
+                                                    if !filename.is_empty()
+                                                        && seen_filenames.contains(&filename)
+                                                    {
                                                         break;
                                                     }
                                                     if !filename.is_empty() {
                                                         seen_filenames.insert(filename);
                                                     }
 
-                                                    let full_img_url = if src_str.starts_with("http") {
-                                                        src_str.to_string()
-                                                    } else if src_str.starts_with("//") {
-                                                        format!("https:{}", src_str)
-                                                    } else if src_str.starts_with('/') {
-                                                        let parsed = reqwest::Url::parse(url)?;
-                                                        format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), src_str)
-                                                    } else {
-                                                        src_str.to_string()
-                                                    };
+                                                    let full_img_url =
+                                                        if src_str.starts_with("http") {
+                                                            src_str.to_string()
+                                                        } else if src_str.starts_with("//") {
+                                                            format!("https:{}", src_str)
+                                                        } else if src_str.starts_with('/') {
+                                                            let parsed = reqwest::Url::parse(url)?;
+                                                            format!(
+                                                                "{}://{}{}",
+                                                                parsed.scheme(),
+                                                                parsed.host_str().unwrap_or(""),
+                                                                src_str
+                                                            )
+                                                        } else {
+                                                            src_str.to_string()
+                                                        };
                                                     if !image_urls.contains(&full_img_url) {
                                                         image_urls.push(full_img_url);
                                                     }
@@ -1669,7 +1897,9 @@ impl ImageWorkflowService {
                         }
 
                         // Tìm next_url
-                        let next_id_regex = Regex::new(r#"(?i)<a[^>]+(?:id=["']next-chapter["']|data-reader-next)[^>]+href=["']([^"']+)["']|href=["']([^"']+)["'][^>]+(?:id=["']next-chapter["']|data-reader-next)"#)?;
+                        let next_id_regex = Regex::new(
+                            r#"(?i)<a[^>]+(?:id=["']next-chapter["']|data-reader-next)[^>]+href=["']([^"']+)["']|href=["']([^"']+)["'][^>]+(?:id=["']next-chapter["']|data-reader-next)"#,
+                        )?;
                         if let Some(cap) = next_id_regex.captures(&html) {
                             let matched = cap.get(1).or_else(|| cap.get(2));
                             if let Some(href) = matched {
@@ -1681,7 +1911,12 @@ impl ImageWorkflowService {
                                         format!("https:{}", h)
                                     } else if h.starts_with('/') {
                                         match reqwest::Url::parse(url) {
-                                            Ok(parsed) => format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), h),
+                                            Ok(parsed) => format!(
+                                                "{}://{}{}",
+                                                parsed.scheme(),
+                                                parsed.host_str().unwrap_or(""),
+                                                h
+                                            ),
                                             Err(_) => h.to_string(),
                                         }
                                     } else {
@@ -1692,18 +1927,28 @@ impl ImageWorkflowService {
                         }
 
                         if next_url.is_none() {
-                            let next_class_regex = Regex::new(r#"(?i)<div[^>]*class=["'][^"']*(?:next_chapter|next-chapter)[^"']*["'][^>]*>[\s\S]*?<a[^>]+href=["']([^"']+)["']"#)?;
+                            let next_class_regex = Regex::new(
+                                r#"(?i)<div[^>]*class=["'][^"']*(?:next_chapter|next-chapter)[^"']*["'][^>]*>[\s\S]*?<a[^>]+href=["']([^"']+)["']"#,
+                            )?;
                             for cap in next_class_regex.captures_iter(&html) {
                                 if let Some(href) = cap.get(1) {
                                     let h = href.as_str().trim();
-                                    if !h.ends_with("#bottom") && h != url && !h.starts_with("javascript:") {
+                                    if !h.ends_with("#bottom")
+                                        && h != url
+                                        && !h.starts_with("javascript:")
+                                    {
                                         next_url = Some(if h.starts_with("http") {
                                             h.to_string()
                                         } else if h.starts_with("//") {
                                             format!("https:{}", h)
                                         } else if h.starts_with('/') {
                                             match reqwest::Url::parse(url) {
-                                                Ok(parsed) => format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), h),
+                                                Ok(parsed) => format!(
+                                                    "{}://{}{}",
+                                                    parsed.scheme(),
+                                                    parsed.host_str().unwrap_or(""),
+                                                    h
+                                                ),
                                                 Err(_) => h.to_string(),
                                             }
                                         } else {
@@ -1716,19 +1961,29 @@ impl ImageWorkflowService {
                         }
 
                         if next_url.is_none() {
-                            let next_link_class_regex = Regex::new(r#"(?i)<a[^>]+class=["'][^"']*(?:link-next-chap|next-chap|control-button\s+link-next)[^"']*["'][^>]+href=["']([^"']+)["']|href=["']([^"']+)["'][^>]+class=["'][^"']*(?:link-next-chap|next-chap)[^"']*["']"#)?;
+                            let next_link_class_regex = Regex::new(
+                                r#"(?i)<a[^>]+class=["'][^"']*(?:link-next-chap|next-chap|control-button\s+link-next)[^"']*["'][^>]+href=["']([^"']+)["']|href=["']([^"']+)["'][^>]+class=["'][^"']*(?:link-next-chap|next-chap)[^"']*["']"#,
+                            )?;
                             if let Some(cap) = next_link_class_regex.captures(&html) {
                                 let matched = cap.get(1).or_else(|| cap.get(2));
                                 if let Some(href) = matched {
                                     let h = href.as_str().trim();
-                                    if !h.ends_with("#bottom") && h != url && !h.starts_with("javascript:") {
+                                    if !h.ends_with("#bottom")
+                                        && h != url
+                                        && !h.starts_with("javascript:")
+                                    {
                                         next_url = Some(if h.starts_with("http") {
                                             h.to_string()
                                         } else if h.starts_with("//") {
                                             format!("https:{}", h)
                                         } else if h.starts_with('/') {
                                             match reqwest::Url::parse(url) {
-                                                Ok(parsed) => format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), h),
+                                                Ok(parsed) => format!(
+                                                    "{}://{}{}",
+                                                    parsed.scheme(),
+                                                    parsed.host_str().unwrap_or(""),
+                                                    h
+                                                ),
                                                 Err(_) => h.to_string(),
                                             }
                                         } else {
@@ -1741,19 +1996,35 @@ impl ImageWorkflowService {
 
                         // Quét thẻ a chứa "下一" (Tiếp theo), /book/, /comic/chapter/, "chap sau", "chương sau", "tiếp theo"
                         if next_url.is_none() {
-                            let next_text_regex = Regex::new(r#"(?i)<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)</a>"#)?;
+                            let next_text_regex = Regex::new(
+                                r#"(?i)<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)</a>"#,
+                            )?;
                             for cap in next_text_regex.captures_iter(&html) {
                                 if let (Some(href_m), Some(text_m)) = (cap.get(1), cap.get(2)) {
                                     let h = href_m.as_str().trim();
                                     let t = text_m.as_str().trim().to_lowercase();
-                                    if (t.contains("下一") || t.contains("next") || t.contains("chap sau") || t.contains("chương sau") || t.contains("tiếp theo") || t.contains("kế tiếp")) && h != url && !h.ends_with("#bottom") && !h.starts_with("javascript:") {
+                                    if (t.contains("下一")
+                                        || t.contains("next")
+                                        || t.contains("chap sau")
+                                        || t.contains("chương sau")
+                                        || t.contains("tiếp theo")
+                                        || t.contains("kế tiếp"))
+                                        && h != url
+                                        && !h.ends_with("#bottom")
+                                        && !h.starts_with("javascript:")
+                                    {
                                         let full_link = if h.starts_with("http") {
                                             h.to_string()
                                         } else if h.starts_with("//") {
                                             format!("https:{}", h)
                                         } else if h.starts_with('/') {
                                             match reqwest::Url::parse(url) {
-                                                Ok(parsed) => format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), h),
+                                                Ok(parsed) => format!(
+                                                    "{}://{}{}",
+                                                    parsed.scheme(),
+                                                    parsed.host_str().unwrap_or(""),
+                                                    h
+                                                ),
                                                 Err(_) => h.to_string(),
                                             }
                                         } else {
@@ -1774,7 +2045,11 @@ impl ImageWorkflowService {
                             for cap in link_regex.captures_iter(&html) {
                                 if let Some(href) = cap.get(1) {
                                     let h = href.as_str().trim();
-                                    if (h.contains("/comic/chapter/") || h.contains("/book/")) && h.ends_with(".html") && h != url && !h.ends_with("#bottom") {
+                                    if (h.contains("/comic/chapter/") || h.contains("/book/"))
+                                        && h.ends_with(".html")
+                                        && h != url
+                                        && !h.ends_with("#bottom")
+                                    {
                                         let full_link = if h.starts_with("http") {
                                             h.to_string()
                                         } else if h.starts_with("//") {
@@ -1819,24 +2094,33 @@ impl ImageWorkflowService {
                 let prefix_a = format!("chap_{}-", series.to_lowercase());
                 let prefix_b = format!("chap_{}_", series.to_lowercase());
                 image_urls.retain(|image_url| {
-                    let Ok(parsed) = reqwest::Url::parse(image_url) else { return false };
+                    let Ok(parsed) = reqwest::Url::parse(image_url) else {
+                        return false;
+                    };
                     let path_lower = parsed.path().to_lowercase();
-                    if path_lower.contains("/ebook/") || path_lower.contains("/avatar/")
-                        || path_lower.contains("/cover/") || path_lower.contains("/thumb/") {
+                    if path_lower.contains("/ebook/")
+                        || path_lower.contains("/avatar/")
+                        || path_lower.contains("/cover/")
+                        || path_lower.contains("/thumb/")
+                    {
                         return false;
                     }
                     let fname = path_lower.rsplit('/').next().unwrap_or("");
                     fname.starts_with(&prefix_a) || fname.starts_with(&prefix_b)
                 });
                 if !image_urls.is_empty() {
-                    log::info!("[ImageWorkflow] Dùng lớp lọc nới lỏng (folder CDN lệch số chương): {}", url);
+                    log::info!(
+                        "[ImageWorkflow] Dùng lớp lọc nới lỏng (folder CDN lệch số chương): {}",
+                        url
+                    );
                 }
             }
             if image_urls.is_empty() {
                 return Err(anyhow!("Trang không có ảnh nội dung của chương đang tải: {}. Đã chặn ảnh bìa/thumbnail.", url));
             }
             let expected = increment_chapter_url(url);
-            next_url = expected.filter(|next| allow_url_increment || next_url.as_ref() == Some(next));
+            next_url =
+                expected.filter(|next| allow_url_increment || next_url.as_ref() == Some(next));
         }
 
         // 3. Fallback sang Webview2 ẩn nếu không cào được bằng reqwest
@@ -1845,7 +2129,9 @@ impl ImageWorkflowService {
             let token_opt = self.api_token.read().await.clone();
             if let (Some(app_h), Some(token), Some(tasks)) = (app_h_opt, token_opt, scraper_tasks) {
                 log::info!("Kích hoạt bộ cào Webview ẩn cho URL: {}", url);
-                if let Ok((wv_images, wv_next)) = scrape_via_hidden_webview(&app_h, url, &token, tasks, 20).await {
+                if let Ok((wv_images, wv_next)) =
+                    scrape_via_hidden_webview(&app_h, url, &token, tasks, 20).await
+                {
                     image_urls = wv_images;
                     if wv_next.is_some() {
                         next_url = wv_next;
@@ -1866,7 +2152,8 @@ impl ImageWorkflowService {
                     if let Ok(cur_num) = m.as_str().parse::<u64>() {
                         let next_num = cur_num + 1;
                         let new_str = next_num.to_string();
-                        let auto_next = format!("{}{}{}", &url[..m.start()], new_str, &url[m.end()..]);
+                        let auto_next =
+                            format!("{}{}{}", &url[..m.start()], new_str, &url[m.end()..]);
                         if auto_next != url {
                             next_url = Some(auto_next);
                         }
@@ -1880,8 +2167,7 @@ impl ImageWorkflowService {
         let client_download = Self::build_http_client();
         let client_arc = Arc::new(client_download);
         let referer = url.to_string();
-        let cookie_arc: Arc<Option<String>> =
-            Arc::new(cookie_header.map(|s| s.to_string()));
+        let cookie_arc: Arc<Option<String>> = Arc::new(cookie_header.map(|s| s.to_string()));
         // Giữ 2 luồng tải song song nhẹ nhàng giống tốc độ đọc người dùng
         let semaphore = Arc::new(tokio::sync::Semaphore::new(2));
         let mut tasks = Vec::new();
@@ -1901,7 +2187,8 @@ impl ImageWorkflowService {
                 // Tự động thử lại tối đa 3 lần nếu gặp sự cố mạng/CDN, đảm bảo không rớt ảnh
                 for attempt in 0..3 {
                     if attempt > 0 {
-                        tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt))).await;
+                        tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt)))
+                            .await;
                     } else {
                         tokio::time::sleep(std::time::Duration::from_millis(60)).await;
                     }
@@ -1913,9 +2200,13 @@ impl ImageWorkflowService {
                         if img_resp.status().is_success() {
                             if let Ok(bytes) = img_resp.bytes().await {
                                 if let Some(file_ext) = supported_image_extension(&bytes) {
-                                    let file_path = output_dir.join(format!("{:04}.{}", global_idx, file_ext));
+                                    let file_path =
+                                        output_dir.join(format!("{:04}.{}", global_idx, file_ext));
                                     if tokio::fs::write(&file_path, &bytes).await.is_ok() {
-                                        return Some((global_idx, file_path.to_string_lossy().to_string()));
+                                        return Some((
+                                            global_idx,
+                                            file_path.to_string_lossy().to_string(),
+                                        ));
                                     }
                                 }
                             }
@@ -1949,7 +2240,10 @@ impl ImageWorkflowService {
                 Err(_) => false,
             };
             if is_dup {
-                log::info!("[ImageWorkflow] Bỏ ảnh trùng nội dung (SHA-256) trong chap: {}", path);
+                log::info!(
+                    "[ImageWorkflow] Bỏ ảnh trùng nội dung (SHA-256) trong chap: {}",
+                    path
+                );
                 let _ = std::fs::remove_file(&path);
                 continue;
             }
@@ -1961,7 +2255,10 @@ impl ImageWorkflowService {
         for (i, old_path_str) in deduped.iter().enumerate() {
             let expected_idx = start_file_index + i + 1;
             let old_path = std::path::Path::new(old_path_str);
-            let ext = old_path.extension().and_then(|s| s.to_str()).unwrap_or("jpg");
+            let ext = old_path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("jpg");
             let expected_filename = format!("{:04}.{}", expected_idx, ext);
             let expected_path = output_dir.join(&expected_filename);
             let expected_path_str = expected_path.to_string_lossy().to_string();
@@ -1978,14 +2275,23 @@ impl ImageWorkflowService {
 
         Ok((sequential_paths, next_url))
     }
-    pub fn ensure_jpeg(&self, ffmpeg_bin: &str, input_path: &Path, output_jpeg: &Path) -> Result<()> {
+    pub fn ensure_jpeg(
+        &self,
+        ffmpeg_bin: &str,
+        input_path: &Path,
+        output_jpeg: &Path,
+    ) -> Result<()> {
         if !input_path.exists() {
             return Err(anyhow!("File ảnh không tồn tại: {:?}", input_path));
         }
         let status = process_util::std_cmd(ffmpeg_bin)
             .args([
-                "-y", "-i", input_path.to_str().unwrap(),
-                "-q:v", "2", output_jpeg.to_str().unwrap(),
+                "-y",
+                "-i",
+                input_path.to_str().unwrap(),
+                "-q:v",
+                "2",
+                output_jpeg.to_str().unwrap(),
             ])
             .status()?;
         if !status.success() {
@@ -2018,9 +2324,14 @@ impl ImageWorkflowService {
         let crop_filter = format!("crop={}:{}:{}:{}", width, height, x, y);
         let status = process_util::std_cmd(ffmpeg_bin)
             .args([
-                "-y", "-i", input_path.to_str().unwrap(),
-                "-vf", &crop_filter,
-                "-q:v", "2", output_path.to_str().unwrap(),
+                "-y",
+                "-i",
+                input_path.to_str().unwrap(),
+                "-vf",
+                &crop_filter,
+                "-q:v",
+                "2",
+                output_path.to_str().unwrap(),
             ])
             .status()?;
         if !status.success() {
@@ -2110,29 +2421,81 @@ mod tests {
     #[test]
     fn chapter_increment_preserves_series_id() {
         let url = "https://truyenggvn.com/truyen-tranh/thuc-tinh-toan-chuc-18865-chap-1.html";
-        assert_eq!(super::increment_chapter_url(url).unwrap(), "https://truyenggvn.com/truyen-tranh/thuc-tinh-toan-chuc-18865-chap-2.html");
-        assert_eq!(super::reader_chapter_identity(url), Some(("18865".into(), "1".into())));
-        assert_eq!(super::increment_chapter_url("https://example.com/111/chapter-11.html").unwrap(), "https://example.com/111/chapter-12.html");
+        assert_eq!(
+            super::increment_chapter_url(url).unwrap(),
+            "https://truyenggvn.com/truyen-tranh/thuc-tinh-toan-chuc-18865-chap-2.html"
+        );
+        assert_eq!(
+            super::reader_chapter_identity(url),
+            Some(("18865".into(), "1".into()))
+        );
+        assert_eq!(
+            super::increment_chapter_url("https://example.com/111/chapter-11.html").unwrap(),
+            "https://example.com/111/chapter-12.html"
+        );
 
         let url0 = "https://truyenggvn.com/truyen-tranh/do-de-cua-ta-deu-la-dai-phan-phai-13414-chap-0.html";
-        assert_eq!(super::reader_chapter_identity(url0), Some(("13414".into(), "0".into())));
+        assert_eq!(
+            super::reader_chapter_identity(url0),
+            Some(("13414".into(), "0".into()))
+        );
         assert_eq!(super::increment_chapter_url(url0).unwrap(), "https://truyenggvn.com/truyen-tranh/do-de-cua-ta-deu-la-dai-phan-phai-13414-chap-1.html");
 
         // Verify CDN image path matching (including fix1-0, fix-1, chap lẻ 340.1, etc.)
-        assert!(super::is_chapter_image_path("/13414/fix1-0/0.jpg", "13414", "0"));
-        assert!(super::is_chapter_image_path("/13414/fix1-1/0.jpg", "13414", "1"));
+        assert!(super::is_chapter_image_path(
+            "/13414/fix1-0/0.jpg",
+            "13414",
+            "0"
+        ));
+        assert!(super::is_chapter_image_path(
+            "/13414/fix1-1/0.jpg",
+            "13414",
+            "1"
+        ));
         assert!(super::is_chapter_image_path("/18865/1/0.jpg", "18865", "1"));
-        assert!(super::is_chapter_image_path("/11951/340.1/chap_11951-time.PNG", "11951", "340"));
-        assert!(super::is_chapter_image_path("/11951/fix1-340.1/chap_11951-time.PNG", "11951", "340"));
-        assert!(!super::is_chapter_image_path("/13414/fix1-0/0.jpg", "13414", "1"));
-        assert!(!super::is_chapter_image_path("/18865/10/0.jpg", "18865", "1"));
-        assert!(!super::is_chapter_image_path("/11951/341.1/chap_11951-time.PNG", "11951", "340"));
-        assert!(!super::is_chapter_image_path("/ebook/190x247/cover.jpg", "13414", "0"));
+        assert!(super::is_chapter_image_path(
+            "/11951/340.1/chap_11951-time.PNG",
+            "11951",
+            "340"
+        ));
+        assert!(super::is_chapter_image_path(
+            "/11951/fix1-340.1/chap_11951-time.PNG",
+            "11951",
+            "340"
+        ));
+        assert!(!super::is_chapter_image_path(
+            "/13414/fix1-0/0.jpg",
+            "13414",
+            "1"
+        ));
+        assert!(!super::is_chapter_image_path(
+            "/18865/10/0.jpg",
+            "18865",
+            "1"
+        ));
+        assert!(!super::is_chapter_image_path(
+            "/11951/341.1/chap_11951-time.PNG",
+            "11951",
+            "340"
+        ));
+        assert!(!super::is_chapter_image_path(
+            "/ebook/190x247/cover.jpg",
+            "13414",
+            "0"
+        ));
 
         // CDN thư mục ngày (img.truyenvua.com/{date}/chap_{series}-...) không có segment series:
         // nhận theo tên file để không bỏ trắng các chap 354+ của Vạn Cổ Tối Cường Tông
-        assert!(super::is_chapter_image_path("/07-09-2024/chap_11262-time_1725721158-66dc6a463cbda.jpeg", "11262", "354"));
-        assert!(!super::is_chapter_image_path("/07-09-2024/other_99999-time_1.jpeg", "11262", "354"));
+        assert!(super::is_chapter_image_path(
+            "/07-09-2024/chap_11262-time_1725721158-66dc6a463cbda.jpeg",
+            "11262",
+            "354"
+        ));
+        assert!(!super::is_chapter_image_path(
+            "/07-09-2024/other_99999-time_1.jpeg",
+            "11262",
+            "354"
+        ));
     }
 
     use super::*;
@@ -2177,8 +2540,14 @@ mod tests {
         assert!(!svc.delete_session(&traversal).await);
         assert!(victim.join("keep.txt").exists());
         assert!(svc.load_session_from_disk(&traversal).is_none());
-        assert!(svc.update_session(&traversal, |s| s.status = "hacked".into()).await.is_none());
-        assert!(svc.begin_exclusive_operation(&traversal, "cropping").await.is_err());
+        assert!(svc
+            .update_session(&traversal, |s| s.status = "hacked".into())
+            .await
+            .is_none());
+        assert!(svc
+            .begin_exclusive_operation(&traversal, "cropping")
+            .await
+            .is_err());
         let mut evil = default_session(&traversal, None);
         evil.watermarks_cleaned = true;
         svc.save_session_to_disk(&evil);
@@ -2218,9 +2587,17 @@ mod tests {
         let top_path = source_dir.join("top.png");
         let bottom_path = source_dir.join("bottom.jpg");
         top.save(&top_path).unwrap();
-        bottom.save_with_format(&bottom_path, image::ImageFormat::WebP).unwrap();
-        assert!(image::open(&bottom_path).is_err(), "Legacy extension-based decoder must reproduce the failure");
-        assert_eq!(probe_image_dimensions_robust(&bottom_path).unwrap(), (4, 30));
+        bottom
+            .save_with_format(&bottom_path, image::ImageFormat::WebP)
+            .unwrap();
+        assert!(
+            image::open(&bottom_path).is_err(),
+            "Legacy extension-based decoder must reproduce the failure"
+        );
+        assert_eq!(
+            probe_image_dimensions_robust(&bottom_path).unwrap(),
+            (4, 30)
+        );
 
         let files = vec![
             DownloadCropFile {
@@ -2266,18 +2643,36 @@ mod tests {
             file.height = FALLBACK_IMAGE_HEIGHT;
         }
         let migrated = ImageWorkflowService::execute_crop_slices(
-            "ffmpeg", &legacy_files, &[600.0, 1800.0], &[], &output_dir,
-        ).unwrap();
-        assert_eq!(migrated.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(),
-            vec![(4, 15), (4, 30), (4, 15)]);
+            "ffmpeg",
+            &legacy_files,
+            &[600.0, 1800.0],
+            &[],
+            &output_dir,
+        )
+        .unwrap();
+        assert_eq!(
+            migrated
+                .iter()
+                .map(|f| (f.width, f.height))
+                .collect::<Vec<_>>(),
+            vec![(4, 15), (4, 30), (4, 15)]
+        );
         let seam = open_image_robust(&migrated[1].path).unwrap().to_rgb8();
         assert!(seam.get_pixel(0, 14)[0] > seam.get_pixel(0, 14)[2]);
         assert!(seam.get_pixel(0, 15)[2] > seam.get_pixel(0, 15)[0]);
 
         let kept = ImageWorkflowService::execute_crop_slices(
-            "ffmpeg", &files, &[15.0, 35.0], &[1], &output_dir,
-        ).unwrap();
-        assert_eq!(kept.iter().map(|f| f.height).collect::<Vec<_>>(), vec![15, 25]);
+            "ffmpeg",
+            &files,
+            &[15.0, 35.0],
+            &[1],
+            &output_dir,
+        )
+        .unwrap();
+        assert_eq!(
+            kept.iter().map(|f| f.height).collect::<Vec<_>>(),
+            vec![15, 25]
+        );
         assert_eq!(kept[1].path.file_name().unwrap(), "frame_0002.jpg");
 
         std::fs::remove_dir_all(root).unwrap();
@@ -2292,34 +2687,50 @@ mod tests {
         let input = root.join("invalid.jpg");
         std::fs::write(&input, b"invalid image").unwrap();
         let mut files = vec![DownloadCropFile {
-            index: 0, name: "invalid.jpg".into(), path: input.to_string_lossy().into(),
-            asset_url: String::new(), width: 4, height: 20,
+            index: 0,
+            name: "invalid.jpg".into(),
+            path: input.to_string_lossy().into(),
+            asset_url: String::new(),
+            width: 4,
+            height: 20,
         }];
-        assert!(ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).is_err());
+        assert!(
+            ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).is_err()
+        );
         assert_eq!(std::fs::read(&output).unwrap(), b"previous export");
         // A genuine white source is valid, including when a user keeps a gutter.
         image::RgbImage::from_pixel(4, 20, image::Rgb([255, 255, 255]))
-            .save(&input).unwrap();
+            .save(&input)
+            .unwrap();
         files[0].height = 21;
-        assert!(ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).is_err());
+        assert!(
+            ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).is_err()
+        );
         assert_eq!(std::fs::read(&output).unwrap(), b"previous export");
         files[0].height = 20;
-        let frames = ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).unwrap();
+        let frames =
+            ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).unwrap();
         assert_eq!(frames.len(), 1);
-        assert!(open_image_robust(&frames[0].path).unwrap().to_rgb8().pixels().all(|p| p.0 == [255; 3]));
+        assert!(open_image_robust(&frames[0].path)
+            .unwrap()
+            .to_rgb8()
+            .pixels()
+            .all(|p| p.0 == [255; 3]));
         files[0].path = output.to_string_lossy().into();
         let previous = std::fs::read(&output).unwrap();
-        assert!(ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).is_err());
+        assert!(
+            ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).is_err()
+        );
         assert_eq!(std::fs::read(&output).unwrap(), previous);
         std::fs::remove_dir_all(root).unwrap();
     }
-
 
     #[test]
     fn test_webp_with_jpg_extension() {
         let p = Path::new("G:/My Drive/1.Manhua/3.Ta Trời Sinh Là Nhân Vật Phản Diện/rawimage/raw281-300/0132.jpg");
         if p.exists() {
-            let dims = probe_image_dimensions_robust(p).expect("probe_image_dimensions_robust failed");
+            let dims =
+                probe_image_dimensions_robust(p).expect("probe_image_dimensions_robust failed");
             println!("Probe dimensions: {:?}", dims);
             assert_eq!(dims, (1080, 844));
 
@@ -2340,16 +2751,14 @@ mod tests {
 
     #[test]
     fn test_compute_heuristic_cuts_multiframe() {
-        let files = vec![
-            DownloadCropFile {
-                index: 0,
-                name: "0001.jpg".to_string(),
-                path: "non_existent.jpg".to_string(),
-                asset_url: "/assets/1".to_string(),
-                width: 800,
-                height: 1200,
-            },
-        ];
+        let files = vec![DownloadCropFile {
+            index: 0,
+            name: "0001.jpg".to_string(),
+            path: "non_existent.jpg".to_string(),
+            asset_url: "/assets/1".to_string(),
+            width: 800,
+            height: 1200,
+        }];
 
         let (cuts, confs, reasons, _) = ImageWorkflowService::compute_heuristic_cuts(&files, 1200);
         assert!(cuts.is_empty());
@@ -2359,7 +2768,8 @@ mod tests {
 
     #[test]
     fn heuristic_requires_solid_rows_and_ignores_small_spans() {
-        let temp = std::env::temp_dir().join(format!("mk-crop-solid-spans-{}.png", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("mk-crop-solid-spans-{}.png", std::process::id()));
         // Tạo ảnh giả lập cao 120px:
         // 0..20: nội dung tranh
         // 20..50: rãnh trắng nén JPEG [248, 250, 252] (dày 30px >= 25px) -> CẮM DAO
@@ -2384,8 +2794,12 @@ mod tests {
         }
         image.save(&temp).unwrap();
         let files = vec![DownloadCropFile {
-            index: 0, name: "test.png".to_string(), path: temp.to_string_lossy().into_owned(),
-            asset_url: String::new(), width: 40, height: 120,
+            index: 0,
+            name: "test.png".to_string(),
+            path: temp.to_string_lossy().into_owned(),
+            asset_url: String::new(),
+            width: 40,
+            height: 120,
         }];
         let (cuts, _, _, excluded) = ImageWorkflowService::compute_heuristic_cuts(&files, 120);
         let _ = std::fs::remove_file(temp);
@@ -2401,7 +2815,8 @@ mod tests {
 
     #[test]
     fn heuristic_scans_full_width_white_rows_and_creates_safe_cuts() {
-        let temp = std::env::temp_dir().join(format!("mk-crop-heuristic-{}.png", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("mk-crop-heuristic-{}.png", std::process::id()));
         let mut image = image::GrayImage::new(40, 400);
         for y in 0..400 {
             let value = if (120..240).contains(&y) { 255 } else { 120 };
@@ -2429,7 +2844,8 @@ mod tests {
 
     #[test]
     fn heuristic_does_not_cut_through_ink() {
-        let temp = std::env::temp_dir().join(format!("mk-crop-long-white-{}.png", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("mk-crop-long-white-{}.png", std::process::id()));
         let mut image = image::GrayImage::from_pixel(40, 1200, image::Luma([120]));
         for y in 220..820 {
             for x in 0..40 {
@@ -2457,7 +2873,9 @@ mod tests {
         let (cuts_with_content, _, _, _) =
             ImageWorkflowService::compute_heuristic_cuts_with_progress(&files, 1200, None);
         let _ = std::fs::remove_file(temp);
-        assert!(!cuts_with_content.iter().any(|&y| (470.0..550.0).contains(&y)));
+        assert!(!cuts_with_content
+            .iter()
+            .any(|&y| (470.0..550.0).contains(&y)));
     }
 
     #[test]
@@ -2502,10 +2920,12 @@ mod tests {
         let s = svc.get_or_create_session("s1", Some("editor")).await;
         assert_eq!(s.session_id, "s1");
         assert_eq!(s.launch_origin, "editor");
-        let updated = svc.update_session("s1", |data| {
-            data.status = "downloaded".to_string();
-            data.stitched_height = 2400;
-        }).await;
+        let updated = svc
+            .update_session("s1", |data| {
+                data.status = "downloaded".to_string();
+                data.stitched_height = 2400;
+            })
+            .await;
         assert!(updated.is_some());
         assert_eq!(updated.unwrap().status, "downloaded");
         let retrieved = svc.get_session("s1").await;
@@ -2543,5 +2963,3 @@ mod tests {
         assert_eq!(cuts[3], 391);
     }
 }
-
-

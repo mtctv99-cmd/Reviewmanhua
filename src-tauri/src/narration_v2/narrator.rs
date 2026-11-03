@@ -669,9 +669,13 @@ pub fn replace_aliases_everywhere(text: &str, aliases: &[(String, String)]) -> S
         .collect();
     unique.sort_by_key(|(a, _)| std::cmp::Reverse(a.len()));
     unique.retain(|(alias, name)| !super::context_pack::alias_inside_name(alias, name));
-    // Khiêm xưng ngôi thứ nhất ("lão nô", "bổn tọa") không phải tên: thay bằng tên
-    // chuẩn sẽ biến câu tự xưng thành ngôi thứ ba ("Lão Ngụy đề nghị...").
-    const SELF_REFERENCE: &[&str] = &["lão nô", "lão phu", "lão hủ", "bổn tọa", "bần đạo", "tại hạ", "tiểu nhân"];
+    // Khiêm xưng ngôi thứ nhất và đại từ nhân xưng không phải tên: không được thay thế
+    // để tránh làm hỏng thoại tự xưng hoặc làm biến dạng ngôi kể.
+    const SELF_REFERENCE: &[&str] = &[
+        "lão nô", "lão phu", "lão hủ", "bổn tọa", "bần đạo", "tại hạ", "tiểu nhân",
+        "thiếp thân", "tiểu nữ", "bản cung", "nàng", "chàng", "hắn", "ta", "ngươi",
+        "huynh", "muội", "đệ", "tỷ", "ca ca", "muội muội"
+    ];
     unique.retain(|(alias, _)| !SELF_REFERENCE.contains(&alias.trim().to_lowercase().as_str()));
     let mut result = text.to_string();
     for (alias, name) in &unique {

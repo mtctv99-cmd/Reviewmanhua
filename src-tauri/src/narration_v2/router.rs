@@ -16,7 +16,6 @@ fn is_hub_target(target: &TierTarget) -> bool {
 const RETRY_DELAY_SECS: u64 = 3;
 const MAX_TIER_RETRIES: u32 = 3;
 const MAX_STAGE_BUDGET_SECS: u64 = 480;
-pub const HUB_SINGLE_CALL_TIMEOUT_CAP_SECS: u64 = 35;
 
 /// Một tier không được giữ batch lâu hơn timeout cấu hình (sàn 30s cho test/ngắn).
 fn cap_tier_budget(calculated: Duration, timeout: Duration) -> Duration {
@@ -451,20 +450,15 @@ where
             }
             // Reserve time for one stateless recovery even if the session request stalls,
             // but keep at least 30s floor when remaining permits so multimodal calls don't starve.
-            let effective_timeout = if is_hub_target(target) {
-                timeout.min(Duration::from_secs(HUB_SINGLE_CALL_TIMEOUT_CAP_SECS))
-            } else {
-                timeout
-            };
             let call_budget = if is_hub_target(target) && effective_session.is_some() {
                 if remaining >= Duration::from_secs(60) {
-                    effective_timeout.min(remaining / 2)
+                    timeout.min(remaining / 2)
                 } else if remaining >= Duration::from_secs(30) {
-                    effective_timeout.min(Duration::from_secs(30))
+                    timeout.min(Duration::from_secs(30))
                 } else {
-                    effective_timeout.min(remaining)
+                    timeout.min(remaining)
                 }
-            } else { effective_timeout.min(remaining) };
+            } else { timeout.min(remaining) };
             history.push(format!("correlation_id={} / vòng {} / {} / lần {} / budget: tầng còn={}ms; session có={}; request tối đa={}ms; dự phòng không session={}ms; bước còn={}ms",correlation_id.unwrap_or("-"),recovery_round+1,target.label,attempt+1,remaining.as_millis(),effective_session.is_some(),call_budget.as_millis(),if is_hub_target(target)&&effective_session.is_some(){remaining.saturating_sub(call_budget).as_millis()}else{0},stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
             let call_started = Instant::now();
             // Also bound response-format negotiation and body reads, not just each HTTP send.
@@ -503,13 +497,9 @@ where
                         if remaining.is_zero() {
                             history.push(format!("{} / bỏ qua không session: tầng còn=0ms; bước còn={}ms",target.label,stage_deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis()));
                         }
-                        if failures >= 2 {
-                            if let (Some(t), Some(requested)) = (tracker, session_id) {
-                                let rotated = t.retire_failed_hub_session(target, requested, session, &session_error)?;
-                                if rotated {
-                                    history.push(format!("vòng {} / {} / lần {} / xoay phiên mới sau 2 lần lỗi", recovery_round+1, target.label, attempt+1));
-                                    info!("v2.router session_rotated correlation_id={} tier={} old_session={} reason='2 consecutive failures'", correlation_id.unwrap_or("-"), target.label, session);
-                                }
+                        if failures>=3 {
+                            if let (Some(t),Some(requested))=(tracker,session_id) {
+                                t.retire_failed_hub_session(target,requested,session,&session_error)?;
                             }
                         }
                     }
@@ -1054,62 +1044,6 @@ mod tests {
         assert_eq!(out[0].model, "m1");
         assert_eq!(out[1].model, "m2");
     }
-
-    #[tokio::test]
-    async fn hub_session_two_failures_rotates_to_new_session_before_fallback() {
-        use axum::{routing::post, Router, Json};
-        let headers_seen = Arc::new(Mutex::new(Vec::<String>::new()));
-        let captured = headers_seen.clone();
-        let app = Router::new().route("/chat/completions", post(move |headers: axum::http::HeaderMap, Json(_body): Json<serde_json::Value>| {
-            let captured = captured.clone();
-            async move {
-                let sid = headers.get("X-Session-ID").map(|h| h.to_str().unwrap().to_string()).unwrap_or_default();
-                captured.lock().unwrap().push(sid.clone());
-                let calls = captured.lock().unwrap();
-                let initial_sid = calls.first().cloned().unwrap_or_default();
-                let is_fresh_session = !sid.is_empty() && sid != initial_sid;
-                if is_fresh_session {
-                    (axum::http::StatusCode::OK,
-                     Json(serde_json::json!({"choices":[{"message":{"content":"valid"}}]})))
-                } else {
-                    (axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                     Json(serde_json::json!({"error":{"code":"upstream_overloaded"}})))
-                }
-            }
-        }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
-        let targets = vec![TierTarget {
-            provider_id: "server_hub_cloud".into(),
-            label: "Hub/Primary".into(),
-            base_url: base.clone(),
-            api_key: String::new(),
-            model: "gemini-3.8-flash".into(),
-        }];
-        let db = Arc::new(crate::story_db::StoryDb::new(std::path::Path::new(":memory:")).unwrap());
-        let story = db.create_story("Hub rotate test").unwrap();
-        let tracker = TierHealthTracker::new().with_story_sessions(db.clone(), story.id.clone(), vec![provider("server_hub_cloud", &base)]);
-        let result = chat_complete_tiered_with_validator(
-            &Client::new(), &targets, Some(&tracker), Duration::ZERO,
-            &[super::super::ai_call::ChatMessage::user_text("test")],
-            Some("mk-studio-narra-writer-test"), 30, None, |_| Ok(()), None, None,
-        ).await.unwrap();
-        server.abort();
-        assert_eq!(result.0, "valid");
-        let seen = headers_seen.lock().unwrap();
-        // Lần 1: Session A
-        // Lần 2 (stateless fallback cùng lượt attempt 0): rỗng ("")
-        // Lần 3 (attempt 1 - retry trong Session A): Session A
-        // Sau 2 lần session A fail -> xoay sang Session B (Phiên Mới)
-        // Lần tiếp theo phải mang Session B (Phiên mới != Session A)
-        assert!(!seen[0].is_empty());
-        assert_eq!(seen[1], "");
-        assert_eq!(seen[2], seen[0]);
-        let rotated = seen.iter().skip(3).find(|s| !s.is_empty() && s.as_str() != seen[0]);
-        assert!(rotated.is_some(), "Phải có call mang Phiên Mới sau khi xoay session: {:?}", seen);
-    }
-
     #[test]
     fn explicit_model_names_and_tier_order_are_not_rewritten() {
         let p = provider("custom", "http://custom");

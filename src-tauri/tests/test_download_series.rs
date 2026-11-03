@@ -10,7 +10,10 @@ fn test_download_series_and_chapters_lifecycle() {
 
     // 1. Tạo series
     let created = db
-        .create_download_series("Đại Quản Gia Là Ma Hoàng", "https://example.com/chap-1.html")
+        .create_download_series(
+            "Đại Quản Gia Là Ma Hoàng",
+            "https://example.com/chap-1.html",
+        )
         .unwrap();
     let series_id = created["id"].as_str().unwrap().to_string();
     assert_eq!(created["name"], "Đại Quản Gia Là Ma Hoàng");
@@ -59,20 +62,29 @@ fn test_download_series_and_chapters_lifecycle() {
 #[test]
 fn test_image_bytes_verification() {
     // JPEG magic bytes
-    let valid_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01];
+    let valid_jpeg = vec![
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+    ];
     // PNG magic bytes
-    let valid_png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D];
+    let valid_png = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+    ];
     // WebP magic bytes
     let mut valid_webp = b"RIFF____WEBP".to_vec();
     valid_webp.extend_from_slice(&[0; 10]);
     // Fake HTML 403 response
-    let fake_html = b"<!DOCTYPE html><html><head><title>403 Forbidden</title></head></html>".to_vec();
+    let fake_html =
+        b"<!DOCTYPE html><html><head><title>403 Forbidden</title></head></html>".to_vec();
 
     // Verify magic bytes
-    assert!(valid_jpeg.len() >= 12 && valid_jpeg[0] == 0xFF && valid_jpeg[1] == 0xD8 && valid_jpeg[2] == 0xFF);
+    assert!(
+        valid_jpeg.len() >= 12
+            && valid_jpeg[0] == 0xFF
+            && valid_jpeg[1] == 0xD8
+            && valid_jpeg[2] == 0xFF
+    );
     assert!(valid_png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
     assert!(valid_webp.starts_with(b"RIFF") && &valid_webp[8..12] == b"WEBP");
     assert!(!fake_html.starts_with(&[0xFF, 0xD8, 0xFF]));
     assert!(!fake_html.starts_with(&[0x89, b'P', b'N', b'G']));
 }
-

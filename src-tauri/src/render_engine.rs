@@ -1,5 +1,5 @@
-use crate::process_util;
 use crate::models::{RenderProfile, RenderSettings, Scene};
+use crate::process_util;
 use anyhow::{anyhow, Context, Result};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -88,7 +88,10 @@ fn get_or_extract_border_image(_style: &str) -> Option<PathBuf> {
 
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(parent) = exe_path.parent() {
-            let p1 = parent.join("assets").join("borders").join("border_neon_flush_edge.png");
+            let p1 = parent
+                .join("assets")
+                .join("borders")
+                .join("border_neon_flush_edge.png");
             if p1.exists() {
                 return Some(p1);
             }
@@ -107,7 +110,8 @@ fn get_or_extract_border_image(_style: &str) -> Option<PathBuf> {
     None
 }
 
-const EMBEDDED_OVERLAY_BUBBLES: &[u8] = include_bytes!("../assets/overlays/overlay_bubbles_greenscreen.mp4");
+const EMBEDDED_OVERLAY_BUBBLES: &[u8] =
+    include_bytes!("../assets/overlays/overlay_bubbles_greenscreen.mp4");
 
 pub fn get_or_extract_overlay_video(custom_path: &str) -> Option<PathBuf> {
     let trimmed = custom_path.trim();
@@ -130,7 +134,10 @@ pub fn get_or_extract_overlay_video(custom_path: &str) -> Option<PathBuf> {
 
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(parent) = exe_path.parent() {
-            let p1 = parent.join("assets").join("overlays").join("overlay_bubbles_greenscreen.mp4");
+            let p1 = parent
+                .join("assets")
+                .join("overlays")
+                .join("overlay_bubbles_greenscreen.mp4");
             if p1.exists() {
                 return Some(p1);
             }
@@ -247,7 +254,12 @@ impl RenderEngine {
                     "2".to_string(),
                 ];
                 for arg in extra_args {
-                    if !args.contains(arg) && arg != "-b:v" && arg != "0" && arg != "-cq" && arg != "20" {
+                    if !args.contains(arg)
+                        && arg != "-b:v"
+                        && arg != "0"
+                        && arg != "-cq"
+                        && arg != "20"
+                    {
                         args.push(arg.clone());
                     }
                 }
@@ -366,11 +378,8 @@ impl RenderEngine {
 
         // Đảm bảo có static frame với headroom 15% (bake sẵn màu sắc, lật, micro-crop, vignette)
         let img_path = Path::new(&scene.image_path);
-        let static_frame = crate::static_frame::ensure_static_frame_from_profile(
-            img_path,
-            project_root,
-            profile,
-        )?;
+        let static_frame =
+            crate::static_frame::ensure_static_frame_from_profile(img_path, project_root, profile)?;
 
         // Kiểm tra xem scene này có cần zoom không
         let has_zoom = profile.animation.auto_zoom_enabled && !profile.draft_mode;
@@ -393,7 +402,8 @@ impl RenderEngine {
             )?;
         } else {
             // === SUBPIXEL KEN BURNS STREAM PATH (Float32 Math -> Stdin Pipe FFmpeg) ===
-            let is_flipped = (profile.anti_copyright.enabled && profile.anti_copyright.flip_horizontal)
+            let is_flipped = (profile.anti_copyright.enabled
+                && profile.anti_copyright.flip_horizontal)
                 || profile.animation.flip_horizontal;
             let raw_cx = scene.zoom_center[0].clamp(0.0, 1.0);
             let cx = if is_flipped { 1.0 - raw_cx } else { raw_cx };
@@ -437,8 +447,7 @@ impl RenderEngine {
                     profile,
                     extra_args,
                     out_mp4,
-                )
-                ?;
+                )?;
             }
         }
 
@@ -462,13 +471,7 @@ impl RenderEngine {
         out_mp4: &Path,
     ) -> Result<()> {
         let mut cmd = process_util::std_cmd(ffmpeg_bin);
-        cmd.args([
-            "-y",
-            "-loop",
-            "1",
-            "-i",
-            static_frame.to_str().unwrap(),
-        ]);
+        cmd.args(["-y", "-loop", "1", "-i", static_frame.to_str().unwrap()]);
 
         let mut next_input_idx = 1;
         if let Some(audio) = audio_path {
@@ -480,13 +483,22 @@ impl RenderEngine {
         let shiba_input_idx = if let Some(ref shiba_p) = shiba_gif_path {
             let idx = next_input_idx;
             next_input_idx += 1;
-            cmd.args(["-ignore_loop", "0", "-i", shiba_p.to_str().unwrap_or_default()]);
+            cmd.args([
+                "-ignore_loop",
+                "0",
+                "-i",
+                shiba_p.to_str().unwrap_or_default(),
+            ]);
             Some(idx)
         } else {
             None
         };
 
-        let logo_path = if profile.logo.enabled { get_or_extract_logo(&profile.logo.file_path) } else { None };
+        let logo_path = if profile.logo.enabled {
+            get_or_extract_logo(&profile.logo.file_path)
+        } else {
+            None
+        };
         let logo_input_idx = if let Some(ref logo_p) = logo_path {
             let idx = next_input_idx;
             cmd.args(["-i", logo_p.to_str().unwrap_or_default()]);
@@ -497,13 +509,15 @@ impl RenderEngine {
 
         cmd.args(["-t", &format!("{total_dur:.6}")]);
 
-        let mut scale_filter = format!(
-            "[0:v]scale={out_w}:{out_h},fps={fps}[vbase]"
-        );
+        let mut scale_filter = format!("[0:v]scale={out_w}:{out_h},fps={fps}[vbase]");
         let mut final_video_label = "vbase".to_string();
 
         if let Some(c_idx) = shiba_input_idx {
-            let shiba_w = if out_w >= 1000 { 96 } else { ((out_w as f32 * 0.088).max(36.0)) as u32 };
+            let shiba_w = if out_w >= 1000 {
+                96
+            } else {
+                ((out_w as f32 * 0.088).max(36.0)) as u32
+            };
             let margin = 4;
             scale_filter.push_str(&format!(
                 ";[{c_idx}:v]scale={shiba_w}:-1[shibagif];[{final_video_label}][shibagif]overlay=(main_w-overlay_w)/2:main_h-overlay_h-{margin}:shortest=1[vshiba]"
@@ -532,9 +546,21 @@ impl RenderEngine {
                 "[1:a]atrim=start=0:duration={dur_f:.6},asetpts=PTS-STARTPTS,apad=pad_dur={silence_f:.6},atrim=duration={total_dur:.6}[aout]"
             );
             let filter = format!("{scale_filter};{audio_filter}");
-            cmd.args(["-filter_complex", &filter, "-map", &format!("[{final_video_label}]"), "-map", "[aout]"]);
+            cmd.args([
+                "-filter_complex",
+                &filter,
+                "-map",
+                &format!("[{final_video_label}]"),
+                "-map",
+                "[aout]",
+            ]);
         } else {
-            cmd.args(["-filter_complex", &scale_filter, "-map", &format!("[{final_video_label}]")]);
+            cmd.args([
+                "-filter_complex",
+                &scale_filter,
+                "-map",
+                &format!("[{final_video_label}]"),
+            ]);
         }
 
         let enc_args = Self::build_encoder_args(encoder, profile, extra_args);
@@ -563,7 +589,11 @@ impl RenderEngine {
         if !output.status.success() {
             let err_log = String::from_utf8_lossy(&output.stderr);
             log::error!("FFmpeg Fast Mux error output: {}", err_log);
-            return Err(anyhow!("FFmpeg Fast Mux lỗi: exit {:?} - {}", output.status.code(), err_log.lines().last().unwrap_or("unknown error")));
+            return Err(anyhow!(
+                "FFmpeg Fast Mux lỗi: exit {:?} - {}",
+                output.status.code(),
+                err_log.lines().last().unwrap_or("unknown error")
+            ));
         }
 
         Ok(())
@@ -621,7 +651,14 @@ impl RenderEngine {
                 "[1:a]atrim=start=0:duration={dur:.4},asetpts=PTS-STARTPTS,apad=pad_dur={silence_f:.4},atrim=duration={total_dur:.4}[aout]",
                 dur = total_dur - silence_f
             );
-            cmd.args(["-filter_complex", &audio_filter, "-map", "0:v", "-map", "[aout]"]);
+            cmd.args([
+                "-filter_complex",
+                &audio_filter,
+                "-map",
+                "0:v",
+                "-map",
+                "[aout]",
+            ]);
         } else {
             cmd.args(["-map", "0:v"]);
         }
@@ -641,7 +678,10 @@ impl RenderEngine {
             .stderr(Stdio::null());
 
         let mut child = cmd.spawn().context("Spawn FFmpeg stdin stream thất bại")?;
-        let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("Mở FFmpeg stdin thất bại"))?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("Mở FFmpeg stdin thất bại"))?;
 
         let fast_frames = (0.4 * fps as f32).round() as usize;
         let n3 = (fast_frames * fast_frames * fast_frames).max(1) as f32;
@@ -804,7 +844,8 @@ impl RenderEngine {
         let silence_f = profile.audio.frame_silence_seconds.max(0.0);
         let has_zoom_global = profile.animation.auto_zoom_enabled && !profile.draft_mode;
 
-        let ffmpeg_bin_resolved = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
+        let ffmpeg_bin_resolved =
+            crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
         let _ = std::fs::remove_file(out_chunk_mp4);
 
         // Chuẩn bị lệnh FFmpeg. Tất cả hiệu ứng hình được ghép ngay trong chunk để
@@ -829,7 +870,11 @@ impl RenderEngine {
         let mut audio_input_count = 0usize;
 
         for (i, sc) in scenes.iter().enumerate() {
-            let dur_f = if sc.duration_sec <= 0.0 { 3.0 } else { sc.duration_sec };
+            let dur_f = if sc.duration_sec <= 0.0 {
+                3.0
+            } else {
+                sc.duration_sec
+            };
             let total_dur = dur_f + silence_f;
             let total_frames = ((total_dur * fps as f32).round() as usize).max(1);
             let exact_scene_dur = total_frames as f32 / fps as f32;
@@ -873,7 +918,11 @@ impl RenderEngine {
             }
         }
 
-        let logo_path = if profile.logo.enabled { get_or_extract_logo(&profile.logo.file_path) } else { None };
+        let logo_path = if profile.logo.enabled {
+            get_or_extract_logo(&profile.logo.file_path)
+        } else {
+            None
+        };
         let num_audio_segments = scenes.len();
         let (audio_filter, mut audio_label) = if num_audio_segments == 1 {
             (audio_filter_parts.join(";"), concat_labels[0].clone())
@@ -900,7 +949,8 @@ impl RenderEngine {
             None
         };
 
-        let border_path = if profile.anti_copyright.enabled && profile.anti_copyright.overlay_border {
+        let border_path = if profile.anti_copyright.enabled && profile.anti_copyright.overlay_border
+        {
             get_or_extract_border_image(&profile.anti_copyright.border_style)
         } else {
             None
@@ -912,7 +962,8 @@ impl RenderEngine {
             idx
         });
 
-        let overlay_path = if profile.anti_copyright.enabled && profile.anti_copyright.overlay_video {
+        let overlay_path = if profile.anti_copyright.enabled && profile.anti_copyright.overlay_video
+        {
             get_or_extract_overlay_video(&profile.anti_copyright.overlay_video_path)
         } else {
             None
@@ -920,7 +971,12 @@ impl RenderEngine {
         let overlay_idx = overlay_path.as_ref().map(|path| {
             let idx = next_input_idx;
             next_input_idx += 1;
-            cmd.args(["-stream_loop", "-1", "-i", path.to_str().unwrap_or_default()]);
+            cmd.args([
+                "-stream_loop",
+                "-1",
+                "-i",
+                path.to_str().unwrap_or_default(),
+            ]);
             idx
         });
 
@@ -943,7 +999,10 @@ impl RenderEngine {
             audio_label = "[aspd]".to_string();
         }
         if (profile.audio.master_volume - 1.0).abs() > 0.005 {
-            filter_parts.push(format!("{audio_label}volume={:.4}[avol]", profile.audio.master_volume));
+            filter_parts.push(format!(
+                "{audio_label}volume={:.4}[avol]",
+                profile.audio.master_volume
+            ));
             audio_label = "[avol]".to_string();
         }
 
@@ -951,7 +1010,10 @@ impl RenderEngine {
         // thẳng vào static frame lúc nạp/tạo ảnh (0ms overhead CPU lúc render).
         // Chỉ film grain noise là bắt buộc chạy per-frame tại đây để hạt chuyển động ngẫu nhiên:
         if profile.anti_copyright.enabled && profile.anti_copyright.grain_strength > 0 {
-            base_filters.push(format!("noise=alls={}:allf=t+u", profile.anti_copyright.grain_strength));
+            base_filters.push(format!(
+                "noise=alls={}:allf=t+u",
+                profile.anti_copyright.grain_strength
+            ));
         }
 
         if !base_filters.is_empty() {
@@ -979,7 +1041,11 @@ impl RenderEngine {
                 if let Some(font) = find_system_font() {
                     let font = font.replace('\\', "/").replace(':', "\\:");
                     let opacity = ac.running_opacity.clamp(5, 100) as f32 / 100.0;
-                    let text = ac.running_text.replace('\\', "\\\\").replace(':', "\\:").replace('\'', "\\'");
+                    let text = ac
+                        .running_text
+                        .replace('\\', "\\\\")
+                        .replace(':', "\\:")
+                        .replace('\'', "\\'");
                     let (pos_x, pos_y) = if ac.watermark_motion == "orbit" {
                         (
                             "w/2-tw/2+cos(t*1.2)*(w/2-tw-40)",
@@ -1005,7 +1071,10 @@ impl RenderEngine {
             let speed = ac.overlay_video_speed.clamp(0.2, 5.0);
             let ck_raw = ac.overlay_video_chromakey.trim();
             let ck_filter = if !ck_raw.is_empty() && !ck_raw.eq_ignore_ascii_case("none") {
-                let ck = ck_raw.trim_start_matches('#').trim_start_matches("0x").trim_start_matches("0X");
+                let ck = ck_raw
+                    .trim_start_matches('#')
+                    .trim_start_matches("0x")
+                    .trim_start_matches("0X");
                 format!(",chromakey=0x{ck}:0.12:0.06,despill=green")
             } else {
                 String::new()
@@ -1030,7 +1099,11 @@ impl RenderEngine {
         }
 
         if let Some(idx) = shiba_gif_idx {
-            let shiba_w = if out_w >= 1000 { 96 } else { ((out_w as f32 * 0.088).max(36.0)) as u32 };
+            let shiba_w = if out_w >= 1000 {
+                96
+            } else {
+                ((out_w as f32 * 0.088).max(36.0)) as u32
+            };
             let margin = 4;
             filter_parts.push(format!("[{idx}:v]scale={shiba_w}:-1[shibagif]"));
             filter_parts.push(format!(
@@ -1040,14 +1113,21 @@ impl RenderEngine {
         }
 
         cmd.args([
-            "-filter_complex", &filter_parts.join(";"),
-            "-map", &format!("[{video_label}]"),
-            "-map", &audio_label,
+            "-filter_complex",
+            &filter_parts.join(";"),
+            "-map",
+            &format!("[{video_label}]"),
+            "-map",
+            &audio_label,
         ]);
 
         let enc_args = Self::build_encoder_args(encoder, profile, extra_args);
         cmd.args(&enc_args);
-        let out_pix_fmt = if encoder == "h264_qsv" { "nv12" } else { "yuv420p" };
+        let out_pix_fmt = if encoder == "h264_qsv" {
+            "nv12"
+        } else {
+            "yuv420p"
+        };
         cmd.args([
             "-pix_fmt",
             out_pix_fmt,
@@ -1083,7 +1163,10 @@ impl RenderEngine {
         if let Some(ref cb) = on_spawn_pid {
             cb(child_pid);
         }
-        let stdin = child.stdin.take().ok_or_else(|| anyhow!("Mở FFmpeg stdin thất bại"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("Mở FFmpeg stdin thất bại"))?;
         let stderr_handle = child.stderr.take().map(|mut err_pipe| {
             std::thread::spawn(move || {
                 let mut s = String::new();
@@ -1127,7 +1210,11 @@ impl RenderEngine {
         let mut static_template = vec![0u8; frame_bytes];
 
         for sc in scenes {
-            let dur_f = if sc.duration_sec <= 0.0 { 3.0 } else { sc.duration_sec };
+            let dur_f = if sc.duration_sec <= 0.0 {
+                3.0
+            } else {
+                sc.duration_sec
+            };
             let total_dur = dur_f + silence_f;
             let total_frames = ((total_dur * fps as f32).round() as usize).max(1);
 
@@ -1144,8 +1231,9 @@ impl RenderEngine {
                 decoded = cached.0.clone();
                 (cached.1, cached.2)
             } else {
-                let dynamic_img = image::open(&static_frame)
-                    .with_context(|| format!("Mở ảnh static frame thất bại: {}", static_frame.display()))?;
+                let dynamic_img = image::open(&static_frame).with_context(|| {
+                    format!("Mở ảnh static frame thất bại: {}", static_frame.display())
+                })?;
                 let rgb_src = dynamic_img.to_rgb8();
                 let (w, h) = (rgb_src.width(), rgb_src.height());
                 decoded = std::sync::Arc::from(rgb_src.into_raw());
@@ -1257,7 +1345,8 @@ impl RenderEngine {
                 }
             } else {
                 // Ken Burns — GPU nếu có, fallback CPU
-                let is_flipped = (profile.anti_copyright.enabled && profile.anti_copyright.flip_horizontal)
+                let is_flipped = (profile.anti_copyright.enabled
+                    && profile.anti_copyright.flip_horizontal)
                     || profile.animation.flip_horizontal;
                 let raw_cx = sc.zoom_center[0].clamp(0.0, 1.0);
                 let cx = if is_flipped { 1.0 - raw_cx } else { raw_cx };
@@ -1280,7 +1369,8 @@ impl RenderEngine {
                 // Chuẩn bị GPU scene session 1 lần duy nhất cho toàn bộ frames của scene này
                 let mut gpu_session = if let Some(ref gpu) = self.gpu {
                     let packed = crate::gpu_render::GpuRenderer::pack_rgb(src_raw);
-                    gpu.create_scene_session(&packed, src_w, src_h, out_w, out_h).ok()
+                    gpu.create_scene_session(&packed, src_w, src_h, out_w, out_h)
+                        .ok()
                 } else {
                     None
                 };
@@ -1299,7 +1389,8 @@ impl RenderEngine {
 
                     let z = if base_zoom > 1.001 && fi < fast_frames && fast_frames > 0 {
                         1.0 + (base_zoom - 1.0)
-                            * (fi as f32 * fi as f32 * (3.0 * fast_frames as f32 - 2.0 * fi as f32) / n3)
+                            * (fi as f32 * fi as f32 * (3.0 * fast_frames as f32 - 2.0 * fi as f32)
+                                / n3)
                     } else if base_zoom > 1.001 {
                         base_zoom + zoom_per_frame * (fi - fast_frames) as f32
                     } else {
@@ -1405,10 +1496,16 @@ impl RenderEngine {
         drop(free_tx);
         let _ = writer_handle.join();
         let status = child.wait()?;
-        let stderr_msg = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+        let stderr_msg = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
         if !status.success() {
             log::error!("FFmpeg chunk single-pass lỗi: {}", stderr_msg);
-            return Err(anyhow!("FFmpeg chunk single-pass kết thúc với mã lỗi {}: {}", status, stderr_msg.trim()));
+            return Err(anyhow!(
+                "FFmpeg chunk single-pass kết thúc với mã lỗi {}: {}",
+                status,
+                stderr_msg.trim()
+            ));
         }
 
         Ok(())
@@ -1423,10 +1520,15 @@ impl RenderEngine {
         out_w: u32,
         _out_h: u32,
     ) -> Result<()> {
-        let ffmpeg_bin_resolved = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
+        let ffmpeg_bin_resolved =
+            crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
         let mut filter_parts = Vec::new();
 
-        let logo_path = if profile.logo.enabled { get_or_extract_logo(&profile.logo.file_path) } else { None };
+        let logo_path = if profile.logo.enabled {
+            get_or_extract_logo(&profile.logo.file_path)
+        } else {
+            None
+        };
 
         // Logo overlay
         if logo_path.is_some() {
@@ -1568,15 +1670,7 @@ impl RenderEngine {
         out_h: u32,
     ) -> Result<()> {
         self.apply_post_with_bgm_cancellable(
-            ffmpeg_bin,
-            input,
-            output,
-            profile,
-            out_w,
-            out_h,
-            None,
-            None,
-            None,
+            ffmpeg_bin, input, output, profile, out_w, out_h, None, None, None,
         )
     }
 
@@ -1599,27 +1693,35 @@ impl RenderEngine {
         on_spawn_pid: Option<std::sync::Arc<dyn Fn(u32) + Send + Sync>>,
         on_progress: Option<std::sync::Arc<dyn Fn(f32) + Send + Sync>>,
     ) -> Result<()> {
-        let ffmpeg_bin_resolved = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
+        let ffmpeg_bin_resolved =
+            crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
         let temp_output = output.with_extension("post_tmp.mp4");
         if temp_output.exists() {
             let _ = std::fs::remove_file(&temp_output);
         }
 
-        let logo_path = if profile.logo.enabled { get_or_extract_logo(&profile.logo.file_path) } else { None };
+        let logo_path = if profile.logo.enabled {
+            get_or_extract_logo(&profile.logo.file_path)
+        } else {
+            None
+        };
         let has_logo = logo_path.is_some();
-        let has_bgm = !profile.bgm.file_path.is_empty() && Path::new(&profile.bgm.file_path).exists();
+        let has_bgm =
+            !profile.bgm.file_path.is_empty() && Path::new(&profile.bgm.file_path).exists();
         let has_speed = (profile.playback.speed - 1.0).abs() > 0.01;
         let has_volume = (profile.audio.master_volume - 1.0).abs() > 0.005;
         let has_subtitle = profile.subtitle.enabled && !profile.subtitle.font.is_empty();
         let has_ac = profile.anti_copyright.enabled;
-        let has_running_text = profile.anti_copyright.running_watermark && !profile.anti_copyright.running_text.is_empty();
+        let has_running_text = profile.anti_copyright.running_watermark
+            && !profile.anti_copyright.running_text.is_empty();
         let border_path = if profile.anti_copyright.overlay_border {
             get_or_extract_border_image(&profile.anti_copyright.border_style)
         } else {
             None
         };
         let has_border = border_path.is_some();
-        let overlay_video_path = if (profile.anti_copyright.enabled || profile.anti_copyright.overlay_video)
+        let overlay_video_path = if (profile.anti_copyright.enabled
+            || profile.anti_copyright.overlay_video)
             && profile.anti_copyright.overlay_video
         {
             get_or_extract_overlay_video(&profile.anti_copyright.overlay_video_path)
@@ -1629,7 +1731,16 @@ impl RenderEngine {
         let has_overlay_video = overlay_video_path.is_some();
 
         // Không có gì để làm -> hard link hoặc copy
-        if !has_logo && !has_bgm && !has_speed && !has_volume && !has_subtitle && !has_ac && !has_running_text && !has_border && !has_overlay_video {
+        if !has_logo
+            && !has_bgm
+            && !has_speed
+            && !has_volume
+            && !has_subtitle
+            && !has_ac
+            && !has_running_text
+            && !has_border
+            && !has_overlay_video
+        {
             if let Err(_) = std::fs::hard_link(input, output) {
                 std::fs::copy(input, output)?;
             }
@@ -1637,8 +1748,24 @@ impl RenderEngine {
         }
 
         // Chỉ BGM thuần túy (không logo/speed/volume/subtitle/anti_copyright/running_text/border/overlay_video) -> dùng copy video (nhanh nhất)
-        if has_bgm && !has_logo && !has_speed && !has_volume && !has_subtitle && !has_ac && !has_running_text && !has_border && !has_overlay_video {
-            let res = self.add_bgm(&ffmpeg_bin_resolved, input, Path::new(&profile.bgm.file_path), profile.bgm.volume, profile.bgm.ducking, &temp_output);
+        if has_bgm
+            && !has_logo
+            && !has_speed
+            && !has_volume
+            && !has_subtitle
+            && !has_ac
+            && !has_running_text
+            && !has_border
+            && !has_overlay_video
+        {
+            let res = self.add_bgm(
+                &ffmpeg_bin_resolved,
+                input,
+                Path::new(&profile.bgm.file_path),
+                profile.bgm.volume,
+                profile.bgm.ducking,
+                &temp_output,
+            );
             if res.is_ok() && temp_output.exists() {
                 if output.exists() {
                     let _ = std::fs::remove_file(output);
@@ -1717,7 +1844,9 @@ impl RenderEngine {
                 _ => format!("main_w-overlay_w-{margin}:main_h-overlay_h-{margin}"),
             };
             let logo_scale = (out_w as f32 * profile.logo.max_width_pct / 100.0) as u32;
-            filter_parts.push(format!("[{l_idx}:v]scale={logo_scale}:-2[logo];[{video_label}][logo]overlay={pos}[vout]"));
+            filter_parts.push(format!(
+                "[{l_idx}:v]scale={logo_scale}:-2[logo];[{video_label}][logo]overlay={pos}[vout]"
+            ));
             video_label = "vout".to_string();
         }
 
@@ -1733,15 +1862,22 @@ impl RenderEngine {
             );
             let status = process_util::std_cmd(&ffmpeg_bin_resolved)
                 .args([
-                    "-y", "-i", input.to_str().unwrap(),
-                    "-vf", &format!("subtitles='':force_style='{}'", style),
-                    "-c:a", "copy",
-                    "-movflags", "+faststart",
+                    "-y",
+                    "-i",
+                    input.to_str().unwrap(),
+                    "-vf",
+                    &format!("subtitles='':force_style='{}'", style),
+                    "-c:a",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
                     temp_output.to_str().unwrap(),
                 ])
                 .status()?;
             if status.success() && temp_output.exists() {
-                if output.exists() { let _ = std::fs::remove_file(output); }
+                if output.exists() {
+                    let _ = std::fs::remove_file(output);
+                }
                 let _ = std::fs::rename(&temp_output, output);
             } else {
                 let _ = std::fs::remove_file(&temp_output);
@@ -1776,7 +1912,13 @@ impl RenderEngine {
             }
 
             if ac.micro_crop {
-                let crop_pct = (if ac.crop_percent > 0 { ac.crop_percent } else { 4 }).clamp(1, 20) as f32 / 100.0;
+                let crop_pct = (if ac.crop_percent > 0 {
+                    ac.crop_percent
+                } else {
+                    4
+                })
+                .clamp(1, 20) as f32
+                    / 100.0;
                 let scale_factor = 1.0 - crop_pct;
                 let offset = crop_pct / 2.0;
                 let scale_expr = if out_w > 0 && out_h > 0 {
@@ -1793,7 +1935,9 @@ impl RenderEngine {
 
             if ac.color_shift {
                 if ac.preset == "aggressive" || ac.grain_strength >= 15 {
-                    vf_parts.push("eq=contrast=1.12:brightness=0.02:saturation=1.22:gamma=1.06".to_string());
+                    vf_parts.push(
+                        "eq=contrast=1.12:brightness=0.02:saturation=1.22:gamma=1.06".to_string(),
+                    );
                 } else if ac.preset == "medium" || ac.grain_strength >= 10 {
                     vf_parts.push("eq=contrast=1.08:brightness=0.01:saturation=1.14".to_string());
                 } else {
@@ -1802,12 +1946,20 @@ impl RenderEngine {
             }
 
             if ac.hue_shift {
-                let angle = if ac.preset == "aggressive" || ac.grain_strength >= 15 { 5 } else { 3 };
+                let angle = if ac.preset == "aggressive" || ac.grain_strength >= 15 {
+                    5
+                } else {
+                    3
+                };
                 vf_parts.push(format!("hue=h={}:s=1.05", angle));
             }
 
             if ac.vignette {
-                let v_angle = if ac.preset == "aggressive" || ac.grain_strength >= 15 { "PI/3" } else { "PI/4" };
+                let v_angle = if ac.preset == "aggressive" || ac.grain_strength >= 15 {
+                    "PI/3"
+                } else {
+                    "PI/4"
+                };
                 vf_parts.push(format!("vignette={v_angle}"));
             }
 
@@ -1828,7 +1980,9 @@ impl RenderEngine {
                     profile.anti_copyright.running_opacity
                 } else {
                     30
-                }).clamp(5, 100) as f32 / 100.0;
+                })
+                .clamp(5, 100) as f32
+                    / 100.0;
                 let border_opacity = (opacity * 0.5).clamp(0.05, 0.4);
 
                 let (pos_x, pos_y) = if profile.anti_copyright.watermark_motion == "orbit" {
@@ -1876,7 +2030,10 @@ impl RenderEngine {
             // 3. Độ mờ (Opacity)
             let opacity = OVERLAY_VIDEO_OPACITY;
             if opacity < 100 {
-                ovl_filters.push(format!("format=rgba,colorchannelmixer=aa={:.2}", opacity as f32 / 100.0));
+                ovl_filters.push(format!(
+                    "format=rgba,colorchannelmixer=aa={:.2}",
+                    opacity as f32 / 100.0
+                ));
             }
 
             // 4. Scale bằng kích thước khung hình video
@@ -1891,7 +2048,10 @@ impl RenderEngine {
             let v_ovl = "v_ovl_proc";
             let v_out = "v_after_ovl";
             filter_parts.push(format!("[{}:v]{}[{}]", ovl_idx, ovl_chain, v_ovl));
-            filter_parts.push(format!("[{}][{}]overlay=0:0:shortest=1[{}]", video_label, v_ovl, v_out));
+            filter_parts.push(format!(
+                "[{}][{}]overlay=0:0:shortest=1[{}]",
+                video_label, v_ovl, v_out
+            ));
             video_label = v_out.to_string();
         }
 
@@ -1908,8 +2068,12 @@ impl RenderEngine {
 
         // Audio filters: speed + volume + bgm amix
         let mut audio_filters: Vec<String> = Vec::new();
-        if has_speed { audio_filters.push(format!("atempo={}", profile.playback.speed)); }
-        if has_volume { audio_filters.push(format!("volume={}", profile.audio.master_volume)); }
+        if has_speed {
+            audio_filters.push(format!("atempo={}", profile.playback.speed));
+        }
+        if has_volume {
+            audio_filters.push(format!("volume={}", profile.audio.master_volume));
+        }
 
         if let Some(actual_bgm_idx) = bgm_idx {
             let vol = format!("volume={}", profile.bgm.volume);
@@ -1926,8 +2090,14 @@ impl RenderEngine {
                 filter_parts.push(format!("[{}]{}[a1]", audio_label, af));
                 "a1".to_string()
             };
-            let duck = if profile.bgm.ducking { ":dropout_transition=2" } else { "" };
-            filter_parts.push(format!("[{base_audio}][bgm]amix=inputs=2:duration=first{duck}[aout]"));
+            let duck = if profile.bgm.ducking {
+                ":dropout_transition=2"
+            } else {
+                ""
+            };
+            filter_parts.push(format!(
+                "[{base_audio}][bgm]amix=inputs=2:duration=first{duck}[aout]"
+            ));
             final_audio_label = "aout".to_string();
         } else if !audio_filters.is_empty() {
             let af = audio_filters.join(",");
@@ -1954,10 +2124,24 @@ impl RenderEngine {
 
         if !filter_parts.is_empty() {
             let fc = filter_parts.join(";");
-            let has_video_filter = has_logo || has_speed || has_subtitle || has_ac || has_running_text || has_border || has_overlay_video;
-            let vmap = if has_video_filter { format!("[{}]", video_label) } else { "0:v".to_string() };
+            let has_video_filter = has_logo
+                || has_speed
+                || has_subtitle
+                || has_ac
+                || has_running_text
+                || has_border
+                || has_overlay_video;
+            let vmap = if has_video_filter {
+                format!("[{}]", video_label)
+            } else {
+                "0:v".to_string()
+            };
             let has_audio_filter = has_bgm || !audio_filters.is_empty();
-            let amap = if has_audio_filter { format!("[{}]", final_audio_label) } else { "0:a?".to_string() };
+            let amap = if has_audio_filter {
+                format!("[{}]", final_audio_label)
+            } else {
+                "0:a?".to_string()
+            };
             if has_video_filter {
                 cmd.args(["-filter_complex", &fc, "-map", &vmap, "-map", &amap]);
             } else {
@@ -1970,22 +2154,37 @@ impl RenderEngine {
         }
 
         // Dùng hardware encoder nếu có
-        let encoder = crate::ffmpeg_locator::FfmpegLocator::detect_best_encoder(&ffmpeg_bin_resolved, "auto");
+        let encoder =
+            crate::ffmpeg_locator::FfmpegLocator::detect_best_encoder(&ffmpeg_bin_resolved, "auto");
         let enc_args = Self::build_encoder_args(&encoder, profile, &[]);
         cmd.args(&enc_args);
-        let out_pix_fmt = if encoder == "h264_qsv" { "nv12" } else { "yuv420p" };
+        let out_pix_fmt = if encoder == "h264_qsv" {
+            "nv12"
+        } else {
+            "yuv420p"
+        };
         cmd.args([
-            "-pix_fmt", out_pix_fmt,
-            "-c:a", "aac",
-            "-b:a", "192k",
-            "-ar", "48000",
+            "-pix_fmt",
+            out_pix_fmt,
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            "48000",
             "-shortest",
-            "-movflags", "+faststart",
+            "-movflags",
+            "+faststart",
             temp_output.to_str().unwrap(),
         ]);
 
-        let total_dur_sec = crate::ffmpeg_locator::FfmpegLocator::probe_audio_duration(&ffmpeg_bin_resolved, input);
-        let total_dur_sec = if total_dur_sec > 0.0 { total_dur_sec } else { 1.0 };
+        let total_dur_sec =
+            crate::ffmpeg_locator::FfmpegLocator::probe_audio_duration(&ffmpeg_bin_resolved, input);
+        let total_dur_sec = if total_dur_sec > 0.0 {
+            total_dur_sec
+        } else {
+            1.0
+        };
 
         let mut child = cmd
             .stdin(Stdio::null())
@@ -2095,7 +2294,10 @@ impl RenderEngine {
                     if let Err(_) = std::fs::hard_link(input, output) {
                         std::fs::copy(input, output)?;
                     }
-                    log::info!("Đã bảo toàn video cho người dùng: xuất video gốc sang {:?}", output);
+                    log::info!(
+                        "Đã bảo toàn video cho người dùng: xuất video gốc sang {:?}",
+                        output
+                    );
                     return Ok(());
                 }
                 Ok(None) => {
@@ -2121,6 +2323,8 @@ impl RenderEngine {
         segments: &[std::path::PathBuf],
         ffmpeg_bin: &str,
         final_mp4: &Path,
+        cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        on_spawn_pid: Option<std::sync::Arc<dyn Fn(u32) + Send + Sync>>,
     ) -> Result<()> {
         if segments.is_empty() {
             return Err(anyhow!("Không có segment nào để ghép"));
@@ -2133,12 +2337,16 @@ impl RenderEngine {
             return Ok(());
         }
 
-        let ffmpeg_bin_resolved = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
+        let ffmpeg_bin_resolved =
+            crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
         let work_dir = final_mp4.parent().unwrap_or(Path::new("."));
 
         // Probe một lần trước khi copy: intro/outro có thể khác chuẩn hoặc thiếu audio.
-        let metas = segments.iter()
-            .map(|p| crate::ffmpeg_locator::FfmpegLocator::probe_media_meta(&ffmpeg_bin_resolved, p))
+        let metas = segments
+            .iter()
+            .map(|p| {
+                crate::ffmpeg_locator::FfmpegLocator::probe_media_meta(&ffmpeg_bin_resolved, p)
+            })
             .collect::<Vec<_>>();
         if metas.iter().any(|m| m.video.is_none()) {
             return Err(anyhow!("Không đọc được thông số video của đoạn cần ghép"));
@@ -2149,59 +2357,88 @@ impl RenderEngine {
         let list_file = work_dir.join(&list_file_name);
         let mut content = String::new();
         for p in segments {
-            let p_str = p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+            let p_str = p
+                .to_string_lossy()
+                .replace('\\', "/")
+                .replace('\'', "'\\''");
             content.push_str(&format!("file '{}'\n", p_str));
         }
         if crate::ffmpeg_locator::FfmpegLocator::can_stream_copy_concat_with_metas(&metas)
-            && std::fs::write(&list_file, &content).is_ok() {
-            let status = process_util::std_cmd(&ffmpeg_bin_resolved)
-                .args([
-                    "-y",
-                    "-nostdin",
-                    "-fflags",
-                    "+genpts",
-                    "-f",
-                    "concat",
-                    "-safe",
-                    "0",
-                    "-i",
-                    list_file.to_str().unwrap(),
-                    "-c:v",
-                    "copy",
-                    // AAC priming ở mỗi chunk chồng DTS; chỉ encode lại audio.
-                    "-c:a", "aac", "-b:a", "192k",
-                    "-af", "aresample=async=1:first_pts=0",
-                    "-use_editlist",
-                    "1",
-                    "-movflags",
-                    "+faststart",
-                    final_mp4.to_str().unwrap(),
-                ])
-                .stdin(Stdio::null())
-                .status();
+            && std::fs::write(&list_file, &content).is_ok()
+        {
+            let mut cmd = process_util::std_cmd(&ffmpeg_bin_resolved);
+            cmd.args([
+                "-y",
+                "-nostdin",
+                "-fflags",
+                "+genpts",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                list_file.to_str().unwrap(),
+                "-c:v",
+                "copy",
+                // AAC priming ở mỗi chunk chồng DTS; chỉ encode lại audio.
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-af",
+                "aresample=async=1:first_pts=0",
+                "-use_editlist",
+                "1",
+                "-movflags",
+                "+faststart",
+                final_mp4.to_str().unwrap(),
+            ])
+            .stdin(Stdio::null());
+
+            let mut child = cmd.spawn()?;
+            let child_pid = child.id();
+            if let Some(ref cb) = on_spawn_pid {
+                cb(child_pid);
+            }
+            let status = loop {
+                if let Some(ref flag) = cancel_flag {
+                    if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = child.kill();
+                        let _ = std::fs::remove_file(&list_file);
+                        return Err(anyhow!("Đã hủy tiến trình ghép video"));
+                    }
+                }
+                match child.try_wait()? {
+                    Some(st) => break st,
+                    None => std::thread::sleep(std::time::Duration::from_millis(50)),
+                }
+            };
             let _ = std::fs::remove_file(&list_file);
 
-            if let Ok(st) = status {
-                if st.success() {
-                    if let Ok(meta) = std::fs::metadata(final_mp4) {
-                        if meta.len() > 10240 {
-                            log::info!("Pass 1: Ghép bằng copy video và đồng bộ audio thành công!");
-                            return Ok(());
-                        }
+            if status.success() {
+                if let Ok(meta) = std::fs::metadata(final_mp4) {
+                    if meta.len() > 10240 {
+                        log::info!("Pass 1: Ghép bằng copy video và đồng bộ audio thành công!");
+                        return Ok(());
                     }
                 }
             }
-            log::warn!("Pass 1 copy trực tiếp không khớp — chuyển sang probe chi tiết để chuẩn hóa...");
+            log::warn!(
+                "Pass 1 copy trực tiếp không khớp — chuyển sang probe chi tiết để chuẩn hóa..."
+            );
         }
 
         // 2. Chuẩn hóa đoạn lệch, sau đó copy video và đồng bộ audio.
-        match self.try_smart_normalize_and_concat(segments, &metas, &ffmpeg_bin_resolved, final_mp4) {
+        match self.try_smart_normalize_and_concat(segments, &metas, &ffmpeg_bin_resolved, final_mp4)
+        {
             Ok(true) => {
                 log::info!("Pass 2: Chuẩn hóa chọn lọc và ghép copy video thành công!");
                 return Ok(());
             }
             Ok(false) => {
-                log::info!("Pass 2: Không áp dụng chuẩn hóa chọn lọc hoặc thất bại, chuyển sang Pass 3...");
+                log::info!(
+                    "Pass 2: Không áp dụng chuẩn hóa chọn lọc hoặc thất bại, chuyển sang Pass 3..."
+                );
             }
             Err(e) => {
                 log::warn!("Pass 2 lỗi: {:?}, chuyển sang Pass 3...", e);
@@ -2213,7 +2450,13 @@ impl RenderEngine {
             self.compact_contiguous_runs(segments, &ffmpeg_bin_resolved, work_dir);
 
         // 4. Pass 4: Fallback Re-encode qua Concat Demuxer trên danh sách đã rút gọn tối đa
-        let res = self.fallback_reencode_concat(&compacted_segments, &ffmpeg_bin_resolved, final_mp4);
+        let res = self.fallback_reencode_concat(
+            &compacted_segments,
+            &ffmpeg_bin_resolved,
+            final_mp4,
+            cancel_flag,
+            on_spawn_pid,
+        );
 
         for tf in temp_run_files {
             let _ = std::fs::remove_file(tf);
@@ -2258,24 +2501,40 @@ impl RenderEngine {
         }
 
         // Chọn cụm chiếm đa số (dominant cluster)
-        clusters.sort_by(|a, b| b.1.len().cmp(&a.1.len())
-            .then_with(|| (b.0.width as u64 * b.0.height as u64)
-                .cmp(&(a.0.width as u64 * a.0.height as u64))));
+        clusters.sort_by(|a, b| {
+            b.1.len().cmp(&a.1.len()).then_with(|| {
+                (b.0.width as u64 * b.0.height as u64).cmp(&(a.0.width as u64 * a.0.height as u64))
+            })
+        });
         let (dominant_video, dominant_indices) = &clusters[0];
         let dominant_count = dominant_indices.len();
 
         // Chỉ áp dụng chuẩn hóa nếu cụm đa số chiếm >= 50% hoặc số clip lệch <= 5
         let outliers_count = segments.len() - dominant_count;
         if dominant_count < (segments.len() + 1) / 2 && outliers_count > 5 {
-            log::info!("Không có định dạng video áp đảo (dominant: {}/{}), bỏ qua chuẩn hóa", dominant_count, segments.len());
+            log::info!(
+                "Không có định dạng video áp đảo (dominant: {}/{}), bỏ qua chuẩn hóa",
+                dominant_count,
+                segments.len()
+            );
             return Ok(false);
         }
 
         // Xác định thông số audio mục tiêu (nếu có clip có audio)
-        let dominant_audio = dominant_indices.iter().filter_map(|&i| metas[i].audio.as_ref())
-            .max_by_key(|audio| dominant_indices.iter().filter(|&&i| {
-                metas[i].audio.as_ref().is_some_and(|a| a.is_compatible_with(audio))
-            }).count())
+        let dominant_audio = dominant_indices
+            .iter()
+            .filter_map(|&i| metas[i].audio.as_ref())
+            .max_by_key(|audio| {
+                dominant_indices
+                    .iter()
+                    .filter(|&&i| {
+                        metas[i]
+                            .audio
+                            .as_ref()
+                            .is_some_and(|a| a.is_compatible_with(audio))
+                    })
+                    .count()
+            })
             .or_else(|| metas.iter().filter_map(|m| m.audio.as_ref()).next());
         let target_sample_rate = dominant_audio.map(|a| a.sample_rate).unwrap_or(48000);
         let target_channels = dominant_audio.map(|a| a.channels).unwrap_or(2);
@@ -2285,10 +2544,18 @@ impl RenderEngine {
         let target_fps = crate::ffmpeg_locator::FfmpegLocator::parse_fps(&dominant_video.fps)
             .unwrap_or(25.0)
             .round() as u32;
-        let target_fps = if (15..=60).contains(&target_fps) { target_fps } else { 25 };
-        let target_timescale = dominant_video.time_base.strip_prefix("1/")
-            .and_then(|v| v.parse::<u32>().ok()).filter(|&v| v > 0)
-            .unwrap_or(target_fps * 512).to_string();
+        let target_fps = if (15..=60).contains(&target_fps) {
+            target_fps
+        } else {
+            25
+        };
+        let target_timescale = dominant_video
+            .time_base
+            .strip_prefix("1/")
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(target_fps * 512)
+            .to_string();
 
         log::info!(
             "Phát hiện dominant profile: {}x{} @ {}fps, {}/{} segments tương thích. Chuẩn hóa {} segments lệch...",
@@ -2301,8 +2568,13 @@ impl RenderEngine {
         let mut normalized_segments: Vec<PathBuf> = Vec::with_capacity(segments.len());
 
         let encoder = crate::ffmpeg_locator::FfmpegLocator::detect_best_encoder(ffmpeg_bin, "auto");
-        let enc_args = Self::build_encoder_args(&encoder, &crate::models::RenderProfile::default(), &[]);
-        let target_b_frames = if dominant_video.has_b_frames == 0 { "0" } else { "2" };
+        let enc_args =
+            Self::build_encoder_args(&encoder, &crate::models::RenderProfile::default(), &[]);
+        let target_b_frames = if dominant_video.has_b_frames == 0 {
+            "0"
+        } else {
+            "2"
+        };
 
         for (idx, seg) in segments.iter().enumerate() {
             let meta = &metas[idx];
@@ -2325,38 +2597,71 @@ impl RenderEngine {
                 let mut cmd = process_util::std_cmd(ffmpeg_bin);
                 cmd.args(["-y", "-nostdin", "-i", seg.to_str().unwrap()]);
                 if meta.audio.is_none() && dominant_audio.is_some() {
-                    let lavfi_src = format!("anullsrc=channel_layout=stereo:sample_rate={}", target_sample_rate);
+                    let lavfi_src = format!(
+                        "anullsrc=channel_layout=stereo:sample_rate={}",
+                        target_sample_rate
+                    );
                     cmd.args([
-                        "-f", "lavfi", "-i", &lavfi_src,
-                        "-map", "0:v:0",
-                        "-map", "1:a:0",
-                        "-c:v", "copy",
-                        "-c:a", "aac",
-                        "-b:a", "192k",
-                        "-ar", &target_sample_rate.to_string(),
-                        "-ac", &target_channels.to_string(),
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        &lavfi_src,
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "1:a:0",
+                        "-c:v",
+                        "copy",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        "-ar",
+                        &target_sample_rate.to_string(),
+                        "-ac",
+                        &target_channels.to_string(),
                         "-shortest",
-                        "-video_track_timescale", &target_timescale,
-                        "-movflags", "+faststart",
+                        "-video_track_timescale",
+                        &target_timescale,
+                        "-movflags",
+                        "+faststart",
                         norm_path.to_str().unwrap(),
                     ]);
                 } else if meta.audio.is_some() {
                     cmd.args([
-                        "-map", "0:v:0",
-                        "-map", "0:a:0",
-                        "-c:v", "copy",
-                        "-c:a", "aac",
-                        "-b:a", "192k",
-                        "-ar", &target_sample_rate.to_string(),
-                        "-ac", &target_channels.to_string(),
-                        "-video_track_timescale", &target_timescale,
-                        "-movflags", "+faststart",
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "0:a:0",
+                        "-c:v",
+                        "copy",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        "-ar",
+                        &target_sample_rate.to_string(),
+                        "-ac",
+                        &target_channels.to_string(),
+                        "-video_track_timescale",
+                        &target_timescale,
+                        "-movflags",
+                        "+faststart",
                         norm_path.to_str().unwrap(),
                     ]);
                 } else {
-                    cmd.args(["-map", "0:v:0", "-c:v", "copy", "-an",
-                        "-video_track_timescale", &target_timescale,
-                        "-movflags", "+faststart", norm_path.to_str().unwrap()]);
+                    cmd.args([
+                        "-map",
+                        "0:v:0",
+                        "-c:v",
+                        "copy",
+                        "-an",
+                        "-video_track_timescale",
+                        &target_timescale,
+                        "-movflags",
+                        "+faststart",
+                        norm_path.to_str().unwrap(),
+                    ]);
                 }
 
                 let out = cmd.stdin(Stdio::null()).output();
@@ -2364,7 +2669,9 @@ impl RenderEngine {
                     Ok(o) if o.status.success() => normalized_segments.push(norm_path),
                     _ => {
                         log::warn!("Chuẩn hóa audio segment {} thất bại -> hủy pass 2", idx);
-                        for f in temp_files { let _ = std::fs::remove_file(f); }
+                        for f in temp_files {
+                            let _ = std::fs::remove_file(f);
+                        }
                         return Ok(false);
                     }
                 }
@@ -2377,7 +2684,10 @@ impl RenderEngine {
                 cmd.args(["-y", "-nostdin", "-i", seg.to_str().unwrap()]);
                 let needs_silent_audio = meta.audio.is_none() && dominant_audio.is_some();
                 if needs_silent_audio {
-                    let lavfi_src = format!("anullsrc=channel_layout=stereo:sample_rate={}", target_sample_rate);
+                    let lavfi_src = format!(
+                        "anullsrc=channel_layout=stereo:sample_rate={}",
+                        target_sample_rate
+                    );
                     cmd.args(["-f", "lavfi", "-i", &lavfi_src]);
                 }
 
@@ -2386,76 +2696,131 @@ impl RenderEngine {
                 );
                 cmd.args(["-vf", &vf_expr]);
                 cmd.args(&enc_args);
-                let out_pix = if encoder == "h264_qsv" { "nv12" } else { "yuv420p" };
+                let out_pix = if encoder == "h264_qsv" {
+                    "nv12"
+                } else {
+                    "yuv420p"
+                };
                 cmd.args(["-pix_fmt", out_pix]);
 
                 if needs_silent_audio {
                     cmd.args([
-                        "-map", "0:v:0",
-                        "-map", "1:a:0",
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "1:a:0",
                         "-shortest",
-                        "-c:a", "aac",
-                        "-b:a", "192k",
-                        "-ar", &target_sample_rate.to_string(),
-                        "-ac", &target_channels.to_string(),
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        "-ar",
+                        &target_sample_rate.to_string(),
+                        "-ac",
+                        &target_channels.to_string(),
                     ]);
                 } else if dominant_audio.is_some() && meta.audio.is_some() {
                     cmd.args([
-                        "-map", "0:v:0",
-                        "-map", "0:a:0",
-                        "-c:a", "aac",
-                        "-b:a", "192k",
-                        "-ar", &target_sample_rate.to_string(),
-                        "-ac", &target_channels.to_string(),
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "0:a:0",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        "-ar",
+                        &target_sample_rate.to_string(),
+                        "-ac",
+                        &target_channels.to_string(),
                     ]);
                 } else {
                     cmd.args(["-map", "0:v:0", "-an"]);
                 }
 
-                cmd.args(["-bf", target_b_frames, "-video_track_timescale", &target_timescale,
-                    "-movflags", "+faststart", norm_path.to_str().unwrap()]);
+                cmd.args([
+                    "-bf",
+                    target_b_frames,
+                    "-video_track_timescale",
+                    &target_timescale,
+                    "-movflags",
+                    "+faststart",
+                    norm_path.to_str().unwrap(),
+                ]);
                 let out = cmd.stdin(Stdio::null()).output();
                 let success = match out {
                     Ok(ref o) if o.status.success() => true,
                     _ => {
                         if encoder != "libx264" {
                             // Fallback CPU libx264 nếu hardware encoder lỗi trên segment này
-                            log::warn!("Hardware encode segment {} thất bại, thử lại CPU libx264...", idx);
+                            log::warn!(
+                                "Hardware encode segment {} thất bại, thử lại CPU libx264...",
+                                idx
+                            );
                             let mut cmd_cpu = process_util::std_cmd(ffmpeg_bin);
                             cmd_cpu.args(["-y", "-nostdin", "-i", seg.to_str().unwrap()]);
                             if needs_silent_audio {
-                                let lavfi_src = format!("anullsrc=channel_layout=stereo:sample_rate={}", target_sample_rate);
+                                let lavfi_src = format!(
+                                    "anullsrc=channel_layout=stereo:sample_rate={}",
+                                    target_sample_rate
+                                );
                                 cmd_cpu.args(["-f", "lavfi", "-i", &lavfi_src]);
                             }
                             cmd_cpu.args(["-vf", &vf_expr]);
-                            let enc_cpu = Self::build_encoder_args("libx264", &crate::models::RenderProfile::default(), &[]);
+                            let enc_cpu = Self::build_encoder_args(
+                                "libx264",
+                                &crate::models::RenderProfile::default(),
+                                &[],
+                            );
                             cmd_cpu.args(&enc_cpu);
                             cmd_cpu.args(["-pix_fmt", "yuv420p"]);
                             if needs_silent_audio {
                                 cmd_cpu.args([
-                                    "-map", "0:v:0",
-                                    "-map", "1:a:0",
+                                    "-map",
+                                    "0:v:0",
+                                    "-map",
+                                    "1:a:0",
                                     "-shortest",
-                                    "-c:a", "aac",
-                                    "-b:a", "192k",
-                                    "-ar", &target_sample_rate.to_string(),
-                                    "-ac", &target_channels.to_string(),
+                                    "-c:a",
+                                    "aac",
+                                    "-b:a",
+                                    "192k",
+                                    "-ar",
+                                    &target_sample_rate.to_string(),
+                                    "-ac",
+                                    &target_channels.to_string(),
                                 ]);
                             } else if dominant_audio.is_some() && meta.audio.is_some() {
                                 cmd_cpu.args([
-                                    "-map", "0:v:0",
-                                    "-map", "0:a:0",
-                                    "-c:a", "aac",
-                                    "-b:a", "192k",
-                                    "-ar", &target_sample_rate.to_string(),
-                                    "-ac", &target_channels.to_string(),
+                                    "-map",
+                                    "0:v:0",
+                                    "-map",
+                                    "0:a:0",
+                                    "-c:a",
+                                    "aac",
+                                    "-b:a",
+                                    "192k",
+                                    "-ar",
+                                    &target_sample_rate.to_string(),
+                                    "-ac",
+                                    &target_channels.to_string(),
                                 ]);
                             } else {
                                 cmd_cpu.args(["-map", "0:v:0", "-an"]);
                             }
-                            cmd_cpu.args(["-bf", target_b_frames, "-video_track_timescale", &target_timescale,
-                                "-movflags", "+faststart", norm_path.to_str().unwrap()]);
-                            cmd_cpu.stdin(Stdio::null()).output().map_or(false, |o| o.status.success())
+                            cmd_cpu.args([
+                                "-bf",
+                                target_b_frames,
+                                "-video_track_timescale",
+                                &target_timescale,
+                                "-movflags",
+                                "+faststart",
+                                norm_path.to_str().unwrap(),
+                            ]);
+                            cmd_cpu
+                                .stdin(Stdio::null())
+                                .output()
+                                .map_or(false, |o| o.status.success())
                         } else {
                             false
                         }
@@ -2466,7 +2831,9 @@ impl RenderEngine {
                     normalized_segments.push(norm_path);
                 } else {
                     log::warn!("Chuẩn hóa video segment {} thất bại -> hủy pass 2", idx);
-                    for f in temp_files { let _ = std::fs::remove_file(f); }
+                    for f in temp_files {
+                        let _ = std::fs::remove_file(f);
+                    }
                     return Ok(false);
                 }
             }
@@ -2477,7 +2844,10 @@ impl RenderEngine {
         let list_file = work_dir.join(list_file_name);
         let mut content = String::new();
         for p in &normalized_segments {
-            let p_str = p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+            let p_str = p
+                .to_string_lossy()
+                .replace('\\', "/")
+                .replace('\'', "'\\''");
             content.push_str(&format!("file '{}'\n", p_str));
         }
         std::fs::write(&list_file, &content)?;
@@ -2496,8 +2866,12 @@ impl RenderEngine {
                 list_file.to_str().unwrap(),
                 "-c:v",
                 "copy",
-                "-c:a", "aac", "-b:a", "192k",
-                "-af", "aresample=async=1:first_pts=0",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-af",
+                "aresample=async=1:first_pts=0",
                 "-use_editlist",
                 "1",
                 "-movflags",
@@ -2516,7 +2890,10 @@ impl RenderEngine {
             Ok(o) if o.status.success() => Ok(true),
             Ok(o) => {
                 let err = String::from_utf8_lossy(&o.stderr);
-                log::warn!("Ghép -c copy sau chuẩn hóa thất bại: {}", err.lines().next().unwrap_or(""));
+                log::warn!(
+                    "Ghép -c copy sau chuẩn hóa thất bại: {}",
+                    err.lines().next().unwrap_or("")
+                );
                 Ok(false)
             }
             Err(e) => {
@@ -2540,31 +2917,59 @@ impl RenderEngine {
             let mut j = i + 1;
             while j < segments.len() {
                 let sub_slice = &segments[i..=j];
-                if !crate::ffmpeg_locator::FfmpegLocator::can_stream_copy_concat(ffmpeg_bin, sub_slice) {
+                if !crate::ffmpeg_locator::FfmpegLocator::can_stream_copy_concat(
+                    ffmpeg_bin, sub_slice,
+                ) {
                     break;
                 }
                 j += 1;
             }
             let run_len = j - i;
             if run_len >= 2 {
-                let sub_list_file = work_dir.join(format!("run_list_{}_{}.txt", uuid::Uuid::new_v4().simple(), i));
-                let sub_out_file = work_dir.join(format!("run_merged_{}_{}.mp4", uuid::Uuid::new_v4().simple(), i));
+                let sub_list_file = work_dir.join(format!(
+                    "run_list_{}_{}.txt",
+                    uuid::Uuid::new_v4().simple(),
+                    i
+                ));
+                let sub_out_file = work_dir.join(format!(
+                    "run_merged_{}_{}.mp4",
+                    uuid::Uuid::new_v4().simple(),
+                    i
+                ));
                 let mut list_content = String::new();
                 for p in &segments[i..j] {
-                    let p_str = p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+                    let p_str = p
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .replace('\'', "'\\''");
                     list_content.push_str(&format!("file '{}'\n", p_str));
                 }
                 let write_ok = std::fs::write(&sub_list_file, &list_content).is_ok();
                 if write_ok {
                     let status = process_util::std_cmd(ffmpeg_bin)
                         .args([
-                            "-y", "-nostdin", "-fflags", "+genpts", "-f", "concat", "-safe", "0",
-                            "-i", sub_list_file.to_str().unwrap(),
-                            "-c:v", "copy",
-                            "-c:a", "aac", "-b:a", "192k",
-                            "-af", "aresample=async=1:first_pts=0",
-                            "-use_editlist", "1",
-                            "-movflags", "+faststart",
+                            "-y",
+                            "-nostdin",
+                            "-fflags",
+                            "+genpts",
+                            "-f",
+                            "concat",
+                            "-safe",
+                            "0",
+                            "-i",
+                            sub_list_file.to_str().unwrap(),
+                            "-c:v",
+                            "copy",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "192k",
+                            "-af",
+                            "aresample=async=1:first_pts=0",
+                            "-use_editlist",
+                            "1",
+                            "-movflags",
+                            "+faststart",
                             sub_out_file.to_str().unwrap(),
                         ])
                         .stdin(Stdio::null())
@@ -2573,7 +2978,12 @@ impl RenderEngine {
 
                     if let Ok(st) = status {
                         if st.success() {
-                            log::info!("Gom chuỗi liền mạch {} clips (index {}..{}) bằng -c copy", run_len, i, j - 1);
+                            log::info!(
+                                "Gom chuỗi liền mạch {} clips (index {}..{}) bằng -c copy",
+                                run_len,
+                                i,
+                                j - 1
+                            );
                             temp_files.push(sub_out_file.clone());
                             compacted.push(sub_out_file);
                             i = j;
@@ -2594,6 +3004,8 @@ impl RenderEngine {
         segments: &[std::path::PathBuf],
         ffmpeg_bin_resolved: &str,
         final_mp4: &Path,
+        cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        on_spawn_pid: Option<std::sync::Arc<dyn Fn(u32) + Send + Sync>>,
     ) -> Result<()> {
         if segments.is_empty() {
             return Err(anyhow!("Không có segment nào để ghép"));
@@ -2610,7 +3022,8 @@ impl RenderEngine {
         let list_file = work_dir.join(list_file_name);
 
         let mut temp_audio_fixed_files: Vec<std::path::PathBuf> = Vec::new();
-        let mut final_segments_to_list: Vec<std::path::PathBuf> = Vec::with_capacity(segments.len());
+        let mut final_segments_to_list: Vec<std::path::PathBuf> =
+            Vec::with_capacity(segments.len());
 
         let metas: Vec<_> = segments
             .iter()
@@ -2625,20 +3038,35 @@ impl RenderEngine {
             // để concat demuxer không bị mất tiếng hay crash do lệch stream header
             for (idx, (seg, m)) in segments.iter().zip(metas.iter()).enumerate() {
                 if m.audio.is_none() {
-                    let temp_p = work_dir.join(format!("fallback_fixaud_{}_{}.mp4", uuid::Uuid::new_v4().simple(), idx));
+                    let temp_p = work_dir.join(format!(
+                        "fallback_fixaud_{}_{}.mp4",
+                        uuid::Uuid::new_v4().simple(),
+                        idx
+                    ));
                     let mut cmd = process_util::std_cmd(ffmpeg_bin_resolved);
                     let ok = cmd
                         .args([
-                            "-y", "-nostdin",
-                            "-i", seg.to_str().unwrap(),
-                            "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-                            "-map", "0:v:0",
-                            "-map", "1:a:0",
-                            "-c:v", "copy",
-                            "-c:a", "aac",
-                            "-b:a", "192k",
+                            "-y",
+                            "-nostdin",
+                            "-i",
+                            seg.to_str().unwrap(),
+                            "-f",
+                            "lavfi",
+                            "-i",
+                            "anullsrc=channel_layout=stereo:sample_rate=48000",
+                            "-map",
+                            "0:v:0",
+                            "-map",
+                            "1:a:0",
+                            "-c:v",
+                            "copy",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "192k",
                             "-shortest",
-                            "-movflags", "+faststart",
+                            "-movflags",
+                            "+faststart",
                             temp_p.to_str().unwrap(),
                         ])
                         .stdin(Stdio::null())
@@ -2661,7 +3089,10 @@ impl RenderEngine {
 
         let mut content = String::new();
         for p in &final_segments_to_list {
-            let p_str = p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+            let p_str = p
+                .to_string_lossy()
+                .replace('\\', "/")
+                .replace('\'', "'\\''");
             content.push_str(&format!("file '{}'\n", p_str));
         }
         std::fs::write(&list_file, &content)?;
@@ -2693,8 +3124,10 @@ impl RenderEngine {
             "scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={fps_val},format=yuv420p"
         );
 
-        let encoder = crate::ffmpeg_locator::FfmpegLocator::detect_best_encoder(ffmpeg_bin_resolved, "auto");
-        let enc_args = Self::build_encoder_args(&encoder, &crate::models::RenderProfile::default(), &[]);
+        let encoder =
+            crate::ffmpeg_locator::FfmpegLocator::detect_best_encoder(ffmpeg_bin_resolved, "auto");
+        let enc_args =
+            Self::build_encoder_args(&encoder, &crate::models::RenderProfile::default(), &[]);
 
         let mut cmd = process_util::std_cmd(ffmpeg_bin_resolved);
         cmd.args([
@@ -2712,11 +3145,7 @@ impl RenderEngine {
         cmd.args(&enc_args);
         cmd.args(["-pix_fmt", "yuv420p"]);
         if any_has_audio {
-            cmd.args([
-                "-c:a", "aac",
-                "-b:a", "192k",
-                "-ar", "48000",
-            ]);
+            cmd.args(["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]);
         } else {
             cmd.args(["-an"]);
         }
@@ -2730,8 +3159,40 @@ impl RenderEngine {
             final_mp4.to_str().unwrap(),
         ]);
 
-        let mut fallback_output = cmd.stdin(Stdio::null()).output().context("Thực thi FFmpeg fallback concat thất bại")?;
-        if !fallback_output.status.success() && encoder != "libx264" {
+        let mut child = cmd
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("Thực thi FFmpeg fallback concat thất bại")?;
+        let child_pid = child.id();
+        if let Some(ref cb) = on_spawn_pid {
+            cb(child_pid);
+        }
+        let status = loop {
+            if let Some(ref flag) = cancel_flag {
+                if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = std::fs::remove_file(&list_file);
+                    for f in &temp_audio_fixed_files {
+                        let _ = std::fs::remove_file(f);
+                    }
+                    return Err(anyhow!("Đã hủy tiến trình ghép video fallback"));
+                }
+            }
+            match child.try_wait()? {
+                Some(st) => break st,
+                None => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        };
+
+        let mut success = status.success();
+        let mut last_stderr = Vec::new();
+        if let Some(mut err_pipe) = child.stderr.take() {
+            use std::io::Read;
+            let _ = err_pipe.read_to_end(&mut last_stderr);
+        }
+
+        if !success && encoder != "libx264" {
             log::warn!("Hardware encoder {encoder} thất bại trong fallback concat, thử lại bằng libx264 (CPU)...");
             let mut cmd_cpu = process_util::std_cmd(ffmpeg_bin_resolved);
             cmd_cpu.args([
@@ -2746,15 +3207,12 @@ impl RenderEngine {
                 "-vf",
                 &vf_expr,
             ]);
-            let enc_cpu = Self::build_encoder_args("libx264", &crate::models::RenderProfile::default(), &[]);
+            let enc_cpu =
+                Self::build_encoder_args("libx264", &crate::models::RenderProfile::default(), &[]);
             cmd_cpu.args(&enc_cpu);
             cmd_cpu.args(["-pix_fmt", "yuv420p"]);
             if any_has_audio {
-                cmd_cpu.args([
-                    "-c:a", "aac",
-                    "-b:a", "192k",
-                    "-ar", "48000",
-                ]);
+                cmd_cpu.args(["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]);
             } else {
                 cmd_cpu.args(["-an"]);
             }
@@ -2767,7 +3225,37 @@ impl RenderEngine {
                 "+faststart",
                 final_mp4.to_str().unwrap(),
             ]);
-            fallback_output = cmd_cpu.stdin(Stdio::null()).output().context("Thực thi FFmpeg fallback concat (CPU) thất bại")?;
+            let mut child_cpu = cmd_cpu
+                .stdin(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .context("Thực thi FFmpeg fallback concat (CPU) thất bại")?;
+            let child_pid_cpu = child_cpu.id();
+            if let Some(ref cb) = on_spawn_pid {
+                cb(child_pid_cpu);
+            }
+            let status_cpu = loop {
+                if let Some(ref flag) = cancel_flag {
+                    if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = child_cpu.kill();
+                        let _ = std::fs::remove_file(&list_file);
+                        for f in &temp_audio_fixed_files {
+                            let _ = std::fs::remove_file(f);
+                        }
+                        return Err(anyhow!("Đã hủy tiến trình ghép video fallback CPU"));
+                    }
+                }
+                match child_cpu.try_wait()? {
+                    Some(st) => break st,
+                    None => std::thread::sleep(std::time::Duration::from_millis(50)),
+                }
+            };
+            success = status_cpu.success();
+            if let Some(mut err_pipe) = child_cpu.stderr.take() {
+                use std::io::Read;
+                last_stderr.clear();
+                let _ = err_pipe.read_to_end(&mut last_stderr);
+            }
         }
 
         let _ = std::fs::remove_file(&list_file);
@@ -2775,8 +3263,8 @@ impl RenderEngine {
             let _ = std::fs::remove_file(f);
         }
 
-        if !fallback_output.status.success() {
-            let err_msg = String::from_utf8_lossy(&fallback_output.stderr);
+        if !success {
+            let err_msg = String::from_utf8_lossy(&last_stderr);
             log::error!("FFmpeg fallback concat thất bại:\n{err_msg}");
             let detail = err_msg
                 .lines()
@@ -2826,13 +3314,7 @@ fn reflect_index(idx: i32, max_len: usize) -> usize {
 /// Giữ lại cho unit test; hot-path production dùng bản inline trong render_subpixel_stream.
 #[cfg(test)]
 #[inline(always)]
-fn sample_bicubic_reflect(
-    src: &[u8],
-    w: usize,
-    h: usize,
-    x: f32,
-    y: f32,
-) -> [u8; 3] {
+fn sample_bicubic_reflect(src: &[u8], w: usize, h: usize, x: f32, y: f32) -> [u8; 3] {
     let x_base = x.floor() as i32;
     let y_base = y.floor() as i32;
 
@@ -2895,10 +3377,7 @@ mod tests {
 
     #[test]
     fn test_sample_bicubic_reflect_exact_and_subpixel() {
-        let src = vec![
-            255, 0, 0,    0, 255, 0,
-            0, 0, 255,    255, 255, 255,
-        ];
+        let src = vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
 
         let p00 = sample_bicubic_reflect(&src, 2, 2, 0.0, 0.0);
         assert_eq!(p00[0], 255);
@@ -2956,6 +3435,3 @@ mod tests {
         assert_eq!((w_draft, h_draft), (360, 640));
     }
 }
-
-
-

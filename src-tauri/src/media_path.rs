@@ -56,7 +56,9 @@ impl MediaPathResolver {
         // Try fuzzy filename search in extra roots
         if let Some(filename) = Path::new(input).file_name() {
             for root in extra_roots {
-                if let Some(found) = Self::find_by_filename(root, filename.to_str().unwrap_or_default()) {
+                if let Some(found) =
+                    Self::find_by_filename(root, filename.to_str().unwrap_or_default())
+                {
                     return Some(found);
                 }
             }

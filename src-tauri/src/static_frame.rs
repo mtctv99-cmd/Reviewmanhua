@@ -157,7 +157,11 @@ pub fn render_static_frame(
 
     let raw_img = image::open(src_path)
         .with_context(|| format!("Khong mo duoc anh: {}", src_path.display()))?;
-    let img = if opts.flip_h { raw_img.fliph() } else { raw_img };
+    let img = if opts.flip_h {
+        raw_img.fliph()
+    } else {
+        raw_img
+    };
 
     let (cur_w, cur_h) = img.dimensions();
 
@@ -182,8 +186,14 @@ pub fn render_static_frame(
     // Scale nho de blur nhanh roi scale len
     let small_w = (target_w / 8).max(1);
     let small_h = (target_h / 8).max(1);
-    let small_bg_w = ((cur_w as f32 * (small_w as f32 / cur_w as f32).max(small_h as f32 / cur_h as f32)).round() as u32).max(1);
-    let small_bg_h = ((cur_h as f32 * (small_w as f32 / cur_w as f32).max(small_h as f32 / cur_h as f32)).round() as u32).max(1);
+    let small_bg_w = ((cur_w as f32
+        * (small_w as f32 / cur_w as f32).max(small_h as f32 / cur_h as f32))
+    .round() as u32)
+        .max(1);
+    let small_bg_h = ((cur_h as f32
+        * (small_w as f32 / cur_w as f32).max(small_h as f32 / cur_h as f32))
+    .round() as u32)
+        .max(1);
 
     let small_scaled = img.resize_exact(small_bg_w, small_bg_h, FilterType::Triangle);
     let crop_x = small_bg_w.saturating_sub(small_w) / 2;
@@ -247,7 +257,11 @@ pub fn apply_vignette(img: &mut ImageBuffer<Rgb<u8>, Vec<u8>>, preset: &str) {
     let cx = target_w as f32 / 2.0;
     let cy = target_h as f32 / 2.0;
     let max_r_sq = cx * cx + cy * cy;
-    let falloff_strength = if preset == "aggressive" { 0.38f32 } else { 0.28f32 };
+    let falloff_strength = if preset == "aggressive" {
+        0.38f32
+    } else {
+        0.28f32
+    };
 
     img.par_chunks_exact_mut((target_w * 3) as usize)
         .enumerate()
@@ -287,7 +301,11 @@ pub fn enhance_color_and_details(
     };
 
     let hue_deg: f32 = if hue_shift {
-        if preset == "aggressive" { 5.0 } else { 3.0 }
+        if preset == "aggressive" {
+            5.0
+        } else {
+            3.0
+        }
     } else {
         0.0
     };
@@ -316,7 +334,9 @@ pub fn enhance_color_and_details(
             let hr = r * m00 + g * m01 + b * m02;
             let hg = r * m10 + g * m11 + b * m12;
             let hb = r * m20 + g * m21 + b * m22;
-            r = hr; g = hg; b = hb;
+            r = hr;
+            g = hg;
+            b = hb;
         }
 
         let gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -348,7 +368,8 @@ pub fn ensure_static_frame_with_options(
     } else {
         src_path.to_path_buf()
     };
-    let (target_w, target_h) = calculate_dimensions(&opts.aspect_ratio, opts.draft_mode, ZOOM_HEADROOM);
+    let (target_w, target_h) =
+        calculate_dimensions(&opts.aspect_ratio, opts.draft_mode, ZOOM_HEADROOM);
     let dst_path = get_static_frame_path(&actual_src, project_root, ZOOM_HEADROOM, opts);
 
     if dst_path.exists() {
@@ -413,24 +434,46 @@ mod tests {
     fn test_get_static_frame_path() {
         let p = Path::new("C:/test/sample.jpg");
         let root = Path::new("C:/test/proj");
-        let opt_normal = StaticFrameOptions { flip_h: false, ..Default::default() };
-        let opt_flipped = StaticFrameOptions { flip_h: true, ..Default::default() };
-        let opt_9_16 = StaticFrameOptions { aspect_ratio: "9:16".to_string(), ..Default::default() };
-        let opt_draft = StaticFrameOptions { draft_mode: true, ..Default::default() };
+        let opt_normal = StaticFrameOptions {
+            flip_h: false,
+            ..Default::default()
+        };
+        let opt_flipped = StaticFrameOptions {
+            flip_h: true,
+            ..Default::default()
+        };
+        let opt_9_16 = StaticFrameOptions {
+            aspect_ratio: "9:16".to_string(),
+            ..Default::default()
+        };
+        let opt_draft = StaticFrameOptions {
+            draft_mode: true,
+            ..Default::default()
+        };
         let path_normal = get_static_frame_path(p, root, 1.15, &opt_normal);
         let path_flipped = get_static_frame_path(p, root, 1.15, &opt_flipped);
         let path_9_16 = get_static_frame_path(p, root, 1.15, &opt_9_16);
         let path_draft = get_static_frame_path(p, root, 1.15, &opt_draft);
         assert!(path_normal.to_string_lossy().contains("draft_frames"));
         assert!(path_normal.to_string_lossy().contains("static_sample_"));
-        assert_ne!(path_normal, path_flipped, "Flip true va false phai cho ra 2 path cache khac nhau");
-        assert_ne!(path_normal, path_9_16, "16:9 va 9:16 phai cho ra 2 path cache khac nhau");
-        assert_ne!(path_normal, path_draft, "draft_mode phai cho ra 2 path cache khac nhau");
+        assert_ne!(
+            path_normal, path_flipped,
+            "Flip true va false phai cho ra 2 path cache khac nhau"
+        );
+        assert_ne!(
+            path_normal, path_9_16,
+            "16:9 va 9:16 phai cho ra 2 path cache khac nhau"
+        );
+        assert_ne!(
+            path_normal, path_draft,
+            "draft_mode phai cho ra 2 path cache khac nhau"
+        );
     }
 
     #[test]
     fn test_enhance_color_and_details() {
-        let mut img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(64, 64, Rgb([180, 50, 50]));
+        let mut img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(64, 64, Rgb([180, 50, 50]));
         enhance_color_and_details(&mut img, true, true, "aggressive");
         let p = img.get_pixel(32, 32);
         // Mau do duoc tang saturation + contrast se ruc ro hon (> 180)

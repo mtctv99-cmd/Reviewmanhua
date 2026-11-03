@@ -7,25 +7,44 @@ use std::time::Instant;
 
 fn get_comic_frames(root: &Path) -> Vec<PathBuf> {
     let candidates = [
-        "f827_top.jpg", "f827_bot.jpg",
-        "f832_top.jpg", "f832_bot.jpg",
-        "f833_top.jpg", "f833_bot.jpg",
-        "f834_top.jpg", "f834_bot.jpg",
-        "f835_top.jpg", "f835_bot.jpg",
+        "f827_top.jpg",
+        "f827_bot.jpg",
+        "f832_top.jpg",
+        "f832_bot.jpg",
+        "f833_top.jpg",
+        "f833_bot.jpg",
+        "f834_top.jpg",
+        "f834_bot.jpg",
+        "f835_top.jpg",
+        "f835_bot.jpg",
     ];
-    candidates.iter().map(|c| root.join(c)).filter(|p| p.exists()).collect()
+    candidates
+        .iter()
+        .map(|c| root.join(c))
+        .filter(|p| p.exists())
+        .collect()
 }
 
-fn create_scenes(comic_files: &[PathBuf], audio_dir: &Path, ffmpeg_bin: &str, dur: f32) -> Vec<Scene> {
+fn create_scenes(
+    comic_files: &[PathBuf],
+    audio_dir: &Path,
+    ffmpeg_bin: &str,
+    dur: f32,
+) -> Vec<Scene> {
     let mut scenes = Vec::new();
     for (i, p) in comic_files.iter().enumerate() {
         let a_path = audio_dir.join(format!("audio_mat_{i}.m4a"));
         if !a_path.exists() {
             let _ = mk_studio_lib::process_util::std_cmd(ffmpeg_bin)
                 .args([
-                    "-y", "-f", "lavfi", "-i",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
                     &format!("sine=frequency={}:duration={:.2}", 300 + i * 50, dur),
-                    "-c:a", "aac", a_path.to_str().unwrap(),
+                    "-c:a",
+                    "aac",
+                    a_path.to_str().unwrap(),
                 ])
                 .status();
         }
@@ -53,7 +72,10 @@ fn run_matrix_benchmark() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.parent().unwrap().to_path_buf();
     let ffmpeg_bin = root.join("bin/ffmpeg.exe").to_string_lossy().to_string();
-    assert!(PathBuf::from(&ffmpeg_bin).exists(), "Missing bin/ffmpeg.exe");
+    assert!(
+        PathBuf::from(&ffmpeg_bin).exists(),
+        "Missing bin/ffmpeg.exe"
+    );
 
     let test_dir = root.join("test_output/bench_matrix_50f");
     std::fs::create_dir_all(&test_dir).unwrap();
@@ -184,7 +206,16 @@ fn run_matrix_benchmark() {
         let _ = std::fs::remove_file(&out_file);
         let t0 = Instant::now();
         let res = engine.render_chunk_single_pass(
-            &scenes, &rs, &ffmpeg_bin, "libx264", &c.profile, &[], &out_file, &test_dir, None, None,
+            &scenes,
+            &rs,
+            &ffmpeg_bin,
+            "libx264",
+            &c.profile,
+            &[],
+            &out_file,
+            &test_dir,
+            None,
+            None,
         );
         let el = t0.elapsed().as_secs_f64();
         assert!(res.is_ok(), "Failed {}: {:?}", c.name, res.err());
@@ -201,7 +232,16 @@ fn run_matrix_benchmark() {
         let _ = std::fs::remove_file(&out_file);
         let t0 = Instant::now();
         let res = engine.render_chunk_single_pass(
-            &scenes, &rs, &ffmpeg_bin, &best_enc, &c.profile, &[], &out_file, &test_dir, None, None,
+            &scenes,
+            &rs,
+            &ffmpeg_bin,
+            &best_enc,
+            &c.profile,
+            &[],
+            &out_file,
+            &test_dir,
+            None,
+            None,
         );
         let el = t0.elapsed().as_secs_f64();
         assert!(res.is_ok(), "Failed {}: {:?}", c.name, res.err());
@@ -218,12 +258,24 @@ fn run_matrix_benchmark() {
         let out_file = test_dir.join(format!("seq_chunk_{i}.mp4"));
         let _ = std::fs::remove_file(&out_file);
         let _ = engine.render_chunk_single_pass(
-            &scenes, &rs, &ffmpeg_bin, "libx264", &cases[3].profile, &[], &out_file, &test_dir, None, None,
+            &scenes,
+            &rs,
+            &ffmpeg_bin,
+            "libx264",
+            &cases[3].profile,
+            &[],
+            &out_file,
+            &test_dir,
+            None,
+            None,
         );
     }
     let t_seq = t_seq_0.elapsed().as_secs_f64();
     let fps_seq = 100.0 / t_seq;
-    println!("  - 2 Chunks TUẦN TỰ (Concurrency = 1, Full FX): {:.3}s (Tổng FPS: {:.2})", t_seq, fps_seq);
+    println!(
+        "  - 2 Chunks TUẦN TỰ (Concurrency = 1, Full FX): {:.3}s (Tổng FPS: {:.2})",
+        t_seq, fps_seq
+    );
 
     // Chạy 2 chunk SONG SONG (Concurrency = 2 qua thread::spawn)
     let t_par_0 = Instant::now();
@@ -244,16 +296,41 @@ fn run_matrix_benchmark() {
     let out2 = test_dir.join("par_chunk_1.mp4");
 
     let h1 = std::thread::spawn(move || {
-        eng1.render_chunk_single_pass(&sc1, &rs1, &ff1, "libx264", &prof1, &[], &out1, &td1, None, None)
+        eng1.render_chunk_single_pass(
+            &sc1,
+            &rs1,
+            &ff1,
+            "libx264",
+            &prof1,
+            &[],
+            &out1,
+            &td1,
+            None,
+            None,
+        )
     });
     let h2 = std::thread::spawn(move || {
-        eng2.render_chunk_single_pass(&sc2, &rs2, &ff2, "libx264", &prof2, &[], &out2, &td2, None, None)
+        eng2.render_chunk_single_pass(
+            &sc2,
+            &rs2,
+            &ff2,
+            "libx264",
+            &prof2,
+            &[],
+            &out2,
+            &td2,
+            None,
+            None,
+        )
     });
     let _ = h1.join().unwrap();
     let _ = h2.join().unwrap();
     let t_par = t_par_0.elapsed().as_secs_f64();
     let fps_par = 100.0 / t_par;
-    println!("  - 2 Chunks SONG SONG (Concurrency = 2, Full FX): {:.3}s (Tổng FPS: {:.2})", t_par, fps_par);
+    println!(
+        "  - 2 Chunks SONG SONG (Concurrency = 2, Full FX): {:.3}s (Tổng FPS: {:.2})",
+        t_par, fps_par
+    );
 
     // Chạy 4 chunk SONG SONG (Concurrency = 4 mô phỏng jobs.rs hiện tại)
     let t_par4_0 = Instant::now();
@@ -267,7 +344,18 @@ fn run_matrix_benchmark() {
         let td = test_dir.clone();
         let out = test_dir.join(format!("par4_chunk_{i}.mp4"));
         handles.push(std::thread::spawn(move || {
-            eng.render_chunk_single_pass(&sc, &rs_i, &ff, "libx264", &prof, &[], &out, &td, None, None)
+            eng.render_chunk_single_pass(
+                &sc,
+                &rs_i,
+                &ff,
+                "libx264",
+                &prof,
+                &[],
+                &out,
+                &td,
+                None,
+                None,
+            )
         }));
     }
     for h in handles {
@@ -275,7 +363,10 @@ fn run_matrix_benchmark() {
     }
     let t_par4 = t_par4_0.elapsed().as_secs_f64();
     let fps_par4 = 200.0 / t_par4;
-    println!("  - 4 Chunks SONG SONG (Concurrency = 4, Full FX): {:.3}s (Tổng FPS: {:.2})", t_par4, fps_par4);
+    println!(
+        "  - 4 Chunks SONG SONG (Concurrency = 4, Full FX): {:.3}s (Tổng FPS: {:.2})",
+        t_par4, fps_par4
+    );
 
     println!("\n================================================================================");
     println!(" BẢNG TỔNG KẾT CHI TIẾT");
@@ -283,10 +374,9 @@ fn run_matrix_benchmark() {
     println!(" Trường hợp                     | CPU Thời gian (FPS) | VGA Thời gian (FPS)");
     println!("--------------------------------+---------------------+---------------------");
     for i in 0..cases.len() {
-        println!(" {:<30} | {:>6.3}s ({:>5.1} FPS) | {:>6.3}s ({:>5.1} FPS)",
-            cases[i].name,
-            cpu_times[i].2, cpu_times[i].3,
-            vga_times[i].2, vga_times[i].3
+        println!(
+            " {:<30} | {:>6.3}s ({:>5.1} FPS) | {:>6.3}s ({:>5.1} FPS)",
+            cases[i].name, cpu_times[i].2, cpu_times[i].3, vga_times[i].2, vga_times[i].3
         );
     }
     println!("--------------------------------------------------------------------------------");

@@ -33,6 +33,20 @@ beforeEach(() => {
 afterEach(() => { cleanup(); delete window.mkStudioFetch; });
 
 describe("StoryMemory manual facts contracts", () => {
+  it("edits and saves a character's narrator guidance in its story", async () => {
+    vi.mocked(fetchJson).mockImplementation(async (path) => {
+      if (path === "/projects/current") return { ok: true, data: { has_project: true, project_id: "p1", name: "P1", story: { story_id: "s1", story_name: "S1" } } } as any;
+      if (path === "/story/stories") return { ok: true, data: [{ id: "s1", name: "S1" }] } as any;
+      if (path === "/story/stories/s1/characters") return { ok: true, data: [{ id: "c1", canonical_name: "Lâm Mặc Ngữ", aliases: [], gender: "nam", role: "main", appearance: "tóc đen", speech_style: "gọi là cậu", description: "" }] } as any;
+      return { ok: true, data: [] } as any;
+    });
+    render(<StoryMemoryModal open onClose={() => {}} useCurrentProject />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Nhân vật" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sửa nhân vật Lâm Mặc Ngữ" }));
+    fireEvent.change(screen.getByLabelText("Cách xưng hô và nói năng"), { target: { value: "người kể gọi là cậu" } });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu nhân vật" }));
+    await waitFor(() => expect(fetchJson).toHaveBeenCalledWith("/story/stories/s1/characters/c1", expect.objectContaining({ method: "PATCH", body: expect.stringContaining("người kể gọi là cậu") })));
+  });
   it("loads and adds facts with the active story scope and canonical fields", async () => {
     render(<StoryMemoryModal open onClose={() => {}} useCurrentProject />);
     await screen.findByText("Fact cũ");

@@ -88,10 +88,7 @@ impl FrameSync {
         format!("{:x}", hasher.finish())
     }
 
-    pub fn chunk_sync_hash(
-        frame_hashes: &[String],
-        render_hash: &str,
-    ) -> String {
+    pub fn chunk_sync_hash(frame_hashes: &[String], render_hash: &str) -> String {
         let mut hasher = DefaultHasher::new();
         "v5_single_pass_chunk_aac_editlist".hash(&mut hasher);
         for h in frame_hashes {
@@ -116,11 +113,7 @@ impl FrameSync {
         }
     }
 
-    pub fn is_chunk_valid(
-        chunk_path: &Path,
-        expected_hash: &str,
-        manifest_path: &Path,
-    ) -> bool {
+    pub fn is_chunk_valid(chunk_path: &Path, expected_hash: &str, manifest_path: &Path) -> bool {
         if !chunk_path.exists() || chunk_path.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
             return false;
         }

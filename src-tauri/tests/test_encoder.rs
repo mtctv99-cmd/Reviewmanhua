@@ -31,15 +31,26 @@ fn test_detect_working_encoder() {
     let status = std::process::Command::new(&ffmpeg_bin)
         .args([
             "-y",
-            "-f", "lavfi",
-            "-i", "color=s=64x64:d=0.04",
-            "-c:v", &detected,
-            "-f", "null",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=64x64:d=0.04",
+            "-c:v",
+            &detected,
+            "-f",
+            "null",
             "-",
         ])
         .status()
         .expect("Thực thi ffmpeg thất bại");
 
-    assert!(status.success(), "Encoder '{}' được chọn nhưng không chạy được!", detected);
-    assert_ne!(detected, "h264_nvenc", "h264_nvenc không nên được chọn vì driver không tương thích!");
+    assert!(
+        status.success(),
+        "Encoder '{}' được chọn nhưng không chạy được!",
+        detected
+    );
+    assert_ne!(
+        detected, "h264_nvenc",
+        "h264_nvenc không nên được chọn vì driver không tương thích!"
+    );
 }

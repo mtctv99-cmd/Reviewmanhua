@@ -61,11 +61,14 @@ impl GpuSceneSession {
             inv_s,
             _pad: 0.0,
         };
-        self.queue.write_buffer(&self.param_buf, 0, bytemuck::bytes_of(&params));
+        self.queue
+            .write_buffer(&self.param_buf, 0, bytemuck::bytes_of(&params));
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("bicubic_frame_encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("bicubic_frame_encoder"),
+            });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("bicubic_pass"),
@@ -195,7 +198,10 @@ impl GpuRenderer {
             cache: None,
         });
 
-        log::info!("GpuRenderer: wgpu adapter '{}' initialized", adapter.get_info().name);
+        log::info!(
+            "GpuRenderer: wgpu adapter '{}' initialized",
+            adapter.get_info().name
+        );
         Some(Self {
             device: Arc::new(device),
             queue: Arc::new(queue),
@@ -213,11 +219,13 @@ impl GpuRenderer {
         out_w: u32,
         out_h: u32,
     ) -> Result<GpuSceneSession> {
-        let src_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("src_buf"),
-            contents: bytemuck::cast_slice(src_packed),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
+        let src_buf = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("src_buf"),
+                contents: bytemuck::cast_slice(src_packed),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
 
         let dst_len = (out_w * out_h) as usize;
         let dst_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -244,11 +252,13 @@ impl GpuRenderer {
             inv_s: 1.0,
             _pad: 0.0,
         };
-        let param_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("param_buf"),
-            contents: bytemuck::bytes_of(&initial_params),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let param_buf = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("param_buf"),
+                contents: bytemuck::bytes_of(&initial_params),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("bicubic_bg"),

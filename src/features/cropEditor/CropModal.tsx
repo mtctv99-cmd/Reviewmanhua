@@ -230,8 +230,8 @@ const CropPreviewImage = memo(function CropPreviewImage({
           {marks.map((mark, i) => {
             const [ymin, xmin, ymax, xmax] = mark.box;
             const inactive = mark.skipped || mark.autoSkipped;
-            const stroke = inactive ? "rgba(148,163,184,0.9)" : "rgba(239,68,68,0.95)";
-            const fill = inactive ? "transparent" : "rgba(239,68,68,0.12)";
+            const stroke = inactive ? "rgba(148,163,184,0.9)" : "rgba(37,99,235,0.95)";
+            const fill = inactive ? "transparent" : "rgba(37,99,235,0.12)";
             const hasPolygon = (mark.polygon?.length ?? 0) >= 3;
             return (
               <div
@@ -246,7 +246,7 @@ const CropPreviewImage = memo(function CropPreviewImage({
                     ? "none"
                     : inactive
                       ? "1px dashed rgba(148,163,184,0.9)"
-                      : "2px solid rgba(239,68,68,0.95)",
+                      : "2px solid rgba(37,99,235,0.95)",
                   background: hasPolygon ? "transparent" : fill,
                   pointerEvents: "none",
                 }}

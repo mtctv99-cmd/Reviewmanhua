@@ -185,9 +185,12 @@ impl FfmpegLocator {
         let ffprobe_resolved = Self::ffprobe_for(ffprobe_bin);
         let output = process_util::std_cmd(&ffprobe_resolved)
             .args([
-                "-v", "error",
-                "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
                 path.to_str().unwrap_or_default(),
             ])
             .output();
@@ -215,10 +218,12 @@ impl FfmpegLocator {
         if a.codec != b.codec || a.width != b.width || a.height != b.height {
             return false;
         }
-        if a.time_base.is_empty() || a.time_base != b.time_base || a.has_b_frames != b.has_b_frames {
+        if a.time_base.is_empty() || a.time_base != b.time_base || a.has_b_frames != b.has_b_frames
+        {
             return false;
         }
-        let pix_ok = a.pix_fmt == b.pix_fmt || (Self::is_yuv420(&a.pix_fmt) && Self::is_yuv420(&b.pix_fmt));
+        let pix_ok =
+            a.pix_fmt == b.pix_fmt || (Self::is_yuv420(&a.pix_fmt) && Self::is_yuv420(&b.pix_fmt));
         if !pix_ok {
             return false;
         }
@@ -240,7 +245,9 @@ impl FfmpegLocator {
         match (a, b) {
             (None, None) => true,
             (Some(ref a_meta), Some(ref b_meta)) => {
-                a_meta.codec == b_meta.codec && a_meta.sample_rate == b_meta.sample_rate && a_meta.channels == b_meta.channels
+                a_meta.codec == b_meta.codec
+                    && a_meta.sample_rate == b_meta.sample_rate
+                    && a_meta.channels == b_meta.channels
             }
             _ => false,
         }
@@ -277,14 +284,18 @@ impl FfmpegLocator {
     /// Kiểm tra nhanh từ metadata đã probe. Tách khỏi việc probe để concat có thể
     /// dùng cùng một snapshot metadata cho tất cả các pass.
     pub fn can_stream_copy_concat_with_metas(metas: &[MediaStreamMeta]) -> bool {
-        if metas.len() <= 1 { return true; }
+        if metas.len() <= 1 {
+            return true;
+        }
         let first = &metas[0];
         let first_v = match first.video.as_ref() {
             Some(v) => v,
             None => return false,
         };
         metas[1..].iter().all(|meta| {
-            let Some(video) = meta.video.as_ref() else { return false; };
+            let Some(video) = meta.video.as_ref() else {
+                return false;
+            };
             Self::video_meta_compatible(first_v, video)
                 && Self::audio_meta_compatible(&first.audio, &meta.audio)
         })
@@ -292,7 +303,10 @@ impl FfmpegLocator {
 
     /// Kiểm tra xem danh sách video có thể ghép nhanh (-c copy) an toàn hay không.
     pub fn can_stream_copy_concat(ffmpeg_bin: &str, segments: &[std::path::PathBuf]) -> bool {
-        let metas = segments.iter().map(|p| Self::probe_media_meta(ffmpeg_bin, p)).collect::<Vec<_>>();
+        let metas = segments
+            .iter()
+            .map(|p| Self::probe_media_meta(ffmpeg_bin, p))
+            .collect::<Vec<_>>();
         Self::can_stream_copy_concat_with_metas(&metas)
     }
 
@@ -316,7 +330,10 @@ impl FfmpegLocator {
     }
 
     /// Probe video stream bằng ffprobe JSON (ưu tiên), fallback về ffmpeg -i parse cũ
-    fn probe_video_stream_meta(ffprobe_bin: &str, path: &Path) -> Option<(String, u32, u32, String, String)> {
+    fn probe_video_stream_meta(
+        ffprobe_bin: &str,
+        path: &Path,
+    ) -> Option<(String, u32, u32, String, String)> {
         // Thử ffprobe JSON trước — chính xác, không phụ thuộc locale/format stderr
         if let Some(meta) = Self::probe_video_json(ffprobe_bin, path) {
             return Some(meta);
@@ -325,13 +342,20 @@ impl FfmpegLocator {
         Self::probe_video_legacy(ffprobe_bin, path)
     }
 
-    fn probe_video_json(ffprobe_bin: &str, path: &Path) -> Option<(String, u32, u32, String, String)> {
+    fn probe_video_json(
+        ffprobe_bin: &str,
+        path: &Path,
+    ) -> Option<(String, u32, u32, String, String)> {
         let output = process_util::std_cmd(ffprobe_bin)
             .args([
-                "-v", "error",
-                "-select_streams", "v:0",
-                "-show_entries", "stream=codec_name,width,height,pix_fmt,avg_frame_rate,r_frame_rate",
-                "-of", "json",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=codec_name,width,height,pix_fmt,avg_frame_rate,r_frame_rate",
+                "-of",
+                "json",
                 path.to_str().unwrap_or_default(),
             ])
             .output()
@@ -348,7 +372,11 @@ impl FfmpegLocator {
         if w == 0 || h == 0 {
             return None;
         }
-        let pix_fmt = stream.get("pix_fmt")?.as_str().unwrap_or("yuv420p").to_string();
+        let pix_fmt = stream
+            .get("pix_fmt")?
+            .as_str()
+            .unwrap_or("yuv420p")
+            .to_string();
         // avg_frame_rate ưu tiên, fallback r_frame_rate
         let fps = stream
             .get("avg_frame_rate")
@@ -361,7 +389,10 @@ impl FfmpegLocator {
     }
 
     /// Giữ logic parse cũ làm fallback
-    fn probe_video_legacy(ffprobe_bin: &str, path: &Path) -> Option<(String, u32, u32, String, String)> {
+    fn probe_video_legacy(
+        ffprobe_bin: &str,
+        path: &Path,
+    ) -> Option<(String, u32, u32, String, String)> {
         let output = process_util::std_cmd(ffprobe_bin)
             .args(["-hide_banner", "-i", path.to_str().unwrap_or_default()])
             .output()
@@ -394,7 +425,10 @@ impl FfmpegLocator {
                         if let Some(dim) = p.split_whitespace().find(|s| s.contains('x')) {
                             let dims: Vec<&str> = dim.split('x').collect();
                             if dims.len() == 2 {
-                                if let (Ok(pw), Ok(ph)) = (dims[0].parse::<u32>(), dims[1].trim_end_matches(',').parse::<u32>()) {
+                                if let (Ok(pw), Ok(ph)) = (
+                                    dims[0].parse::<u32>(),
+                                    dims[1].trim_end_matches(',').parse::<u32>(),
+                                ) {
                                     w = pw;
                                     h = ph;
                                 }
@@ -418,10 +452,14 @@ impl FfmpegLocator {
     fn probe_audio_stream_meta(ffprobe_bin: &str, path: &Path) -> Option<(String, u32, u32)> {
         let output = process_util::std_cmd(ffprobe_bin)
             .args([
-                "-v", "error",
-                "-select_streams", "a:0",
-                "-show_entries", "stream=codec_name,sample_rate,channels",
-                "-of", "json",
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=codec_name,sample_rate,channels",
+                "-of",
+                "json",
                 path.to_str().unwrap_or_default(),
             ])
             .output()
@@ -461,7 +499,10 @@ impl FfmpegLocator {
         let mut audio = None;
 
         for stream in streams {
-            let codec_type = stream.get("codec_type").and_then(|x| x.as_str()).unwrap_or("");
+            let codec_type = stream
+                .get("codec_type")
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
             if codec_type == "video" && video.is_none() {
                 if let (Some(codec), Some(w), Some(h)) = (
                     stream.get("codec_name").and_then(|x| x.as_str()),
@@ -469,7 +510,11 @@ impl FfmpegLocator {
                     stream.get("height").and_then(|x| x.as_u64()),
                 ) {
                     if w > 0 && h > 0 {
-                        let pix_fmt = stream.get("pix_fmt").and_then(|x| x.as_str()).unwrap_or("yuv420p").to_string();
+                        let pix_fmt = stream
+                            .get("pix_fmt")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("yuv420p")
+                            .to_string();
                         let fps = stream
                             .get("avg_frame_rate")
                             .and_then(|x| x.as_str())
@@ -483,9 +528,14 @@ impl FfmpegLocator {
                             height: h as u32,
                             pix_fmt,
                             fps,
-                            time_base: stream.get("time_base").and_then(|v| v.as_str())
-                                .unwrap_or("").to_string(),
-                            has_b_frames: stream.get("has_b_frames").and_then(|v| v.as_u64())
+                            time_base: stream
+                                .get("time_base")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            has_b_frames: stream
+                                .get("has_b_frames")
+                                .and_then(|v| v.as_u64())
                                 .unwrap_or(0) as u32,
                         });
                     }
@@ -527,10 +577,14 @@ impl FfmpegLocator {
     fn probe_dims_json(ffprobe_bin: &str, path: &Path) -> Option<(u32, u32)> {
         let output = process_util::std_cmd(ffprobe_bin)
             .args([
-                "-v", "error",
-                "-select_streams", "v:0",
-                "-show_entries", "stream=width,height",
-                "-of", "json",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "json",
                 path.to_str().unwrap_or_default(),
             ])
             .output()
@@ -543,7 +597,11 @@ impl FfmpegLocator {
         let stream = v.get("streams")?.as_array()?.first()?;
         let w = stream.get("width")?.as_u64()? as u32;
         let h = stream.get("height")?.as_u64()? as u32;
-        if w > 0 && h > 0 { Some((w, h)) } else { None }
+        if w > 0 && h > 0 {
+            Some((w, h))
+        } else {
+            None
+        }
     }
 
     fn probe_dims_legacy(ffmpeg_bin: &str, path: &Path) -> Option<(u32, u32)> {
@@ -656,7 +714,10 @@ mod tests {
     #[test]
     fn test_parse_fps() {
         assert_eq!(FfmpegLocator::parse_fps("25/1"), Some(25.0));
-        assert_eq!(FfmpegLocator::parse_fps("30000/1001").unwrap().round(), 30.0);
+        assert_eq!(
+            FfmpegLocator::parse_fps("30000/1001").unwrap().round(),
+            30.0
+        );
         assert_eq!(FfmpegLocator::parse_fps("30/1"), Some(30.0));
         assert!(FfmpegLocator::parse_fps("0/0").is_none());
     }

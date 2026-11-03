@@ -1,6 +1,5 @@
-use crate::process_util;
 use crate::models::SystemCapabilities;
-
+use crate::process_util;
 
 pub struct SystemProbe;
 
@@ -60,18 +59,12 @@ impl SystemProbe {
     }
 
     fn probe_ffmpeg(ffmpeg_bin: &str) -> (bool, String, Vec<String>) {
-        let version_output = process_util::std_cmd(ffmpeg_bin)
-            .arg("-version")
-            .output();
+        let version_output = process_util::std_cmd(ffmpeg_bin).arg("-version").output();
 
         match version_output {
             Ok(out) if out.status.success() => {
                 let text = String::from_utf8_lossy(&out.stdout);
-                let version = text
-                    .lines()
-                    .next()
-                    .unwrap_or("unknown")
-                    .to_string();
+                let version = text.lines().next().unwrap_or("unknown").to_string();
 
                 let mut encoders = Vec::new();
                 if let Ok(enc_out) = process_util::std_cmd(ffmpeg_bin)

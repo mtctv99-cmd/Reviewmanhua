@@ -124,7 +124,7 @@ fn locations_match(a: &str, b: &str) -> bool {
 
 /// Nhãn chung owner cho phép dùng gọi nhân vật vô danh trong lời kể.
 pub const ALLOWED_HANDLES: &[&str] = &[
-    "thanh niên", "cô gái", "ông lão", "ông già", "bà lão", "hắn", "ông ta", "anh ta", "cậu ta", "hắn ta", "tên đó", "main",
+    "thanh niên", "cô gái", "cô nàng", "cô ta", "nàng", "ông lão", "ông già", "bà lão", "hắn", "ông ta", "anh ta", "cậu ta", "hắn ta", "tên đó", "main",
     "đám tu sĩ", "các tu sĩ", "tu sĩ", "đám người", "đám đông", "mọi người", "có người",
 ];
 

@@ -1,21 +1,13 @@
 import {
-
   type MouseEvent,
-
   memo,
-
   useCallback,
-
+  useDeferredValue,
   useEffect,
-
   useLayoutEffect,
-
   useMemo,
-
   useRef,
-
   useState,
-
 } from "react";
 
 import {
@@ -1195,10 +1187,9 @@ export function CropModal({
       scroll_top: previewScrollRef.current ? previewScrollRef.current.scrollTop : null,
     };
 
-    // Lưu ngay lập tức vào SessionManager (local storage)
-    SessionManager.updateSessionDraft(sid, draftPayload);
-
     const handle = window.setTimeout(() => {
+      // Debounce lưu local storage và backend cùng lúc, không block click
+      SessionManager.updateSessionDraft(sid, draftPayload);
       const requestId = draftSaveRequestIdRef.current + 1;
       draftSaveRequestIdRef.current = requestId;
 
@@ -1574,6 +1565,10 @@ export function CropModal({
     }));
 
   }, [cuts, session?.stitched_height]);
+
+  // Hoãn cập nhật Sidebar ở background thread để Click trên canvas không bị block Main Thread
+  const deferredSections = useDeferredValue(sections);
+  const deferredExcludedSections = useDeferredValue(excludedSections);
 
   // Gom các khúc LOẠI liền kề thành từng khối liên tục (kể cả 1 khúc hay nhiều khúc kề nhau)
   // để render đúng 1 khung overlay đỏ duy nhất với 1 dấu X to ở tâm.
@@ -2014,13 +2009,16 @@ export function CropModal({
   /** Box nằm trong khúc bị loại thì không cần xoá (không xuất ra video). */
   const boxInExcludedRange = useCallback(
     (file: string, box: [number, number, number, number]) => {
-      if (!excludedRanges.length) return false;
+      // ponytail: đọc từ ref để tránh re-render cascade khi excludedRanges thay đổi (click đặt dao).
+      // Giá trị luôn đúng vì ref được sync trong useEffect phía trên.
+      const ranges = excludedRangesRef.current;
+      if (!ranges.length) return false;
       const layout = fileLayouts.find((f) => f.path === file);
       if (!layout) return false;
       const yMid = layout.top + ((box[0] + box[2]) / 2000) * layout.height;
-      return excludedRanges.some((r) => yMid >= r.start && yMid <= r.end);
+      return ranges.some((r) => yMid >= r.start && yMid <= r.end);
     },
-    [excludedRanges, fileLayouts],
+    [fileLayouts],
   );
 
   const applyWatermarkBoxes = useCallback(async (): Promise<number> => {
@@ -2314,11 +2312,46 @@ export function CropModal({
 
     const threshold = shortSectionThresholdRef.current;
     if (threshold > 0) {
-      const filtered = autoExcludeShortSections(
-        updatedCuts, excludedRangesRef.current, h, threshold, manualKeptRangesRef.current,
-      );
-      setCuts(filtered.cuts);
-      setExcludedRanges(filtered.ranges);
+      // Tối ưu cục bộ: Chỉ kiểm tra 2 khúc con vừa được sinh ra [secStart, yNorm] và [yNorm, secEnd]
+      const hLeft = yNorm - secStart;
+      const hRight = secEnd - yNorm;
+      const newShortSpans: { start: number; end: number }[] = [];
+
+      const checkAndAdd = (s: number, e: number, hVal: number) => {
+        if (hVal < threshold) {
+          const isKept = manualKeptRangesRef.current.some((k) => {
+            const overlapStart = Math.max(s, k.start);
+            const overlapEnd = Math.min(e, k.end);
+            const overlapH = Math.max(0, overlapEnd - overlapStart);
+            return overlapH >= hVal * 0.5 || (s >= k.start - 5 && e <= k.end + 5);
+          });
+          if (!isKept) {
+            newShortSpans.push({ start: s, end: e });
+          }
+        }
+      };
+
+      checkAndAdd(secStart, yNorm, hLeft);
+      checkAndAdd(yNorm, secEnd, hRight);
+
+      if (newShortSpans.length > 0) {
+        const combined = [...excludedRangesRef.current, ...newShortSpans];
+        combined.sort((a, b) => a.start - b.start);
+        const merged: { start: number; end: number }[] = [];
+        for (const r of combined) {
+          if (merged.length === 0) {
+            merged.push({ ...r });
+          } else {
+            const last = merged[merged.length - 1];
+            if (r.start <= last.end + 5) {
+              last.end = Math.max(last.end, r.end);
+            } else {
+              merged.push({ ...r });
+            }
+          }
+        }
+        setExcludedRanges(merged);
+      }
     }
   }
 
@@ -3317,8 +3350,8 @@ export function CropModal({
                 )}
 
                 <CropSectionSidebar
-                  sections={sections}
-                  excludedSections={excludedSections}
+                  sections={deferredSections}
+                  excludedSections={deferredExcludedSections}
                   aiReasons={aiReasons}
                   aiExcludedIndices={aiExcludedIndices}
                   isLoadingHeuristic={busyState === "suggest"}

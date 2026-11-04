@@ -138,7 +138,7 @@ fn test_e2e_full_render_and_concat_pipeline() {
         let _ = std::fs::remove_file(&final_mp4);
     }
 
-    let concat_res = engine.concat_segments(&[chunk1_path, chunk2_path], &ffmpeg_bin, &final_mp4);
+    let concat_res = engine.concat_segments(&[chunk1_path, chunk2_path], &ffmpeg_bin, &final_mp4, None, None);
     assert!(
         concat_res.is_ok(),
         "Concat video phải thành công: {:?}",

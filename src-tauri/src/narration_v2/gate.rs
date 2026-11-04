@@ -1500,8 +1500,11 @@ fn dedupe_repeated_speaker_labels(text: &str) -> (String, usize) {
         }
         let Some((next, next_start, next_end)) = speaker_tail(between) else { continue };
         let Some((previous, _, _)) = speaker_tail(&text[..pair[0].0]) else { continue };
-        // Chỉ bỏ nhãn khi quote trước bị cắt giữa câu (kết thúc bằng dấu nối)
-        // hoặc dấu ba chấm ngắt mạch.
+        // Bỏ nhãn lặp khi:
+        // 1. Quote trước bị cắt giữa câu (kết thúc bằng dấu nối/ba chấm).
+        // 2. Hoặc nhãn đứng sát giữa 2 quote của cùng 1 người mà không có lời kể chen giữa
+        //    (vd: "Tên nói: \"...\" Tên nói: \"...\"" -> bỏ nhãn thứ hai).
+        let is_pure_repeated_label = between[..next_start].trim().is_empty() && between[next_end..].trim().is_empty();
         let split = text[pair[0].0..pair[0].1]
             .trim()
             .trim_start_matches('"')
@@ -1510,7 +1513,7 @@ fn dedupe_repeated_speaker_labels(text: &str) -> (String, usize) {
             .chars()
             .next_back()
             .is_some_and(|c| matches!(c, ',' | ';' | ':' | '—' | '-' | '…'));
-        if next == previous && split {
+        if next == previous && (split || is_pure_repeated_label) {
             removals.push((pair[0].1 + next_start, pair[0].1 + next_end));
         }
     }
@@ -2222,7 +2225,8 @@ mod tests {
         let frame = ocr_frame(&[("Đầu tiên", "dialogue", "Lan"), ("Sau đó", "dialogue", "Lan")]);
         let (out, warnings) = apply_gate(&HashMap::from([(7, "\"Sau đó\" \"Đầu tiên\"".into())]), &[frame], "", 50);
         assert!(out[&7].find("\"Đầu tiên\"").unwrap() < out[&7].find("\"Sau đó\"").unwrap());
-        assert!(out[&7].contains("Lan nói: \"Sau đó\""));
+        assert!(out[&7].contains("\"Sau đó\""));
+        assert!(!out[&7].contains("Lan nói: \"Sau đó\""));
         assert!(warnings.iter().any(|w| w.contains("thứ tự")));
     }
 

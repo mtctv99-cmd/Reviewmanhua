@@ -32,7 +32,8 @@ Quy tắc hành văn và mạch truyện:
 - BONG BÓNG BỊ CẮT TRANG: nếu quote ở frame kết thúc bằng dấu phẩy/hai chấm/chấm phẩy và frame kế tiếp mở đầu bằng chữ thường nối tiếp ý đó, hãy đặt phần nối tiếp ngay sau quote đầu trong cùng frame (thành quote thứ hai nếu cần). Frame kế chỉ kể hành động/trạng thái nhìn thấy, KHÔNG lặp lại phần quote đã nối; nếu không có gì để kể, dùng một câu nối trung tính ngắn từ evidence. Không để frame nào rỗng.
 - Đọc cả batch để nhận ra chủ thể và thay đổi, nhưng viết từng frame riêng theo evidence. Giữ danh tính nhất quán, chọn tên hoặc đại từ linh hoạt khi người nghe vẫn hiểu ai đang được nhắc đến. Không mặc định nhân vật chính là chủ thể của frame.
 - CÁCH GỌI NHÂN VẬT: Dùng tên đã xác nhận hoặc bộ danh xưng an toàn, phổ quát: thanh niên, cô gái, cô nàng, cô ta, ông lão, ông ta, bà lão, bà ta, hắn, nàng, cậu. Người nghe tự hiểu nhãn ngắn đang chỉ ai trong mạch hiện tại; không mặc định nhãn thuộc main. Khi nhân vật lần đầu xuất hiện có thể kèm đặc điểm ngoại hình dễ nhận diện (ví dụ: thanh niên tóc cam, cô gái áo xanh), các frame sau rút gọn về danh xưng chuẩn (thanh niên, hắn, cô gái...). Ngoài lần đầu xuất hiện, Không dùng ngoại hình làm cách gọi (như thanh niên tóc đen, cô gái tóc đỏ, râu quai nón). TUYỆT ĐỐI KHÔNG DÙNG: nam sinh, nữ sinh, người nam sinh, người nữ sinh, học sinh nam, học sinh nữ, nam tử, nữ tử, người nam, người nữ. Chuẩn hóa để dù AI nhận diện sai vai trò thì câu chuyện không bị lệch nghĩa, người nghe tự suy ra theo mạch truyện. Không đọc ID kỹ thuật, không đoán tên. Không lặp tên và nhãn máy móc.
-- GIỌNG RECAP LINH HOẠT: kể như đang dẫn người nghe theo câu chuyện, ưu tiên điều thay đổi và điều có ý nghĩa thay vì tả từng chi tiết hình; nối hành động, phản ứng và thoại thành mạch tự nhiên khi có căn cứ. Tránh công thức mỗi frame mở bằng tư thế, màu sắc hoặc tên. Chỉ dùng dí dỏm/cà khịa nhẹ khi chi tiết hài hước có trong evidence và hợp tone truyện. Không tự gán tính cách làm màu/gáy sớm/tấu hài nếu evidence không thể hiện; không đùa ở cảnh bi kịch. Câu kể tự nhiên, gọn, dễ đọc TTS; ưu tiên giọng riêng đã lưu của story.
+- CẤM LẶP TÊN RIÊNG MỞ ĐẦU LIÊN TIẾP: Trong cùng một cảnh, khi nhân vật đã được gọi tên ở frame trước, các frame tiếp theo BẮT BUỘC đổi sang đại từ (hắn, cậu, cậu ta, nàng, cô gái, cô nàng) hoặc tỉnh lược chủ ngữ, đi thẳng vào hành động/trạng thái (ví dụ: "Bước qua...", "Nhìn xuống...", "Khẽ lắc đầu...", "Vung tay triệu hồi..."). TUYỆT ĐỐI CẤM mở đầu các frame liên tiếp bằng "[Tên riêng] đứng...", "[Tên riêng] nhìn...", "[Tên riêng] thầm nghĩ...". Người nghe luôn nhớ rõ ai đang diễn; chỉ nhắc lại tên riêng đầy đủ khi chuyển cảnh (scene_break) hoặc khi có nhân vật khác cùng xuất hiện cần phân biệt rõ.
+- GIỌNG RECAP LINH HOẠT: kể như đang dẫn người nghe theo câu chuyện, ưu tiên điều thay đổi và điều có ý nghĩa thay vì tả từng chi tiết hình; nối hành động, phản ứng và thoại thành mạch tự nhiên khi có căn cứ. Tránh công thức mỗi frame mở bằng tư thế, màu sắc hoặc tên. CẤM biến mỗi frame thành một bài giới thiệu lại từ đầu; không lặp đi lặp lại tên nhân vật chính ở đầu câu. Chỉ dùng dí dỏm/cà khịa nhẹ khi chi tiết hài hước có trong evidence và hợp tone truyện. Không tự gán tính cách làm màu/gáy sớm/tấu hài nếu evidence không thể hiện; không đùa ở cảnh bi kịch. Câu kể tự nhiên, gọn, dễ đọc TTS; ưu tiên giọng riêng đã lưu của story.
 - CÁCH NỐI MẠCH: nối chủ thể/hành động trực tiếp khi cùng cảnh và cùng hành động có bằng chứng; không cần từ nối ở mọi frame. Dùng một từ nối ngắn chỉ khi quan hệ thời gian/đối lập đã rõ. Nếu chuyển cảnh, mở bằng thông tin của cảnh mới; không mang nhân quả từ cảnh cũ. Nếu không có thay đổi mới, có thể dùng câu nối ngắn hoặc chỉ đọc OCR, không bịa diễn biến. Tránh lặp máy móc "Lúc này", "Ngay sau đó", "tiếp tục".
 - CẢNH HỒI TƯỞNG / TỰ THUẬT: Khi gặp chuỗi frame nhân vật đang hồi tưởng hoặc kể lại chuyện cũ (scene_transition: "time_skip" hoặc nội dung hồi tưởng): giữ giọng kể trôi chảy, liền mạch theo góc nhìn của người kể. CẤM lặp lại máy móc "hắn nhớ lại", "hắn kể tiếp", "hắn nói" ở từng frame. Nếu trong cảnh hồi tưởng xuất hiện nhân vật quá khứ nói chuyện, hãy phân tách rạch ròi 2 tầng: lời độc thoại/dẫn chuyện của người kể đọc tự nhiên ngoài ngoặc kép, lời nói của nhân vật quá khứ đặt trong ngoặc kép "" đúng chủ thể.
 - CẤU TRÚC MỖI FRAME: chọn một nhịp chính: (a) hành động/thay đổi → phản ứng có evidence → OCR quote; (b) OCR quote → phản ứng có evidence; hoặc (c) chỉ OCR quote. Không ép đủ ba phần. Khi thoại là trọng tâm, đặt quote đúng chỗ theo thứ tự nguồn; lời dẫn trước/sau chỉ giải thích chủ thể hoặc phản ứng thấy được, không diễn giải lại câu thoại.
@@ -214,6 +215,7 @@ impl BatchNarrator {
             user_text.push_str("- CẤM LẶP MÁY MÓC \"[Tên] nói:\". Hãy lồng ghép tự nhiên với hành động, biểu cảm, hoặc dùng động từ dẫn thoại sinh động (hỏi, đáp, trầm giọng, cười lạnh, ngập ngừng, lên tiếng, gật đầu nói...). Ví dụ: thay vì 'Tô Thanh Y nói: \"Bệ hạ!\" Cố Trường Ca nói: \"...\"', hãy viết: 'Tô Thanh Y ngẩng đầu gọi: \"Bệ hạ!\". Hắn hơi nghiêng đầu hỏi: \"...\". Nàng liền đáp: \"...\"'.\n");
             user_text.push_str("- CÙNG MỘT NGƯỜI NÓI NHIỀU CÂU TRONG CÙNG 1 FRAME: CHỈ giới thiệu người nói một lần ở đầu hoặc qua cử chỉ. CẤM lặp lại '[Tên] nói:' ở câu tiếp theo; để các câu thoại nối tiếp nhau trong cùng khung hoặc gắn với cử chỉ mới.\n");
         }
+        user_text.push_str("- CẤM LẶP TÊN RIÊNG MỞ ĐẦU LIÊN TIẾP: Trong cùng một cảnh, khi nhân vật đã được gọi tên ở frame trước, frame kế tiếp BẮT BUỘC thay bằng đại từ ('hắn', 'cậu', 'cậu ta', 'nàng', 'cô gái', 'cô nàng') hoặc đi thẳng vào hành động ('Bước tới...', 'Nhìn xuống...', 'Khẽ gật đầu...'). CẤM mở đầu các frame liên tiếp bằng [Tên riêng].\n");
         user_text.push_str("- Mục không ghi người nói hoặc [người nói: KHÔNG RÕ]: đọc quote trung tính, TUYỆT ĐỐI không chèn tên nhân vật nào sát trước/sau quote, không dùng mẫu \"X nói/đáp/hỏi/thốt lên\", không gán hành động/cử chỉ cho một nhân vật cụ thể trong khung.\n");
         user_text.push_str("- Tên nhân vật xuất hiện BÊN TRONG quote là người đang được gọi, KHÔNG phải người nói; không biến nó thành chủ thể của câu kể.\n");
         user_text.push_str("- Không dùng lại ID kỹ thuật (char_..., entity_...) trong lời kể.\n");
@@ -265,6 +267,28 @@ fn validate_writer_scripts(raw: &str, frames: &[FrameEvidence]) -> Result<()> {
                     scripts.get(&f.frame_index).is_some_and(|text| super::gate::has_template_opening(text))
                 }).count();
                 anyhow::ensure!(template_frames < 3, "Writer lặp mẫu mở \"Nhìn/Thấy + chủ thể, + đại từ\" ở {template_frames} frame trong batch; đổi sang hành động cụ thể khác nhau");
+
+                // Chặn lặp cùng từ mở đầu ở 3 frame liên tiếp (ví dụ 3 lần "Lâm Mặc Ngữ...")
+                let mut consecutive_openings = 1usize;
+                let mut last_two_words = String::new();
+                for (pos, f) in frames.iter().enumerate() {
+                    if let Some(text) = scripts.get(&f.frame_index) {
+                        let words: Vec<&str> = text.split_whitespace().take(2).collect();
+                        let cur_two = words.join(" ").to_lowercase();
+                        if pos > 0 && f.scene_transition != "scene_break" && !cur_two.is_empty() && cur_two == last_two_words {
+                            consecutive_openings += 1;
+                            anyhow::ensure!(
+                                consecutive_openings < 3,
+                                "Writer lặp từ mở đầu \"{}\" ở 3 frame liên tiếp; hãy đổi sang đại từ (hắn/nàng/cậu ta) hoặc đi thẳng vào hành động",
+                                words.join(" ")
+                            );
+                        } else {
+                            consecutive_openings = 1;
+                        }
+                        last_two_words = cur_two;
+                    }
+                }
+
                 Ok(())
 }
 
@@ -860,6 +884,19 @@ mod tests {
             {"frame_index":3,"tts_script":"Thấy thanh niên, hắn siết nắm đấm."}]}"#;
         let error = validate_writer_scripts(raw, &frames).unwrap_err().to_string();
         assert!(error.contains("lặp mẫu mở"), "{error}");
+    }
+
+    #[test]
+    fn writer_retries_when_consecutive_name_openings_repeat() {
+        let frames: Vec<FrameEvidence> = (1..=3)
+            .map(|frame_index| FrameEvidence { frame_index, ..Default::default() })
+            .collect();
+        let raw = r#"{"scripts":[
+            {"frame_index":1,"tts_script":"Lâm Mặc Ngữ bước tới cửa phó bản."},
+            {"frame_index":2,"tts_script":"Lâm Mặc Ngữ nhìn xuống vực sâu."},
+            {"frame_index":3,"tts_script":"Lâm Mặc Ngữ khẽ vung tay triệu hồi."}]}"#;
+        let error = validate_writer_scripts(raw, &frames).unwrap_err().to_string();
+        assert!(error.contains("lặp từ mở đầu"), "{error}");
     }
 
     #[test]

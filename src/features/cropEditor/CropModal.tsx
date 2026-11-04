@@ -142,6 +142,10 @@ type CropPreviewMark = {
   onToggle: () => void;
 };
 
+const EMPTY_PREVIEW_MARKS: CropPreviewMark[] = [];
+const EMPTY_AI_REASONS: string[] = [];
+const EMPTY_AI_INDICES: number[] = [];
+
 const CropPreviewImage = memo(function CropPreviewImage({
   assetUrl,
   name,
@@ -1570,15 +1574,20 @@ export function CropModal({
   const deferredSections = useDeferredValue(sections);
   const deferredExcludedSections = useDeferredValue(excludedSections);
 
+  const sectionsRef = useRef(sections);
+  useEffect(() => {
+    sectionsRef.current = sections;
+  }, [sections]);
+
   // Gom các khúc LOẠI liền kề thành từng khối liên tục (kể cả 1 khúc hay nhiều khúc kề nhau)
   // để render đúng 1 khung overlay đỏ duy nhất với 1 dấu X to ở tâm.
   const contiguousExcludedSpans = useMemo(() => {
-    if (sections.length === 0 || excludedSections.length === 0) return [];
+    if (deferredSections.length === 0 || deferredExcludedSections.length === 0) return [];
     const spans: { indices: number[]; start: number; end: number }[] = [];
     let i = 0;
-    while (i < sections.length) {
-      const cur = sections[i];
-      if (!excludedSections.includes(cur.index)) {
+    while (i < deferredSections.length) {
+      const cur = deferredSections[i];
+      if (!deferredExcludedSections.includes(cur.index)) {
         i += 1;
         continue;
       }
@@ -1586,9 +1595,9 @@ export function CropModal({
       let start = cur.start;
       let end = cur.end;
       let j = i + 1;
-      while (j < sections.length) {
-        const nxt = sections[j];
-        if (!excludedSections.includes(nxt.index)) break;
+      while (j < deferredSections.length) {
+        const nxt = deferredSections[j];
+        if (!deferredExcludedSections.includes(nxt.index)) break;
         if (nxt.index !== indices[indices.length - 1] + 1) break;
         if (nxt.start > end + 5) break;
         indices.push(nxt.index);
@@ -1599,7 +1608,7 @@ export function CropModal({
       i = j;
     }
     return spans;
-  }, [sections, excludedSections]);
+  }, [deferredSections, deferredExcludedSections]);
 
   // Các cụm khúc LOẠI liền kề (>1 khúc kề nhau) -> dùng để ẩn dao nội bộ
   const mergedExcludedSpans = useMemo(() => {
@@ -1622,9 +1631,9 @@ export function CropModal({
 
   // Memoized danh sách nhãn thứ tự & tên file xuất cho các khúc được lấy (render lên canvas)
   const keptSectionBadges = useMemo(() => {
-    const exportMap = computeSectionExportMap(sections, excludedSections);
-    return sections
-      .filter((sec) => !excludedSections.includes(sec.index) && sec.height >= 10)
+    const exportMap = computeSectionExportMap(deferredSections, deferredExcludedSections);
+    return deferredSections
+      .filter((sec) => !deferredExcludedSections.includes(sec.index) && sec.height >= 10)
       .map((sec) => {
         const info = exportMap.get(sec.index);
         return {
@@ -1635,23 +1644,10 @@ export function CropModal({
           height: sec.height,
         };
       });
-  }, [sections, excludedSections]);
+  }, [deferredSections, deferredExcludedSections]);
 
-
-
-  const aiExcludedIndices = useMemo(() => {
-
-    return [] as number[];
-
-  }, [sections]);
-
-
-
-  const aiReasons = useMemo(() => {
-
-    return [] as string[];
-
-  }, [sections]);
+  const aiExcludedIndices = EMPTY_AI_INDICES;
+  const aiReasons = EMPTY_AI_REASONS;
 
   async function handleImportFromFolder() {
 
@@ -2395,12 +2391,12 @@ export function CropModal({
 
   const toggleExcludedSection = useCallback((index: number) => {
     saveToHistory();
-    const sec = sections[index];
+    const sec = sectionsRef.current[index];
     if (!sec) return;
 
     lastEditedYRef.current = (sec.start + sec.end) / 2;
 
-    const isCurrentlyExcluded = excludedSections.includes(index);
+    const isCurrentlyExcluded = excludedSectionsRef.current.includes(index);
 
     if (isCurrentlyExcluded) {
       // Đang bị loại trừ (do khúc ngắn hoặc trong excludedRanges) -> BỎ LOẠI TRỪ (giữ lại khúc này)
@@ -2455,7 +2451,8 @@ export function CropModal({
         return newKept;
       });
       // Gộp thật: tính mergedRanges đồng bộ rồi xóa luôn dao nội bộ trong khối gộp
-      const h = sections.length > 0 ? sections[sections.length - 1].end : 0;
+      const curSecs = sectionsRef.current;
+      const h = curSecs.length > 0 ? curSecs[curSecs.length - 1].end : 0;
       const combined = [...excludedRangesRef.current, { start: sec.start, end: sec.end }];
       combined.sort((a, b) => a.start - b.start);
       const mergedRanges: { start: number; end: number }[] = [];
@@ -2479,7 +2476,7 @@ export function CropModal({
         }
       }
     }
-  }, [sections, excludedSections, saveToHistory]);
+  }, [saveToHistory]);
 
   // Toggle cả cụm khúc loại kề nhau trong 1 lần (sidebar đã gộp hiển thị).
   // Nếu cả cụm đang bị loại -> bỏ loại cả đoạn [spanStart, spanEnd];
@@ -2488,7 +2485,7 @@ export function CropModal({
     if (indices.length === 0) return;
     saveToHistory();
     const secs = indices
-      .map((idx) => sections[idx])
+      .map((idx) => sectionsRef.current[idx])
       .filter((s) => s !== undefined);
     if (secs.length === 0) return;
     const spanStart = Math.min(...secs.map((s) => s.start));
@@ -2496,7 +2493,7 @@ export function CropModal({
     const spanHeight = spanEnd - spanStart;
     lastEditedYRef.current = (spanStart + spanEnd) / 2;
 
-    const allExcluded = indices.every((idx) => excludedSections.includes(idx));
+    const allExcluded = indices.every((idx) => excludedSectionsRef.current.includes(idx));
     if (allExcluded) {
       setManualKeptRanges((kept) => {
         const exists = kept.some((k) => Math.abs(k.start - spanStart) <= 5 && Math.abs(k.end - spanEnd) <= 5);
@@ -2543,7 +2540,8 @@ export function CropModal({
         return newKept;
       });
       // Gộp thật: xóa luôn dao nội bộ trong khối gộp
-      const h = sections.length > 0 ? sections[sections.length - 1].end : 0;
+      const curSecs = sectionsRef.current;
+      const h = curSecs.length > 0 ? curSecs[curSecs.length - 1].end : 0;
       const combined = [...excludedRangesRef.current, { start: spanStart, end: spanEnd }];
       combined.sort((a, b) => a.start - b.start);
       const mergedRanges: { start: number; end: number }[] = [];
@@ -2567,7 +2565,7 @@ export function CropModal({
         }
       }
     }
-  }, [sections, excludedSections, saveToHistory]);
+  }, [saveToHistory]);
 
   const handleApplyThresholdToCurrentCuts = useCallback((newThreshold: number) => {
     if (!session?.stitched_height) return;
@@ -2639,9 +2637,10 @@ export function CropModal({
       const rect = container.getBoundingClientRect();
 
       const y = Math.max(0, Math.min(session.stitched_height, (event.clientY - rect.top) / previewScale));
-      let hit = sections.find((section) => y >= section.start && y < section.end);
-      if (!hit && sections.length > 0) {
-        const last = sections[sections.length - 1];
+      const curSecs = sectionsRef.current;
+      let hit = curSecs.find((section) => y >= section.start && y < section.end);
+      if (!hit && curSecs.length > 0) {
+        const last = curSecs[curSecs.length - 1];
         if (y >= last.start && y <= last.end) {
           hit = last;
         }
@@ -2650,7 +2649,7 @@ export function CropModal({
         toggleExcludedSection(hit.index);
       }
     },
-    [session, previewScale, sections, toggleExcludedSection],
+    [session, previewScale, toggleExcludedSection],
   );
 
   const canFinalize =
@@ -3186,7 +3185,7 @@ export function CropModal({
                             canvasW={layoutCanvasW}
                             cacheBust={cacheBustKey}
                             isVisible={isVisible}
-                            marks={watermarkMarksByFile.get(file.path) ?? []}
+                            marks={watermarkMarksByFile.get(file.path) || EMPTY_PREVIEW_MARKS}
                           />
                         );
                       })}

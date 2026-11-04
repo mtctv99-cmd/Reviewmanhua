@@ -67,12 +67,14 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
   type DisplayItem =
     | { kind: "single"; section: SectionInfo }
     | { kind: "group"; indices: number[]; start: number; end: number; height: number };
-  const groupedItems: DisplayItem[] = (() => {
+  const groupedItems: DisplayItem[] = useMemo(() => {
     const items: DisplayItem[] = [];
+    const excludedSet = new Set(safeExcluded);
     let i = 0;
     while (i < safeSections.length) {
       const cur = safeSections[i];
-      const curExcluded = safeExcluded.includes(cur.index);
+      if (!cur) { i += 1; continue; }
+      const curExcluded = excludedSet.has(cur.index);
       if (!curExcluded) {
         items.push({ kind: "single", section: cur });
         i += 1;
@@ -85,7 +87,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
       let j = i + 1;
       while (j < safeSections.length) {
         const nxt = safeSections[j];
-        if (!safeExcluded.includes(nxt.index)) break;
+        if (!nxt || !excludedSet.has(nxt.index)) break;
         if (nxt.index !== indices[indices.length - 1] + 1) break;
         if (nxt.start > end + 5) break;
         indices.push(nxt.index);
@@ -100,7 +102,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
       i = j;
     }
     return items;
-  })();
+  }, [safeSections, safeExcluded]);
 
   const displayItems = oversizedOnly
     ? groupedItems.filter((it) =>

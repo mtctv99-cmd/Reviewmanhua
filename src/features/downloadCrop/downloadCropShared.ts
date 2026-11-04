@@ -180,15 +180,10 @@ export function contentBandAtStitchedY(
   };
   const idx = findRowIndex(y, rows);
   if (idx !== -1) return bandForRow(rows[idx]);
-  // Fallback: nearest neighbor (gap between rows)
-  let best = rows[0]!;
-  let bestDist = Infinity;
-  for (const row of rows) {
-    const mid = row.top + row.height / 2;
-    const d = Math.abs(y - mid);
-    if (d < bestDist) { bestDist = d; best = row; }
-  }
-  return bandForRow(best);
+  // Fallback O(1): kẹp về row đầu hoặc cuối thay vì quét tuyến tính N phần tử
+  if (y <= rows[0].top) return bandForRow(rows[0]);
+  if (y >= rows[rows.length - 1].top) return bandForRow(rows[rows.length - 1]);
+  return bandForRow(rows[0]);
 }
 
 /** Chia [startY, endY) thành các hình chữ nhật theo đúng width/left từng dải ảnh (vùng loại). Binary search + O(span) thay vì O(N). */
@@ -265,8 +260,9 @@ export function computeSectionExportMap(
 ): Map<number, SectionExportInfo> {
   const map = new Map<number, SectionExportInfo>();
   let frameIdx = 1;
+  const excludedSet = new Set(excludedSections);
   for (const sec of sections) {
-    if (excludedSections.includes(sec.index) || sec.height < 10) {
+    if (excludedSet.has(sec.index) || sec.height < 10) {
       continue;
     }
     map.set(sec.index, {
@@ -292,18 +288,57 @@ export function removeCutsInsideExcludedRanges(
   const sortedCuts = normalizeCuts(cutsList || [], stitchedHeight);
   if (sortedCuts.length === 0 || !stitchedHeight || stitchedHeight <= 0) return sortedCuts;
   if (!ranges || ranges.length === 0) return sortedCuts;
+
+  // Gộp các ranges liền kề / đè nhau thành mảng rời rạc tăng dần
+  const sortedRanges = [...ranges].sort((a, b) => a.start - b.start);
+  const mergedRanges: { start: number; end: number }[] = [];
+  for (const r of sortedRanges) {
+    if (mergedRanges.length === 0) {
+      mergedRanges.push({ start: r.start, end: r.end });
+    } else {
+      const last = mergedRanges[mergedRanges.length - 1];
+      if (r.start <= last.end + 5) {
+        last.end = Math.max(last.end, r.end);
+      } else {
+        mergedRanges.push({ start: r.start, end: r.end });
+      }
+    }
+  }
+
+  // Tra cứu O(log R) xem section [s, e] có lọt hoàn toàn trong vùng loại không
+  const isEnclosed = (s: number, e: number): boolean => {
+    let lo = 0, hi = mergedRanges.length - 1;
+    let candidate = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      if (mergedRanges[mid].start <= s + 5) {
+        candidate = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (candidate === -1) return false;
+    return mergedRanges[candidate].end >= e - 5;
+  };
+
   const points = [0, ...sortedCuts, stitchedHeight];
-  const isSectionCovered = (s: number, e: number) =>
-    ranges.some((r) => r.start <= s + 5 && r.end >= e - 5);
-  return sortedCuts.filter((c, idx) => {
-    const pointIdx = idx + 1;
-    const prevStart = points[pointIdx - 1];
-    const nextEnd = points[pointIdx + 1];
-    const beforeCovered = isSectionCovered(prevStart, c);
-    const afterCovered = isSectionCovered(c, nextEnd);
-    // Cả 2 bên đều bị loại -> dao nội bộ, xóa cho hợp logic gộp
-    return !(beforeCovered && afterCovered);
-  });
+  const numSections = points.length - 1;
+  const covered = new Uint8Array(numSections);
+  for (let i = 0; i < numSections; i++) {
+    if (isEnclosed(points[i], points[i + 1])) {
+      covered[i] = 1;
+    }
+  }
+
+  const result: number[] = [];
+  for (let i = 0; i < sortedCuts.length; i++) {
+    // Dao i ngăn giữa khúc i và khúc i + 1. Cả 2 khúc bị loại -> dao nội bộ, xóa đi
+    if (!(covered[i] === 1 && covered[i + 1] === 1)) {
+      result.push(sortedCuts[i]);
+    }
+  }
+  return result;
 }
 
 /** Tự động loại bỏ các khúc có chiều cao < minHeight (mặc định 200px) và gộp các vùng loại trừ liền kề. */

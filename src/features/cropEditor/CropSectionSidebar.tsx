@@ -2,7 +2,7 @@ import { memo, type JSX, useCallback, useState, useEffect, useMemo } from "react
 import { Circle, X, CircleNotch } from "@phosphor-icons/react";
 
 import { iconSize, iconWeight } from "../../components/ui";
-import { computeSectionExportMap } from "../downloadCrop/downloadCropShared";
+import { computeSectionExportMap, type SectionExportInfo } from "../downloadCrop/downloadCropShared";
 
 type SectionInfo = {
   index: number;
@@ -14,6 +14,7 @@ type SectionInfo = {
 type CropSectionSidebarProps = {
   sections: SectionInfo[];
   excludedSections: number[];
+  exportMap?: Map<number, SectionExportInfo>;
   /** AI reasons per excluded index (sparse — may not cover all). */
   aiReasons?: string[];
   /** AI excluded indices (original from suggest). */
@@ -22,7 +23,7 @@ type CropSectionSidebarProps = {
   /** Toggle cả nhóm khúc loại kề nhau trong 1 lần (1 history entry). */
   onToggleExcludeGroup?: (indices: number[]) => void;
   onScrollToSection: (sectionStart: number, sectionEnd: number) => void;
-  previewScale: number;
+  previewScale?: number;
   isLoadingHeuristic?: boolean;
   shortSectionThreshold?: number;
 };
@@ -30,36 +31,45 @@ type CropSectionSidebarProps = {
 export const CropSectionSidebar = memo(function CropSectionSidebar({
   sections,
   excludedSections,
+  exportMap: providedExportMap,
   aiReasons,
   aiExcludedIndices,
   onToggleExclude,
   onToggleExcludeGroup,
   onScrollToSection,
-  previewScale,
   isLoadingHeuristic,
   shortSectionThreshold = 200,
 }: CropSectionSidebarProps): JSX.Element {
   const [oversizedOnly, setOversizedOnly] = useState(false);
   const [minHeightThreshold, setMinHeightThreshold] = useState(1800);
-  const [showAllSections, setShowAllSections] = useState(false);
-  const MAX_VISIBLE = 100;
+  const [visibleLimit, setVisibleLimit] = useState(100);
+
+  const aiReasonMap = useMemo(() => {
+    const map = new Map<number, string>();
+    if (!aiExcludedIndices || !aiReasons) return map;
+    const len = Math.min(aiExcludedIndices.length, aiReasons.length);
+    for (let i = 0; i < len; i++) {
+      map.set(aiExcludedIndices[i], aiReasons[i]);
+    }
+    return map;
+  }, [aiExcludedIndices, aiReasons]);
 
   const getAiReason = useCallback(
     (sectionIndex: number): string | null => {
-      if (!aiExcludedIndices || !aiReasons) return null;
-      const pos = aiExcludedIndices.indexOf(sectionIndex);
-      if (pos === -1) return null;
-      return aiReasons[pos] || null;
+      return aiReasonMap.get(sectionIndex) || null;
     },
-    [aiExcludedIndices, aiReasons],
+    [aiReasonMap],
   );
 
   const safeSections = Array.isArray(sections) ? sections : [];
   const safeExcluded = Array.isArray(excludedSections) ? excludedSections : [];
 
+  const safeExcludedSet = useMemo(() => new Set(safeExcluded), [safeExcluded]);
+
   const exportMap = useMemo(() => {
+    if (providedExportMap) return providedExportMap;
     return computeSectionExportMap(safeSections, safeExcluded);
-  }, [safeSections, safeExcluded]);
+  }, [providedExportMap, safeSections, safeExcluded]);
   const totalKept = exportMap.size;
 
   // Gộp các khúc LOẠI kề nhau thành 1 hàng duy nhất.
@@ -69,12 +79,11 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
     | { kind: "group"; indices: number[]; start: number; end: number; height: number };
   const groupedItems: DisplayItem[] = useMemo(() => {
     const items: DisplayItem[] = [];
-    const excludedSet = new Set(safeExcluded);
     let i = 0;
     while (i < safeSections.length) {
       const cur = safeSections[i];
       if (!cur) { i += 1; continue; }
-      const curExcluded = excludedSet.has(cur.index);
+      const curExcluded = safeExcludedSet.has(cur.index);
       if (!curExcluded) {
         items.push({ kind: "single", section: cur });
         i += 1;
@@ -87,7 +96,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
       let j = i + 1;
       while (j < safeSections.length) {
         const nxt = safeSections[j];
-        if (!nxt || !excludedSet.has(nxt.index)) break;
+        if (!nxt || !safeExcludedSet.has(nxt.index)) break;
         if (nxt.index !== indices[indices.length - 1] + 1) break;
         if (nxt.start > end + 5) break;
         indices.push(nxt.index);
@@ -102,7 +111,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
       i = j;
     }
     return items;
-  }, [safeSections, safeExcluded]);
+  }, [safeSections, safeExcludedSet]);
 
   const displayItems = oversizedOnly
     ? groupedItems.filter((it) =>
@@ -110,10 +119,8 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
       )
     : groupedItems;
 
-  const visibleItems = showAllSections
-    ? displayItems
-    : displayItems.slice(0, MAX_VISIBLE);
-  const hasMore = displayItems.length > MAX_VISIBLE && !showAllSections;
+  const visibleItems = displayItems.slice(0, visibleLimit);
+  const hasMore = displayItems.length > visibleLimit;
 
   const handleToggleItem = (item: DisplayItem) => {
     if (item.kind === "single") {
@@ -207,7 +214,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
             );
           }
           const section = item.section;
-          const isExcluded = safeExcluded.includes(section.index);
+          const isExcluded = safeExcludedSet.has(section.index);
           const exportInfo = exportMap.get(section.index);
           const reason = getAiReason(section.index);
           const isShort = shortSectionThreshold > 0 && section.height < shortSectionThreshold;
@@ -274,29 +281,45 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
           );
         })}
         {hasMore && (
-          <button
-            type="button"
-            onClick={() => setShowAllSections(true)}
-            style={{
-              width: "100%", padding: "8px", fontSize: "12px", cursor: "pointer",
-              border: "1px dashed var(--color-border)", borderRadius: "4px",
-              background: "transparent", color: "var(--color-primary)",
-            }}
-          >
-            Hiện tất cả ({displayItems.length} khúc)
-          </button>
+          <div style={{ display: "flex", gap: "6px", width: "100%", marginTop: "6px" }}>
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((prev) => Math.min(prev + 100, displayItems.length))}
+              style={{
+                flex: 1, padding: "8px", fontSize: "12px", cursor: "pointer",
+                border: "1px dashed var(--color-border)", borderRadius: "4px",
+                background: "transparent", color: "var(--color-primary)",
+              }}
+            >
+              Hiện thêm +100 khúc ({visibleItems.length}/{displayItems.length})
+            </button>
+            {displayItems.length > 200 && visibleLimit < 500 && (
+              <button
+                type="button"
+                onClick={() => setVisibleLimit(Math.min(500, displayItems.length))}
+                style={{
+                  padding: "8px", fontSize: "12px", cursor: "pointer",
+                  border: "1px dashed var(--color-border)", borderRadius: "4px",
+                  background: "transparent", color: "var(--color-primary)",
+                }}
+                title="Hiển thị tối đa 500 khúc trong sidebar để tránh đơ giao diện"
+              >
+                Tối đa 500
+              </button>
+            )}
+          </div>
         )}
-        {showAllSections && displayItems.length > MAX_VISIBLE && (
+        {visibleLimit > 100 && (
           <button
             type="button"
-            onClick={() => setShowAllSections(false)}
+            onClick={() => setVisibleLimit(100)}
             style={{
               width: "100%", padding: "8px", fontSize: "12px", cursor: "pointer",
               border: "1px dashed var(--color-border)", borderRadius: "4px",
-              background: "transparent", color: "var(--text-tertiary)",
+              background: "transparent", color: "var(--text-tertiary)", marginTop: "4px",
             }}
           >
-            Thu gọn (hiện {MAX_VISIBLE} khúc)
+            Thu gọn (hiện 100 khúc)
           </button>
         )}
         {isLoadingHeuristic && (

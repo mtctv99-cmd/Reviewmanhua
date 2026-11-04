@@ -852,6 +852,7 @@ pub fn soften_generic_labels(text: &str, _frame: &FrameEvidence) -> (String, usi
         }
     }
     flush(&mut buffer, in_quote, &mut out, &mut changed);
+    let out = out.replace("người người đó", "người đó").replace("Người người đó", "Người đó");
     (out, changed)
 }
 
@@ -999,8 +1000,10 @@ fn sanitize_preserving_quotes(text: &str, source_quotes: &[String]) -> String {
     result = tech_id_re().replace_all(&result, "").into_owned();
     result = uuid_re().replace_all(&result, "").into_owned();
 
-    // Lớp 5: đại từ trung tính
+    // Lớp 5: đại từ trung tính & dọn lỗi lắp bắp từ thế từ
     result = result.replace("Người này", "người đó");
+    result = result.replace("người người đó", "người đó").replace("Người người đó", "Người đó");
+    result = result.replace("hỏa hoả", "hỏa diễm");
 
     // Lớp 6: Xóa bỏ các ngoặc kép vô nghĩa (chỉ chứa !!, ?!, ..., thán từ âm thanh cụt)
     result = strip_garbage_quotes(&result, source_quotes);
@@ -1420,8 +1423,8 @@ fn dedupe_repeated_speaker_labels(text: &str) -> (String, usize) {
         }
         let Some((next, next_start, next_end)) = speaker_tail(between) else { continue };
         let Some((previous, _, _)) = speaker_tail(&text[..pair[0].0]) else { continue };
-        // Chỉ bỏ nhãn khi quote trước bị cắt giữa câu (kết thúc bằng dấu nối).
-        // Hai dòng thoại riêng cùng người nói vẫn phải giữ nhãn thứ hai.
+        // Chỉ bỏ nhãn khi quote trước bị cắt giữa câu (kết thúc bằng dấu nối)
+        // hoặc dấu ba chấm ngắt mạch.
         let split = text[pair[0].0..pair[0].1]
             .trim()
             .trim_start_matches('"')
@@ -1429,7 +1432,7 @@ fn dedupe_repeated_speaker_labels(text: &str) -> (String, usize) {
             .trim_end()
             .chars()
             .next_back()
-            .is_some_and(|c| matches!(c, ',' | ';' | ':' | '—' | '-'));
+            .is_some_and(|c| matches!(c, ',' | ';' | ':' | '—' | '-' | '…'));
         if next == previous && split {
             removals.push((pair[0].1 + next_start, pair[0].1 + next_end));
         }

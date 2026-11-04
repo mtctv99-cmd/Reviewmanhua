@@ -131,6 +131,62 @@ function clampAutoScrollSpeed(value: number) {
   return Math.min(AUTO_SCROLL_SPEED_MAX, Math.max(AUTO_SCROLL_SPEED_MIN, value));
 }
 
+/** Binary search tìm phạm vi index [start, end] các phần tử giao nhau với [minVal, maxVal]. */
+function binarySearchVisibleRange<T>(
+  items: T[],
+  getStart: (item: T) => number,
+  getEnd: (item: T) => number,
+  minVal: number,
+  maxVal: number,
+): { start: number; end: number } {
+  const len = items.length;
+  if (len === 0) return { start: 0, end: -1 };
+  let l = 0,
+    r = len - 1,
+    first = len;
+  while (l <= r) {
+    const mid = (l + r) >>> 1;
+    if (getEnd(items[mid]) >= minVal) {
+      first = mid;
+      r = mid - 1;
+    } else {
+      l = mid + 1;
+    }
+  }
+  if (first >= len) return { start: 0, end: -1 };
+  l = first;
+  r = len - 1;
+  let last = first;
+  while (l <= r) {
+    const mid = (l + r) >>> 1;
+    if (getStart(items[mid]) <= maxVal) {
+      last = mid;
+      l = mid + 1;
+    } else {
+      r = mid - 1;
+    }
+  }
+  return { start: first, end: last };
+}
+
+/** Binary search kiểm tra toạ độ Y có lọt vào range nào không (dung sai 5px). */
+function isPointInRanges(y: number, ranges: { start: number; end: number }[]): boolean {
+  let l = 0,
+    r = ranges.length - 1;
+  while (l <= r) {
+    const mid = (l + r) >>> 1;
+    const range = ranges[mid];
+    if (y < range.start + 5) {
+      r = mid - 1;
+    } else if (y > range.end - 5) {
+      l = mid + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
 
 
 /** Memoized preview image component to prevent unnecessary re-renders during zoom. */
@@ -1407,21 +1463,24 @@ export function CropModal({
 
 
 
-  // Memoized cut bands (avoid recomputing contentBandAtStitchedY on every render)
-
-  const cutBands = useMemo(() => {
-
-    if (!session?.stitched_height) return [];
-
-    return normalizedCuts.map((cut) => {
-
-      const band = contentBandAtStitchedY(cut, fileLayouts, layoutCanvasW);
-
-      return { cut, left: band.left, width: band.width };
-
-    });
-
-  }, [cuts, fileLayouts, layoutCanvasW, session?.stitched_height]);
+  // Chỉ render các ảnh preview nằm trong Viewport (buffer 1200px) bằng Binary Search
+  const visibleFileLayouts = useMemo(() => {
+    const total = fileLayouts.length;
+    if (total === 0 || !session?.stitched_height) return fileLayouts;
+    const viewMinY = Math.max(0, (scrollViewport.top - 1200) / previewScale);
+    const viewMaxY = Math.min(session.stitched_height, (scrollViewport.bottom + 1200) / previewScale);
+    const { start, end } = binarySearchVisibleRange(
+      fileLayouts,
+      (f) => f.top,
+      (f) => f.top + f.height,
+      viewMinY,
+      viewMaxY,
+    );
+    if (start > end) return [];
+    const padStart = Math.max(0, start - 6);
+    const padEnd = Math.min(total - 1, end + 6);
+    return fileLayouts.slice(padStart, padEnd + 1);
+  }, [fileLayouts, scrollViewport, previewScale, session?.stitched_height]);
 
   // Resume: sau khi mo lai session, cuon toi vi tri dang sua do (last_edited_y hoac scroll_top)
   useEffect(() => {
@@ -1615,9 +1674,31 @@ export function CropModal({
     return contiguousExcludedSpans.filter((s) => s.indices.length > 1);
   }, [contiguousExcludedSpans]);
 
-  // Memoized excluded overlays: 1 khối LOẠI duy nhất cho mỗi span đã gộp (1 viền, 1 dấu X tâm)
+  // Memoized cut bands: Chỉ tính các đường cắt trong viewport (buffer 600px) bằng Binary Search
+  const cutBands = useMemo(() => {
+    if (!session?.stitched_height || normalizedCuts.length === 0) return [];
+    const viewMinY = Math.max(0, (scrollViewport.top - 600) / previewScale);
+    const viewMaxY = Math.min(session.stitched_height, (scrollViewport.bottom + 600) / previewScale);
+    const { start, end } = binarySearchVisibleRange(normalizedCuts, (c) => c, (c) => c, viewMinY, viewMaxY);
+    if (start > end) return [];
+    const bands: { cut: number; left: number; width: number }[] = [];
+    for (let i = start; i <= end; i++) {
+      const cut = normalizedCuts[i];
+      if (isPointInRanges(cut, mergedExcludedSpans)) continue;
+      const band = contentBandAtStitchedY(cut, fileLayouts, layoutCanvasW);
+      bands.push({ cut, left: band.left, width: band.width });
+    }
+    return bands;
+  }, [normalizedCuts, mergedExcludedSpans, fileLayouts, layoutCanvasW, scrollViewport, previewScale, session?.stitched_height]);
+
+  // Memoized excluded overlays: 1 khối LOẠI duy nhất cho mỗi span đã gộp trong viewport
   const excludedOverlays = useMemo(() => {
-    return contiguousExcludedSpans.flatMap((span) =>
+    if (!session?.stitched_height || contiguousExcludedSpans.length === 0) return [];
+    const viewMinY = Math.max(0, (scrollViewport.top - 600) / previewScale);
+    const viewMaxY = Math.min(session.stitched_height, (scrollViewport.bottom + 600) / previewScale);
+    const { start, end } = binarySearchVisibleRange(contiguousExcludedSpans, (s) => s.start, (s) => s.end, viewMinY, viewMaxY);
+    if (start > end) return [];
+    return contiguousExcludedSpans.slice(start, end + 1).flatMap((span) =>
       splitHorizontalBandsForYRange(span.start, span.end, fileLayouts, layoutCanvasW).map(
         (band, bandIndex) => ({
           spanKey: `${span.start}-${span.end}`,
@@ -1627,24 +1708,38 @@ export function CropModal({
         }),
       ),
     );
-  }, [contiguousExcludedSpans, fileLayouts, layoutCanvasW]);
+  }, [contiguousExcludedSpans, fileLayouts, layoutCanvasW, scrollViewport, previewScale, session?.stitched_height]);
 
-  // Memoized danh sách nhãn thứ tự & tên file xuất cho các khúc được lấy (render lên canvas)
+  // Memoized danh sách nhãn thứ tự & tên file xuất cho các khúc trong viewport (deferred)
   const keptSectionBadges = useMemo(() => {
+    if (!session?.stitched_height || deferredSections.length === 0) return [];
+    const viewMinY = Math.max(0, (scrollViewport.top - 300) / previewScale);
+    const viewMaxY = Math.min(session.stitched_height, (scrollViewport.bottom + 300) / previewScale);
+    const { start, end } = binarySearchVisibleRange(deferredSections, (s) => s.start, (s) => s.end, viewMinY, viewMaxY);
+    if (start > end) return [];
     const exportMap = computeSectionExportMap(deferredSections, deferredExcludedSections);
-    return deferredSections
-      .filter((sec) => !deferredExcludedSections.includes(sec.index) && sec.height >= 10)
-      .map((sec) => {
-        const info = exportMap.get(sec.index);
-        return {
-          index: sec.index,
-          exportIndex: info?.exportIndex ?? 0,
-          filename: info?.filename ?? "",
-          top: sec.start,
-          height: sec.height,
-        };
+    const excludedSet = new Set(deferredExcludedSections);
+    const badges: {
+      index: number;
+      exportIndex: number;
+      filename: string;
+      top: number;
+      height: number;
+    }[] = [];
+    for (let i = start; i <= end; i++) {
+      const sec = deferredSections[i];
+      if (excludedSet.has(sec.index) || sec.height < 10) continue;
+      const info = exportMap.get(sec.index);
+      badges.push({
+        index: sec.index,
+        exportIndex: info?.exportIndex ?? 0,
+        filename: info?.filename ?? "",
+        top: sec.start,
+        height: sec.height,
       });
-  }, [deferredSections, deferredExcludedSections]);
+    }
+    return badges;
+  }, [deferredSections, deferredExcludedSections, scrollViewport, previewScale, session?.stitched_height]);
 
   const aiExcludedIndices = EMPTY_AI_INDICES;
   const aiReasons = EMPTY_AI_REASONS;
@@ -2277,24 +2372,55 @@ export function CropModal({
 
     const currentPoints = [0, ...normalizedCuts, h];
 
-    // Tìm section cũ chứa yNorm: [secStart, secEnd]
+    // Binary search tìm section cũ chứa yNorm: [secStart, secEnd] (O(log N))
     let secStart = 0;
     let secEnd = h;
-    for (let i = 0; i < currentPoints.length - 1; i++) {
-      if (yNorm > currentPoints[i] && yNorm < currentPoints[i + 1]) {
-        secStart = currentPoints[i];
-        secEnd = currentPoints[i + 1];
+    let l = 0;
+    let r = currentPoints.length - 2;
+    while (l <= r) {
+      const mid = (l + r) >>> 1;
+      if (yNorm > currentPoints[mid] && yNorm < currentPoints[mid + 1]) {
+        secStart = currentPoints[mid];
+        secEnd = currentPoints[mid + 1];
         break;
+      }
+      if (yNorm <= currentPoints[mid]) {
+        r = mid - 1;
+      } else {
+        l = mid + 1;
       }
     }
 
-    // Kiểm tra xem section cũ có đang nằm trong excludedRanges không
-    const wasExcluded = excludedRangesRef.current.some((r) => {
-      const overlapStart = Math.max(secStart, r.start);
-      const overlapEnd = Math.min(secEnd, r.end);
-      const overlapH = Math.max(0, overlapEnd - overlapStart);
-      return overlapH >= (secEnd - secStart) * 0.5 || (secStart >= r.start - 5 && secEnd <= r.end + 5);
-    });
+    // Binary search tìm vị trí range đầu tiên có thể giao cắt
+    const exRanges = excludedRangesRef.current;
+    let rangeIdx = 0;
+    let rl = 0;
+    let rr = exRanges.length - 1;
+    while (rl <= rr) {
+      const mid = (rl + rr) >>> 1;
+      if (exRanges[mid].end >= secStart - 5) {
+        rangeIdx = mid;
+        rr = mid - 1;
+      } else {
+        rl = mid + 1;
+      }
+    }
+
+    let wasExcluded = false;
+    const secHeight = secEnd - secStart;
+    for (let i = rangeIdx; i < exRanges.length; i++) {
+      const range = exRanges[i];
+      if (range.start >= secEnd + 5) break;
+      const overlapStart = Math.max(secStart, range.start);
+      const overlapEnd = Math.min(secEnd, range.end);
+      if (
+        Math.max(0, overlapEnd - overlapStart) >= secHeight * 0.5 ||
+        (secStart >= range.start - 5 && secEnd <= range.end + 5)
+      ) {
+        wasExcluded = true;
+        break;
+      }
+    }
 
     const updatedCuts = normalizeCuts([...cutsRef.current, yNorm], h);
     setCuts(updatedCuts);
@@ -2334,15 +2460,15 @@ export function CropModal({
         const combined = [...excludedRangesRef.current, ...newShortSpans];
         combined.sort((a, b) => a.start - b.start);
         const merged: { start: number; end: number }[] = [];
-        for (const r of combined) {
+        for (const rg of combined) {
           if (merged.length === 0) {
-            merged.push({ ...r });
+            merged.push({ ...rg });
           } else {
             const last = merged[merged.length - 1];
-            if (r.start <= last.end + 5) {
-              last.end = Math.max(last.end, r.end);
+            if (rg.start <= last.end + 5) {
+              last.end = Math.max(last.end, rg.end);
             } else {
-              merged.push({ ...r });
+              merged.push({ ...rg });
             }
           }
         }
@@ -2358,7 +2484,21 @@ export function CropModal({
     const roundedCut = Math.round(cut);
 
     const currentPoints = [0, ...normalizedCuts, h];
-    const cutIdx = currentPoints.indexOf(roundedCut);
+    let l = 0;
+    let r = currentPoints.length - 1;
+    let cutIdx = -1;
+    while (l <= r) {
+      const mid = (l + r) >>> 1;
+      if (currentPoints[mid] === roundedCut) {
+        cutIdx = mid;
+        break;
+      }
+      if (currentPoints[mid] < roundedCut) {
+        l = mid + 1;
+      } else {
+        r = mid - 1;
+      }
+    }
     let s = 0;
     let e = h;
     if (cutIdx > 0 && cutIdx < currentPoints.length - 1) {
@@ -3168,10 +3308,7 @@ export function CropModal({
                   >
                     {/* Layer 1: Preview Images (Virtualization: chỉ decode & fetch các ảnh trong viewport) */}
                     <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
-                      {fileLayouts.map((file) => {
-                        const imgTop = file.top * previewScale;
-                        const imgBottom = imgTop + file.height * previewScale;
-                        const isVisible = imgBottom >= scrollViewport.top && imgTop <= scrollViewport.bottom;
+                      {visibleFileLayouts.map((file) => {
                         return (
                           <CropPreviewImage
                             key={`${file.index}-${file.name}-${cacheBustKey}`}
@@ -3184,7 +3321,7 @@ export function CropModal({
                             scale={previewScale}
                             canvasW={layoutCanvasW}
                             cacheBust={cacheBustKey}
-                            isVisible={isVisible}
+                            isVisible={true}
                             marks={watermarkMarksByFile.get(file.path) || EMPTY_PREVIEW_MARKS}
                           />
                         );
@@ -3194,16 +3331,7 @@ export function CropModal({
                     {/* Layer 2: Cut Lines (Virtualization) — ẩn dao nằm lọt trong cụm LOẠI đã gộp */}
                     <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
                       {cutBands.map(({ cut, left, width }) => {
-                        const insideMergedSpan = mergedExcludedSpans.some(
-                          (span) => cut > span.start + 5 && cut < span.end - 5,
-                        );
-                        if (insideMergedSpan) {
-                          return null;
-                        }
                         const hitTop = cut * previewScale - 7;
-                        if (hitTop < scrollViewport.top - 600 || hitTop > scrollViewport.bottom + 600) {
-                          return null;
-                        }
                         const leftPx = left * previewScale;
                         const widthPx = width * previewScale;
                         return (

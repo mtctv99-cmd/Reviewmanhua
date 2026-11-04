@@ -794,11 +794,17 @@ pub(super) fn collapse_repeated_names_outside_quotes(text: &str) -> (String, usi
 pub fn soften_generic_labels(text: &str, _frame: &FrameEvidence) -> (String, usize) {
     // Speaker metadata does not establish the subject of every phrase in a frame.
     let male = "kẻ đó";
-    let replacements: [(&str, &str); 6] = [
+    let replacements: [(&str, &str); 12] = [
+        ("người nam sinh", "thanh niên"),
+        ("học sinh nam", "thanh niên"),
+        ("người nữ sinh", "cô gái"),
+        ("học sinh nữ", "cô gái"),
+        ("nam sinh", "thanh niên"),
+        ("nữ sinh", "cô gái"),
         ("người đàn ông", male),
         ("người phụ nữ", "người đó"),
-        ("nam tử", male),
-        ("nữ tử", "người đó"),
+        ("nam tử", "thanh niên"),
+        ("nữ tử", "cô gái"),
         ("lão giả", "ông lão"),
         ("gã", "tên đó"),
     ];
@@ -854,6 +860,76 @@ pub fn soften_generic_labels(text: &str, _frame: &FrameEvidence) -> (String, usi
     flush(&mut buffer, in_quote, &mut out, &mut changed);
     let out = out.replace("người người đó", "người đó").replace("Người người đó", "Người đó");
     (out, changed)
+}
+
+/// Chuẩn hóa các danh xưng bị cấm (nam sinh, nữ sinh, nam tử, nữ tử...) sang danh xưng an toàn, phổ quát.
+/// Chỉ chạy ngoài quote thoại/OCR.
+pub fn normalize_character_labels(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_quote = false;
+    let mut buffer = String::new();
+    let flush = |buffer: &mut String, in_quote: bool, out: &mut String| {
+        if buffer.is_empty() { return; }
+        if in_quote {
+            out.push_str(buffer);
+        } else {
+            out.push_str(&normalize_labels_segment(buffer));
+        }
+        buffer.clear();
+    };
+    for ch in text.chars() {
+        if ch == '"' || ch == '“' || ch == '”' || ch == '\'' {
+            flush(&mut buffer, in_quote, &mut out);
+            out.push(ch);
+            in_quote = !in_quote;
+        } else {
+            buffer.push(ch);
+        }
+    }
+    flush(&mut buffer, in_quote, &mut out);
+    out
+}
+
+fn normalize_labels_segment(seg: &str) -> String {
+    const REPLACEMENTS: &[(&str, &str)] = &[
+        ("người nam sinh", "thanh niên"),
+        ("học sinh nam", "thanh niên"),
+        ("người nữ sinh", "cô gái"),
+        ("học sinh nữ", "cô gái"),
+        ("nam sinh", "thanh niên"),
+        ("nữ sinh", "cô gái"),
+        ("nam tử", "thanh niên"),
+        ("nữ tử", "cô gái"),
+    ];
+
+    let mut current = seg.to_string();
+    for (label, target) in REPLACEMENTS {
+        let pattern = format!(r"(?i)\b{}\b", regex::escape(label));
+        let Ok(re) = Regex::new(&pattern) else { continue };
+        if !re.is_match(&current) {
+            continue;
+        }
+        let source = current.clone();
+        current = re.replace_all(&source, |caps: &regex::Captures| {
+            let matched = caps.get(0).unwrap().as_str();
+            let start = caps.get(0).unwrap().start();
+            let at_start = source[..start]
+                .chars()
+                .next_back()
+                .map_or(true, |c| matches!(c, '.' | '!' | '?' | '\n' | ':' | ';' | '-' | '–' | '—'));
+            let is_capitalized = matched.chars().next().is_some_and(|c| c.is_uppercase());
+            if at_start || is_capitalized {
+                let mut chars = target.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => target.to_string(),
+                }
+            } else {
+                target.to_string()
+            }
+        }).into_owned();
+    }
+    current
 }
 
 /// Câu đệm vô nghĩa: chỉ có chủ thể rỗng ("mọi thứ", "tình hình"…) + sắc thái mơ hồ
@@ -1004,6 +1080,7 @@ fn sanitize_preserving_quotes(text: &str, source_quotes: &[String]) -> String {
     result = result.replace("Người này", "người đó");
     result = result.replace("người người đó", "người đó").replace("Người người đó", "Người đó");
     result = result.replace("hỏa hoả", "hỏa diễm");
+    result = normalize_character_labels(&result);
 
     // Lớp 6: Xóa bỏ các ngoặc kép vô nghĩa (chỉ chứa !!, ?!, ..., thán từ âm thanh cụt)
     result = strip_garbage_quotes(&result, source_quotes);
@@ -2829,5 +2906,36 @@ mod tests {
         let valid_script = "Main quay đầu hô lớn: \"Đi thôi!\"";
         let issues = validate_frame_script(valid_script, &ev);
         assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
+    fn test_normalize_character_labels() {
+        let input = "Nam sinh tóc cam hoảng hốt chỉ lên trời, hét lớn: \"Là khô lâu! Trong mây toàn là khô lâu!\"";
+        let out = normalize_character_labels(input);
+        assert_eq!(
+            out,
+            "Thanh niên tóc cam hoảng hốt chỉ lên trời, hét lớn: \"Là khô lâu! Trong mây toàn là khô lâu!\""
+        );
+
+        let input2 = "Một nam sinh bước tới cùng người nam sinh kia. Nữ sinh áo trắng vẫy tay.";
+        let out2 = normalize_character_labels(input2);
+        assert_eq!(
+            out2,
+            "Một thanh niên bước tới cùng thanh niên kia. Cô gái áo trắng vẫy tay."
+        );
+
+        let input3 = "Nam tử khẽ đáp: \"Tôi là nam sinh lớp mười hai.\"";
+        let out3 = normalize_character_labels(input3);
+        assert_eq!(
+            out3,
+            "Thanh niên khẽ đáp: \"Tôi là nam sinh lớp mười hai.\""
+        );
+
+        let input4 = "Người nữ sinh và học sinh nam cùng lùi lại.";
+        let out4 = normalize_character_labels(input4);
+        assert_eq!(
+            out4,
+            "Cô gái và thanh niên cùng lùi lại."
+        );
     }
 }

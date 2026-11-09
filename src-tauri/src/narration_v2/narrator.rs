@@ -81,12 +81,13 @@ impl BatchNarrator {
         session_id: &str,
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
         correlation_id: Option<&str>,
+        feedback: Option<&str>,
     ) -> Result<(HashMap<usize, String>, String)> {
         if frames.is_empty() {
             return Ok((HashMap::new(), String::new()));
         }
 
-        let messages = self.build_messages(frames, pack, arc_guidance, previous_events);
+        let messages = self.build_messages_with_feedback(frames, pack, arc_guidance, previous_events, feedback);
         let dynamic_max_tokens = (frames.len() * 1000).max(5000).min(16000) as u32;
 
         let (raw, tier) = chat_complete_tiered_with_validator(
@@ -120,6 +121,7 @@ impl BatchNarrator {
         Ok((scripts, tier))
     }
 
+    #[allow(dead_code)]
     fn build_messages(
         &self,
         frames: &[FrameEvidence],
@@ -127,11 +129,29 @@ impl BatchNarrator {
         arc_guidance: &[String],
         previous_events: &[String],
     ) -> Vec<ChatMessage> {
+        self.build_messages_with_feedback(frames, pack, arc_guidance, previous_events, None)
+    }
+
+    fn build_messages_with_feedback(
+        &self,
+        frames: &[FrameEvidence],
+        pack: &ContextPack,
+        arc_guidance: &[String],
+        previous_events: &[String],
+        feedback: Option<&str>,
+    ) -> Vec<ChatMessage> {
         let system = format!("HỢP ĐỒNG ĐẦU RA: chỉ trả JSON object hợp lệ gồm scripts của BATCH HIỆN TẠI, mỗi ID đúng một lần. Không viết script cho frame trong Story Art, recent hoặc ví dụ.\n{}\n{}", NARRATOR_SYSTEM_PROMPT.replace("{max_chars}", &pack.max_script_chars.to_string()), NARRATOR_POLICY);
 
         let expected_ids = frames.iter().map(|f| f.frame_index).collect::<Vec<_>>();
         let manifest = format!("BATCH HIỆN TẠI: cần đúng {} script, frame_index theo thứ tự {:?}. Chỉ các frame này được viết. Mọi F/FRAME/ID trong bộ nhớ và recent bên dưới là tham chiếu, không phải danh sách cần trả.\n", frames.len(), expected_ids);
         let mut user_text = manifest.clone();
+        if let Some(fb) = feedback {
+            if !fb.trim().is_empty() {
+                user_text.push_str(&format!(
+                    "\n=== PHẢN HỒI LỖI LẦN TRƯỚC (BẮT BUỘC KHẮC PHỤC TRONG LẦN NÀY) ===\n{fb}\n\n"
+                ));
+            }
+        }
         user_text.push_str(&format!("=== STORY ART ĐANG HOẠT ĐỘNG ===\n{}\n", pack.live_memory));
         user_text.push_str("Chỉ Analyst sinh memory_updates. Narrator chỉ sinh scripts; candidate chưa xác nhận không được kể thành fact. Dùng tên/thuật ngữ confirmed nhất quán; giữ nguyên từng lần xuất hiện OCR.\n");
         user_text.push_str("Recent và rolling lời kể chỉ giúp nối nhịp văn, không xác nhận tri thức mới. Khi mâu thuẫn, ưu tiên facts người dùng và evidence hiện tại; không biến lỗi trong câu kể cũ thành canon.\n");
@@ -228,90 +248,147 @@ impl BatchNarrator {
     }
 }
 
+pub(super) fn validate_script_contract(
+    frames: &[FrameEvidence],
+    scripts: &HashMap<usize, String>,
+) -> Result<()> {
+    let batch_len = frames.len();
+    if scripts.len() != batch_len || frames.iter().any(|f| !scripts.contains_key(&f.frame_index)) {
+        return Err(anyhow!("Thiếu hoặc sai frame_index: cần {} frame theo đúng ID đầu vào", batch_len));
+    }
+    anyhow::ensure!(
+        frames.iter().all(|f| !super::gate::sanitize_with_evidence(&scripts[&f.frame_index], f).trim().is_empty()),
+        "Trả text rỗng hoặc không hợp lệ sau sanitizer"
+    );
+    for (pos, frame) in frames.iter().enumerate() {
+        let text = &scripts[&frame.frame_index];
+        let prev = pos.checked_sub(1).and_then(|i| frames.get(i));
+        anyhow::ensure!(
+            super::gate::validate_ocr_sequence_with_prev(text, frame, prev),
+            "Thiếu, lặp hoặc đảo thứ tự OCR bắt buộc ở frame {}",
+            frame.frame_index
+        );
+        validate_narration_placement(frame, text)?;
+        validate_narration_repetition(frame, text)?;
+        let prose = super::gate::prose_without_evidenced_ocr(text, frame).to_lowercase();
+        anyhow::ensure!(
+            !["cận cảnh", "góc máy", "góc nhìn tập trung", "khung hình cho thấy"]
+                .iter()
+                .any(|phrase| prose.contains(phrase)),
+            "Dùng mô tả góc máy thay lời kể ở frame {}",
+            frame.frame_index
+        );
+        validate_character_labels(frame, text)?;
+        for item in frame.ocr_typed.iter().filter(|o| o.kind == "sound_effect") {
+            let sfx_text = item.preferred_text().trim();
+            if sfx_text.is_empty() {
+                continue;
+            }
+            let pattern = format!(
+                r#"(?i)(?:nói|lên tiếng|hỏi|đáp|thốt lên)\s*:?\s*["“]{}["”]"#,
+                regex::escape(sfx_text)
+            );
+            anyhow::ensure!(
+                !regex::Regex::new(&pattern)?.is_match(text),
+                "Gán âm thanh thành lời nói ở frame {}",
+                frame.frame_index
+            );
+
+            let sfx_norm = super::types::normalize_ellipsis(sfx_text).to_lowercase();
+            let sfx_alpha: String = sfx_norm.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+            let sfx_alpha = sfx_alpha.trim();
+            if !sfx_alpha.is_empty() {
+                for cap in super::gate::quote_re().find_iter(text) {
+                    let quote_content = cap.as_str().trim_matches('"').trim_matches('“').trim_matches('”').trim();
+                    let q_alpha: String = quote_content.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+                    let q_alpha = q_alpha.trim().to_lowercase();
+                    if q_alpha == sfx_alpha
+                        || (q_alpha.len() <= 20
+                            && q_alpha.split_whitespace().all(|w| sfx_alpha.split_whitespace().any(|sw| sw == w)))
+                    {
+                        anyhow::bail!(
+                            "Trích dẫn nguyên văn SFX \"{}\" trong ngoặc kép ở frame {}; SFX chỉ dùng để miêu tả hành động trong câu kể, tuyệt đối CẤM trích thành quote đọc",
+                            quote_content,
+                            frame.frame_index
+                        );
+                    }
+                }
+            }
+        }
+        validate_evidence_claims(frame, text)?;
+    }
+    Ok(())
+}
+
 fn validate_writer_scripts(raw: &str, frames: &[FrameEvidence]) -> Result<()> {
-    let batch_len=frames.len();
-                let data=parse_json_object(raw).ok_or_else(||anyhow!("Writer không trả JSON"))?;
-                anyhow::ensure!(data.get("memory_updates").is_none(), "Narrator không được sinh memory_updates; chỉ Analyst quản lý Story Art");
-                let items=data.get("scripts").and_then(|v|v.as_array()).or_else(||data.as_array()).ok_or_else(||anyhow!("Writer thiếu scripts"))?;
-                let expected_ids=frames.iter().map(|f|f.frame_index).collect::<Vec<_>>();
-                let received_ids=items.iter().map(extract_fid).collect::<Vec<_>>();
-                anyhow::ensure!(items.len()==batch_len,"Writer trả thừa/thiếu script: cần {} với ID {:?}; nhận {} với ID {:?}",batch_len,expected_ids,items.len(),received_ids);
-                anyhow::ensure!(received_ids.iter().copied().collect::<std::collections::HashSet<_>>().len()==batch_len,"Writer trùng ID: cần {:?}; nhận {:?}",expected_ids,received_ids);
-                let scripts = parse_scripts(raw);
-                if scripts.is_empty() {
-                    return Err(anyhow!("Narrator trả về JSON rỗng hoặc không parse được"));
-                }
-                if scripts.len() != batch_len || frames.iter().any(|f| !scripts.contains_key(&f.frame_index)) {
-                    return Err(anyhow!("Narrator thiếu hoặc sai frame_index: cần {} frame theo đúng ID đầu vào", batch_len));
-                }
-                anyhow::ensure!(frames.iter().all(|f|!super::gate::sanitize_with_evidence(&scripts[&f.frame_index], f).is_empty()),"Writer trả text không hợp lệ sau sanitizer");
-                for (pos, frame) in frames.iter().enumerate() {
-                    let text=&scripts[&frame.frame_index];
-                    let prev = pos.checked_sub(1).and_then(|i| frames.get(i));
-                    anyhow::ensure!(super::gate::validate_ocr_sequence_with_prev(text, frame, prev),
-                        "Writer thiếu, lặp hoặc đảo thứ tự OCR bắt buộc ở frame {}", frame.frame_index);
-                    validate_narration_placement(frame, text)?;
-                    validate_narration_repetition(frame, text)?;
-                    let prose = super::gate::prose_without_evidenced_ocr(text, frame).to_lowercase();
-                    anyhow::ensure!(!["cận cảnh", "góc máy", "góc nhìn tập trung", "khung hình cho thấy"].iter().any(|phrase| prose.contains(phrase)), "Writer dùng mô tả góc máy thay lời kể ở frame {}", frame.frame_index);
-                    validate_character_labels(frame, text)?;
-                    for item in frame.ocr_typed.iter().filter(|o| o.kind == "sound_effect") {
-                        let sfx_text = item.preferred_text().trim();
-                        if sfx_text.is_empty() {
-                            continue;
-                        }
-                        let pattern = format!(r#"(?i)(?:nói|lên tiếng|hỏi|đáp|thốt lên)\s*:?\s*["“]{}["”]"#, regex::escape(sfx_text));
-                        anyhow::ensure!(!regex::Regex::new(&pattern)?.is_match(text), "Writer gán âm thanh thành lời nói ở frame {}", frame.frame_index);
+    let batch_len = frames.len();
+    let data = parse_json_object(raw).ok_or_else(|| anyhow!("Writer không trả JSON"))?;
+    anyhow::ensure!(
+        data.get("memory_updates").is_none(),
+        "Narrator không được sinh memory_updates; chỉ Analyst quản lý Story Art"
+    );
+    let items = data
+        .get("scripts")
+        .and_then(|v| v.as_array())
+        .or_else(|| data.as_array())
+        .ok_or_else(|| anyhow!("Writer thiếu scripts"))?;
+    let expected_ids = frames.iter().map(|f| f.frame_index).collect::<Vec<_>>();
+    let received_ids = items.iter().map(extract_fid).collect::<Vec<_>>();
+    anyhow::ensure!(
+        items.len() == batch_len,
+        "Writer trả thừa/thiếu script: cần {} với ID {:?}; nhận {} với ID {:?}",
+        batch_len,
+        expected_ids,
+        items.len(),
+        received_ids
+    );
+    anyhow::ensure!(
+        received_ids.iter().copied().collect::<std::collections::HashSet<_>>().len() == batch_len,
+        "Writer trùng ID: cần {:?}; nhận {:?}",
+        expected_ids,
+        received_ids
+    );
+    let scripts = parse_scripts(raw);
+    if scripts.is_empty() {
+        return Err(anyhow!("Narrator trả về JSON rỗng hoặc không parse được"));
+    }
 
-                        let sfx_norm = super::types::normalize_ellipsis(sfx_text).to_lowercase();
-                        let sfx_alpha: String = sfx_norm.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
-                        let sfx_alpha = sfx_alpha.trim();
-                        if !sfx_alpha.is_empty() {
-                            for cap in super::gate::quote_re().find_iter(text) {
-                                let quote_content = cap.as_str().trim_matches('"').trim_matches('“').trim_matches('”').trim();
-                                let q_alpha: String = quote_content.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
-                                let q_alpha = q_alpha.trim().to_lowercase();
-                                if q_alpha == sfx_alpha || (q_alpha.len() <= 20 && q_alpha.split_whitespace().all(|w| sfx_alpha.split_whitespace().any(|sw| sw == w))) {
-                                    anyhow::bail!(
-                                        "Writer trích dẫn nguyên văn SFX \"{}\" trong ngoặc kép ở frame {}; SFX chỉ dùng để miêu tả hành động trong câu kể, tuyệt đối CẤM trích thành quote đọc",
-                                        quote_content,
-                                        frame.frame_index
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    validate_evidence_claims(frame, text)?;
-                }
-                // Mẫu mở lặp là lỗi văn phong rõ ràng → trả feedback để Writer viết lại,
-                // thay vì chỉ log cảnh báo như gate.
-                let template_frames = frames.iter().filter(|f| {
-                    scripts.get(&f.frame_index).is_some_and(|text| super::gate::has_template_opening(text))
-                }).count();
-                anyhow::ensure!(template_frames < 3, "Writer lặp mẫu mở \"Nhìn/Thấy + chủ thể, + đại từ\" ở {template_frames} frame trong batch; đổi sang hành động cụ thể khác nhau");
+    validate_script_contract(frames, &scripts)?;
 
-                // Chặn lặp cùng từ mở đầu ở 3 frame liên tiếp (ví dụ 3 lần "Lâm Mặc Ngữ...")
-                let mut consecutive_openings = 1usize;
-                let mut last_two_words = String::new();
-                for (pos, f) in frames.iter().enumerate() {
-                    if let Some(text) = scripts.get(&f.frame_index) {
-                        let words: Vec<&str> = text.split_whitespace().take(2).collect();
-                        let cur_two = words.join(" ").to_lowercase();
-                        if pos > 0 && f.scene_transition != "scene_break" && !cur_two.is_empty() && cur_two == last_two_words {
-                            consecutive_openings += 1;
-                            anyhow::ensure!(
-                                consecutive_openings < 3,
-                                "Writer lặp từ mở đầu \"{}\" ở 3 frame liên tiếp; hãy đổi sang đại từ (hắn/nàng/cậu ta) hoặc đi thẳng vào hành động",
-                                words.join(" ")
-                            );
-                        } else {
-                            consecutive_openings = 1;
-                        }
-                        last_two_words = cur_two;
-                    }
-                }
+    let template_frames = frames
+        .iter()
+        .filter(|f| {
+            scripts
+                .get(&f.frame_index)
+                .is_some_and(|text| super::gate::has_template_opening(text))
+        })
+        .count();
+    anyhow::ensure!(
+        template_frames < 3,
+        "Writer lặp mẫu mở \"Nhìn/Thấy + chủ thể, + đại từ\" ở {template_frames} frame trong batch; đổi sang hành động cụ thể khác nhau"
+    );
 
-                Ok(())
+    let mut consecutive_openings = 1usize;
+    let mut last_two_words = String::new();
+    for (pos, f) in frames.iter().enumerate() {
+        if let Some(text) = scripts.get(&f.frame_index) {
+            let words: Vec<&str> = text.split_whitespace().take(2).collect();
+            let cur_two = words.join(" ").to_lowercase();
+            if pos > 0 && f.scene_transition != "scene_break" && !cur_two.is_empty() && cur_two == last_two_words {
+                consecutive_openings += 1;
+                anyhow::ensure!(
+                    consecutive_openings < 3,
+                    "Writer lặp từ mở đầu \"{}\" ở 3 frame liên tiếp; hãy đổi sang đại từ (hắn/nàng/cậu ta) hoặc đi thẳng vào hành động",
+                    words.join(" ")
+                );
+            } else {
+                consecutive_openings = 1;
+            }
+            last_two_words = cur_two;
+        }
+    }
+
+    Ok(())
 }
 
 fn validate_narration_repetition(frame: &FrameEvidence, text: &str) -> Result<()> {
@@ -814,18 +891,50 @@ pub fn parse_scripts(raw: &str) -> HashMap<usize, String> {
     scripts
 }
 
-/// Fallback khi Narrator fail hoàn toàn: trích thoại trần + sự kiện, không nhả tag hệ thống.
-pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
-    frames
-        .iter()
-        .map(|ev| {
-            let mut last_speaker: Option<String> = None;
-            let quotes: Vec<String> = ev
-                .must_include_lines()
-                .iter()
-                .filter(|m| !m.text.is_empty() && !has_foreign_script(&m.text))
-                .map(|m| {
-                    let speaker = display_speaker_label(&m.speaker);
+/// Dựng lại lời kể từ evidence bảo toàn đồng thời hộp dẫn truyện, thoại, suy nghĩ theo đúng thứ tự OCR.
+/// Nếu script hiện có đã có câu thoại tự nhiên, ưu tiên giữ câu đó để tránh giật cục.
+pub(super) fn build_evidence_fallback(ev: &FrameEvidence, existing_script: Option<&str>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut last_speaker: Option<String> = None;
+    let mut used_sentences: Vec<usize> = Vec::new();
+
+    let existing_sentences: Vec<&str> = existing_script
+        .map(|s| s.split_terminator(['.', '!', '?']).map(str::trim).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+
+    for (index, item) in ev.ocr_typed.iter().enumerate() {
+        let text = item.preferred_text().trim();
+        if text.is_empty() || has_foreign_script(text) {
+            continue;
+        }
+        match item.kind.as_str() {
+            "narration" => {
+                let norm = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !norm.is_empty() && !parts.iter().any(|p| p.contains(&norm)) {
+                    parts.push(norm);
+                }
+            }
+            "dialogue" | "inner_thought" => {
+                let quote_text = super::types::canonical_ocr_quote(text);
+                if quote_text.is_empty() || super::types::is_pure_interjection_or_punctuation(&quote_text) {
+                    continue;
+                }
+                // Nếu existing_script đã có câu chứa đúng quote này, ưu tiên giữ nguyên câu thoại đó
+                let matched_existing = existing_sentences.iter().enumerate().find(|(idx, sentence)| {
+                    !used_sentences.contains(idx)
+                        && (sentence.contains(&format!("\"{quote_text}\""))
+                            || sentence.contains(&format!("“{quote_text}”"))
+                            || (sentence.contains(&quote_text) && (sentence.contains('"') || sentence.contains('“'))))
+                });
+
+                if let Some((idx, existing)) = matched_existing {
+                    used_sentences.push(idx);
+                    let cleaned = existing.trim().trim_end_matches(['.', '!', '?', '。']).to_string();
+                    parts.push(cleaned);
+                } else {
+                    let note = ev.speaker_meta.iter().find(|n| n.index == index);
+                    let raw_speaker = note.map(|n| n.name.as_str()).unwrap_or(&item.speaker_id);
+                    let speaker = display_speaker_label(raw_speaker);
                     let known = !matches!(speaker, "chưa rõ" | "kẻ đó");
                     let is_generic = super::speaker_lock::is_generic_handle(speaker);
                     let is_same_speaker = last_speaker.as_deref() == Some(speaker);
@@ -835,28 +944,53 @@ pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
                         last_speaker = None;
                     }
                     let show_speaker = known && (!is_same_speaker || !is_generic);
-                    match m.kind.as_str() {
-                        "dialogue" if show_speaker => format!("{speaker} nói: \"{}\"", m.text),
-                        "inner_thought" if show_speaker => format!("{speaker} thầm nghĩ: \"{}\"", m.text),
-                        "narration" | "system" => format!("\"{}\"", m.text),
-                        _ => format!("\"{}\"", m.text),
-                    }
-                })
-                .collect();
+                    let line = match item.kind.as_str() {
+                        "dialogue" if show_speaker => format!("{speaker} nói: \"{quote_text}\""),
+                        "inner_thought" if show_speaker => format!("{speaker} thầm nghĩ: \"{quote_text}\""),
+                        _ => format!("\"{quote_text}\""),
+                    };
+                    parts.push(line);
+                }
+            }
+            "system" => {
+                let quote_text = super::types::canonical_ocr_quote(text);
+                if !quote_text.is_empty() {
+                    parts.push(format!("\"{quote_text}\""));
+                }
+            }
+            _ => {}
+        }
+    }
 
-            let visual = scrub_foreign_script(ev.visual_event.trim());
-            // Không bịa lời đệm khi frame chỉ có OCR hoặc không có chứng cứ.
+    if parts.is_empty() {
+        return scrub_foreign_script(ev.visual_event.trim());
+    }
 
-            let text = if quotes.is_empty() {
-                visual
-            } else if !visual.is_empty() {
-                format!("{}. {}", visual.trim_end_matches(['.', '!', '?', '。']), quotes.join(" "))
+    let has_prose = parts.iter().any(|p| !p.starts_with('"') && !p.starts_with('“'));
+    let visual = scrub_foreign_script(ev.visual_event.trim());
+    if !has_prose && !visual.is_empty() {
+        parts.insert(0, visual);
+    }
+
+    parts
+        .into_iter()
+        .map(|p| {
+            let trimmed = p.trim();
+            if trimmed.ends_with('"') || trimmed.ends_with('”') || trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?') || trimmed.ends_with('…') || trimmed.ends_with('。') {
+                trimmed.to_string()
             } else {
-                quotes.join(" ")
-            };
-
-            (ev.frame_index, text)
+                format!("{trimmed}.")
+            }
         })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Fallback khi Narrator fail hoàn toàn: trích thoại trần + sự kiện, không nhả tag hệ thống.
+pub fn fallback_scripts(frames: &[FrameEvidence]) -> HashMap<usize, String> {
+    frames
+        .iter()
+        .map(|ev| (ev.frame_index, build_evidence_fallback(ev, None)))
         .collect()
 }
 

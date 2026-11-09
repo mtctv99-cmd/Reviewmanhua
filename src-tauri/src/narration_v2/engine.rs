@@ -527,8 +527,9 @@ impl TwoCallNarrationEngine {
         let batches = &chunks;
         let consumer_vision_state = shared_vision_state.clone();
         let consumer = async move {
-            let mut state = RollingState::from_seeds(seed_recent_narrations);
-            state.summary = saved_summary;
+            let mut committed_state = RollingState::from_seeds(seed_recent_narrations);
+            committed_state.summary = saved_summary;
+            let mut working_state = committed_state.clone();
             let mut results = Vec::with_capacity(frames.len());
             let mut previous_events = Vec::new();
             let mut pending = BTreeMap::new();
@@ -567,7 +568,7 @@ impl TwoCallNarrationEngine {
                         &cfg.api_key,
                         &cfg.model,
                     );
-                    let mut moved_state = std::mem::take(&mut state);
+                    let mut moved_state = std::mem::take(&mut committed_state);
                     let flushed = self.flush_group(
                         $buffer,
                         last_flushed_evidence.as_ref(),
@@ -590,7 +591,7 @@ impl TwoCallNarrationEngine {
                         on_fallback,
                         &consumer_vision_state,
                     ).await;
-                    state = moved_state;
+                    committed_state = moved_state;
                     if flushed.is_ok() {
                         last_flushed_evidence = results.last().map(FrameEvidence::from);
                         // Phần đã commit không cần áp lại lên prompt Writer batch kế.
@@ -611,9 +612,10 @@ impl TwoCallNarrationEngine {
                     flush_pending!(true, &mut to_persist)?;
                     previous_events.clear();
                     let gap: Vec<_> = self.source_narrations.iter().filter(|(i,_)| *i > last_written_frame && *i < batch[0].index).map(|(_,text)| text.clone()).collect();
-                    for text in &gap { state.push_narration(text.clone()); }
-                    state.compact_summary(&gap);
-                    consumer_vision_state.lock().unwrap().update_written_context(&state);
+                    for text in &gap { committed_state.push_narration(text.clone()); }
+                    committed_state.compact_summary(&gap);
+                    working_state = committed_state.sync_working(&to_persist);
+                    consumer_vision_state.lock().unwrap().update_written_context(&working_state);
                 }
                 if is_cancelled(cancel_check) {
                     let _ = flush_pending!(false, &mut to_persist);
@@ -666,7 +668,7 @@ impl TwoCallNarrationEngine {
                                 chapter_index,
                                 ctx,
                                 &previous_events,
-                                &mut state,
+                                &mut working_state,
                                 &writer_pending,
                                 on_step,
                                 on_fallback,
@@ -716,7 +718,7 @@ impl TwoCallNarrationEngine {
                                 vision.push_narration(r.narration_text.clone());
                             }
                             // Summary cũng phải bám batch, không đợi cửa sổ QC.
-                            vision.summary = state.summary.clone();
+                            vision.summary = working_state.summary.clone();
                         }
                         // Batch vừa viết chưa chắc đã commit (chờ cửa sổ QC): Writer
                         // batch kế vẫn phải thấy fact/entity của nó.
@@ -736,6 +738,8 @@ impl TwoCallNarrationEngine {
                             let mut window: Vec<FrameResult> =
                                 to_persist.drain(..super::qc::QC_EVERY_FRAMES).collect();
                             flush_pending!(true, &mut window)?;
+                            working_state = committed_state.sync_working(&to_persist);
+                            consumer_vision_state.lock().unwrap().update_written_context(&working_state);
                         }
                     }
                     Err(e) => {
@@ -752,6 +756,8 @@ impl TwoCallNarrationEngine {
             }
             // Phần dư cuối run (<10 frame) cũng phải qua QC trước khi cho đi TTS.
             flush_pending!(true, &mut to_persist)?;
+            working_state = committed_state.sync_working(&to_persist);
+            consumer_vision_state.lock().unwrap().update_written_context(&working_state);
             Ok(results)
         };
         // Dropping the receiver on stop/cancel also cancels outstanding Vision futures.
@@ -893,16 +899,58 @@ impl TwoCallNarrationEngine {
             cb(if combined_scripts.is_empty() { "narrator" } else { "single" }, first_fid, last_fid);
         }
 
-        // ── 1-CALL: dùng script đã sinh cùng evidence; nếu model không trả script thì
-        // fallback Writer để không mất frame (provider cũ/chưa theo prompt gộp).
+        let mut pre_gate_warnings = Vec::new();
+
+        // ── 1-CALL: dùng script đã sinh cùng evidence; nếu model không trả script hoặc
+        // vi phạm hợp đồng (bịa số/thời gian, góc máy...) thì fallback Writer riêng kèm feedback.
         let (scripts, writer_tier) = if !combined_scripts.is_empty() {
-            // Provenance: script đến từ tier Vision đã trả lời call gộp.
-            (combined_scripts.into_iter().collect::<HashMap<usize, String>>(), analyst_out.source_tier.clone())
+            let combined_map: HashMap<usize, String> = combined_scripts.into_iter().collect();
+            let normalized_combined: HashMap<usize, String> = combined_map
+                .into_iter()
+                .map(|(i, text)| (i, super::narrator::replace_aliases_everywhere(&text, &pack.name_aliases)))
+                .collect();
+            match super::narrator::validate_script_contract(&facts, &normalized_combined) {
+                Ok(()) => (normalized_combined, analyst_out.source_tier.clone()),
+                Err(err) => {
+                    let err_msg = err.to_string();
+                    warn!(
+                        "v2.combined_contract_failed correlation_id={} err={}; chuyển sang Writer fallback",
+                        correlation_id, err_msg
+                    );
+                    pre_gate_warnings.push(format!("Script gộp vi phạm hợp đồng ({err_msg}), chuyển sang Writer"));
+                    self.call_with_retry("narrator", first_fid_i32, || {
+                        narrator.write_batch(
+                            analyst_targets,
+                            Some(tracker_ref),
+                            &facts,
+                            &pack,
+                            &arc_guidance,
+                            previous_events,
+                            writer_session_id,
+                            on_fallback,
+                            Some(correlation_id),
+                            Some(&err_msg),
+                        )
+                    })
+                    .await?
+                }
+            }
         } else {
             self.call_with_retry("narrator", first_fid_i32, || {
-                narrator.write_batch(analyst_targets, Some(tracker_ref), &facts, &pack,
-                    &arc_guidance, previous_events, writer_session_id, on_fallback, Some(correlation_id))
-            }).await?
+                narrator.write_batch(
+                    analyst_targets,
+                    Some(tracker_ref),
+                    &facts,
+                    &pack,
+                    &arc_guidance,
+                    previous_events,
+                    writer_session_id,
+                    on_fallback,
+                    Some(correlation_id),
+                    None,
+                )
+            })
+            .await?
         };
         anyhow::ensure!(!scripts.is_empty(), "Call gộp/Writer không trả lời dẫn; dừng để giữ chất lượng");
 
@@ -910,6 +958,7 @@ impl TwoCallNarrationEngine {
         let prev_script = state.narrations.last().cloned().unwrap_or_default();
         let (mut final_scripts, mut warnings) =
             apply_gate(&scripts, &facts, &prev_script, max_script_chars);
+        warnings.extend(pre_gate_warnings);
         // Fallback deterministic (0 AI calls): chỉ dùng chứng cứ Analyst thực có.
         // Nếu cả fallback vẫn rỗng thì giữ nguyên NarrationRunStopped.
         for ev in &facts {
@@ -963,9 +1012,9 @@ impl TwoCallNarrationEngine {
 
         // Hộp dẫn truyện của tác giả là nội dung chính, kể cả khi frame có hình.
         // Model hay thay narration bằng "hình ảnh minh họa..." và bỏ dòng thứ hai;
-        // khi coverage thấp, dùng nguyên bản dịch narration thay vì giữ câu chung.
+        // khi coverage thấp, dựng lại bảo toàn đồng thời hộp dẫn và thoại/suy nghĩ.
         for ev in &facts {
-            let Some(source) = super::narrator::author_narration_source(ev) else { continue };
+            let Some(_) = super::narrator::author_narration_source(ev) else { continue };
             let script = final_scripts.get(&ev.frame_index).cloned().unwrap_or_default();
             if super::narrator::author_narration_covered(ev, &script) {
                 continue;
@@ -974,14 +1023,15 @@ impl TwoCallNarrationEngine {
                 "v2.narration_ocr_fallback correlation_id={} frame={}",
                 correlation_id, ev.frame_index
             );
-            warnings.push(format!("frame {}: dùng lời dẫn gốc từ hộp truyện", ev.frame_index));
-            final_scripts.insert(ev.frame_index, source);
+            warnings.push(format!("frame {}: bảo toàn lời dẫn hộp truyện và thoại từ evidence", ev.frame_index));
+            let unified = super::narrator::build_evidence_fallback(ev, Some(&script));
+            final_scripts.insert(ev.frame_index, unified);
         }
 
         // Panel chỉ có chữ: Writer bỏ sót nội dung thì dùng lời dẫn nguồn, không để
         // câu mô tả chung chung thay mất tên nơi chốn/nhân vật/con số.
         for ev in &facts {
-            let Some(source) = super::narrator::text_only_narration_source(ev) else { continue };
+            let Some(_) = super::narrator::text_only_narration_source(ev) else { continue };
             let script = final_scripts.get(&ev.frame_index).cloned().unwrap_or_default();
             if super::narrator::text_only_narration_covered(ev, &script) {
                 continue;
@@ -991,7 +1041,21 @@ impl TwoCallNarrationEngine {
                 correlation_id, ev.frame_index
             );
             warnings.push(format!("frame {}: panel chỉ có chữ, dùng lời dẫn nguồn", ev.frame_index));
-            final_scripts.insert(ev.frame_index, source);
+            let unified = super::narrator::build_evidence_fallback(ev, Some(&script));
+            final_scripts.insert(ev.frame_index, unified);
+        }
+
+        // ── Kiểm định bảo toàn OCR và quote cuối cùng sau mọi bước thay thế fallback ──
+        for (pos, ev) in facts.iter().enumerate() {
+            let prev = pos.checked_sub(1).and_then(|i| facts.get(i));
+            let script = final_scripts.get(&ev.frame_index).cloned().unwrap_or_default();
+            let ocr_ok = super::gate::validate_ocr_sequence_with_prev(&script, ev, prev);
+            let narration_ok = super::narrator::author_narration_covered(ev, &script);
+            if !ocr_ok || !narration_ok {
+                let unified = super::narrator::build_evidence_fallback(ev, Some(&script));
+                warnings.push(format!("frame {}: khôi phục đầy đủ thoại và lời dẫn từ evidence sau kiểm định cuối", ev.frame_index));
+                final_scripts.insert(ev.frame_index, unified);
+            }
         }
 
         for w in &warnings {
@@ -1482,9 +1546,17 @@ impl TwoCallNarrationEngine {
                 }
             }
         }
-        // Ghi nhóm sau QC (text cuối do Writer/gate tạo, QC đã xác nhận hoặc không chạy).
-        let tail: Vec<String> = pending.iter().map(|r| r.narration_text.clone()).collect();
-        state.replace_tail(&tail);
+        // Cập nhật committed_state tuần tự bằng đúng các frame trong pending sau khi đã hoàn thiện
+        for r in pending.iter() {
+            state.push_narration(r.narration_text.clone());
+            state.push_visual(r.frame_index, &r.visual_event);
+        }
+        let committed_events: Vec<String> = pending
+            .iter()
+            .map(|r| format_frame_event(r.frame_index, &r.narration_text, Some(&FrameEvidence::from(r))))
+            .collect();
+        state.compact_summary(&committed_events);
+
         let tts_ready = tts_ready_flag(self.qc_enabled, qc_ran, qc_passed);
         if !tts_ready {
             for result in pending.iter_mut() {
@@ -1961,17 +2033,19 @@ impl RollingState {
         self.narrations.drain(..keep_from);
     }
 
-    /// QC sửa text của cửa sổ vừa xong → thay đúng đuôi lịch sử để batch sau thấy bản đã sửa.
-    fn replace_tail(&mut self, texts: &[String]) {
-        if texts.is_empty() {
-            return;
+    /// Đồng bộ trạng thái working_state từ committed_state và các frame pending đang chờ commit
+    fn sync_working(&self, pending_results: &[FrameResult]) -> Self {
+        let mut working = self.clone();
+        for r in pending_results {
+            working.push_narration(r.narration_text.clone());
+            working.push_visual(r.frame_index, &r.visual_event);
         }
-        if self.narrations.len() >= texts.len() {
-            let start = self.narrations.len() - texts.len();
-            self.narrations[start..].clone_from_slice(texts);
-        } else {
-            self.narrations = texts.to_vec();
-        }
+        let pending_events: Vec<String> = pending_results
+            .iter()
+            .map(|r| format_frame_event(r.frame_index, &r.narration_text, Some(&FrameEvidence::from(r))))
+            .collect();
+        working.compact_summary(&pending_events);
+        working
     }
 
     fn push_visual(&mut self, frame_index: usize, visual_event: &str) {
@@ -1997,6 +2071,7 @@ impl RollingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::narration_v2::{gate, narrator};
     use crate::narration_v2::speaker_lock::CastLedger;
     use crate::narration_v2::types::{FrameCharacter, OcrItem, SpeakerNote};
 
@@ -2489,6 +2564,160 @@ mod tests {
             "{:?}",
             snapshot.facts
         );
+    }
+
+    #[test]
+    fn test_author_narration_fallback_preserves_dialogue_and_thought() {
+        let ev = FrameEvidence {
+            frame_index: 0,
+            visual_event: "Chiến binh đi trong đêm".into(),
+            ocr_typed: vec![
+                OcrItem {
+                    text: "Người chiến binh vượt qua thung lũng hoang vắng.".into(),
+                    translated_vi: "Người chiến binh vượt qua thung lũng hoang vắng.".into(),
+                    kind: "narration".into(),
+                    speaker_id: "".into(),
+                    bbox_2d: None,
+                },
+                OcrItem {
+                    text: "Hãy cứu tôi ngay!".into(),
+                    translated_vi: "Hãy cứu tôi ngay!".into(),
+                    kind: "dialogue".into(),
+                    speaker_id: "Dân làng".into(),
+                    bbox_2d: None,
+                },
+                OcrItem {
+                    text: "Phải thật cẩn thận.".into(),
+                    translated_vi: "Phải thật cẩn thận.".into(),
+                    kind: "inner_thought".into(),
+                    speaker_id: "Chiến binh".into(),
+                    bbox_2d: None,
+                },
+            ],
+            speaker_meta: vec![
+                SpeakerNote { index: 1, name: "Dân làng".into(), status: "confirmed".into(), source: "vision".into(), ..Default::default() },
+                SpeakerNote { index: 2, name: "Chiến binh".into(), status: "confirmed".into(), source: "vision".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+
+        // Kịch bản audit P1-1: script gộp ban đầu chỉ có thoại mà thiếu hộp dẫn
+        let existing_script = "Dân làng kêu lên: \"Hãy cứu tôi ngay!\".";
+        assert!(!narrator::author_narration_covered(&ev, existing_script));
+
+        // Dựng lại bằng build_evidence_fallback: phải đồng thời chứa hộp dẫn VÀ câu thoại VÀ suy nghĩ
+        let unified = narrator::build_evidence_fallback(&ev, Some(existing_script));
+        assert!(unified.contains("Người chiến binh vượt qua thung lũng hoang vắng."));
+        assert!(unified.contains("\"Hãy cứu tôi ngay!\""));
+        assert!(unified.contains("\"Phải thật cẩn thận.\""));
+        assert!(unified.contains("thầm nghĩ") || unified.contains("Chiến binh"));
+
+        // Kiểm tra thứ tự chuỗi OCR bắt buộc không bị phá vỡ
+        assert!(gate::validate_ocr_sequence(&unified, &ev));
+    }
+
+    #[test]
+    fn test_duplicate_dialogue_different_speakers_preserved() {
+        let ev = FrameEvidence {
+            frame_index: 1,
+            visual_event: "Hai người cùng hét lên".into(),
+            ocr_typed: vec![
+                OcrItem {
+                    text: "Cẩn thận!".into(),
+                    translated_vi: "Cẩn thận!".into(),
+                    kind: "dialogue".into(),
+                    speaker_id: "Lâm Mặc Ngữ".into(),
+                    bbox_2d: None,
+                },
+                OcrItem {
+                    text: "Cẩn thận!".into(),
+                    translated_vi: "Cẩn thận!".into(),
+                    kind: "dialogue".into(),
+                    speaker_id: "Ninh Y Y".into(),
+                    bbox_2d: None,
+                },
+            ],
+            speaker_meta: vec![
+                SpeakerNote { index: 0, name: "Lâm Mặc Ngữ".into(), status: "confirmed".into(), source: "vision".into(), ..Default::default() },
+                SpeakerNote { index: 1, name: "Ninh Y Y".into(), status: "confirmed".into(), source: "vision".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+
+        let fallback = narrator::build_evidence_fallback(&ev, None);
+        assert!(gate::validate_ocr_sequence(&fallback, &ev));
+        assert_eq!(fallback.matches("\"Cẩn thận!\"").count(), 2);
+    }
+
+    #[test]
+    fn test_sync_working_state_order_and_checkpoint_isolation() {
+        let mut committed = RollingState::default();
+        // Giả lập commit 10 frame (F0..F9)
+        for i in 0..10 {
+            committed.push_narration(format!("Câu kể frame {i}"));
+            committed.push_visual(i, &format!("Sự kiện {i}"));
+        }
+        committed.compact_summary(&["Tóm tắt F0..F9".into()]);
+
+        // Giả lập 2 frame dở (F10, F11) của batch 4 (batch size 3) chưa commit
+        let pending = vec![
+            FrameResult {
+                frame_index: 10,
+                narration_text: "Câu kể frame 10".into(),
+                visual_event: "Sự kiện 10".into(),
+                ..Default::default()
+            },
+            FrameResult {
+                frame_index: 11,
+                narration_text: "Câu kể frame 11".into(),
+                visual_event: "Sự kiện 11".into(),
+                ..Default::default()
+            },
+        ];
+
+        // Working state bao gồm cả 12 frame tuần tự
+        let working = committed.sync_working(&pending);
+        assert_eq!(working.narrations.len(), 12);
+        for i in 0..12 {
+            assert_eq!(working.narrations[i], format!("Câu kể frame {i}"));
+        }
+
+        // Checkpoint của committed state (F9) tuyệt đối KHÔNG chứa F10, F11
+        assert_eq!(committed.narrations.len(), 10);
+        assert_eq!(committed.narrations.last().unwrap(), "Câu kể frame 9");
+        assert!(!committed.summary.contains("10"));
+        assert!(!committed.summary.contains("11"));
+    }
+
+    #[test]
+    fn test_validate_script_contract_blocks_hallucinations() {
+        let ev = FrameEvidence {
+            frame_index: 0,
+            visual_event: "Một cánh cửa mở ra trong lâu đài".into(),
+            location: "Lâu đài".into(),
+            emotion: "Bình thường".into(),
+            ocr_typed: vec![],
+            ..Default::default()
+        };
+
+        let mut bad_scripts = HashMap::new();
+        // Bịa số 300 năm
+        bad_scripts.insert(0, "Sau 300 năm, hắn trở thành hoàng đế.".into());
+        let res = narrator::validate_script_contract(&[ev.clone()], &bad_scripts);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().to_string().contains("300"));
+
+        // Dùng cụm từ góc máy camera
+        let mut camera_scripts = HashMap::new();
+        camera_scripts.insert(0, "Cận cảnh cánh cửa đang mở ra từ từ.".into());
+        let res_cam = narrator::validate_script_contract(&[ev.clone()], &camera_scripts);
+        assert!(res_cam.is_err());
+        assert!(res_cam.unwrap_err().to_string().contains("góc máy"));
+
+        // Script hợp lệ, bám đúng evidence
+        let mut good_scripts = HashMap::new();
+        good_scripts.insert(0, "Cánh cửa trong lâu đài chậm rãi mở ra.".into());
+        assert!(narrator::validate_script_contract(&[ev], &good_scripts).is_ok());
     }
 
 }

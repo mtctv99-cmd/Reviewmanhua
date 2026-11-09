@@ -172,7 +172,7 @@ impl WatermarkService {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         let payload = serde_json::json!({ "images": input_paths });
-        let mut child = crate::process_util::std_cmd(worker)
+        let mut child = crate::process_util::std_cmd_background(worker)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -223,7 +223,7 @@ impl WatermarkService {
         let worker =
             Self::ocr_worker_path().ok_or_else(|| anyhow::anyhow!("OCR sidecar not found"))?;
         let payload = serde_json::json!({ "operation": "inpaint", "images": images });
-        let mut child = crate::process_util::std_cmd(worker)
+        let mut child = crate::process_util::std_cmd_background(worker)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2305,7 +2305,8 @@ impl WatermarkService {
         let mut done_files = 0usize;
         let chunk_size = (total_files / 4).clamp(4, 16);
         let chunks: Vec<&[(PathBuf, Vec<[u32; 4]>)]> = results.chunks(chunk_size).collect();
-        for group in chunks.chunks(4) {
+        // Chạy tuần tự 1 chunk mỗi lần với worker ưu tiên thấp để không nghẽn CPU
+        for group in chunks.chunks(1) {
             let handles: Vec<_> = group
                 .iter()
                 .map(|chunk| {
@@ -2416,7 +2417,8 @@ impl WatermarkService {
         let ocr_counter = Arc::new(AtomicUsize::new(0));
         let mut ocr_failures: Vec<String> = Vec::new();
         let mut all_ocr: Vec<OcrImageResult> = Vec::with_capacity(total);
-        for group in chunks.chunks(4) {
+        // Chạy tuần tự 1 chunk mỗi lần với worker ưu tiên thấp để không nghẽn CPU
+        for group in chunks.chunks(1) {
             let handles: Vec<_> = group
                 .iter()
                 .map(|chunk| {
@@ -2516,7 +2518,8 @@ impl WatermarkService {
             Arc::new(std::sync::Mutex::new(Vec::with_capacity(total)));
         let clean_counter = Arc::new(AtomicUsize::new(0));
         let mut failures: Vec<String> = Vec::new();
-        for group in chunks.chunks(4) {
+        // Chạy tuần tự 1 chunk mỗi lần với worker ưu tiên thấp để không nghẽn CPU
+        for group in chunks.chunks(1) {
             let handles: Vec<_> = group
                 .iter()
                 .map(|chunk| {

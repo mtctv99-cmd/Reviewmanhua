@@ -5,6 +5,8 @@ use std::sync::Mutex;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
 /// Tạo std::process::Command có cờ ẩn hoàn toàn cửa sổ Console (CMD) trên Windows
 pub fn std_cmd<S: AsRef<OsStr>>(program: S) -> Command {
@@ -15,6 +17,28 @@ pub fn std_cmd<S: AsRef<OsStr>>(program: S) -> Command {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    cmd
+}
+
+/// Tạo std::process::Command chạy ngầm với độ ưu tiên thấp (Below Normal)
+/// và giới hạn số luồng CPU của các thư viện tính toán (ONNX, OpenCV, OpenMP, MKL)
+/// giúp tránh nghẽn CPU (100%), không gây giật lag giao diện người dùng.
+pub fn std_cmd_background<S: AsRef<OsStr>>(program: S) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    cmd.env("OMP_NUM_THREADS", "2")
+        .env("ONNXRUNTIME_NUM_THREADS", "2")
+        .env("OPENBLAS_NUM_THREADS", "2")
+        .env("MKL_NUM_THREADS", "2")
+        .env("VECLIB_MAXIMUM_THREADS", "2")
+        .env("NUMEXPR_NUM_THREADS", "2")
+        .env("OPENCV_FORBID_OPENCL", "1")
+        .env("OPENCV_THREAD_COUNT", "2");
     cmd
 }
 

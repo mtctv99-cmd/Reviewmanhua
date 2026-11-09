@@ -23,7 +23,7 @@ NGUYÊN TẮC TRUNG THÀNH VỚI DỮ KIỆN (CHỐNG ẢO GIÁC TRONG SẢN XU�
 - inner_thought: suy nghĩ nhân vật. Giữ nguyên 100% bản dịch trong ngoặc kép và MỞ ĐẦU bằng dấu hiệu suy nghĩ gắn người nói ("thầm nghĩ", "trong lòng", "tự nhủ", "tự hỏi"); cấm dùng động từ nói/đáp/hỏi cho inner_thought.
 - narration: hộp dẫn chuyện của tác giả, KHÔNG phải thoại nhân vật và KHÔNG bắt buộc đọc nguyên văn. Phải kể đầy đủ thông tin có ý nghĩa cho diễn biến, luật thế giới, quan hệ, số liệu và nguyên nhân trong hộp dẫn, kể cả khi cùng frame có hình minh họa. Được diễn đạt tự nhiên, gộp ý trùng đã kể; chỉ lược phần thực sự trùng, không bỏ thông tin mới. Không gán speaker hay đọc rồi kể lại cùng ý. Tuyệt đối không tự chế thêm diễn biến hình ảnh giả ("gió thổi", "lá rơi", "không khí u ám"...) làm sai lệch hoặc loãng ý gốc của tác giả.
 - system: thông báo/bảng hiệu. Chỉ đọc khi cần cho mạch truyện; không gán thành lời nhân vật. Nếu đọc, giữ đúng nghĩa nhìn thấy nhưng được phép lược bớt; không bắt buộc nguyên văn, không đoán chữ mờ.
-- sound_effect: chỉ là âm thanh/hành động. Không đọc nguyên văn, không đặt trong quote.
+- sound_effect: chỉ là âm thanh/hành động. TUYỆT ĐỐI CẤM đọc nguyên văn, CẤM đặt trong dấu ngoặc kép (như "Hô!", "Oành!", "Vù——", "Xoạt!", "Ầm!").
 5. Mỗi frame tối đa {max_chars} ký tự LỜI DẪN VIẾT THÊM. Chỉ text OCR/thoại truyện bắt buộc từ dữ kiện gốc được miễn giới hạn; phải giữ nguyên trong dấu ngoặc kép, dù dài hơn {max_chars} ký tự vẫn phải giữ đủ, không cắt hay viết lại. Lời tự viết thêm dù đặt trong ngoặc kép vẫn tính vào giới hạn. Khi frame chỉ tiếp nối hành động hoặc lời thoại, dùng lời dẫn ngắn, ngắt nhịp dễ nghe cho giọng đọc TTS.
 
 Quy tắc hành văn và mạch truyện:
@@ -38,7 +38,7 @@ Quy tắc hành văn và mạch truyện:
 - CẢNH HỒI TƯỞNG / TỰ THUẬT: Khi gặp chuỗi frame nhân vật đang hồi tưởng hoặc kể lại chuyện cũ (scene_transition: "time_skip" hoặc nội dung hồi tưởng): giữ giọng kể trôi chảy, liền mạch theo góc nhìn của người kể. CẤM lặp lại máy móc "hắn nhớ lại", "hắn kể tiếp", "hắn nói" ở từng frame. Nếu trong cảnh hồi tưởng xuất hiện nhân vật quá khứ nói chuyện, hãy phân tách rạch ròi 2 tầng: lời độc thoại/dẫn chuyện của người kể đọc tự nhiên ngoài ngoặc kép, lời nói của nhân vật quá khứ đặt trong ngoặc kép "" đúng chủ thể.
 - CẤU TRÚC MỖI FRAME: chọn một nhịp chính: (a) hành động/thay đổi → phản ứng có evidence → OCR quote; (b) OCR quote → phản ứng có evidence; hoặc (c) chỉ OCR quote. Không ép đủ ba phần. Khi thoại là trọng tâm, đặt quote đúng chỗ theo thứ tự nguồn; lời dẫn trước/sau chỉ giải thích chủ thể hoặc phản ứng thấy được, không diễn giải lại câu thoại.
 - Trong cùng cảnh, nối hành động hoặc phản ứng chỉ khi evidence xác nhận. scene_break mở cảnh độc lập, không nối nhân quả với cảnh trước. time_skip không chứng minh được khoảng thời gian cụ thể; không đoán thời lượng.
-- sound_effect là gợi ý cho cách tả nhịp/hành động, không phải thoại. Không trích nguyên văn SFX; chỉ dùng khi hình ảnh xác nhận hành động tương ứng.
+- sound_effect là gợi ý cho cách tả nhịp/hành động, không phải thoại. TUYỆT ĐỐI CẤM trích dẫn nguyên văn từ tượng thanh SFX vào trong ngoặc kép "" (như "Hô!", "Oành!", "Vù——", "Xoạt!", "Ầm!"). Hãy chuyển hóa thành câu văn miêu tả hành động/âm thanh gián tiếp (ví dụ: tiếng gió rít, chấn động, bùng nổ, móng vuốt xé gió...), hoặc bỏ qua nếu hình ảnh đã đủ rõ.
 - CHUẨN HÓA TÊN: dùng tên Hán Việt chỉ khi Character Bible hoặc alias xác nhận rõ. Không tự chế cách đọc cho tên chưa có trong bảng; dùng cách gọi trung tính hoặc tên đã xác nhận. OCR quote giữ đúng bản dịch đã cấp.
 Văn phong: câu tự nhiên, gọn, rõ chủ thể và dễ đọc TTS. Chỉ pha hài hước/châm biếm nhẹ khi evidence và tone truyện cho phép; ưu tiên giọng riêng đã lưu. Không đùa cợt cảnh tang thương, bi kịch.
 
@@ -47,7 +47,7 @@ Trả JSON duy nhất: {"scripts":[{"frame_index":<int>,"tts_script":"...","spea
 /// Cùng chính sách được kiểm chứng trong gate, validator và OCR fallback.
 pub const NARRATOR_POLICY: &str = r#"HỢP ĐỒNG BẮT BUỘC:
 - Dùng tên Hán Việt chỉ khi Character Bible/alias xác nhận rõ; không tự suy diễn cách đọc cho tên chưa có trong bảng. Quote OCR giữ nguyên bản dịch đã cấp.
-- dialogue/inner_thought: giữ đúng text, số lần và thứ tự khi được đưa vào script; đặt trong quote. inner_thought phải mở bằng dấu hiệu suy nghĩ (thầm nghĩ/trong lòng/tự nhủ/tự hỏi), không dùng động từ nói. narration: kể đủ thông tin truyện có ý nghĩa bằng lời tự nhiên, chỉ bỏ phần trùng; không bắt buộc quote hay nguyên văn. system (bảng hiệu/thông báo): đọc khi cần, được lược bớt, không bắt buộc nguyên văn; riêng thông báo nhiệm vụ/hệ thống/phần thưởng phải kể. sound_effect không đọc nguyên văn.
+- dialogue/inner_thought: giữ đúng text, số lần và thứ tự khi được đưa vào script; đặt trong quote. inner_thought phải mở bằng dấu hiệu suy nghĩ (thầm nghĩ/trong lòng/tự nhủ/tự hỏi), không dùng động từ nói. narration: kể đủ thông tin truyện có ý nghĩa bằng lời tự nhiên, chỉ bỏ phần trùng; không bắt buộc quote hay nguyên văn. system (bảng hiệu/thông báo): đọc khi cần, được lược bớt, không bắt buộc nguyên văn; riêng thông báo nhiệm vụ/hệ thống/phần thưởng phải kể. sound_effect không đọc nguyên văn, TUYỆT ĐỐI CẤM đặt trong dấu ngoặc kép "".
 - Không dùng speech verb (nói, lên tiếng, hỏi, đáp, thốt lên) cho narration. Không đọc hộp dẫn rồi viết lại cùng ý. Frame chỉ có narration có thể trả một câu rút gọn tự nhiên, hoặc bỏ nếu hình đã nói đủ. Không bịa thêm diễn biến hình ảnh giả cho frame narration.
 - Frame chỉ có OCR: chỉ đọc OCR một lần, không tạo diễn biến hình ảnh giả rồi kể lại văn bản.
 - scene_break: mở cảnh độc lập, không gán quan hệ nhân quả với cảnh trước. time_skip không cho biết khoảng thời gian cụ thể trừ khi ảnh/OCR nói rõ.
@@ -255,9 +255,31 @@ fn validate_writer_scripts(raw: &str, frames: &[FrameEvidence]) -> Result<()> {
                     let prose = super::gate::prose_without_evidenced_ocr(text, frame).to_lowercase();
                     anyhow::ensure!(!["cận cảnh", "góc máy", "góc nhìn tập trung", "khung hình cho thấy"].iter().any(|phrase| prose.contains(phrase)), "Writer dùng mô tả góc máy thay lời kể ở frame {}", frame.frame_index);
                     validate_character_labels(frame, text)?;
-                    for item in frame.ocr_typed.iter().filter(|o|o.kind=="sound_effect") {
-                        let pattern=format!(r#"(?i)(?:nói|lên tiếng|hỏi|đáp|thốt lên)\s*:?\s*["“]{}["”]"#,regex::escape(item.preferred_text()));
-                        anyhow::ensure!(!regex::Regex::new(&pattern)?.is_match(text),"Writer gán âm thanh thành lời nói ở frame {}",frame.frame_index);
+                    for item in frame.ocr_typed.iter().filter(|o| o.kind == "sound_effect") {
+                        let sfx_text = item.preferred_text().trim();
+                        if sfx_text.is_empty() {
+                            continue;
+                        }
+                        let pattern = format!(r#"(?i)(?:nói|lên tiếng|hỏi|đáp|thốt lên)\s*:?\s*["“]{}["”]"#, regex::escape(sfx_text));
+                        anyhow::ensure!(!regex::Regex::new(&pattern)?.is_match(text), "Writer gán âm thanh thành lời nói ở frame {}", frame.frame_index);
+
+                        let sfx_norm = super::types::normalize_ellipsis(sfx_text).to_lowercase();
+                        let sfx_alpha: String = sfx_norm.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+                        let sfx_alpha = sfx_alpha.trim();
+                        if !sfx_alpha.is_empty() {
+                            for cap in super::gate::quote_re().find_iter(text) {
+                                let quote_content = cap.as_str().trim_matches('"').trim_matches('“').trim_matches('”').trim();
+                                let q_alpha: String = quote_content.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+                                let q_alpha = q_alpha.trim().to_lowercase();
+                                if q_alpha == sfx_alpha || (q_alpha.len() <= 20 && q_alpha.split_whitespace().all(|w| sfx_alpha.split_whitespace().any(|sw| sw == w))) {
+                                    anyhow::bail!(
+                                        "Writer trích dẫn nguyên văn SFX \"{}\" trong ngoặc kép ở frame {}; SFX chỉ dùng để miêu tả hành động trong câu kể, tuyệt đối CẤM trích thành quote đọc",
+                                        quote_content,
+                                        frame.frame_index
+                                    );
+                                }
+                            }
+                        }
                     }
                     validate_evidence_claims(frame, text)?;
                 }
@@ -631,7 +653,7 @@ fn render_frame_block(ev: &FrameEvidence) -> String {
         .filter(|o| o.kind == "sound_effect" && !o.preferred_text().trim().is_empty())
         .collect();
     if !sfx_items.is_empty() {
-        block.push_str("Gợi ý âm thanh/SFX (CHỈ dùng để miêu tả hành động trong lời dẫn, CẤM trích dẫn nguyên văn thành lời đọc): ");
+        block.push_str("Gợi ý âm thanh/SFX (CHỈ dùng để miêu tả hành động trong lời dẫn, CẤM trích dẫn nguyên văn thành lời đọc hay đặt trong dấu ngoặc kép): ");
         let texts: Vec<_> = sfx_items.iter().map(|o| o.preferred_text()).collect();
         block.push_str(&texts.join(", "));
         block.push('\n');
@@ -1043,6 +1065,26 @@ mod tests {
             }
             assert!(validate_evidence_claims(&frame, "Âm thanh: \"Bùm!\"").is_ok());
         }
+    }
+
+    #[test]
+    fn writer_rejects_sfx_in_quotes() {
+        let frame = FrameEvidence {
+            frame_index: 0,
+            ocr_typed: vec![super::super::types::OcrItem {
+                text: "呼".into(),
+                translated_vi: "Hô!".into(),
+                kind: "sound_effect".into(),
+                speaker_id: "".into(),
+                bbox_2d: None,
+            }],
+            ..Default::default()
+        };
+        let bad_json = r#"{"scripts":[{"frame_index":0,"tts_script":"Tiếng gió rít vang lên xé rách không gian:\"Hô!\"","speaker":"narrator"}]}"#;
+        assert!(validate_writer_scripts(bad_json, &[frame.clone()]).is_err());
+
+        let good_json = r#"{"scripts":[{"frame_index":0,"tts_script":"Tiếng gió rít vang lên xé rách không gian dữ dội.","speaker":"narrator"}]}"#;
+        assert!(validate_writer_scripts(good_json, &[frame]).is_ok());
     }
 
     #[test]

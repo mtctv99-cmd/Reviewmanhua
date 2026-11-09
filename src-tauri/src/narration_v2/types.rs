@@ -253,13 +253,19 @@ pub fn is_pure_interjection_or_punctuation(text: &str) -> bool {
         "phì", "phù", "suýt", "haizz", "haiz", "haizzz", "hừ", "hừm",
         "ha", "haha", "á", "a", "ơ", "ồ", "ối", "chậc",
         "khụ khụ", "hộc hộc", "hộc...", "ư...", "haizz...", "ha ha ha",
+        // Từ tượng thanh SFX truyện tranh
+        "hô", "hô hô", "hô hô hô", "oành", "oành oành", "vù", "vù vù", "vù hít",
+        "xoạt", "xoạt xoạt", "xoạc", "ầm", "ầm ầm", "rầm", "rầm rầm", "bùm", "bùm bùm",
+        "keng", "choang", "bộp", "phụt", "bốp", "rắc", "tách", "soạt", "vút", "chát",
+        "vèo", "đùng", "két", "rào", "rào rào", "keeng", "xẹt", "roẹt", "bụp", "bịch",
+        "vụt", "chíu", "bành", "coong", "leng keng", "ào", "ào ào", "hít",
     ];
 
     if INTERJECTIONS.contains(&alpha_only.as_str()) {
         return true;
     }
 
-    // Biến thể ghép ("Khụ khụ... hừ", "Ha ha ha..."): mọi từ đều là thán từ/dấu câu
+    // Biến thể ghép ("Khụ khụ... hừ", "Ha ha ha...", "Hô! Hô! Hô!"): mọi từ đều là thán từ/SFX
     let words: Vec<&str> = alpha_only.split_whitespace().collect();
     !words.is_empty()
         && words.iter().all(|w| {
@@ -267,6 +273,11 @@ pub fn is_pure_interjection_or_punctuation(text: &str) -> bool {
                 "ư", "ứ", "hộc", "hực", "hự", "hức", "khụ", "ặc", "ọc", "ọe",
                 "phì", "phù", "suýt", "haizz", "haiz", "haizzz", "hừ", "hừm",
                 "ha", "haha", "á", "a", "ơ", "ồ", "ối", "chậc",
+                // Từ tượng thanh SFX
+                "hô", "oành", "vù", "xoạt", "xoạc", "ầm", "rầm", "bùm", "keng",
+                "choang", "bộp", "phụt", "bốp", "rắc", "tách", "soạt", "vút",
+                "chát", "vèo", "đùng", "két", "rào", "keeng", "xẹt", "roẹt",
+                "bụp", "bịch", "vụt", "chíu", "bành", "coong", "leng", "ào", "hít",
             ];
             SHORT.contains(w)
         })

@@ -1014,15 +1014,19 @@ fn str_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
 
 /// Sanitizer deterministic nhiều lớp cho một script.
 pub fn sanitize(text: &str) -> String {
-    sanitize_preserving_quotes(text, &[])
+    sanitize_preserving_quotes_with_sfx(text, &[], &[])
 }
 
 pub fn sanitize_with_evidence(text: &str, frame: &FrameEvidence) -> String {
     let source_quotes = frame.must_include_lines().into_iter().map(|line|line.text).collect::<Vec<_>>();
-    sanitize_preserving_quotes(text, &source_quotes)
+    let sfx_quotes: Vec<String> = frame.ocr_typed.iter()
+        .filter(|o| o.kind == "sound_effect")
+        .map(|o| o.preferred_text().to_string())
+        .collect();
+    sanitize_preserving_quotes_with_sfx(text, &source_quotes, &sfx_quotes)
 }
 
-fn sanitize_preserving_quotes(text: &str, source_quotes: &[String]) -> String {
+fn sanitize_preserving_quotes_with_sfx(text: &str, source_quotes: &[String], sfx_quotes: &[String]) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -1082,8 +1086,8 @@ fn sanitize_preserving_quotes(text: &str, source_quotes: &[String]) -> String {
     result = result.replace("hỏa hoả", "hỏa diễm");
     result = normalize_character_labels(&result);
 
-    // Lớp 6: Xóa bỏ các ngoặc kép vô nghĩa (chỉ chứa !!, ?!, ..., thán từ âm thanh cụt)
-    result = strip_garbage_quotes(&result, source_quotes);
+    // Lớp 6: Xóa bỏ các ngoặc kép vô nghĩa (chỉ chứa !!, ?!, ..., thán từ âm thanh cụt, SFX)
+    result = strip_garbage_quotes(&result, source_quotes, sfx_quotes);
 
     // Lớp 7: dấu câu treo sau khi bỏ quote ("cuồng: .") và quote dính nhau.
     result = cleanup_dangling_punctuation(&result);
@@ -1145,16 +1149,33 @@ fn cleanup_dangling_punctuation(text: &str) -> String {
         .into_owned()
 }
 
-fn strip_garbage_quotes(text: &str, source_quotes: &[String]) -> String {
+fn strip_garbage_quotes(text: &str, source_quotes: &[String], sfx_quotes: &[String]) -> String {
     static RE_QUOTES: OnceLock<Regex> = OnceLock::new();
-    let re = RE_QUOTES.get_or_init(|| Regex::new(r#""([^"]*)""#).unwrap());
+    let re = RE_QUOTES.get_or_init(|| Regex::new(r#"([:;,–—-])?\s*"([^"]*)""#).unwrap());
     re.replace_all(text, |caps: &regex::Captures| {
-        let inside = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        if !source_quotes.iter().any(|q| super::types::normalize_ellipsis(q.trim()) == super::types::normalize_ellipsis(inside.trim())) && super::types::is_pure_interjection_or_punctuation(inside) {
-            " ".to_string()
-        } else {
-            caps.get(0).map(|m| m.as_str()).unwrap_or("").to_string()
+        let punct = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        let inside = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        let inside_norm = super::types::normalize_ellipsis(inside.trim());
+        let is_source = source_quotes.iter().any(|q| super::types::normalize_ellipsis(q.trim()) == inside_norm);
+        if !is_source {
+            let is_interjection = super::types::is_pure_interjection_or_punctuation(inside);
+            let inside_alpha: String = inside.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+            let inside_alpha = inside_alpha.trim().to_lowercase();
+            let is_sfx = !inside_alpha.is_empty() && sfx_quotes.iter().any(|s| {
+                let s_norm = super::types::normalize_ellipsis(s.trim());
+                if s_norm.eq_ignore_ascii_case(&inside_norm) {
+                    return true;
+                }
+                let s_alpha: String = s.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+                let s_alpha = s_alpha.trim().to_lowercase();
+                !s_alpha.is_empty() && (s_alpha == inside_alpha || inside_alpha.split_whitespace().all(|w| s_alpha.split_whitespace().any(|sw| sw == w)))
+            });
+
+            if is_interjection || is_sfx {
+                return if punct == ":" { ". ".to_string() } else if !punct.is_empty() { format!("{punct} ") } else { " ".to_string() };
+            }
         }
+        caps.get(0).map(|m| m.as_str()).unwrap_or("").to_string()
     })
     .into_owned()
 }
@@ -1706,7 +1727,7 @@ fn tech_id_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\b(?:character_\d+|char_\d{2,3}|person_[A-Z]|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b").unwrap())
 }
 
-fn quote_re() -> &'static Regex {
+pub(crate) fn quote_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r#""[^"]*""#).unwrap())
 }
@@ -2388,6 +2409,32 @@ mod tests {
         assert_eq!(out2, "Hắn đưa tay thở dài");
         let out3 = sanitize(r#"Hắn quát: "Đứng lại!""#);
         assert_eq!(out3, r#"Hắn quát: "Đứng lại!""#);
+    }
+
+    #[test]
+    fn test_sanitize_strips_sfx_quotes_and_cleans_dangling_colons() {
+        let frame = FrameEvidence {
+            frame_index: 0,
+            ocr_typed: vec![super::super::types::OcrItem {
+                text: "呼".into(),
+                translated_vi: "Hô!".into(),
+                kind: "sound_effect".into(),
+                speaker_id: "unknown_speaker".into(),
+                bbox_2d: None,
+            }],
+            ..Default::default()
+        };
+        let input = "Luồng ma năng cuồng cuộn trào dâng, tiếng gió rít vang lên xé rách không gian:\"Hô!\"";
+        let out = sanitize_with_evidence(input, &frame);
+        assert_eq!(out, "Luồng ma năng cuồng cuộn trào dâng, tiếng gió rít vang lên xé rách không gian.");
+
+        let input2 = "Móng vuốt chém rít trong không khí bùng nổ ánh sáng dữ dội:\"Xoạt!\" Luồng uy áp sát thương quét qua.";
+        let out2 = sanitize_with_evidence(input2, &frame);
+        assert_eq!(out2, "Móng vuốt chém rít trong không khí bùng nổ ánh sáng dữ dội. Luồng uy áp sát thương quét qua.");
+
+        let input3 = "Một tiếng nổ xé toạc không gian: \"Ầm!\"";
+        let out3 = sanitize_with_evidence(input3, &frame);
+        assert_eq!(out3, "Một tiếng nổ xé toạc không gian.");
     }
     #[test]
     fn source_sound_effect_interjection_quote_is_sanitized_if_not_in_prose() {

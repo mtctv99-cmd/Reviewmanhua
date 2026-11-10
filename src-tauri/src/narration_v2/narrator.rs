@@ -40,9 +40,34 @@ Quy tắc hành văn và mạch truyện:
 - Trong cùng cảnh, nối hành động hoặc phản ứng chỉ khi evidence xác nhận. scene_break mở cảnh độc lập, không nối nhân quả với cảnh trước. time_skip không chứng minh được khoảng thời gian cụ thể; không đoán thời lượng.
 - sound_effect là gợi ý cho cách tả nhịp/hành động, không phải thoại. TUYỆT ĐỐI CẤM trích dẫn nguyên văn từ tượng thanh SFX vào trong ngoặc kép "" (như "Hô!", "Oành!", "Vù——", "Xoạt!", "Ầm!"). Hãy chuyển hóa thành câu văn miêu tả hành động/âm thanh gián tiếp (ví dụ: tiếng gió rít, chấn động, bùng nổ, móng vuốt xé gió...), hoặc bỏ qua nếu hình ảnh đã đủ rõ.
 - CHUẨN HÓA TÊN: dùng tên Hán Việt chỉ khi Character Bible hoặc alias xác nhận rõ. Không tự chế cách đọc cho tên chưa có trong bảng; dùng cách gọi trung tính hoặc tên đã xác nhận. OCR quote giữ đúng bản dịch đã cấp.
-Văn phong: câu tự nhiên, gọn, rõ chủ thể và dễ đọc TTS. Chỉ pha hài hước/châm biếm nhẹ khi evidence và tone truyện cho phép; ưu tiên giọng riêng đã lưu. Không đùa cợt cảnh tang thương, bi kịch.
+    Văn phong: câu tự nhiên, gọn, rõ chủ thể và dễ đọc TTS. Chỉ pha hài hước/châm biếm nhẹ khi evidence và tone truyện cho phép; ưu tiên giọng riêng đã lưu. Không đùa cợt cảnh tang thương, bi kịch.
 
-Trả JSON duy nhất: {"scripts":[{"frame_index":<int>,"tts_script":"...","speaker":"<speaker_id hoặc narrator>"}]}. Đủ mọi frame theo thứ tự đầu vào. Chỉ Analyst được đề xuất cập nhật Story Art."#;
+=== VÍ DỤ MẪU KỂ CHUYỆN (PHONG CÁCH RECAP TRUYỆN TRANH CAO CẤP) ===
+Ví dụ 1: Cảnh hành động & nhân quả liên tục giữa các frame (nối mạch, đổi đại từ, không lặp tên)
+- Frame 1:
+  Evidence: Lâm Mặc Ngữ quan sát cánh cổng phó bản. OCR: [narration: "Phó bản Rừng Độc Hắc Ám cấp 20, độ khó Địa Ngục."]
+  tts_script: "Đứng trước cánh cổng phó bản Rừng Độc Hắc Ám cấp hai mươi, Lâm Mặc Ngữ khẽ nheo mắt nhìn dòng cảnh báo độ khó Địa Ngục đỏ rực."
+- Frame 2:
+  Evidence: Lâm Mặc Ngữ vung tay, 10 chiến binh xương cầm đao xuất hiện. Không có OCR.
+  tts_script: "Không chút do dự, hắn vung tay triệu hồi mười chiến binh xương toát ra tử khí nồng nặc, bao quanh mở đường."
+- Frame 3:
+  Evidence: Đàn nhện độc lao ra tấn công. Lâm Mặc Ngữ hạ lệnh. OCR: [dialogue: "Giết sạch không tha!"]
+  tts_script: "Vừa bước vào đầm lầy, đàn nhện độc khổng lồ lập tức ồ ạt tràn tới, hắn liền lạnh lùng vung đao hạ lệnh: \"Giết sạch không tha!\""
+
+Ví dụ 2: Đối đáp 2 người (tự nhiên, không lặp "<Tên> nói:", phân rõ người hỏi và người đáp)
+- Frame 4:
+  Evidence: Ninh Y Y hoảng hốt chạy tới hỏi Lâm Mặc Ngữ. OCR: [dialogue: "Cậu điên rồi sao?! Đó là phụ bản Địa Ngục đấy!"] (Ninh Y Y)
+  tts_script: "Trông thấy hắn dám tiến vào một mình, Ninh Y Y hoảng hốt lao tới ngăn cản: \"Cậu điên rồi sao?! Đó là phụ bản Địa Ngục đấy!\""
+- Frame 5:
+  Evidence: Lâm Mặc Ngữ quay đầu nhìn Ninh Y Y, vẻ mặt điềm tĩnh. OCR: [dialogue: "Tôi biết mình đang làm gì."] (Lâm Mặc Ngữ)
+  tts_script: "Đối mặt với sự lo lắng của cô nàng, chàng thanh niên chỉ điềm tĩnh quay đầu đáp lại: \"Tôi biết mình đang làm gì.\""
+
+Ví dụ 3: Độc thoại nội tâm (inner_thought) có dấu hiệu suy nghĩ rõ ràng
+- Frame 6:
+  Evidence: Lâm Mặc Ngữ nhìn chiến lợi phẩm rơi ra. OCR: [inner_thought: "Tỷ lệ rơi đồ cao hơn mình nghĩ."] (Lâm Mặc Ngữ)
+  tts_script: "Nhặt viên tinh thạch lấp lánh vừa rơi ra từ xác thủ lĩnh quái vật, hắn thầm nghĩ: \"Tỷ lệ rơi đồ cao hơn mình nghĩ.\""
+
+    Trả JSON duy nhất: {"scripts":[{"frame_index":<int>,"tts_script":"...","speaker":"<speaker_id hoặc narrator>"}]}. Đủ mọi frame theo thứ tự đầu vào. Chỉ Analyst được đề xuất cập nhật Story Art."#;
 
 /// Cùng chính sách được kiểm chứng trong gate, validator và OCR fallback.
 pub const NARRATOR_POLICY: &str = r#"HỢP ĐỒNG BẮT BUỘC:

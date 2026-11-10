@@ -642,10 +642,16 @@ impl TwoCallNarrationEngine {
                     let batch_result = async {
                         let analyst_out = output?;
                         let cfg = self.current_config(config_resolver);
-                        // Không còn trạm Writer riêng: fallback text-only (khi call gộp
-                        // thiếu script) dùng đúng tier model Vision của trạm 1.
-                        let analyst_targets = resolve_tiers(
-                            &cfg.cfg.analyst.tiers,
+                        // Trạm 2 Writer: Ưu tiên qc.tiers (nơi cấu hình model văn bản chất lượng cao),
+                        // nối analyst.tiers làm dự phòng để không bao giờ bị đứt tầng.
+                        let mut writer_tiers = cfg.cfg.qc.tiers.clone();
+                        for t in &cfg.cfg.analyst.tiers {
+                            if !writer_tiers.iter().any(|existing| existing.provider_id == t.provider_id && existing.model == t.model) {
+                                writer_tiers.push(t.clone());
+                            }
+                        }
+                        let writer_targets = resolve_tiers(
+                            &writer_tiers,
                             &cfg.providers,
                             &cfg.base_url,
                             &cfg.api_key,
@@ -658,7 +664,7 @@ impl TwoCallNarrationEngine {
                         let result = self
                             .process_batch(
                                 &narrator,
-                                &analyst_targets,
+                                &writer_targets,
                                 &tracker,
                                 cfg.cfg.max_script_chars,
                                 batch,
@@ -802,7 +808,7 @@ impl TwoCallNarrationEngine {
     async fn process_batch(
         &self,
         narrator: &BatchNarrator,
-        analyst_targets: &[TierTarget],
+        writer_targets: &[TierTarget],
         tracker: &super::router::TierHealthTracker,
         max_script_chars: usize,
         batch: &[FrameRef],
@@ -892,73 +898,34 @@ impl TwoCallNarrationEngine {
             .into());
         }
         let arc_guidance = analyst_out.arc.to_guidance_lines();
-
-        let combined_scripts = analyst_out.scripts.clone();
         let tracker_ref = tracker;
         if let Some(cb) = on_step {
-            cb(if combined_scripts.is_empty() { "narrator" } else { "single" }, first_fid, last_fid);
+            cb("narrator", first_fid, last_fid);
         }
 
-        let mut pre_gate_warnings = Vec::new();
-
-        // ── 1-CALL: dùng script đã sinh cùng evidence; nếu model không trả script hoặc
-        // vi phạm hợp đồng (bịa số/thời gian, góc máy...) thì fallback Writer riêng kèm feedback.
-        let (scripts, writer_tier) = if !combined_scripts.is_empty() {
-            let combined_map: HashMap<usize, String> = combined_scripts.into_iter().collect();
-            let normalized_combined: HashMap<usize, String> = combined_map
-                .into_iter()
-                .map(|(i, text)| (i, super::narrator::replace_aliases_everywhere(&text, &pack.name_aliases)))
-                .collect();
-            match super::narrator::validate_script_contract(&facts, &normalized_combined) {
-                Ok(()) => (normalized_combined, analyst_out.source_tier.clone()),
-                Err(err) => {
-                    let err_msg = err.to_string();
-                    warn!(
-                        "v2.combined_contract_failed correlation_id={} err={}; chuyển sang Writer fallback",
-                        correlation_id, err_msg
-                    );
-                    pre_gate_warnings.push(format!("Script gộp vi phạm hợp đồng ({err_msg}), chuyển sang Writer"));
-                    self.call_with_retry("narrator", first_fid_i32, || {
-                        narrator.write_batch(
-                            analyst_targets,
-                            Some(tracker_ref),
-                            &facts,
-                            &pack,
-                            &arc_guidance,
-                            previous_events,
-                            writer_session_id,
-                            on_fallback,
-                            Some(correlation_id),
-                            Some(&err_msg),
-                        )
-                    })
-                    .await?
-                }
-            }
-        } else {
-            self.call_with_retry("narrator", first_fid_i32, || {
-                narrator.write_batch(
-                    analyst_targets,
-                    Some(tracker_ref),
-                    &facts,
-                    &pack,
-                    &arc_guidance,
-                    previous_events,
-                    writer_session_id,
-                    on_fallback,
-                    Some(correlation_id),
-                    None,
-                )
-            })
-            .await?
-        };
-        anyhow::ensure!(!scripts.is_empty(), "Call gộp/Writer không trả lời dẫn; dừng để giữ chất lượng");
+        // ── KIẾN TRÚC 2 TRẠM (TWO-CALL STORYTELLING RECAP):
+        // Trạm 1: Vision (Analyst) đã cung cấp Fact Sheet sạch (facts, OCR, visual_event).
+        // Trạm 2: Storyteller (BatchNarrator) nhận Fact Sheet + Character Bible để viết lời kể recap mượt mà.
+        let (scripts, writer_tier) = self.call_with_retry("narrator", first_fid_i32, || {
+            narrator.write_batch(
+                writer_targets,
+                Some(tracker_ref),
+                &facts,
+                &pack,
+                &arc_guidance,
+                previous_events,
+                writer_session_id,
+                on_fallback,
+                Some(correlation_id),
+                None,
+            )
+        }).await?;
+        anyhow::ensure!(!scripts.is_empty(), "Không sinh được lời kể hợp lệ cho batch");
 
         let scripts: HashMap<usize, String> = scripts.into_iter().map(|(i,text)| (i,super::narrator::replace_aliases_everywhere(&text, &pack.name_aliases))).collect();
         let prev_script = state.narrations.last().cloned().unwrap_or_default();
         let (mut final_scripts, mut warnings) =
             apply_gate(&scripts, &facts, &prev_script, max_script_chars);
-        warnings.extend(pre_gate_warnings);
         // Fallback deterministic (0 AI calls): chỉ dùng chứng cứ Analyst thực có.
         // Nếu cả fallback vẫn rỗng thì giữ nguyên NarrationRunStopped.
         for ev in &facts {
@@ -1109,7 +1076,7 @@ impl TwoCallNarrationEngine {
             result.memory_revision=pack.memory_revision;
             if let Some((chapter,scene,number))=self.source_identity.get(&fid){result.chapter_id=chapter.clone();result.scene_id=scene.clone();result.chapter_number=*number;}
             result.memory_proposals=memory_proposals.iter().filter(|p|p.source_frame==fid).cloned().collect();
-            if let Some(target) = analyst_targets.iter().find(|t| t.label == writer_tier) {
+            if let Some(target) = writer_targets.iter().find(|t| t.label == writer_tier) {
                 result.writer_provider = if target.provider_id.is_empty() { target.label.clone() } else { target.provider_id.clone() };
                 result.writer_model = target.model.clone();
             }

@@ -75,6 +75,8 @@ pub struct ContextPack {
     pub last_emotion: String,
     pub max_script_chars: usize,
     pub session_window_size: usize,
+    /// Explicit recent script context (filled from current run's ten preceding frames in A/B benchmark).
+    pub recent_context_override: Option<String>,
 }
 
 /// Đầu vào ngữ cảnh cấp story cho engine — gộp Brain (runtime) + DB (tone/style/lore).
@@ -187,6 +189,9 @@ impl ContextPack {
 
     /// N câu kể cuối (mặc định 2) để narrator nối mạch.
     pub fn render_recent_narrations(&self, n: usize) -> String {
+        if let Some(override_text) = self.recent_context_override.as_ref() {
+            return override_text.clone();
+        }
         let tail: Vec<String> = self
             .recent_narrations
             .iter()

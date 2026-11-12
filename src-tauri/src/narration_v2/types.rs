@@ -220,11 +220,33 @@ pub fn collapse_repeated_name_words(text: &str) -> String {
     format!("{}{}{}", &out[..head], core, &out[tail..])
 }
 
+/// Chuẩn hóa chuỗi IN HOA toàn bộ (thường gặp trong bóng thoại truyện scanlation)
+/// về dạng Sentence case tự nhiên cho TTS đọc mượt mà.
+pub fn normalize_all_caps_to_sentence_case(text: &str) -> String {
+    let alpha_chars: Vec<char> = text.chars().filter(|c| c.is_alphabetic()).collect();
+    if alpha_chars.len() < 4 || !alpha_chars.iter().all(|c| c.is_uppercase()) {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.to_lowercase().chars().collect();
+    let mut capitalize_next = true;
+    for i in 0..chars.len() {
+        let c = chars[i];
+        if capitalize_next && c.is_alphabetic() {
+            chars[i] = c.to_uppercase().next().unwrap_or(c);
+            capitalize_next = false;
+        } else if c == '.' || c == '!' || c == '?' || c == '\n' || c == '…' || c == '。' {
+            capitalize_next = true;
+        }
+    }
+    chars.into_iter().collect()
+}
+
 /// Chuẩn hóa duy nhất cho prompt, validator, fallback và deterministic gate.
 /// OCR gốc được lưu riêng trong `ocr_typed`; phần TTS dùng một dòng trích dẫn.
 pub fn canonical_ocr_quote(text: &str) -> String {
-    super::gate::strip_citation_markers(text)
-        .replace('"', "'")
+    let stripped = super::gate::strip_citation_markers(text).replace('"', "'");
+    let normalized = normalize_all_caps_to_sentence_case(&stripped);
+    normalized
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

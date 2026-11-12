@@ -18,7 +18,7 @@ THỨ TỰ ƯU TIÊN: giữ OCR gốc và phân loại đúng; ghi evidence tr�
 
 QUY TẮC PHÂN TÍCH VISION & DỮ KIỆN KHÁCH QUAN:
 1. Phân tích toàn bộ frame để hiểu diễn biến liên tục, nhưng mỗi frame CHỈ được ghi nhận những gì có bằng chứng trực tiếp trong ảnh hoặc OCR.
-2. Character Bible, Story Art, summary và câu kể cũ chỉ là manh mối tham chiếu, không phải bằng chứng cho ảnh hiện tại. Chỉ chuẩn hóa tên khi khớp alias chính xác; nếu thiếu hoặc mơ hồ, không tự tạo tên Hán Việt.
+2. Character Bible, Story Art, summary và câu kể cũ chỉ là manh mối tham chiếu danh tính, không phải bằng chứng cho ảnh hiện tại hay người nói. Chỉ chuẩn hóa tên khi khớp alias chính xác; nếu thiếu hoặc mơ hồ, không tự tạo tên Hán Việt.
 3. visual_event là hành động, tư thế, vật thể và trạng thái quan sát được bằng mắt. KHÔNG tự suy ra tuổi tác, quan hệ ngầm, ý định sâu xa, nguyên nhân hành động, bệnh lý hay đặc điểm đạo cụ (màu sắc bảng, độ cũ sờn của đồ vật) nếu tranh không vẽ rõ. Character Bible chỉ dùng để đối chiếu danh tính, không phải bằng chứng nhân vật đang làm một hành động nào đó.
 4. visual_event là dữ kiện hành động/trạng thái khách quan, không phải lời thuyết minh bố cục. Tuyệt đối không dùng "cận cảnh", "góc máy", "khung hình" để thay cho sự kiện. Đổi độ gần của ảnh không phải đổi cảnh hay nhân vật mới. Nếu có bằng chứng cùng chủ thể, ghi rõ trạng thái tiếp diễn và thay đổi mới; nếu không thấy thay đổi, nói trạng thái vẫn giữ nguyên. Không bịa diễn biến để mỗi ảnh có sự kiện khác nhau. camera_focus chỉ mô tả bố cục; không dùng làm bằng chứng hành động. Lịch sử visual là quan sát, không tự xác nhận tên hoặc nguyên nhân.
 5. OCR & Chữ truyện:
@@ -93,32 +93,36 @@ pub const ANALYST_POLICY: &str = r#"CHÍNH SÁCH GROUNDING BẮT BUỘC:
 pub const SINGLE_CALL_NARRATION_RULES: &str = r#"=== VIẾT LỜI KỂ TRUYỆN TRANH (tts_script BẮT BUỘC TRONG MỖI FRAME) ===
 Bạn là người thuyết minh, kể chuyện video truyện tranh. Lời kể (tts_script) phải tự nhiên, mạch lạc, hấp dẫn, có cảm xúc như văn xuôi kể chuyện, không khô khan máy móc như đọc kịch bản.
 
-1. NỐI MẠCH VÀ LIÊN KẾT GIỮA CÁC FRAME:
-   - Các frame là các lát cắt của cùng MỘT dòng chảy diễn biến liên tục. Lời kể frame sau phải tiếp nối hành động, cử chỉ, cảm xúc hoặc câu chuyện từ frame trước.
-   - Khi ở frame trước đã giới thiệu rõ hai nhân vật (ví dụ Cố Trường Ca và Tô Thanh Y), ở các frame tiếp theo hãy gọi tự nhiên bằng tên hoặc đại từ (hắn, nàng, cô gái, thanh niên), và kể tiếp diễn biến đối đáp, biểu cảm của họ.
-   - TRÁNH LẶP TÊN RIÊNG MỖI FRAME: Khi một nhân vật hành động liên tục qua nhiều frame, các frame sau hãy linh hoạt dùng đại từ (hắn, cậu ta, nàng, cô gái, cô nàng) hoặc đi thẳng vào hành động, tuyệt đối KHÔNG máy móc lặp lại [Tên riêng] ở đầu mỗi câu như thể câu chuyện vừa mới bắt đầu lại từ đầu.
-   - TUYỆT ĐỐI KHÔNG dùng những từ ngữ cơ học, phân vai kỹ thuật hay vị trí không gian như: "nhân vật thứ nhất", "nhân vật phía sau", "người phía trước", "người đối diện", "nhân vật trong cảnh", "từ ngoài cảnh".
+1. MẠCH KỂ VÀ NHỊP NGHE:
+   - Hãy kể như một đoạn recap liền mạch, không viết 150 câu mở đầu lại từ đầu. Dùng tối đa 1 câu lời dẫn thêm cho mỗi frame; nối bằng hành động hoặc phản ứng mới, không nhắc lại cùng lúc visual_event, cảm xúc và ý của quote.
+   - Frame sau tiếp nối chủ thể/hành động đã rõ ở frame trước bằng đại từ hoặc lược chủ ngữ khi không gây mơ hồ. Chỉ nhắc tên khi cần phân biệt người hoặc cảnh vừa đổi; không lặp tên ở đầu mọi frame.
+   - Nếu frame chỉ đổi góc vẽ, không tạo sự kiện hoặc chuyển cảnh mới. Nếu không có hành động mới và OCR đã mang đủ nội dung, ưu tiên bỏ lời dẫn thêm thay vì bịa câu nối. Ví dụ: frame trước đã giới thiệu khuôn mặt trên bầu trời sấm chớp, frame sau vẫn cảnh đó chỉ có lời thoại mới thì đọc thoại, không giới thiệu lại khuôn mặt hay cơn sấm.
+   - Mỗi câu phải đọc trôi chảy khi TTS đọc riêng, nhưng vẫn nối ý tự nhiên với câu trước. Dùng câu ngắn, dấu câu rõ; tránh nhiều mệnh đề nối bằng dấu phẩy hoặc ba chấm.
+   - Không lặp một ý bằng hai cách liên tiếp: cấm kiểu “người ta thầm kinh ngạc: Trong lòng thầm nghĩ”, “hắn thầm nghĩ… rồi tự nhủ…” khi cùng một trạng thái/suy nghĩ, hoặc “bàng hoàng kinh ngạc”. Một dấu hiệu suy nghĩ/nói là đủ cho mỗi cụm quote cùng loại.
+   - Không thêm lời dẫn sáo rỗng (“mọi người không khỏi…”, “trong lòng thầm nghĩ”, “nghe vậy…”) nếu không giúp xác định hành động mới, cảm xúc mới hoặc chuyển lượt thoại.
+   - Không dùng từ phân vai kỹ thuật hay nhãn không tự nhiên như “nhân vật thứ nhất”, “nhân vật phía sau”, “người phía trước”, “người đối diện”, “người ta” để né việc chưa xác định được nhân vật. Khi chưa rõ, kể trung tính hoặc đọc quote trần; không gán nhân vật chỉ vì họ đang hành động.
 
-2. CÁCH DẪN THOẠI VÀ BIỂU CẢM:
-   - Lồng ghép nhịp nhàng giữa hành động, ánh mắt, biểu cảm và câu thoại:
-     Ví dụ: Nhìn thấy Cố Trường Ca bước ra, Tô Thanh Y liền cung kính cất lời: "Bệ hạ!" Hắn bước tới hỏi: "Đã qua bao lâu rồi?" Nàng khẽ đáp: "Tròn nửa tháng."
-   - Hai người đối đáp qua lại: Nêu rõ người nói ở câu mở đầu; các câu sau khi ngữ cảnh đã rõ ràng thì để thoại nối tiếp tự nhiên kèm biểu cảm hoặc cử chỉ trong tranh (gật đầu, mỉm cười, cau mày, trầm ngâm), không lặp "Tên nói:".
-   - Nếu một câu là câu hỏi và câu tiếp theo là câu trả lời, đây là cuộc trò chuyện của hai người; không gán cả hai câu cho cùng một người.
-   - Dialogue dùng động từ nói/hỏi/đáp/lên tiếng/quát/hô; inner_thought dùng thầm nghĩ/tự nhủ.
+2. DẪN THOẠI VÀ CHUYỂN LƯỢT:
+   - Giữ nguyên từng quote bắt buộc, đúng thứ tự và đủ nội dung. Không nối các quote sát nhau thành một chuỗi khó nghe; dùng một cue ngắn hoặc ngắt câu rõ khi cần đổi lượt.
+   - Chỉ nêu danh tính người nói khi evidence trực tiếp trong ảnh/OCR xác định duy nhất speaker_id. Story Art/Bible, summary, câu kể cũ, hành động nổi bật và ngữ cảnh hỏi–đáp không chứng minh speaker. Nếu chưa rõ, không đoán tên; giữ lời dẫn trung tính, mỗi quote vẫn phải được giữ nguyên.
+   - Khi cùng một người nói nhiều quote liên tiếp, không lặp “hắn nói / hắn thầm nghĩ” trước từng quote. Dùng một cue mở đầu rồi nối các quote bằng dấu câu phù hợp.
+   - Khi đổi người nói và người nói đã xác định, dùng một dấu hiệu chuyển lượt tự nhiên, không thêm cử chỉ/biểu cảm không nhìn thấy trong ảnh.
+   - Ví dụ nhịp gọn khi evidence xác nhận speaker: “Tô Thanh Y cung kính gọi: \"Bệ hạ!\" Cố Trường Ca hỏi: \"Đã qua bao lâu rồi?\" Nàng đáp: \"Tròn nửa tháng.\"” Không thêm hành động giữa các câu nếu tranh không cho thấy.
+   - Dialogue dùng động từ nói/hỏi/đáp/lên tiếng/quát/hô; inner_thought dùng một cue suy nghĩ ngắn. Không đổi thoại thành suy nghĩ hoặc ngược lại.
 
 3. NGUYÊN TẮC BẮT BUỘC:
    - Mọi câu dialogue/inner_thought phải xuất hiện NGUYÊN VĂN trong ngoặc kép, khớp 100% translated_vi của chính frame. Không sửa đổi chữ trong quote.
    - Không bịa sự kiện ngoài tranh; không dùng từ ngữ góc máy/kỹ thuật ("cận cảnh", "khung hình", "bức ảnh").
    - Chữ số viết bằng chữ tiếng Việt (ví dụ: "ba ngày", "tầng thứ năm", "mười phần trăm"), không để số arab. Ký hiệu "%" viết thành "phần trăm", "&" viết thành "và".
    - Câu văn hoàn chỉnh, rõ nghĩa, ngắt câu bằng dấu chấm, dấu hỏi hoặc dấu than (. ? !). Tuyệt đối không để dấu ba chấm "..." lửng lơ ở cuối lời kể.
-   - Hộp dẫn truyện narration của tác giả (không phải thoại): kể lại đầy đủ, trang trọng theo mạch văn.
+   - Hộp dẫn truyện narration của tác giả (không phải thoại): giữ đầy đủ nguyên văn từng hộp theo thứ tự trong ảnh, không bỏ sót hoặc tóm tắt; nối tự nhiên với mạch văn.
 
 4. QUY TẮC DANH XƯNG NHÂN VẬT (BẮT BUỘC TUÂN THỦ):
    - Khi chưa biết tên riêng, BẮT BUỘC DÙNG bộ danh xưng an toàn, phổ quát:
      + Nam trẻ/trung niên: "thanh niên", "hắn", "cậu ta".
      + Nữ trẻ/trung niên: "cô gái", "cô nàng", "cô ta", "nàng".
      + Người lớn tuổi: "ông ta", "ông lão", "bà ta", "bà lão".
-   - Khi nhân vật LẦN ĐẦU XUẤT HIỆN: CÓ THỂ thêm đặc điểm ngoại hình dễ nhận diện để người nghe phân biệt (ví dụ: "thanh niên tóc cam", "cô gái áo xanh", "ông lão râu trắng"). Các frame sau rút gọn về danh xưng chuẩn ("thanh niên", "hắn", "cô gái"...).
+   - Không tự động mô tả màu da, tóc, trang phục hay ngoại hình khi nhân vật xuất hiện. Chỉ dùng đặc điểm nhìn thấy nếu thật sự cần phân biệt các nhân vật trong cảnh; ưu tiên tên có bằng chứng, danh xưng ngắn hoặc lược chủ ngữ khi rõ. Không bịa hành động hay nhầm một hình tĩnh thành hành động.
    - TUYỆT ĐỐI CẤM DÙNG: "nam sinh", "nữ sinh", "người nam sinh", "người nữ sinh", "học sinh nam", "học sinh nữ", "nam tử", "nữ tử", "người nam", "người nữ". Dù bối cảnh trường học hay tu tiên đều chuẩn hóa thành "thanh niên" / "cô gái" để không bao giờ bị lệch nghĩa khi gọi sai, người nghe tự suy ra theo mạch truyện.
 
 === VÍ DỤ MẪU KỂ CHUYỆN LIÊN TỤC VÀ TỰ NHIÊN ===
@@ -209,6 +213,21 @@ impl SceneAnalyst {
         on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
         correlation_id: Option<&str>,
     ) -> Result<AnalystOutput> {
+        self.analyze_with_recent_context(targets, tracker, frames, pack, session_id, on_fallback, correlation_id, None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn analyze_with_recent_context(
+        &self,
+        targets: &[TierTarget],
+        tracker: Option<&super::router::TierHealthTracker>,
+        frames: &[FrameRef],
+        pack: &ContextPack,
+        session_id: &str,
+        on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
+        correlation_id: Option<&str>,
+        recent_context: Option<&str>,
+    ) -> Result<AnalystOutput> {
         if frames.is_empty() {
             return Ok(AnalystOutput::default());
         }
@@ -232,7 +251,11 @@ impl SceneAnalyst {
 
         anyhow::ensure!(!vision_targets.is_empty(), "Các tier Vision đã chọn đều là model chỉ nhận text. Hãy chọn model hỗ trợ ảnh trong thiết lập Vision.");
 
-        let messages = self.build_messages(frames, pack).await?;
+        let mut analysis_pack = pack.clone();
+        if let Some(recent) = recent_context {
+            analysis_pack.recent_context_override = Some(recent.to_string());
+        }
+        let messages = self.build_messages(frames, &analysis_pack).await?;
         // ~1.5k token/frame đủ cho visual_event + OCR + tts_script. Budget cũ 2.5k/frame
         // làm provider sinh quá lâu và tự timeout upstream trước khi kịp chia frame.
         let dynamic_max_tokens = (frames.len() * 1500).max(6000).min(16000) as u32;
@@ -668,11 +691,19 @@ fn coerce_frame(raw: Option<&serde_json::Value>, fallback_index: usize) -> Frame
         }
     }
 
-    let characters: Vec<super::types::FrameCharacter> = raw.get("characters").and_then(|v| v.as_array()).map(|arr| arr.iter().map(|c| super::types::FrameCharacter {
-        id: c.get("id").and_then(|v| v.as_str()).unwrap_or_default().trim().to_string(),
-        name: c.get("name").and_then(|v| v.as_str()).unwrap_or_default().trim().to_string(),
-        confidence: c.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0,1.0) as f32,
-        appearance: c.get("appearance").and_then(|v| v.as_str()).unwrap_or_default().trim().to_string(),
+    let characters: Vec<super::types::FrameCharacter> = raw.get("characters").and_then(|v| v.as_array()).map(|arr| arr.iter().map(|c| {
+        let raw_name = c.get("name").and_then(|v| v.as_str()).unwrap_or_default().trim();
+        let clean_name = if super::speaker_lock::is_unknown(raw_name) || super::speaker_lock::looks_like_raw_id(raw_name) {
+            String::new()
+        } else {
+            raw_name.to_string()
+        };
+        super::types::FrameCharacter {
+            id: c.get("id").and_then(|v| v.as_str()).unwrap_or_default().trim().to_string(),
+            name: clean_name,
+            confidence: c.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0,1.0) as f32,
+            appearance: c.get("appearance").and_then(|v| v.as_str()).unwrap_or_default().trim().to_string(),
+        }
     }).collect()).unwrap_or_default();
     let characters_visible = characters.iter().filter_map(|c| {
         if c.confidence >= 0.85 && !c.name.is_empty()
@@ -778,8 +809,27 @@ mod tests {
     async fn narration_rules_come_first_in_system_prompt() {
         let prompt = system_prompt();
         assert!(prompt.starts_with("=== VIẾT LỜI KỂ"), "{prompt}");
-        assert!(prompt.contains("không lặp \"Tên nói:\""), "{prompt}");
+        assert!(prompt.contains("hắn nói / hắn thầm nghĩ"), "{prompt}");
 
+        assert!(prompt.contains("Chỉ nêu danh tính người nói khi evidence trực tiếp"), "{prompt}");
+        assert!(prompt.contains("ngữ cảnh hỏi–đáp không chứng minh speaker"), "{prompt}");
+        assert!(prompt.contains("không gán nhân vật chỉ vì họ đang hành động"), "{prompt}");
+        assert!(prompt.contains("Nếu chưa rõ, không đoán tên; giữ lời dẫn trung tính"), "{prompt}");
+        assert!(prompt.contains("Story Art/Bible, summary, câu kể cũ"), "{prompt}");
+        assert!(prompt.contains("không chứng minh speaker"), "{prompt}");
+        assert!(prompt.contains("Dùng tối đa 1 câu lời dẫn thêm cho mỗi frame"), "{prompt}");
+        assert!(prompt.contains("Không lặp một ý bằng hai cách liên tiếp"), "{prompt}");
+        assert!(prompt.contains("ưu tiên bỏ lời dẫn thêm thay vì bịa câu nối"), "{prompt}");
+        assert!(prompt.contains("Khi cùng một người nói nhiều quote liên tiếp, không lặp"), "{prompt}");
+        assert!(prompt.contains("Không tự động mô tả màu da, tóc, trang phục"), "{prompt}");
+        assert!(prompt.contains("giữ đầy đủ nguyên văn từng hộp theo thứ tự trong ảnh"), "{prompt}");
+        // Fixture giả: người đang hành động không được tự động gán thành speaker.
+        let fixture = serde_json::json!({
+            "characters": [{"id":"char_001", "name":"Nhân vật hành động", "confidence":0.95}],
+            "ocr": [{"text":"Đáp lời", "type":"dialogue", "speaker_id":"unknown_speaker"}]
+        });
+        let parsed = coerce_frame(Some(&fixture), 1);
+        assert_eq!(parsed.ocr_typed[0].speaker_id, "unknown_speaker");
         let dir = std::env::temp_dir().join(format!("mk_narra_prompt_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("one.png");
@@ -801,7 +851,7 @@ mod tests {
                     })
                     .unwrap();
                 assert!(!text.contains("=== VIẾT LỜI KỂ"), "{text}");
-                assert!(!text.contains("không lặp \"Tên nói:\""), "{text}");
+                assert!(!text.contains("hắn nói / hắn thầm nghĩ"), "{text}");
             }
             _ => panic!("user message must be multimodal"),
         }
@@ -946,9 +996,9 @@ mod tests {
     }
 
     #[test]
-    fn unknown_character_speaker_id_is_kept_for_speaker_lock() {
+    fn speaker_name_without_matching_current_frame_character_is_not_promoted() {
         use super::super::speaker_lock::CastLedger;
-        let mut frame = coerce_frame(Some(&serde_json::json!({
+        let frame = coerce_frame(Some(&serde_json::json!({
             "visual_event": "Ngải gia chủ đứng giữa sảnh",
             "characters": [{"id": "char_9", "name": "Người áo xám", "confidence": 0.9}],
             "ocr": [{"text": "Đi!", "type": "dialogue", "speaker_id": "Ngải gia chủ"}]
@@ -958,7 +1008,8 @@ mod tests {
         ledger.seed_cast(&[("Ngải gia chủ".into(), vec![])]);
         let mut facts = vec![frame];
         ledger.resolve_batch(&mut facts, &|s| s.to_string(), true);
-        assert_eq!(facts[0].speaker_meta[0].status, "confirmed");
+        assert_eq!(facts[0].ocr_typed[0].speaker_id, "unknown_speaker");
+        assert_eq!(facts[0].speaker_meta[0].status, "unknown");
     }
 
     #[test]

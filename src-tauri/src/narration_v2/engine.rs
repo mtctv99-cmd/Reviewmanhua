@@ -44,6 +44,8 @@ pub struct TwoCallNarrationEngine {
     /// Speaker Lock: xác thực người nói tất định giữa Vision và Writer.
     /// false = hành vi cũ (đối chứng A/B); true = bật tầng speaker_lock.
     speaker_lock: bool,
+    /// Experimental benchmark mode: consume Analyst tts_script, skip Writer call.
+    combined_call: bool,
     speaker_ledger: std::sync::Mutex<super::speaker_lock::CastLedger>,
     /// QC 10 frame/lần bật mặc định ở production; test/local mock tắt được.
     qc_enabled: bool,
@@ -81,6 +83,7 @@ impl TwoCallNarrationEngine {
         let vision_sessions = false;
         Self {
             speaker_lock: false,
+            combined_call: false,
             speaker_ledger: std::sync::Mutex::new(super::speaker_lock::CastLedger::new()),
             qc_enabled: false,
             client,
@@ -135,6 +138,12 @@ impl TwoCallNarrationEngine {
     /// Bật Speaker Lock (cast ledger + xác thực người nói + repair tất định).
     pub fn with_speaker_lock(mut self) -> Self {
         self.speaker_lock = true;
+        self
+    }
+
+    /// Use Analyst's combined Vision+narration output; benchmark-only switch.
+    pub fn with_combined_call(mut self) -> Self {
+        self.combined_call = true;
         self
     }
 
@@ -367,6 +376,13 @@ impl TwoCallNarrationEngine {
                             current_vision_state.last_emotion = emotion;
                         }
                         let current_pack = self.live_pack(story_id,chapter_index,ctx,&current_vision_state,batch[0].index,&vision_topic(&current_vision_state),&current_vision_state.pending_memory);
+                        let combined_recent_context = self.combined_call.then(|| {
+                            current_vision_state.narrations.iter().rev().take(10).rev()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|s| format!("\"{s}\""))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        });
                         let _initial_pack = pack;
                         let started = std::time::Instant::now();
                         // One ordered Vision conversation per story/provider/model.
@@ -379,7 +395,7 @@ impl TwoCallNarrationEngine {
                             .call_with_retry("analyst", batch[0].index as i32, || {
                                 async {
                                 let pack=current_pack.as_ref().map_err(|e|anyhow::anyhow!(e.to_string()))?;
-                                analyst.analyze(
+                                analyst.analyze_with_recent_context(
                                     &targets,
                                     Some(&tracker),
                                     &batch,
@@ -387,6 +403,7 @@ impl TwoCallNarrationEngine {
                                     &session,
                                     on_fallback,
                                     Some(&self.correlation_id),
+                                    combined_recent_context.as_deref(),
                                 )
                                 .await
                                 }
@@ -903,23 +920,27 @@ impl TwoCallNarrationEngine {
             cb("narrator", first_fid, last_fid);
         }
 
-        // ── KIẾN TRÚC 2 TRẠM (TWO-CALL STORYTELLING RECAP):
-        // Trạm 1: Vision (Analyst) đã cung cấp Fact Sheet sạch (facts, OCR, visual_event).
-        // Trạm 2: Storyteller (BatchNarrator) nhận Fact Sheet + Character Bible để viết lời kể recap mượt mà.
-        let (scripts, writer_tier) = self.call_with_retry("narrator", first_fid_i32, || {
-            narrator.write_batch(
-                writer_targets,
-                Some(tracker_ref),
-                &facts,
-                &pack,
-                &arc_guidance,
-                previous_events,
-                writer_session_id,
-                on_fallback,
-                Some(correlation_id),
-                None,
-            )
-        }).await?;
+        // Benchmark A/B switch only: either consume combined Analyst scripts, or run normal Writer call.
+        let (scripts, writer_tier): (HashMap<usize, String>, String) = if self.combined_call {
+            let scripts = analyst_out.scripts.clone();
+            anyhow::ensure!(!scripts.is_empty(), "Analyst combined-call không trả tts_script cho batch");
+            (scripts.into_iter().collect(), analyst_out.source_tier.clone())
+        } else {
+            self.call_with_retry("narrator", first_fid_i32, || {
+                narrator.write_batch(
+                    writer_targets,
+                    Some(tracker_ref),
+                    &facts,
+                    &pack,
+                    &arc_guidance,
+                    previous_events,
+                    writer_session_id,
+                    on_fallback,
+                    Some(correlation_id),
+                    None,
+                )
+            }).await?
+        };
         anyhow::ensure!(!scripts.is_empty(), "Không sinh được lời kể hợp lệ cho batch");
 
         let scripts: HashMap<usize, String> = scripts.into_iter().map(|(i,text)| (i,super::narrator::replace_aliases_everywhere(&text, &pack.name_aliases))).collect();
@@ -1030,8 +1051,17 @@ impl TwoCallNarrationEngine {
         }
 
         // Hậu xử lý cho TTS: chuyển số sang chữ tiếng Việt, chuẩn hoá dấu câu và ký hiệu.
-        for text in final_scripts.values_mut() {
+        for (fid, text) in final_scripts.iter_mut() {
+            if let Some(ev) = facts.iter().find(|e| e.frame_index == *fid) {
+                let (deduped, _) = super::gate::dedupe_repeated_character_names_in_prose(text, ev);
+                *text = deduped;
+                *text = super::gate::sanitize_with_evidence(text, ev);
+            }
+            *text = super::gate::collapse_repeated_names_outside_quotes(text).0;
             *text = super::gate::prepare_for_tts(text);
+            if let Some(ev) = facts.iter().find(|e| e.frame_index == *fid) {
+                *text = super::gate::restore_story_ocr(text, ev);
+            }
         }
 
         // ── Chính sách KHÔNG FRAME RỖNG: kiểm định từng frame trước khi nhận ──
@@ -1513,6 +1543,10 @@ impl TwoCallNarrationEngine {
                 }
             }
         }
+        // QC có thể thay script sau gate; kiểm lại OCR ngay trước khi commit.
+        for r in pending.iter_mut() {
+            r.narration_text = super::gate::restore_story_ocr(&r.narration_text, &FrameEvidence::from(&*r));
+        }
         // Cập nhật committed_state tuần tự bằng đúng các frame trong pending sau khi đã hoàn thiện
         for r in pending.iter() {
             state.push_narration(r.narration_text.clone());
@@ -1627,6 +1661,7 @@ impl TwoCallNarrationEngine {
             last_emotion: state.last_emotion.clone(),
             max_script_chars: self.cfg.max_script_chars,
             session_window_size: ctx.session_window_size,
+            recent_context_override: None,
         }
     }
 
@@ -1802,7 +1837,10 @@ fn format_frame_event(frame_index: usize, script: &str, ev: Option<&FrameEvidenc
 fn scrub_frame_identity(ev: &mut FrameEvidence) {
     ev.visual_event = super::types::collapse_repeated_name_words(&ev.visual_event);
     for c in &mut ev.characters {
-        if super::speaker_lock::is_appearance_name(&c.name) {
+        if super::speaker_lock::is_unknown(&c.name)
+            || super::speaker_lock::looks_like_raw_id(&c.name)
+            || super::speaker_lock::is_appearance_name(&c.name)
+        {
             c.name.clear();
             c.confidence = 0.0;
         }

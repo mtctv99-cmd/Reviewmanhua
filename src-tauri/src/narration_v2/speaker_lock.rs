@@ -204,6 +204,46 @@ fn quote_excludes_named_speaker(quote: &str) -> bool {
     })
 }
 
+/// Quote là tiếng hô hoán báo động của người quan sát / đám đông hoặc câu quát mắng của thuộc hạ:
+/// không thể là lời của nhân vật chính đứng nhìn trong cảnh.
+pub(super) fn is_bystander_or_crowd_exclamation(quote: &str) -> bool {
+    let lq = quote.trim().to_lowercase();
+    if lq.is_empty() { return false; }
+    // 1. Tiếng quát mắng / ngăn cản của lính canh / thuộc hạ
+    const REBUKES: &[&str] = &[
+        "to gan", "dám vô lễ", "vương của bọn ta", "chủ nhân của bọn ta",
+        "ngươi lại dám", "lại dám vô lễ", "dám bất kính",
+    ];
+    if REBUKES.iter().any(|r| lq.contains(r)) {
+        return true;
+    }
+    // 2. Báo động / tiếng reo hò của đám đông quan sát
+    const CRIES: &[&str] = &[
+        "nhìn kìa", "mau nhìn", "mau xem", "xem kìa", "chạy mau", "mau chạy",
+        "địch tập kích", "có địch", "cứu mạng", "có người đến",
+    ];
+    if CRIES.iter().any(|c| lq.contains(c)) {
+        return true;
+    }
+    // 3. Thông báo xuất hiện ("Có ... đến rồi / tới rồi")
+    if (lq.starts_with("có ") || lq.starts_with("đã có "))
+        && (lq.contains("đến rồi") || lq.contains("tới rồi") || lq.contains("xuất hiện"))
+    {
+        return true;
+    }
+    // 4. Tiếng hô đến / tới nơi có dấu cảm thán
+    if lq.ends_with("đến rồi!") || lq.ends_with("tới rồi!") || lq.ends_with("giáng lâm rồi!")
+        || lq.ends_with("đến rồi!?") || lq.ends_with("tới rồi!?") || lq.ends_with("đến rồi?!") || lq.ends_with("tới rồi?!")
+    {
+        const PRONOUNS: &[&str] = &["ngươi", "huynh", "chàng", "cậu", "mày", "ta", "bản tọa", "lão tử", "chúng ta", "bọn ta"];
+        let words: Vec<&str> = lq.split_whitespace().collect();
+        if !words.iter().any(|w| PRONOUNS.contains(w)) {
+            return true;
+        }
+    }
+    false
+}
+
 fn contains_phrase(hay: &str, needle: &str) -> bool {
     hay == needle
         || hay.starts_with(&format!("{needle} "))
@@ -648,8 +688,15 @@ impl CastLedger {
             let frame_collective = collective.is_some()
                 && (!named_in_panel
                     || ev.ocr_typed.iter().any(|item| {
-                        item.kind == "dialogue" && quote_excludes_named_speaker(item.preferred_text())
+                        item.kind == "dialogue"
+                            && (quote_excludes_named_speaker(item.preferred_text())
+                                || is_bystander_or_crowd_exclamation(item.preferred_text()))
                     }));
+
+            let frame_has_crowd_exclamation = ev.ocr_typed.iter().any(|item| {
+                (item.kind == "dialogue" || item.kind == "inner_thought")
+                    && is_bystander_or_crowd_exclamation(item.preferred_text())
+            });
 
             let dialogue_positions: Vec<usize> = ev
                 .ocr_typed
@@ -670,16 +717,26 @@ impl CastLedger {
 
                 let raw = ev.ocr_typed[*idx].speaker_id.trim().to_string();
                 let mut resolved: Option<(String, &'static str, &'static str)> = None;
+                let mut unverified_named_speaker = false;
 
-                if !is_unknown(&raw) {
+                if !is_unknown(&raw) && !is_bystander_or_crowd_exclamation(&quote_owned) {
                     let candidate = canonicalize(strip_technical_prefix(&raw));
-                    if let Some(slot) = self.find(&candidate).or_else(|| self.find(&raw)) {
-                        let canonical = slot.canonical.clone();
-                        let conf = panel
-                            .iter()
-                            .find(|(n, _)| n == &canonical)
-                            .map(|(_, c)| *c)
-                            .unwrap_or(0.9);
+                    let observed_confidence = ev.characters.iter().find_map(|character| {
+                        let same_id = !character.id.trim().is_empty()
+                            && character.id.trim().eq_ignore_ascii_case(&raw);
+                        let observed_name = canonicalize(&character.name);
+                        let same_name = !character.name.trim().is_empty()
+                            && (normalize_key(&observed_name) == normalize_key(&candidate)
+                                || normalize_key(&character.name) == normalize_key(&raw));
+                        (same_id || same_name).then_some(character.confidence)
+                    });
+                    // Story Art/alias can canonicalize a name, but cannot prove this frame's speaker.
+                    if let Some(conf) = observed_confidence.filter(|confidence| *confidence >= 0.5) {
+                        let canonical = self
+                            .find(&candidate)
+                            .or_else(|| self.find(&raw))
+                            .map(|slot| slot.canonical.clone())
+                            .unwrap_or(candidate);
                         let status = if conf >= 0.85 { "confirmed" } else { "probable" };
                         resolved = Some((canonical, status, "vision"));
                     } else if !looks_like_raw_id(&raw)
@@ -687,11 +744,15 @@ impl CastLedger {
                         && !is_descriptor_label(&candidate)
                         && !is_appearance_name(&candidate)
                     {
-                        resolved = Some((candidate, "probable", "vision"));
+                        unverified_named_speaker = true;
                     }
                 }
 
-                if resolved.is_none() && !is_unknown(&raw) && !looks_like_raw_id(&raw) {
+                if resolved.is_none()
+                    && !unverified_named_speaker
+                    && !is_unknown(&raw)
+                    && !looks_like_raw_id(&raw)
+                {
                     if let Some(slot) = self.find_by_appearance(&raw) {
                         resolved = Some((slot.canonical.clone(), "probable", "appearance"));
                     }
@@ -714,7 +775,7 @@ impl CastLedger {
                     }
                 }
 
-                if resolved.is_none() && !looks_like_raw_id(&raw) {
+                if resolved.is_none() && !unverified_named_speaker && !looks_like_raw_id(&raw) {
                     // Người được gọi trong quote bị loại cả khi panel lưu họ bằng nhãn chung.
                     let addressed_ids: Vec<String> = self
                         .find(&addressed)
@@ -741,7 +802,10 @@ impl CastLedger {
                         .filter(|(n, _)| {
                             let key = normalize_key(n);
                             if key == normalize_key(&addressed) { return false; }
-                            if quote_excludes_named_speaker(&quote_owned) && !is_generic_handle(n) {
+                            if (quote_excludes_named_speaker(&quote_owned)
+                                || is_bystander_or_crowd_exclamation(&quote_owned))
+                                && !is_generic_handle(n)
+                            {
                                 return false;
                             }
                             !panel_ids(n)
@@ -763,7 +827,13 @@ impl CastLedger {
                         && frame_index <= self.last_speaker_frame + 3
                         && ev.scene_transition != "scene_break"
                         && (locations_match(&ev.location, &self.last_location) || only_addressed_named);
-                    if candidates.len() == 1 && candidates[0].1 >= 0.5 {
+                    let deferential = ["vâng", "dạ", "tuân lệnh", "bẩm", "tham kiến", "kính cẩn", "lĩnh mệnh"];
+                    let lq = quote_owned.to_lowercase();
+                    let is_deferential = deferential.iter().any(|d| {
+                        lq.starts_with(d) || lq.contains(&format!(" {d}")) || lq.contains(&format!("{d},")) || lq.contains(&format!("{d}."))
+                    });
+                    let is_crowd = frame_has_crowd_exclamation || is_bystander_or_crowd_exclamation(&quote_owned);
+                    if candidates.len() == 1 && candidates[0].1 >= 0.5 && !is_deferential && !is_crowd {
                         let candidate = candidates[0].0.clone();
                         if continuity_scene
                             && (self.find(&candidate).is_none() || is_descriptor_label(&candidate))
@@ -805,6 +875,8 @@ impl CastLedger {
                             resolved = Some((name, "probable", "alternation"));
                         }
                     } else if continuity_scene
+                        && !is_crowd
+                        && !is_deferential
                         && (candidates.is_empty()
                             || candidates
                                 .iter()
@@ -914,8 +986,10 @@ impl CastLedger {
                 let words = n.split_whitespace().count();
                 n.chars().count() >= 4
                     && !looks_like_raw_id(n)
+                    && !is_unknown(n)
                     && !is_identity_label(n)
                     && !is_generic_handle(n)
+                    && !is_descriptor_label(n)
                     && !GENERIC.contains(&n.to_lowercase().as_str())
                     && (words >= 2 || n.chars().count() >= 8)
             })
@@ -1030,6 +1104,9 @@ pub fn repair_attribution(text: &str, ev: &FrameEvidence, vocab: &[String]) -> (
         let start_byte = char_start_before(&out, pos, 70);
         let window = out[start_byte..pos].to_string();
         let Some((wrong, _)) = last_name_before(&window, vocab) else { continue };
+        if is_descriptor_label(&wrong) || is_generic_handle(&wrong) || is_unknown(&wrong) {
+            continue;
+        }
         if normalize_key(&wrong) == normalize_key(&line.speaker) { continue; }
         let lowered_window: Vec<char> = window.to_lowercase().chars().collect();
         let needle_chars: Vec<char> = wrong.to_lowercase().chars().collect();
@@ -1037,11 +1114,22 @@ pub fn repair_attribution(text: &str, ev: &FrameEvidence, vocab: &[String]) -> (
         let mut found: Option<usize> = None;
         for start in (0..=lowered_window.len() - needle_chars.len()).rev() {
             if lowered_window[start..start + needle_chars.len()] == needle_chars[..] {
-                found = Some(start);
-                break;
+                let left_ok = start == 0 || !lowered_window[start - 1].is_alphabetic();
+                let right_ok = start + needle_chars.len() == lowered_window.len()
+                    || !lowered_window[start + needle_chars.len()].is_alphabetic();
+                if left_ok && right_ok {
+                    found = Some(start);
+                    break;
+                }
             }
         }
         let Some(rel_char) = found else { continue };
+        let prefix_before_wrong: String = lowered_window[..rel_char].iter().collect();
+        let prefix_trimmed = prefix_before_wrong.trim_end();
+        const CLASSIFIERS: &[&str] = &["con", "đám", "bọn", "lũ", "các", "những", "tên", "gã", "loài"];
+        if CLASSIFIERS.iter().any(|c| prefix_trimmed.ends_with(c)) {
+            continue;
+        }
         let abs_char = out[..start_byte].chars().count() + rel_char;
         let Some((byte_start, _)) = out.char_indices().nth(abs_char) else { continue };
         let byte_end = out
@@ -1088,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn bible_cast_is_seeded_before_batch() {
+    fn bible_alias_does_not_prove_speaker_without_current_frame_observation() {
         let mut ledger = CastLedger::new();
         ledger.seed_cast(&[("Mạc Huy Anh".into(), vec!["Muk Hwi Yeong".into()])]);
         let mut facts = vec![frame(10, vec![], vec![dialogue("Đi thôi!", "Muk Hwi Yeong")])];
@@ -1096,9 +1184,58 @@ mod tests {
             if s.eq_ignore_ascii_case("Muk Hwi Yeong") { "Mạc Huy Anh".to_string() } else { s.to_string() }
         };
         let stats = ledger.resolve_batch(&mut facts, &canonicalize, true);
+        assert_eq!(facts[0].ocr_typed[0].speaker_id, UNKNOWN);
+        assert_eq!(facts[0].speaker_meta[0].status, "unknown");
+        assert_eq!(stats.unknown, 1);
+    }
+
+    #[test]
+    fn current_frame_character_id_can_be_canonicalized_through_bible() {
+        let mut ledger = CastLedger::new();
+        ledger.seed_cast(&[("Mạc Huy Anh".into(), vec!["Muk Hwi Yeong".into()])]);
+        let mut facts = vec![FrameEvidence {
+            frame_index: 10,
+            characters: vec![FrameCharacter {
+                id: "char_muk".into(), name: "Muk Hwi Yeong".into(), confidence: 0.95, appearance: String::new(),
+            }],
+            ocr_typed: vec![dialogue("Đi thôi!", "char_muk")],
+            ..Default::default()
+        }];
+        let canonicalize = |s: &str| {
+            if s.eq_ignore_ascii_case("Muk Hwi Yeong") { "Mạc Huy Anh".to_string() } else { s.to_string() }
+        };
+        ledger.resolve_batch(&mut facts, &canonicalize, true);
         assert_eq!(facts[0].ocr_typed[0].speaker_id, "Mạc Huy Anh");
         assert_eq!(facts[0].speaker_meta[0].status, "confirmed");
-        assert_eq!(stats.unknown, 0);
+        assert_eq!(facts[0].speaker_meta[0].char_id, "char_muk");
+    }
+
+    #[test]
+    fn known_name_not_observed_in_frame_is_not_promoted_to_speaker() {
+        let mut ledger = CastLedger::new();
+        ledger.seed_cast(&[("Cố Trường Ca".into(), vec![])]);
+        let mut facts = vec![frame(
+            60,
+            vec![("", 0.0, "Thanh niên da xanh, tóc buộc cao, mặc áo đỏ không tay")],
+            vec![dialogue("Khôn Huyền Tiên Vương đại nhân, đi rồi sao?", "Cố Trường Ca")],
+        )];
+        ledger.resolve_batch(&mut facts, &|s| s.to_string(), true);
+        assert_eq!(facts[0].ocr_typed[0].speaker_id, UNKNOWN);
+        assert_eq!(facts[0].speaker_meta[0].status, "unknown");
+    }
+
+    #[test]
+    fn wrong_known_speaker_does_not_override_current_visual_evidence() {
+        let mut ledger = CastLedger::new();
+        ledger.seed_cast(&[("Cố Trường Ca".into(), vec![])]);
+        let mut facts = vec![frame(
+            30,
+            vec![("thanh niên", 0.85, "thân hình vạm vỡ, tóc dài đen, quấn da thú")],
+            vec![dialogue("Tuy thực lực của bọn ta không bằng các hạ", "Cố Trường Ca")],
+        )];
+        ledger.resolve_batch(&mut facts, &|s| s.to_string(), true);
+        assert_eq!(facts[0].ocr_typed[0].speaker_id, UNKNOWN);
+        assert_eq!(facts[0].speaker_meta[0].status, "unknown");
     }
 
     #[test]
@@ -1127,6 +1264,27 @@ mod tests {
         ledger.resolve_batch(&mut facts, &|s| s.to_string(), true);
         assert_eq!(facts[0].ocr_typed[0].speaker_id, "Dạ Tinh Thần");
         assert_eq!(facts[0].speaker_meta[0].source, "single_panel");
+    }
+
+    #[test]
+    fn bystander_or_crowd_shout_is_not_attributed_to_single_character() {
+        let mut ledger = CastLedger::new();
+        // Cố Trường Ca đứng trong khung, nhưng quote là tiếng hô hoán của đám đông
+        let mut facts = vec![frame(
+            87,
+            vec![("Cố Trường Ca", 0.9, "")],
+            vec![
+                dialogue("CON ĐƯỜNG KIM QUANG?", UNKNOWN),
+                dialogue("CÓ CHÂN TIÊN ĐẾN RỒI!", UNKNOWN),
+                dialogue("LÀ… NGƯỜI CỦA NAM PHƯƠNG TIÊN VỰC?", UNKNOWN),
+            ],
+        )];
+        let stats = ledger.resolve_batch(&mut facts, &|s| s.to_string(), true);
+        assert_eq!(facts[0].ocr_typed[0].speaker_id, UNKNOWN);
+        assert_eq!(facts[0].ocr_typed[1].speaker_id, UNKNOWN);
+        assert_eq!(facts[0].ocr_typed[2].speaker_id, UNKNOWN);
+        assert_eq!(facts[0].speaker_meta[1].status, "unknown");
+        assert_eq!(stats.unknown, 3);
     }
 
     #[test]

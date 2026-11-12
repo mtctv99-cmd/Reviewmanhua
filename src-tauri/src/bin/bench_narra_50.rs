@@ -49,14 +49,6 @@ async fn main() -> anyhow::Result<()> {
     {
         ai.narration_engine_v2.batch_size = batch_size.clamp(1, 8);
     }
-    let hub = ai
-        .providers
-        .iter_mut()
-        .find(|provider| provider.id == "server_hub_cloud");
-    anyhow::ensure!(hub.is_some(), "server_hub_cloud provider is missing");
-    let endpoint = std::env::var("NARRA_BENCH_ENDPOINT")
-        .unwrap_or_else(|_| "http://192.168.1.117:18080/v1".to_string());
-    hub.unwrap().base_url = endpoint.clone();
     let analyst_model =
         std::env::var("NARRA_BENCH_ANALYST_MODEL").unwrap_or_else(|_| "gemini-3.8-flash".into());
     let analyst_provider =
@@ -65,6 +57,15 @@ async fn main() -> anyhow::Result<()> {
         std::env::var("NARRA_BENCH_WRITER_MODEL").unwrap_or_else(|_| analyst_model.clone());
     let writer_provider =
         std::env::var("NARRA_BENCH_WRITER_PROVIDER").unwrap_or_else(|_| analyst_provider.clone());
+    let endpoint = std::env::var("NARRA_BENCH_ENDPOINT").unwrap_or_default();
+    if !endpoint.is_empty() {
+        if let Some(p) = ai.providers.iter_mut().find(|provider| provider.id == analyst_provider) {
+            p.base_url = endpoint.clone();
+        }
+        if let Some(p) = ai.providers.iter_mut().find(|provider| provider.id == writer_provider) {
+            p.base_url = endpoint.clone();
+        }
+    }
     anyhow::ensure!(
         ai.providers
             .iter()
@@ -81,6 +82,10 @@ async fn main() -> anyhow::Result<()> {
     ai.narration_engine_v2.analyst.tiers = vec![mk_studio_lib::models::NarrationTier {
         provider_id: analyst_provider.clone(),
         model: analyst_model.clone(),
+    }];
+    ai.narration_engine_v2.qc.tiers = vec![mk_studio_lib::models::NarrationTier {
+        provider_id: writer_provider.clone(),
+        model: writer_model.clone(),
     }];
     if let Ok(list) = std::env::var("NARRA_BENCH_ANALYST_MODELS") {
         let tiers = list
@@ -135,6 +140,8 @@ async fn main() -> anyhow::Result<()> {
         ai.narration_engine_v2.clone(),
         ai.providers.clone(),
     );
+    let combined_call = std::env::var("NARRA_BENCH_COMBINED_CALL").is_ok_and(|s| s == "1");
+    let engine = if combined_call { engine.with_combined_call() } else { engine };
     let vision_sessions = std::env::var("NARRA_BENCH_VISION_SESSION").map_or(true, |s| s != "0");
     let engine = if use_sessions {
         if vision_sessions {
@@ -259,6 +266,7 @@ async fn main() -> anyhow::Result<()> {
         "endpoint": endpoint,
         "use_sessions": use_sessions,
         "speaker_lock": speaker_lock,
+        "combined_call": combined_call,
         "vision_sessions": use_sessions && vision_sessions,
         "input_frames": paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>(),
         "configured_batch_size": batch_size,
@@ -276,25 +284,35 @@ async fn main() -> anyhow::Result<()> {
         "error": error,
         "results": results,
     });
-    let out_path = repo.join(format!(
-        "test_output/benchmark_narra_{}_{}_{}_f{}_b{}_{}.json",
-        if endpoint.starts_with("http://192.168.1.117") {
-            "lan"
-        } else {
-            "cloud"
-        },
-        analyst_model.replace('/', "_"),
-        writer_model.replace('/', "_"),
-        frames.len(),
-        batch_size,
-        if !use_sessions {
-            "stateless"
-        } else if vision_sessions {
-            "session"
-        } else {
-            "writer-session"
-        }
-    ));
+    let out_path = std::env::var_os("NARRA_BENCH_OUTPUT_FILE")
+        .map(PathBuf::from)
+        .map(|path| if path.is_absolute() { path } else { repo.join(path) })
+        .unwrap_or_else(|| {
+            repo.join(format!(
+                "test_output/benchmark_narra_{}_{}_{}_f{}_b{}_{}_{}.json",
+                if endpoint.starts_with("http://192.168.1.117") {
+                    "lan"
+                } else {
+                    "cloud"
+                },
+                analyst_model.replace('/', "_"),
+                writer_model.replace('/', "_"),
+                frames.len(),
+                batch_size,
+                if combined_call { "combined" } else { "two_call" },
+                if !use_sessions {
+                    "stateless"
+                } else if vision_sessions {
+                    "session"
+                } else {
+                    "writer-session"
+                }
+            ))
+        });
+    anyhow::ensure!(!out_path.exists(), "Benchmark output already exists: {}", out_path.display());
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     std::fs::write(&out_path, serde_json::to_vec_pretty(&report)?)?;
     println!("{}", serde_json::to_string_pretty(&report["benchmark"])?);
     println!(

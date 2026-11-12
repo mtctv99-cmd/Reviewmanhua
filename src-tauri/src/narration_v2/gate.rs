@@ -86,6 +86,34 @@ pub fn apply_gate(
             }
         }
 
+        // Writer gọi "Một người" hoặc gán nhầm nhân vật khác dù Speaker Lock đã xác định: khôi phục tên đúng.
+        let (with_speaker, speaker_count) = restore_speaker_labels_from_meta(&text, ev);
+        if speaker_count > 0 {
+            text = with_speaker;
+            warnings.push(format!("frame {fid}: thay {speaker_count} nhãn chung bằng tên người nói đã xác minh"));
+        }
+
+        // Bỏ lặp vấp câu/chuyển cảnh ở đầu frame (như "Mấy năm sau. Mấy năm sau, ...")
+        let (deduped_stutter, stutter_count) = dedupe_stutter_sentences(&text);
+        if stutter_count > 0 {
+            text = deduped_stutter;
+            warnings.push(format!("frame {fid}: bỏ {stutter_count} cụm từ lặp vấp câu"));
+        }
+
+        // Bỏ lặp tên riêng của cùng một nhân vật trong cùng 1 frame ngoài quote
+        let (deduped_names, name_rep_count) = dedupe_repeated_character_names_in_prose(&text, ev);
+        if name_rep_count > 0 {
+            text = deduped_names;
+            warnings.push(format!("frame {fid}: đổi {name_rep_count} tên nhân vật lặp trong frame thành đại từ"));
+        }
+
+        // Chuẩn hóa quote IN HOA về Sentence case cho TTS
+        let (sanitized_quotes, caps_count) = sanitize_all_caps_quotes(&text);
+        if caps_count > 0 {
+            text = sanitized_quotes;
+            warnings.push(format!("frame {fid}: chuẩn hóa {caps_count} quote IN HOA về Sentence case"));
+        }
+
         // Câu đệm "mọi thứ vẫn chưa rõ ràng": không sự kiện, không OCR, không tên.
         if is_meaningless_filler(&text, ev) {
             text = ev.visual_event.trim().to_string();
@@ -112,19 +140,15 @@ pub fn apply_gate(
             warnings.push(format!("frame {fid}: bỏ {duplicate_count} quote OCR lặp thừa"));
         }
 
-        // Writer gọi "Một người" dù Speaker Lock đã xác định tên: khôi phục tên đã có bằng cứ.
-        let (with_speaker, speaker_count) = restore_speaker_labels_from_meta(&text, ev);
-        if speaker_count > 0 {
-            text = with_speaker;
-            warnings.push(format!("frame {fid}: thay {speaker_count} nhãn chung bằng tên người nói đã xác định"));
-        }
-
         // Script rỗng → dựng lại từ facts
         if text.is_empty() {
-            cleaned.insert(fid,String::new());
-            prev_text.clear();
-            warnings.push(format!("frame {fid}: Writer trả text không hợp lệ sau sanitizer"));
-            continue;
+            text = restore_story_ocr("", ev);
+            if text.is_empty() {
+                cleaned.insert(fid,String::new());
+                prev_text.clear();
+                warnings.push(format!("frame {fid}: Writer trả text không hợp lệ sau sanitizer"));
+                continue;
+            }
         }
         let source_quotes = must.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
 
@@ -236,6 +260,9 @@ pub fn apply_gate(
 
         // Fallback dựng từ evidence có thể mang "..." thô: chuẩn hoá lần cuối.
         text = super::types::normalize_ellipsis(&text);
+        if ev.ocr_typed.iter().any(|item| matches!(item.kind.as_str(), "narration" | "system") && !item.preferred_text().trim().is_empty()) {
+            text = restore_story_ocr(&text, ev);
+        }
         prev_text = text.clone();
         cleaned.insert(fid, text);
     }
@@ -498,6 +525,23 @@ pub fn prepare_for_tts(text: &str) -> String {
     out = out.replace("các nhân vật bên dưới", "những người xung quanh");
 
     let mut res = collapse_whitespace(out.trim());
+    // Chỉ thêm khoảng cách ngoài quote, không sửa nội dung OCR bên trong.
+    let mut spaced = String::with_capacity(res.len());
+    let mut in_quote = false;
+    for ch in res.chars() {
+        let is_open = (ch == '"' && !in_quote) || ch == '“';
+        if is_open && spaced.chars().next_back().is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '[' | '{')) {
+            spaced.push(' ');
+        } else if !in_quote && !matches!(ch, '"' | '”' | '.' | ',' | '!' | '?' | ':' | ';' | ')' | ']' | '}')
+            && !ch.is_whitespace() && spaced.ends_with(['"', '”']) {
+            spaced.push(' ');
+        }
+        spaced.push(ch);
+        if ch == '"' { in_quote = !in_quote; }
+        else if ch == '“' { in_quote = true; }
+        else if ch == '”' { in_quote = false; }
+    }
+    res = spaced;
 
     // 14. Đảm bảo câu kết thúc bằng dấu chấm câu hợp lệ nếu chưa có
     if !res.is_empty() && !res.ends_with(&['.', '!', '?', '"', '”'][..]) {
@@ -790,10 +834,161 @@ pub(super) fn collapse_repeated_names_outside_quotes(text: &str) -> (String, usi
     (out, changed)
 }
 
+/// Tách các câu chỉ ở ranh giới dấu câu NGOÀI quote.
+fn split_sentences_outside_quotes(text: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut in_quote = false;
+    let mut current = String::new();
+    for ch in text.chars() {
+        if ch == '"' || ch == '“' || ch == '”' {
+            in_quote = !in_quote;
+        }
+        current.push(ch);
+        if !in_quote && (ch == '.' || ch == '!' || ch == '?' || ch == '。') {
+            sentences.push(current.clone());
+            current.clear();
+        }
+    }
+    if !current.trim().is_empty() {
+        sentences.push(current);
+    }
+    sentences
+}
+
+/// Bỏ các câu lặp giật cục/vấp đĩa ở đầu frame (như "Mấy năm sau. Mấy năm sau, ...").
+pub(super) fn dedupe_stutter_sentences(text: &str) -> (String, usize) {
+    let sentences = split_sentences_outside_quotes(text);
+    if sentences.len() < 2 {
+        return (text.to_string(), 0);
+    }
+    let mut out = String::new();
+    let mut changed = 0usize;
+    let mut i = 0;
+    while i < sentences.len() {
+        let cur = sentences[i].trim();
+        let cur_clean: String = cur.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+        let cur_words: Vec<&str> = cur_clean.split_whitespace().collect();
+        if i + 1 < sentences.len() && cur_words.len() >= 2 && cur_words.len() <= 6 {
+            let next = sentences[i + 1].trim();
+            let next_clean: String = next.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+            let next_words: Vec<&str> = next_clean.split_whitespace().collect();
+            if next_words.len() >= cur_words.len()
+                && cur_words.iter().zip(next_words.iter()).all(|(w1, w2)| w1.eq_ignore_ascii_case(w2))
+            {
+                changed += 1;
+                i += 1;
+                continue;
+            }
+        }
+        if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        out.push_str(cur);
+        i += 1;
+    }
+    (out.trim().to_string(), changed)
+}
+
+/// Chuẩn hóa các quote IN HOA về dạng Sentence case tự nhiên cho TTS đọc mượt mà.
+pub(super) fn sanitize_all_caps_quotes(text: &str) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut changed = 0usize;
+    let mut cursor = 0;
+    for q in quote_re().find_iter(text) {
+        out.push_str(&text[cursor..q.start() + 1]);
+        let inside = &text[q.start() + 1..q.end() - 1];
+        let normalized = super::types::normalize_all_caps_to_sentence_case(inside);
+        if normalized != inside {
+            changed += 1;
+            out.push_str(&normalized);
+        } else {
+            out.push_str(inside);
+        }
+        out.push_str(&text[q.end() - 1..q.end()]);
+        cursor = q.end();
+    }
+    out.push_str(&text[cursor..]);
+    (out, changed)
+}
+
+/// Thay thế các lần lặp tên riêng của cùng một nhân vật trong cùng 1 frame ngoài quote bằng đại từ phù hợp.
+pub(super) fn dedupe_repeated_character_names_in_prose(text: &str, ev: &FrameEvidence) -> (String, usize) {
+    let mut candidates: Vec<(String, &'static str)> = Vec::new();
+    for c in &ev.characters {
+        if c.confidence < 0.85 || c.name.chars().count() < 3 {
+            continue;
+        }
+        let name = c.name.trim();
+        let is_female = name.to_lowercase().contains("cô")
+            || name.to_lowercase().contains("nữ")
+            || name.to_lowercase().contains("nàng")
+            || name.contains('Y')
+            || name.contains("Sở")
+            || name.contains("Ly");
+        let pronoun = if is_female { "nàng" } else { "hắn" };
+        if !candidates.iter().any(|(cand_name, _)| cand_name == name) {
+            candidates.push((name.to_string(), pronoun));
+        }
+    }
+    if candidates.is_empty() {
+        return (text.to_string(), 0);
+    }
+
+    let mut parts: Vec<(String, bool)> = Vec::new(); // (content, is_quote)
+    let mut cursor = 0;
+    for q in quote_re().find_iter(text) {
+        if q.start() > cursor {
+            parts.push((text[cursor..q.start()].to_string(), false));
+        }
+        parts.push((text[q.start()..q.end()].to_string(), true));
+        cursor = q.end();
+    }
+    if cursor < text.len() {
+        parts.push((text[cursor..].to_string(), false));
+    }
+
+    let mut total_changed = 0usize;
+    for (name, pronoun) in candidates {
+        let mut seen = 0usize;
+        for (content, is_quote) in &mut parts {
+            if *is_quote {
+                continue;
+            }
+            let mut cur = 0usize;
+            while let Some(idx) = content[cur..].find(&name) {
+                let actual_idx = cur + idx;
+                seen += 1;
+                if seen > 1 {
+                    let prefix = content[..actual_idx].trim_end();
+                    let at_start = prefix.is_empty()
+                        || prefix.ends_with('.')
+                        || prefix.ends_with('!')
+                        || prefix.ends_with('?')
+                        || prefix.ends_with(':')
+                        || prefix.ends_with(';');
+                    let mut pr_chars = pronoun.chars();
+                    let rep = if at_start {
+                        pr_chars.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default() + pr_chars.as_str()
+                    } else {
+                        pronoun.to_string()
+                    };
+                    content.replace_range(actual_idx..actual_idx + name.len(), &rep);
+                    cur = actual_idx + rep.len();
+                    total_changed += 1;
+                } else {
+                    cur = actual_idx + name.len();
+                }
+            }
+        }
+    }
+
+    let out = parts.into_iter().map(|(s, _)| s).collect::<Vec<_>>().join("");
+    (out, total_changed)
+}
+
 /// Viết lại nhãn chung bằng cách gọi trung tính, không suy chủ thể từ người nói.
 pub fn soften_generic_labels(text: &str, _frame: &FrameEvidence) -> (String, usize) {
     // Speaker metadata does not establish the subject of every phrase in a frame.
-    let male = "kẻ đó";
     let replacements: [(&str, &str); 12] = [
         ("người nam sinh", "thanh niên"),
         ("học sinh nam", "thanh niên"),
@@ -801,11 +996,11 @@ pub fn soften_generic_labels(text: &str, _frame: &FrameEvidence) -> (String, usi
         ("học sinh nữ", "cô gái"),
         ("nam sinh", "thanh niên"),
         ("nữ sinh", "cô gái"),
-        ("người đàn ông", male),
-        ("người phụ nữ", "người đó"),
         ("nam tử", "thanh niên"),
         ("nữ tử", "cô gái"),
         ("lão giả", "ông lão"),
+        ("người đàn ông", "kẻ đó"),
+        ("người phụ nữ", "người đó"),
         ("gã", "tên đó"),
     ];
     let mut out = String::with_capacity(text.len());
@@ -821,13 +1016,24 @@ pub fn soften_generic_labels(text: &str, _frame: &FrameEvidence) -> (String, usi
             for (label, pronoun) in replacements {
                 if !seg.to_lowercase().contains(label) { continue; }
                 if let Ok(re) = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(label))) {
-                    let hits = re.find_iter(&seg).count();
+                    let source = seg.clone();
+                    let protected = |start: usize, end: usize| {
+                        let before = source[..start].trim_end();
+                        let next = source[end..].trim_start();
+                        let modifier = Regex::new(r"(?i)^(?:khổng\s+lồ|to\s+lớn|lực\s+lưỡng|vạm\s+vỡ|cao\s+lớn)\b").unwrap();
+                        let quantified = Regex::new(r"(?i)\b(?:một|những|các|ba|hai|bốn|năm|mấy|nhiều)\s*$").unwrap();
+                        matches!(label, "người đàn ông" | "người phụ nữ" | "gã")
+                            && (quantified.is_match(before) || modifier.is_match(next))
+                    };
+                    let hits = re.find_iter(&seg).filter(|m| !protected(m.start(), m.end())).count();
                     if hits > 0 {
-                        let source = seg.clone();
                         seg = re
                             .replace_all(&seg, |caps: &regex::Captures| {
-                                let start = caps.get(0).map(|m| m.start()).unwrap_or(0);
+                                let matched = caps.get(0).unwrap();
+                                let start = matched.start();
+                                if protected(start, matched.end()) { return matched.as_str().to_string(); }
                                 let at_start = source[..start]
+                                    .trim_end()
                                     .chars()
                                     .next_back()
                                     .map_or(true, |c| matches!(c, '.' | '!' | '?' | '\n' | ':' | ';'));
@@ -858,7 +1064,6 @@ pub fn soften_generic_labels(text: &str, _frame: &FrameEvidence) -> (String, usi
         }
     }
     flush(&mut buffer, in_quote, &mut out, &mut changed);
-    let out = out.replace("người người đó", "người đó").replace("Người người đó", "Người đó");
     (out, changed)
 }
 
@@ -1012,6 +1217,48 @@ fn str_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_lowercase)
 }
 
+/// Bảo toàn từng hộp dẫn và thoại sau mọi bước sửa, kể cả giới hạn prose/TTS.
+pub(super) fn restore_story_ocr(text: &str, frame: &FrameEvidence) -> String {
+    let lines: Vec<_> = frame.ocr_typed.iter().enumerate().filter_map(|(index, item)| {
+        if !matches!(item.kind.as_str(), "narration" | "dialogue" | "inner_thought" | "system") {
+            return None;
+        }
+        let quote = super::types::canonical_ocr_quote(item.preferred_text());
+        if quote.is_empty() || super::types::is_pure_interjection_or_punctuation(&quote) {
+            return None;
+        }
+        Some((index, item, quote))
+    }).collect();
+    if lines.is_empty() { return text.to_string(); }
+    let source_norm: Vec<_> = lines.iter().map(|(_, _, source)| normalize_for_match(source)).collect();
+    let observed: Vec<_> = quote_re().find_iter(text)
+        .map(|q| normalize_for_match(&text[q.start() + 1..q.end() - 1]))
+        .filter(|q| source_norm.contains(q))
+        .collect();
+    let exact: Vec<_> = quote_re().find_iter(text)
+        .map(|q| &text[q.start() + 1..q.end() - 1])
+        .filter(|q| source_norm.contains(&normalize_for_match(q)))
+        .collect();
+    if observed == source_norm && exact.iter().zip(&lines).all(|(q, (_, _, source))| *q == source) {
+        if non_ws_chars(text) <= MAX_TTS_CHARS { return text.to_string(); }
+    }
+    // Khi thiếu/sai thứ tự, dựng lại toàn bộ nguồn; không giữ cue rời từ bản sai.
+    // Chỉ dùng speaker đã xác nhận để không gán nhầm lời thoại.
+    lines.iter().map(|(index, item, quote)| {
+        let speaker = frame.speaker_meta.iter().find(|note| note.index == *index && note.status == "confirmed")
+            .map(|note| note.name.trim())
+            .filter(|name| !name.is_empty() && !super::speaker_lock::is_unknown(name)
+                && !super::speaker_lock::looks_like_raw_id(name)
+                && !super::speaker_lock::is_appearance_name(name));
+        match (item.kind.as_str(), speaker) {
+            ("dialogue", Some(name)) => format!("{name} nói: \"{quote}\""),
+            ("inner_thought", Some(name)) => format!("{name} thầm nghĩ: \"{quote}\""),
+            ("inner_thought", None) => format!("Thầm nghĩ: \"{quote}\""),
+            _ => format!("\"{quote}\""),
+        }
+    }).collect::<Vec<_>>().join(" ")
+}
+
 /// Sanitizer deterministic nhiều lớp cho một script.
 pub fn sanitize(text: &str) -> String {
     sanitize_preserving_quotes_with_sfx(text, &[], &[])
@@ -1077,6 +1324,7 @@ fn sanitize_preserving_quotes_with_sfx(text: &str, source_quotes: &[String], sfx
     }
 
     // Lớp 3+4: ID kỹ thuật và UUID lộ ra
+    result = result.replace("unknown_speaker", "").replace("unknown_character", "").replace("unknown speaker", "");
     result = tech_id_re().replace_all(&result, "").into_owned();
     result = uuid_re().replace_all(&result, "").into_owned();
 
@@ -1229,9 +1477,9 @@ fn ocr_quote_count(script: &str, source: &str) -> usize {
     if source.is_empty() {
         return 0;
     }
-    let source = super::types::normalize_ellipsis(source);
+    let norm_source = normalize_for_match(source);
     quote_re().find_iter(script)
-        .filter(|q| super::types::normalize_ellipsis(&script[q.start() + 1..q.end() - 1]) == source)
+        .filter(|q| normalize_for_match(&script[q.start() + 1..q.end() - 1]) == norm_source)
         .count()
 }
 
@@ -1240,12 +1488,12 @@ fn ocr_quote_count(script: &str, source: &str) -> usize {
 /// under the wrong speaker label in the Writer's surrounding prose.
 fn ocr_sequence_matches(script: &str, required: &[String]) -> bool {
     if required.is_empty() { return true; }
-    let required: Vec<String> = required.iter().map(|item| super::types::normalize_ellipsis(item)).collect();
+    let required_norm: Vec<String> = required.iter().map(|item| normalize_for_match(item)).collect();
     let mut quotas = HashMap::<&str, usize>::new();
-    for item in &required { *quotas.entry(item.as_str()).or_default() += 1; }
+    for item in &required_norm { *quotas.entry(item.as_str()).or_default() += 1; }
     let mut observed = Vec::new();
     for quoted in quote_re().find_iter(script) {
-        let inside = super::types::normalize_ellipsis(&script[quoted.start() + 1..quoted.end() - 1]);
+        let inside = normalize_for_match(&script[quoted.start() + 1..quoted.end() - 1]);
         if let Some(count) = quotas.get_mut(inside.as_str()) {
             if *count > 0 {
                 *count -= 1;
@@ -1253,7 +1501,7 @@ fn ocr_sequence_matches(script: &str, required: &[String]) -> bool {
             }
         }
     }
-    observed.iter().map(String::as_str).eq(required.iter().map(String::as_str))
+    observed.iter().map(String::as_str).eq(required_norm.iter().map(String::as_str))
 }
 
 /// Reject scripts whose mandatory OCR occurs in the wrong order or count.
@@ -1423,23 +1671,58 @@ fn restore_speaker_labels_from_meta(text: &str, frame: &FrameEvidence) -> (Strin
         let Some(relative) = text[search_from..].find(&needle) else { continue };
         let pos = search_from + relative;
         let window_start = super::speaker_lock::char_start_before(text, pos, 80);
-        let Some(caps) = re.captures(&text[window_start..pos]) else {
-            search_from = pos + needle.len();
-            continue;
-        };
-        let Some(subject) = caps.get(1) else { continue };
-        let start = window_start + subject.start();
-        let end = window_start + subject.end();
-        let at_start = text[..start]
-            .chars()
-            .next_back()
-            .map_or(true, |c| matches!(c, '.' | '!' | '?' | '\n' | ':' | ';'));
-        let mut chars = speaker.chars();
-        let replacement = match chars.next() {
-            Some(first) if at_start => first.to_uppercase().collect::<String>() + chars.as_str(),
-            _ => speaker.to_string(),
-        };
-        edits.push((start, end, replacement));
+        let window = &text[window_start..pos];
+        if let Some(caps) = re.captures(window) {
+            if let Some(subject) = caps.get(1) {
+                let start = window_start + subject.start();
+                let end = window_start + subject.end();
+                let at_start = text[..start]
+                    .chars()
+                    .next_back()
+                    .map_or(true, |c| matches!(c, '.' | '!' | '?' | '\n' | ':' | ';'));
+                let mut chars = speaker.chars();
+                let replacement = match chars.next() {
+                    Some(first) if at_start => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    _ => speaker.to_string(),
+                };
+                edits.push((start, end, replacement));
+                search_from = pos + needle.len();
+                continue;
+            }
+        }
+
+        for other in &frame.characters {
+            if other.confidence < 0.85
+                || other.name == speaker
+                || other.name.chars().count() < 3
+                || super::speaker_lock::is_generic_handle(&other.name)
+            {
+                continue;
+            }
+            let pattern = format!(
+                r"(?i)({})(\s+(?:[^,.!?:]{{0,24}}?\s+)?(?:nói|hô\s+lớn|hô|quát\s+lớn|quát|hỏi|đáp|gọi|hét|thét|lớn\s+tiếng|lên\s+tiếng|thầm\s+nghĩ|nghĩ\s+thầm|tự\s+nhủ|thốt|tuyên\s+bố)\s*:)\s*$",
+                regex::escape(&other.name)
+            );
+            if let Ok(other_re) = Regex::new(&pattern) {
+                if let Some(caps) = other_re.captures(window) {
+                    if let Some(subject) = caps.get(1) {
+                        let start = window_start + subject.start();
+                        let end = window_start + subject.end();
+                        let at_start = text[..start]
+                            .chars()
+                            .next_back()
+                            .map_or(true, |c| matches!(c, '.' | '!' | '?' | '\n' | ':' | ';'));
+                        let mut chars = speaker.chars();
+                        let replacement = match chars.next() {
+                            Some(first) if at_start => first.to_uppercase().collect::<String>() + chars.as_str(),
+                            _ => speaker.to_string(),
+                        };
+                        edits.push((start, end, replacement));
+                        break;
+                    }
+                }
+            }
+        }
         search_from = pos + needle.len();
     }
     if edits.is_empty() {
@@ -1583,15 +1866,15 @@ pub(super) fn validate_ocr_sequence_with_prev(
 /// Remove only the mandatory OCR occurrences from generated prose validation.
 /// A repeated source line is removed at most as often as it appeared in Vision.
 pub(super) fn prose_without_evidenced_ocr(script: &str, frame: &FrameEvidence) -> String {
-    let required = frame.must_include_lines().into_iter().map(|m| m.text).collect::<Vec<_>>();
+    let required = frame.must_include_lines().into_iter().map(|m| normalize_for_match(&m.text)).collect::<Vec<_>>();
     let mut quotas = HashMap::<&str, usize>::new();
     for item in &required { *quotas.entry(item.as_str()).or_default() += 1; }
     let mut out = String::new();
     let mut cursor = 0;
     for quoted in quote_re().find_iter(script) {
         out.push_str(&script[cursor..quoted.start()]);
-        let inside = &script[quoted.start() + 1..quoted.end() - 1];
-        if let Some(count) = quotas.get_mut(inside) {
+        let inside = normalize_for_match(&script[quoted.start() + 1..quoted.end() - 1]);
+        if let Some(count) = quotas.get_mut(inside.as_str()) {
             if *count > 0 { *count -= 1; } else { out.push_str(quoted.as_str()); }
         } else { out.push_str(quoted.as_str()); }
         cursor = quoted.end();
@@ -1615,10 +1898,10 @@ fn enforce_tts_length(text: &str, source_quotes: &[String], reserved: usize) -> 
     if total <= limit {
         return (text.to_string(), None);
     }
-    let mandatory: usize = source_quotes.iter().map(|q| non_ws_chars(q)).sum();
+    let mandatory: usize = source_quotes.iter().map(|q| non_ws_chars(q) + 2).sum();
     if mandatory >= limit {
         return (
-            text.to_string(),
+            limit_prose_preserving_ocr(text, source_quotes, 0),
             Some(format!(
                 "OCR bắt buộc {mandatory} ký tự vượt trần TTS {limit}, giữ nguyên nguyên văn"
             )),
@@ -1636,29 +1919,27 @@ fn enforce_tts_length(text: &str, source_quotes: &[String], reserved: usize) -> 
 /// Limit only generated prose, retaining all mandatory quotes and their multiplicity.
 /// Text is budgeted by non-whitespace characters, matching the gate counter.
 fn limit_prose_preserving_ocr(script: &str, source_quotes: &[String], limit: usize) -> String {
-    // Script đã normalize "..." → "…"; quote nguồn phải so ở cùng dạng, nếu không
-    // quote OCR bắt buộc bị tính là prose và bị cắt khi hết ngân sách.
     let mut allowed = HashMap::<String, usize>::new();
     for quote in source_quotes {
-        *allowed.entry(super::types::normalize_ellipsis(quote)).or_default() += 1;
+        *allowed.entry(normalize_for_match(quote)).or_default() += 1;
     }
     let mut remaining = limit;
     let mut out = String::new();
     let mut cursor = 0;
     for quoted in quote_re().find_iter(script) {
         append_budgeted_prose(&mut out, &script[cursor..quoted.start()], &mut remaining);
-        let inside = super::types::normalize_ellipsis(&script[quoted.start() + 1..quoted.end() - 1]);
+        let inside = normalize_for_match(&script[quoted.start() + 1..quoted.end() - 1]);
         if let Some(count) = allowed.get_mut(&inside) {
             if *count > 0 {
                 *count -= 1;
                 out.push_str(quoted.as_str());
-            } else if inside.chars().filter(|c| !c.is_whitespace()).count() <= remaining {
+            } else if non_ws_chars(quoted.as_str()) <= remaining {
                 out.push_str(quoted.as_str());
-                remaining -= inside.chars().filter(|c| !c.is_whitespace()).count();
+                remaining -= non_ws_chars(quoted.as_str());
             }
-        } else if inside.chars().filter(|c| !c.is_whitespace()).count() <= remaining {
+        } else if non_ws_chars(quoted.as_str()) <= remaining {
             out.push_str(quoted.as_str());
-            remaining -= inside.chars().filter(|c| !c.is_whitespace()).count();
+            remaining -= non_ws_chars(quoted.as_str());
         }
         cursor = quoted.end();
     }
@@ -1724,7 +2005,7 @@ fn capitalize_first(s: &str) -> Option<String> {
 
 fn tech_id_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\b(?:character_\d+|char_\d{2,3}|person_[A-Z]|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b").unwrap())
+    RE.get_or_init(|| Regex::new(r"(?i)\b(?:character_\d+|char_\d{2,3}|person_[A-Z]|unknown_speaker|unknown_character|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b").unwrap())
 }
 
 pub(crate) fn quote_re() -> &'static Regex {
@@ -1942,8 +2223,8 @@ mod tests {
     fn generic_label_without_handle_stays_neutral() {
         let frame = FrameEvidence::default();
         let (out, changed) = soften_generic_labels("Ba gã mặc áo choàng xanh.", &frame);
-        assert_eq!(changed, 1);
-        assert!(out.contains("Ba tên đó"), "{out}");
+        assert_eq!(changed, 0);
+        assert_eq!(out, "Ba gã mặc áo choàng xanh.");
         assert!(!out.contains("hắn ta"), "{out}");
     }
 
@@ -2093,7 +2374,7 @@ mod tests {
         let (stripped, _) = strip_appearance_labels("Ba gã mặc áo choàng xanh tới.");
         let frame = FrameEvidence::default();
         let (out, _) = soften_generic_labels(&stripped, &frame);
-        assert_eq!(out, "Ba tên đó tới.");
+        assert_eq!(out, "Ba gã tới.");
     }
 
     #[test]
@@ -2347,7 +2628,7 @@ mod tests {
         // Sound effect "Rầm!" không bắt buộc, gate không tự ý nhồi ép vào script khi writer đã mô tả bằng lời
         assert!(!out[&0].contains("Rầm!"));
         let (empty,_)=apply_gate(&HashMap::new(),&[ev],"",180);
-        assert!(empty[&0].is_empty());
+        assert!(empty[&0].contains("Hả?"));
     }
 
     #[test]
@@ -2511,7 +2792,7 @@ mod tests {
         let (out, _) = apply_gate(&HashMap::from([(32, covered.to_string())]), &[frame.clone()], "", 200);
         assert!(!out[&32].contains("Hệ thống thông báo:"), "{}", out[&32]);
 
-        // Biển hiệu không có marker nhiệm vụ → giữ nguyên hành vi cũ.
+        // Biển hiệu hệ thống cũng phải được giữ nguyên văn.
         let sign = FrameEvidence {
             frame_index: 19,
             ocr_typed: vec![OcrItem {
@@ -2524,7 +2805,7 @@ mod tests {
             ..Default::default()
         };
         let (out, _) = apply_gate(&HashMap::from([(19, "Tấm biển ghi giá.".to_string())]), &[sign], "", 200);
-        assert_eq!(out[&19], "Tấm biển ghi giá.");
+        assert!(out[&19].contains("\"Một trăm\""));
     }
 
     #[test]
@@ -2664,7 +2945,109 @@ mod tests {
     }
 
     #[test]
-    fn gate_does_not_rebuild_optional_author_narration() {
+    fn soften_labels_capitalizes_after_whitespace_and_preserves_quotes() {
+        let frame = FrameEvidence::default();
+        let (out, _) = soften_generic_labels("Hắn dừng lại.  Nam tử bước tới: \"người người đó\"", &frame);
+        assert_eq!(out, "Hắn dừng lại.  Thanh niên bước tới: \"người người đó\"");
+    }
+
+    #[test]
+    fn soften_keeps_quantified_and_modified_nouns_grammatical() {
+        let frame = FrameEvidence::default();
+        let input = "Một người đàn ông bước tới. Gã khổng lồ nhìn một người phụ nữ. \"Một người đàn ông và gã khổng lồ.\"";
+        let (out, _) = soften_generic_labels(input, &frame);
+        assert_eq!(out, input);
+        assert!(!out.contains("một kẻ đó"));
+        assert!(!out.contains("tên đó khổng lồ"));
+    }
+
+    #[test]
+    fn tts_spaces_quotes_without_changing_quote_contents() {
+        let input = "Hắn nói:\"Xin chào!\"\"Đi thôi!\"Rồi đi. Nàng bảo:“Được!”";
+        let output = prepare_for_tts(input);
+        assert_eq!(output, "Hắn nói: \"Xin chào!\" \"Đi thôi!\" Rồi đi. Nàng bảo: “Được!”");
+        assert_eq!(prepare_for_tts(&output), output);
+    }
+
+    #[test]
+    fn narration_boxes_and_dialogue_survive_budgets_and_final_tts() {
+        let first = "Có điều, Chư Thiên sụp đổ, kỷ nguyên đứt đoạn, khiến khoảng thời gian này rơi vào cấm kỵ.";
+        let second = "Hơn nữa, Thượng Giới đã mất đi cơ hội đột phá tới cảnh giới cao hơn…";
+        let dialogue = "Vậy tiếp theo, ta chọn thế nào?";
+        let frame = ocr_frame(&[(first, "narration", ""), (dialogue, "dialogue", "Lan"), (second, "narration", ""), (first, "narration", "")]);
+        let script = format!("Lời dẫn rất dài. \"{dialogue}\"");
+        let (out, _) = apply_gate(&HashMap::from([(7, script)]), std::slice::from_ref(&frame), "", 5);
+        let text = &out[&7];
+        let required = vec![first.to_string(), dialogue.to_string(), second.to_string(), first.to_string()];
+        assert!(ocr_sequence_matches(text, &required), "{text}");
+        let final_text = restore_story_ocr(&prepare_for_tts(text), &frame);
+        assert!(ocr_sequence_matches(&final_text, &required), "{final_text}");
+        assert!(final_text.contains(second), "{final_text}");
+        assert_eq!(ocr_quote_count(&final_text, first), 2);
+    }
+
+    #[test]
+    fn f47_thoughts_survive_tts_ellipsis_normalization() {
+        let frame = ocr_frame(&[("Thì ra là vậy…", "inner_thought", "Cố Trường Ca"), ("Vậy tiếp theo, là dựa theo ước định trước kia với Cố Thanh Y hay là…", "inner_thought", "Cố Trường Ca")]);
+        let input = "Cố Trường Ca thầm nghĩ: \"Thì ra là vậy…\" rồi tự hỏi: \"Vậy tiếp theo, là dựa theo ước định trước kia với Cố Thanh Y hay là…\"";
+        let final_text = restore_story_ocr(&prepare_for_tts(input), &frame);
+        assert!(final_text.contains("Thì ra là vậy…"), "{final_text}");
+        assert!(final_text.contains("Vậy tiếp theo, là dựa theo ước định trước kia với Cố Thanh Y hay là…"), "{final_text}");
+        assert!(validate_ocr_sequence(&final_text, &frame));
+    }
+
+    #[test]
+    fn ocr_repair_orders_system_and_removes_duplicates_and_dangling_cues() {
+        let frame = ocr_frame(&[("Mở đầu", "narration", ""), ("Đi thôi!", "dialogue", "Lan"), ("Cảnh báo", "system", "")]);
+        let text = "Cánh cửa mở ra. Hệ thống báo: \"Cảnh báo\". \"Mở đầu\" \"Mở đầu\"";
+        let repaired = restore_story_ocr(text, &frame);
+        assert_eq!(repaired, "\"Mở đầu\" \"Đi thôi!\" \"Cảnh báo\"");
+    }
+
+    #[test]
+    fn system_only_and_mixed_ocr_preserve_order_and_occurrences() {
+        let system = ocr_frame(&[("Cảnh báo!", "system", ""), ("Cảnh báo!", "system", "")]);
+        let (out, _) = apply_gate(&HashMap::from([(7, "Hắn nhìn lên.".into())]), &[system], "", 10);
+        assert_eq!(out[&7], "\"Cảnh báo!\" \"Cảnh báo!\"");
+        let mixed = ocr_frame(&[("Thông báo", "system", ""), ("Đi thôi!", "dialogue", "Lan"), ("Thông báo", "system", ""), ("Trời tối", "narration", "")]);
+        let out = restore_story_ocr("Lan nói: \"Đi thôi!\" Hệ thống báo: \"Thông báo\"", &mixed);
+        assert_eq!(out, "\"Thông báo\" \"Đi thôi!\" \"Thông báo\" \"Trời tối\"");
+    }
+
+    #[test]
+    fn repair_keeps_confirmed_speaker_even_over_tts_cap() {
+        let long = "Dài ".repeat(180);
+        let mut frame = ocr_frame(&[(&long, "system", ""), ("Đi thôi!", "dialogue", "Lan")]);
+        frame.speaker_meta.push(super::super::types::SpeakerNote { index: 1, name: "Lan".into(), status: "confirmed".into(), ..Default::default() });
+        let out = restore_story_ocr("Sai nói: \"Đi thôi!\"", &frame);
+        assert!(out.starts_with(&format!("\"{}\"", long.trim())), "{out}");
+        assert!(out.contains("Lan nói: \"Đi thôi!\""), "{out}");
+        assert!(!out.contains("Sai"));
+        assert!(non_ws_chars(&out) > MAX_TTS_CHARS);
+    }
+
+    #[test]
+    fn tts_budget_includes_quote_delimiters_and_drops_prose_when_source_exceeds_cap() {
+        let source = "x".repeat(MAX_TTS_CHARS);
+        let script = format!("Lời thêm. \"{source}\"");
+        let (out, _) = enforce_tts_length(&script, &[source.clone()], 0);
+        assert_eq!(out, format!("\"{source}\""));
+        let short = "x".repeat(MAX_TTS_CHARS - 3);
+        let (out, _) = enforce_tts_length(&format!("Ab. \"{short}\""), &[short], 0);
+        assert!(non_ws_chars(&out) <= MAX_TTS_CHARS, "{}", non_ws_chars(&out));
+    }
+
+    #[test]
+    fn narration_exceeding_tts_limit_is_not_truncated() {
+        let source = "Nội dung hộp dẫn phải giữ nguyên. ".repeat(30);
+        let frame = ocr_frame(&[(&source, "narration", "")]);
+        let (out, _) = apply_gate(&HashMap::from([(7, "Tóm tắt.".into())]), &[frame], "", 10);
+        assert!(out[&7].contains(source.trim()), "{}", out[&7]);
+        assert!(non_ws_chars(&out[&7]) > MAX_TTS_CHARS);
+    }
+
+    #[test]
+    fn gate_restores_author_narration_and_system_text() {
         use super::super::types::{FrameEvidence, OcrItem};
         let ev = FrameEvidence {
             frame_index: 21,
@@ -2677,9 +3060,8 @@ mod tests {
         let scripts = HashMap::from([(21, "Ông ta sống có nhân tính hơn phần đông tu sĩ.".to_string())]);
         let (out, warnings) = apply_gate(&scripts, &[ev], "", 200);
         let text = out.get(&21).unwrap();
-        assert_eq!(text, "Ông ta sống có nhân tính hơn phần đông tu sĩ.");
-        assert!(!text.contains("Mọi người đều gọi ông ta là lão ma"));
-        assert!(!text.contains("Cảnh báo: phong ấn đã vỡ"));
+        assert!(text.contains("Mọi người đều gọi ông ta là lão ma"));
+        assert!(text.contains("Cảnh báo: phong ấn đã vỡ"));
         assert!(!warnings.iter().any(|w| w.contains("dựng lại từ evidence")));
     }
 
@@ -2712,7 +3094,7 @@ mod tests {
         let ocr_only = ocr_frame(&[("Từ xưa đến nay, nhân loại trên Lam Tinh vẫn luôn phải đối mặt với thiên tai.", "narration", "")]);
         let script = "Nhân loại trên Lam Tinh từ xưa đến nay luôn phải đối mặt với thiên tai.";
         let (out, warnings) = apply_gate(&HashMap::from([(7, script.into())]), std::slice::from_ref(&ocr_only), "", 200);
-        assert_eq!(out[&7], script);
+        assert!(out[&7].contains("Từ xưa đến nay, nhân loại trên Lam Tinh vẫn luôn phải đối mặt với thiên tai."));
         assert!(!warnings.iter().any(|w| w.contains("bỏ câu đệm")), "{warnings:?}");
     }
 
@@ -2988,5 +3370,89 @@ mod tests {
             out4,
             "Cô gái và thanh niên cùng lùi lại."
         );
+    }
+
+    #[test]
+    fn test_normalize_all_caps_quotes() {
+        let input = "Ông lão mỉm cười nói: \"THÍ LUYỆN NGÀY HÔM NAY DỪNG TẠI ĐÂY.\" Hắn hỏi: \"ĐÃ QUA BAO LÂU RỒI?\"";
+        let (out, count) = sanitize_all_caps_quotes(input);
+        assert_eq!(count, 2);
+        assert!(out.contains("\"Thí luyện ngày hôm nay dừng tại đây.\""), "{out}");
+        assert!(out.contains("\"Đã qua bao lâu rồi?\""), "{out}");
+    }
+
+    #[test]
+    fn test_dedupe_stutter_sentences() {
+        let input = "Mấy năm sau. Mấy năm sau, tại phủ đệ Diệp gia giữa núi non hùng vĩ, Diệp Lang Thiên dặn dò: \"Đi thôi!\"";
+        let (out, count) = dedupe_stutter_sentences(input);
+        assert_eq!(count, 1);
+        assert_eq!(out, "Mấy năm sau, tại phủ đệ Diệp gia giữa núi non hùng vĩ, Diệp Lang Thiên dặn dò: \"Đi thôi!\"");
+    }
+
+    #[test]
+    fn test_dedupe_repeated_character_names_in_prose() {
+        use super::super::types::FrameCharacter;
+        let ev = FrameEvidence {
+            frame_index: 4,
+            characters: vec![
+                FrameCharacter { id: "char_1".into(), name: "Cố Trường Ca".into(), confidence: 0.95, appearance: "".into() },
+            ],
+            ..Default::default()
+        };
+        let input = "Trong điện phủ, Cố Trường Ca đứng trước tinh đồ rực rỡ, Cố Trường Ca lặng lẽ lắng nghe phía sau. Hắn trầm giọng: \"Bọn họ.\"";
+        let (out, count) = dedupe_repeated_character_names_in_prose(input, &ev);
+        assert_eq!(count, 1);
+        assert_eq!(out, "Trong điện phủ, Cố Trường Ca đứng trước tinh đồ rực rỡ, hắn lặng lẽ lắng nghe phía sau. Hắn trầm giọng: \"Bọn họ.\"");
+    }
+
+    #[test]
+    fn test_restore_inverted_speaker_from_meta() {
+        use super::super::types::{FrameCharacter, OcrItem, SpeakerNote};
+        let ev = FrameEvidence {
+            frame_index: 1,
+            characters: vec![
+                FrameCharacter { id: "char_co".into(), name: "Cố Trường Ca".into(), confidence: 0.98, appearance: "".into() },
+                FrameCharacter { id: "char_to".into(), name: "Tô Thanh Y".into(), confidence: 0.95, appearance: "".into() },
+            ],
+            ocr_typed: vec![
+                OcrItem { text: "Bệ hạ!".into(), translated_vi: "Bệ hạ!".into(), kind: "dialogue".into(), speaker_id: "Tô Thanh Y".into(), bbox_2d: None },
+            ],
+            speaker_meta: vec![
+                SpeakerNote { index: 0, name: "Tô Thanh Y".into(), status: "confirmed".into(), addressed: "Bệ hạ".into(), char_id: "char_to".into(), source: "vision".into() },
+            ],
+            ..Default::default()
+        };
+        let input = "Cố Trường Ca tỏa kim quang bước ra. Cố Trường Ca ngẩng đầu gọi: \"Bệ hạ!\"";
+        let (out, count) = restore_speaker_labels_from_meta(input, &ev);
+        assert_eq!(count, 1);
+        assert_eq!(out, "Cố Trường Ca tỏa kim quang bước ra. Tô Thanh Y ngẩng đầu gọi: \"Bệ hạ!\"");
+    }
+
+    #[test]
+    fn test_f1_exact() {
+        use super::super::types::{FrameCharacter, OcrItem, SpeakerNote, FrameEvidence};
+        let ev = FrameEvidence {
+            frame_index: 1,
+            characters: vec![
+                FrameCharacter { id: "char_to".into(), name: "Tô Thanh Y".into(), confidence: 0.95, appearance: "".into() },
+                FrameCharacter { id: "char_co".into(), name: "Cố Trường Ca".into(), confidence: 0.95, appearance: "".into() },
+            ],
+            ocr_typed: vec![
+                OcrItem { text: "BỆ HẠ!".into(), translated_vi: "Bệ hạ!".into(), kind: "dialogue".into(), speaker_id: "Tô Thanh Y".into(), bbox_2d: None },
+                OcrItem { text: "ĐÃ QUA BAO LÂU RỒI?".into(), translated_vi: "Đã qua bao lâu rồi?".into(), kind: "dialogue".into(), speaker_id: "Cố Trường Ca".into(), bbox_2d: None },
+                OcrItem { text: "… TRÒN NỬA THÁNG.".into(), translated_vi: "… Tròn nửa tháng.".into(), kind: "dialogue".into(), speaker_id: "Tô Thanh Y".into(), bbox_2d: None },
+            ],
+            speaker_meta: vec![
+                SpeakerNote { index: 0, name: "Tô Thanh Y".into(), status: "confirmed".into(), addressed: "".into(), char_id: "char_to".into(), source: "vision".into() },
+                SpeakerNote { index: 1, name: "Cố Trường Ca".into(), status: "confirmed".into(), addressed: "".into(), char_id: "char_co".into(), source: "vision".into() },
+                SpeakerNote { index: 2, name: "Tô Thanh Y".into(), status: "confirmed".into(), addressed: "".into(), char_id: "char_to".into(), source: "vision".into() },
+            ],
+            ..Default::default()
+        };
+        let input = "Cố Trường Ca xuất hiện giữa dải sáng hoàng kim. Đứng phía sau, Cố Trường Ca cung kính gọi:\"Bệ hạ!\" Hắn hỏi:\"Đã qua bao lâu rồi?\" Nàng đáp:\". Tròn nửa tháng.\"";
+        let (out, warns) = apply_gate(&std::collections::HashMap::from([(1, input.into())]), &[ev], "", 300);
+        println!("F1 EXACT OUT: {}", out[&1]);
+        println!("F1 EXACT WARNS: {:?}", warns);
+        assert!(out[&1].contains("Tô Thanh Y cung kính gọi:\"Bệ hạ!\""), "{}", out[&1]);
     }
 }

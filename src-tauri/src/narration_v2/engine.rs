@@ -47,7 +47,8 @@ pub struct TwoCallNarrationEngine {
     /// Experimental benchmark mode: consume Analyst tts_script, skip Writer call.
     combined_call: bool,
     speaker_ledger: std::sync::Mutex<super::speaker_lock::CastLedger>,
-    /// QC 10 frame/lần bật mặc định ở production; test/local mock tắt được.
+    /// QC 10 frame/lần. Hiện luôn false: chưa có setter bật và production chưa nối cờ,
+    /// nên toàn bộ nhánh QC trong flush_group là code chờ, không chạy.
     qc_enabled: bool,
     client: Client,
     api_key: String,
@@ -249,12 +250,6 @@ impl TwoCallNarrationEngine {
             vision_state.push_visual(evidence.frame_index, &evidence.visual_event);
         }
         vision_state.summary = saved_summary.clone();
-        let vision_pack = self.build_pack(
-            story_id,
-            chapter_index,
-            ctx,
-            &vision_state,
-        );
         let shared_vision_state = std::sync::Arc::new(std::sync::Mutex::new(vision_state.clone()));
         let frame_images: HashMap<usize, String> = frames
             .iter()
@@ -339,7 +334,6 @@ impl TwoCallNarrationEngine {
                 .map(|(index, batch)| {
                     let window = window.clone();
                     let shared_vision_state = shared_vision_state.clone();
-                    let pack = &vision_pack;
                     let mark_tx = mark_tx.clone();
                     async move {
                         let permit = window.acquire_owned().await.unwrap();
@@ -383,7 +377,6 @@ impl TwoCallNarrationEngine {
                                 .collect::<Vec<_>>()
                                 .join("\n")
                         });
-                        let _initial_pack = pack;
                         let started = std::time::Instant::now();
                         // One ordered Vision conversation per story/provider/model.
                         let session = if self.use_sessions && self.vision_sessions {
@@ -659,9 +652,13 @@ impl TwoCallNarrationEngine {
                     let batch_result = async {
                         let analyst_out = output?;
                         let cfg = self.current_config(config_resolver);
-                        // Trạm 2 Writer: Ưu tiên qc.tiers (nơi cấu hình model văn bản chất lượng cao),
-                        // nối analyst.tiers làm dự phòng để không bao giờ bị đứt tầng.
-                        let mut writer_tiers = cfg.cfg.qc.tiers.clone();
+                        // Trạm 2 Writer: writer.tiers riêng; nếu trống thì rơi về
+                        // qc.tiers rồi analyst.tiers để không bao giờ đứt tầng.
+                        let mut writer_tiers = if cfg.cfg.writer.tiers.is_empty() {
+                            cfg.cfg.qc.tiers.clone()
+                        } else {
+                            cfg.cfg.writer.tiers.clone()
+                        };
                         for t in &cfg.cfg.analyst.tiers {
                             if !writer_tiers.iter().any(|existing| existing.provider_id == t.provider_id && existing.model == t.model) {
                                 writer_tiers.push(t.clone());
@@ -1060,7 +1057,7 @@ impl TwoCallNarrationEngine {
             *text = super::gate::collapse_repeated_names_outside_quotes(text).0;
             *text = super::gate::prepare_for_tts(text);
             if let Some(ev) = facts.iter().find(|e| e.frame_index == *fid) {
-                *text = super::gate::restore_story_ocr(text, ev);
+                *text = super::gate::ensure_source_quotes(text, ev);
             }
         }
 
@@ -1545,7 +1542,7 @@ impl TwoCallNarrationEngine {
         }
         // QC có thể thay script sau gate; kiểm lại OCR ngay trước khi commit.
         for r in pending.iter_mut() {
-            r.narration_text = super::gate::restore_story_ocr(&r.narration_text, &FrameEvidence::from(&*r));
+            r.narration_text = super::gate::ensure_source_quotes(&r.narration_text, &FrameEvidence::from(&*r));
         }
         // Cập nhật committed_state tuần tự bằng đúng các frame trong pending sau khi đã hoàn thiện
         for r in pending.iter() {

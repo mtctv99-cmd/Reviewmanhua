@@ -437,6 +437,8 @@ pub struct NarrationEngineV2 {
     pub max_script_chars: usize,
     /// Tầng fallback cho call gộp Vision + lời kể.
     pub analyst: NarrationCallSiteV2,
+    /// Tầng riêng cho Writer. Rỗng = dùng qc.tiers, rồi analyst.tiers.
+    pub writer: NarrationCallSiteV2,
     /// Tầng cho QC cuối mỗi 10 frame. Rỗng = dùng lại tiers của analyst.
     pub qc: NarrationCallSiteV2,
 }
@@ -459,12 +461,12 @@ impl Default for NarrationEngineV2 {
                     },
                 ],
             },
+            writer: NarrationCallSiteV2::default(),
             qc: NarrationCallSiteV2 {
                 tiers: vec![
                     NarrationTier {
                         provider_id: "server_hub_cloud".to_string(),
-                        model: "gemini-3.1-pro".to_string(),
-                    },
+                        model: "gemini-3.1-pro".to_string(),                    },
                     NarrationTier {
                         provider_id: "server_hub_cloud".to_string(),
                         model: "gemini-3.8-flash".to_string(),

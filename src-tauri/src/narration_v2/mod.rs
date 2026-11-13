@@ -1,5 +1,8 @@
 pub mod ai_call;
 pub mod analyst;
+pub mod beats;
+pub mod beats_review;
+pub mod beats_writer;
 pub mod context_pack;
 pub mod engine;
 pub mod gate;

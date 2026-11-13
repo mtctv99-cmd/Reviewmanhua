@@ -22,7 +22,8 @@ pub fn apply_gate(
 
     for (pos, ev) in frames.iter().enumerate() {
         let fid = ev.frame_index;
-        let mut text = super::types::normalize_ellipsis(&sanitize_with_evidence(scripts.get(&fid).map(|s| s.as_str()).unwrap_or(""), ev));
+        let raw = fold_curly_quotes(scripts.get(&fid).map(|s| s.as_str()).unwrap_or(""));
+        let mut text = super::types::normalize_ellipsis(&sanitize_with_evidence(&raw, ev));
 
         // Bong bóng bị cắt trang: quote đầu của frame này là phần nối của frame trước.
         let mut must = ev.must_include_lines();
@@ -140,9 +141,9 @@ pub fn apply_gate(
             warnings.push(format!("frame {fid}: bỏ {duplicate_count} quote OCR lặp thừa"));
         }
 
-        // Script rỗng → dựng lại từ facts
+        // Script rỗng → chỉ chèn OCR nguồn, không dựng lại frame.
         if text.is_empty() {
-            text = restore_story_ocr("", ev);
+            text = ensure_source_quotes("", ev);
             if text.is_empty() {
                 cleaned.insert(fid,String::new());
                 prev_text.clear();
@@ -152,15 +153,20 @@ pub fn apply_gate(
         }
         let source_quotes = must.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
 
-        // If a required source quote is missing, rebuild from ordered Analyst
-        // evidence. Appending it at the end can change chronology or speaker.
-        let missing_required = !ocr_sequence_matches(&text, &source_quotes);
-        if missing_required {
-            let fallback = super::narrator::fallback_scripts(std::slice::from_ref(ev));
-            if let Some(safe_text) = fallback.get(&fid) {
-                text = sanitize_with_evidence(safe_text, ev);
+        // Thiếu/sai thứ tự quote nguồn: dựng lại chuỗi thoại theo đúng thứ tự
+        // nguồn, vẫn giữ mọi câu kể không chứa quote. Không bỏ mạch kể.
+        if !ocr_sequence_matches(&text, &source_quotes) {
+            let repaired = repair_quote_sequence(&text, ev);
+            if ocr_sequence_matches(&repaired, &source_quotes) {
+                warnings.push(format!("frame {fid}: dựng lại chuỗi thoại theo thứ tự nguồn, giữ lời kể"));
+                text = repaired;
+            } else {
+                let inserted = ensure_source_quotes(&text, ev);
+                if inserted != text {
+                    warnings.push(format!("frame {fid}: chèn quote OCR thiếu, giữ lời kể"));
+                    text = inserted;
+                }
             }
-            warnings.push(format!("frame {fid}: OCR thiếu hoặc sai thứ tự, dựng lại từ evidence theo thứ tự nguồn"));
         }
 
         // Chạy sau rebuild/restore: hai bước trên có thể chèn lại nhãn người nói.
@@ -261,7 +267,7 @@ pub fn apply_gate(
         // Fallback dựng từ evidence có thể mang "..." thô: chuẩn hoá lần cuối.
         text = super::types::normalize_ellipsis(&text);
         if ev.ocr_typed.iter().any(|item| matches!(item.kind.as_str(), "narration" | "system") && !item.preferred_text().trim().is_empty()) {
-            text = restore_story_ocr(&text, ev);
+            text = ensure_source_quotes(&text, ev);
         }
         prev_text = text.clone();
         cleaned.insert(fid, text);
@@ -450,8 +456,34 @@ pub fn normalize_numbers_to_words_vi(text: &str) -> String {
     }).into_owned()
 }
 
+/// Placeholder chỉ gồm chữ hoa: không bị regex số/dấu câu/cụm từ của prepare_for_tts chạm tới.
+fn tts_quote_marker(index: usize) -> String {
+    let mut n = index;
+    let mut suffix = Vec::new();
+    loop {
+        suffix.push((b'A' + (n % 26) as u8) as char);
+        n /= 26;
+        if n == 0 {
+            break;
+        }
+    }
+    suffix.reverse();
+    format!("MKQTT{}ZZ", suffix.into_iter().collect::<String>())
+}
+
 pub fn prepare_for_tts(text: &str) -> String {
     let mut out = text.to_string();
+
+    // Thoại/hộp thoại OCR phải ra TTS nguyên văn: che mọi span trong ngoặc kép
+    // trước các phép thay số/ký hiệu/cụm từ, phục hồi sau bước gọn whitespace.
+    let mut masked = Vec::<String>::new();
+    out = quote_re()
+        .replace_all(&out, |caps: &regex::Captures| {
+            let marker = tts_quote_marker(masked.len());
+            masked.push(caps[0].to_string());
+            marker
+        })
+        .into_owned();
 
     // 1. Ký hiệu % -> "phần trăm", & -> "và"
     out = out.replace('%', " phần trăm");
@@ -525,6 +557,10 @@ pub fn prepare_for_tts(text: &str) -> String {
     out = out.replace("các nhân vật bên dưới", "những người xung quanh");
 
     let mut res = collapse_whitespace(out.trim());
+    // Phục hồi nguyên văn từng span quote sau khi đã gọn whitespace ngoài quote.
+    for (index, span) in masked.iter().enumerate() {
+        res = res.replace(&tts_quote_marker(index), span);
+    }
     // Chỉ thêm khoảng cách ngoài quote, không sửa nội dung OCR bên trong.
     let mut spaced = String::with_capacity(res.len());
     let mut in_quote = false;
@@ -1217,46 +1253,199 @@ fn str_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_lowercase)
 }
 
-/// Bảo toàn từng hộp dẫn và thoại sau mọi bước sửa, kể cả giới hạn prose/TTS.
-pub(super) fn restore_story_ocr(text: &str, frame: &FrameEvidence) -> String {
-    let lines: Vec<_> = frame.ocr_typed.iter().enumerate().filter_map(|(index, item)| {
-        if !matches!(item.kind.as_str(), "narration" | "dialogue" | "inner_thought" | "system") {
-            return None;
+/// Ngoặc kép cong → thẳng để quote_re và mọi bước so khớp OCR dùng chung một dạng.
+pub(super) fn fold_curly_quotes(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '“' | '”' => '"',
+            '‘' | '’' => '\'',
+            other => other,
+        })
+        .collect()
+}
+
+struct SourceLine {
+    kind: String,
+    quote: String,
+    speaker: Option<String>,
+}
+
+/// Tên người nói chỉ dùng khi Speaker Lock đã xác nhận và tên không phải nhãn rác.
+
+/// Các dòng nguồn theo đúng thứ tự ocr_typed: thoại/nội tâm (qua must_include_lines)
+/// trộn với narration/system. Bỏ dòng rỗng, thán từ cụt và sound_effect.
+fn ordered_source_lines(frame: &FrameEvidence) -> Vec<SourceLine> {
+    let mut must = frame.must_include_lines().into_iter().peekable();
+    let mut lines = Vec::new();
+    for (index, item) in frame.ocr_typed.iter().enumerate() {
+        let kind = item.kind.as_str();
+        if item.is_must_include() {
+            let canonical = fold_curly_quotes(&super::types::canonical_ocr_quote(item.preferred_text()));
+            let aligned = must
+                .peek()
+                .is_some_and(|line| fold_curly_quotes(&line.text) == canonical);
+            if !aligned {
+                continue;
+            }
+            let line = must.next().expect("peeked");
+            lines.push(SourceLine {
+                kind: line.kind.clone(),
+                quote: fold_curly_quotes(&line.text),
+                speaker: line_speaker(frame, index, &item.speaker_id),
+            });
+        } else if matches!(kind, "narration" | "system") {
+            let quote = fold_curly_quotes(&super::types::canonical_ocr_quote(item.preferred_text()));
+            if quote.is_empty() || super::types::is_pure_interjection_or_punctuation(&quote) {
+                continue;
+            }
+            lines.push(SourceLine {
+                kind: kind.to_string(),
+                quote,
+                speaker: None,
+            });
         }
-        let quote = super::types::canonical_ocr_quote(item.preferred_text());
-        if quote.is_empty() || super::types::is_pure_interjection_or_punctuation(&quote) {
-            return None;
-        }
-        Some((index, item, quote))
-    }).collect();
-    if lines.is_empty() { return text.to_string(); }
-    let source_norm: Vec<_> = lines.iter().map(|(_, _, source)| normalize_for_match(source)).collect();
-    let observed: Vec<_> = quote_re().find_iter(text)
-        .map(|q| normalize_for_match(&text[q.start() + 1..q.end() - 1]))
-        .filter(|q| source_norm.contains(q))
-        .collect();
-    let exact: Vec<_> = quote_re().find_iter(text)
-        .map(|q| &text[q.start() + 1..q.end() - 1])
-        .filter(|q| source_norm.contains(&normalize_for_match(q)))
-        .collect();
-    if observed == source_norm && exact.iter().zip(&lines).all(|(q, (_, _, source))| *q == source) {
-        if non_ws_chars(text) <= MAX_TTS_CHARS { return text.to_string(); }
     }
-    // Khi thiếu/sai thứ tự, dựng lại toàn bộ nguồn; không giữ cue rời từ bản sai.
-    // Chỉ dùng speaker đã xác nhận để không gán nhầm lời thoại.
-    lines.iter().map(|(index, item, quote)| {
-        let speaker = frame.speaker_meta.iter().find(|note| note.index == *index && note.status == "confirmed")
-            .map(|note| note.name.trim())
-            .filter(|name| !name.is_empty() && !super::speaker_lock::is_unknown(name)
-                && !super::speaker_lock::looks_like_raw_id(name)
-                && !super::speaker_lock::is_appearance_name(name));
-        match (item.kind.as_str(), speaker) {
-            ("dialogue", Some(name)) => format!("{name} nói: \"{quote}\""),
-            ("inner_thought", Some(name)) => format!("{name} thầm nghĩ: \"{quote}\""),
-            ("inner_thought", None) => format!("Thầm nghĩ: \"{quote}\""),
-            _ => format!("\"{quote}\""),
+    lines
+}
+
+/// Tên người nói cho một dòng nguồn. Speaker Lock đã có ý kiến cho index này thì
+/// chỉ dùng khi `confirmed`; chưa có ý kiến mới tin speaker_id sạch của Vision.
+fn line_speaker(frame: &FrameEvidence, index: usize, speaker_id: &str) -> Option<String> {
+    match frame.speaker_meta.iter().find(|note| note.index == index) {
+        Some(note) if note.status == "confirmed" => clean_speaker_id(&note.name),
+        Some(_) => None,
+        None => clean_speaker_id(speaker_id),
+    }
+}
+
+/// speaker_id chỉ dùng khi là tên sạch: không unknown, không ID thô, không phải
+/// cụm mô tả ngoại hình.
+fn clean_speaker_id(speaker_id: &str) -> Option<String> {
+    let name = speaker_id.trim();
+    if name.is_empty()
+        || super::speaker_lock::is_unknown(name)
+        || super::speaker_lock::looks_like_raw_id(name)
+        || super::speaker_lock::is_appearance_name(name)
+    {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+fn source_line_render(line: &SourceLine) -> String {
+    match (line.kind.as_str(), line.speaker.as_deref()) {
+        ("dialogue", Some(name)) => format!("{name} nói: \"{}\"", line.quote),
+        ("inner_thought", Some(name)) => format!("{name} thầm nghĩ: \"{}\"", line.quote),
+        ("inner_thought", None) => format!("Thầm nghĩ: \"{}\"", line.quote),
+        _ => format!("\"{}\"", line.quote),
+    }
+}
+
+/// Chỉ chèn quote nguồn còn thiếu vào đúng vị trí; không xoá prose, không dựng lại frame.
+pub(super) fn ensure_source_quotes(text: &str, frame: &FrameEvidence) -> String {
+    let lines = ordered_source_lines(frame);
+    let mut folded = fold_curly_quotes(text);
+    if lines.is_empty() {
+        return folded;
+    }
+
+    // Vị trí từng span ngoặc kép đã có trong text, kèm ruột đã chuẩn hoá.
+    let spans: Vec<(usize, usize, String)> = quote_re()
+        .find_iter(&folded)
+        .map(|m| {
+            (
+                m.start(),
+                m.end(),
+                normalize_for_match(&folded[m.start() + 1..m.end() - 1]),
+            )
+        })
+        .collect();
+
+    // Khớp theo containment + multiplicity: mỗi dòng nguồn tiêu thụ tối đa một span.
+    let mut used = vec![false; spans.len()];
+    let mut matched: Vec<Option<(usize, usize)>> = Vec::with_capacity(lines.len());
+    for line in &lines {
+        let norm = normalize_for_match(&line.quote);
+        let hit = spans
+            .iter()
+            .enumerate()
+            .position(|(i, (_, _, content))| !used[i] && content.contains(&norm));
+        match hit {
+            Some(i) => {
+                used[i] = true;
+                matched.push(Some((spans[i].0, spans[i].1)));
+            }
+            None => matched.push(None),
         }
-    }).collect::<Vec<_>>().join(" ")
+    }
+
+    let mut insertions: Vec<(usize, usize, String)> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if matched[i].is_some() {
+            continue;
+        }
+        let prev_end = matched[..i].iter().rev().find_map(|m| m.map(|(_, end)| end));
+        let next_start = matched[i + 1..].iter().find_map(|m| m.map(|(start, _)| start));
+        let pos = prev_end.or(next_start).unwrap_or(folded.len());
+        insertions.push((pos, i, source_line_render(line)));
+    }
+    if insertions.is_empty() {
+        return folded;
+    }
+    // Chèn từ cuối lên để offset không lệch; cùng vị trí thì chèn ngược thứ tự
+    // để dòng nguồn trước vẫn nằm trước dòng sau.
+    insertions.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    for (pos, _, piece) in insertions {
+        let mut ins = piece;
+        let before_ws = pos == 0 || folded[..pos].chars().next_back().is_some_and(char::is_whitespace);
+        let after_ws = pos >= folded.len() || folded[pos..].chars().next().is_some_and(char::is_whitespace);
+        if !before_ws {
+            ins.insert(0, ' ');
+        }
+        if !after_ws {
+            ins.push(' ');
+        }
+        folded.replace_range(pos..pos, &ins);
+    }
+    folded
+}
+
+/// Sai thứ tự/thiếu quote: dựng lại đúng CHUỖI THOẠI theo thứ tự nguồn, nhưng
+/// giữ toàn bộ câu kể không chứa quote. Không bỏ lời kể, không đoán thêm hành động.
+fn repair_quote_sequence(text: &str, frame: &FrameEvidence) -> String {
+    let lines = ordered_source_lines(frame);
+    if lines.is_empty() {
+        return text.to_string();
+    }
+    let quotes = lines.iter().map(source_line_render).collect::<Vec<_>>().join(" ");
+
+    let mut prose = String::new();
+    let mut last = 0;
+    for m in quote_re().find_iter(text) {
+        prose.push_str(&text[last..m.start()]);
+        prose.push(' ');
+        last = m.end();
+    }
+    prose.push_str(&text[last..]);
+    let prose = strip_orphan_speaker_labels(&prose);
+    let prose = collapse_whitespace(prose.trim());
+    if prose.is_empty() {
+        quotes
+    } else {
+        format!("{prose} {quotes}")
+    }
+}
+
+/// Bỏ nhãn dẫn còn trơ lại sau khi tách quote khỏi câu ("Lan nói:" không còn quote).
+fn strip_orphan_speaker_labels(prose: &str) -> String {
+    static ORPHAN_RE: OnceLock<Regex> = OnceLock::new();
+    let re = ORPHAN_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b[^.!?…:]{0,40}\b(?:nói|hỏi|đáp|lên tiếng|thầm nghĩ|thầm nhủ|hô|quát|gọi|đáp lời)\s*:\s*",
+        )
+        .unwrap()
+    });
+    re.replace_all(prose, " ").into_owned()
 }
 
 /// Sanitizer deterministic nhiều lớp cho một script.
@@ -2980,7 +3169,7 @@ mod tests {
         let text = &out[&7];
         let required = vec![first.to_string(), dialogue.to_string(), second.to_string(), first.to_string()];
         assert!(ocr_sequence_matches(text, &required), "{text}");
-        let final_text = restore_story_ocr(&prepare_for_tts(text), &frame);
+        let final_text = ensure_source_quotes(&prepare_for_tts(text), &frame);
         assert!(ocr_sequence_matches(&final_text, &required), "{final_text}");
         assert!(final_text.contains(second), "{final_text}");
         assert_eq!(ocr_quote_count(&final_text, first), 2);
@@ -2990,40 +3179,115 @@ mod tests {
     fn f47_thoughts_survive_tts_ellipsis_normalization() {
         let frame = ocr_frame(&[("Thì ra là vậy…", "inner_thought", "Cố Trường Ca"), ("Vậy tiếp theo, là dựa theo ước định trước kia với Cố Thanh Y hay là…", "inner_thought", "Cố Trường Ca")]);
         let input = "Cố Trường Ca thầm nghĩ: \"Thì ra là vậy…\" rồi tự hỏi: \"Vậy tiếp theo, là dựa theo ước định trước kia với Cố Thanh Y hay là…\"";
-        let final_text = restore_story_ocr(&prepare_for_tts(input), &frame);
+        let final_text = ensure_source_quotes(&prepare_for_tts(input), &frame);
         assert!(final_text.contains("Thì ra là vậy…"), "{final_text}");
         assert!(final_text.contains("Vậy tiếp theo, là dựa theo ước định trước kia với Cố Thanh Y hay là…"), "{final_text}");
         assert!(validate_ocr_sequence(&final_text, &frame));
     }
 
     #[test]
-    fn ocr_repair_orders_system_and_removes_duplicates_and_dangling_cues() {
+    fn ensure_source_quotes_inserts_missing_dialogue_without_rebuilding_frame() {
         let frame = ocr_frame(&[("Mở đầu", "narration", ""), ("Đi thôi!", "dialogue", "Lan"), ("Cảnh báo", "system", "")]);
         let text = "Cánh cửa mở ra. Hệ thống báo: \"Cảnh báo\". \"Mở đầu\" \"Mở đầu\"";
-        let repaired = restore_story_ocr(text, &frame);
-        assert_eq!(repaired, "\"Mở đầu\" \"Đi thôi!\" \"Cảnh báo\"");
+        let repaired = ensure_source_quotes(text, &frame);
+        assert_eq!(repaired, "Cánh cửa mở ra. Hệ thống báo: \"Cảnh báo\". \"Mở đầu\" Lan nói: \"Đi thôi!\" \"Mở đầu\"");
+        assert!(repaired.contains("Cánh cửa mở ra."), "{repaired}");
+        assert!(!repaired.starts_with('"'), "{repaired}");
     }
 
     #[test]
     fn system_only_and_mixed_ocr_preserve_order_and_occurrences() {
         let system = ocr_frame(&[("Cảnh báo!", "system", ""), ("Cảnh báo!", "system", "")]);
         let (out, _) = apply_gate(&HashMap::from([(7, "Hắn nhìn lên.".into())]), &[system], "", 10);
-        assert_eq!(out[&7], "\"Cảnh báo!\" \"Cảnh báo!\"");
+        assert!(out[&7].contains("Hắn"), "{}", out[&7]);
+        assert_eq!(out[&7].matches("\"Cảnh báo!\"").count(), 2, "{}", out[&7]);
         let mixed = ocr_frame(&[("Thông báo", "system", ""), ("Đi thôi!", "dialogue", "Lan"), ("Thông báo", "system", ""), ("Trời tối", "narration", "")]);
-        let out = restore_story_ocr("Lan nói: \"Đi thôi!\" Hệ thống báo: \"Thông báo\"", &mixed);
-        assert_eq!(out, "\"Thông báo\" \"Đi thôi!\" \"Thông báo\" \"Trời tối\"");
+        let out = ensure_source_quotes("Lan nói: \"Đi thôi!\" Hệ thống báo: \"Thông báo\"", &mixed);
+        assert_eq!(out, "Lan nói: \"Đi thôi!\" \"Thông báo\" \"Trời tối\" Hệ thống báo: \"Thông báo\"");
     }
 
     #[test]
-    fn repair_keeps_confirmed_speaker_even_over_tts_cap() {
+    fn ensure_source_quotes_keeps_prose_and_has_no_tts_cap() {
         let long = "Dài ".repeat(180);
         let mut frame = ocr_frame(&[(&long, "system", ""), ("Đi thôi!", "dialogue", "Lan")]);
         frame.speaker_meta.push(super::super::types::SpeakerNote { index: 1, name: "Lan".into(), status: "confirmed".into(), ..Default::default() });
-        let out = restore_story_ocr("Sai nói: \"Đi thôi!\"", &frame);
-        assert!(out.starts_with(&format!("\"{}\"", long.trim())), "{out}");
-        assert!(out.contains("Lan nói: \"Đi thôi!\""), "{out}");
-        assert!(!out.contains("Sai"));
+        let out = ensure_source_quotes("Sai nói: \"Đi thôi!\"", &frame);
+        assert!(out.contains(&format!("\"{}\"", long.trim())), "{out}");
+        assert!(out.contains("Sai nói:"), "{out}");
+        assert_eq!(out.matches("\"Đi thôi!\"").count(), 1, "{out}");
         assert!(non_ws_chars(&out) > MAX_TTS_CHARS);
+    }
+
+    #[test]
+    fn ensure_source_quotes_appends_missing_quote_and_keeps_prose() {
+        let frame = ocr_frame(&[("A", "dialogue", "Lan"), ("B", "dialogue", "Lan")]);
+        let out = ensure_source_quotes("Hắn cười lớn. \"A\"", &frame);
+        assert!(out.contains("Hắn cười lớn."), "{out}");
+        assert!(out.contains("\"A\""), "{out}");
+        assert!(out.contains("\"B\""), "{out}");
+    }
+
+    #[test]
+    fn ensure_source_quotes_inserts_middle_line_in_source_order() {
+        let frame = ocr_frame(&[("A", "dialogue", "Lan"), ("B", "dialogue", "Lan"), ("C", "dialogue", "Lan")]);
+        let out = ensure_source_quotes("\"A\" \"C\"", &frame);
+        let (a, b, c) = (
+            out.find("\"A\"").unwrap(),
+            out.find("\"B\"").unwrap(),
+            out.find("\"C\"").unwrap(),
+        );
+        assert!(a < b && b < c, "{out}");
+    }
+
+    #[test]
+    fn ensure_source_quotes_is_idempotent() {
+        let frame = ocr_frame(&[("A", "dialogue", "Lan"), ("B", "dialogue", "Lan"), ("C", "dialogue", "Lan")]);
+        let once = ensure_source_quotes("\"A\" \"C\"", &frame);
+        let twice = ensure_source_quotes(&once, &frame);
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn ensure_source_quotes_keeps_narration_box_and_prose() {
+        let frame = ocr_frame(&[("Hộp dẫn truyện", "narration", "")]);
+        let (out, _) = apply_gate(&HashMap::from([(7, "Hắn bước tới.".into())]), &[frame], "", 200);
+        let text = &out[&7];
+        assert!(text.contains("Hắn bước tới."), "{text}");
+        assert!(text.contains("\"Hộp dẫn truyện\""), "{text}");
+        assert!(!text.trim_start().starts_with('"'), "{text}");
+    }
+
+    #[test]
+    fn ensure_source_quotes_uses_bare_quote_for_unknown_speaker() {
+        let mut frame = ocr_frame(&[("Đi thôi!", "dialogue", "Lan")]);
+        frame.speaker_meta.push(super::super::types::SpeakerNote { index: 0, name: "Lan".into(), status: "unknown".into(), ..Default::default() });
+        let out = ensure_source_quotes("", &frame);
+        assert_eq!(out, "\"Đi thôi!\"");
+    }
+
+    #[test]
+    fn ensure_source_quotes_labels_confirmed_speaker_once() {
+        let mut frame = ocr_frame(&[("Đi thôi!", "dialogue", "Lan")]);
+        frame.speaker_meta.push(super::super::types::SpeakerNote { index: 0, name: "Lan".into(), status: "confirmed".into(), ..Default::default() });
+        let once = ensure_source_quotes("", &frame);
+        assert_eq!(once, "Lan nói: \"Đi thôi!\"");
+        let twice = ensure_source_quotes(&once, &frame);
+        assert_eq!(twice, once);
+        assert_eq!(twice.matches("Lan nói:").count(), 1, "{twice}");
+    }
+
+    #[test]
+    fn ensure_source_quotes_folds_curly_quotes_without_duplicating() {
+        let frame = ocr_frame(&[("Đi thôi!", "dialogue", "Lan")]);
+        let out = ensure_source_quotes("“Đi thôi!”", &frame);
+        assert_eq!(out, "\"Đi thôi!\"");
+        assert_eq!(ocr_quote_count(&out, "Đi thôi!"), 1);
+    }
+
+    #[test]
+    fn prepare_for_tts_keeps_quoted_digits_byte_identical() {
+        let input = "Lan nói: \"Cấp 9\"";
+        assert_eq!(prepare_for_tts(input), input);
     }
 
     #[test]
@@ -3291,7 +3555,8 @@ mod tests {
         assert!(out.contains("mười phần trăm"), "{out}");
         assert!(!out.contains("..."), "{out}");
         assert!(!out.contains(". ."), "{out}");
-        assert!(!out.contains("! \""), "{out}");
+        // Quote nguồn ra TTS nguyên văn, kể cả khoảng trắng trước ngoặc đóng.
+        assert!(out.contains("\"Chết đi! \""), "{out}");
         assert!(!out.contains("!\"."), "{out}");
         assert!(!out.contains("Người chưa xác định"), "{out}");
         assert!(!out.contains("Bảng giới thiệu ghi"), "{out}");

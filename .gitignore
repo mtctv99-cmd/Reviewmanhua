@@ -70,3 +70,4 @@ tools/boxprev/
 scripts/run_chiton_*.py
 scripts/run_nghe_blocks.py
 scripts/scan_series.py
+session_backup_*/ 

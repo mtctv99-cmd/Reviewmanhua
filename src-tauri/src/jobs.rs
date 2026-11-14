@@ -455,6 +455,12 @@ impl JobManager {
                 .with_source_identity(project.chapters.iter().flat_map(|c|c.scenes.iter().map(move|s|(c.id.clone(),s.id.clone(),c.chapter_number as usize))).enumerate().collect())
                 .with_source_narrations(source_narrations)
                 .with_source_images(chapter.scenes.iter().map(|s|s.image_path.clone()).collect())
+                .with_frame_durations(
+                    chapter.scenes.iter().enumerate()
+                        .filter(|(_, s)| s.duration_sec > 0.0)
+                        .map(|(index, s)| (index, s.duration_sec))
+                        .collect(),
+                )
                 .with_speaker_lock();
 
             // Chỉ sinh lời dẫn cho frame còn thiếu khi không `force` (fill-missing).
@@ -1048,6 +1054,12 @@ impl JobManager {
                     .with_source_identity(expected_project.chapters.iter().flat_map(|c|c.scenes.iter().map(move|s|(c.id.clone(),s.id.clone(),c.chapter_number as usize))).enumerate().collect())
                     .with_source_narrations(scenes_init.iter().enumerate().filter(|(_,s)| !s.narration_text.trim().is_empty()).map(|(i,s)| (i,s.narration_text.clone())).collect())
                     .with_source_images(scenes.iter().map(|s|s.image_path.clone()).collect())
+                    .with_frame_durations(
+                        scenes.iter().enumerate()
+                            .filter(|(_, s)| s.duration_sec > 0.0)
+                            .map(|(index, s)| (index, s.duration_sec))
+                            .collect(),
+                    )
                     .with_speaker_lock();
 
                 let cancel_fn = {

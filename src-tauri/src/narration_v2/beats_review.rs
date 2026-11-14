@@ -19,11 +19,12 @@ pub const SYSTEM_PROMPT: &str = r#"Bạn là biên tập viên lời kể video 
 - Bạn KHÔNG được sửa chữ trong thoại: quote lấy nguyên văn từ evidence và bạn không nhìn thấy nội dung của nó. Không xoá, không đổi thứ tự, không thay index quote.
 - Mục tiêu: mạch liền với các frame trước, không lặp ý, không mô tả ngoại hình (màu tóc/da/trang phục), không bịa hành động không có trong ảnh, mỗi prose là câu hoàn chỉnh.
 - Không lặp cùng một chủ thể ở hai beat liền nhau ("Cố Trường Ca… Cố Trường Ca…"): câu sau dùng đại từ hoặc lược chủ ngữ. Cue chỉ giữ khi có chủ thể rõ; không đặt trạng từ làm chủ thể ("hốt hoảng hô:").
+- Chống cứng nhịp đọc: nếu prose ngay trước đã nêu ĐÚNG người đang nói thì đặt cue "" (câu thoại nối thẳng), đừng chèn nhãn "lên tiếng/nói/đáp" máy móc; người nói khác người vừa nêu thì phải giữ cue. Không bỏ prose tả cảnh/hành động chỉ để tránh lặp tên.
 - Chỉ sửa khi thật cần. Frame ổn thì bỏ trống hoặc không trả frame đó.
 - Output JSON thuần: {"frames":[{"frame_index":N,"replace":[{"beat":i,"t":"..."}],"drop":[i],"insert":[{"after":i,"t":"..."}],"cue":[{"beat":i,"cue":"..."}]}]}
 - `beat`/`after` là vị trí beat trong mảng Beats của frame đó (bắt đầu từ 0). `insert` chèn prose ngay sau beat `after`.
-- Prose mới: ≤ 45 ký tự, không dấu ngoặc kép, không chữ số, không "cận cảnh/khung hình/góc máy", không dùng "kẻ đó/tên đó/người đó/gã" làm chủ thể (dùng hắn/nàng/ông lão/cô gái hoặc lược chủ ngữ).
-- Cue mới: 1–3 từ, mở đầu bằng nói/hỏi/đáp/lên tiếng/quát/hô/gọi/thầm nghĩ/cười/khẽ nói/trầm giọng; không tên riêng, không ngoại hình, không ngoặc kép.
+- Prose mới: ≤ 45 ký tự, không dấu ngoặc kép, không chữ số, không "cận cảnh/khung hình/góc máy". Cách gọi: tên khi đã xác nhận → vai chung hợp ngữ cảnh (thanh niên/cô gái/ông lão/bà lão/người đàn ông/kẻ lạ) → đại từ (hắn/nàng/ông ta/cô ta/y) hoặc lược chủ ngữ. Cấm mô tả ngoại hình/trang phục để phân biệt (tóc/áo/váy/màu), cấm "gã/kẻ đó/tên đó/người đó".
+- Cue mới: 1–3 từ, mở đầu bằng nói/hỏi/đáp/lên tiếng/quát/hô/gọi/thầm nghĩ/cười/khẽ nói/trầm giọng; không tên riêng, không ngoại hình, không ngoặc kép, KHÔNG chép nội dung thoại vào cue.
 - Tổng ký tự mỗi frame (không tính khoảng trắng) phải ≤ {max_chars}."#;
 
 pub fn system_prompt(max_chars: usize) -> String {
@@ -99,7 +100,21 @@ pub fn build_user_prompt(frames: &[FrameEvidence], beats: &[FrameBeats], rendere
             let speaker = speaker_label(item, i, &frame.speaker_meta)
                 .map(|label| format!("người nói: {label}"))
                 .unwrap_or_else(|| "—".to_string());
-            out.push_str(&format!(" [{}] {} | {}\n", i, item.kind, speaker));
+            let ocr_text = item.preferred_text().trim();
+            let form = match ocr_text.chars().last() {
+                Some('?') => "hỏi",
+                Some('!') => "cảm thán",
+                _ => "thường",
+            };
+            out.push_str(&format!(
+                " [{}] {} | {} | len={} | form={} | emotion={}\n",
+                i,
+                item.kind,
+                speaker,
+                ocr_text.chars().count(),
+                form,
+                frame.emotion.trim()
+            ));
         }
         let text = rendered
             .get(pos)
@@ -223,8 +238,12 @@ pub fn apply_patches(fb: &FrameBeats, op: &PatchOp, max_prose_chars: usize) -> (
             .trim_end_matches([':', ',', '.'])
             .trim()
             .to_string();
-        if cue.contains('"') {
-            warnings.push(format!("cue: beat {} chứa ngoặc kép, bỏ", c.beat));
+        if cue.chars().count() > 40 || cue.split_whitespace().count() > 5 {
+            warnings.push(format!("cue: beat {} quá dài (có thể chép thoại), bỏ", c.beat));
+            continue;
+        }
+        if cue.contains('"') || cue.contains(['.', '?', '!']) {
+            warnings.push(format!("cue: beat {} chứa ngoặc kép/dấu câu câu thoại, bỏ", c.beat));
             continue;
         }
         slots[c.beat].cue = Some(cue);
@@ -311,6 +330,25 @@ mod tests {
         assert_eq!(ops.len(), 1);
         assert_eq!(ops[0].cue[0].cue, "nói");
         assert!(parse_response("không phải json").is_empty());
+    }
+
+    #[test]
+    fn rejects_cue_that_copies_dialogue_text() {
+        let fb = FrameBeats {
+            frame_index: 1,
+            beats: vec![Beat::Quote { i: 0, cue: "nói".to_string() }],
+        };
+        let op = PatchOp {
+            frame_index: 1,
+            cue: vec![CueFix {
+                beat: 0,
+                cue: "Đại nhân, bây giờ chạy mau đi".to_string(),
+            }],
+            ..Default::default()
+        };
+        let (out, warnings) = apply_patches(&fb, &op, MAX_PROSE_CHARS);
+        assert_eq!(out.beats, fb.beats);
+        assert!(warnings.iter().any(|w| w.contains("quá dài") || w.contains("chứa")));
     }
 
     #[test]

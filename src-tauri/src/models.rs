@@ -441,6 +441,18 @@ pub struct NarrationEngineV2 {
     pub writer: NarrationCallSiteV2,
     /// Tầng cho QC cuối mỗi 10 frame. Rỗng = dùng lại tiers của analyst.
     pub qc: NarrationCallSiteV2,
+    /// legacy | beats | shadow. legacy giữ nguyên đường cũ.
+    pub writer_mode: String,
+    /// always | conditional | off — chính sách gọi Reviewer.
+    pub review_policy: String,
+    /// Tầng riêng cho recap tích luỹ; rỗng = bỏ recap.
+    pub recap: NarrationCallSiteV2,
+    /// Số frame mỗi batch beats (journal 1 batch = 1 lần gọi).
+    pub beats_batch_size: usize,
+    /// Tốc độ đọc ước tính của giọng TTS (ký tự/giây); 0 = chưa đo.
+    pub chars_per_sec: f32,
+    /// Cờ bật/tắt từng luật renderer R01–R10.
+    pub render_options: crate::narration_v2::beats::RenderOptions,
 }
 
 impl Default for NarrationEngineV2 {
@@ -473,6 +485,12 @@ impl Default for NarrationEngineV2 {
                     },
                 ],
             },
+            writer_mode: "legacy".to_string(),
+            review_policy: "conditional".to_string(),
+            recap: NarrationCallSiteV2::default(),
+            beats_batch_size: 3,
+            chars_per_sec: 0.0,
+            render_options: crate::narration_v2::beats::RenderOptions::default(),
         }
     }
 }

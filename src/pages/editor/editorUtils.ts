@@ -93,6 +93,24 @@ export const EMPTY_AI_SETTINGS: AISettings = {
         { provider_id: "server_hub_cloud", model: "gemini-3.1-pro" },
       ],
     },
+    writer: { tiers: [] },
+    writer_mode: "legacy",
+    review_policy: "conditional",
+    beats_batch_size: 3,
+    chars_per_sec: 0,
+    render_options: {
+      clean_prose: true,
+      drop_generic_lead: true,
+      label_quote: true,
+      fill_missing_ocr: true,
+      smooth_subject: true,
+      drop_redundant_label: true,
+      relabel_on_speaker_change: true,
+      strip_color_appearance: true,
+      budget: true,
+      empty_frame: true,
+    },
+    recap: { tiers: [] },
     qc: {
       tiers: [
         { provider_id: "server_hub_cloud", model: "gemini-3.1-pro" },
@@ -181,19 +199,48 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     const num = typeof raw === "number" ? raw : Number(raw);
     return Number.isFinite(num) ? Math.min(max, Math.max(min, Math.round(num))) : fallback;
   };
-  const siteTiers = (site: "analyst" | "qc"): { tiers: NarrationTierV2[] } => {
+  const siteTiers = (site: "analyst" | "writer" | "qc" | "recap"): { tiers: NarrationTierV2[] } => {
     const tiersRaw = value?.[site]?.tiers;
     if (!Array.isArray(tiersRaw)) {
       return { tiers: site === "qc" ? base.qc.tiers.map(normalizeTier) : [] };
     }
     return { tiers: tiersRaw.map(normalizeTier) };
   };
+  const renderOptions = value?.render_options;
+  const boolOption = (key: keyof typeof base.render_options) =>
+    typeof renderOptions?.[key] === "boolean"
+      ? (renderOptions[key] as boolean)
+      : base.render_options[key];
+  const writerMode =
+    value?.writer_mode === "beats" || value?.writer_mode === "shadow" ? value.writer_mode : "legacy";
+  const reviewPolicy =
+    value?.review_policy === "always" || value?.review_policy === "off"
+      ? value.review_policy
+      : "conditional";
   return {
     batch_size: clampNum(value?.batch_size, 1, 8, base.batch_size),
     analyst_timeout_secs: clampNum(value?.analyst_timeout_secs, 30, 600, base.analyst_timeout_secs),
     max_script_chars: clampNum(value?.max_script_chars, 80, 400, base.max_script_chars),
     analyst: siteTiers("analyst"),
+    writer: siteTiers("writer"),
     qc: siteTiers("qc"),
+    recap: siteTiers("recap"),
+    writer_mode: writerMode,
+    review_policy: reviewPolicy,
+    beats_batch_size: clampNum(value?.beats_batch_size, 1, 8, base.beats_batch_size),
+    chars_per_sec: Math.max(0, Number(value?.chars_per_sec) || 0),
+    render_options: {
+      clean_prose: boolOption("clean_prose"),
+      drop_generic_lead: boolOption("drop_generic_lead"),
+      label_quote: boolOption("label_quote"),
+      fill_missing_ocr: boolOption("fill_missing_ocr"),
+      smooth_subject: boolOption("smooth_subject"),
+      drop_redundant_label: boolOption("drop_redundant_label"),
+      relabel_on_speaker_change: boolOption("relabel_on_speaker_change"),
+      strip_color_appearance: boolOption("strip_color_appearance"),
+      budget: boolOption("budget"),
+      empty_frame: boolOption("empty_frame"),
+    },
   };
 }
 

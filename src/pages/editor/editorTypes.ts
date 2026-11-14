@@ -177,12 +177,32 @@ export type NarrationTierV2 = {
   model: string;
 };
 
+export type RenderOptionsV2 = {
+  clean_prose: boolean;
+  drop_generic_lead: boolean;
+  label_quote: boolean;
+  fill_missing_ocr: boolean;
+  smooth_subject: boolean;
+  drop_redundant_label: boolean;
+  relabel_on_speaker_change: boolean;
+  strip_color_appearance: boolean;
+  budget: boolean;
+  empty_frame: boolean;
+};
+
 export type NarrationEngineV2Settings = {
   batch_size: number;
   analyst_timeout_secs: number;
   max_script_chars: number;
   analyst: { tiers: NarrationTierV2[] };
+  writer: { tiers: NarrationTierV2[] };
   qc: { tiers: NarrationTierV2[] };
+  recap: { tiers: NarrationTierV2[] };
+  writer_mode: "legacy" | "beats" | "shadow";
+  review_policy: "always" | "conditional" | "off";
+  beats_batch_size: number;
+  chars_per_sec: number;
+  render_options: RenderOptionsV2;
 };
 
 export type AIModelCatalog = {

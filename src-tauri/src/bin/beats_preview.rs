@@ -48,7 +48,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     let report: Report = serde_json::from_slice(&std::fs::read(&report_path)?)?;
-    let cfg = RenderConfig { max_chars: 180 };
+    let cfg = RenderConfig { max_chars: 180, ..Default::default() };
     let mut out = String::new();
     let mut printed = 0usize;
 

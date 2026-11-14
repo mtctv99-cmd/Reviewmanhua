@@ -401,6 +401,134 @@ impl StoryMemorySnapshot {
 
     /// Compact retrieval: retain long-term facts, favor entities referenced now.
     /// Unknown observations never become confident names in prompt rendering.
+    /// Canon chọn theo thực thể cho prompt Writer: ưu tiên người/cảnh của batch,
+    /// sau đó 8 frame gần, rồi phần còn lại. Trả (text, số entity bị bỏ).
+    pub fn render_focused(&self, focus: &[String], budget: usize) -> (String, usize) {
+        let focus_keys: Vec<String> = focus.iter().map(|f| key(f)).filter(|f| !f.is_empty()).collect();
+        let relevant = |name: &str| {
+            let k = key(name);
+            !k.is_empty() && focus_keys.iter().any(|f| f.contains(&k) || k.contains(f))
+        };
+        let mut out = String::new();
+        out.push_str(&format!(
+            "Story Art={} | revision={} | cập nhật cuối={:?}
+Snapshot này là bộ nhớ có thẩm quyền ở đúng vị trí đang kể.
+",
+            self.story_id, self.revision, self.last_frame
+        ));
+        if !self.manual_facts.is_empty() {
+            out.push_str("FACT NGƯỜI DÙNG (ưu tiên; không tự ghi đè):
+");
+            for fact in self.manual_facts.iter().take(12) {
+                out.push_str(&format!("- {fact}
+"));
+            }
+        }
+
+        // Thực thể: người của batch trước, rồi user-locked, rồi mới nhất.
+        let mut entities: Vec<&StoryEntity> = self.entities.iter().collect();
+        entities.sort_by_key(|e| {
+            (
+                !relevant(&e.name),
+                !e.user_locked,
+                std::cmp::Reverse(e.source_frame),
+            )
+        });
+        let entity_budget = budget * 55 / 100;
+        let entity_total = entities.len();
+        let mut entity_chars = 0usize;
+        let mut shown = 0usize;
+        out.push_str("NHÂN VẬT BỀN VỮNG:
+");
+        for e in entities {
+            let line = format!(
+                "- ID={} | {} | {} | nhận dạng={}
+",
+                e.id,
+                if e.name.is_empty() { "chưa biết tên" } else { &e.name },
+                e.status,
+                crate::narration_v2::context_pack::cap_text(&e.appearance, 240)
+            );
+            if shown > 0 && entity_chars + line.chars().count() > entity_budget {
+                break;
+            }
+            entity_chars += line.chars().count();
+            shown += 1;
+            out.push_str(&line);
+        }
+
+        out.push_str("TRẠNG THÁI CẢNH:
+");
+        let mut states: Vec<(&String, &String)> = self.scene_state.iter().collect();
+        states.sort_by_key(|(name, _)| (!relevant(name), (*name).clone()));
+        let state_budget = budget * 20 / 100;
+        let mut state_chars = 0usize;
+        for (name, value) in states {
+            let line = format!(
+                "- {}: {}
+",
+                crate::narration_v2::context_pack::cap_text(name, 120),
+                crate::narration_v2::context_pack::cap_text(value, 300)
+            );
+            if state_chars + line.chars().count() > state_budget {
+                break;
+            }
+            state_chars += line.chars().count();
+            out.push_str(&line);
+        }
+
+        out.push_str("TRI THỨC CÓ NGUỒN:
+");
+        let mut facts: Vec<&MemoryFact> = self
+            .facts
+            .iter()
+            .filter(|f| f.status == "confirmed")
+            .collect();
+        facts.sort_by_key(|f| (!relevant(&f.key), std::cmp::Reverse(f.source_frame)));
+        let fact_budget = budget.saturating_sub(entity_chars + state_chars);
+        let mut fact_chars = 0usize;
+        for f in facts {
+            let line = format!(
+                "- [{}] {} = {} ({} F{})
+",
+                f.kind,
+                crate::narration_v2::context_pack::cap_text(&f.key, 120),
+                crate::narration_v2::context_pack::cap_text(&f.value, 300),
+                f.source_project,
+                f.source_frame
+            );
+            if fact_chars + line.chars().count() > fact_budget {
+                break;
+            }
+            fact_chars += line.chars().count();
+            out.push_str(&line);
+        }
+
+        if !self.chapter_recaps.is_empty() {
+            out.push_str("TÓM TẮT CHƯƠNG ĐÃ CHỐT:
+");
+            for (project, recap) in self.chapter_recaps.iter().rev().take(4) {
+                out.push_str(&format!("- {project}: {recap}
+"));
+            }
+        }
+        if !self.timeline.is_empty() {
+            out.push_str("DIỄN BIẾN QUAN SÁT GẦN NHẤT:
+");
+            for fact in self.timeline.iter().rev().take(8).collect::<Vec<_>>().into_iter().rev() {
+                out.push_str(&format!("- {} F{}: {}
+", fact.source_project, fact.source_frame, fact.value));
+            }
+        }
+
+        let omitted = entity_total.saturating_sub(shown);
+        if omitted > 0 {
+            out.push_str(&format!("[đã bỏ {omitted} thực thể ít liên quan]
+"));
+        }
+        (out, omitted)
+    }
+
     pub fn render(&self, topic: &str) -> String {
         let mut out = format!(
             "Story Art={} | revision={} | cập nhật cuối={:?}\n",
@@ -613,6 +741,20 @@ impl StoryDb {
             payload TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'prepared',created_at INTEGER NOT NULL DEFAULT(unixepoch()),
             UNIQUE(story_id,project_id,first_frame,last_frame));
             CREATE TABLE IF NOT EXISTS story_memory_session_revisions(session_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,updated_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS story_beats_state(
+                story_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT(unixepoch()),
+                PRIMARY KEY(story_id,project_id));
+            CREATE TABLE IF NOT EXISTS story_shadow_batches(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                story_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                first_frame INTEGER NOT NULL,
+                last_frame INTEGER NOT NULL,
+                payload TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT(unixepoch()));
             CREATE TABLE IF NOT EXISTS story_memory_overrides(story_id TEXT NOT NULL,kind TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,appearance TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL,PRIMARY KEY(story_id,kind,key));
             CREATE TABLE IF NOT EXISTS story_memory_versions(story_id TEXT PRIMARY KEY,version INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS story_memory_checkpoints(
@@ -1050,6 +1192,67 @@ impl StoryDb {
             |r| r.get(0),
         )?;
         Ok(exists)
+    }
+
+    /// Lưu trạng thái beats (rolling/recent/cursor) sau mỗi batch đã chốt.
+    pub fn save_beats_state(
+        &self,
+        story_id: &str,
+        project_id: &str,
+        state: &crate::narration_v2::beats_pipeline::BeatsState,
+    ) -> Result<()> {
+        let payload = serde_json::to_string(state)?;
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO story_beats_state(story_id,project_id,payload,updated_at) VALUES(?1,?2,?3,unixepoch()) ON CONFLICT(story_id,project_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",
+            params![story_id, project_id, payload],
+        )?;
+        Ok(())
+    }
+
+    pub fn latest_beats_state(
+        &self,
+        story_id: &str,
+        project_id: &str,
+    ) -> Result<Option<crate::narration_v2::beats_pipeline::BeatsState>> {
+        use rusqlite::OptionalExtension;
+        let payload: Option<String> = self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT payload FROM story_beats_state WHERE story_id=?1 AND project_id=?2",
+                params![story_id, project_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(payload) = payload else { return Ok(None) };
+        Ok(serde_json::from_str(&payload).ok())
+    }
+
+    /// Lưu kết quả chạy bóng (writer_mode=shadow) để so sánh, không đụng đầu ra.
+    pub fn stage_shadow_batch(&self, story_id: &str, project_id: &str, payload: &str) -> Result<()> {
+        let frames: Vec<(usize, usize)> = serde_json::from_str::<Vec<serde_json::Value>>(payload)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        Some((
+                            item.get("frame_index")?.as_u64()? as usize,
+                            item.get("frame_index")?.as_u64()? as usize,
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (first, last) = match (frames.first(), frames.last()) {
+            (Some((first, _)), Some((_, last))) => (*first, *last),
+            _ => (0, 0),
+        };
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO story_shadow_batches(story_id,project_id,first_frame,last_frame,payload) VALUES(?1,?2,?3,?4,?5)",
+            params![story_id, project_id, first, last, payload],
+        )?;
+        Ok(())
     }
 
     pub fn stage_story_batch(&self, batch: &StoryBatchCommit) -> Result<()> {

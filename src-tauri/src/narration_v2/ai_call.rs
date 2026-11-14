@@ -214,6 +214,9 @@ pub async fn chat_single(
         "temperature": 0.7,
         "stream": false,
         "response_format": { "type": "json_object" },
+        // Kể chuyện cần nhất quán, không cần suy luận sâu: ép mức effort thấp
+        // nhất. Hub từ chối reasoning_effort nên dùng dạng object.
+        "reasoning": { "effort": "low" },
     });
 
     if let Some(tokens) = max_tokens {
@@ -242,8 +245,16 @@ pub async fn chat_single(
         let err_text = resp.text().await.unwrap_or_default();
         failure.detail = api_error_detail(&err_text);
         if failure.retry_after.is_none() { failure.retry_after = reset_delay(&err_text); }
+        // Provider không hỗ trợ tham số reasoning: bỏ rồi gửi lại.
+        if err_text.contains("reasoning") {
+            if let Some(map) = body.as_object_mut() {
+                map.remove("reasoning");
+            }
+            resp = make_req(&body, &url).send().await.map_err(|e| transport_error("send", e))?;
+            status = resp.status();
+        }
         // Fallback nếu provider cũ không hỗ trợ tham số response_format
-        if err_text.contains("response_format") || err_text.contains("json_object") {
+        if !status.is_success() && (err_text.contains("response_format") || err_text.contains("json_object")) {
             if let Some(map) = body.as_object_mut() {
                 map.remove("response_format");
             }

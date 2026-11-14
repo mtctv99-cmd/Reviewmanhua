@@ -58,7 +58,7 @@ const RENDER_TABS: RenderTabSpec[] = [
   { id: "intro_outro", label: "Intro / Outro", description: "Ghép đoạn mở đầu và kết thúc kênh" },
 ];
 
-type V2Site = "analyst" | "qc";
+type V2Site = "analyst" | "writer" | "qc" | "recap";
 
 const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
   {
@@ -67,9 +67,19 @@ const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
     sub: "Model nhận ảnh đọc OCR và viết lời kể trong cùng một call (bắt buộc model nhận ảnh)",
   },
   {
+    key: "writer",
+    label: "2. Writer (beats) + Reviewer",
+    sub: "Model viết prose ngắn + chọn index thoại; renderer chèn nguyên văn",
+  },
+  {
     key: "qc",
-    label: "2. QC mỗi 10 frame",
+    label: "3. QC mỗi 10 frame",
     sub: "Soát lỗi cuối; frame fail được sinh lại đúng 1 frame",
+  },
+  {
+    key: "recap",
+    label: "4. Recap tích luỹ",
+    sub: "Tóm tắt diễn biến để nối mạch; rỗng = dùng tier Writer",
   },
 ];
 
@@ -825,6 +835,43 @@ export function EditorUnifiedSettingsModal({
               <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-primary)" }}>
                 Thứ tự ưu tiên Fallback
               </span>
+            </div>
+
+            <div style={{ display: "flex", gap: "8px", marginBottom: "8px", flexWrap: "wrap" }}>
+              <label style={{ fontSize: "12px", display: "flex", flexDirection: "column", gap: "2px" }}>
+                Chế độ Writer
+                <select
+                  value={aiSettings.narration_engine_v2?.writer_mode || "legacy"}
+                  disabled={formBusy}
+                  onChange={(e) => onPatchAISettings({
+                    narration_engine_v2: {
+                      ...aiSettings.narration_engine_v2,
+                      writer_mode: e.target.value as "legacy" | "beats" | "shadow",
+                    },
+                  })}
+                >
+                  <option value="legacy">legacy (đường cũ)</option>
+                  <option value="shadow">shadow (chạy bóng)</option>
+                  <option value="beats">beats (dùng đầu ra)</option>
+                </select>
+              </label>
+              <label style={{ fontSize: "12px", display: "flex", flexDirection: "column", gap: "2px" }}>
+                Reviewer
+                <select
+                  value={aiSettings.narration_engine_v2?.review_policy || "conditional"}
+                  disabled={formBusy}
+                  onChange={(e) => onPatchAISettings({
+                    narration_engine_v2: {
+                      ...aiSettings.narration_engine_v2,
+                      review_policy: e.target.value as "always" | "conditional" | "off",
+                    },
+                  })}
+                >
+                  <option value="conditional">conditional</option>
+                  <option value="always">always</option>
+                  <option value="off">off</option>
+                </select>
+              </label>
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>

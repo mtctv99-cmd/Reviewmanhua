@@ -485,7 +485,7 @@ impl Default for NarrationEngineV2 {
                     },
                 ],
             },
-            writer_mode: "legacy".to_string(),
+            writer_mode: "beats".to_string(),
             review_policy: "conditional".to_string(),
             recap: NarrationCallSiteV2::default(),
             beats_batch_size: 3,

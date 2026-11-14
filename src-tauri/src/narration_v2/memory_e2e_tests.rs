@@ -42,6 +42,7 @@ async fn live_story_memory_reaches_next_batch_fallback_chapter_and_rewind() {
     )
     .unwrap();
     let mut cfg = NarrationEngineV2::default();
+    cfg.writer_mode = "legacy".to_string();
     cfg.batch_size = 1;
     cfg.analyst.tiers = vec![NarrationTier {
         provider_id: "mock".into(),

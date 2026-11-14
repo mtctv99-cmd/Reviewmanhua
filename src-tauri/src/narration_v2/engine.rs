@@ -2513,6 +2513,7 @@ mod tests {
             })
             .collect();
         let mut cfg = NarrationEngineV2::default();
+    cfg.writer_mode = "legacy".to_string();
         cfg.batch_size = 1;
         cfg.analyst.tiers = vec![crate::models::NarrationTier {
             provider_id: "mock".into(),
@@ -2650,6 +2651,7 @@ mod tests {
     #[test]
     fn test_dynamic_ai_config_resolves_new_tiers() {
         let mut cfg = NarrationEngineV2::default();
+    cfg.writer_mode = "legacy".to_string();
         cfg.analyst.tiers = vec![crate::models::NarrationTier {
             provider_id: "p1".to_string(),
             model: "model-1".to_string(),
@@ -2765,6 +2767,7 @@ mod tests {
             .map(|index| FrameRef { index, image_path: image.to_string_lossy().into() })
             .collect();
         let mut cfg = NarrationEngineV2::default();
+    cfg.writer_mode = "legacy".to_string();
         cfg.batch_size = 2;
         cfg.analyst.tiers = vec![crate::models::NarrationTier { provider_id: "mock".into(), model: "test-vision".into() }];
         cfg.analyst.tiers = vec![crate::models::NarrationTier { provider_id: "mock".into(), model: "test-writer".into() }];

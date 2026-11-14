@@ -822,42 +822,20 @@ export function EditorUnifiedSettingsModal({
               </span>
             </div>
 
-            <div style={{ display: "flex", gap: "8px", marginBottom: "8px", flexWrap: "wrap" }}>
-              <label style={{ fontSize: "12px", display: "flex", flexDirection: "column", gap: "2px" }}>
-                Chế độ Writer
-                <select
-                  value={aiSettings.narration_engine_v2?.writer_mode || "legacy"}
-                  disabled={formBusy}
-                  onChange={(e) => onPatchAISettings({
-                    narration_engine_v2: {
-                      ...aiSettings.narration_engine_v2,
-                      writer_mode: e.target.value as "legacy" | "beats" | "shadow",
-                    },
-                  })}
-                >
-                  <option value="legacy">legacy (đường cũ)</option>
-                  <option value="shadow">shadow (chạy bóng)</option>
-                  <option value="beats">beats (dùng đầu ra)</option>
-                </select>
-              </label>
-              <label style={{ fontSize: "12px", display: "flex", flexDirection: "column", gap: "2px" }}>
-                Reviewer
-                <select
-                  value={aiSettings.narration_engine_v2?.review_policy || "conditional"}
-                  disabled={formBusy}
-                  onChange={(e) => onPatchAISettings({
-                    narration_engine_v2: {
-                      ...aiSettings.narration_engine_v2,
-                      review_policy: e.target.value as "always" | "conditional" | "off",
-                    },
-                  })}
-                >
-                  <option value="conditional">conditional</option>
-                  <option value="always">always</option>
-                  <option value="off">off</option>
-                </select>
-              </label>
-            </div>
+            <label style={{ fontSize: "12px", display: "flex", alignItems: "center", gap: "6px", marginBottom: "8px" }}>
+              <input
+                type="checkbox"
+                checked={(aiSettings.narration_engine_v2?.writer_mode || "beats") === "legacy"}
+                disabled={formBusy}
+                onChange={(e) => onPatchAISettings({
+                  narration_engine_v2: {
+                    ...aiSettings.narration_engine_v2,
+                    writer_mode: e.target.checked ? "legacy" : "beats",
+                  },
+                })}
+              />
+              Dùng pipeline cũ (chỉ bật khi bản mới có lỗi)
+            </label>
 
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
               {V2_SITES.map((site) => {

@@ -94,7 +94,7 @@ export const EMPTY_AI_SETTINGS: AISettings = {
       ],
     },
     writer: { tiers: [] },
-    writer_mode: "legacy",
+    writer_mode: "beats",
     review_policy: "conditional",
     beats_batch_size: 3,
     chars_per_sec: 0,
@@ -217,7 +217,7 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
       ? (renderOptions[key] as boolean)
       : base.render_options[key];
   const writerMode =
-    value?.writer_mode === "beats" || value?.writer_mode === "shadow" ? value.writer_mode : "legacy";
+    value?.writer_mode === "legacy" ? "legacy" : "beats";
   const reviewPolicy =
     value?.review_policy === "always" || value?.review_policy === "off"
       ? value.review_policy

@@ -703,9 +703,11 @@ impl TwoCallNarrationEngine {
                     let batch_result = async {
                         let analyst_out = output?;
                         let cfg = self.current_config(config_resolver);
-                        // Trạm 2 Writer: writer.tiers riêng; nếu trống thì rơi về
-                        // qc.tiers rồi analyst.tiers để không bao giờ đứt tầng.
-                        let mut writer_tiers = if cfg.cfg.writer.tiers.is_empty() {
+                        // Tier dùng chung: beats/shadow dùng analyst.tiers cho mọi vai.
+                        // Legacy giữ nguyên thứ tự writer → qc → analyst.
+                        let mut writer_tiers = if self.writer_mode() != WriterMode::Legacy {
+                            cfg.cfg.analyst.tiers.clone()
+                        } else if cfg.cfg.writer.tiers.is_empty() {
                             cfg.cfg.qc.tiers.clone()
                         } else {
                             cfg.cfg.writer.tiers.clone()
@@ -2202,9 +2204,9 @@ impl LlmClient for RouterLlm<'_> {
         max_tokens: Option<u32>,
     ) -> LlmFuture<'a> {
         Box::pin(async move {
+            // Tier dùng chung: Writer/Reviewer/Recap cùng danh sách cấu hình.
             let targets: &[TierTarget] = match role {
-                LlmRole::Writer => self.writer,
-                LlmRole::Reviewer => &[],
+                LlmRole::Writer | LlmRole::Reviewer => self.writer,
                 LlmRole::Recap => {
                     if self.recap.is_empty() {
                         self.writer

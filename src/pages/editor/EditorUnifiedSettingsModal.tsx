@@ -63,23 +63,8 @@ type V2Site = "analyst" | "writer" | "qc" | "recap";
 const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
   {
     key: "analyst",
-    label: "1. Sinh lời kể + OCR (1 call)",
-    sub: "Model nhận ảnh đọc OCR và viết lời kể trong cùng một call (bắt buộc model nhận ảnh)",
-  },
-  {
-    key: "writer",
-    label: "2. Writer (beats) + Reviewer",
-    sub: "Model viết prose ngắn + chọn index thoại; renderer chèn nguyên văn",
-  },
-  {
-    key: "qc",
-    label: "3. QC mỗi 10 frame",
-    sub: "Soát lỗi cuối; frame fail được sinh lại đúng 1 frame",
-  },
-  {
-    key: "recap",
-    label: "4. Recap tích luỹ",
-    sub: "Tóm tắt diễn biến để nối mạch; rỗng = dùng tier Writer",
+    label: "Tier dùng chung",
+    sub: "Một danh sách model cho Vision, Writer, Reviewer và Recap; hết tier này tự fallback tier sau",
   },
 ];
 

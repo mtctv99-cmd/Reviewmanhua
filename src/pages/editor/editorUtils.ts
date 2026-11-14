@@ -199,13 +199,18 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     const num = typeof raw === "number" ? raw : Number(raw);
     return Number.isFinite(num) ? Math.min(max, Math.max(min, Math.round(num))) : fallback;
   };
-  const siteTiers = (site: "analyst" | "writer" | "qc" | "recap"): { tiers: NarrationTierV2[] } => {
-    const tiersRaw = value?.[site]?.tiers;
-    if (!Array.isArray(tiersRaw)) {
-      return { tiers: site === "qc" ? base.qc.tiers.map(normalizeTier) : [] };
+  // Tier dùng chung: Vision/Writer/Reviewer/Recap chạy cùng một danh sách.
+  const sharedTiers = (): NarrationTierV2[] => {
+    const sites = ["analyst", "writer", "qc", "recap"] as const;
+    for (const site of sites) {
+      const tiersRaw = value?.[site]?.tiers;
+      if (Array.isArray(tiersRaw) && tiersRaw.length > 0) {
+        return tiersRaw.map(normalizeTier);
+      }
     }
-    return { tiers: tiersRaw.map(normalizeTier) };
+    return base.analyst.tiers.map(normalizeTier);
   };
+  const shared = sharedTiers();
   const renderOptions = value?.render_options;
   const boolOption = (key: keyof typeof base.render_options) =>
     typeof renderOptions?.[key] === "boolean"
@@ -221,10 +226,10 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     batch_size: clampNum(value?.batch_size, 1, 8, base.batch_size),
     analyst_timeout_secs: clampNum(value?.analyst_timeout_secs, 30, 600, base.analyst_timeout_secs),
     max_script_chars: clampNum(value?.max_script_chars, 80, 400, base.max_script_chars),
-    analyst: siteTiers("analyst"),
-    writer: siteTiers("writer"),
-    qc: siteTiers("qc"),
-    recap: siteTiers("recap"),
+    analyst: { tiers: shared },
+    writer: { tiers: [] },
+    qc: { tiers: [] },
+    recap: { tiers: [] },
     writer_mode: writerMode,
     review_policy: reviewPolicy,
     beats_batch_size: clampNum(value?.beats_batch_size, 1, 8, base.beats_batch_size),

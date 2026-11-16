@@ -240,6 +240,12 @@ impl SettingsManager {
             modified = true;
         }
 
+        // Lật ngang ảnh luôn tắt: giữ đúng chiều tranh gốc cho mọi profile đã lưu.
+        if settings.render_profile.animation.flip_horizontal {
+            settings.render_profile.animation.flip_horizontal = false;
+            modified = true;
+        }
+
         modified
     }
 

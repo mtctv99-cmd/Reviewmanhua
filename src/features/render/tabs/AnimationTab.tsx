@@ -45,14 +45,11 @@ export function AnimationTab({ store }: TabProps) {
       </Field>
       <Field
         label="Lật ảnh ngang (Mirror)"
-        hint="Lật ngược ảnh theo chiều ngang khi tạo frame tĩnh và dựng video (hỗ trợ kháng bản quyền)."
+        hint="Đã tắt cố định: ảnh luôn giữ đúng chiều gốc khi dựng video."
       >
-        <ToggleSwitch
-          checked={animation.flip_horizontal}
-          onChange={(next) => store.setAnimationField("flip_horizontal", next)}
-          label={animation.flip_horizontal ? "Đang bật" : "Đang tắt"}
-          title="Bật/tắt lật ảnh ngang"
-        />
+        <span style={{ fontSize: "12px", color: "var(--color-text-secondary, #aaa)" }}>
+          Đang tắt (cố định)
+        </span>
       </Field>
     </div>
   );

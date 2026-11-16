@@ -822,21 +822,6 @@ export function EditorUnifiedSettingsModal({
               </span>
             </div>
 
-            <label style={{ fontSize: "12px", display: "flex", alignItems: "center", gap: "6px", marginBottom: "8px" }}>
-              <input
-                type="checkbox"
-                checked={(aiSettings.narration_engine_v2?.writer_mode || "beats") === "legacy"}
-                disabled={formBusy}
-                onChange={(e) => onPatchAISettings({
-                  narration_engine_v2: {
-                    ...aiSettings.narration_engine_v2,
-                    writer_mode: e.target.checked ? "legacy" : "beats",
-                  },
-                })}
-              />
-              Dùng pipeline cũ (chỉ bật khi bản mới có lỗi)
-            </label>
-
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
               {V2_SITES.map((site) => {
                 const tiers = aiSettings.narration_engine_v2?.[site.key]?.tiers || [];

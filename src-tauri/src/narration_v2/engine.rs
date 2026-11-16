@@ -25,23 +25,6 @@ const ROLLING_SUMMARY_MAX_CHARS: usize = 5000;
 const RECENT_NARRATIONS_KEEP: usize = 20;
 const VISUAL_EVENT_SNIPPET_CHARS: usize = 50;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WriterMode {
-    Legacy,
-    Beats,
-    Shadow,
-}
-
-impl WriterMode {
-    pub fn parse(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "beats" => Self::Beats,
-            "shadow" => Self::Shadow,
-            _ => Self::Legacy,
-        }
-    }
-}
-
 /// Cấu hình động nạp lại giữa các batch (hỗ trợ hot-reload khi user đổi model trong Settings)
 #[derive(Debug, Clone)]
 pub struct DynamicAiConfig {
@@ -130,10 +113,6 @@ impl TwoCallNarrationEngine {
             event_hub: None,
             correlation_id: uuid::Uuid::new_v4().simple().to_string(),
         }
-    }
-
-    pub fn writer_mode(&self) -> WriterMode {
-        WriterMode::parse(&self.cfg.writer_mode)
     }
 
     pub fn with_correlation_id(mut self, id: impl Into<String>) -> Self {
@@ -294,11 +273,11 @@ impl TwoCallNarrationEngine {
             .collect();
         let mut chunks:Vec<Vec<FrameRef>>=Vec::new();
         for frame in frames {
-            let batch_limit = if self.writer_mode() == WriterMode::Beats {
-                self.cfg.beats_batch_size.max(1).min(self.cfg.batch_size.max(1))
-            } else {
-                self.cfg.batch_size.max(1)
-            };
+            let batch_limit = self
+                .cfg
+                .beats_batch_size
+                .max(1)
+                .min(self.cfg.batch_size.max(1));
             let new_chunk=chunks.last().is_none_or(|c|c.len()>=batch_limit || c.last().unwrap().index+1!=frame.index || self.source_identity.get(&c.last().unwrap().index).map(|i|&i.0)!=self.source_identity.get(&frame.index).map(|i|&i.0));
             if new_chunk {chunks.push(Vec::new());}chunks.last_mut().unwrap().push(frame.clone());
         }
@@ -703,15 +682,8 @@ impl TwoCallNarrationEngine {
                     let batch_result = async {
                         let analyst_out = output?;
                         let cfg = self.current_config(config_resolver);
-                        // Tier dùng chung: beats/shadow dùng analyst.tiers cho mọi vai.
-                        // Legacy giữ nguyên thứ tự writer → qc → analyst.
-                        let mut writer_tiers = if self.writer_mode() != WriterMode::Legacy {
-                            cfg.cfg.analyst.tiers.clone()
-                        } else if cfg.cfg.writer.tiers.is_empty() {
-                            cfg.cfg.qc.tiers.clone()
-                        } else {
-                            cfg.cfg.writer.tiers.clone()
-                        };
+                        // Tier dùng chung cho Vision/Writer/Reviewer/Recap.
+                        let mut writer_tiers = cfg.cfg.analyst.tiers.clone();
                         for t in &cfg.cfg.analyst.tiers {
                             if !writer_tiers.iter().any(|existing| existing.provider_id == t.provider_id && existing.model == t.model) {
                                 writer_tiers.push(t.clone());
@@ -982,7 +954,7 @@ impl TwoCallNarrationEngine {
 
     async fn process_batch(
         &self,
-        narrator: &BatchNarrator,
+        _narrator: &BatchNarrator,
         writer_targets: &[TierTarget],
         tracker: &super::router::TierHealthTracker,
         max_script_chars: usize,
@@ -1072,40 +1044,13 @@ impl TwoCallNarrationEngine {
             }
             .into());
         }
-        let arc_guidance = analyst_out.arc.to_guidance_lines();
         let tracker_ref = tracker;
         if let Some(cb) = on_step {
             cb("narrator", first_fid, last_fid);
         }
 
-        // Benchmark A/B switch only: either consume combined Analyst scripts, or run normal Writer call.
-        let mode = self.writer_mode();
-        let beats_mode = mode == WriterMode::Beats;
-        let (scripts, mut writer_tier): (HashMap<usize, String>, String) = if beats_mode {
-            (HashMap::new(), String::new())
-        } else if self.combined_call {
-            let scripts = analyst_out.scripts.clone();
-            anyhow::ensure!(!scripts.is_empty(), "Analyst combined-call không trả tts_script cho batch");
-            (scripts.into_iter().collect(), analyst_out.source_tier.clone())
-        } else {
-            self.call_with_retry("narrator", first_fid_i32, || {
-                narrator.write_batch(
-                    writer_targets,
-                    Some(tracker_ref),
-                    &facts,
-                    &pack,
-                    &arc_guidance,
-                    previous_events,
-                    writer_session_id,
-                    on_fallback,
-                    Some(correlation_id),
-                    None,
-                )
-            }).await?
-        };
-        anyhow::ensure!(!scripts.is_empty(), "Không sinh được lời kể hợp lệ cho batch");
-
-        let (mut final_scripts, mut warnings) = if beats_mode {
+        // Writer duy nhất: beats (model chỉ chọn index, renderer chèn thoại).
+        let (mut final_scripts, mut warnings, writer_tier) = {
             let (scripts, warns, _outcome) = self
                 .run_beats_batch(
                     &pack,
@@ -1119,117 +1064,8 @@ impl TwoCallNarrationEngine {
                     max_script_chars,
                 )
                 .await?;
-            writer_tier = state.beats.model_versions.writer.clone();
-            (scripts, warns)
-        } else {
-            let scripts: HashMap<usize, String> = scripts.into_iter().map(|(i,text)| (i,super::narrator::replace_aliases_everywhere(&text, &pack.name_aliases))).collect();
-            let prev_script = state.narrations.last().cloned().unwrap_or_default();
-            let (mut final_scripts, mut warnings) =
-                apply_gate(&scripts, &facts, &prev_script, max_script_chars);
-            // Fallback deterministic (0 AI calls): chỉ dùng chứng cứ Analyst thực có.
-            // Nếu cả fallback vẫn rỗng thì giữ nguyên NarrationRunStopped.
-            for ev in &facts {
-                if final_scripts.get(&ev.frame_index).is_some_and(|s| !s.trim().is_empty()) {
-                    continue;
-                }
-                let fallback = super::narrator::fallback_scripts(std::slice::from_ref(ev));
-                let (rescued, rescue_warnings) = apply_gate(&fallback, std::slice::from_ref(ev), "", max_script_chars);
-                if let Some(script) = rescued.get(&ev.frame_index).filter(|s| !s.trim().is_empty()) {
-                    final_scripts.insert(ev.frame_index, script.clone());
-                    warnings.push(format!("frame {}: dùng fallback dựa trên evidence", ev.frame_index));
-                    warnings.extend(rescue_warnings);
-                }
-            }
-            if self.speaker_lock {
-                let vocab = {
-                    let ledger = self.speaker_ledger.lock().unwrap_or_else(|e| e.into_inner());
-                    ledger.vocabulary()
-                };
-                for ev in &facts {
-                    let Some(current) = final_scripts.get(&ev.frame_index).cloned() else { continue };
-                    let problems = super::speaker_lock::verify_attribution(&current, ev, &vocab);
-                    if problems.is_empty() { continue; }
-                    let (fixed, count) = super::speaker_lock::repair_attribution(&current, ev, &vocab);
-                    let leftover = super::speaker_lock::verify_attribution(&fixed, ev, &vocab);
-                    // An toàn: sửa tên không được làm hỏng chuỗi OCR bắt buộc.
-                    let preserves_ocr = super::gate::validate_ocr_sequence(&fixed, ev);
-                    if count > 0 && preserves_ocr {
-                        final_scripts.insert(ev.frame_index, fixed);
-                        info!(
-                            "v2.speaker_lock repair correlation_id={} frame={} fixed={} leftover={}",
-                            correlation_id, ev.frame_index, count, leftover.len()
-                        );
-                    } else if count > 0 {
-                        warn!(
-                            "v2.speaker_lock violation correlation_id={} frame={} issues={:?}",
-                            correlation_id, ev.frame_index, problems
-                        );
-                    }
-                }
-            }
-            // Repair có thể chèn lại nhãn lấy từ vocabulary; lọc ngoại hình lần cuối
-            // sau mọi bước sửa để prose không bao giờ gọi người bằng mô tả.
-            for text in final_scripts.values_mut() {
-                let (stripped, count) = super::gate::strip_appearance_labels(text);
-                if count > 0 {
-                    *text = stripped;
-                }
-                *text = super::gate::collapse_repeated_names_outside_quotes(text).0;
-            }
-
-            // Hộp dẫn truyện của tác giả là nội dung chính, kể cả khi frame có hình.
-            // Model hay thay narration bằng "hình ảnh minh họa..." và bỏ dòng thứ hai;
-            // khi coverage thấp, dựng lại bảo toàn đồng thời hộp dẫn và thoại/suy nghĩ.
-            for ev in &facts {
-                let Some(_) = super::narrator::author_narration_source(ev) else { continue };
-                let script = final_scripts.get(&ev.frame_index).cloned().unwrap_or_default();
-                if super::narrator::author_narration_covered(ev, &script) {
-                    continue;
-                }
-                info!(
-                    "v2.narration_ocr_fallback correlation_id={} frame={}",
-                    correlation_id, ev.frame_index
-                );
-                warnings.push(format!("frame {}: bảo toàn lời dẫn hộp truyện và thoại từ evidence", ev.frame_index));
-                let unified = super::narrator::build_evidence_fallback(ev, Some(&script));
-                final_scripts.insert(ev.frame_index, unified);
-            }
-
-            // Panel chỉ có chữ: Writer bỏ sót nội dung thì dùng lời dẫn nguồn, không để
-            // câu mô tả chung chung thay mất tên nơi chốn/nhân vật/con số.
-            for ev in &facts {
-                let Some(_) = super::narrator::text_only_narration_source(ev) else { continue };
-                let script = final_scripts.get(&ev.frame_index).cloned().unwrap_or_default();
-                if super::narrator::text_only_narration_covered(ev, &script) {
-                    continue;
-                }
-                info!(
-                    "v2.text_only_fallback correlation_id={} frame={}",
-                    correlation_id, ev.frame_index
-                );
-                warnings.push(format!("frame {}: panel chỉ có chữ, dùng lời dẫn nguồn", ev.frame_index));
-                let unified = super::narrator::build_evidence_fallback(ev, Some(&script));
-                final_scripts.insert(ev.frame_index, unified);
-            }
-
-            // ── Kiểm định bảo toàn OCR và quote cuối cùng sau mọi bước thay thế fallback ──
-            for (pos, ev) in facts.iter().enumerate() {
-                let prev = pos.checked_sub(1).and_then(|i| facts.get(i));
-                let script = final_scripts.get(&ev.frame_index).cloned().unwrap_or_default();
-                let ocr_ok = super::gate::validate_ocr_sequence_with_prev(&script, ev, prev);
-                let narration_ok = super::narrator::author_narration_covered(ev, &script);
-                if !ocr_ok || !narration_ok {
-                    let unified = super::narrator::build_evidence_fallback(ev, Some(&script));
-                    warnings.push(format!("frame {}: khôi phục đầy đủ thoại và lời dẫn từ evidence sau kiểm định cuối", ev.frame_index));
-                    final_scripts.insert(ev.frame_index, unified);
-                }
-            }
-
-            for w in &warnings {
-                info!("v2.gate {w}");
-            }
-
-            (final_scripts, warnings)
+            let tier = state.beats.model_versions.writer.clone();
+            (scripts, warns, tier)
         };
 
         // Hậu xử lý cho TTS: chuyển số sang chữ tiếng Việt, chuẩn hoá dấu câu và ký hiệu.
@@ -1295,35 +1131,6 @@ impl TwoCallNarrationEngine {
             batch_results.push(result);
         }
         state.compact_summary(&summary_events);
-
-        // Shadow: chạy beats trên cùng evidence, lưu riêng để so sánh, không đổi đầu ra.
-        if mode == WriterMode::Shadow {
-            if let Some((db, sid, pid)) = &self.story_store {
-                match self
-                    .run_beats_batch(
-                        &pack,
-                        &facts,
-                        state,
-                        writer_targets,
-                        tracker,
-                        writer_session_id,
-                        on_fallback,
-                        correlation_id,
-                        max_script_chars,
-                    )
-                    .await
-                {
-                    Ok((_, _, outcome)) => {
-                        if let Ok(payload) = serde_json::to_string(&outcome.frames) {
-                            if let Err(err) = db.stage_shadow_batch(sid, pid, &payload) {
-                                warn!("v2.shadow persist error={err}");
-                            }
-                        }
-                    }
-                    Err(err) => warn!("v2.shadow run error={err:#}"),
-                }
-            }
-        }
 
         Ok(batch_results)
     }
@@ -2479,7 +2286,7 @@ mod tests {
                 // Fallback Writer dùng cùng model Vision; phân biệt bằng prompt gộp.
                 let vision = messages.contains("=== PHÂN TÍCH");
                 if let Some(id)=headers.get("X-Session-ID") { state.lock().unwrap().session_headers.push((vision,id.to_str().unwrap().to_string())); }
-                let marker = if vision { "Frame " } else { "--- FRAME " };
+                let marker = if vision { "Frame " } else { "### FRAME " };
                 let tail = messages.split(marker).last().unwrap();
                 let fid: usize = tail.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap();
                 let content = if vision {
@@ -2489,10 +2296,12 @@ mod tests {
                     let event = if state.lock().unwrap().fail_frame == Some(fid) { "" } else { "Hắn bước vào sân." };
                     serde_json::json!({"frames":[{"frame_index":fid,"visual_event":event,
                         "frame_type":"action","confidence":0.9,"ocr":[]}],"arc":{}})
-                } else {
+                } else if messages.contains("người kể chuyện video truyện tranh") {
                     { let mut s = state.lock().unwrap(); if s.written.is_empty() { s.first_writer_ready = s.finished.len(); } s.written.push(fid); s.writer_messages.push(messages.clone()); }
                     tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-                    if state.lock().unwrap().fail_writer==Some(fid) { serde_json::json!({"scripts":[]}) } else { serde_json::json!({"scripts":[{"frame_index":fid,"tts_script":"Hắn bước vào sân."}]}) }
+                    if state.lock().unwrap().fail_writer==Some(fid) { serde_json::json!({"frames":[]}) } else { serde_json::json!({"frames":[{"frame_index":fid,"beats":[{"k":"p","t":"Hắn bước vào sân."}]}]}) }
+                } else {
+                    serde_json::json!({"frames":[]})
                 };
                 Json(serde_json::json!({"choices":[{"message":{"content":content.to_string()}}]}))
             }
@@ -2513,7 +2322,6 @@ mod tests {
             })
             .collect();
         let mut cfg = NarrationEngineV2::default();
-    cfg.writer_mode = "legacy".to_string();
         cfg.batch_size = 1;
         cfg.analyst.tiers = vec![crate::models::NarrationTier {
             provider_id: "mock".into(),
@@ -2616,8 +2424,10 @@ mod tests {
         // Exhausted Writer must stop with committed past; it cannot fabricate scripts from Vision.
         *observed.lock().unwrap() = Observed { fail_writer:Some(1), ..Default::default() };
         let mut strict=TwoCallNarrationEngine::new(engine.api_key.clone(),engine.base_url.clone(),engine.model.clone(),engine.cfg.clone(),engine.providers.clone()).without_qc();strict.cfg.analyst_timeout_secs=1;
-        let stopped=strict.run(&frames[..3],"writer-fail",0,&StoryPromptContext::default(),vec![],None,None,None,None,None).await.unwrap_err().downcast::<NarrationRunStopped>().unwrap();
-        assert_eq!(stopped.partial_results.len(),1);assert_eq!(stopped.frame_index,1);
+        // Beats không bỏ frame: Writer trả rỗng thì baseline từ evidence vẫn phải ra text.
+        let fallback = strict.run(&frames[..3],"writer-fail",0,&StoryPromptContext::default(),vec![],None,None,None,None,None).await.unwrap();
+        assert_eq!(fallback.len(), 3);
+        assert!(fallback.iter().all(|r| !r.narration_text.trim().is_empty()));
         *observed.lock().unwrap()=Observed::default();
         let fail_commit=|_:&[FrameResult], _:bool| -> Result<()> { anyhow::bail!("disk full") };
         let stopped=engine.run(&frames[..2],"disk-fail",0,&StoryPromptContext::default(),vec![],None,Some(&fail_commit),None,None,None).await.unwrap_err().downcast::<NarrationRunStopped>().unwrap();assert!(stopped.partial_results.is_empty());assert!(stopped.reason.contains("disk full"));
@@ -2651,7 +2461,6 @@ mod tests {
     #[test]
     fn test_dynamic_ai_config_resolves_new_tiers() {
         let mut cfg = NarrationEngineV2::default();
-    cfg.writer_mode = "legacy".to_string();
         cfg.analyst.tiers = vec![crate::models::NarrationTier {
             provider_id: "p1".to_string(),
             model: "model-1".to_string(),
@@ -2767,7 +2576,6 @@ mod tests {
             .map(|index| FrameRef { index, image_path: image.to_string_lossy().into() })
             .collect();
         let mut cfg = NarrationEngineV2::default();
-    cfg.writer_mode = "legacy".to_string();
         cfg.batch_size = 2;
         cfg.analyst.tiers = vec![crate::models::NarrationTier { provider_id: "mock".into(), model: "test-vision".into() }];
         cfg.analyst.tiers = vec![crate::models::NarrationTier { provider_id: "mock".into(), model: "test-writer".into() }];

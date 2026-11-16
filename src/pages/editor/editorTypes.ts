@@ -198,7 +198,6 @@ export type NarrationEngineV2Settings = {
   writer: { tiers: NarrationTierV2[] };
   qc: { tiers: NarrationTierV2[] };
   recap: { tiers: NarrationTierV2[] };
-  writer_mode: "legacy" | "beats" | "shadow";
   review_policy: "always" | "conditional" | "off";
   beats_batch_size: number;
   chars_per_sec: number;

@@ -94,7 +94,6 @@ export const EMPTY_AI_SETTINGS: AISettings = {
       ],
     },
     writer: { tiers: [] },
-    writer_mode: "beats",
     review_policy: "conditional",
     beats_batch_size: 3,
     chars_per_sec: 0,
@@ -216,8 +215,6 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     typeof renderOptions?.[key] === "boolean"
       ? (renderOptions[key] as boolean)
       : base.render_options[key];
-  const writerMode =
-    value?.writer_mode === "legacy" ? "legacy" : "beats";
   const reviewPolicy =
     value?.review_policy === "always" || value?.review_policy === "off"
       ? value.review_policy
@@ -230,7 +227,6 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     writer: { tiers: [] },
     qc: { tiers: [] },
     recap: { tiers: [] },
-    writer_mode: writerMode,
     review_policy: reviewPolicy,
     beats_batch_size: clampNum(value?.beats_batch_size, 1, 8, base.beats_batch_size),
     chars_per_sec: Math.max(0, Number(value?.chars_per_sec) || 0),

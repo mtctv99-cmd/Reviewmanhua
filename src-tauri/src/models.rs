@@ -441,8 +441,6 @@ pub struct NarrationEngineV2 {
     pub writer: NarrationCallSiteV2,
     /// Tầng cho QC cuối mỗi 10 frame. Rỗng = dùng lại tiers của analyst.
     pub qc: NarrationCallSiteV2,
-    /// legacy | beats | shadow. legacy giữ nguyên đường cũ.
-    pub writer_mode: String,
     /// always | conditional | off — chính sách gọi Reviewer.
     pub review_policy: String,
     /// Tầng riêng cho recap tích luỹ; rỗng = bỏ recap.
@@ -485,7 +483,6 @@ impl Default for NarrationEngineV2 {
                     },
                 ],
             },
-            writer_mode: "beats".to_string(),
             review_policy: "conditional".to_string(),
             recap: NarrationCallSiteV2::default(),
             beats_batch_size: 3,

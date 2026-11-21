@@ -1,9 +1,10 @@
 use anyhow::{anyhow, Result};
 use log::{info, warn};
 use reqwest::Client;
+use std::path::PathBuf;
 use std::time::Duration;
 
-use super::ai_call::{encode_image_base64, ChatMessage};
+use super::ai_call::{encode_image_base64, ChatMessage, ContentPart, MessageContent};
 use super::context_pack::ContextPack;
 use super::json_parse::parse_json_object;
 use super::router::{chat_complete_tiered_with_validator, TierTarget};
@@ -256,6 +257,60 @@ impl SceneAnalyst {
             analysis_pack.recent_context_override = Some(recent.to_string());
         }
         let messages = self.build_messages(frames, &analysis_pack).await?;
+        self.analyze_with_messages(targets, tracker, frames, pack, session_id, on_fallback, correlation_id, messages).await
+    }
+
+    /// Vision 1 call trên ảnh ghép (contact sheet); OCR đã trích sẵn được nhúng vào prompt
+    /// và model chỉ bổ sung kind/speaker + mô tả bố cục.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn analyze_sheet(
+        &self,
+        targets: &[TierTarget],
+        tracker: Option<&super::router::TierHealthTracker>,
+        frames: &[FrameRef],
+        pack: &ContextPack,
+        session_id: &str,
+        on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
+        correlation_id: Option<&str>,
+        provided_ocr: &std::collections::HashMap<usize, Vec<(String, String)>>,
+        valid_names: &[String],
+    ) -> Result<AnalystOutput> {
+        if frames.is_empty() {
+            return Ok(AnalystOutput::default());
+        }
+        let vision_targets: Vec<TierTarget> = targets
+            .iter()
+            .filter(|t| {
+                if is_known_non_vision_target(t) {
+                    log::warn!(
+                        "v2.analyst: Bỏ qua tầng '{}' vì model '{}' ({}) là text-only không hỗ trợ ảnh",
+                        t.label, t.model, t.base_url
+                    );
+                    false
+                } else {
+                    true
+                }
+            })
+            .cloned()
+            .collect();
+        anyhow::ensure!(!vision_targets.is_empty(), "Các tier Vision đã chọn đều là model chỉ nhận text.");
+
+        let mut analysis_pack = pack.clone();
+        let messages = self.build_sheet_messages(frames, &analysis_pack, provided_ocr, valid_names).await?;
+        self.analyze_with_messages(vision_targets.as_slice(), tracker, frames, &analysis_pack, session_id, on_fallback, correlation_id, messages).await
+    }
+
+    async fn analyze_with_messages(
+        &self,
+        targets: &[TierTarget],
+        tracker: Option<&super::router::TierHealthTracker>,
+        frames: &[FrameRef],
+        _pack: &ContextPack,
+        session_id: &str,
+        on_fallback: Option<&(dyn Fn(&str, &str, &str) + Send + Sync)>,
+        correlation_id: Option<&str>,
+        messages: Vec<ChatMessage>,
+    ) -> Result<AnalystOutput> {
         // ~1.5k token/frame đủ cho visual_event + OCR + tts_script. Budget cũ 2.5k/frame
         // làm provider sinh quá lâu và tự timeout upstream trước khi kịp chia frame.
         let dynamic_max_tokens = (frames.len() * 1500).max(6000).min(16000) as u32;
@@ -267,7 +322,7 @@ impl SceneAnalyst {
 
         let (raw_text, tier) = chat_complete_tiered_with_validator(
             &self.client,
-            &vision_targets,
+            targets,
             tracker,
             Duration::from_secs(super::router::DEFAULT_TIER_COOLDOWN_SECS),
             &messages,
@@ -429,6 +484,71 @@ impl SceneAnalyst {
             ChatMessage::system(system_prompt()),
             ChatMessage::user_multimodal(user_text, images),
         ])
+    }
+
+    /// Messages cho Vision sheet: 1 ảnh ghép + OCR đã trích sẵn từng frame.
+    async fn build_sheet_messages(
+        &self,
+        frames: &[FrameRef],
+        pack: &ContextPack,
+        provided_ocr: &std::collections::HashMap<usize, Vec<(String, String)>>,
+        valid_names: &[String],
+    ) -> Result<Vec<ChatMessage>> {
+        let mut messages = self.build_messages(frames, pack).await?;
+        let paths: Vec<PathBuf> = frames.iter().map(|f| PathBuf::from(&f.image_path)).collect();
+        let tag = frames.first().map(|f| f.index.to_string()).unwrap_or_default();
+        let sheet = super::vision_sheet::build_sheet(&paths, 3, 480, &tag)?;
+        let (mime, b64) = encode_image_base64(sheet.to_str().unwrap())
+            .ok_or_else(|| anyhow::anyhow!("encode sheet lỗi"))?;
+        let Some(user) = messages.get_mut(1) else {
+            anyhow::bail!("Vision messages thiếu user turn");
+        };
+        if let MessageContent::Parts(parts) = &mut user.content {
+            parts.retain(|p| matches!(p, ContentPart::Text(_)));
+            let order: Vec<String> = frames.iter().map(|f| format!("F{}", f.index)).collect();
+            let mut note = format!(
+                "
+=== ẢNH GHÉP (CONTACT SHEET) ===
+Một ảnh duy nhất chứa {} frame, lưới 3 cột, thứ tự TRÁI→PHẢI TRÊN→DƯỚI: {}.
+OCR ĐÃ TRÍCH SẴN là bắt buộc: với mỗi frame, chép nguyên văn các dòng OCR bên dưới vào trường ocr của frame đó (không dịch lại, không bỏ dòng, không thêm). Chỉ dùng ảnh để mô tả bố cục, hành động, biểu cảm và nhân vật.
+
+",
+                frames.len(),
+                order.join(", ")
+            );
+            for f in frames {
+                note.push_str(&format!("\n### FRAME {}\nOCR TRÍCH SẴN:\n", f.index));
+                match provided_ocr.get(&f.index) {
+                    Some(lines) if !lines.is_empty() => {
+                        for (kind, text) in lines {
+                            note.push_str(&format!(" [{}] {}\n", kind, text));
+                        }
+                    }
+                    _ => note.push_str(" (không có)\n"),
+                }
+            }
+            if !valid_names.is_empty() {
+                note.push_str("
+
+=== TÊN NHÂN VẬT HỢP LỆ (Story Art/bible) ===
+");
+                for name in valid_names {
+                    note.push_str(&format!("- {}
+", name));
+                }
+                note.push_str("Nếu nhận ra nhân vật khớp trong ô nào, đặt speaker_id của dòng OCR đó thành đúng tên này (giữ nguyên nếu không chắc).
+");
+            }
+            if let Some(ContentPart::Text(text)) = parts.first_mut() {
+                if let Some(pos) = text.find("=== DANH SÁCH ẢNH GỬI KÈM") {
+                    let end = text[pos..].find("\n\n").map(|e| pos + e).unwrap_or(text.len());
+                    text.replace_range(pos..end, "");
+                }
+                text.push_str(&note);
+            }
+            parts.push(ContentPart::ImageBase64(mime, b64));
+        }
+        Ok(messages)
     }
 
     fn parse_response(&self, raw: &str, frames: &[FrameRef]) -> AnalystOutput {

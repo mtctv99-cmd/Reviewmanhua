@@ -1,7 +1,7 @@
 //! Beat renderer: model references OCR items by index, deterministic code inserts verbatim text.
 //! Không bao giờ để model gõ lại OCR — chỉ số index + prose.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -114,6 +114,64 @@ const CAMERA_TERMS: &[&str] = &["cận cảnh", "khung hình", "góc máy"];
 
 fn collapse_ws(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Chuẩn hoá để so hai dòng OCR có cùng nội dung: chỉ giữ chữ/số, lower.
+fn norm_key(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()
+}
+
+/// Set index OCR cần bỏ vì trùng/là bản dài hơn của dòng khác trong cùng frame
+/// (hộp dẫn hệ thống trùng thoại, model copy nhân bản dòng).
+pub fn ocr_duplicate_indices(frame: &FrameEvidence) -> HashSet<usize> {
+    let mut dup: HashSet<usize> = HashSet::new();
+    let items: Vec<(usize, bool, String)> = frame
+        .ocr_typed
+        .iter()
+        .enumerate()
+        .map(|(i, o)| (i, is_plain_kind(&o.kind), norm_key(o.preferred_text())))
+        .filter(|(_, _, k)| k.chars().count() >= 8)
+        .collect();
+    // Gom theo key; nếu nhóm có cả hộp dẫn (plain) và thoại/suy nghĩ thì giữ
+    // thoại, bỏ hộp dẫn. Nhóm toàn hộp dẫn: giữ dòng đầu.
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (pos, (i, plain, key)) in items.iter().enumerate() {
+        groups.entry(key.clone()).or_default().push(pos);
+        let _ = i;
+    }
+    for (_, members) in &groups {
+        let has_quote = members.iter().any(|pos| !items[*pos].1);
+        for pos in members {
+            let (orig_i, plain, _) = items[*pos];
+            if has_quote && plain {
+                dup.insert(orig_i);
+            } else if !has_quote && pos > &members[0] {
+                dup.insert(orig_i);
+            }
+        }
+    }
+    // Containment: hộp dẫn (narration/system) chứa hoặc nằm trong thoại.
+    for (i, plain, key) in &items {
+        if !*plain || dup.contains(i) {
+            continue;
+        }
+        for (j, plain_j, key_j) in &items {
+            if j == i || *plain_j || dup.contains(j) {
+                continue;
+            }
+            let (a, b) = (key.len(), key_j.len());
+            if a == 0 || b == 0 {
+                continue;
+            }
+            let (short, long) = if a <= b { (key, key_j) } else { (key_j, key) };
+            let ratio = short.len() as f32 / long.len() as f32;
+            if ratio >= 0.6 && long.contains(short.as_str()) {
+                dup.insert(*i);
+                break;
+            }
+        }
+    }
+    dup
 }
 
 fn count_chars(segments: &[Segment]) -> usize {
@@ -475,6 +533,12 @@ pub fn render(frame: &FrameEvidence, fb: &FrameBeats, cfg: &RenderConfig) -> Ren
     let mut prev_speaker: Option<String> = None;
     let mut repeat = 0usize;
 
+    let dup_ocr = ocr_duplicate_indices(frame);
+    let dup_ocr_warn: Vec<usize> = dup_ocr.iter().copied().collect();
+    for i in &dup_ocr_warn {
+        warnings.push(format!("bỏ dòng OCR trùng nội dung (dòng {})", i));
+    }
+
     if fb.beats.is_empty() {
         warnings.push("không có beat nào".to_string());
     }
@@ -490,6 +554,32 @@ pub fn render(frame: &FrameEvidence, fb: &FrameBeats, cfg: &RenderConfig) -> Ren
                 if text.is_empty() {
                     warnings.push("beat prose rỗng, đã bỏ".to_string());
                     continue;
+                }
+                // Prose chép lại thoại (writer liếc OCR): bỏ, TTS sẽ đọc trùng.
+                {
+                    let pn = norm_key(&text);
+                    if pn.chars().count() >= 12 {
+                        // So với MỌI dòng OCR (kể cả hộp hệ thống) — writer hay
+                        // chép lại hộp nhiệm vụ/thương thành mà renderer cũng phát.
+                        let dup_dialogue = frame.ocr_typed.iter().any(|o| {
+                            let qn = norm_key(o.preferred_text());
+                            if qn.chars().count() < 8 {
+                                false
+                            } else {
+                                // Prose chứa trọn một dòng OCR (kể cả khi writer
+                                // nối nhiều dòng lại) → TTS sẽ nghe trùng, bỏ.
+                                if pn.len() <= qn.len() {
+                                    qn.contains(&pn) && pn.chars().count() >= 15
+                                } else {
+                                    qn.chars().count() >= 15 && pn.contains(&qn)
+                                }
+                            }
+                        });
+                        if dup_dialogue {
+                            warnings.push("bỏ prose trùng nội dung thoại".to_string());
+                            continue;
+                        }
+                    }
                 }
                 if cfg.options.strip_color_appearance && has_appearance_token(&text) {
                     // Giữ mô tả nếu cảnh có từ hai người trở lên: đó có thể là
@@ -516,6 +606,10 @@ pub fn render(frame: &FrameEvidence, fb: &FrameBeats, cfg: &RenderConfig) -> Ren
                 segments.push(Segment { text, editable: true });
             }
             Beat::Quote { i, cue } => {
+                if dup_ocr.contains(i) {
+                    used.insert(*i);
+                    continue;
+                }
                 if let Some(text) = render_quote(
                     frame,
                     *i,
@@ -536,7 +630,11 @@ pub fn render(frame: &FrameEvidence, fb: &FrameBeats, cfg: &RenderConfig) -> Ren
 
     // Bù mọi must-include chưa được tham chiếu, theo thứ tự nguồn.
     for (index, item) in frame.ocr_typed.iter().enumerate() {
-        if cfg.options.fill_missing_ocr && item.is_must_include() && !used.contains(&index) {
+        if cfg.options.fill_missing_ocr
+            && item.is_must_include()
+            && !used.contains(&index)
+            && !dup_ocr.contains(&index)
+        {
             // Thán từ/dấu câu rời ("…", "!?") không phải câu để đọc.
             if !item.preferred_text().chars().any(|c| c.is_alphanumeric()) {
                 continue;
@@ -607,6 +705,8 @@ pub fn render(frame: &FrameEvidence, fb: &FrameBeats, cfg: &RenderConfig) -> Ren
             .join(" "),
     ));
 
+    let text = remove_bare_quote_duplicates(&text);
+
     // Thời lượng: thoại bắt buộc không bao giờ bị cắt, nên chỉ báo trạng thái.
     let total = text.chars().filter(|c| !c.is_whitespace()).count();
     let mandatory: usize = segments
@@ -645,6 +745,59 @@ fn lowercase_first(text: &str) -> String {
         Some(first) => first.to_lowercase().collect::<String>() + chars.as_str(),
         None => String::new(),
     }
+}
+
+/// Xoá bản "trần" của câu thoại khi nó vừa nằm trong ngoặc kép vừa xuất hiện
+/// lặp bên ngoài (hộp hệ thống + writer chép lại) — giữ bản trong ngoặc kép.
+pub fn remove_bare_quote_duplicates(text: &str) -> String {
+    let parts: Vec<&str> = text.split('"').collect();
+    if parts.len() < 3 {
+        return text.to_string();
+    }
+    let mut quoted_inners: Vec<String> = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i % 2 == 1 && part.chars().filter(|c| c.is_alphanumeric()).count() >= 15 {
+            quoted_inners.push(norm_key(part));
+        }
+    }
+    if quoted_inners.is_empty() {
+        return text.to_string();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i % 2 == 1 {
+            out.push(format!("\"{}\"", part));
+            continue;
+        }
+        let mut seg = part.to_string();
+        loop {
+            let mut removed = false;
+            let sentences: Vec<String> = seg
+                .clone()
+                .split_inclusive(|c| c == '.' || c == '!' || c == '?')
+                .map(str::to_string)
+                .collect();
+            for sentence in &sentences {
+                let sn = norm_key(sentence);
+                let alnum = sn.chars().filter(|c| c.is_alphanumeric()).count();
+                if alnum >= 4
+                    && quoted_inners
+                        .iter()
+                        .any(|inner| inner.contains(&sn) || sn.contains(inner.as_str()))
+                {
+                    seg = seg.replace(sentence.as_str(), "");
+                    removed = true;
+                    break;
+                }
+            }
+            if !removed {
+                break;
+            }
+        }
+        out.push(seg);
+    }
+    let joined = out.join("");
+    collapse_ws(&joined)
 }
 
 fn capitalize_first(text: &str) -> String {
@@ -1096,6 +1249,88 @@ mod tests {
         let (out, changed) = smooth_cross_frame("Ông lão nhắm mắt.", "Cô gái bước vào.");
         assert!(!changed);
         assert_eq!(out, "Cô gái bước vào.");
+    }
+
+    #[test]
+    fn real_f121_text_is_cleaned() {
+        let t = "Quân Thường Tiếu liếc mắt sắc bén. Đinh! Nhiệm vụ phụ kích hoạt! Giải quyết đệ tử Linh Tuyền Tông khiêu khích không trên bốn người. \"Đinh! Nhiệm vụ phụ kích hoạt!\" \"Giải quyết đệ tử Linh Tuyền Tông khiêu khích không trên bốn người\"";
+        let out = remove_bare_quote_duplicates(t);
+        let key = "Nhiệm vụ phụ kích hoạt";
+        assert_eq!(out.matches(key).count(), 1, "OUT: {}", out);
+    }
+
+    #[test]
+    fn bare_duplicate_of_quoted_sentence_is_removed() {
+        let t = "Bảng hiện lên. Đinh! Nhiệm vụ phụ kích hoạt! Giải quyết một trên bốn. \"Đinh! Nhiệm vụ phụ kích hoạt!\" \"Giải quyết một trên bốn!\"";
+        let out = remove_bare_quote_duplicates(t);
+        let key = "Nhiệm vụ phụ kích hoạt";
+        assert_eq!(out.matches(key).count(), 1, "{}", out);
+    }
+
+    #[test]
+    fn prose_copying_system_box_is_dropped() {
+        let f = frame(vec![
+            item("Đinh! Nhiệm vụ phụ kích hoạt!", "system"),
+            item("Giải quyết đệ tử Linh Tuyền Tông khiêu khích không trên bốn người", "system"),
+        ]);
+        let out = render(
+            &f,
+            &beats(vec![
+                prose("Đinh! Nhiệm vụ phụ kích hoạt! Giải quyết đệ tử Linh Tuyền Tông khiêu khích không trên bốn người."),
+                quote(0, ""),
+                quote(1, ""),
+            ]),
+            &cfg(10_000),
+        );
+        assert_eq!(out.text.matches("Nhiệm vụ phụ").count(), 1, "{}", out.text);
+    }
+
+    #[test]
+    fn prose_copying_dialogue_is_dropped() {
+        let f = frame(vec![
+            item("Đinh! Nhiệm vụ phụ kích hoạt! Giải quyết một trên bốn.", "narration"),
+            item("Đinh! Nhiệm vụ phụ kích hoạt! Giải quyết một trên bốn!", "dialogue"),
+        ]);
+        let out = render(
+            &f,
+            &beats(vec![
+                prose("Đinh! Nhiệm vụ phụ kích hoạt! Giải quyết một trên bốn."),
+                quote(1, ""),
+            ]),
+            &cfg(10_000),
+        );
+        assert_eq!(out.text.matches("Nhiệm vụ phụ").count(), 1, "{}", out.text);
+    }
+
+    #[test]
+    fn narration_box_with_punctuation_diff_still_dropped() {
+        let f = frame(vec![
+            item("Đinh! Nhiệm vụ phụ kích hoạt! Giải quyết một trên bốn.", "narration"),
+            item("Đinh! Nhiệm vụ phụ kích hoạt! Giải quyết một trên bốn!", "dialogue"),
+        ]);
+        let out = render(&f, &beats(vec![quote(0, ""), quote(1, "")]), &cfg(10_000));
+        assert_eq!(out.text.matches("Nhiệm vụ phụ").count(), 1, "{}", out.text);
+    }
+
+    #[test]
+    fn narration_box_containing_dialogue_text_is_dropped() {
+        let f = frame(vec![
+            item("Sơ Phẩm Liệu Thương Đan Mua một điểm", "narration"),
+            item("Sơ Phẩm Liệu Thương Đan", "dialogue"),
+        ]);
+        let out = render(&f, &beats(vec![quote(0, ""), quote(1, "")]), &cfg(10_000));
+        assert_eq!(out.text.matches("Sơ Phẩm Liệu Thương Đan").count(), 1, "{}", out.text);
+    }
+
+    #[test]
+    fn narration_box_duplicating_dialogue_is_dropped() {
+        let f = frame(vec![
+            item("Đinh! Nhiệm vụ phụ kích hoạt!", "narration"),
+            item("Đinh! Nhiệm vụ phụ kích hoạt!", "dialogue"),
+        ]);
+        let out = render(&f, &beats(vec![quote(0, ""), quote(1, "")]), &cfg(10_000));
+        assert_eq!(out.text.matches("Đinh! Nhiệm vụ phụ kích hoạt!").count(), 1, "{}", out.text);
+        assert!(out.warnings.iter().any(|w| w.contains("trùng nội dung")));
     }
 
     #[test]

@@ -16,7 +16,7 @@ async fn live_story_memory_reaches_next_batch_fallback_chapter_and_rewind() {
             let model=body["model"].as_str().unwrap().to_string();let messages=body["messages"].to_string();
             // Không còn trạm Writer riêng: fallback dùng cùng model Vision.
             let vision=messages.contains("=== PHÂN TÍCH");
-            let marker=if vision{"Frame "}else{"### FRAME "};let tail=messages.split(marker).last().unwrap();let fid:usize=tail.chars().take_while(|c|c.is_ascii_digit()).collect::<String>().parse().unwrap();
+            let fid:usize=if vision && messages.contains("CONTACT SHEET") { regex::Regex::new(r"F(\d+)").unwrap().captures_iter(&messages).last().and_then(|c| c[1].parse().ok()).unwrap_or(0) } else if vision { let tail=messages.split("Frame ").last().unwrap(); tail.chars().take_while(|c|c.is_ascii_digit()).collect::<String>().parse().unwrap() } else { let tail=messages.split("### FRAME ").last().unwrap(); tail.chars().take_while(|c|c.is_ascii_digit()).collect::<String>().parse().unwrap() };
             seen.lock().unwrap().push((model.clone(),fid,messages.clone()));
             let content=if vision {
                 serde_json::json!({"frames":[{"frame_index":fid,"visual_event":"Cao Dương trao túi cho bạn rồi rời đi","location":"sân trường","characters":[{"id":"boy","name":"Cao Dương","confidence":0.95,"appearance":"áo xanh cổ trắng mang túi vải đỏ"}],"ocr":[{"text":"Cao Dương","translated_vi":"Cao Dương","type":"dialogue","speaker_id":"boy"}]}],"arc":{},"memory_updates":[{"kind":"fact","key":"chiếc túi","value":"trao túi","source_frame":fid,"source_quote":"trao túi","confidence":0.95}]})
@@ -43,6 +43,7 @@ async fn live_story_memory_reaches_next_batch_fallback_chapter_and_rewind() {
     .unwrap();
     let mut cfg = NarrationEngineV2::default();
     cfg.batch_size = 1;
+    cfg.vision_sheet = false;
     cfg.analyst.tiers = vec![NarrationTier {
         provider_id: "mock".into(),
         model: "vision".into(),

@@ -70,6 +70,8 @@ pub struct TwoCallNarrationEngine {
     frame_durations: HashMap<usize, f32>,
     /// Frame đầu của run — mốc cố định để lọc spoiler và hash khối tĩnh.
     run_start_frame: std::sync::OnceLock<usize>,
+    /// OCR đã trích sẵn (benchmark): key = frame_index; dùng khi vision_sheet bật.
+    pre_ocr: std::collections::HashMap<usize, crate::narration_v2::types::FrameEvidence>,
     event_hub: Option<crate::events::SharedEventHub>,
     story_store: Option<(std::sync::Arc<crate::story_db::StoryDb>, String, String)>,
     correlation_id: String,
@@ -110,6 +112,7 @@ impl TwoCallNarrationEngine {
             source_identity: BTreeMap::new(),
             frame_durations: HashMap::new(),
             run_start_frame: std::sync::OnceLock::new(),
+            pre_ocr: std::collections::HashMap::new(),
             event_hub: None,
             correlation_id: uuid::Uuid::new_v4().simple().to_string(),
         }
@@ -139,6 +142,10 @@ impl TwoCallNarrationEngine {
     pub fn with_source_identity(mut self, identity:BTreeMap<usize,(String,String,usize)>)->Self {self.source_identity=identity;self}
     pub fn with_frame_durations(mut self, durations: HashMap<usize, f32>) -> Self {
         self.frame_durations = durations;
+        self
+    }
+    pub fn with_pre_ocr(mut self, ocr: HashMap<usize, crate::narration_v2::types::FrameEvidence>) -> Self {
+        self.pre_ocr = ocr;
         self
     }
     pub fn with_event_hub(mut self, hub:crate::events::SharedEventHub)->Self {self.event_hub=Some(hub);self}
@@ -273,11 +280,14 @@ impl TwoCallNarrationEngine {
             .collect();
         let mut chunks:Vec<Vec<FrameRef>>=Vec::new();
         for frame in frames {
-            let batch_limit = self
-                .cfg
-                .beats_batch_size
-                .max(1)
-                .min(self.cfg.batch_size.max(1));
+            let batch_limit = if self.cfg.vision_sheet {
+                6usize.min(self.cfg.batch_size.max(1))
+            } else {
+                self.cfg
+                    .beats_batch_size
+                    .max(1)
+                    .min(self.cfg.batch_size.max(1))
+            };
             let new_chunk=chunks.last().is_none_or(|c|c.len()>=batch_limit || c.last().unwrap().index+1!=frame.index || self.source_identity.get(&c.last().unwrap().index).map(|i|&i.0)!=self.source_identity.get(&frame.index).map(|i|&i.0));
             if new_chunk {chunks.push(Vec::new());}chunks.last_mut().unwrap().push(frame.clone());
         }
@@ -405,21 +415,58 @@ impl TwoCallNarrationEngine {
                         } else {
                             String::new()
                         };
+                        let provided_ocr_map: std::collections::HashMap<usize, Vec<(String, String)>> = if cfg.cfg.vision_sheet {
+                            batch.iter().filter_map(|f| {
+                                self.pre_ocr.get(&f.index).map(|pre| {
+                                    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+                                    let lines: Vec<(String, String)> = pre.ocr_typed.iter().map(|o| {
+                                        let text = if o.translated_vi.is_empty() { o.text.trim().to_string() } else { o.translated_vi.trim().to_string() };
+                                        (o.kind.clone(), text)
+                                    }).filter(|(_, t)| {
+                                        !t.is_empty()
+                                            && t.chars().filter(|c| c.is_alphanumeric()).count() >= 8
+                                            && seen.insert(t.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase())
+                                    }).collect();
+                                    (f.index, lines)
+                                })
+                            }).collect()
+                        } else {
+                            std::collections::HashMap::new()
+                        };
+                        let valid_names: Vec<String> = ctx
+                            .cast
+                            .iter()
+                            .map(|(n, _)| n.clone())
+                            .collect();
                         let mut output = self
                             .call_with_retry("analyst", batch[0].index as i32, || {
                                 async {
                                 let pack=current_pack.as_ref().map_err(|e|anyhow::anyhow!(e.to_string()))?;
-                                analyst.analyze_with_recent_context(
-                                    &targets,
-                                    Some(&tracker),
-                                    &batch,
-                                    pack,
-                                    &session,
-                                    on_fallback,
-                                    Some(&self.correlation_id),
-                                    combined_recent_context.as_deref(),
-                                )
-                                .await
+                                let fut = if cfg.cfg.vision_sheet {
+                                    futures_util::future::Either::Left(analyst.analyze_sheet(
+                                        &targets,
+                                        Some(&tracker),
+                                        &batch,
+                                        pack,
+                                        &session,
+                                        on_fallback,
+                                        Some(&self.correlation_id),
+                                        &provided_ocr_map,
+                                        &valid_names,
+                                    ))
+                                } else {
+                                    futures_util::future::Either::Right(analyst.analyze_with_recent_context(
+                                        &targets,
+                                        Some(&tracker),
+                                        &batch,
+                                        pack,
+                                        &session,
+                                        on_fallback,
+                                        Some(&self.correlation_id),
+                                        combined_recent_context.as_deref(),
+                                    ))
+                                };
+                                fut.await
                                 }
                             })
                             .await;
@@ -1080,6 +1127,9 @@ impl TwoCallNarrationEngine {
             if let Some(ev) = facts.iter().find(|e| e.frame_index == *fid) {
                 *text = super::gate::ensure_source_quotes(text, ev);
             }
+            // ensure_source_quotes có thể chèn lại hộp dẫn mà renderer đã bỏ
+            // (trùng thoại): xoá bản trần lặp, giữ bản trong ngoặc kép.
+            *text = super::beats::remove_bare_quote_duplicates(text);
         }
 
         // ── Chính sách KHÔNG FRAME RỖNG: kiểm định từng frame trước khi nhận ──
@@ -2286,9 +2336,21 @@ mod tests {
                 // Fallback Writer dùng cùng model Vision; phân biệt bằng prompt gộp.
                 let vision = messages.contains("=== PHÂN TÍCH");
                 if let Some(id)=headers.get("X-Session-ID") { state.lock().unwrap().session_headers.push((vision,id.to_str().unwrap().to_string())); }
-                let marker = if vision { "Frame " } else { "### FRAME " };
-                let tail = messages.split(marker).last().unwrap();
-                let fid: usize = tail.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap();
+                // Vision: sheet prompt có "CONTACT SHEET" (F-index cuối), single có "Frame N".
+                let fid: usize = if vision && messages.contains("CONTACT SHEET") {
+                    regex::Regex::new(r"F(\d+)")
+                        .unwrap()
+                        .captures_iter(&messages)
+                        .last()
+                        .and_then(|c| c[1].parse().ok())
+                        .unwrap_or(0)
+                } else if vision {
+                    let tail = messages.split("Frame ").last().unwrap();
+                    tail.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap()
+                } else {
+                    let tail = messages.split("### FRAME ").last().unwrap();
+                    tail.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap()
+                };
                 let content = if vision {
                     { let mut s = state.lock().unwrap(); s.active += 1; s.peak = s.peak.max(s.active); }
                     tokio::time::sleep(std::time::Duration::from_millis(if fid == 0 { 180 } else { 20 })).await;
@@ -2322,6 +2384,7 @@ mod tests {
             })
             .collect();
         let mut cfg = NarrationEngineV2::default();
+        cfg.vision_sheet = false;
         cfg.batch_size = 1;
         cfg.analyst.tiers = vec![crate::models::NarrationTier {
             provider_id: "mock".into(),
@@ -2461,6 +2524,7 @@ mod tests {
     #[test]
     fn test_dynamic_ai_config_resolves_new_tiers() {
         let mut cfg = NarrationEngineV2::default();
+        cfg.vision_sheet = false;
         cfg.analyst.tiers = vec![crate::models::NarrationTier {
             provider_id: "p1".to_string(),
             model: "model-1".to_string(),
@@ -2574,8 +2638,9 @@ mod tests {
         image::RgbImage::new(8, 8).save(&image).unwrap();
         let frames: Vec<_> = (0..4)
             .map(|index| FrameRef { index, image_path: image.to_string_lossy().into() })
-            .collect();
+                .collect();
         let mut cfg = NarrationEngineV2::default();
+        cfg.vision_sheet = false;
         cfg.batch_size = 2;
         cfg.analyst.tiers = vec![crate::models::NarrationTier { provider_id: "mock".into(), model: "test-vision".into() }];
         cfg.analyst.tiers = vec![crate::models::NarrationTier { provider_id: "mock".into(), model: "test-writer".into() }];

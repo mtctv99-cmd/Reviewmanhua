@@ -822,6 +822,21 @@ export function EditorUnifiedSettingsModal({
               </span>
             </div>
 
+            <label style={{ fontSize: "12px", display: "flex", alignItems: "center", gap: "6px", marginBottom: "8px" }}>
+              <input
+                type="checkbox"
+                checked={(aiSettings.narration_engine_v2?.vision_sheet ?? true) === true}
+                disabled={formBusy}
+                onChange={(e) => onPatchAISettings({
+                  narration_engine_v2: {
+                    ...aiSettings.narration_engine_v2,
+                    vision_sheet: e.target.checked,
+                  },
+                })}
+              />
+              Vision ghép 6 frame/1 call (nhanh hơn, OCR vẫn giữ nguyên văn)
+            </label>
+
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
               {V2_SITES.map((site) => {
                 const tiers = aiSettings.narration_engine_v2?.[site.key]?.tiers || [];

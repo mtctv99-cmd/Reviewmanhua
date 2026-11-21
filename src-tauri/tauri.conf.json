@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MK Studio v2",
-  "version": "2.3.53",
+  "version": "2.3.54",
   "identifier": "com.mkstudio.v2",
   "build": {
     "beforeDevCommand": "npm run dev",

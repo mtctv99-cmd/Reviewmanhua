@@ -96,6 +96,7 @@ export const EMPTY_AI_SETTINGS: AISettings = {
     writer: { tiers: [] },
     review_policy: "conditional",
     beats_batch_size: 3,
+    vision_sheet: true,
     chars_per_sec: 0,
     render_options: {
       clean_prose: true,
@@ -229,6 +230,7 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     recap: { tiers: [] },
     review_policy: reviewPolicy,
     beats_batch_size: clampNum(value?.beats_batch_size, 1, 8, base.beats_batch_size),
+    vision_sheet: value?.vision_sheet === false ? false : true,
     chars_per_sec: Math.max(0, Number(value?.chars_per_sec) || 0),
     render_options: {
       clean_prose: boolOption("clean_prose"),

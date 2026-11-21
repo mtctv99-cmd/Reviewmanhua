@@ -16,6 +16,7 @@ pub mod qc;
 pub mod router;
 pub mod speaker_lock;
 pub mod types;
+pub mod vision_sheet;
 
 pub use engine::{DynamicAiConfig, TwoCallNarrationEngine};
 pub use types::{FrameRef, FrameResult, NarrationRunStopped};

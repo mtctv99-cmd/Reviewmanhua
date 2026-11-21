@@ -451,6 +451,9 @@ pub struct NarrationEngineV2 {
     pub chars_per_sec: f32,
     /// Cờ bật/tắt từng luật renderer R01–R10.
     pub render_options: crate::narration_v2::beats::RenderOptions,
+    /// Vision đọc contact sheet (nhiều frame/1 call) thay vì từng ảnh riêng.
+    #[serde(default = "default_vision_sheet")]
+    pub vision_sheet: bool,
 }
 
 impl Default for NarrationEngineV2 {
@@ -488,6 +491,7 @@ impl Default for NarrationEngineV2 {
             beats_batch_size: 3,
             chars_per_sec: 0.0,
             render_options: crate::narration_v2::beats::RenderOptions::default(),
+            vision_sheet: true,
         }
     }
 }
@@ -982,6 +986,8 @@ fn default_running_text() -> String { "@maikastudio".to_string() }
 fn default_running_opacity() -> u32 { 30 }
 fn default_watermark_motion() -> String { "jump".to_string() }
 fn default_border_style() -> String { "none".to_string() }
+fn default_vision_sheet() -> bool { true }
+
 fn default_overlay_video_path() -> String { "builtin:bubbles".to_string() }
 fn default_overlay_video_speed() -> f32 { 1.0 }
 fn default_overlay_video_chromakey() -> String { "#2BBF80".to_string() }

@@ -200,6 +200,7 @@ export type NarrationEngineV2Settings = {
   recap: { tiers: NarrationTierV2[] };
   review_policy: "always" | "conditional" | "off";
   beats_batch_size: number;
+  vision_sheet: boolean;
   chars_per_sec: number;
   render_options: RenderOptionsV2;
 };

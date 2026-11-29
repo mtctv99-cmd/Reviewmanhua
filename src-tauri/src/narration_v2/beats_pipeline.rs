@@ -57,6 +57,8 @@ pub struct BeatsState {
     pub static_blocks_hash: String,
     pub model_versions: ModelVersions,
     pub render_options: RenderOptions,
+    /// Tên nhân vật đã xuất hiện trong run (để cho phép mô tả ngoại hình lần đầu).
+    pub introduced: Vec<String>,
 }
 
 impl Default for BeatsState {
@@ -69,6 +71,7 @@ impl Default for BeatsState {
             static_blocks_hash: String::new(),
             model_versions: ModelVersions::default(),
             render_options: RenderOptions::default(),
+            introduced: Vec::new(),
         }
     }
 }
@@ -219,6 +222,7 @@ pub async fn run_batch(
         options: state.render_options.clone(),
         budget_chars: ctx.budget_chars,
         chars_per_sec: ctx.chars_per_sec,
+        allow_appearance: false,
     };
     let mut outcomes: Vec<FrameOutcome> = Vec::with_capacity(frames.len());
     let mut rendered_texts: Vec<String> = Vec::with_capacity(frames.len());
@@ -240,6 +244,15 @@ pub async fn run_batch(
         if let Some(budget) = ctx.frame_budgets.get(pos).copied().flatten() {
             frame_cfg.budget_chars = Some(budget);
         }
+        // Lần đầu xuất hiện một nhân vật đã xác nhận: cho phép 1 mô tả ngoại hình.
+        let new_names: Vec<String> = ev
+            .speaker_meta
+            .iter()
+            .filter(|n| n.status == "confirmed" && !n.name.trim().is_empty())
+            .map(|n| n.name.trim().to_string())
+            .filter(|n| !state.introduced.iter().any(|x| x == n))
+            .collect();
+        frame_cfg.allow_appearance = !new_names.is_empty();
         let render_started = Instant::now();
         let rendered = beats::render(ev, &fb, &frame_cfg);
         timings.render_ms += render_started.elapsed().as_millis() as u64;
@@ -247,6 +260,11 @@ pub async fn run_batch(
         warnings.extend(rendered.warnings.iter().cloned());
         if rendered.duration_status == "overflow" {
             overflow_frames += 1;
+        }
+        for n in new_names {
+            if !state.introduced.iter().any(|x| x == &n) {
+                state.introduced.push(n);
+            }
         }
         rendered_texts.push(rendered.text.clone());
         batch_beats.push(fb.clone());

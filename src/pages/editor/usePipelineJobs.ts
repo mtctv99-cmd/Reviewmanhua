@@ -10,6 +10,7 @@ import {
   extractJobFramePatches,
   findContinueReviewStartIndex,
   getBatchSummaryMessage,
+  isFrameNarrationReady,
   isTerminalJobEvent,
   selectTrackedJobEvent,
 } from "./editorUtils";
@@ -318,7 +319,7 @@ export function usePipelineJobs({
     return !Number.isNaN(frameNumber) && frameNumber > 0 ? frameNumber - 1 : null;
   }, []);
 
-  const hasAnyFrameText = useMemo(() => frames.some((frame) => (frame.text ?? "").trim().length > 0), [frames]);
+  const hasAnyFrameText = useMemo(() => frames.some(isFrameNarrationReady), [frames]);
   const continueReviewStartIndex = useMemo(() => findContinueReviewStartIndex(frames), [frames]);
   const generatorBusy = activeJobId !== null || jobLaunchPending;
   const queueFullRender = useCallback(async (options?: QueueFullRenderOptions) => {
@@ -374,6 +375,7 @@ export function usePipelineJobs({
                 retrieved_context_count: 0,
                 needs_review: false,
                 narration_text: "",
+                narration: null,
                 writer_confidence: null,
                 composition_mode: null,
                 tts: undefined,
@@ -494,6 +496,7 @@ export function usePipelineJobs({
               retrieved_context_count: 0,
               needs_review: false,
               narration_text: "",
+                narration: null,
               writer_confidence: null,
               composition_mode: null,
             },

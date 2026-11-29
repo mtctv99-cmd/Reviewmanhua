@@ -22,6 +22,10 @@ impl StoryDb {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS story_opencode_sessions (
+                story_id TEXT PRIMARY KEY REFERENCES stories(id) ON DELETE CASCADE,
+                session_id TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS characters (
                 id TEXT PRIMARY KEY,
                 story_id TEXT NOT NULL,
@@ -215,6 +219,31 @@ impl StoryDb {
             project_id: r.get(0)?, summary: r.get(1)?, recent_narrations: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(), updated_at: r.get(3)?, predecessor_project_id: r.get(4)?, last_frame: r.get(5)?,
         }))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(profile)
+    }
+
+    pub fn opencode_session(&self, story_id: &str) -> Result<Option<String>> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT session_id FROM story_opencode_sessions WHERE story_id = ?1",
+            [story_id],
+            |row| row.get(0),
+        ).optional()?)
+    }
+
+    pub fn save_opencode_session(&self, story_id: &str, session_id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO story_opencode_sessions (story_id, session_id) VALUES (?1, ?2)
+             ON CONFLICT(story_id) DO UPDATE SET session_id = excluded.session_id",
+            params![story_id, session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_opencode_session(&self, story_id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "DELETE FROM story_opencode_sessions WHERE story_id = ?1",
+            [story_id],
+        )?;
+        Ok(())
     }
 
     pub fn narration_lock(&self, story_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {

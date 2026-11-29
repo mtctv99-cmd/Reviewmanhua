@@ -43,6 +43,7 @@ export type PipelineState = {
   composition_mode?: string | null;
   writer_confidence?: string | null;
   narration_text?: string | null;
+  narration?: { prompt_version: string; text: string } | null;
   // Phase 1 scene-beat: when this frame is part of a scene chunk, the
   // pipeline persists the chunk's purpose / emotion / primary flag so
   // the editor can render a "merged into beat" indicator.
@@ -201,6 +202,7 @@ export type NarrationEngineV2Settings = {
   review_policy: "always" | "conditional" | "off";
   beats_batch_size: number;
   vision_sheet: boolean;
+  opencode_sheet_size?: number;
   chars_per_sec: number;
   render_options: RenderOptionsV2;
 };

@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { X, Plus, Trash, ArrowUp, ArrowDown, Sparkle, VideoCamera, SpeakerHigh } from "@phosphor-icons/react";
 import { Button, Modal, Spinner, showToast } from "../../components/ui";
 import { fetchJson, getBackendUrl } from "../../api/client";
+import { tauriApi } from "../../api/tauriClient";
 import { withLocalApiToken } from "../../api/localApiAuth";
 import type { AIModelRoles, AiProvider, AISettings, ApiResponse, NarrationTierV2, Frame } from "./editorTypes";
 import type { EngineMode } from "./useEditorAISettings";
@@ -56,16 +57,6 @@ const RENDER_TABS: RenderTabSpec[] = [
   { id: "anti_copyright", label: "Kháng bản quyền", description: "Hạt phim, lật tranh, vignette, viền neon" },
   { id: "logo", label: "Logo", description: "Overlay logo kênh và vị trí hiển thị" },
   { id: "intro_outro", label: "Intro / Outro", description: "Ghép đoạn mở đầu và kết thúc kênh" },
-];
-
-type V2Site = "analyst" | "writer" | "qc" | "recap";
-
-const V2_SITES: { key: V2Site; label: string; sub: string }[] = [
-  {
-    key: "analyst",
-    label: "Tier dùng chung",
-    sub: "Một danh sách model cho Vision, Writer, Reviewer và Recap; hết tier này tự fallback tier sau",
-  },
 ];
 
 function isTextOnlyModel(modelName: string): boolean {
@@ -248,7 +239,7 @@ export function EditorUnifiedSettingsModal({
   }, [open]);
 
 
-    
+
   type ModelOption = { providerId: string; providerName: string; model: string };
 
   const modelsCatalog = useMemo<ModelOption[]>(() => {
@@ -279,37 +270,48 @@ export function EditorUnifiedSettingsModal({
     return Array.from(set);
   }, [availableModels, providerModelsCache]);
 
-  function updateTiers(site: V2Site, tiers: NarrationTierV2[]) {
+  const narraTiers = aiSettings.narration_engine_v2?.analyst.tiers ?? [];
+
+  function updateTiers(tiers: NarrationTierV2[]) {
     onPatchAISettings({
       narration_engine_v2: {
         ...aiSettings.narration_engine_v2,
-        [site]: { tiers },
+        analyst: { tiers },
       },
     });
   }
 
-  function addTier(site: V2Site) {
-    const currentTiers = aiSettings.narration_engine_v2?.[site]?.tiers || [];
-    const firstProvider = providers.find((p) => p.enabled);
-    const defaultModel = allKnownModels[0] || "gpt-4o-mini";
-    updateTiers(site, [
-      ...currentTiers,
-      { provider_id: firstProvider ? firstProvider.id : "", model: defaultModel },
-    ]);
+  function addTier() {
+    updateTiers([...narraTiers, { provider_id: "", model: "" }]);
   }
 
-  function moveTier(site: V2Site, index: number, dir: -1 | 1) {
-    const tiers = [...(aiSettings.narration_engine_v2?.[site]?.tiers || [])];
+  function moveTier(index: number, dir: -1 | 1) {
+    const tiers = [...narraTiers];
     const target = index + dir;
     if (target < 0 || target >= tiers.length) return;
     [tiers[index], tiers[target]] = [tiers[target], tiers[index]];
-    updateTiers(site, tiers);
+    updateTiers(tiers);
   }
 
-  function removeTier(site: V2Site, index: number) {
-    const tiers = (aiSettings.narration_engine_v2?.[site]?.tiers || []).filter((_, i) => i !== index);
-    updateTiers(site, tiers);
+  function removeTier(index: number) {
+    updateTiers(narraTiers.filter((_, i) => i !== index));
   }
+
+  const [narraRuntime, setNarraRuntime] = useState("");
+  const [narraRuntimeError, setNarraRuntimeError] = useState(false);
+  const checkNarraRuntime = useCallback(async () => {
+    setNarraRuntime("");
+    setNarraRuntimeError(false);
+    try {
+      setNarraRuntime(await tauriApi.getNarraRuntime());
+    } catch (error) {
+      setNarraRuntimeError(true);
+      setNarraRuntime(String(error));
+    }
+  }, []);
+  useEffect(() => {
+    if (open && activeMainTab === "ai") void checkNarraRuntime();
+  }, [open, activeMainTab, checkNarraRuntime]);
 
   // Render Studio
   const store = useRenderProfileStore();
@@ -818,152 +820,139 @@ export function EditorUnifiedSettingsModal({
           <div>
             <div style={{ marginBottom: "6px" }}>
               <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-primary)" }}>
-                Thứ tự ưu tiên Fallback
+                Narra · OpenCode
               </span>
             </div>
 
-            <label style={{ fontSize: "12px", display: "flex", alignItems: "center", gap: "6px", marginBottom: "8px" }}>
-              <input
-                type="checkbox"
-                checked={(aiSettings.narration_engine_v2?.vision_sheet ?? true) === true}
-                disabled={formBusy}
-                onChange={(e) => onPatchAISettings({
-                  narration_engine_v2: {
-                    ...aiSettings.narration_engine_v2,
-                    vision_sheet: e.target.checked,
-                  },
-                })}
-              />
-              Vision ghép 6 frame/1 call (nhanh hơn, OCR vẫn giữ nguyên văn)
-            </label>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
+              <span role="status" style={{ fontSize: "12px", color: narraRuntimeError ? "var(--error)" : "var(--text-secondary)" }}>
+                {narraRuntime || "Đang kiểm tra OpenCode…"}
+              </span>
+              <Button type="button" variant="ghost" size="sm" disabled={!narraRuntime} onClick={() => void checkNarraRuntime()}>
+                Kiểm tra lại
+              </Button>
+            </div>
+            <p style={{ fontSize: "12px", marginBottom: "8px" }}>
+              6 ảnh mỗi sheet, tối đa 2 sheet mỗi lượt. TTS và dựng video theo từng sheet.
+            </p>
 
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              {V2_SITES.map((site) => {
-                const tiers = aiSettings.narration_engine_v2?.[site.key]?.tiers || [];
-                return (
-                  <div
-                    key={site.key}
-                    style={{
-                      padding: "6px 10px",
-                      background: "var(--bg-elevated)",
-                      borderRadius: "var(--radius-md)",
-                      border: "1px solid var(--border-subtle)",
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
-                      <div>
-                        <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>{site.label}</span>
-                        <span style={{ fontSize: "10px", color: "var(--text-tertiary)", marginLeft: "4px" }}>— {site.sub}</span>
-                      </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => addTier(site.key)}
-                        disabled={formBusy}
-                        style={{ fontSize: "10px", padding: "1px 6px" }}
-                      >
-                        <Plus size={10} weight="bold" /> Thêm tầng
-                      </Button>
-                    </div>
-
-                    {tiers.length === 0 ? (
-                      <div style={{ fontSize: "10px", color: "var(--text-tertiary)", fontStyle: "italic", padding: "1px 0" }}>
-                        Chưa cấu hình. Bấm "+ Thêm tầng" để chỉ định Provider & Model.
-                      </div>
-                    ) : (
-                      <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-                        {tiers.map((tier, ti) => (
-                          <div
-                            key={site.key + "-" + ti}
-                            style={{
-                              display: "grid",
-                              gridTemplateColumns: "24px 1fr auto",
-                              gap: "6px",
-                              alignItems: "center",
-                            }}
-                          >
-                            <span style={{ fontSize: "11px", fontWeight: 600, color: ti === 0 ? "var(--text-primary)" : "var(--text-tertiary)" }}>
-                              #{ti + 1}
-                            </span>
-
-                            <div style={{ width: "100%" }}>
-                              <select
-                                className="modern-select"
-                                value={tier.provider_id + ":::" + tier.model}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  if (!val) return;
-                                  const [pId, mName] = val.split(":::");
-                                  const next = tiers.map((t, i) => (i === ti ? { ...t, provider_id: pId || "", model: mName || "" } : t));
-                                  updateTiers(site.key, next);
-                                }}
-                                disabled={formBusy}
-                                style={{ width: "100%", fontSize: "12px", padding: "4px 8px" }}
-                              >
-                                <option value="">— Chọn Model từ tất cả Provider —</option>
-                                {tier.model && !modelsCatalog.some(opt => opt.providerId === tier.provider_id && opt.model === tier.model) && (
-                                  <option value={tier.provider_id + ":::" + tier.model}>
-                                    [{providers.find(p => p.id === tier.provider_id)?.name || tier.provider_id || "Provider chính"}] {tier.model} (đã lưu)
-                                  </option>
-                                )}
-                                {modelsCatalog.map((opt, oi) => (
-                                  <option key={site.key + "-" + ti + "-" + oi} value={opt.providerId + ":::" + opt.model}>
-                                    [{opt.providerName}] {opt.model}
-                                  </option>
-                                ))}
-                                {tier.model && !modelsCatalog.some(opt => opt.model === tier.model && opt.providerId === tier.provider_id) && (
-                                  <option value={tier.provider_id + ":::" + tier.model}>
-                                    [{providers.find(p => p.id === tier.provider_id)?.name || "Custom"}] {tier.model} (hiện tại)
-                                  </option>
-                                )}
-                              </select>
-                              {site.key === "analyst" && isTextOnlyModel(tier.model) && (
-                                <div style={{ color: "var(--danger, #ff4d4f)", fontSize: "10px", marginTop: "2px", fontWeight: 500 }}>
-                                  ⚠️ Model này là Text-only (không có mắt nhìn ảnh). Vui lòng chọn Gemini, AGY, Claude hoặc GPT-4o!
-                                </div>
-                              )}
-                            </div>
-
-                            <div style={{ display: "inline-flex", gap: "2px" }}>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => moveTier(site.key, ti, -1)}
-                                disabled={formBusy || ti === 0}
-                                style={{ padding: "2px 3px" }}
-                              >
-                                <ArrowUp size={10} weight="bold" />
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => moveTier(site.key, ti, 1)}
-                                disabled={formBusy || ti === tiers.length - 1}
-                                style={{ padding: "2px 3px" }}
-                              >
-                                <ArrowDown size={10} weight="bold" />
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => removeTier(site.key, ti)}
-                                disabled={formBusy}
-                                style={{ padding: "2px 3px" }}
-                              >
-                                <Trash size={10} color="var(--error)" />
-                              </Button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+              <div
+                style={{
+                  padding: "6px 10px",
+                  background: "var(--bg-elevated)",
+                  borderRadius: "var(--radius-md)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
+                  <div>
+                    <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>Thiết lập model cho OpenCode</span>
+                    <span style={{ fontSize: "10px", color: "var(--text-tertiary)", marginLeft: "4px" }}>— Chọn nhà cung cấp và model hỗ trợ ảnh cho Narra. App ưu tiên model ở đầu danh sách.</span>
                   </div>
-                );
-              })}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={addTier}
+                    disabled={formBusy}
+                    style={{ fontSize: "10px", padding: "1px 6px" }}
+                  >
+                    <Plus size={10} weight="bold" /> Thêm tầng
+                  </Button>
+                </div>
+
+                {narraTiers.length === 0 ? (
+                  <div style={{ fontSize: "10px", color: "var(--text-tertiary)", fontStyle: "italic", padding: "1px 0" }}>
+                    Chưa cấu hình. Bấm "+ Thêm tầng" để chỉ định Provider & Model.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                    {narraTiers.map((tier, ti) => (
+                      <div
+                        key={ti}
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "24px 1fr auto",
+                          gap: "6px",
+                          alignItems: "center",
+                        }}
+                      >
+                        <span style={{ fontSize: "11px", fontWeight: 600, color: ti === 0 ? "var(--text-primary)" : "var(--text-tertiary)" }}>
+                          #{ti + 1}
+                        </span>
+
+                        <div style={{ width: "100%" }}>
+                          <select
+                            className="modern-select"
+                            value={tier.provider_id + ":::" + tier.model}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (!val) return;
+                              const [pId, mName] = val.split(":::");
+                              const next = narraTiers.map((t, i) => (i === ti ? { ...t, provider_id: pId || "", model: mName || "" } : t));
+                              updateTiers(next);
+                            }}
+                            disabled={formBusy}
+                            style={{ width: "100%", fontSize: "12px", padding: "4px 8px" }}
+                          >
+                            <option value="">— Chọn Model từ tất cả Provider —</option>
+                            {tier.model && !modelsCatalog.some(opt => opt.providerId === tier.provider_id && opt.model === tier.model) && (
+                              <option value={tier.provider_id + ":::" + tier.model}>
+                                [{providers.find(p => p.id === tier.provider_id)?.name || tier.provider_id || "Provider chính"}] {tier.model} (đã lưu)
+                              </option>
+                            )}
+                            {modelsCatalog.map((opt, oi) => (
+                              <option key={ti + "-" + oi} value={opt.providerId + ":::" + opt.model}>
+                                [{opt.providerName}] {opt.model}
+                              </option>
+                            ))}
+
+                          </select>
+                          {isTextOnlyModel(tier.model) && (
+                            <div style={{ color: "var(--danger, #ff4d4f)", fontSize: "10px", marginTop: "2px", fontWeight: 500 }}>
+                              Model này chỉ nhận văn bản. Hãy chọn model hỗ trợ ảnh.
+                            </div>
+                          )}
+                        </div>
+
+                        <div style={{ display: "inline-flex", gap: "2px" }}>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => moveTier(ti, -1)}
+                            disabled={formBusy || ti === 0}
+                            style={{ padding: "2px 3px" }}
+                          >
+                            <ArrowUp size={10} weight="bold" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => moveTier(ti, 1)}
+                            disabled={formBusy || ti === narraTiers.length - 1}
+                            style={{ padding: "2px 3px" }}
+                          >
+                            <ArrowDown size={10} weight="bold" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => removeTier(ti)}
+                            disabled={formBusy}
+                            style={{ padding: "2px 3px" }}
+                          >
+                            <Trash size={10} color="var(--error)" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>

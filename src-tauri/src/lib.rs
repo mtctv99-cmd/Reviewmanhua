@@ -58,6 +58,11 @@ struct AppState {
 // ============================================================
 
 #[tauri::command]
+async fn get_narra_runtime() -> Result<String, String> {
+    narration_v2::opencode::runtime_version().await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn get_system_capabilities(state: State<'_, AppState>) -> Result<SystemCapabilities, String> {
     let settings = state.settings_manager.get_settings();
     Ok(SystemProbe::probe_system(
@@ -1331,6 +1336,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(move |app| {
+            narration_v2::opencode::set_bundled_runtime(app.path().resource_dir()?);
             let app_h = app.handle().clone();
             let svc = image_svc_clone.clone();
             let tok = api_token_clone.clone();
@@ -1364,6 +1370,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_system_capabilities,
+            get_narra_runtime,
             get_settings,
             save_settings,
             get_render_profile,

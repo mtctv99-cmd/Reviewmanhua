@@ -16,6 +16,63 @@ use tokio::sync::{Mutex, Notify, Semaphore};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+const NARRA_PROMPT_VERSION: &str = "opencode-bubbles-v1";
+
+fn narration_ready(scene: &Scene) -> bool {
+    !scene.narration_text.trim().is_empty() || scene.pipeline_state.as_ref().is_some_and(|pipeline| {
+        !pipeline.needs_review && pipeline.narration.as_ref().is_some_and(|state| {
+            state.prompt_version == NARRA_PROMPT_VERSION && state.text.is_empty()
+        })
+    })
+}
+
+fn sheet_bounds(scene: &Scene) -> Option<(usize, usize)> {
+    let evidence = &scene.pipeline_state.as_ref()?.narration.as_ref()?.evidence;
+    let values = evidence.get("opencode_sheet")?.as_array()?;
+    let [start, end] = values.as_slice() else { return None };
+    Some((usize::try_from(start.as_u64()?).ok()?, usize::try_from(end.as_u64()?).ok()?))
+}
+
+fn store_narra_frame(
+    scene: &mut Scene,
+    result: &crate::narration_v2::types::FrameResult,
+    bounds: (usize, usize),
+) -> Result<()> {
+    let mut evidence = serde_json::to_value(result)?;
+    evidence["opencode_sheet"] = serde_json::json!([bounds.0, bounds.1]);
+    scene.narration_text = result.narration_text.clone();
+    scene.audio_path = None;
+    let pipeline = scene.pipeline_state.get_or_insert_with(Default::default);
+    pipeline.needs_review = !result.warnings.is_empty();
+    pipeline.narration = Some(crate::models::NarrationState {
+        evidence,
+        prompt_version: NARRA_PROMPT_VERSION.into(),
+        text: result.narration_text.clone(),
+        provider: result.writer_provider.clone(),
+        model: result.writer_model.clone(),
+        generated_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs(),
+    });
+    Ok(())
+}
+
+fn next_ready_sheet(scenes: &[Scene], start: usize, legacy_size: usize) -> usize {
+    if let Some((first, end)) = sheet_bounds(&scenes[start])
+        .filter(|(first, end)| *first == start && *end > start && *end <= scenes.len())
+    {
+        let count = scenes[first..end].iter().take_while(|scene| {
+            sheet_bounds(scene) == Some((first, end)) && narration_ready(scene)
+        }).count();
+        // A user may have edited or cleared one frame in an old sheet. Preserve the ready
+        // prefix and let the Narra producer commit a new sheet for the missing range.
+        return first + count;
+    }
+
+    let end = (start + legacy_size).min(scenes.len());
+    start + scenes[start..end].iter().enumerate().take_while(|(offset, scene)| {
+        narration_ready(scene) && (*offset == 0 || sheet_bounds(scene).is_none())
+    }).count()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BatchRunOptions {
     pub force: bool,
@@ -192,6 +249,37 @@ impl JobManager {
                         bible.push_str("=== STORY ART CAST (đã xác nhận; dùng đúng tên này khi nhận ra ngoại hình) ===\n");
                         bible.push_str(&extra.join("\n"));
                     }
+                }
+            }
+            // Danh bạ tên toàn truyện: project mới mở giữa truyện (vd 570-572) có
+            // start_frame = 0 nên snapshot theo frame không trả về entity nào; Vision
+            // cần tên+ngoại hình của canon cũ để gán speaker. Chỉ dùng để GỌI TÊN,
+            // không đưa fact/timeline tương lai vào ngữ cảnh.
+            if let Ok(full) = db.story_memory_snapshot(sid, None, None) {
+                let mut known: std::collections::HashSet<String> =
+                    cast.iter().map(|(name, _)| name.trim().to_lowercase()).collect();
+                let mut extra = Vec::new();
+                for entity in full.entities.iter().filter(|entity| {
+                    entity.status == "confirmed" && entity.name.trim().chars().count() >= 2
+                }) {
+                    let name = entity.name.trim().to_string();
+                    if !known.insert(name.to_lowercase()) {
+                        continue;
+                    }
+                    let appearance = cap_text(&entity.appearance, 80);
+                    extra.push(format!("- {name} | ngoại hình: {appearance}"));
+                    cast.push((name, Vec::new()));
+                }
+                if !extra.is_empty() {
+                    if !bible.trim().is_empty() {
+                        bible.push_str("
+
+");
+                    }
+                    bible.push_str("=== DANH BẠ TÊN TOÀN TRUYỆN (Story Art; dùng để gọi tên khi nhận ra ngoại hình) ===
+");
+                    bible.push_str(&extra.join("
+"));
                 }
             }
         }
@@ -376,7 +464,6 @@ impl JobManager {
         project: Project,
         opts: BatchRunOptions,
     ) -> Result<String> {
-        let is_subjob = job_id_override.is_some();
         let job_id = job_id_override.unwrap_or_else(|| format!("job_{}", Uuid::new_v4().simple()));
 
         let initial_job = Job::new(
@@ -398,7 +485,7 @@ impl JobManager {
             "job.updated",
             serde_json::json!({
                 "id": job_id,
-                "type": if is_subjob { "render.full" } else { "pipeline.run-batch" },
+                "type": "pipeline.run-batch",
                 "status": "running",
                 "progress": 0.0,
                 "message": "Bắt đầu AI pipeline...",
@@ -411,57 +498,23 @@ impl JobManager {
         );
 
         let settings = self.settings_manager.get_settings();
-        let api_key = settings.ai.api_key.clone();
-        let base_url = settings.ai.base_url.clone();
-        let model = settings.ai.models.main_model.clone();
-        let providers = settings.ai.providers.clone();
-        let v2_config = settings.ai.narration_engine_v2.clone();
 
         let start_idx = opts.start_frame_index.unwrap_or(0);
         let jid = job_id.clone();
         let event_hub = self.event_hub.clone();
-
-        let prompt_ctx = Self::build_prompt_ctx(
-            &self.story_brain,
-            self.story_db.as_ref(),
-            project.story_id.as_deref(),
-            Some(project.project_id.as_str()),
-            project.session_window_size,
-            Some(start_idx),
-        )?;
 
         let job_project = project.clone();
         let mut combined_chapter = crate::models::Chapter { id: "job".into(), chapter_number: 1, title: String::new(), scenes: project.chapters.iter().flat_map(|c| c.scenes.clone()).collect() };
         if !project.chapters.is_empty() {
             let chapter = &mut combined_chapter;
             let total_frames = chapter.scenes.len();
-            let source_narrations = chapter.scenes.iter().enumerate().filter(|(_,s)| !s.narration_text.trim().is_empty()).map(|(i,s)| (i,s.narration_text.clone())).collect();
             let scenes_slice = if start_idx < total_frames {
                 &chapter.scenes[start_idx..]
             } else {
                 &chapter.scenes[..0]
             };
 
-            let v2_engine = crate::narration_v2::engine::TwoCallNarrationEngine::new(
-                api_key,
-                base_url,
-                model.clone(),
-                v2_config.clone(),
-                providers,
-            ).with_story_store(self.story_db.clone(), project.story_id.as_deref(), &project.project_id)
-                .with_correlation_id(jid.clone())
-                .with_event_hub(self.event_hub.clone())
-                .with_source_evidence(project.chapters.iter().flat_map(|c|c.scenes.iter()).filter_map(|s|s.pipeline_state.as_ref()?.narration.as_ref().and_then(|n|serde_json::from_value(n.evidence.clone()).ok())).collect())
-                .with_source_identity(project.chapters.iter().flat_map(|c|c.scenes.iter().map(move|s|(c.id.clone(),s.id.clone(),c.chapter_number as usize))).enumerate().collect())
-                .with_source_narrations(source_narrations)
-                .with_source_images(chapter.scenes.iter().map(|s|s.image_path.clone()).collect())
-                .with_frame_durations(
-                    chapter.scenes.iter().enumerate()
-                        .filter(|(_, s)| s.duration_sec > 0.0)
-                        .map(|(index, s)| (index, s.duration_sec))
-                        .collect(),
-                )
-                .with_speaker_lock();
+
 
             // Chỉ sinh lời dẫn cho frame còn thiếu khi không `force` (fill-missing).
             // Hỗ trợ "Continue/Review" và Resume: frame đã có text được giữ nguyên,
@@ -473,7 +526,7 @@ impl JobManager {
             let mut frame_refs: Vec<crate::narration_v2::types::FrameRef> =
                 Vec::with_capacity(scenes_slice.len());
             for (idx, s) in scenes_slice.iter().enumerate() {
-                if fill_missing && !s.narration_text.trim().is_empty() {
+                if fill_missing && narration_ready(s) {
                     continue;
                 }
                 frame_refs.push(crate::narration_v2::types::FrameRef {
@@ -481,19 +534,6 @@ impl JobManager {
                     image_path: s.image_path.clone(),
                 });
             }
-
-            // Lấy các câu kể đã có đứng TRƯỚC frame đầu tiên cần sinh để nối mạch ngữ cảnh
-            let first_target_idx = frame_refs.first().map(|f| f.index).unwrap_or(start_idx);
-            let seed_recent: Vec<String> = chapter
-                .scenes
-                .iter()
-                .take(first_target_idx)
-                .filter(|s| !s.narration_text.trim().is_empty())
-                .map(|s| s.narration_text.clone())
-                .collect();
-
-            let story_id_str = project.story_id.as_deref().unwrap_or(&project.project_id);
-            let chapter_idx = chapter.chapter_number as usize;
 
             if frame_refs.is_empty() {
                 // fill-missing nhưng không còn frame nào cần sinh => no-op AI call
@@ -517,19 +557,14 @@ impl JobManager {
 
 
                     move |batch_results: &[crate::narration_v2::types::FrameResult], tts_ready: bool| {
+                            let bounds = (batch_results[0].frame_index, batch_results[batch_results.len() - 1].frame_index + 1);
 
                         // 1. Cập nhật state trong ProjectManager realtime
                         project_manager_clone.commit_job_update(&expected_project, |cur_proj| {
                             let mut flat: Vec<_> = cur_proj.chapters.iter_mut().flat_map(|c| c.scenes.iter_mut()).collect();
                             for res in batch_results {
                                 let sc = flat.get_mut(res.frame_index).ok_or_else(|| anyhow::anyhow!("Frame index không hợp lệ"))?;
-                                sc.narration_text = res.narration_text.clone();
-                                sc.audio_path = None;
-                                let pst = sc.pipeline_state.get_or_insert_with(Default::default);
-                                pst.needs_review = !res.warnings.is_empty();
-                                {
-                                    pst.narration = Some(crate::models::NarrationState { evidence: serde_json::to_value(res)?, prompt_version: "narra-contract-v3".into(), text: res.narration_text.clone(), provider: res.writer_provider.clone(), model: res.writer_model.clone(), generated_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() });
-                                }
+                                store_narra_frame(sc, res, bounds)?;
                             }
                             Ok(())
                         })?;
@@ -544,7 +579,7 @@ impl JobManager {
                                 "pipeline.frame.updated",
                                 serde_json::json!({
                                     "job_id": jid_clone,
-                                    "job_type": if is_subjob { "render.full" } else { "pipeline.run-batch" },
+                                    "job_type": "pipeline.run-batch",
                                     "frame_result": {
                                         "frame_index": res.frame_index,
                                         "final_text": res.narration_text.clone(),
@@ -553,6 +588,7 @@ impl JobManager {
                                         "status": "completed",
                                         "needs_review": !res.warnings.is_empty(),
                                         "warnings": res.warnings.clone(),
+                                        "pipeline_state": {"narration": {"prompt_version": NARRA_PROMPT_VERSION, "text": res.narration_text.clone()}},
                                     },
                                     "progress_detail": {
                                         "phase": "text",
@@ -570,7 +606,7 @@ impl JobManager {
                                 "job.updated",
                                 serde_json::json!({
                                     "id": jid_clone,
-                                    "type": if is_subjob { "render.full" } else { "pipeline.run-batch" },
+                                    "type": "pipeline.run-batch",
                                     "status": "running",
                                     "progress": pct / 100.0,
                                     "message": format!("Đã tạo lời dẫn khung {}/{}", cur_f, total_f),
@@ -593,33 +629,14 @@ impl JobManager {
                 };
 
                 let settings_manager_for_engine = self.settings_manager.clone();
-                let config_resolver = move || {
-                    let s = settings_manager_for_engine.get_settings();
-                    crate::narration_v2::engine::DynamicAiConfig {
-                        api_key: s.ai.api_key,
-                        base_url: s.ai.base_url,
-                        model: s.ai.models.main_model,
-                        cfg: s.ai.narration_engine_v2,
-                        providers: s.ai.providers,
-                    }
-                };
+                let config_resolver = move || settings_manager_for_engine.get_settings().ai;
 
-                if let Err(err) = v2_engine
-                    .run(
-                        &frame_refs,
-                        story_id_str,
-                        chapter_idx,
-                        &prompt_ctx,
-                        seed_recent,
-                        Some(&cancel_fn),
-                        Some(&on_batch_cb),
-                        None,
-                        None,
-                        Some(&config_resolver),
-                    )
-                    .await
+                if let Err(err) = crate::narration_v2::opencode::run(
+                    &self.project_manager, &job_project, &frame_refs, self.story_db.as_deref(),
+                    Some(&cancel_fn), &on_batch_cb, None, &config_resolver,
+                ).await
                 {
-                    let err_msg = format!("Lỗi AI Narration: {}", err);
+                    let err_msg = format!("Lỗi Narra OpenCode: {}", err);
                     log::error!("{}", err_msg);
 
                     {
@@ -656,11 +673,11 @@ impl JobManager {
 
         // Terminal: nếu bị huỷ giữa chừng (có thể đã lưu partial text) => báo cancelled, không phải completed.
         if cancel_flag.load(Ordering::SeqCst) {
-            self.mark_job_cancelled(&job_id, if is_subjob { "render.full" } else { "pipeline.run-batch" }).await;
+            self.mark_job_cancelled(&job_id, "pipeline.run-batch").await;
             return Ok(job_id);
         }
 
-        if !is_subjob {
+        {
             {
                 let mut jobs = self.active_jobs.lock().await;
                 if let Some(job) = jobs.iter_mut().find(|j| j.id == job_id) {
@@ -732,7 +749,8 @@ impl JobManager {
         force_tts: bool,
         start_frame_index: Option<usize>,
     ) -> Result<String> {
-        let settings = self.settings_manager.get_settings();
+        let mut settings = self.settings_manager.get_settings();
+        settings.render_profile.tts = profile.tts.clone();
 
         let encoder = RenderEngine::detect_best_encoder(
             &settings.system.hardware.ffmpeg_bin,
@@ -772,23 +790,6 @@ impl JobManager {
         }
 
         // CHẠY MỚI (force_tts): dọn artifacts cũ để không lẫn dữ liệu mới.
-        if force_tts {
-            if let Ok(entries) = std::fs::read_dir(&output_dir) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    let is_audio = name.starts_with("tts_") && (name.ends_with(".mp3") || name.ends_with(".meta"));
-                    let is_seg = (name.starts_with("seg_") || name.starts_with("chunk_"))
-                        && (name.ends_with(".mp4") || name.ends_with(".manifest"));
-                    if is_audio || is_seg {
-                        let _ = std::fs::remove_file(entry.path());
-                    }
-                }
-            }
-            let _ = std::fs::remove_file(output_dir.join("concat_raw.mp4"));
-            let _ = std::fs::remove_file(output_dir.join("with_bgm.mp4"));
-            log::info!("render.full: đã dọn audio + chunk cũ (chạy mới).");
-        }
-
         let project_root = final_mp4
             .parent()
             .unwrap_or(&output_dir)
@@ -809,7 +810,7 @@ impl JobManager {
         }
 
         // Fixed chunk boundaries let resume reuse the same completed frame groups.
-        const CHUNK_SIZE: usize = 10;
+        let legacy_chunk_size = crate::narration_v2::opencode::sheet_size(&settings.ai);
         let effective_fps = if profile.draft_mode {
             15
         } else if profile.output.fps > 0 {
@@ -834,7 +835,7 @@ impl JobManager {
             // cũng phải vô hiệu cache chunk cũ để không dùng nhầm video thiếu hiệu ứng.
             FrameSync::render_profile_hash(&profile),
         );
-        let bypass_cache = force_tts || force_text;
+        let first_forced_frame = start_frame_index.unwrap_or(0);
 
         // Counters tiến trình gối đầu
         let text_done_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -842,7 +843,7 @@ impl JobManager {
         let render_done_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
         // Xác định số frame đã có text sẵn
-        let initial_text_ready = raw_scenes.iter().filter(|s| !s.narration_text.trim().is_empty()).count();
+        let initial_text_ready = raw_scenes.iter().filter(|s| narration_ready(s)).count();
         if !force_text {
             text_done_counter.store(initial_text_ready, Ordering::SeqCst);
         }
@@ -905,10 +906,9 @@ impl JobManager {
 
         // Kênh streaming giữa Narration -> TTS
         // Dữ liệu: (frame_idx, Scene)
-        let (narration_tx, mut narration_rx) = tokio::sync::mpsc::channel::<(usize, Scene)>(total_scenes + 10);
+        let (narration_tx, mut narration_rx) = tokio::sync::mpsc::channel::<Vec<(usize, Scene)>>(total_scenes + 1);
 
-        // Hàng đợi chunk theo thứ tự frame; chỉ chunk cuối có thể ngắn hơn CHUNK_SIZE.
-        let dynamic_queue: Arc<Mutex<VecDeque<Scene>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let dynamic_queue: Arc<Mutex<VecDeque<(usize, Vec<Scene>)>>> = Arc::new(Mutex::new(VecDeque::new()));
         let dynamic_notify = Arc::new(Notify::new());
         let tts_done_signal = Arc::new(AtomicBool::new(false));
 
@@ -928,13 +928,9 @@ impl JobManager {
             let jid = job_id.clone();
             let event_hub = self.event_hub.clone();
             let project_manager = self.project_manager.clone();
-            let story_brain = self.story_brain.clone();
             let story_db = self.story_db.clone();
-            let story_id_clone = story_id_for_stream.clone();
-            let linked_story_id = project.story_id.clone();
-            let context_project_id = project.project_id.clone();
             let expected_project = project.clone();
-            let session_window_size = project.session_window_size;
+            let opencode_project = expected_project.clone();
             let chapter_idx_clone = chapter_idx_for_stream;
             let settings = settings.clone();
             let settings_manager = self.settings_manager.clone();
@@ -951,7 +947,7 @@ impl JobManager {
                     if idx < start_idx {
                         continue;
                     }
-                    if fill_missing && !s.narration_text.trim().is_empty() {
+                    if fill_missing && narration_ready(s) {
                         continue;
                     }
                     frame_refs.push(crate::narration_v2::types::FrameRef {
@@ -960,7 +956,6 @@ impl JobManager {
                     });
                 }
 
-                let first_gen_idx = frame_refs.first().map(|f| f.index).unwrap_or(start_idx);
 
                 let streamed_up_to = Arc::new(std::sync::Mutex::new(0usize));
                 let mut scenes_init = scenes.clone();
@@ -970,6 +965,7 @@ impl JobManager {
                     for (idx, sc) in scenes_init.iter_mut().enumerate() {
                         if idx >= start_idx {
                             sc.narration_text.clear();
+                            if let Some(state) = &mut sc.pipeline_state { state.narration = None; }
                             sc.audio_path = None;
                         }
                     }
@@ -987,25 +983,23 @@ impl JobManager {
                 if force_text || force_tts {
                     project_manager.commit_job_update(&expected_project, |cur_proj| {
                         for (idx, sc) in cur_proj.chapters.iter_mut().flat_map(|c| c.scenes.iter_mut()).enumerate() {
-                            if idx >= start_idx { if force_text { sc.narration_text.clear(); } sc.audio_path = None; }
+                            if idx >= start_idx { if force_text { sc.narration_text.clear(); if let Some(state) = &mut sc.pipeline_state { state.narration = None; } } sc.audio_path = None; }
                         }
                         Ok(())
                     })?;
                 }
 
-                let flush_stream_scenes = |streamed_up_to: &std::sync::Mutex<usize>,
+                let flush_stream_scenes = move |streamed_up_to: &std::sync::Mutex<usize>,
                                            scenes_lock: &std::sync::Mutex<Vec<Scene>>,
-                                           tx: &tokio::sync::mpsc::Sender<(usize, Scene)>| {
-                    if let (Ok(mut up_to), Ok(scs)) = (streamed_up_to.lock(), scenes_lock.lock()) {
-                        while *up_to < scs.len() {
-                            if scs[*up_to].narration_text.trim().is_empty() {
-                                break;
-                            }
-                            let sc = scs[*up_to].clone();
-                            if tx.try_send((*up_to, sc)).is_err() {
-                                break;
-                            }
-                            *up_to += 1;
+                                           tx: &tokio::sync::mpsc::Sender<Vec<(usize, Scene)>>| {
+                    if let (Ok(mut up_to), Ok(scenes)) = (streamed_up_to.lock(), scenes_lock.lock()) {
+                        while *up_to < scenes.len() {
+                            let start = *up_to;
+                            let end = next_ready_sheet(&scenes, start, legacy_chunk_size);
+                            if end == start { break; }
+                            let sheet = (start..end).map(|index| (index, scenes[index].clone())).collect();
+                            if tx.try_send(sheet).is_err() { break; }
+                            *up_to = end;
                         }
                     }
                 };
@@ -1019,48 +1013,6 @@ impl JobManager {
                 // Cần sinh AI narration cho các frame thiếu
                 // Những frame đứng trước frame_refs[0] đã có sẵn text -> feed ngay vào TTS
                 flush_stream_scenes(&streamed_up_to, &scenes_shared, &narration_tx);
-
-                let api_key = settings.ai.api_key.clone();
-                let base_url = settings.ai.base_url.clone();
-                let model = settings.ai.models.main_model.clone();
-                let providers = settings.ai.providers.clone();
-                let v2_config = settings.ai.narration_engine_v2.clone();
-                let prompt_ctx = Self::build_prompt_ctx(
-                    &story_brain,
-                    story_db.as_ref(),
-                    linked_story_id.as_deref(),
-                    Some(context_project_id.as_str()),
-                    session_window_size,
-                    Some(first_gen_idx),
-                )?;
-
-                let seed_recent: Vec<String> = scenes
-                    .iter()
-                    .take(first_gen_idx)
-                    .filter(|s| !s.narration_text.trim().is_empty())
-                    .map(|s| s.narration_text.clone())
-                    .collect();
-
-                let v2_engine = crate::narration_v2::engine::TwoCallNarrationEngine::new(
-                    api_key,
-                    base_url,
-                    model.clone(),
-                    v2_config,
-                    providers,
-                ).with_story_store(story_db.clone(), linked_story_id.as_deref(), &context_project_id)
-                    .with_correlation_id(jid.clone())
-                    .with_event_hub(event_hub.clone())
-                    .with_source_evidence(expected_project.chapters.iter().flat_map(|c|c.scenes.iter()).filter_map(|s|s.pipeline_state.as_ref()?.narration.as_ref().and_then(|n|serde_json::from_value(n.evidence.clone()).ok())).collect())
-                    .with_source_identity(expected_project.chapters.iter().flat_map(|c|c.scenes.iter().map(move|s|(c.id.clone(),s.id.clone(),c.chapter_number as usize))).enumerate().collect())
-                    .with_source_narrations(scenes_init.iter().enumerate().filter(|(_,s)| !s.narration_text.trim().is_empty()).map(|(i,s)| (i,s.narration_text.clone())).collect())
-                    .with_source_images(scenes.iter().map(|s|s.image_path.clone()).collect())
-                    .with_frame_durations(
-                        scenes.iter().enumerate()
-                            .filter(|(_, s)| s.duration_sec > 0.0)
-                            .map(|(index, s)| (index, s.duration_sec))
-                            .collect(),
-                    )
-                    .with_speaker_lock();
 
                 let cancel_fn = {
                     let f = cancel_flag.clone();
@@ -1082,35 +1034,21 @@ impl JobManager {
                     let streamed_up_to_clone = streamed_up_to.clone();
 
                     move |batch_results: &[crate::narration_v2::types::FrameResult], tts_ready: bool| {
+                            let bounds = (batch_results[0].frame_index, batch_results[batch_results.len() - 1].frame_index + 1);
 
                         project_manager_clone.commit_job_update(&expected_project, |cur_proj| {
                             let mut flat: Vec<_> = cur_proj.chapters.iter_mut().flat_map(|c| c.scenes.iter_mut()).collect();
                             for res in batch_results {
                                 let sc = flat.get_mut(res.frame_index).ok_or_else(|| anyhow::anyhow!("Frame index không hợp lệ"))?;
-                                sc.narration_text = res.narration_text.clone();
-                                sc.audio_path = None;
-                                let pst = sc.pipeline_state.get_or_insert_with(Default::default);
-                                pst.needs_review = !res.warnings.is_empty();
-                                {
-                                    pst.narration = Some(crate::models::NarrationState { evidence: serde_json::to_value(res)?, prompt_version: "narra-contract-v3".into(), text: res.narration_text.clone(), provider: res.writer_provider.clone(), model: res.writer_model.clone(), generated_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() });
-                                }
+                                store_narra_frame(sc, res, bounds)?;
                             }
                             Ok(())
                         })?;
 
-                        // Cập nhật text vào scenes_shared
-                        if let Ok(mut scs) = scenes_shared_clone.lock() {
+                        for shared in [&scenes_shared_clone, &final_scenes_shared_clone] {
+                            let mut scenes = shared.lock().map_err(|_| anyhow::anyhow!("Không thể cập nhật sheet Narra"))?;
                             for res in batch_results {
-                                if let Some(sc) = scs.get_mut(res.frame_index) {
-                                    sc.narration_text = res.narration_text.clone();
-                                }
-                            }
-                        }
-                        if let Ok(mut scs) = final_scenes_shared_clone.lock() {
-                            for res in batch_results {
-                                if let Some(sc) = scs.get_mut(res.frame_index) {
-                                    sc.narration_text = res.narration_text.clone();
-                                }
+                                store_narra_frame(&mut scenes[res.frame_index], res, bounds)?;
                             }
                         }
 
@@ -1132,6 +1070,7 @@ impl JobManager {
                                         "status": "completed",
                                         "needs_review": !res.warnings.is_empty(),
                                         "warnings": res.warnings.clone(),
+                                        "pipeline_state": {"narration": {"prompt_version": NARRA_PROMPT_VERSION, "text": res.narration_text.clone()}},
                                     },
                                     "progress_detail": {
                                         "phase": "text",
@@ -1163,55 +1102,23 @@ impl JobManager {
 
                 let emit_progress_step = emit_progress.clone();
                 let dynamic_notify_for_step = dynamic_notify_for_narration.clone();
-                let on_step_cb = move |stage: &str, f_start: usize, f_end: usize| {
+                let on_step_cb = move |f_start: usize, f_end: usize| {
                     dynamic_notify_for_step.notify_waiters();
-                    let s_txt = if stage == "single" {
-                        format!("Đang đọc ảnh và viết lời dẫn AI khung {}-{} / {}", f_start + 1, f_end + 1, total_scenes)
-                    } else if stage == "qc" || stage == "qc_fix" {
-                        format!("Đang soát lời dẫn AI khung {}-{} / {}", f_start + 1, f_end + 1, total_scenes)
-                    } else {
-                        format!("Đang viết lời dẫn AI khung {}-{} / {}", f_start + 1, f_end + 1, total_scenes)
-                    };
-                    emit_progress_step("text", s_txt);
-                };
-
-                let emit_progress_fallback = emit_progress.clone();
-                let dynamic_notify_for_fallback = dynamic_notify_for_narration.clone();
-                let on_fallback_cb = move |from_tier: &str, to_tier: &str, reason: &str| {
-                    dynamic_notify_for_fallback.notify_waiters();
-                    log::warn!("AI Fallback: Tầng '{}' gặp sự cố ({}), tự động chuyển sang Tầng '{}' (tạm ngưng thử lại trong 60s)", from_tier, reason, to_tier);
-                    emit_progress_fallback("text", format!("Tầng {} lỗi, chuyển sang dự phòng {}", from_tier, to_tier));
+                    emit_progress_step("text", format!(
+                        "OpenCode đang xử lý khung {}–{} / {}", f_start + 1, f_end + 1, total_scenes
+                    ));
                 };
 
                 let settings_manager_for_engine = settings_manager.clone();
-                let config_resolver = move || {
-                    let s = settings_manager_for_engine.get_settings();
-                    crate::narration_v2::engine::DynamicAiConfig {
-                        api_key: s.ai.api_key,
-                        base_url: s.ai.base_url,
-                        model: s.ai.models.main_model,
-                        cfg: s.ai.narration_engine_v2,
-                        providers: s.ai.providers,
-                    }
-                };
+                let config_resolver = move || settings_manager_for_engine.get_settings().ai;
 
-                let run_res = v2_engine
-                    .run(
-                        &frame_refs,
-                        &story_id_clone,
-                        chapter_idx_clone,
-                        &prompt_ctx,
-                        seed_recent,
-                        Some(&cancel_fn),
-                        Some(&on_batch_cb),
-                        Some(&on_step_cb),
-                        Some(&on_fallback_cb),
-                        Some(&config_resolver),
-                    )
-                    .await;
+                let run_res = crate::narration_v2::opencode::run(
+                    &project_manager, &opencode_project, &frame_refs, story_db.as_deref(),
+                    Some(&cancel_fn), &on_batch_cb, Some(&on_step_cb), &config_resolver,
+                ).await;
 
                 if let Err(e) = run_res {
-                    return Err(anyhow::anyhow!("Lỗi AI Narration: {}", e));
+                    return Err(anyhow::anyhow!("Lỗi Narra OpenCode: {}", e));
                 }
 
                 // Flush nốt các frame còn lại sau khi AI hoàn tất
@@ -1242,37 +1149,24 @@ impl JobManager {
                 let semaphore = Arc::new(Semaphore::new(3));
                 let mut join_set: JoinSet<Result<Vec<(usize, Scene)>, anyhow::Error>> = JoinSet::new();
                 let mut pending: BTreeMap<usize, Scene> = BTreeMap::new();
-                let mut first_chunk_scenes: Vec<Scene> = Vec::with_capacity(CHUNK_SIZE);
-                let mut first_chunk_sent = false;
+                let mut sheet_ranges = VecDeque::<(usize, usize)>::new();
                 let mut narration_done = false;
-                let mut next_expected_idx = 0usize;
 
-                // Helper đẩy contiguous pending ra queue theo đúng thứ tự tăng dần từ next_expected_idx
                 async fn flush_pending(
                     pending: &mut BTreeMap<usize, Scene>,
-                    next_expected: &mut usize,
-                    first_chunk_scenes: &mut Vec<Scene>,
-                    first_chunk_sent: &mut bool,
-                    dynamic_queue: &Arc<Mutex<VecDeque<Scene>>>,
-                    dynamic_notify: &Arc<Notify>,
+                    sheet_ranges: &mut VecDeque<(usize, usize)>,
+                    queue: &Arc<Mutex<VecDeque<(usize, Vec<Scene>)>>>,
+                    notify: &Arc<Notify>,
                 ) {
-                    while let Some(scene) = pending.remove(next_expected) {
-                        *next_expected += 1;
-                        if !*first_chunk_sent {
-                            first_chunk_scenes.push(scene);
-                            if first_chunk_scenes.len() >= CHUNK_SIZE {
-                                let mut q = dynamic_queue.lock().await;
-                                for s in std::mem::take(first_chunk_scenes) {
-                                    q.push_back(s);
-                                }
-                                *first_chunk_sent = true;
-                                dynamic_notify.notify_one();
-                            }
-                        } else {
-                            let mut q = dynamic_queue.lock().await;
-                            q.push_back(scene);
-                            dynamic_notify.notify_one();
-                        }
+                    let mut ready = Vec::new();
+                    while let Some(&(start, end)) = sheet_ranges.front() {
+                        if !(start..end).all(|index| pending.contains_key(&index)) { break; }
+                        ready.push((start, (start..end).filter_map(|index| pending.remove(&index)).collect()));
+                        sheet_ranges.pop_front();
+                    }
+                    if !ready.is_empty() {
+                        queue.lock().await.extend(ready);
+                        notify.notify_one();
                     }
                 }
 
@@ -1300,7 +1194,7 @@ impl JobManager {
                                         let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
                                         emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
                                     }
-                                    flush_pending(&mut pending, &mut next_expected_idx, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
+                                    flush_pending(&mut pending, &mut sheet_ranges, &dynamic_queue, &dynamic_notify).await;
                                 }
                                 Ok(Err(e)) => {
                                     log::error!("TTS frame task thất bại: {:?}", e);
@@ -1320,20 +1214,13 @@ impl JobManager {
                         }
                         maybe_item = narration_rx.recv(), if !narration_done && join_set.len() < 3 => {
                             match maybe_item {
-                                Some((first_idx, first_scene)) => {
+                                Some(batch) => {
                                     if cancel_flag.load(Ordering::SeqCst) {
                                         join_set.abort_all();
                                         return Ok::<(), anyhow::Error>(());
                                     }
 
-                                    // Gom cụm tối đa 100 câu từ channel để bắn Batch TTS API
-                                    let mut batch = vec![(first_idx, first_scene)];
-                                    while batch.len() < 100 {
-                                        match narration_rx.try_recv() {
-                                            Ok(item) => batch.push(item),
-                                            Err(_) => break,
-                                        }
-                                    }
+                                    sheet_ranges.push_back((batch[0].0, batch[batch.len() - 1].0 + 1));
 
                                     let mut to_synthesize: Vec<(usize, Scene, PathBuf)> = Vec::new();
 
@@ -1343,8 +1230,9 @@ impl JobManager {
                                             if path.is_relative() { project_root_tts.join(path) } else { path }
                                         });
                                         let cleaned_text = crate::tts::TtsService::preprocess_text_for_tts(&item_scene.narration_text);
-                                        let expected_hash = crate::tts::TtsService::calculate_hash(&cleaned_text, &settings.render_profile.tts.engine, &settings.render_profile.tts.voice_id);
-                                        let existing_duration = if !force_tts && existing_audio.as_ref().is_some_and(|p|crate::tts::TtsService::is_cache_valid(p,&p.with_extension("meta"),&expected_hash)) {
+                                        let expected_hash = crate::tts::TtsService::calculate_hash(&cleaned_text, &settings);
+                                        let force_frame = (force_tts || force_text) && item_idx >= first_forced_frame;
+                                        let existing_duration = if !force_frame && existing_audio.as_ref().is_some_and(|p|crate::tts::TtsService::is_cache_valid(p,&p.with_extension("meta"),&expected_hash)) {
                                             if let Some(path) = existing_audio.as_ref() {
                                                 tts_service.get_audio_duration(&settings.system.hardware.ffprobe_bin, path).await.ok()
                                             } else { None }
@@ -1363,10 +1251,19 @@ impl JobManager {
                                             let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
                                             emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
                                         } else if item_scene.narration_text.trim().is_empty() {
-                                            return Err(anyhow::anyhow!("Khung {} thiếu lời dẫn; không thể tạo audio TTS", item_idx + 1));
+                                            anyhow::ensure!(narration_ready(&item_scene), "Khung {} chưa được Narra duyệt", item_idx + 1);
+                                            let mut scene = item_scene;
+                                            scene.audio_path = None;
+                                            scene.duration_sec = scene.duration_sec.max(1.0);
+                                            if let Ok(mut scenes) = final_scenes_for_tts.lock() {
+                                                scenes[item_idx] = scene.clone();
+                                            }
+                                            pending.insert(item_idx, scene);
+                                            let done = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
+                                            emit_progress("tts_segment", format!("Đã xử lý âm thanh ({}/{})", done, total_scenes));
                                         } else {
                                             let audio_file = out_dir.join(format!("tts_idx_{:05}_{}.mp3", item_idx, item_scene.id));
-                                            let cached_duration = if !force_tts && crate::tts::TtsService::is_cache_valid(&audio_file,&audio_file.with_extension("meta"),&expected_hash) {
+                                            let cached_duration = if !force_frame && crate::tts::TtsService::is_cache_valid(&audio_file,&audio_file.with_extension("meta"),&expected_hash) {
                                                 tts_service.get_audio_duration(&settings.system.hardware.ffprobe_bin, &audio_file).await.ok()
                                             } else { None };
 
@@ -1383,12 +1280,15 @@ impl JobManager {
                                                 let cur_tts = tts_ctr.fetch_add(1, Ordering::SeqCst) + 1;
                                                 emit_progress("tts_segment", format!("Đang tạo giọng đọc TTS ({}/{})", cur_tts, total_scenes));
                                             } else {
+                                                for path in [&audio_file, &audio_file.with_extension("meta")] {
+                                                    if path.is_file() { std::fs::remove_file(path)?; }
+                                                }
                                                 to_synthesize.push((item_idx, item_scene, audio_file));
                                             }
                                         }
                                     }
 
-                                    flush_pending(&mut pending, &mut next_expected_idx, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
+                                    flush_pending(&mut pending, &mut sheet_ranges, &dynamic_queue, &dynamic_notify).await;
 
                                     if !to_synthesize.is_empty() {
                                         let permit = semaphore.clone().acquire_owned().await.unwrap();
@@ -1437,32 +1337,9 @@ impl JobManager {
                         }
                     }
 
-                    // Khi narration xong và không còn TTS đang chạy, flush nốt pending dù chưa đủ CHUNK_SIZE
                     if narration_done && join_set.is_empty() {
-                        flush_pending(&mut pending, &mut next_expected_idx, &mut first_chunk_scenes, &mut first_chunk_sent, &dynamic_queue, &dynamic_notify).await;
-
-                        // Fallback: nếu có gap do chỉ mục không liên tục, flush theo key tăng dần
-                        if !pending.is_empty() {
-                            let keys: Vec<usize> = pending.keys().cloned().collect();
-                            for k in keys {
-                                if let Some(scene) = pending.remove(&k) {
-                                    if !first_chunk_sent {
-                                        first_chunk_scenes.push(scene);
-                                    } else {
-                                        let mut q = dynamic_queue.lock().await;
-                                        q.push_back(scene);
-                                        dynamic_notify.notify_one();
-                                    }
-                                }
-                            }
-                        }
-                        if !first_chunk_sent && !first_chunk_scenes.is_empty() {
-                            let mut q = dynamic_queue.lock().await;
-                            for s in std::mem::take(&mut first_chunk_scenes) {
-                                q.push_back(s);
-                            }
-                            dynamic_notify.notify_one();
-                        }
+                        flush_pending(&mut pending, &mut sheet_ranges, &dynamic_queue, &dynamic_notify).await;
+                        anyhow::ensure!(pending.is_empty() && sheet_ranges.is_empty(), "TTS chưa hoàn tất đủ khung trong sheet");
                         break;
                     }
                 }
@@ -1500,8 +1377,6 @@ impl JobManager {
 
             tokio::spawn(async move {
                 let mut rendered_chunks: Vec<(usize, PathBuf)> = Vec::new();
-                let mut current_chunk_idx = 0usize;
-                const MAX_CHUNK_FRAMES: usize = CHUNK_SIZE;
                 // Tự tính mức song song theo số logical CPU và encoder thực tế.
                 // Raw RGB + bicubic vẫn ăn CPU, nên không đẩy vô hạn FFmpeg vào GPU:
                 // HW encoder: tối đa 3 job; CPU encoder: tối đa 4 job.
@@ -1539,36 +1414,20 @@ impl JobManager {
                     }
 
                     // Thử rút batch mới nếu còn permit
-                    let scenes_with_audio: Vec<Scene> = {
-                        let mut q = dynamic_queue.lock().await;
-                        if join_set.len() >= parallel {
-                            Vec::new()
-                        } else {
-                            let q_len = q.len();
-                            let is_tts_done = tts_done_signal.load(Ordering::SeqCst);
-                            // Fixed boundaries make chunk_N always represent the same frames on resume.
-                            let should_drain = q_len >= CHUNK_SIZE || is_tts_done;
-
-                            if should_drain && q_len > 0 {
-                                let count = q_len.min(MAX_CHUNK_FRAMES);
-                                q.drain(..count).collect()
-                            } else {
-                                Vec::new()
-                            }
-                        }
+                    let ready_sheet = if join_set.len() < parallel {
+                        dynamic_queue.lock().await.pop_front()
+                    } else {
+                        None
                     };
 
-                    if !scenes_with_audio.is_empty() {
-                        let chunk_idx = current_chunk_idx;
-                        current_chunk_idx += 1;
-
+                    if let Some((chunk_idx, scenes_with_audio)) = ready_sheet {
                         let chunk_mp4 = out_dir.join(format!("chunk_{:05}.mp4", chunk_idx));
                         let manifest_path = out_dir.join(format!("chunk_{:05}.manifest", chunk_idx));
 
                         let frame_hashes: Vec<String> = scenes_with_audio
                             .iter()
                             .map(|sc| {
-                                FrameSync::frame_sync_hash(
+                                let visual_hash = FrameSync::frame_sync_hash(
                                     &sc.narration_text,
                                     std::path::Path::new(&sc.image_path),
                                     sc.zoom_center[0],
@@ -1576,20 +1435,23 @@ impl JobManager {
                                     sc.base_zoom,
                                     sc.duration_sec,
                                     &render_settings_hash,
-                                )
+                                );
+                                let audio_hash = sc.audio_path.as_deref().map(std::path::Path::new)
+                                    .map(FrameSync::media_hash).unwrap_or_default();
+                                format!("{visual_hash}:{audio_hash}")
                             })
                             .collect();
                         let c_hash = FrameSync::chunk_sync_hash(&frame_hashes, &render_settings_hash);
                         let chunk_len = scenes_with_audio.len();
 
-                        if !bypass_cache && FrameSync::is_chunk_valid(&chunk_mp4, &c_hash, &manifest_path) {
+                        if (!(force_tts || force_text) || chunk_idx + chunk_len <= first_forced_frame) && FrameSync::is_chunk_valid(&chunk_mp4, &c_hash, &manifest_path) {
                             last_progress_at = std::time::Instant::now();
                             log::info!("Chunk {} ({} frames) cached, bỏ qua render lại.", chunk_idx, chunk_len);
                             let cur_rnd = rnd_ctr.fetch_add(chunk_len, Ordering::SeqCst) + chunk_len;
                             rendered_chunks.push((chunk_idx, chunk_mp4));
                             emit_progress(
                                 "render_segments",
-                                format!("Đang dựng video phân đoạn (chunk {} — {}/{} frames)", chunk_idx + 1, cur_rnd, total_scenes),
+                                format!("Đang dựng video phân đoạn (sheet từ khung {} — {}/{} frames)", chunk_idx + 1, cur_rnd, total_scenes),
                             );
                             continue;
                         }
@@ -1601,7 +1463,9 @@ impl JobManager {
                         let encoder_cloned = enc.clone();
                         let prof_cloned = prof.clone();
                         let extra_cloned = extra.clone();
-                        let chunk_mp4_render = chunk_mp4.clone();
+                        if manifest_path.is_file() { std::fs::remove_file(&manifest_path)?; }
+                        let chunk_mp4_render = chunk_mp4.with_extension("partial.mp4");
+                        let chunk_mp4_partial = chunk_mp4_render.clone();
                         let manifest_clone = manifest_path.clone();
                         let c_hash_clone = c_hash.clone();
                         let root_cloned = root.clone();
@@ -1665,7 +1529,11 @@ impl JobManager {
                             }
                             block_res
                                 .map_err(|e| anyhow::anyhow!("Task panic chunk {}: {:?}", chunk_idx, e))??;
-                            FrameSync::save_chunk_manifest(&manifest_clone, &c_hash_clone);
+                            if chunk_mp4_for_ret.is_file() {
+                                std::fs::remove_file(&chunk_mp4_for_ret)?;
+                            }
+                            std::fs::rename(&chunk_mp4_partial, &chunk_mp4_for_ret)?;
+                            std::fs::write(&manifest_clone, &c_hash_clone)?;
                             Ok((chunk_idx, chunk_mp4_for_ret, chunk_len, c_hash_clone, manifest_clone))
                         });
                         continue;
@@ -1727,7 +1595,7 @@ impl JobManager {
                                     rendered_chunks.push((chunk_idx, chunk_mp4));
                                     emit_progress(
                                         "render_segments",
-                                        format!("Đang dựng video phân đoạn (chunk {} — {}/{} frames)", chunk_idx + 1, cur_rnd, total_scenes),
+                                        format!("Đang dựng video phân đoạn (sheet từ khung {} — {}/{} frames)", chunk_idx + 1, cur_rnd, total_scenes),
                                     );
                                 }
                                 Some(Ok(Err(e))) => return Err(e),
@@ -1754,7 +1622,7 @@ impl JobManager {
                             rendered_chunks.push((chunk_idx, chunk_mp4));
                             emit_progress(
                                 "render_segments",
-                                format!("Đang dựng video phân đoạn (chunk {} — {}/{} frames)", chunk_idx + 1, cur_rnd, total_scenes),
+                                format!("Đang dựng video phân đoạn (sheet từ khung {} — {}/{} frames)", chunk_idx + 1, cur_rnd, total_scenes),
                             );
                         }
                         Ok(Err(e)) => return Err(e),
@@ -1834,6 +1702,10 @@ impl JobManager {
         }
 
         // Sắp xếp đúng thứ tự chunk index
+        anyhow::ensure!(
+            render_done_counter.load(Ordering::SeqCst) == total_scenes,
+            "Render chưa hoàn tất đủ {total_scenes} khung"
+        );
         let mut chunks_sorted = chunks_indexed;
         chunks_sorted.sort_by_key(|k| k.0);
         let mut segments: Vec<PathBuf> = Vec::with_capacity(chunks_sorted.len() + 2);
@@ -1934,10 +1806,9 @@ impl JobManager {
                 if let Ok(entries) = std::fs::read_dir(&output_dir_clone) {
                     for entry in entries.flatten() {
                         let name = entry.file_name().to_string_lossy().to_string();
-                        let is_audio = name.starts_with("tts_") && (name.ends_with(".mp3") || name.ends_with(".meta"));
-                        let is_seg = name.starts_with("seg_") && (name.ends_with(".mp4") || name.ends_with(".manifest"));
-                        // Giữ chunk_*.mp4 để cache, chỉ xóa seg_/tts_
-                        if is_audio || is_seg {
+                        let is_seg = (name.starts_with("seg_") && (name.ends_with(".mp4") || name.ends_with(".manifest")))
+                            || (name.starts_with("chunk_") && name.ends_with(".partial.mp4"));
+                        if final_ok && is_seg {
                             let _ = std::fs::remove_file(entry.path());
                         }
                     }
@@ -1950,7 +1821,6 @@ impl JobManager {
                 let _ = std::fs::remove_file(final_mp4_check.with_extension("post_tmp.mp4"));
             })
             .await;
-            log::info!("render.full: đã dọn dẹp audio TTS và video segment tạm sau khi hoàn tất render.");
         }
 
         // Terminal
@@ -2047,5 +1917,33 @@ impl JobManager {
 
     pub fn get_tts_service(&self) -> Arc<TtsService> {
         self.tts_service.clone()
+    }
+}
+
+#[cfg(test)]
+mod narra_sheet_tests {
+    use super::*;
+    use crate::narration_v2::types::FrameResult;
+
+    #[test]
+    fn resume_respects_persisted_boundaries_and_keeps_approved_silent_frames() {
+        let mut scenes = vec![Scene::default(); 14];
+        for index in 0..14 {
+            let bounds = if index < 12 { (0, 12) } else { (12, 14) };
+            store_narra_frame(&mut scenes[index], &FrameResult {
+                frame_index: index,
+                narration_text: if index == 5 { String::new() } else { "Đã kể.".into() },
+                ..Default::default()
+            }, bounds).unwrap();
+        }
+        let saved = serde_json::to_vec(&scenes).unwrap();
+        let mut scenes: Vec<Scene> = serde_json::from_slice(&saved).unwrap();
+        assert!(narration_ready(&scenes[5]));
+        assert_eq!(next_ready_sheet(&scenes, 0, 6), 12);
+        assert_eq!(next_ready_sheet(&scenes, 12, 6), 14);
+        scenes[5] = Scene::default();
+        assert!(!narration_ready(&scenes[5]));
+        assert_eq!(next_ready_sheet(&scenes, 0, 6), 5);
+        assert_eq!(next_ready_sheet(&scenes, 5, 6), 5);
     }
 }

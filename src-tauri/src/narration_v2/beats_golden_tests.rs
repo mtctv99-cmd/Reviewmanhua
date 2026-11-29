@@ -29,6 +29,7 @@ fn only(options: RenderOptions) -> RenderConfig {
         options,
         budget_chars: None,
         chars_per_sec: 0.0,
+        allow_appearance: false,
     }
 }
 

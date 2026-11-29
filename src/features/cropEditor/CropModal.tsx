@@ -1208,7 +1208,7 @@ export function CropModal({
     const handleWatermarksCleaned = (e: Event) => {
       const detail = (e as CustomEvent<any>).detail;
       if (detail && (!session?.session_id || detail.session_id === session?.session_id || detail.session_id === sessionId)) {
-        setSession((prev) => (prev ? { ...prev, watermarks_cleaned: true } : prev));
+        setSession((prev) => (prev ? { ...prev, watermarks_cleaned: true, watermarks_scanned: true } : prev));
         setCacheBustKey(Date.now());
         setCleanWatermarkBusy(false);
         setWatermarkProgress(null);
@@ -2072,7 +2072,10 @@ export function CropModal({
 
   const runDetectWatermarks = useCallback(async (silent = false, force = false): Promise<void> => {
     if (!session || cleanWatermarkBusyRef.current) return;
-    if ((session.watermark_boxes?.length ?? 0) > 0 && !force) return;
+    const scannedCount = session.watermark_scanned_files?.length ?? 0;
+    const pendingScanCount = Math.max(0, (session.downloaded_files?.length ?? 0) - scannedCount);
+    // Còn file chưa quét thì cho phép chạy tiếp kể cả khi đã có box từ đợt trước.
+    if ((session.watermark_boxes?.length ?? 0) > 0 && !force && pendingScanCount === 0) return;
     const sid = session.session_id;
 
     cleanWatermarkBusyRef.current = true;
@@ -2098,7 +2101,7 @@ export function CropModal({
       setWatermarkProgress(null);
 
       const boxes = resp.data?.boxes ?? [];
-      setSession((prev) => (prev ? { ...prev, watermark_boxes: boxes, watermarks_cleaned: false } : prev));
+      setSession((prev) => (prev ? { ...prev, watermark_boxes: boxes, watermarks_cleaned: false, watermarks_scanned: true } : prev));
       if (!silent) {
         showToast.success(`Phát hiện ${boxes.length} vùng chờ duyệt. Bấm × trên khung để bỏ vùng không muốn xoá.`);
       }
@@ -2180,7 +2183,7 @@ export function CropModal({
       setCleanWatermarkBusy(false);
       setWatermarkProgress(null);
     }
-    setSession((prev) => (prev ? { ...prev, watermark_boxes: [], watermarks_cleaned: true } : prev));
+    setSession((prev) => (prev ? { ...prev, watermark_boxes: [], watermarks_cleaned: true, watermarks_scanned: true } : prev));
     setCacheBustKey(Date.now());
     return pending.length;
   }, [session, boxInExcludedRange]);
@@ -2227,6 +2230,9 @@ export function CropModal({
     if (session.watermarks_cleaned) {
       return;
     }
+    if (session.watermarks_scanned) {
+      return;
+    }
     if (autoCleanStartedForSessionRef.current === sid) {
       return;
     }
@@ -2237,7 +2243,7 @@ export function CropModal({
     autoCleanStartedForSessionRef.current = sid;
     const p = runDetectWatermarks(true);
     cleanWatermarkPromiseRef.current = p;
-  }, [session?.session_id, session?.watermarks_cleaned, session?.watermark_boxes, session?.downloaded_files?.length, step, autoRemoveWatermark, runDetectWatermarks]);
+  }, [session?.session_id, session?.watermarks_cleaned, session?.watermarks_scanned, session?.watermark_boxes, session?.downloaded_files?.length, step, autoRemoveWatermark, runDetectWatermarks]);
 
   async function handleSaveCrop(promptForNewDir = true) {
     if (!session) {
@@ -2993,7 +2999,7 @@ export function CropModal({
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      runDetectWatermarks(false, true);
+                      runDetectWatermarks(false, false);
                     }}
                   >
                     ✓ {pendingWatermarkCount} vùng chờ xoá (Quét lại)

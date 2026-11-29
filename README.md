@@ -36,6 +36,9 @@ Copy-Item <đường-dẫn-ffprobe.exe> src-tauri\bin\ffprobe.exe
 # OCR worker (PyInstaller + ONNX models, ~480 MB) — cần Python
 powershell -ExecutionPolicy Bypass -File tools\build_ocr_worker.ps1
 
+# OpenCode CLI để chạy Narra trong bản dev
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\prepare_opencode.ps1
+
 # Chạy app đầy đủ (Vite + Rust)
 npm run tauri dev
 ```
@@ -49,6 +52,8 @@ npx tsc --noEmit          # typecheck
 npm run build             # build frontend (dist/)
 npm run tauri build       # build + bundle bộ cài (cần bin/ đã chuẩn bị)
 ```
+
+Bước đóng gói tải, xác minh và kèm OpenCode CLI Windows x64. Bản cài chạy Narra với OpenCode đi kèm và chỉ cần Node.js trên máy phát triển.
 
 Trước khi release: cập nhật đồng bộ version ở `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` và `Cargo.lock`; xác nhận `package-lock.json` khớp version; kiểm tra sidecar/model + third-party notices trong bản cài.
 

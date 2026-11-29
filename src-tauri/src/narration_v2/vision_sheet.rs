@@ -7,6 +7,21 @@ use std::path::{Path, PathBuf};
 /// Ghép các ảnh thành lưới `cols` cột, viền đen, nền trắng.
 /// Trả về đường dẫn file JPG trong thư mục temp.
 pub fn build_sheet(paths: &[PathBuf], cols: usize, cell_w: u32, tag: &str) -> Result<PathBuf> {
+    build_grid(paths, cols, cell_w, tag, false)
+}
+
+pub fn build_indexed_sheet(paths: &[PathBuf], tag: &str) -> Result<PathBuf> {
+    anyhow::ensure!(paths.len() <= 12, "Sheet tối đa 12 frame");
+    build_grid(paths, 3, if paths.len() <= 6 { 640 } else { 480 }, tag, true)
+}
+
+fn build_grid(
+    paths: &[PathBuf],
+    cols: usize,
+    cell_w: u32,
+    tag: &str,
+    indexed: bool,
+) -> Result<PathBuf> {
     anyhow::ensure!(!paths.is_empty(), "sheet cần ít nhất 1 ảnh");
     let dir = std::env::temp_dir().join("mk_vision_sheet");
     std::fs::create_dir_all(&dir)?;
@@ -15,30 +30,95 @@ pub fn build_sheet(paths: &[PathBuf], cols: usize, cell_w: u32, tag: &str) -> Re
         // Tránh dùng lại sheet cũ của run trước (tag trùng khi resume).
         let _ = std::fs::remove_file(&out);
     }
-    let rows = paths.len().div_ceil(cols);
+    let rows = if indexed {
+        paths.len().div_ceil(cols).max(2)
+    } else {
+        paths.len().div_ceil(cols)
+    };
     let mut cells = Vec::with_capacity(paths.len());
     for p in paths {
         let img = image::open(p)?;
         let ratio = img.height() as f32 / img.width().max(1) as f32;
         let h = (cell_w as f32 * ratio).round() as u32;
-        cells.push(image::imageops::resize(&img, cell_w, h, FilterType::Lanczos3));
+        cells.push(image::imageops::resize(
+            &img,
+            cell_w,
+            h,
+            FilterType::Lanczos3,
+        ));
     }
     let cell_h = cells.iter().map(|c| c.height()).max().unwrap_or(1);
     let border = 6u32;
+    let header = if indexed { 80 } else { 0 };
+    let row_height = cell_h + header;
     let sheet_w = cols as u32 * cell_w + (cols as u32 + 1) * border;
-    let sheet_h = rows as u32 * cell_h + (rows as u32 + 1) * border;
-    let mut canvas =
-        image::RgbaImage::from_pixel(sheet_w, sheet_h, image::Rgba([255, 255, 255, 255]));
+    let sheet_h = rows as u32 * row_height + (rows as u32 + 1) * border;
+    let mut canvas = image::RgbaImage::from_pixel(
+        sheet_w,
+        sheet_h,
+        image::Rgba(if indexed { [25, 30, 39, 255] } else { [255; 4] }),
+    );
     for (k, cell) in cells.iter().enumerate() {
         let col = k % cols;
         let row = k / cols;
-        let x = (border as usize + col * (cell_w as usize + border as usize)) as i64;
-        let y = (border as usize + row * (cell_h as usize + border as usize)) as i64;
-        image::imageops::overlay(&mut canvas, cell, x, y);
+        let x = (border as usize + col * (cell_w as usize + border as usize)) as u32;
+        let y = (border as usize + row * (row_height as usize + border as usize)) as u32;
+        if indexed {
+            image::imageops::replace(
+                &mut canvas,
+                &image::RgbaImage::from_pixel(
+                    cell_w,
+                    row_height,
+                    image::Rgba([245, 247, 250, 255]),
+                ),
+                i64::from(x),
+                i64::from(y),
+            );
+            draw_index(&mut canvas, x + 24, y + 12, k);
+        }
+        image::imageops::overlay(&mut canvas, cell, i64::from(x), i64::from(y + header));
     }
+    // ponytail: nén vừa phải (quality 75, giữ full width) — chữ phải đủ nét để model
+    // tự đọc. Payload quá giới hạn thì 413 reset đã xử lý ở opencode.rs, đừng nén
+    // mạnh làm mờ chữ cause model đọc sai thoại.
     image::DynamicImage::ImageRgba8(canvas)
         .to_rgb8()
         .save_with_format(&out, image::ImageFormat::Jpeg)?;
     anyhow::ensure!(Path::new(&out).exists(), "không ghi được sheet");
     Ok(out)
+}
+
+fn draw_index(canvas: &mut image::RgbaImage, x: u32, y: u32, slot: usize) {
+    const DIGITS: [[u8; 7]; 10] = [
+        [14, 17, 19, 21, 25, 17, 14],
+        [4, 12, 4, 4, 4, 4, 14],
+        [14, 17, 1, 2, 4, 8, 31],
+        [30, 1, 1, 14, 1, 1, 30],
+        [2, 6, 10, 18, 31, 2, 2],
+        [31, 16, 16, 30, 1, 1, 30],
+        [14, 16, 16, 30, 17, 17, 14],
+        [31, 1, 2, 4, 8, 8, 8],
+        [14, 17, 17, 14, 17, 17, 14],
+        [14, 17, 17, 15, 1, 1, 14],
+    ];
+    const SCALE: u32 = 8;
+    for (offset, digit) in (slot + 1).to_string().bytes().enumerate() {
+        let x = x + offset as u32 * 6 * SCALE;
+        for (row, bits) in DIGITS[usize::from(digit - b'0')].iter().enumerate() {
+            for col in 0..5 {
+                if bits & (1 << (4 - col)) == 0 {
+                    continue;
+                }
+                for dy in 0..SCALE {
+                    for dx in 0..SCALE {
+                        canvas.put_pixel(
+                            x + col * SCALE + dx,
+                            y + row as u32 * SCALE + dy,
+                            image::Rgba([15, 23, 42, 255]),
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

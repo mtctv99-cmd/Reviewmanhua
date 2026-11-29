@@ -8,6 +8,7 @@ use super::ai_call::{encode_image_base64, ChatMessage, ContentPart, MessageConte
 use super::context_pack::ContextPack;
 use super::json_parse::parse_json_object;
 use super::router::{chat_complete_tiered_with_validator, TierTarget};
+use super::speaker_lock;
 use super::types::{
     has_foreign_script, scrub_foreign_script, AnalystOutput, ArcPlan, FrameEvidence, FrameRef,
     OcrItem,
@@ -28,6 +29,7 @@ QUY TẮC PHÂN TÍCH VISION & DỮ KIỆN KHÁCH QUAN:
 - Phân loại đúng: dialogue (thoại bong bóng), inner_thought (suy nghĩ nội tâm), narration (hộp dẫn chuyện), system (bảng thông báo hệ thống, biển hiệu, bảng đếm ngược), sound_effect (SFX âm thanh), hoặc irrelevant (watermark, credit, số trang, logo/quảng cáo nhóm dịch, link web).
 - Mọi chữ quảng cáo/watermark/credit/link web PHẢI gắn type "irrelevant"; nếu xác định được vùng trên ảnh, thêm trường tuỳ chọn bbox_2d [ymin,xmin,ymax,xmax] chuẩn hóa 0..1000 (không chắc thì bỏ trống, tuyệt đối không đoán bừa).
 - Chỉ gán speaker_id khi đuôi bong bóng chỉ rõ người nói hoặc bối cảnh chứng minh chắc chắn; nếu chưa rõ, để unknown_speaker. Không gán lời nhân vật này cho người khác. Chữ trên bảng hiệu/giao diện hệ thống là text loại system, không phải lời nói của nhân vật.
+- confidence là 0..1. Nếu confidence < 0.8: để name rỗng và speaker_id=unknown_speaker (hệ thống sẽ gọi vai chung). Chỉ name khi ≥0.8 và khớp Bible/Story Art.
 6. Mỗi frame đầu vào phải có đúng một kết quả, giữ nguyên thứ tự và frame_index. Không được bỏ frame hoặc gộp frame.
 7. Ví dụ liên tục: F1 quái thú dựng khiên; F2 cùng quái thú vẫn trong khiên, không thấy thay đổi; F3 ảnh gần hơn, khiên có vết nứt nhìn thấy. visual_event lần lượt: "Quái thú dựng khiên phòng thủ"; "Cùng quái thú tiếp tục giữ khiên, chưa thấy thay đổi"; "Khiên của cùng quái thú xuất hiện vết nứt". Không suy ra vết nứt nếu ảnh không có; không gọi F3 là quái thú mới xuất hiện.
 
@@ -89,6 +91,87 @@ pub const ANALYST_POLICY: &str = r#"CHÍNH SÁCH GROUNDING BẮT BUỘC:
 - source_quote và value trong memory_updates phải trích trực tiếp từ visual_event, OCR gốc hoặc translated_vi cùng source_frame. Lời nhân vật tự nhận là lời tự nhận, không được tự nâng thành sự thật khách quan.
 - Nếu frame chỉ có chữ truyện mà không quan sát được hành động: visual_event để rỗng, vẫn trả đầy đủ OCR theo thứ tự; không chép OCR thành một visual_event giả. Một frame như vậy hợp lệ nếu có OCR bắt buộc.
 - Mỗi lần OCR xuất hiện là một phần tử riêng, kể cả hai bong bóng có text giống nhau. Phân loại dialogue, inner_thought, narration, system, sound_effect và irrelevant đúng nguồn."#;
+
+// ───────────── Observer V2 (Call 1 của pipeline 3-call, P0.4) ─────────────
+// KHÔNG thay `ANALYST_SYSTEM_PROMPT`/`system_prompt()` của engine 2-call: đây là
+// prompt riêng cho bước quan sát, giữ thêm dữ kiện thô (hướng nhìn, chuyển động,
+// tiền/hậu cảnh, một phần cơ thể, vị trí + đuôi bubble + thứ tự đọc, confidence)
+// để Story Director ở Call 2 suy luận danh tính/người nói có căn cứ.
+
+pub const OBSERVER_SYSTEM_PROMPT_V2: &str = r#"Bạn là Observer cho truyện tranh: chỉ mô tả điều NHÌN THẤY trong từng frame để bước Story Director phía sau suy luận. Bạn không biết tên nhân vật, không suy đoán cốt truyện, không gán người nói.
+
+NGUYÊN TẮC CHUNG:
+- Mỗi quan sát phải có bằng chứng trong ảnh. Không suy ra tuổi, quan hệ, nghề, động cơ, nguyên nhân hay cảm xúc sâu nếu tranh không vẽ rõ.
+- Mỗi nhân vật, mỗi mục OCR và mỗi frame đều có `confidence` 0..1. Không chắc thì hạ confidence hoặc để rỗng, tuyệt đối không điền cho đủ.
+- Không dùng từ bố cục máy ảnh ("cận cảnh", "góc máy", "khung hình") thay cho sự kiện; chỉ `layout` được mô tả bố cục.
+- Mỗi frame đầu vào có ĐÚNG một mục, đủ frame, đúng `frame_index`, đúng thứ tự.
+- Không dùng nhãn kỹ thuật (char_1, entity_2, unknown_speaker) ở bất kỳ trường nào; `ref_id` chỉ là "v1", "v2"…
+
+NHÂN VẬT (characters[]):
+- `ref_id`: nhãn cục bộ trong batch. Cùng một người phải dùng LẠI đúng ref_id; người khác thì ref_id khác. ref_id không phải tên.
+- `appearance`: tóc, mặt, vóc dáng, dấu đặc biệt nhìn thấy.
+- `outfit`: áo/quần/phụ kiện/trang bị nhìn thấy.
+- `expression`: biểu cảm khuôn mặt khi rõ.
+- `action`: hành động/trạng thái cơ thể đang diễn ra trong frame này.
+- `gaze`: hướng nhìn — "nhìn sang trái/phải/lên/xuống", "nhìn về <ref_id>", "nhìn ra ngoài khung", "nhắm mắt". Không suy ra đang nghĩ gì.
+- `motion`: hướng/diễn tiến chuyển động nhìn thấy được ("bước sang trái", "lùi lại", "quay lưng", "đang ngã"). Chỉ ghi điều đang diễn ra, không suy ra đích đến hay kết quả.
+- `interaction_target`: ref_id hoặc vật thể mà nhân vật đang tác động/bị tác động; rỗng nếu không có.
+- `position`: trái/giữa/phải + trên/dưới trong khung.
+- `depth`: "foreground" | "mid" | "background" (tiền cảnh / giữa / hậu cảnh).
+- `partial`: true khi chỉ thấy một phần cơ thể (bàn tay, vai, nửa mặt, bóng lưng). Ghi rõ phần thấy trong `appearance`; nếu không chắc cùng một người với ref đã có thì cấp ref_id mới thay vì gộp.
+- Không gán tên/tuổi/giới khi ảnh không cho căn cứ; không bịa nhân vật không có trong khung.
+
+CHỮ TRONG ẢNH (ocr[]):
+- Danh sách OCR đã trích sẵn được cấp cho từng frame. Chép NGUYÊN VĂN `text` và `translated_vi`, đúng thứ tự và đúng số lần: mỗi lần xuất hiện là một mục riêng, kể cả hai bong bóng trùng chữ. Không sửa, không dịch lại, không gộp, không bỏ, không thêm dòng, không đổi thứ tự.
+- `ocr_id`: "F<frame_index>:<index>" đúng index được cấp (ví dụ F12:0).
+- `kind`: phân loại chuẩn dùng khi render: dialogue | inner_thought | narration | system | sound_effect | irrelevant.
+- `text_class`: loại quan sát thô: dialogue | inner_thought | caption | location | sfx | system | irrelevant. Quy đổi: dialogue→dialogue, inner_thought→inner_thought, caption→narration, location→narration, sfx→sound_effect, system→system, irrelevant→irrelevant.
+- `bubble_tail_to`: CHỈ điền ref_id khi đuôi bong bóng chỉ rõ người nói; đuôi không rõ thì để rỗng. Không suy người nói từ vị trí bong bóng hay từ việc ai đang hành động.
+- `bubble_position`: trái/phải/giữa + trên/dưới của bong bóng/hộp chữ.
+- `read_order`: số thứ tự đọc thực tế trong frame (1,2,3…) theo quy tắc truyện tranh: trên→dưới, trái→phải, bong bóng trước hộp dẫn sau. `read_order` KHÔNG được làm đổi thứ tự mục OCR gốc.
+- `confidence`: 0..1 cho việc đọc chữ, phân loại và xác định đuôi bong bóng.
+- Chữ trên biển hiệu/giao diện/thông báo là system, không phải lời thoại. Watermark/credit/link là irrelevant.
+
+FRAME:
+- `location_cue`: địa điểm nhìn thấy (trong nhà/ngoài trời/…), không suy địa danh không có trong tranh hay OCR.
+- `time_cue`: dấu hiệu thời gian nhìn thấy (đêm, mưa, ánh hoàng hôn) hoặc rỗng.
+- `layout`: bố cục (toàn cảnh, cận mặt, nhiều khung nhỏ…) — chỉ để tham khảo, không dùng làm hành động.
+- `scene_cue`: "" | "scene_break" | "time_skip" | "flashback"; chỉ khi có bằng chứng thay cảnh/thời gian trôi qua/hồi tưởng.
+- `flashback`: true khi có khung mờ/sepia/viền nhớ lại/khung lồng rõ ràng.
+- `effect_only`: true khi frame chỉ có hiệu ứng, ánh sáng, chữ hoặc phản ứng môi trường, không có nhân vật đang hành động; khi đó `characters` có thể rỗng.
+- `confidence`: độ chắc của toàn bộ quan sát frame.
+
+ĐẦU RA: JSON thuần, đủ một mục cho mỗi frame, không văn bản ngoài:
+{"frames":[{"frame_index":0,"characters":[{"ref_id":"v1","appearance":"","outfit":"","expression":"","action":"","gaze":"","motion":"","interaction_target":"","position":"","depth":"","partial":false,"confidence":0.0}],"ocr":[{"ocr_id":"F0:0","index":0,"text":"","translated_vi":"","kind":"dialogue","text_class":"dialogue","bubble_tail_to":"","bubble_position":"","read_order":1,"confidence":0.0}],"location_cue":"","time_cue":"","layout":"","scene_cue":"","flashback":false,"effect_only":false,"confidence":0.0}]}"#;
+
+pub const OBSERVER_POLICY_V2: &str = r#"CHÍNH SÁCH QUAN SÁT BẮT BUỘC:
+- Observer KHÔNG gán danh tính, tên hay người nói. Chỉ có ref_id và đuôi bong bóng; danh tính do Story Director giải bằng danh bạ.
+- Thiếu bằng chứng thì để rỗng hoặc confidence thấp; cấm bịa hành động để mỗi frame có sự kiện khác nhau.
+- Frame không thấy thay đổi: ghi trạng thái giữ nguyên, không tạo hành động mới.
+- OCR bất biến: đúng số dòng, đúng thứ tự, đúng số lần; không dùng nội dung OCR thay cho visual_event.
+- Hai bong bóng cùng chữ vẫn là hai mục riêng; không gộp thành một.
+- Chữ không đọc được/không chắc thì ghi phần đọc được, không đoán chữ bị khuất."#;
+
+/// Ghép prompt Observer V2 (quan sát + chính sách). Tách khỏi `system_prompt()`
+/// để engine 2-call giữ nguyên hành vi.
+pub fn observer_system_prompt_v2() -> String {
+    format!("{OBSERVER_SYSTEM_PROMPT_V2}\n\n{OBSERVER_POLICY_V2}")
+}
+
+/// Bảng quy đổi `text_class` (quan sát thô) -> `kind` chuẩn của `OcrItem`.
+/// `kind` đã lưu trong evidence LUÔN thắng khi render; hàm này chỉ để bước parse
+/// của Observer (`observer.rs`) và guard dùng chung một bảng, tránh lệch nghĩa.
+pub fn canonical_kind_for_text_class(text_class: &str) -> &'static str {
+    match text_class.trim().to_lowercase().as_str() {
+        "dialogue" | "speech" => "dialogue",
+        "inner_thought" | "thought" => "inner_thought",
+        "caption" | "location" | "narration" => "narration",
+        "sfx" | "sound_effect" => "sound_effect",
+        "system" | "sign" | "ui" => "system",
+        "irrelevant" => "irrelevant",
+        _ => "",
+    }
+}
 
 /// Call gộp: Analyst vừa đọc ảnh/OCR vừa viết lời kể trong cùng JSON.
 pub const SINGLE_CALL_NARRATION_RULES: &str = r#"=== VIẾT LỜI KỂ TRUYỆN TRANH (tts_script BẮT BUỘC TRONG MỖI FRAME) ===
@@ -436,7 +519,7 @@ impl SceneAnalyst {
             user_text.push_str(&format!("\n=== LORE BỔ SUNG ===\n{}\n", super::context_pack::cap_text_smart(&lore, 1500)));
         }
 
-        user_text.push_str(&format!("\n=== CHARACTER BIBLE (BỘ TRUYỆN NÀY) ===\n{}\n", pack.render_bible_smart(8000)));
+        user_text.push_str(&format!("\n=== CHARACTER BIBLE (BỘ TRUYỆN NÀY) ===\n{}\n", pack.render_bible_smart(16000)));
 
         user_text.push_str(&format!("\n=== STORY ART ĐANG HOẠT ĐỘNG ===\n{}\n", pack.live_memory));
         user_text.push_str("\nCập nhật bộ nhớ trong JSON memory_updates: [{kind: fact|relation|glossary|goal|thread|state, key, value, source_frame, source_quote, confidence}]. source_quote phải chép từ OCR/visual_event của frame đang đọc. Không coi suy diễn là fact. Nhân vật dùng ID bền vững trong Story Art; người chưa biết tên giữ ID, không đoán tên. Chỉ đề xuất điều mới có bằng chứng; không cần lặp mọi dữ kiện.\n");
@@ -576,6 +659,35 @@ OCR ĐÃ TRÍCH SẴN là bắt buộc: với mỗi frame, chép nguyên văn c�
             .and_then(|v| v.as_array())
             .unwrap_or(&empty_arr);
 
+        // Ngưỡng nhận diện: <80% thì KHÔNG gọi tên (coi như chưa rõ), chỉ giữ
+        // ngoại hình để mô tả lần đầu.
+        fn enforce_identity_confidence(mut frames: Vec<FrameEvidence>) -> Vec<FrameEvidence> {
+            for f in frames.iter_mut() {
+                let mut confident: Vec<String> = Vec::new();
+                for c in f.characters.iter_mut() {
+                    if !c.name.trim().is_empty() && c.confidence >= 0.80 {
+                        confident.push(c.name.trim().to_string());
+                    } else {
+                        c.name.clear();
+                    }
+                }
+                for o in f.ocr_typed.iter_mut() {
+                    let sid = o.speaker_id.trim().to_string();
+                    if sid.is_empty()
+                        || speaker_lock::is_unknown(&sid)
+                        || speaker_lock::looks_like_raw_id(&sid)
+                        || sid == "unknown_speaker"
+                    {
+                        continue;
+                    }
+                    if !confident.iter().any(|n| n == &sid) {
+                        o.speaker_id = "unknown_speaker".to_string();
+                    }
+                }
+            }
+            frames
+        }
+
         let parsed: Vec<FrameEvidence> = frames
             .iter()
             .map(|f_ref| {
@@ -668,7 +780,7 @@ OCR ĐÃ TRÍCH SẴN là bắt buộc: với mỗi frame, chép nguyên văn c�
                     .collect()
             })
             .unwrap_or_default();
-        AnalystOutput { frames: parsed, arc, memory_proposals, scene_brief, scene_cast, scripts, source_tier: String::new() }
+        AnalystOutput { frames: enforce_identity_confidence(parsed), arc, memory_proposals, scene_brief, scene_cast, scripts, source_tier: String::new() }
     }
 }
 
@@ -1195,6 +1307,61 @@ mod tests {
         assert!(ANALYST_SYSTEM_PROMPT.contains("THỨ TỰ ƯU TIÊN"));
         assert!(ANALYST_SYSTEM_PROMPT.contains("không tự tạo tên Hán Việt"));
         assert!(ANALYST_SYSTEM_PROMPT.contains("Trường text giữ nguyên"));
+    }
+
+    #[test]
+    fn observer_prompt_v2_covers_p04_observation_fields() {
+        let prompt = observer_system_prompt_v2();
+        for token in [
+            "bubble_tail_to",
+            "read_order",
+            "text_class",
+            "partial",
+            "gaze",
+            "motion",
+            "interaction_target",
+            "depth",
+            "outfit",
+            "scene_cue",
+            "flashback",
+            "effect_only",
+            "confidence",
+        ] {
+            assert!(prompt.contains(token), "prompt Observer V2 thiếu `{token}`");
+        }
+        // Không gán danh tính ở Call 1.
+        assert!(prompt.contains("KHÔNG gán danh tính"), "{prompt}");
+        assert!(prompt.contains("không gán người nói"), "{prompt}");
+        // OCR bất biến: đúng thứ tự/số lần, và ocr_id đúng dạng Fx:y.
+        assert!(prompt.contains("không đổi thứ tự"), "{prompt}");
+        assert!(prompt.contains("đúng số lần"), "{prompt}");
+        assert!(prompt.contains("F12:0"), "{prompt}");
+        // Có đủ frame + phân loại chữ + frame chỉ có hiệu ứng.
+        assert!(prompt.contains("scene_break"), "{prompt}");
+        assert!(prompt.contains("time_skip"), "{prompt}");
+        assert!(prompt.contains("caption→narration"), "{prompt}");
+    }
+
+    #[test]
+    fn observer_prompt_v2_leaves_production_prompt_untouched() {
+        // Engine 2-call vẫn dùng system_prompt(); prompt Observer V2 là đường riêng.
+        assert!(!system_prompt().contains("bubble_tail_to"));
+        assert!(!system_prompt().contains("effect_only"));
+        assert!(system_prompt().starts_with("=== VIẾT LỜI KỂ"));
+    }
+
+    #[test]
+    fn canonical_kind_maps_observer_text_classes() {
+        assert_eq!(canonical_kind_for_text_class("dialogue"), "dialogue");
+        assert_eq!(canonical_kind_for_text_class("inner_thought"), "inner_thought");
+        assert_eq!(canonical_kind_for_text_class("caption"), "narration");
+        assert_eq!(canonical_kind_for_text_class("location"), "narration");
+        assert_eq!(canonical_kind_for_text_class("sfx"), "sound_effect");
+        assert_eq!(canonical_kind_for_text_class("SFX"), "sound_effect");
+        assert_eq!(canonical_kind_for_text_class("system"), "system");
+        assert_eq!(canonical_kind_for_text_class("irrelevant"), "irrelevant");
+        assert_eq!(canonical_kind_for_text_class("weird"), "");
+        assert_eq!(canonical_kind_for_text_class("  "), "");
     }
 
     #[test]

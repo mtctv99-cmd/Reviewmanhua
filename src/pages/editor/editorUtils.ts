@@ -97,6 +97,7 @@ export const EMPTY_AI_SETTINGS: AISettings = {
     review_policy: "conditional",
     beats_batch_size: 3,
     vision_sheet: true,
+    opencode_sheet_size: 6,
     chars_per_sec: 0,
     render_options: {
       clean_prose: true,
@@ -199,18 +200,7 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     const num = typeof raw === "number" ? raw : Number(raw);
     return Number.isFinite(num) ? Math.min(max, Math.max(min, Math.round(num))) : fallback;
   };
-  // Tier dùng chung: Vision/Writer/Reviewer/Recap chạy cùng một danh sách.
-  const sharedTiers = (): NarrationTierV2[] => {
-    const sites = ["analyst", "writer", "qc", "recap"] as const;
-    for (const site of sites) {
-      const tiersRaw = value?.[site]?.tiers;
-      if (Array.isArray(tiersRaw) && tiersRaw.length > 0) {
-        return tiersRaw.map(normalizeTier);
-      }
-    }
-    return base.analyst.tiers.map(normalizeTier);
-  };
-  const shared = sharedTiers();
+  const narraTiers = (value?.analyst?.tiers ?? base.analyst.tiers).map(normalizeTier);
   const renderOptions = value?.render_options;
   const boolOption = (key: keyof typeof base.render_options) =>
     typeof renderOptions?.[key] === "boolean"
@@ -224,13 +214,14 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     batch_size: clampNum(value?.batch_size, 1, 8, base.batch_size),
     analyst_timeout_secs: clampNum(value?.analyst_timeout_secs, 30, 600, base.analyst_timeout_secs),
     max_script_chars: clampNum(value?.max_script_chars, 80, 400, base.max_script_chars),
-    analyst: { tiers: shared },
-    writer: { tiers: [] },
-    qc: { tiers: [] },
-    recap: { tiers: [] },
+    analyst: { tiers: narraTiers },
+    writer: { tiers: (value?.writer?.tiers ?? []).map(normalizeTier) },
+    qc: { tiers: (value?.qc?.tiers ?? []).map(normalizeTier) },
+    recap: { tiers: (value?.recap?.tiers ?? []).map(normalizeTier) },
     review_policy: reviewPolicy,
     beats_batch_size: clampNum(value?.beats_batch_size, 1, 8, base.beats_batch_size),
     vision_sheet: value?.vision_sheet === false ? false : true,
+    opencode_sheet_size: value?.opencode_sheet_size ?? 6,
     chars_per_sec: Math.max(0, Number(value?.chars_per_sec) || 0),
     render_options: {
       clean_prose: boolOption("clean_prose"),
@@ -398,6 +389,16 @@ export function normalizeNarrationEngineV3(
 
 
 
+export function isFrameNarrationReady(frame: Frame): boolean {
+  const pipeline = frame.pipeline_state;
+  const narration = pipeline?.narration;
+  return Boolean((frame.text ?? "").trim()) || (
+    !pipeline?.needs_review &&
+    narration?.prompt_version === "opencode-bubbles-v1" &&
+    narration.text === ""
+  );
+}
+
 export function findContinueReviewStartIndex(frames: Frame[]): number | null {
   for (let i = 0; i < frames.length; i += 1) {
     const frame = frames[i];
@@ -405,8 +406,7 @@ export function findContinueReviewStartIndex(frames: Frame[]): number | null {
     if (!hasImage) {
       continue;
     }
-    const text = (frame.text ?? "").trim();
-    if (text) {
+    if (isFrameNarrationReady(frame)) {
       continue;
     }
     return i;

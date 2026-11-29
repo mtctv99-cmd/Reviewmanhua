@@ -192,8 +192,10 @@ impl WatermarkService {
         }
         let recognized: Vec<OcrImageResult> = serde_json::from_slice(&output.stdout)?;
         for image_result in &recognized {
+            // Một ảnh lỗi decode (file hỏng, định dạng lạ) không được phép làm hỏng
+            // cả lô quét 15-20k ảnh — coi như ảnh đó không có chữ và đi tiếp.
             if let Some(error) = &image_result.error {
-                anyhow::bail!("OCR lỗi trên ảnh {:?}: {error}", image_result.path);
+                log::warn!("OCR lỗi trên ảnh {:?}: {error} (bỏ qua ảnh này)", image_result.path);
             }
         }
         if recognized.len() != paths.len() {
@@ -660,6 +662,10 @@ impl WatermarkService {
             is_fuzzy_credit: bool,
             /// Banner tran: dai nen hai ben hop chu la mau phang khong ket cau.
             bare_banner: bool,
+            /// Dòng quảng cáo rộng giữa trang (banner nhóm dịch dán đè lên tranh):
+            /// OCR thường chỉ đọc được dòng to nhất, các dòng brand/anti-reup nhỏ
+            /// bên dưới có thể mất. Vẫn phải xoá cả dải banner quanh dòng này.
+            wide_mid_ad: bool,
             /// Text hệ thống/nhiệm vụ của truyện: tuyệt đối không xoá.
             is_system_text: bool,
         }
@@ -723,9 +729,20 @@ impl WatermarkService {
                     || Self::is_explicit_url_or_brand(&text));
             let is_ad = !is_system_text && (is_strong || Self::is_clear_ad_or_credit_text(&text));
             let bare_banner = Self::side_band_featureless(image, raw_x0, raw_y0, raw_x1, raw_y1);
+            // Banner nhóm dịch dán giữa trang truyện (không phải mép trên/dưới) thường
+            // chỉ đọc được dòng tiêu đề to nhất; các dòng URL/anti-reup nhỏ bên dưới
+            // có thể mất khỏi OCR. Nhận diện dòng quảng cáo RỘNG giữa trang để không
+            // bị guard "chỉ xử lý ở mép" loại bỏ oan.
+            let line_h = raw_y1.saturating_sub(raw_y0);
+            let wide_mid_ad = is_ad
+                && !is_strong
+                && (raw_x1 - raw_x0) >= (width * 35 / 100)
+                && line_h <= 90
+                && raw_y0 > (height * 12 / 100)
+                && raw_y1 < (height * 88 / 100);
             if std::env::var("MK_WATERMARK_DEBUG").is_ok() {
                 eprintln!(
-                    "[wm-debug] line ({raw_x0},{raw_y0})-({raw_x1},{raw_y1}) bare={bare_banner} strong={is_strong} ad={is_ad} system={is_system_text} chrome={is_chrome} text={text:?}"
+                    "[wm-debug] line ({raw_x0},{raw_y0})-({raw_x1},{raw_y1}) bare={bare_banner} strong={is_strong} ad={is_ad} wide_mid={wide_mid_ad} system={is_system_text} chrome={is_chrome} text={text:?}"
                 );
             }
             candidates.push(LineCandidate {
@@ -737,6 +754,7 @@ impl WatermarkService {
                 is_ad,
                 is_fuzzy_credit,
                 bare_banner,
+                wide_mid_ad,
                 is_system_text,
             });
         }
@@ -761,7 +779,10 @@ impl WatermarkService {
         let n = candidates.len();
         let mut in_ad_block = vec![false; n];
         for i in 0..n {
-            if candidates[i].is_strong || (candidates[i].is_ad && candidates[i].bare_banner) {
+            if candidates[i].is_strong
+                || (candidates[i].is_ad && candidates[i].bare_banner)
+                || candidates[i].wide_mid_ad
+            {
                 in_ad_block[i] = true;
             }
         }
@@ -855,6 +876,50 @@ impl WatermarkService {
                 x1 = (x1 + icon_pad / 5).min(width);
             }
 
+            if c.wide_mid_ad && block_size[i] < 2 {
+                // OCR chỉ đọc được dòng tiêu đề của banner dán giữa trang (các dòng
+                // brand/anti-reup nhỏ bên dưới bị mất): mở rộng dải dọc để phủ trọn
+                // cụm banner. Dừng ngay khi gặp vùng trắng đặc (bóng thoại) để
+                // không xoá oan lời thoại nằm sát banner.
+                let extra_down = (line_h * 12 / 5).min(height / 8).max(line_h);
+                let extra_up = (line_h * 6 / 5).min(height / 12);
+                let mut limit = (y1 + extra_down).min(height);
+                let mut y = y1;
+                let mut white_run = 0u32;
+                while y < limit {
+                    if Self::row_is_bubble_like(image, x0, x1, y) {
+                        white_run += 1;
+                        if white_run >= 3 {
+                            limit = y.saturating_sub(white_run);
+                            break;
+                        }
+                    } else {
+                        white_run = 0;
+                    }
+                    y += 1;
+                }
+                y1 = limit;
+                let mut top_limit = y0.saturating_sub(extra_up);
+                let mut y = y0;
+                let mut white_run = 0u32;
+                while y > top_limit {
+                    y -= 1;
+                    if Self::row_is_bubble_like(image, x0, x1, y) {
+                        white_run += 1;
+                        if white_run >= 3 {
+                            top_limit = (y + white_run).min(y0);
+                            break;
+                        }
+                    } else {
+                        white_run = 0;
+                    }
+                }
+                y0 = top_limit;
+                let grow_x = (line_h / 2).max(6);
+                x0 = x0.saturating_sub(grow_x);
+                x1 = (x1 + grow_x).min(width);
+            }
+
             // OCR hay chỉ đọc nửa dòng banner (nửa trái nhiều chữ hoa bị bỏ). Dò viền
             // chữ trắng/đỏ trong đúng dải y của dòng để phủ hết câu, không lan ra tranh.
             // Chỉ nới khi OCR chỉ đọc được một phần dòng (box hẹp hơn 45% trang);
@@ -880,6 +945,34 @@ impl WatermarkService {
             eprintln!("[wm-merged] {merged:?} size={}x{}", width, height);
         }
         merged
+    }
+
+    /// Dòng ảnh gần như trắng đặc CÓ chữ đen (bóng thoại) — dùng để chặn nới box
+    /// banner lan vào thoại nằm sát bên dưới. Nền trắng trơn không có mực đen
+    /// (banner in trên trang trắng) không bị coi là bóng thoại.
+    fn row_is_bubble_like(image: &DynamicImage, x0: u32, x1: u32, y: u32) -> bool {
+        if x1 <= x0 {
+            return false;
+        }
+        let step = ((x1 - x0) / 60).max(1);
+        let mut white = 0u32;
+        let mut dark = 0u32;
+        let mut total = 0u32;
+        let mut x = x0;
+        while x < x1 {
+            let p = image.get_pixel(x, y);
+            let mx = p[0].max(p[1]).max(p[2]);
+            let mn = p[0].min(p[1]).min(p[2]);
+            if mx >= 225 && mx - mn <= 28 {
+                white += 1;
+            }
+            if mx <= 90 {
+                dark += 1;
+            }
+            total += 1;
+            x += step;
+        }
+        total > 0 && white * 4 >= total * 3 && dark * 100 >= total
     }
 
     /// Gộp box các dòng kề nhau (cùng banner) thành một box bao trùm.
@@ -2305,8 +2398,9 @@ impl WatermarkService {
         let mut done_files = 0usize;
         let chunk_size = (total_files / 4).clamp(4, 16);
         let chunks: Vec<&[(PathBuf, Vec<[u32; 4]>)]> = results.chunks(chunk_size).collect();
-        // Chạy tuần tự 1 chunk mỗi lần với worker ưu tiên thấp để không nghẽn CPU
-        for group in chunks.chunks(1) {
+        // 2 worker song song: thư mục 15-20k ảnh quét một mình mất nhiều giờ.
+        // Mỗi worker vẫn xử lý ảnh tuần tự nên không tăng RAM quá mức.
+        for group in chunks.chunks(2) {
             let handles: Vec<_> = group
                 .iter()
                 .map(|chunk| {
@@ -2386,7 +2480,9 @@ impl WatermarkService {
 
         let total = files.len();
         let all_paths: Vec<PathBuf> = files.iter().map(|f| PathBuf::from(&f.path)).collect();
-        let ocr_chunk_size = (total / 4).clamp(4, 16);
+        // Gộp 32 ảnh/lần gọi worker: giảm ~4 lần số lần khởi động Python sidecar
+        // (mỗi lần mất vài giây) trên thư mục hàng chục nghìn ảnh.
+        let ocr_chunk_size = (total / 4).clamp(8, 32);
         let chunks: Vec<Vec<PathBuf>> = all_paths
             .chunks(ocr_chunk_size)
             .map(|c| c.to_vec())
@@ -4248,5 +4344,56 @@ mod safety_tests {
             files.len(),
             cleaned
         );
+    }
+
+    /// Nền tranh nhám (không phải banner trần, không phải bóng thoại trắng).
+    fn textured_page(width: u32, height: u32) -> DynamicImage {
+        let mut image = DynamicImage::new_rgb8(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                let v = if (x / 7 + y / 13) % 2 == 0 { 110u8 } else { 190u8 };
+                image.put_pixel(x, y, Rgba([v, v / 2 + 40, v + 15, 255]));
+            }
+        }
+        image
+    }
+
+    #[test]
+    fn wide_mid_page_credit_line_alone_is_still_removed() {
+        // Banner "BỨC CHÁP MỚI SỚM NHẤT ... NHÓM DỊCH" dán giữa trang tranh:
+        // OCR chỉ đọc được dòng tiêu đề, mất dòng brand/anti-reup bên dưới.
+        let image = textured_page(900, 2456);
+        let words = vec![ocr_word(
+            "BỨC CHÁP MỚI SỚM NHẤT TẠI WEB CỦA NHÓM DỊCH",
+            180.0,
+            1000.0,
+            810.0,
+            1044.0,
+        )];
+        let boxes = WatermarkService::ad_text_line_boxes(&image, words);
+        assert!(!boxes.is_empty(), "banner giữa trang phải được phát hiện");
+        let b = boxes[0];
+        let y_min = b[0] * 2456 / 1000;
+        let y_max = b[2] * 2456 / 1000;
+        assert!(y_min < 1000, "box phải phủ mép trên dòng: {b:?}");
+        assert!(
+            y_max > 1110,
+            "box phải nới xuống đủ phủ 2 dòng brand/anti-reup bên dưới: {b:?}"
+        );
+    }
+
+    #[test]
+    fn narrow_mid_page_credit_line_is_not_removed() {
+        // Cùng từ khóa nhưng bề ngang hẹp (<35% trang) → giữ guard chống xoá oan chữ trong tranh.
+        let image = textured_page(900, 2456);
+        let words = vec![ocr_word(
+            "NHÓM DỊCH",
+            300.0,
+            1000.0,
+            560.0,
+            1044.0,
+        )];
+        let boxes = WatermarkService::ad_text_line_boxes(&image, words);
+        assert!(boxes.is_empty(), "dòng hẹp giữa trang không được xoá: {boxes:?}");
     }
 }

@@ -17,7 +17,7 @@ pub struct GeneratedScene {
 }
 
 /// Client sinh kịch bản standalone (generate_script).
-/// Batch narration dùng `narration_v2::TwoCallNarrationEngine`.
+/// Narra của app chạy qua OpenCode.
 pub struct AiClientService {
     client: Client,
 }

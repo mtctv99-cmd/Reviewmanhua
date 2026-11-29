@@ -70,32 +70,28 @@ const WATERMARK_MARKER: &str = ".watermarks_cleaned";
 fn watermark_manifest(files: &[DownloadCropFile]) -> Option<String> {
     use sha2::{Digest, Sha256};
 
+    // Chỉ dùng đường dẫn + kích thước file. KHÔNG dùng mtime: Google Drive/OneDrive
+    // đồng bộ có thể đổi mtime sau khi ghi, làm cache "đã xoá watermark" bị vô hiệu
+    // oan và app quét lại toàn bộ thư mục (15-20k ảnh) mỗi lần mở.
     let mut entries = files
         .iter()
         .map(|file| {
             let path = std::path::Path::new(&file.path);
             let metadata = std::fs::metadata(path).ok()?;
-            let modified = metadata
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?
-                .as_nanos();
-            Some((file.path.clone(), metadata.len(), modified))
+            Some((file.path.clone(), metadata.len()))
         })
         .collect::<Option<Vec<_>>>()?;
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut digest = Sha256::new();
-    for (path, size, modified) in entries {
+    for (path, size) in entries {
         digest.update(path.as_bytes());
         digest.update([0]);
         digest.update(size.to_le_bytes());
-        digest.update(modified.to_le_bytes());
     }
-    // v3: đổi thuật toán xoá watermark (badge YouTube, trang QC Facebook). Marker
-    // v2 do bản cũ ghi phải hết hiệu lực để sau khi cập nhật app quét lại bộ ảnh.
-    Some(format!("v3:{}:{:x}", files.len(), digest.finalize()))
+    // v4: bỏ mtime khỏi fingerprint (chống Drive sync đổi mtime) + đổi thuật toán xoá
+    // watermark (banner giữa trang chỉ đọc được dòng tiêu đề).
+    Some(format!("v4:{}:{:x}", files.len(), digest.finalize()))
 }
 
 fn watermark_manifest_is_cached(directory: &std::path::Path, files: &[DownloadCropFile]) -> bool {
@@ -117,7 +113,24 @@ fn write_watermark_manifest(
             "Không thể lập fingerprint cho toàn bộ ảnh",
         )
     })?;
-    std::fs::write(directory.join(WATERMARK_MARKER), manifest)
+    let marker = directory.join(WATERMARK_MARKER);
+    let tmp = directory.join(format!("{WATERMARK_MARKER}.tmp"));
+    let mut last_err = None;
+    for attempt in 0..3 {
+        let result = std::fs::write(&tmp, &manifest)
+            .and_then(|_| std::fs::rename(&tmp, &marker));
+        match result {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                let _ = std::fs::remove_file(&tmp);
+                std::thread::sleep(std::time::Duration::from_millis(150 * (attempt + 1)));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::Other, "Ghi watermark manifest thất bại")
+    }))
 }
 
 fn extract_request_token(req: &Request) -> Option<String> {
@@ -2485,6 +2498,11 @@ async fn detect_watermarks_workflow_crop(
         .and_then(|b| b.get("ai_verify"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let force = body
+        .as_ref()
+        .and_then(|b| b.get("force"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let session = state.image_service.get_or_create_session(&id, None).await;
     let files = session.downloaded_files.clone();
     if files.is_empty() {
@@ -2492,56 +2510,158 @@ async fn detect_watermarks_workflow_crop(
             "Phiên chưa có file ảnh nào để quét watermark.",
         ));
     }
-    let ai = build_ai_verify_config(&state, ai_verify);
+
+    // Quét tiếp: bỏ qua các file đã OCR xong ở lần trước. Thư mục 15-20k ảnh chạy
+    // nhiều giờ, nên tiến độ phải được lưu từng đợt — đóng app giữa chừng không
+    // được phép quét lại từ đầu.
+    let scanned_set: std::collections::HashSet<String> =
+        session.watermark_scanned_files.iter().cloned().collect();
+    let mut pending: Vec<crate::image_workflow::DownloadCropFile> = if force {
+        files.clone()
+    } else {
+        files
+            .iter()
+            .filter(|f| !scanned_set.contains(&f.path))
+            .cloned()
+            .collect()
+    };
+    let mut marks: Vec<crate::image_workflow::WatermarkBoxMark> = if force {
+        Vec::new()
+    } else {
+        session.watermark_boxes.clone()
+    };
+    let mut scanned_files: Vec<String> = if force {
+        Vec::new()
+    } else {
+        session.watermark_scanned_files.clone()
+    };
+    // Phiên cũ (trước khi có danh sách quét dở): box chỉ được lưu khi quét XONG toàn bộ,
+    // nên có box mà chưa có danh sách = đã quét đủ. Không quét lại 15-20k ảnh.
+    if !force && scanned_files.is_empty() && !session.watermark_boxes.is_empty() {
+        scanned_files = files.iter().map(|f| f.path.clone()).collect();
+        pending.clear();
+    }
+
+    if pending.is_empty() {
+        let marks_out = marks.clone();
+        let _ = state
+            .image_service
+            .update_session(&id, |s| {
+                s.watermarks_scanned = true;
+            })
+            .await;
+        return Json(ApiResponse::success(serde_json::json!({
+            "session_id": id,
+            "boxes": marks_out,
+            "count": marks_out.len(),
+            "is_cached": true,
+        })));
+    }
+
     println!(
-        "[MK STUDIO WATERMARK] 🔍 Quét vùng logo/text (không xoá) trên {} file, session '{}'",
+        "[MK STUDIO WATERMARK] 🔍 Quét vùng logo/text (không xoá) trên {} file (còn {} chưa quét), session '{}'",
         files.len(),
+        pending.len(),
         id
     );
-    match crate::watermark_service::WatermarkService::new()
-        .detect_ad_boxes(&files, Some(&state.event_hub), ai.as_ref())
-        .await
-    {
-        Ok(results) => {
-            let marks: Vec<crate::image_workflow::WatermarkBoxMark> = results
-                .iter()
-                .flat_map(|(path, items)| {
+
+    let ai = build_ai_verify_config(&state, ai_verify);
+    let service = crate::watermark_service::WatermarkService::new();
+    let total = files.len();
+    let mut done = total - pending.len();
+
+    // Mỗi đợt 200 ảnh: lưu kết quả ngay để gián đoạn (đóng app/hết pin) vẫn giữ
+    // tiến độ, đồng thời không ghi session quá thường xuyên.
+    const DETECT_BATCH: usize = 200;
+    let mut start = 0usize;
+    while start < pending.len() {
+        let end = (start + DETECT_BATCH).min(pending.len());
+        let chunk: Vec<_> = pending[start..end].to_vec();
+        match service.detect_ad_boxes(&chunk, None, ai.as_ref()).await {
+            Ok(results) => {
+                for (path, items) in &results {
                     let file = path.to_string_lossy().into_owned();
-                    items
-                        .iter()
-                        .map(move |item| crate::image_workflow::WatermarkBoxMark {
+                    for item in items {
+                        marks.push(crate::image_workflow::WatermarkBoxMark {
                             file: file.clone(),
                             box_2d: item.box_2d,
                             mask_boxes: item.masks.clone(),
                             polygon: item.polygon.clone(),
                             skipped: false,
-                        })
-                })
-                .collect();
-            let count = marks.len();
-            let for_state = marks.clone();
-            let _ = state
-                .image_service
-                .update_session(&id, move |s| {
-                    s.watermark_boxes = for_state;
-                    s.watermarks_cleaned = false;
-                })
-                .await;
-            println!("[MK STUDIO WATERMARK] 🔍 Phát hiện {count} vùng chờ duyệt.");
-            Json(ApiResponse::success(serde_json::json!({
-                "session_id": id,
-                "boxes": marks,
-                "count": count,
-            })))
-        }
-        Err(e) => {
-            log::warn!("[Watermark] Lỗi quét vùng logo: {}", e);
-            Json(ApiResponse::error(&format!(
-                "Quét vùng logo thất bại: {}",
-                e
-            )))
+                        });
+                    }
+                }
+                scanned_files.extend(chunk.iter().map(|f| f.path.clone()));
+                start = end;
+                done += chunk.len();
+                let finished = start >= pending.len();
+                let mut marks_for_state = marks.clone();
+                let scanned_for_state = scanned_files.clone();
+                let _ = state
+                    .image_service
+                    .update_session(&id, move |s| {
+                        // Giữ cờ "bỏ qua" người dùng đã bấm trong lúc quét tiếp.
+                        for mark in marks_for_state.iter_mut() {
+                            if let Some(cur) = s
+                                .watermark_boxes
+                                .iter()
+                                .find(|x| x.file == mark.file && x.box_2d == mark.box_2d)
+                            {
+                                mark.skipped = cur.skipped;
+                            }
+                        }
+                        s.watermark_boxes = marks_for_state;
+                        s.watermark_scanned_files = scanned_for_state;
+                        s.watermarks_cleaned = false;
+                        s.watermarks_scanned = finished;
+                    })
+                    .await;
+                let percent = ((done as f32 / total as f32) * 100.0).round() as u32;
+                state.event_hub.emit(
+                    "crop:watermark_progress",
+                    serde_json::json!({
+                        "completed": done,
+                        "total": total,
+                        "percent": percent,
+                        "is_source_cleaning": true,
+                        "message": format!("Đang quét vùng logo: {}/{} ảnh ({}%)", done, total, percent),
+                    }),
+                );
+            }
+            Err(e) => {
+                // Giữ nguyên phần đã quét; lần sau bấm quét sẽ chạy tiếp từ đây.
+                let marks_for_state = marks.clone();
+                let scanned_for_state = scanned_files.clone();
+                let _ = state
+                    .image_service
+                    .update_session(&id, move |s| {
+                        s.watermark_boxes = marks_for_state;
+                        s.watermark_scanned_files = scanned_for_state;
+                        s.watermarks_cleaned = false;
+                    })
+                    .await;
+                log::warn!("[Watermark] Lỗi quét vùng logo: {}", e);
+                return Json(ApiResponse::error(&format!(
+                    "Quét vùng logo thất bại ở ảnh {}/{} (đã lưu tiến độ): {}",
+                    done, total, e
+                )));
+            }
         }
     }
+
+    let _ = state
+        .image_service
+        .update_session(&id, |s| {
+            s.watermarks_scanned = true;
+        })
+        .await;
+    let count = marks.len();
+    println!("[MK STUDIO WATERMARK] 🔍 Phát hiện {count} vùng chờ duyệt.");
+    Json(ApiResponse::success(serde_json::json!({
+        "session_id": id,
+        "boxes": marks,
+        "count": count,
+    })))
 }
 
 /// Lưu danh sách box người dùng đã duyệt (kèm cờ skipped khi bấm X).
@@ -2604,9 +2724,39 @@ async fn apply_watermarks_workflow_crop(
         .map(|(file, boxes)| (std::path::PathBuf::from(file), boxes))
         .collect();
     if results.is_empty() {
+        // Không còn vùng nào cần xoá (đã quét xong và người dùng bỏ qua hết / không có
+        // watermark). Ghi cache để lần mở sau KHÔNG quét lại toàn bộ thư mục.
+        // Chỉ coi là "đã xử lý xong bộ ảnh" khi lần quét đã đi hết danh sách file.
+        // Quét dở (mới một phần) mà ghi cache sẽ khiến các ảnh còn lại không bao giờ
+        // được quét lại.
+        let scan_complete = session.watermarks_scanned
+            || session.watermark_scanned_files.len() >= files.len()
+            || (session.watermark_scanned_files.is_empty()
+                && !session.watermark_boxes.is_empty());
+        let mut manifest_saved = false;
+        if scan_complete {
+            let source_dir = std::path::Path::new(&files[0].path)
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .to_path_buf();
+            manifest_saved = write_watermark_manifest(&source_dir, &files).is_ok();
+        }
+        let _ = state
+            .image_service
+            .update_session(&id, move |s| {
+                if scan_complete {
+                    s.watermarks_scanned = true;
+                }
+                if manifest_saved {
+                    s.watermarks_cleaned = true;
+                }
+                s.watermark_boxes.clear();
+            })
+            .await;
         return Json(ApiResponse::success(serde_json::json!({
             "session_id": id,
             "cleaned_boxes_count": 0,
+            "is_cached": manifest_saved,
         })));
     }
     println!(
@@ -2626,11 +2776,21 @@ async fn apply_watermarks_workflow_crop(
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .to_path_buf();
-            let manifest_saved = write_watermark_manifest(&source_dir, &files).is_ok();
+            let scan_complete = session.watermarks_scanned
+                || session.watermark_scanned_files.len() >= files.len()
+                || (session.watermark_scanned_files.is_empty()
+                    && !session.watermark_boxes.is_empty());
+            let manifest_saved =
+                scan_complete && write_watermark_manifest(&source_dir, &files).is_ok();
+            let scanned_all: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
             let _ = state
                 .image_service
                 .update_session(&id, move |s| {
                     s.watermarks_cleaned = manifest_saved;
+                    if scan_complete {
+                        s.watermarks_scanned = true;
+                        s.watermark_scanned_files = scanned_all;
+                    }
                     s.watermark_boxes.clear();
                     s.updated_at = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -2722,10 +2882,13 @@ async fn clean_watermarks_workflow_crop(
             println!("[MK STUDIO WATERMARK] ✅ Đã hoàn tất xóa watermark: phát hiện và xử lý {} vùng chữ/logo!", cleaned_boxes_count);
             let manifest_saved = write_watermark_manifest(source_dir, &files).is_ok();
             // Chỉ báo đã sạch/cache khi toàn bộ lô xử lý xong và fingerprint ghi được.
+            let scanned_all: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
             let _ = state
                 .image_service
-                .update_session(&id, |s| {
+                .update_session(&id, move |s| {
                     s.watermarks_cleaned = manifest_saved;
+                    s.watermarks_scanned = true;
+                    s.watermark_scanned_files = scanned_all;
                     s.updated_at = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
@@ -3844,17 +4007,26 @@ async fn load_workflow_from_dir(
     if !has_clean_marker {
         let _ = std::fs::remove_file(source_path.join(WATERMARK_MARKER));
     }
+    let path_set: std::collections::HashSet<String> = downloaded_files
+        .iter()
+        .map(|f| f.path.clone())
+        .collect();
     let updated = state
         .image_service
         .update_session(&id, |s| {
             s.status = "downloaded".to_string();
             s.source_dir = Some(source_dir.clone());
             s.download_dir = source_dir.clone();
+            s.watermark_boxes.retain(|m| path_set.contains(&m.file));
+            s.watermark_scanned_files.retain(|p| path_set.contains(p));
             s.downloaded_files = downloaded_files.clone();
             s.downloaded_count = count;
             s.stitched_width = stitched_width;
             s.stitched_height = stitched_height;
             s.watermarks_cleaned = has_clean_marker;
+            s.watermarks_scanned = has_clean_marker
+                || (!s.watermark_scanned_files.is_empty()
+                    && s.watermark_scanned_files.len() >= count);
             s.disk_file_count = Some(count);
             s.files_stale = false;
         })
@@ -3870,6 +4042,7 @@ async fn load_workflow_from_dir(
         s.stitched_height = stitched_height;
         s.source_dir = Some(source_dir.clone());
         s.watermarks_cleaned = has_clean_marker;
+        s.watermarks_scanned = has_clean_marker;
         s.disk_file_count = Some(count);
         s.files_stale = false;
         s

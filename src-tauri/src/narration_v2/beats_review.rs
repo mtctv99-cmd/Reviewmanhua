@@ -19,7 +19,7 @@ pub const SYSTEM_PROMPT: &str = r#"Bạn là biên tập viên lời kể video 
 - Bạn KHÔNG được sửa chữ trong thoại: quote lấy nguyên văn từ evidence và bạn không nhìn thấy nội dung của nó. Không xoá, không đổi thứ tự, không thay index quote.
 - Mục tiêu: mạch liền với các frame trước, không lặp ý, không mô tả ngoại hình (màu tóc/da/trang phục), không bịa hành động không có trong ảnh, mỗi prose là câu hoàn chỉnh.
 - Không lặp cùng một chủ thể ở hai beat liền nhau ("Cố Trường Ca… Cố Trường Ca…"): câu sau dùng đại từ hoặc lược chủ ngữ. Cue chỉ giữ khi có chủ thể rõ; không đặt trạng từ làm chủ thể ("hốt hoảng hô:").
-- Chống cứng nhịp đọc: nếu prose ngay trước đã nêu ĐÚNG người đang nói thì đặt cue "" (câu thoại nối thẳng), đừng chèn nhãn "lên tiếng/nói/đáp" máy móc; người nói khác người vừa nêu thì phải giữ cue. Không bỏ prose tả cảnh/hành động chỉ để tránh lặp tên.
+- Cue chỉ để đánh dấu ĐỔI người nói: cùng một người nói tiếp thì "cue":""; đổi người mới cần cue, và chọn từ tự nhiên (hỏi/đáp/khẽ nói/trầm giọng/hô), không lặp cùng một động từ dẫn quá 1 lần trong 3 frame. Không bỏ prose tả cảnh/hành động chỉ để tránh lặp tên.
 - Chỉ sửa khi thật cần. Frame ổn thì bỏ trống hoặc không trả frame đó.
 - Output JSON thuần: {"frames":[{"frame_index":N,"replace":[{"beat":i,"t":"..."}],"drop":[i],"insert":[{"after":i,"t":"..."}],"cue":[{"beat":i,"cue":"..."}]}]}
 - `beat`/`after` là vị trí beat trong mảng Beats của frame đó (bắt đầu từ 0). `insert` chèn prose ngay sau beat `after`.

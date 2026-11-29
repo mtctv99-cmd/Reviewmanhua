@@ -1188,19 +1188,17 @@ impl RenderEngine {
             let _ = free_tx.send(vec![0u8; frame_bytes]);
         }
 
-        let free_tx_recycler = free_tx.clone();
-        let writer_handle = std::thread::spawn(move || {
+        let free_tx_recycler = free_tx;
+        let writer_handle = std::thread::spawn(move || -> std::io::Result<()> {
             use std::io::Write;
             let mut buffered_stdin = std::io::BufWriter::with_capacity(256 * 1024, stdin);
             for frame in work_rx {
-                if let Err(e) = buffered_stdin.write_all(&frame) {
-                    log::warn!("Lỗi ghi frame buffer chunk vào FFmpeg stdin: {:?}", e);
+                buffered_stdin.write_all(&frame)?;
+                if free_tx_recycler.send(frame).is_err() {
                     break;
                 }
-                // Trả buffer đã ghi xong về pool để tái sử dụng ngay lập tức
-                let _ = free_tx_recycler.send(frame);
             }
-            let _ = buffered_stdin.flush();
+            buffered_stdin.flush()
         });
 
         let mut lut_x = Vec::with_capacity(out_w as usize);
@@ -1209,7 +1207,7 @@ impl RenderEngine {
         let mut decoded_cache: HashMap<PathBuf, (std::sync::Arc<[u8]>, u32, u32)> = HashMap::new();
         let mut static_template = vec![0u8; frame_bytes];
 
-        for sc in scenes {
+        'scenes: for sc in scenes {
             let dur_f = if sc.duration_sec <= 0.0 {
                 3.0
             } else {
@@ -1336,11 +1334,11 @@ impl RenderEngine {
                     }
                     let mut frame_buf = match free_rx.recv() {
                         Ok(buf) => buf,
-                        Err(_) => break,
+                        Err(_) => break 'scenes,
                     };
                     frame_buf.copy_from_slice(&static_template);
                     if work_tx.send(frame_buf).is_err() {
-                        break;
+                        break 'scenes;
                     }
                 }
             } else {
@@ -1384,7 +1382,7 @@ impl RenderEngine {
                     }
                     let mut frame_buf = match free_rx.recv() {
                         Ok(buf) => buf,
-                        Err(_) => break,
+                        Err(_) => break 'scenes,
                     };
 
                     let z = if base_zoom > 1.001 && fi < fast_frames && fast_frames > 0 {
@@ -1486,15 +1484,14 @@ impl RenderEngine {
                     }
 
                     if work_tx.send(frame_buf).is_err() {
-                        break;
+                        break 'scenes;
                     }
                 }
             }
         }
 
         drop(work_tx);
-        drop(free_tx);
-        let _ = writer_handle.join();
+        let writer_result = writer_handle.join();
         let status = child.wait()?;
         let stderr_msg = stderr_handle
             .and_then(|h| h.join().ok())
@@ -1508,6 +1505,7 @@ impl RenderEngine {
             ));
         }
 
+        writer_result.map_err(|_| anyhow!("Tiến trình ghi dữ liệu FFmpeg bị lỗi"))??;
         Ok(())
     }
 

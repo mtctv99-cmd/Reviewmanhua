@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "mk-studio-v2"
-version = "2.3.54"
+version = "2.3.75"
 dependencies = [
  "aes",
  "anyhow",
@@ -2821,6 +2821,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "strsim",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",

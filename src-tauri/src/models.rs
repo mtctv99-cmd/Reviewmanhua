@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub struct Project {
     pub version: String,
     pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_session_id: Option<String>,
     pub title: String,
     #[serde(default)]
     pub story_id: Option<String>,
@@ -32,6 +34,7 @@ impl Default for Project {
         Self {
             version: "2.0".to_string(),
             project_id: format!("proj_{}", now),
+            opencode_session_id: None,
             title: String::new(),
             story_id: None,
             story_arc_name: None,
@@ -88,9 +91,20 @@ pub struct PipelineState {
     pub tts: Option<TtsState>,
     pub sync: Option<SyncState>,
     pub narration: Option<NarrationState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_bubbles: Option<VerifiedBubbles>,
     /// Gate có cảnh báo cho frame này (nhãn bị viết lại, quote cụt, fallback...).
     #[serde(default)]
     pub needs_review: bool,
+}
+
+/// Verbatim transcription reviewed against a specific original frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifiedBubbles {
+    pub image_sha256: String,
+    pub bubbles: Vec<crate::narration_v2::types::OcrItem>,
+    #[serde(default)]
+    pub visual_note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -454,6 +468,7 @@ pub struct NarrationEngineV2 {
     /// Vision đọc contact sheet (nhiều frame/1 call) thay vì từng ảnh riêng.
     #[serde(default = "default_vision_sheet")]
     pub vision_sheet: bool,
+    pub opencode_sheet_size: usize,
 }
 
 impl Default for NarrationEngineV2 {
@@ -492,6 +507,7 @@ impl Default for NarrationEngineV2 {
             chars_per_sec: 0.0,
             render_options: crate::narration_v2::beats::RenderOptions::default(),
             vision_sheet: true,
+            opencode_sheet_size: 6,
         }
     }
 }

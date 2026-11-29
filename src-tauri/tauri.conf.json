@@ -1,11 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MK Studio v2",
-  "version": "2.3.54",
+  "version": "2.3.75",
   "identifier": "com.mkstudio.v2",
   "build": {
     "beforeDevCommand": "npm run dev",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/prepare_opencode.ps1 && npm run build",
     "devUrl": "http://localhost:1420",
     "frontendDist": "../dist"
   },

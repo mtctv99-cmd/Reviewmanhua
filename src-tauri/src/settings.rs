@@ -127,6 +127,7 @@ pub fn migrate_v1_project(content: &str) -> Option<Project> {
     Some(Project {
         version: "2.0".to_string(),
         project_id: format!("proj_{now}"),
+        opencode_session_id: None,
         title: name.clone(),
         story_id,
         story_arc_name,

@@ -1,12 +1,13 @@
 [package]
 name = "mk-studio-v2"
-version = "2.3.54"
+version = "2.3.75"
 description = "MK Studio v2 High-Performance Video Rendering Engine"
 authors = ["MK Studio"]
 edition = "2021"
 default-run = "mk-studio-v2"
 
 [features]
+legacy-narra-bench = []
 custom-protocol = ["tauri/custom-protocol"]
 
 [lib]
@@ -29,6 +30,7 @@ pollster = "0.3"
 bytemuck = { version = "1.14", features = ["derive"] }
 reqwest = { version = "0.12", features = ["json", "stream", "socks"] }
 regex = "1.11"
+strsim = "0.11"
 anyhow = "1.0"
 log = "0.4"
 env_logger = "0.11"
@@ -45,3 +47,52 @@ axum = "0.8.9"
 futures-util = "0.3"
 tower-http = { version = "0.7.0", features = ["cors"] }
 
+
+[[bin]]
+name = "bench_narra_50"
+path = "src/bin/bench_narra_50.rs"
+required-features = ["legacy-narra-bench"]
+
+[[bin]]
+name = "bench_narra_trial_temp"
+path = "src/bin/bench_narra_trial_temp.rs"
+required-features = ["legacy-narra-bench"]
+
+[[bin]]
+name = "narra_project"
+path = "src/bin/narra_project.rs"
+required-features = ["legacy-narra-bench"]
+
+[[bin]]
+name = "narra_stability_bench"
+path = "src/bin/narra_stability_bench.rs"
+required-features = ["legacy-narra-bench"]
+
+[[bin]]
+name = "run_490_narration"
+path = "src/bin/run_490_narration.rs"
+required-features = ["legacy-narra-bench"]
+
+[[bin]]
+name = "sheet_bench"
+path = "src/bin/sheet_bench.rs"
+required-features = ["legacy-narra-bench"]
+
+[[bin]]
+name = "threecall_bench"
+path = "src/bin/threecall_bench.rs"
+required-features = ["legacy-narra-bench"]
+
+[[bin]]
+name = "beats_run"
+path = "src/bin/beats_run.rs"
+required-features = ["legacy-narra-bench"]
+
+[[bin]]
+name = "sheet_ab"
+path = "src/bin/sheet_ab.rs"
+required-features = ["legacy-narra-bench"]
+
+[[bin]]
+name = "narra_e2e_50"
+path = "src/bin/narra_e2e_50.rs"

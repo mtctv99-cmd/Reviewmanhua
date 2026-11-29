@@ -62,6 +62,7 @@ export interface Chapter {
 export interface Project {
   version: string;
   project_id: string;
+  opencode_session_id?: string | null;
   title: string;
   story_id?: string | null;
   story_arc_name?: string | null;
@@ -402,6 +403,7 @@ export interface MemoryNote {
 // ============================================================
 
 export const tauriApi = {
+  getNarraRuntime: () => invoke<string>("get_narra_runtime"),
   // System
   getSystemCapabilities: () => invoke<SystemCapabilities>("get_system_capabilities"),
 

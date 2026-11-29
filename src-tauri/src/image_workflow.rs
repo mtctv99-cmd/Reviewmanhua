@@ -426,6 +426,14 @@ pub struct DownloadCropSessionData {
     /// Vùng watermark/credit phát hiện được nhưng CHƯA xoá; chỉ inpaint lúc lưu/xuất.
     #[serde(default)]
     pub watermark_boxes: Vec<WatermarkBoxMark>,
+    /// Đã quét xong watermark cho toàn bộ file hiện tại chưa (kể cả khi không có vùng nào).
+    /// Khác `watermarks_cleaned`: quét xong ≠ đã xoá.
+    #[serde(default)]
+    pub watermarks_scanned: bool,
+    /// Các file đã OCR xong trong lần quét watermark — cho phép quét tiếp khi bị gián đoạn
+    /// thay vì chạy lại từ đầu với thư mục hàng chục nghìn ảnh.
+    #[serde(default)]
+    pub watermark_scanned_files: Vec<String>,
     /// Unix seconds — cập nhật mỗi lần mutate, dùng cho sort + phát hiện busy treo.
     #[serde(default)]
     pub updated_at: u64,
@@ -481,6 +489,8 @@ pub fn default_session(id: &str, launch_origin: Option<&str>) -> DownloadCropSes
         disk_file_count: None,
         files_stale: false,
         watermark_boxes: Vec::new(),
+        watermarks_scanned: false,
+        watermark_scanned_files: Vec::new(),
         updated_at: 0,
     }
 }

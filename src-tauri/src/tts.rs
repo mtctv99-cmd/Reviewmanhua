@@ -84,11 +84,16 @@ impl TtsService {
         }
     }
 
-    pub fn calculate_hash(text: &str, engine: &str, voice_id: &str) -> String {
+    pub fn calculate_hash(text: &str, settings: &GlobalSettings) -> String {
         let mut hasher = DefaultHasher::new();
+        "tts-settings-v2".hash(&mut hasher);
         text.hash(&mut hasher);
-        engine.hash(&mut hasher);
-        voice_id.hash(&mut hasher);
+        let profile = &settings.render_profile.tts;
+        serde_json::to_string(profile).unwrap_or_default().hash(&mut hasher);
+        settings.vbee_tts.url.hash(&mut hasher);
+        if !profile.ref_audio_path.is_empty() {
+            crate::frame_sync::FrameSync::media_hash(Path::new(&profile.ref_audio_path)).hash(&mut hasher);
+        }
         format!("{:x}", hasher.finish())
     }
 
@@ -140,8 +145,7 @@ impl TtsService {
                 .map_err(|e| anyhow!("Batch TTS mục {} không có audio hợp lệ: {}", index + 1, e))?;
             let hash = Self::calculate_hash(
                 &Self::preprocess_text_for_tts(text),
-                &settings.render_profile.tts.engine,
-                &settings.render_profile.tts.voice_id,
+                settings,
             );
             fs::write(path.with_extension("meta"), hash)?;
         }
@@ -311,7 +315,7 @@ impl TtsService {
 
         let engine = &settings.render_profile.tts.engine;
         let voice_id = &settings.render_profile.tts.voice_id;
-        let hash = Self::calculate_hash(&cleaned, engine, voice_id);
+        let hash = Self::calculate_hash(&cleaned, settings);
         let meta_path = output_path.with_extension("meta");
 
         // `force` (force_tts) bỏ qua cache để tạo lại giọng đọc.

@@ -94,6 +94,10 @@ export type DownloadCropSession = {
   save_dir_locked?: boolean;
   linked_project_path?: string | null;
   watermarks_cleaned?: boolean;
+  /** Đã quét xong watermark cho toàn bộ file hiện tại (kể cả khi không có vùng nào). */
+  watermarks_scanned?: boolean;
+  /** File đã OCR xong trong lần quét watermark — dùng để quét tiếp khi bị gián đoạn. */
+  watermark_scanned_files?: string[];
   disk_file_count?: number | null;
   files_stale?: boolean;
   watermark_boxes?: WatermarkBoxMark[];

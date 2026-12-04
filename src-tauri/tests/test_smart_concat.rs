@@ -181,7 +181,7 @@ fn test_smart_concat_scenarios() {
     // SCENARIO 1: Ghép các chunk cùng định dạng -> Pass 1 (-c copy trực tiếp)
     let out_pass1 = test_dir.join("out_pass1_direct_copy.mp4");
     let t0 = std::time::Instant::now();
-    let res1 = engine.concat_segments(&chunk_paths, &ffmpeg_bin, &out_pass1);
+    let res1 = engine.concat_segments(&chunk_paths, &ffmpeg_bin, &out_pass1, None, None);
     let dur1 = t0.elapsed();
     assert!(res1.is_ok(), "Pass 1 direct copy failed: {:?}", res1.err());
     assert!(out_pass1.exists(), "out_pass1 does not exist");
@@ -245,7 +245,7 @@ fn test_smart_concat_scenarios() {
     ];
     let out_pass2 = test_dir.join("out_pass2_smart_normalize.mp4");
     let t0 = std::time::Instant::now();
-    let res2 = engine.concat_segments(&mixed_list, &ffmpeg_bin, &out_pass2);
+    let res2 = engine.concat_segments(&mixed_list, &ffmpeg_bin, &out_pass2, None, None);
     let dur2 = t0.elapsed();
     assert!(
         res2.is_ok(),
@@ -278,7 +278,7 @@ fn test_smart_concat_scenarios() {
     ];
     let out_pass3 = test_dir.join("out_pass3_contiguous_runs.mp4");
     let t0 = std::time::Instant::now();
-    let res3 = engine.concat_segments(&contiguous_list, &ffmpeg_bin, &out_pass3);
+    let res3 = engine.concat_segments(&contiguous_list, &ffmpeg_bin, &out_pass3, None, None);
     let dur3 = t0.elapsed();
     assert!(
         res3.is_ok(),
@@ -305,7 +305,7 @@ fn test_smart_concat_scenarios() {
     let non_dominant_list = vec![intro_odd.clone(), chunk_paths[0].clone()];
     let out_pass4 = test_dir.join("out_pass4_fallback_reencode.mp4");
     let t0 = std::time::Instant::now();
-    let res4 = engine.concat_segments(&non_dominant_list, &ffmpeg_bin, &out_pass4);
+    let res4 = engine.concat_segments(&non_dominant_list, &ffmpeg_bin, &out_pass4, None, None);
     let dur4 = t0.elapsed();
     assert!(
         res4.is_ok(),
@@ -350,6 +350,8 @@ fn test_smart_concat_scenarios() {
             &[chunk_paths[0].clone(), clock_path],
             &ffmpeg_bin,
             &clock_out,
+            None,
+            None,
         )
         .unwrap();
     assert_concat_output(&ffmpeg_bin, &clock_out, 1280, 720, 50);
@@ -380,6 +382,8 @@ fn test_smart_concat_scenarios() {
             &[chunk_paths[0].clone(), chunk_paths[1].clone(), fps_path],
             &ffmpeg_bin,
             &fps_out,
+            None,
+            None,
         )
         .unwrap();
     assert_concat_output(&ffmpeg_bin, &fps_out, 1280, 720, 75);
@@ -412,6 +416,8 @@ fn test_smart_concat_scenarios() {
             &[mono_intro, chunk_paths[0].clone(), chunk_paths[1].clone()],
             &ffmpeg_bin,
             &mono_out,
+            None,
+            None,
         )
         .unwrap();
     assert_concat_output(&ffmpeg_bin, &mono_out, 1280, 720, 75);
@@ -447,7 +453,7 @@ fn test_smart_concat_scenarios() {
         .unwrap();
     let joined = test_dir.join("native_chunks_joined.mp4");
     engine
-        .concat_segments(&vec![chunk; 20], &ffmpeg_bin, &joined)
+        .concat_segments(&vec![chunk; 20], &ffmpeg_bin, &joined, None, None)
         .unwrap();
     assert_concat_output(&ffmpeg_bin, &joined, 1280, 720, 100);
     let encoder = FfmpegLocator::detect_best_encoder(&ffmpeg_bin, "auto");
@@ -469,7 +475,7 @@ fn test_smart_concat_scenarios() {
             .unwrap();
         let hw_joined = test_dir.join("native_hw_chunks_joined.mp4");
         engine
-            .concat_segments(&vec![hw_chunk; 20], &ffmpeg_bin, &hw_joined)
+            .concat_segments(&vec![hw_chunk; 20], &ffmpeg_bin, &hw_joined, None, None)
             .unwrap();
         assert_concat_output(&ffmpeg_bin, &hw_joined, 1280, 720, 100);
     }

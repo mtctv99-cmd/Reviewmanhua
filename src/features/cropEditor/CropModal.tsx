@@ -97,6 +97,20 @@ import type { ApiResponse } from "../../api/types";
 
 
 type CropStep = "crop" | "finish";
+type WatermarkSession = DownloadCropSession & { input_revision?: string };
+type WatermarkReviewSnapshot = Pick<WatermarkSession,
+  "input_revision" | "watermark_scanned_files" | "watermarks_scanned" | "watermarks_cleaned"
+> & { boxes?: WatermarkBoxMark[]; count?: number };
+
+function sameWatermarkInputs(left: WatermarkSession, right: WatermarkSession): boolean {
+  if (left.session_id !== right.session_id) return false;
+  if (left.input_revision && right.input_revision) return left.input_revision === right.input_revision;
+  return left.downloaded_files.length === right.downloaded_files.length
+    && left.downloaded_files.every((file, index) => {
+      const other = right.downloaded_files[index];
+      return file.path === other.path && file.width === other.width && file.height === other.height;
+    });
+}
 
 
 
@@ -413,7 +427,7 @@ export function CropModal({
 
 }: CropModalProps) {
 
-  const [session, setSession] = useState<DownloadCropSession | null>(null);
+  const [session, setSession] = useState<WatermarkSession | null>(null);
 
   const [loadError, setLoadError] = useState("");
 
@@ -458,6 +472,8 @@ export function CropModal({
 
   const cleanWatermarkBusyRef = useRef(false);
   const cleanWatermarkPromiseRef = useRef<Promise<void> | null>(null);
+  const watermarkReviewQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const watermarkReviewVersionRef = useRef(0);
   const autoCleanStartedForSessionRef = useRef<string | null>(null);
 
   const [loadProgress, setLoadProgress] = useState<{
@@ -2070,7 +2086,47 @@ export function CropModal({
     }
   }
 
-  const runDetectWatermarks = useCallback(async (silent = false, force = false): Promise<void> => {
+  const acceptWatermarkSnapshot = useCallback((
+    expected: WatermarkSession, snapshot: WatermarkReviewSnapshot, reviewVersion: number,
+  ) => {
+    setSession((prev) => {
+      if (!prev || !sameWatermarkInputs(prev, expected)) return prev;
+      let boxes = snapshot.boxes ?? [];
+      if (reviewVersion !== watermarkReviewVersionRef.current) {
+        // Giữ các click lạc quan còn đang chờ request trước khi nhận snapshot.
+        const reviews = new Map((prev.watermark_boxes ?? []).map((mark) => [
+          JSON.stringify([mark.file, mark.box_2d]), mark.skipped,
+        ]));
+        boxes = boxes.map((mark) => {
+          const key = JSON.stringify([mark.file, mark.box_2d]);
+          return reviews.has(key) ? { ...mark, skipped: reviews.get(key) } : mark;
+        });
+      }
+      const { boxes: _boxes, count: _count, ...scanState } = snapshot;
+      const next = { ...prev, ...scanState, watermark_boxes: boxes };
+      sessionRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const reloadWatermarkSession = useCallback(async (expected: WatermarkSession) => {
+    const reviewVersion = watermarkReviewVersionRef.current;
+    const response = await fetchJson<ApiResponse<WatermarkSession>>(
+      `/workflows/download-crop/${expected.session_id}`,
+    );
+    if (response.data && sameWatermarkInputs(response.data, expected)) {
+      acceptWatermarkSnapshot(expected, {
+        input_revision: response.data.input_revision,
+        boxes: response.data.watermark_boxes ?? [],
+        watermark_scanned_files: response.data.watermark_scanned_files,
+        watermarks_scanned: response.data.watermarks_scanned,
+        watermarks_cleaned: response.data.watermarks_cleaned,
+      }, reviewVersion);
+    }
+  }, [acceptWatermarkSnapshot]);
+
+  const runDetectWatermarks = useCallback(
+    async (silent = false, force = false, keepOld = false): Promise<void> => {
     if (!session || cleanWatermarkBusyRef.current) return;
     const scannedCount = session.watermark_scanned_files?.length ?? 0;
     const pendingScanCount = Math.max(0, (session.downloaded_files?.length ?? 0) - scannedCount);
@@ -2091,48 +2147,66 @@ export function CropModal({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ai_verify: aiVerifyWatermark }),
+          body: JSON.stringify({ ai_verify: aiVerifyWatermark, force, keep_old: keepOld }),
           timeout: 0,
         }
       );
 
-      cleanWatermarkBusyRef.current = false;
-      setCleanWatermarkBusy(false);
-      setWatermarkProgress(null);
-
-      const boxes = resp.data?.boxes ?? [];
-      setSession((prev) => (prev ? { ...prev, watermark_boxes: boxes, watermarks_cleaned: false, watermarks_scanned: true } : prev));
+      await watermarkReviewQueueRef.current;
+      await reloadWatermarkSession(session);
       if (!silent) {
-        showToast.success(`Phát hiện ${boxes.length} vùng chờ duyệt. Bấm × trên khung để bỏ vùng không muốn xoá.`);
+        showToast.success(`Phát hiện ${resp.data?.count ?? resp.data?.boxes?.length ?? 0} vùng chờ duyệt. Bấm × trên khung để bỏ vùng không muốn xoá.`);
       }
     } catch (reason) {
-      cleanWatermarkBusyRef.current = false;
-      setCleanWatermarkBusy(false);
-      setWatermarkProgress(null);
+      // Backend đã lưu từng đợt; nạp cả box và scanned_files trước khi cho duyệt tiếp.
+      await watermarkReviewQueueRef.current;
+      try {
+        await reloadWatermarkSession(session);
+      } catch {
+        showToast.error("Không nạp lại được tiến độ quét. Hãy nạp lại phiên trước khi duyệt watermark.");
+      }
       if (!silent) {
         showToast.error(reason instanceof Error ? reason.message : "Quét vùng logo thất bại.");
       }
+    } finally {
+      cleanWatermarkBusyRef.current = false;
+      setCleanWatermarkBusy(false);
+      setWatermarkProgress(null);
     }
-  }, [session, aiVerifyWatermark]);
+  }, [session, aiVerifyWatermark, reloadWatermarkSession]);
 
   const toggleWatermarkBox = useCallback((file: string, markIndex: number) => {
-    setSession((prev) => {
-      if (!prev) return prev;
-      let seen = -1;
-      const next = (prev.watermark_boxes ?? []).map((mark) => {
-        if (mark.file !== file) return mark;
-        seen += 1;
-        return seen === markIndex ? { ...mark, skipped: !mark.skipped } : mark;
-      });
-      void fetchJson(`/workflows/download-crop/${prev.session_id}/set-watermark-boxes`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ boxes: next }),
-        timeout: 0,
-      }).catch(() => {});
-      return { ...prev, watermark_boxes: next };
+    const current = sessionRef.current;
+    if (!current) return;
+    const target = (current.watermark_boxes ?? []).filter((mark) => mark.file === file)[markIndex];
+    if (!target) return;
+    const review = { file: target.file, box_2d: target.box_2d, skipped: !target.skipped };
+    const reviewVersion = ++watermarkReviewVersionRef.current;
+    const next = {
+      ...current,
+      watermark_boxes: (current.watermark_boxes ?? []).map((mark) => mark === target
+        ? { ...mark, skipped: review.skipped } : mark),
+    };
+    sessionRef.current = next;
+    setSession(next);
+    // Gửi từng vùng ngoài state updater; tuần tự hoá để click nhanh không đảo thứ tự.
+    watermarkReviewQueueRef.current = watermarkReviewQueueRef.current.then(async () => {
+      try {
+        const response = await fetchJson<ApiResponse<WatermarkReviewSnapshot>>(
+          `/workflows/download-crop/${current.session_id}/set-watermark-boxes`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ input_revision: current.input_revision, review }),
+            timeout: 0,
+          },
+        );
+        if (response.data) acceptWatermarkSnapshot(current, response.data, reviewVersion);
+      } catch (reason) {
+        try { await reloadWatermarkSession(current); } catch { /* giữ lỗi cập nhật bên dưới */ }
+        showToast.error(reason instanceof Error ? reason.message : "Không lưu được lựa chọn watermark.");
+      }
     });
-  }, []);
+  }, [acceptWatermarkSnapshot, reloadWatermarkSession]);
 
   /** Box nằm trong khúc bị loại thì không cần xoá (không xuất ra video). */
   const boxInExcludedRange = useCallback(
@@ -2165,10 +2239,12 @@ export function CropModal({
     });
     setSliceProgress(null);
     try {
+      await watermarkReviewQueueRef.current;
       await fetchJson(`/workflows/download-crop/${session.session_id}/apply-watermarks`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          input_revision: session.input_revision,
           boxes: pending.map((mark) => ({
             file: mark.file,
             box_2d: mark.box_2d,
@@ -2995,17 +3071,35 @@ export function CropModal({
                 {pendingWatermarkCount > 0 && !cleanWatermarkBusy && (
                   <span
                     style={{ fontSize: "11px", color: "var(--success, #22c55e)", fontWeight: 500, cursor: "pointer", textDecoration: "underline" }}
-                    title="Bấm vào để quét lại; vùng nào không đúng thì bấm × để bỏ qua."
+                    title="Bấm vào để quét tiếp phần chưa xong; vùng nào không đúng thì bấm × để bỏ qua."
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
                       runDetectWatermarks(false, false);
                     }}
                   >
-                    ✓ {pendingWatermarkCount} vùng chờ xoá (Quét lại)
+                    ✓ {pendingWatermarkCount} vùng chờ xoá (Quét tiếp)
                   </span>
                 )}
               </label>
+              <button
+                type="button"
+                className="crop-threshold-btn"
+                disabled={cleanWatermarkBusy}
+                title="Quét lại toàn bộ thư mục. Kết quả cũ được giữ nguyên cho tới khi quét xong; nếu gián đoạn vẫn quét tiếp được."
+                onClick={() => runDetectWatermarks(false, true, false)}
+              >
+                Quét lại (thay thế)
+              </button>
+              <button
+                type="button"
+                className="crop-threshold-btn"
+                disabled={cleanWatermarkBusy}
+                title="Quét lại toàn bộ nhưng GIỮ các box cũ, chỉ thêm vùng mới. Các vùng đã bấm × vẫn giữ nguyên."
+                onClick={() => runDetectWatermarks(false, true, true)}
+              >
+                Quét & giữ cũ
+              </button>
               <label
                 style={{
                   display: "inline-flex",
@@ -3021,7 +3115,7 @@ export function CropModal({
                   border: `1px solid ${aiVerifyWatermark ? "rgba(59, 130, 246, 0.4)" : "var(--border-subtle, rgba(255,255,255,0.08))"}`,
                   userSelect: "none",
                 }}
-                title="Gửi từng vùng nghi ngờ cho model vision xác nhận là credit/quảng cáo trước khi xoá. Cần cấu hình AI trong Settings; lỗi mạng thì quay về rule offline."
+                title="AI kiểm tra box OCR và quét tìm logo/chữ credit bị OCR bỏ sót khi OCR yếu hoặc chữ xếp dọc. Ảnh chỉ được gửi lên model Vision đã cấu hình; box AI tìm thấy vẫn cần bạn duyệt, chưa tự xóa. Có thể phát sinh thêm thời gian/chi phí API."
               >
                 <input
                   type="checkbox"
@@ -3029,7 +3123,7 @@ export function CropModal({
                   onChange={(e) => updateAiVerifyWatermark(e.target.checked)}
                   style={{ cursor: "pointer", accentColor: "#3b82f6" }}
                 />
-                <span style={{ fontWeight: aiVerifyWatermark ? 600 : 400 }}>AI xác nhận vùng xoá</span>
+                <span style={{ fontWeight: aiVerifyWatermark ? 600 : 400 }}>AI xác nhận + tìm vùng OCR bỏ sót</span>
               </label>
             </div>
           )}

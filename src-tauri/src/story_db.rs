@@ -275,6 +275,7 @@ impl StoryDb {
         if changed || rewind || wrong_branch || legacy_sessions {
             tx.execute("INSERT INTO story_ai_session_history SELECT story_id,role,provider_id,model,session_id,unixepoch() FROM story_ai_sessions WHERE story_id=?1",params![story_id])?;
             tx.execute("DELETE FROM story_ai_sessions WHERE story_id=?1",params![story_id])?;
+            tx.execute("DELETE FROM story_opencode_sessions WHERE story_id=?1",params![story_id])?;
             if changed || rewind {
                 let checkpoint: Option<(i64,String,String)> = if changed { None } else { tx.query_row("SELECT last_frame,summary,recent_json FROM story_context_checkpoints WHERE story_id=?1 AND project_id=?2 AND last_frame<?3 AND fingerprint=?4 ORDER BY last_frame DESC LIMIT 1",params![story_id,project_id,first_frame as i64,fingerprint],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()? };
                 let (last,summary,recent) = checkpoint.unwrap_or((-1,String::new(),"[]".into()));
@@ -336,6 +337,7 @@ impl StoryDb {
             tx.execute("INSERT INTO story_ai_session_history SELECT story_id,role,provider_id,model,session_id,unixepoch() FROM story_ai_sessions WHERE story_id=?1",params![story_id])?;
             tx.execute("DELETE FROM story_ai_sessions WHERE story_id=?1",params![story_id])?;
         }
+        tx.execute("DELETE FROM story_opencode_sessions WHERE story_id=?1",params![story_id])?;
         tx.commit()?;
         self.snapshot_cache.lock().unwrap().clear();
         Ok(())
@@ -1118,6 +1120,37 @@ mod tests {
             rusqlite::params![story.id], |row| row.get(0),
         ).unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn predecessor_changes_retire_only_the_affected_opencode_session() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("S").unwrap();
+        let other = db.create_story("Other").unwrap();
+        for project in ["A", "B", "C"] {
+            db.ensure_project_lineage(&story.id, project).unwrap();
+        }
+        db.set_project_predecessor(&story.id, "B", Some("A")).unwrap();
+        db.save_opencode_session(&story.id, "old-lineage").unwrap();
+        db.save_opencode_session(&other.id, "other-story").unwrap();
+        db.set_project_predecessor(&story.id, "B", Some("A")).unwrap();
+        assert_eq!(db.opencode_session(&story.id).unwrap().as_deref(), Some("old-lineage"));
+        db.set_project_predecessor(&story.id, "B", Some("C")).unwrap();
+        assert!(db.opencode_session(&story.id).unwrap().is_none());
+        assert_eq!(db.opencode_session(&other.id).unwrap().as_deref(), Some("other-story"));
+    }
+
+    #[test]
+    fn rewind_retires_opencode_conversation_with_future_context() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("S").unwrap();
+        db.ensure_project_lineage(&story.id, "A").unwrap();
+        db.prepare_narration_run(&story.id, "A", 0, "fp").unwrap();
+        db.save_project_context(&story.id, "A", "future", &[], 9).unwrap();
+        db.complete_narration_run(&story.id, "A").unwrap();
+        db.save_opencode_session(&story.id, "future-session").unwrap();
+        assert!(db.prepare_narration_run(&story.id, "A", 5, "fp").unwrap());
+        assert!(db.opencode_session(&story.id).unwrap().is_none());
     }
 
     #[test]

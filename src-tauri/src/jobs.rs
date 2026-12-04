@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 const NARRA_PROMPT_VERSION: &str = "opencode-bubbles-v1";
+const PIPELINE_WATCHDOG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(900);
 
 fn narration_ready(scene: &Scene) -> bool {
     !scene.narration_text.trim().is_empty() || scene.pipeline_state.as_ref().is_some_and(|pipeline| {
@@ -636,6 +637,12 @@ impl JobManager {
                     Some(&cancel_fn), &on_batch_cb, None, &config_resolver,
                 ).await
                 {
+                    if cancel_flag.load(Ordering::SeqCst)
+                        || crate::narration_v2::opencode::is_cancelled(&err)
+                    {
+                        self.mark_job_cancelled(&job_id, "pipeline.run-batch").await;
+                        return Ok(job_id);
+                    }
                     let err_msg = format!("Lỗi Narra OpenCode: {}", err);
                     log::error!("{}", err_msg);
 
@@ -841,6 +848,8 @@ impl JobManager {
         let text_done_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let tts_done_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let render_done_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // Unlike Notify, this survives a heartbeat emitted before the renderer waits.
+        let narra_activity_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
         // Xác định số frame đã có text sẵn
         let initial_text_ready = raw_scenes.iter().filter(|s| narration_ready(s)).count();
@@ -935,6 +944,7 @@ impl JobManager {
             let settings = settings.clone();
             let settings_manager = self.settings_manager.clone();
             let text_ctr = text_done_counter.clone();
+            let narra_activity = narra_activity_counter.clone();
             let emit_progress = emit_pipeline_progress.clone();
             let scenes = raw_scenes.clone();
             let start_idx = start_frame_index.unwrap_or(0);
@@ -1103,6 +1113,7 @@ impl JobManager {
                 let emit_progress_step = emit_progress.clone();
                 let dynamic_notify_for_step = dynamic_notify_for_narration.clone();
                 let on_step_cb = move |f_start: usize, f_end: usize| {
+                    narra_activity.fetch_add(1, Ordering::SeqCst);
                     dynamic_notify_for_step.notify_waiters();
                     emit_progress_step("text", format!(
                         "OpenCode đang xử lý khung {}–{} / {}", f_start + 1, f_end + 1, total_scenes
@@ -1374,6 +1385,7 @@ impl JobManager {
             let jid_chunks = job_id.clone();
             let text_ctr_chunks = text_done_counter.clone();
             let tts_ctr_chunks = tts_done_counter.clone();
+            let narra_activity_chunks = narra_activity_counter.clone();
 
             tokio::spawn(async move {
                 let mut rendered_chunks: Vec<(usize, PathBuf)> = Vec::new();
@@ -1405,6 +1417,7 @@ impl JobManager {
                 let mut upstream_progress = (
                     text_ctr_chunks.load(Ordering::SeqCst),
                     tts_ctr_chunks.load(Ordering::SeqCst),
+                    narra_activity_chunks.load(Ordering::SeqCst),
                 );
 
                 loop {
@@ -1545,6 +1558,7 @@ impl JobManager {
                         let current_upstream = (
                             text_ctr_chunks.load(Ordering::SeqCst),
                             tts_ctr_chunks.load(Ordering::SeqCst),
+                            narra_activity_chunks.load(Ordering::SeqCst),
                         );
                         if current_upstream != upstream_progress {
                             upstream_progress = current_upstream;
@@ -1556,15 +1570,14 @@ impl JobManager {
                                 break;
                             }
                         }
-                        // ponytail: watchdog 15 phút không tiến triển (không chunk xong, không scene mới, không AI heartbeat)
-                        // thì fail-fast thay vì treo UI ở 63% vô hạn.
-                        const WATCHDOG_SECS: u64 = 900;
+                        // OpenCode emits activity every 30s only while its bounded request
+                        // is active. Keep the 15-minute idle limit for a stalled pipeline.
                         tokio::select! {
                             _ = dynamic_notify.notified() => {
                                 last_progress_at = std::time::Instant::now();
                             },
                             _ = tokio::time::sleep(tokio::time::Duration::from_millis(1500)) => {
-                                if last_progress_at.elapsed().as_secs() >= WATCHDOG_SECS {
+                                if last_progress_at.elapsed() >= PIPELINE_WATCHDOG_TIMEOUT {
                                     let q_len = { dynamic_queue.lock().await.len() };
                                     let text_ready = text_ctr_chunks.load(Ordering::SeqCst);
                                     let audio_ready = tts_ctr_chunks.load(Ordering::SeqCst);
@@ -1604,8 +1617,8 @@ impl JobManager {
                             }
                         }
                         _ = tokio::time::sleep(tokio::time::Duration::from_secs(30)) => {
-                            const WATCHDOG_SECS: u64 = 900;
-                            if last_progress_at.elapsed().as_secs() >= WATCHDOG_SECS {
+                            // Upstream heartbeats must not hide a stuck FFmpeg chunk.
+                            if last_progress_at.elapsed() >= PIPELINE_WATCHDOG_TIMEOUT {
                                 return Err(anyhow::anyhow!(
                                     "Render kẹt: 15 phút không có chunk hoàn tất. Kiểm tra FFmpeg hoặc tài nguyên máy."
                                 ));

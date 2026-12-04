@@ -88,6 +88,19 @@ struct OcrLineInfo {
     center_norm: (f32, f32),
 }
 
+/// Box pixel kèm giới hạn dọc; giữ khoảng cách với thoại qua bước gộp và padding.
+struct BoundedAdBox {
+    rect_px: [u32; 4], // [y0,x0,y1,x1]
+    y_limits: [u32; 2],
+}
+
+#[derive(Clone)]
+struct FooterLogoSeed {
+    /// Pixel coordinates in an 800 px page-width coordinate system: [x0,y0,x1,y1].
+    rect_w800: [u32; 4],
+    chroma: Vec<bool>,
+}
+
 #[derive(Deserialize, Clone)]
 struct OcrWord {
     polygon: Vec<[f64; 2]>,
@@ -195,7 +208,10 @@ impl WatermarkService {
             // Một ảnh lỗi decode (file hỏng, định dạng lạ) không được phép làm hỏng
             // cả lô quét 15-20k ảnh — coi như ảnh đó không có chữ và đi tiếp.
             if let Some(error) = &image_result.error {
-                log::warn!("OCR lỗi trên ảnh {:?}: {error} (bỏ qua ảnh này)", image_result.path);
+                log::warn!(
+                    "OCR lỗi trên ảnh {:?}: {error} (bỏ qua ảnh này)",
+                    image_result.path
+                );
             }
         }
         if recognized.len() != paths.len() {
@@ -329,8 +345,11 @@ impl WatermarkService {
                 } else {
                     0.0
                 };
+                // Khoảng cách ngang > 2.5 lần chiều cao chữ thường là 2 vùng khác
+                // nhau (ví dụ bóng thoại "CẨM MỒM" cạnh banner credit), không nên
+                // gom chung một dòng rồi kéo box quảng cáo nuốt cả lời thoại.
                 if (cy - ly).abs() <= (wh * 0.65).max(10.0)
-                    && horizontal_gap <= (wh * 5.0).max(60.0)
+                    && horizontal_gap <= (wh * 2.5).max(40.0)
                 {
                     line.push(word);
                     continue;
@@ -339,6 +358,75 @@ impl WatermarkService {
             lines.push(vec![word]);
         }
         lines
+    }
+
+    /// Ưu tiên gọi Vision khi OCR không đủ tin cậy hoặc có bố cục chữ dọc.
+    fn ocr_needs_vision_fallback(words: &[OcrWord], image_width: u32, image_height: u32) -> bool {
+        let usable: Vec<&OcrWord> = words
+            .iter()
+            .filter(|word| word.polygon.len() >= 4 && !word.text.trim().is_empty())
+            .collect();
+        if usable.is_empty() {
+            return true;
+        }
+
+        let average_confidence =
+            usable.iter().map(|word| word.confidence).sum::<f64>() / usable.len() as f64;
+        if usable.len() >= 2 && average_confidence < 0.62 {
+            return true;
+        }
+
+        let mut narrow_vertical = 0usize;
+        let mut centers = Vec::with_capacity(usable.len());
+        for word in &usable {
+            let x0 = word
+                .polygon
+                .iter()
+                .map(|p| p[0])
+                .fold(f64::INFINITY, f64::min);
+            let x1 = word
+                .polygon
+                .iter()
+                .map(|p| p[0])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let y0 = word
+                .polygon
+                .iter()
+                .map(|p| p[1])
+                .fold(f64::INFINITY, f64::min);
+            let y1 = word
+                .polygon
+                .iter()
+                .map(|p| p[1])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let width = (x1 - x0).max(1.0);
+            let height = (y1 - y0).max(1.0);
+            if height >= width * 1.35 {
+                narrow_vertical += 1;
+            }
+            centers.push(((x0 + x1) * 0.5, (y0 + y1) * 0.5));
+        }
+        if narrow_vertical >= 2 {
+            return true;
+        }
+
+        // Một số OCR trả từng ký tự/dòng rời cho chữ xếp từ trên xuống. Chỉ coi là
+        // cột dọc nếu các box thẳng hàng và trải dài đáng kể theo chiều cao trang;
+        // tránh kích hoạt AI trên các dòng thoại thông thường trong một bóng nhỏ.
+        let x_tolerance = (image_width as f64 * 0.025).max(8.0);
+        centers.iter().any(|(x, _)| {
+            let mut aligned = 0usize;
+            let mut y_min = f64::INFINITY;
+            let mut y_max = f64::NEG_INFINITY;
+            for (other_x, y) in &centers {
+                if (other_x - x).abs() <= x_tolerance {
+                    aligned += 1;
+                    y_min = y_min.min(*y);
+                    y_max = y_max.max(*y);
+                }
+            }
+            aligned >= 4 && y_max - y_min >= image_height as f64 * 0.15
+        })
     }
 
     /// Văn bản chuẩn hóa (thường + bỏ dấu + chỉ chữ/số) để so sánh OCR sai khác dấu cách.
@@ -666,8 +754,8 @@ impl WatermarkService {
             /// OCR thường chỉ đọc được dòng to nhất, các dòng brand/anti-reup nhỏ
             /// bên dưới có thể mất. Vẫn phải xoá cả dải banner quanh dòng này.
             wide_mid_ad: bool,
-            /// Text hệ thống/nhiệm vụ của truyện: tuyệt đối không xoá.
-            is_system_text: bool,
+            /// Text hệ thống/nhiệm vụ hoặc "nhóm dịch chuyển" của truyện: không xoá.
+            is_protected_story_text: bool,
         }
 
         let mut candidates = Vec::new();
@@ -721,20 +809,27 @@ impl WatermarkService {
                 && (raw_y1 - raw_y0) <= 90
                 && Self::fuzzy_credit_keyword_hits(&text) >= 1
                 && Self::red_pixel_ratio(image, raw_x0, raw_y0, raw_x1, raw_y1) >= 0.05;
-            let is_system_text = Self::is_story_system_text(&text);
-            let is_strong = !is_system_text
+            let is_protected_story_text = Self::is_protected_story_text(&text);
+            let is_strong = !is_protected_story_text
                 && (is_chrome
                     || is_fuzzy_credit
                     || Self::is_strong_ad_or_anti_reup(&text)
                     || Self::is_explicit_url_or_brand(&text));
-            let is_ad = !is_system_text && (is_strong || Self::is_clear_ad_or_credit_text(&text));
+            let is_ad =
+                !is_protected_story_text && (is_strong || Self::is_clear_ad_or_credit_text(&text));
             let bare_banner = Self::side_band_featureless(image, raw_x0, raw_y0, raw_x1, raw_y1);
             // Banner nhóm dịch dán giữa trang truyện (không phải mép trên/dưới) thường
             // chỉ đọc được dòng tiêu đề to nhất; các dòng URL/anti-reup nhỏ bên dưới
             // có thể mất khỏi OCR. Nhận diện dòng quảng cáo RỘNG giữa trang để không
             // bị guard "chỉ xử lý ở mép" loại bỏ oan.
             let line_h = raw_y1.saturating_sub(raw_y0);
-            let wide_mid_ad = is_ad
+            // OCR dòng đầu banner thường đọc nát ("Ủng hộ nhóm dịch tại" -> "ONG
+            // HMHÔMDICH TAIE"), không khớp cụm từ chính xác. Chấp nhận thêm fuzzy
+            // keyword khi có đủ mực đỏ (chữ quảng cáo đỏ) để vẫn bắt được banner.
+            let fuzzy_credit = Self::fuzzy_credit_keyword_hits(&text) >= 1
+                && Self::red_pixel_ratio(image, raw_x0, raw_y0, raw_x1, raw_y1) >= 0.03;
+            let wide_mid_ad = !is_protected_story_text
+                && (is_ad || fuzzy_credit)
                 && !is_strong
                 && (raw_x1 - raw_x0) >= (width * 35 / 100)
                 && line_h <= 90
@@ -742,7 +837,7 @@ impl WatermarkService {
                 && raw_y1 < (height * 88 / 100);
             if std::env::var("MK_WATERMARK_DEBUG").is_ok() {
                 eprintln!(
-                    "[wm-debug] line ({raw_x0},{raw_y0})-({raw_x1},{raw_y1}) bare={bare_banner} strong={is_strong} ad={is_ad} wide_mid={wide_mid_ad} system={is_system_text} chrome={is_chrome} text={text:?}"
+                    "[wm-debug] line ({raw_x0},{raw_y0})-({raw_x1},{raw_y1}) bare={bare_banner} strong={is_strong} ad={is_ad} wide_mid={wide_mid_ad} system={is_protected_story_text} chrome={is_chrome} text={text:?}"
                 );
             }
             candidates.push(LineCandidate {
@@ -755,7 +850,7 @@ impl WatermarkService {
                 is_fuzzy_credit,
                 bare_banner,
                 wide_mid_ad,
-                is_system_text,
+                is_protected_story_text,
             });
         }
 
@@ -779,9 +874,10 @@ impl WatermarkService {
         let n = candidates.len();
         let mut in_ad_block = vec![false; n];
         for i in 0..n {
-            if candidates[i].is_strong
-                || (candidates[i].is_ad && candidates[i].bare_banner)
-                || candidates[i].wide_mid_ad
+            if !candidates[i].is_protected_story_text
+                && (candidates[i].is_strong
+                    || (candidates[i].is_ad && candidates[i].bare_banner)
+                    || candidates[i].wide_mid_ad)
             {
                 in_ad_block[i] = true;
             }
@@ -790,7 +886,7 @@ impl WatermarkService {
         while let Some(i) = queue.pop() {
             for j in 0..n {
                 if !in_ad_block[j]
-                    && !candidates[j].is_system_text
+                    && !candidates[j].is_protected_story_text
                     && adjacent(&candidates[i], &candidates[j])
                 {
                     in_ad_block[j] = true;
@@ -859,6 +955,7 @@ impl WatermarkService {
             let mut x1 = (c.raw_x1 + pad_x).min(width);
             let mut y0 = c.raw_y0.saturating_sub(pad_y_box);
             let mut y1 = (c.raw_y1 + pad_y_box).min(height);
+            let mut y_limits = [0, height];
 
             if c.is_fuzzy_credit && block_size[i] < 2 {
                 // Chỉ nới khi OCR bắt được ĐÚNG 1 dòng của banner nhiều dòng.
@@ -877,82 +974,84 @@ impl WatermarkService {
             }
 
             if c.wide_mid_ad && block_size[i] < 2 {
-                // OCR chỉ đọc được dòng tiêu đề của banner dán giữa trang (các dòng
-                // brand/anti-reup nhỏ bên dưới bị mất): mở rộng dải dọc để phủ trọn
-                // cụm banner. Dừng ngay khi gặp vùng trắng đặc (bóng thoại) để
-                // không xoá oan lời thoại nằm sát banner.
-                let extra_down = (line_h * 12 / 5).min(height / 8).max(line_h);
-                let extra_up = (line_h * 6 / 5).min(height / 12);
-                let mut limit = (y1 + extra_down).min(height);
-                let mut y = y1;
-                let mut white_run = 0u32;
-                while y < limit {
-                    if Self::row_is_bubble_like(image, x0, x1, y) {
-                        white_run += 1;
-                        if white_run >= 3 {
-                            limit = y.saturating_sub(white_run);
-                            break;
-                        }
-                    } else {
-                        white_run = 0;
-                    }
-                    y += 1;
-                }
-                y1 = limit;
-                let mut top_limit = y0.saturating_sub(extra_up);
-                let mut y = y0;
-                let mut white_run = 0u32;
-                while y > top_limit {
-                    y -= 1;
-                    if Self::row_is_bubble_like(image, x0, x1, y) {
-                        white_run += 1;
-                        if white_run >= 3 {
-                            top_limit = (y + white_run).min(y0);
-                            break;
-                        }
-                    } else {
-                        white_run = 0;
-                    }
-                }
-                y0 = top_limit;
+                // OCR chỉ đọc được dòng tiêu đề: nới tới dòng thoại đầu tiên rồi
+                // lùi qua lề trắng của bóng. Không chờ đi sâu vào nhiều dòng mực.
+                // Worker OpenCV nới mask thêm 8 px (LaMa 3 px), nên giữ khoảng
+                // cách này cả sau khi gộp box, làm tròn và tạo mask từng chữ.
+                const WORKER_MASK_PAD: u32 = 8;
                 let grow_x = (line_h / 2).max(6);
                 x0 = x0.saturating_sub(grow_x);
                 x1 = (x1 + grow_x).min(width);
+                let extra_down = (line_h * 12 / 5).min(height / 8).max(line_h);
+                let extra_up = (line_h * 6 / 5).min(height / 12);
+                let mut limit = (y1 + extra_down).min(height);
+                let mut white_start = c.raw_y1;
+                for y in c.raw_y1..limit {
+                    let (mostly_white, has_dark_ink) = Self::row_bubble_features(image, x0, x1, y);
+                    if !mostly_white {
+                        white_start = y + 1;
+                    } else if has_dark_ink {
+                        y_limits[1] = white_start.saturating_sub(WORKER_MASK_PAD);
+                        limit = limit.min(y_limits[1]);
+                        break;
+                    }
+                }
+                y1 = limit;
+                let mut top_limit = y0.saturating_sub(extra_up);
+                let mut white_end = c.raw_y0;
+                for y in (top_limit..c.raw_y0).rev() {
+                    let (mostly_white, has_dark_ink) = Self::row_bubble_features(image, x0, x1, y);
+                    if !mostly_white {
+                        white_end = y;
+                    } else if has_dark_ink {
+                        y_limits[0] = (white_end + WORKER_MASK_PAD).min(height);
+                        top_limit = top_limit.max(y_limits[0]);
+                        break;
+                    }
+                }
+                y0 = top_limit;
             }
 
             // OCR hay chỉ đọc nửa dòng banner (nửa trái nhiều chữ hoa bị bỏ). Dò viền
             // chữ trắng/đỏ trong đúng dải y của dòng để phủ hết câu, không lan ra tranh.
             // Chỉ nới khi OCR chỉ đọc được một phần dòng (box hẹp hơn 45% trang);
             // dòng đã đọc gần đủ thì giữ nguyên, tránh lan sang áo/nền sáng.
-            if (c.is_ad || c.is_strong) && (c.raw_x1 - c.raw_x0) < width * 45 / 100 {
+            if (c.is_ad || c.is_strong) && (c.raw_x1 - c.raw_x0) < width * 30 / 100 {
                 let (rx0, rx1) = Self::expand_to_text_run(image, x0, y0, x1, y1);
                 x0 = rx0;
                 x1 = rx1;
             }
 
-            result.push([y0, x0, y1, x1]);
+            if y1 > y0 {
+                result.push(BoundedAdBox {
+                    rect_px: [y0, x0, y1, x1],
+                    y_limits,
+                });
+            }
         }
         // Banner credit có icon YouTube đỏ nhưng OCR không đọc được chữ: dò icon,
         // rồi xoá cả dải 3 dòng quanh nó (chỉ nhận vùng có chữ trắng dày).
         result.extend(Self::find_credit_badge_regions(image).into_iter().map(|b| {
             let (x0, y0, x1, y1) = Self::denorm_region(b, width, height);
-            [y0, x0, y1, x1]
+            BoundedAdBox {
+                rect_px: [y0, x0, y1, x1],
+                y_limits: [0, height],
+            }
         }));
         // Gộp các dòng của cùng một banner thành MỘT box: khung preview gọn,
         // mask phủ luôn khe giữa các dòng.
-        let merged = Self::merge_ad_boxes(image, result, width, height);
+        let merged = Self::merge_ad_boxes(result, width, height);
         if std::env::var("MK_WATERMARK_DEBUG").is_ok() {
             eprintln!("[wm-merged] {merged:?} size={}x{}", width, height);
         }
         merged
     }
 
-    /// Dòng ảnh gần như trắng đặc CÓ chữ đen (bóng thoại) — dùng để chặn nới box
-    /// banner lan vào thoại nằm sát bên dưới. Nền trắng trơn không có mực đen
-    /// (banner in trên trang trắng) không bị coi là bóng thoại.
-    fn row_is_bubble_like(image: &DynamicImage, x0: u32, x1: u32, y: u32) -> bool {
+    /// Tách nền trắng và mực đen để lùi tới mép bóng thoại khi gặp dòng chữ đầu.
+    /// Nền trắng trơn của banner vẫn được nới nếu chưa có mực thoại.
+    fn row_bubble_features(image: &DynamicImage, x0: u32, x1: u32, y: u32) -> (bool, bool) {
         if x1 <= x0 {
-            return false;
+            return (false, false);
         }
         let step = ((x1 - x0) / 60).max(1);
         let mut white = 0u32;
@@ -972,30 +1071,32 @@ impl WatermarkService {
             total += 1;
             x += step;
         }
-        total > 0 && white * 4 >= total * 3 && dark * 100 >= total
+        (
+            total > 0 && white * 4 >= total * 3,
+            total > 0 && dark * 100 >= total,
+        )
     }
 
     /// Gộp box các dòng kề nhau (cùng banner) thành một box bao trùm.
     /// Đầu vào là pixel [y0,x0,y1,x1]; đầu ra chuẩn hoá 0..1000 (làm tròn 1 lần).
-    fn merge_ad_boxes(image: &DynamicImage, boxes: Vec<[u32; 4]>, w: u32, h: u32) -> Vec<[u32; 4]> {
-        let mut px: Vec<(u32, u32, u32, u32)> =
-            boxes.iter().map(|b| (b[1], b[0], b[3], b[2])).collect();
-        px.sort_by_key(|b| b.1);
-        let mut merged: Vec<(u32, u32, u32, u32)> = Vec::new();
-        for b in px {
-            let mut cur = b;
+    fn merge_ad_boxes(mut boxes: Vec<BoundedAdBox>, w: u32, h: u32) -> Vec<[u32; 4]> {
+        boxes.sort_by_key(|b| b.rect_px[0]);
+        let mut merged: Vec<BoundedAdBox> = Vec::new();
+        for mut cur in boxes {
             loop {
                 let mut hit: Option<usize> = None;
+                let [cy0, cx0, cy1, cx1] = cur.rect_px;
                 for (i, r) in merged.iter().enumerate() {
-                    let y_gap = if cur.1 >= r.3 {
-                        cur.1 - r.3
-                    } else if r.1 >= cur.3 {
-                        r.1 - cur.3
-                    } else {
-                        0
-                    };
-                    let x_ov = cur.2.min(r.2).saturating_sub(cur.0.max(r.0));
-                    let min_w = (cur.2 - cur.0).min(r.2 - r.0).max(1);
+                    let [ry0, rx0, ry1, rx1] = r.rect_px;
+                    // Không cho box khác kéo cụm qua giới hạn bảo vệ thoại.
+                    let min_y = cur.y_limits[0].max(r.y_limits[0]);
+                    let max_y = cur.y_limits[1].min(r.y_limits[1]);
+                    if cy0.min(ry0) < min_y || cy1.max(ry1) > max_y {
+                        continue;
+                    }
+                    let y_gap = cy0.saturating_sub(ry1).max(ry0.saturating_sub(cy1));
+                    let x_ov = cx1.min(rx1).saturating_sub(cx0.max(rx0));
+                    let min_w = (cx1 - cx0).min(rx1 - rx0).max(1);
                     // Dòng cùng banner: khe dọc <= 14 px và chồng ngang >= 30%.
                     if y_gap <= 14 && x_ov * 100 >= min_w * 30 {
                         hit = Some(i);
@@ -1005,12 +1106,16 @@ impl WatermarkService {
                 match hit {
                     Some(i) => {
                         let r = merged.remove(i);
-                        cur = (
-                            cur.0.min(r.0),
-                            cur.1.min(r.1),
-                            cur.2.max(r.2),
-                            cur.3.max(r.3),
-                        );
+                        cur.rect_px = [
+                            cur.rect_px[0].min(r.rect_px[0]),
+                            cur.rect_px[1].min(r.rect_px[1]),
+                            cur.rect_px[2].max(r.rect_px[2]),
+                            cur.rect_px[3].max(r.rect_px[3]),
+                        ];
+                        cur.y_limits = [
+                            cur.y_limits[0].max(r.y_limits[0]),
+                            cur.y_limits[1].min(r.y_limits[1]),
+                        ];
                     }
                     None => break,
                 }
@@ -1019,19 +1124,23 @@ impl WatermarkService {
         }
         merged
             .into_iter()
-            .map(|(x0, y0, x1, y1)| {
+            .filter_map(|b| {
+                let [y0, x0, y1, x1] = b.rect_px;
                 let x0 = x0.saturating_sub(3);
-                let y0 = y0.saturating_sub(2);
+                let y0 = y0.saturating_sub(2).max(b.y_limits[0]);
                 let x1 = (x1 + 3).min(w);
-                let y1 = (y1 + 2).min(h);
-
-                // Làm tròn ra ngoài (floor/ceil) để không cắt mất mép chữ.
-                [
-                    (y0 as f64 * 1000.0 / h as f64).floor() as u32,
-                    (x0 as f64 * 1000.0 / w as f64).floor() as u32,
-                    (y1 as f64 * 1000.0 / h as f64).ceil().min(1000.0) as u32,
-                    (x1 as f64 * 1000.0 / w as f64).ceil().min(1000.0) as u32,
-                ]
+                let y1 = (y1 + 2).min(h).min(b.y_limits[1]);
+                // Padding làm tròn ra ngoài, nhưng giới hạn thoại làm tròn vào
+                // trong để cả worker dùng ceil ở mép dưới cũng không vượt cap.
+                let norm = [
+                    ((y0 as u64 * 1000 / h as u64) as u32)
+                        .max((b.y_limits[0] as u64 * 1000).div_ceil(h as u64) as u32),
+                    (x0 as u64 * 1000 / w as u64) as u32,
+                    ((y1 as u64 * 1000).div_ceil(h as u64) as u32)
+                        .min((b.y_limits[1] as u64 * 1000 / h as u64) as u32),
+                    (x1 as u64 * 1000).div_ceil(w as u64).min(1000) as u32,
+                ];
+                (norm[2] > norm[0] && norm[3] > norm[1]).then_some(norm)
             })
             .collect()
     }
@@ -1420,11 +1529,12 @@ impl WatermarkService {
                 }
                 let px = |v: u32| (v as f64 * 1000.0 / w as f64) as u32;
                 let py = |v: u32| (v as f64 * 1000.0 / h as f64) as u32;
+                // Mask con không được vượt box cha đã giới hạn để bảo vệ thoại.
                 masks.push([
-                    py(sy.saturating_sub(3)),
-                    px(sx.saturating_sub(3)),
-                    py((ey + 3).min(h)),
-                    px((ex + 3).min(w)),
+                    py(sy.saturating_sub(3)).max(b[0]),
+                    px(sx.saturating_sub(3)).max(b[1]),
+                    py((ey + 3).min(h)).min(b[2]),
+                    px((ex + 3).min(w)).min(b[3]),
                 ]);
             }
             if masks.is_empty() {
@@ -1618,7 +1728,19 @@ impl WatermarkService {
         KEYS.iter().any(|k| folded.contains(k))
     }
 
+    fn is_protected_story_text(text: &str) -> bool {
+        let phrase = Self::fold_vietnamese(&text.to_lowercase())
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        Self::is_story_system_text(text) || phrase.contains("nhom dich chuyen")
+    }
+
     pub fn is_clear_ad_or_credit_text(text: &str) -> bool {
+        if Self::is_protected_story_text(text) {
+            return false;
+        }
         if Self::is_explicit_url_or_brand(text) || Self::is_strong_ad_or_anti_reup(text) {
             return true;
         }
@@ -1659,11 +1781,6 @@ impl WatermarkService {
             "trans team",
             "tai kenh",
         ];
-
-        // Ngoại lệ: "nhóm dịch chuyển" là kỹ năng/hành động trong truyện, không phải nhóm dịch truyện
-        if phrase.contains("nhom dich") && phrase.contains("nhom dich chuyen") {
-            return false;
-        }
 
         if ad_phrases.iter().any(|p| phrase.contains(p)) {
             return true;
@@ -2318,9 +2435,12 @@ impl WatermarkService {
                 return Err(anyhow!("box rỗng"));
             }
             let crop = image.crop_imm(cx0, cy0, cx1 - cx0, cy1 - cy0);
-            let scale = strip_w as f32 / crop.width().max(1) as f32;
-            let nh = ((crop.height() as f32 * scale).round() as u32).clamp(28, 320);
-            strips.push(crop.resize_exact(strip_w, nh, FilterType::Triangle));
+            let scale = (strip_w as f32 / crop.width().max(1) as f32)
+                .min(320.0 / crop.height().max(1) as f32)
+                .min(2.0);
+            let nw = ((crop.width() as f32 * scale).round() as u32).max(1);
+            let nh = ((crop.height() as f32 * scale).round() as u32).max(1);
+            strips.push(crop.resize_exact(nw, nh, FilterType::Triangle));
         }
         let gap = 10u32;
         let total_h: u32 = strips.iter().map(|s| s.height()).sum::<u32>()
@@ -2329,7 +2449,8 @@ impl WatermarkService {
             image::RgbImage::from_pixel(strip_w, total_h.max(1), image::Rgb([255, 255, 255]));
         let mut y = 0i64;
         for strip in &strips {
-            image::imageops::overlay(&mut canvas, &strip.to_rgb8(), 0, y);
+            let x = ((strip_w - strip.width()) / 2) as i64;
+            image::imageops::overlay(&mut canvas, &strip.to_rgb8(), x, y);
             y += strip.height() as i64 + gap as i64;
         }
         let mut buf = Vec::new();
@@ -2378,6 +2499,221 @@ impl WatermarkService {
             .collect())
     }
 
+    fn parse_ai_detection_regions(raw: &str, tile_count: usize) -> Result<Vec<(usize, [u32; 4])>> {
+        let data = crate::narration_v2::json_parse::parse_json_object(raw)
+            .ok_or_else(|| anyhow!("AI trả JSON không hợp lệ khi quét toàn ảnh"))?;
+        let regions = data
+            .get("regions")
+            .and_then(|value| value.as_array())
+            .ok_or_else(|| anyhow!("AI thiếu mảng 'regions'"))?;
+        anyhow::ensure!(regions.len() <= tile_count * 8, "AI trả quá nhiều vùng");
+        let mut parsed = Vec::with_capacity(regions.len());
+        for region in regions {
+            let tile = region
+                .get("tile")
+                .and_then(|value| value.as_u64())
+                .and_then(|value| usize::try_from(value).ok())
+                .ok_or_else(|| anyhow!("AI trả tile không hợp lệ"))?;
+            anyhow::ensure!(tile < tile_count, "AI trả tile ngoài phạm vi");
+            let values = region
+                .get("box_2d")
+                .and_then(|value| value.as_array())
+                .ok_or_else(|| anyhow!("AI thiếu box_2d"))?;
+            anyhow::ensure!(values.len() == 4, "AI trả box_2d sai số tọa độ");
+            let coords = values
+                .iter()
+                .map(|value| {
+                    value
+                        .as_u64()
+                        .and_then(|number| u32::try_from(number).ok())
+                        .ok_or_else(|| anyhow!("AI trả tọa độ không phải số nguyên"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let [y0, x0, y1, x1] = [coords[0], coords[1], coords[2], coords[3]];
+            anyhow::ensure!(
+                x1 <= 1000 && y1 <= 1000 && x1 > x0 && y1 > y0,
+                "AI trả box nằm ngoài ảnh hoặc rỗng"
+            );
+            let area = (x1 - x0) as u64 * (y1 - y0) as u64;
+            anyhow::ensure!(
+                area > 0 && area < 990_000,
+                "AI trả box rỗng hoặc phủ gần hết tile"
+            );
+            parsed.push((tile, [y0, x0, y1, x1]));
+        }
+        Ok(parsed)
+    }
+
+    /// Vision quét ảnh theo các tile có chồng lấn để giữ rõ chữ trên trang dài.
+    /// Kết quả chỉ được đưa vào danh sách chờ duyệt; không tự động xóa.
+    async fn ai_detect_page_boxes(
+        client: &reqwest::Client,
+        cfg: &AiVerifyConfig,
+        image: &DynamicImage,
+        ocr_words: &[OcrWord],
+    ) -> Result<Vec<AdBoxes>> {
+        use base64::Engine;
+        use image::codecs::jpeg::JpegEncoder;
+
+        const TILE_SIZE: u32 = 1536;
+        const TILE_STEP: u32 = 1344;
+        const TILES_PER_REQUEST: usize = 4;
+        let (width, height) = image.dimensions();
+        let starts = |size: u32| {
+            let mut values = vec![0];
+            if size > TILE_SIZE {
+                let mut start = 0;
+                while start + TILE_SIZE < size {
+                    let next = (start + TILE_STEP).min(size - TILE_SIZE);
+                    if values.last() == Some(&next) {
+                        break;
+                    }
+                    values.push(next);
+                    start = next;
+                }
+            }
+            values
+        };
+        let mut tiles = Vec::new();
+        for y in starts(height) {
+            for x in starts(width) {
+                let tile_width = TILE_SIZE.min(width - x);
+                let tile_height = TILE_SIZE.min(height - y);
+                tiles.push((x, y, image.crop_imm(x, y, tile_width, tile_height)));
+            }
+        }
+
+        let mut found = Vec::new();
+        for batch_start in (0..tiles.len()).step_by(TILES_PER_REQUEST) {
+            let batch_end = (batch_start + TILES_PER_REQUEST).min(tiles.len());
+            let batch = &tiles[batch_start..batch_end];
+            let mut images = Vec::with_capacity(batch.len());
+            for (_, _, tile) in batch {
+                let mut buf = Vec::new();
+                JpegEncoder::new_with_quality(&mut buf, 88).encode_image(tile)?;
+                images.push((
+                    "image/jpeg".to_string(),
+                    base64::engine::general_purpose::STANDARD.encode(&buf),
+                ));
+            }
+            let tile_dimensions = batch
+                .iter()
+                .enumerate()
+                .map(|(index, (_, _, tile))| {
+                    format!("tile {index}: {}x{} px", tile.width(), tile.height())
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            let prompt = format!(
+                "Đây là {} ảnh cắt liên tiếp từ một trang truyện tranh, theo đúng thứ tự tile 0..{}. Kích thước thật: {}. Tìm CHỈ logo hoặc chữ ghi công/quảng cáo bên ngoài truyện: tên nhóm dịch, website, lời mời theo dõi/ủng hộ, kênh YouTube, cảnh báo reup, logo thương hiệu. Chú ý cả chữ viết dọc, xếp thành cột, chữ bị cách dòng hoặc OCR đọc sai. Bỏ qua tuyệt đối lời thoại trong bóng, lời dẫn, chữ hiệu ứng âm thanh và chữ giao diện thuộc nội dung truyện. Nếu nhiều dòng credit liền nhau thì gộp thành một box ôm trọn khối. Tọa độ 0..1000 phải tính theo từng tile: ymin = pixel_y_trên / chiều_cao_tile * 1000; ymax = pixel_y_dưới / chiều_cao_tile * 1000; xmin/xmax tương tự theo chiều_rộng_tile. Nếu không chắc là credit/logo ngoài truyện thì bỏ qua. Trả JSON đúng dạng {{\"regions\":[{{\"tile\":0,\"box_2d\":[ymin,xmin,ymax,xmax]}}]}}; tile là chỉ số ảnh cắt, tọa độ nguyên 0..1000 theo tile đó, thứ tự [trên,trái,dưới,phải], tối đa 8 vùng mỗi tile. Không giải thích.",
+                batch.len(),
+                batch.len().saturating_sub(1),
+                tile_dimensions
+            );
+            let messages = vec![crate::narration_v2::ai_call::ChatMessage::user_multimodal(
+                prompt, images,
+            )];
+            let tile_count = batch.len();
+            let validator = |raw: &str| -> Result<()> {
+                Self::parse_ai_detection_regions(raw, tile_count).map(|_| ())
+            };
+            let (raw, _tier) = crate::narration_v2::router::chat_complete_tiered_with_validator(
+                client,
+                &cfg.targets,
+                None,
+                std::time::Duration::from_secs(60),
+                &messages,
+                None,
+                cfg.timeout_secs,
+                Some(900),
+                validator,
+                None,
+                None,
+            )
+            .await?;
+            for (tile_index, local_box) in Self::parse_ai_detection_regions(&raw, tile_count)? {
+                let (tile_x, tile_y, tile) = &batch[tile_index];
+                let tile_width = tile.width();
+                let tile_height = tile.height();
+                let px = |value: u32, origin: u32, span: u32| {
+                    origin + ((span as u64 * value as u64) / 1000) as u32
+                };
+                let [y0, x0, y1, x1] = local_box;
+                let (gx0, gy0, gx1, gy1) = (
+                    px(x0, *tile_x, tile_width),
+                    px(y0, *tile_y, tile_height),
+                    px(x1, *tile_x, tile_width),
+                    px(y1, *tile_y, tile_height),
+                );
+                let norm_start =
+                    |value: u32, span: u32| ((value as u64 * 1000) / span as u64) as u32;
+                let norm_end = |value: u32, span: u32| {
+                    ((value as u64 * 1000 + span as u64 - 1) / span as u64).min(1000) as u32
+                };
+                let box_2d = [
+                    norm_start(gy0, height),
+                    norm_start(gx0, width),
+                    norm_end(gy1, height),
+                    norm_end(gx1, width),
+                ];
+                found.push(AdBoxes {
+                    box_2d,
+                    // Dùng box AI làm mask trực tiếp; tránh dò màu bỏ sót chữ đen/xám.
+                    masks: vec![box_2d],
+                    polygon: Self::text_contour(image, ocr_words, box_2d, width, height),
+                });
+            }
+        }
+        Ok(found)
+    }
+    /// Dùng IoU để box AI lớn hơn vẫn bổ sung được vùng OCR chưa phủ.
+    fn ai_box_is_duplicate(old: [u32; 4], new: [u32; 4]) -> bool {
+        let intersection = old[3].min(new[3]).saturating_sub(old[1].max(new[1])) as u64
+            * old[2].min(new[2]).saturating_sub(old[0].max(new[0])) as u64;
+        let area =
+            |b: [u32; 4]| b[3].saturating_sub(b[1]) as u64 * b[2].saturating_sub(b[0]) as u64;
+        let union = area(old) + area(new) - intersection;
+        union > 0 && intersection * 100 >= union * 65
+    }
+
+    async fn ai_enhance_boxes(
+        cfg: &AiVerifyConfig,
+        per_file: Vec<(PathBuf, Vec<AdBoxes>)>,
+        ocr_words_by_path: &std::collections::HashMap<String, Vec<OcrWord>>,
+    ) -> Vec<(PathBuf, Vec<AdBoxes>)> {
+        let mut out = Self::ai_filter_boxes(cfg, per_file).await;
+        let client = reqwest::Client::new();
+        for (path, boxes) in &mut out {
+            let Some(words) = ocr_words_by_path.get(&path.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let Ok(image) = image::open(&*path) else {
+                continue;
+            };
+            if !Self::ocr_needs_vision_fallback(words, image.width(), image.height()) {
+                continue;
+            }
+            match Self::ai_detect_page_boxes(&client, cfg, &image, words).await {
+                Ok(detected) => {
+                    for item in detected {
+                        let duplicate = boxes
+                            .iter()
+                            .any(|old| Self::ai_box_is_duplicate(old.box_2d, item.box_2d));
+                        if !duplicate {
+                            boxes.push(item);
+                        }
+                    }
+                }
+                Err(error) => log::warn!(
+                    "[Watermark] AI fallback không quét được ảnh {:?}: {}",
+                    path,
+                    error
+                ),
+            }
+        }
+        out
+    }
+
     /// Pha OCR + chọn box + AI xác nhận, KHÔNG sửa ảnh.
     pub async fn detect_ad_boxes(
         &self,
@@ -2393,6 +2729,19 @@ impl WatermarkService {
         results: &[(PathBuf, Vec<[u32; 4]>)],
         event_hub: Option<&EventHub>,
     ) -> Result<usize> {
+        Self::apply_ad_boxes_with_worker(results, event_hub, Self::inpaint_ad_text_with_worker)
+            .await
+    }
+
+    async fn apply_ad_boxes_with_worker<F>(
+        results: &[(PathBuf, Vec<[u32; 4]>)],
+        event_hub: Option<&EventHub>,
+        worker: F,
+    ) -> Result<usize>
+    where
+        F: Fn(&[(PathBuf, Vec<[u32; 4]>)]) -> Result<()> + Send + Sync + 'static,
+    {
+        let worker = Arc::new(worker);
         let mut total = 0usize;
         let total_files = results.len();
         let mut done_files = 0usize;
@@ -2406,19 +2755,35 @@ impl WatermarkService {
                 .map(|chunk| {
                     let owned: Vec<(PathBuf, Vec<[u32; 4]>)> = chunk.to_vec();
                     let len = owned.len();
+                    let worker = Arc::clone(&worker);
                     tokio::task::spawn_blocking(move || -> Result<(usize, usize)> {
                         let count: usize = owned.iter().map(|(_, b)| b.len()).sum();
                         if count > 0 {
-                            Self::inpaint_ad_text_with_worker(&owned)?;
+                            worker(&owned)?;
                         }
                         Ok((count, len))
                     })
                 })
                 .collect();
+            let mut first_error = None;
             for handle in handles {
-                let (count, len) = handle
+                let outcome = handle
                     .await
-                    .map_err(|e| anyhow!("Task inpaint kết thúc bất thường: {e}"))??;
+                    .map_err(|e| anyhow!("Task inpaint kết thúc bất thường: {e}"))
+                    .and_then(|result| result);
+                let (count, len) = match outcome {
+                    Ok(value) => value,
+                    Err(error) => {
+                        // spawn_blocking không bị huỷ khi thả JoinHandle. Chờ hết
+                        // worker đang ghi ảnh rồi mới báo lỗi và dừng lô kế tiếp.
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        } else {
+                            log::warn!("[Watermark] Worker inpaint khác cũng lỗi: {error}");
+                        }
+                        continue;
+                    }
+                };
                 total += count;
                 done_files += len;
                 if let Some(hub) = event_hub {
@@ -2437,6 +2802,9 @@ impl WatermarkService {
                         }),
                     );
                 }
+            }
+            if let Some(error) = first_error {
+                return Err(error);
             }
         }
         Ok(total)
@@ -2482,7 +2850,7 @@ impl WatermarkService {
         let all_paths: Vec<PathBuf> = files.iter().map(|f| PathBuf::from(&f.path)).collect();
         // Gộp 32 ảnh/lần gọi worker: giảm ~4 lần số lần khởi động Python sidecar
         // (mỗi lần mất vài giây) trên thư mục hàng chục nghìn ảnh.
-        let ocr_chunk_size = (total / 4).clamp(8, 32);
+        let ocr_chunk_size = (total / 4).clamp(16, 64);
         let chunks: Vec<Vec<PathBuf>> = all_paths
             .chunks(ocr_chunk_size)
             .map(|c| c.to_vec())
@@ -2514,7 +2882,7 @@ impl WatermarkService {
         let mut ocr_failures: Vec<String> = Vec::new();
         let mut all_ocr: Vec<OcrImageResult> = Vec::with_capacity(total);
         // Chạy tuần tự 1 chunk mỗi lần với worker ưu tiên thấp để không nghẽn CPU
-        for group in chunks.chunks(1) {
+        for group in chunks.chunks(2) {
             let handles: Vec<_> = group
                 .iter()
                 .map(|chunk| {
@@ -2602,6 +2970,7 @@ impl WatermarkService {
             .unzip();
         let chrome_texts = Arc::new(Self::build_chrome_texts(&per_file_line_texts));
         let chrome_rects = Arc::new(Self::build_chrome_rects(&per_file_line_rects));
+        let footer_logo_seeds = Arc::new(Self::build_footer_logo_seeds(&all_ocr));
         println!(
             "[MK STUDIO WATERMARK] 🔁 Chrome texts: {} | Chrome rects: {}",
             chrome_texts.len(),
@@ -2615,7 +2984,7 @@ impl WatermarkService {
         let clean_counter = Arc::new(AtomicUsize::new(0));
         let mut failures: Vec<String> = Vec::new();
         // Chạy tuần tự 1 chunk mỗi lần với worker ưu tiên thấp để không nghẽn CPU
-        for group in chunks.chunks(1) {
+        for group in chunks.chunks(2) {
             let handles: Vec<_> = group
                 .iter()
                 .map(|chunk| {
@@ -2623,11 +2992,22 @@ impl WatermarkService {
                     let chunk_len = chunk.len();
                     let chrome = Arc::clone(&chrome_texts);
                     let chrome_rects = Arc::clone(&chrome_rects);
+                    let footer_logo_seeds = Arc::clone(&footer_logo_seeds);
                     let counter = Arc::clone(&clean_counter);
                     let all_ocr = Arc::clone(&all_ocr);
                     let collected = Arc::clone(&collected);
                     let ai_cfg = ai.cloned();
                     tokio::spawn(async move {
+                        let chunk_paths: std::collections::HashSet<String> = chunk
+                            .iter()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .collect();
+                        let ocr_words_by_path: std::collections::HashMap<String, Vec<OcrWord>> =
+                            all_ocr
+                                .iter()
+                                .filter(|result| chunk_paths.contains(&result.path))
+                                .map(|result| (result.path.clone(), result.words.clone()))
+                                .collect();
                         let computed = tokio::task::spawn_blocking(move || {
                             let chunk_set: std::collections::HashSet<String> = chunk
                                 .iter()
@@ -2643,9 +3023,34 @@ impl WatermarkService {
                                     anyhow!("Không mở được ảnh OCR {:?}: {e}", path)
                                 })?;
                                 let lines = Self::group_ocr_lines(image_result.words.clone());
-                                let boxes =
-                                    Self::select_ad_boxes(&image, lines, &chrome, &chrome_rects);
-                                let masks = Self::text_masks_for_boxes(&image, &boxes);
+                                let mut boxes = Self::select_ad_boxes(
+                                    &image,
+                                    lines.clone(),
+                                    &chrome,
+                                    &chrome_rects,
+                                );
+                                let logo = Self::match_footer_logo_seed(&image, &footer_logo_seeds);
+                                if let Some(logo_box) = logo {
+                                    Self::shrink_redundant_footer_box(
+                                        &mut boxes,
+                                        logo_box,
+                                        &lines,
+                                        image.width(),
+                                        image.height(),
+                                    );
+                                    if !boxes.iter().any(|existing| {
+                                        Self::boxes_are_near_duplicates(*existing, logo_box)
+                                    }) {
+                                        boxes.push(logo_box);
+                                    }
+                                }
+                                let mut masks = Self::text_masks_for_boxes(&image, &boxes);
+                                if let Some(logo_box) = logo {
+                                    if let Some(index) = boxes.iter().position(|b| *b == logo_box) {
+                                        masks[index] =
+                                            vec![Self::footer_logo_mask(&image, logo_box)];
+                                    }
+                                }
                                 let ad_boxes: Vec<AdBoxes> = boxes
                                     .into_iter()
                                     .zip(masks)
@@ -2671,7 +3076,9 @@ impl WatermarkService {
                         .await
                         .map_err(|e| anyhow!("Task chọn box kết thúc bất thường: {e}"))??;
                         let results = match ai_cfg.as_ref() {
-                            Some(cfg) => Self::ai_filter_boxes(cfg, computed).await,
+                            Some(cfg) => {
+                                Self::ai_enhance_boxes(cfg, computed, &ocr_words_by_path).await
+                            }
                             None => computed,
                         };
                         collected.lock().unwrap().extend(results);
@@ -2719,6 +3126,328 @@ impl WatermarkService {
         Ok(results)
     }
 
+    fn build_footer_logo_seeds(results: &[OcrImageResult]) -> Vec<FooterLogoSeed> {
+        let mut seeds: Vec<FooterLogoSeed> = Vec::new();
+        for result in results {
+            if seeds.len() >= 7 {
+                break;
+            }
+            let path = PathBuf::from(&result.path);
+            let Ok((w, h)) = image::image_dimensions(&path) else {
+                continue;
+            };
+            if w < 300 || h < 300 {
+                continue;
+            }
+            let mut candidate_rects = Vec::new();
+            for line in Self::group_ocr_lines(result.words.clone()) {
+                if seeds.len() >= 7 {
+                    break;
+                }
+                let text = line
+                    .iter()
+                    .map(|word| word.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !Self::is_explicit_url_or_brand(&text) && !Self::is_strong_ad_or_anti_reup(&text)
+                {
+                    continue;
+                }
+                let Some((lx0, ly0, lx1, ly1)) = Self::line_bounds(&line) else {
+                    continue;
+                };
+                let (pad_x, pad_y) = ((w / 800 * 7).max(5), (w / 800 * 3).max(2));
+                let x0 = lx0.saturating_sub(pad_x);
+                let y0 = ly0.saturating_sub(pad_y);
+                let x1 = (lx1 + pad_x).min(w);
+                let y1 = (ly1 + pad_y).min(h);
+                let rw = x1.saturating_sub(x0);
+                let rh = y1.saturating_sub(y0);
+                if x0 < w * 52 / 100
+                    || y0 < h * 86 / 100
+                    || x1 < w * 78 / 100
+                    || rw < w * 10 / 100
+                    || rw > w * 42 / 100
+                    || rh < w / 100
+                    || rh > w * 10 / 100
+                {
+                    continue;
+                }
+                candidate_rects.push([
+                    x0 * 800 / w,
+                    (h - y1) * 800 / w,
+                    x1 * 800 / w,
+                    (h - y0) * 800 / w,
+                ]);
+            }
+            if candidate_rects.is_empty() {
+                continue;
+            }
+            let Ok(image) = image::open(&path) else {
+                continue;
+            };
+            for rect in candidate_rects {
+                if seeds.len() >= 8 {
+                    break;
+                }
+                let Some((chroma, white_ratio)) = Self::footer_logo_descriptor(&image, rect) else {
+                    continue;
+                };
+                let active = chroma.iter().filter(|v| **v).count();
+                if !(45..=850).contains(&active) || white_ratio < 0.65 {
+                    continue;
+                }
+                let duplicate = seeds.iter().any(|seed| {
+                    let intersection = seed
+                        .chroma
+                        .iter()
+                        .zip(&chroma)
+                        .filter(|(a, b)| **a && **b)
+                        .count();
+                    let union = seed
+                        .chroma
+                        .iter()
+                        .zip(&chroma)
+                        .filter(|(a, b)| **a || **b)
+                        .count();
+                    union > 0
+                        && intersection as f32 / union as f32 > 0.90
+                        && seed
+                            .rect_w800
+                            .iter()
+                            .zip(rect)
+                            .all(|(a, b)| a.abs_diff(b) <= 6)
+                });
+                if !duplicate {
+                    seeds.push(FooterLogoSeed {
+                        rect_w800: rect,
+                        chroma,
+                    });
+                }
+            }
+        }
+        if let Some(seed) = Self::builtin_nettruyen_seed() {
+            seeds.push(seed);
+        }
+        seeds
+    }
+
+    fn builtin_nettruyen_seed() -> Option<FooterLogoSeed> {
+        const ROWS: [u128; 12] = [
+            0xf70073fc0000000007f7fdcf,
+            0xff00fbfce02000000ff7fdcf,
+            0xff1cf871f37773e7cfe7bdcf,
+            0xff3e7861f77777efeff73dcf,
+            0xff3e7071f77777eeeff7bdcf,
+            0xff7e7061c77777eeeff73dcf,
+            0xff3e7861c7f777eeefe7ffef,
+            0xff3e7861c3f7f7eeeff7fdfe,
+            0xe71e3861c3f3f3e6e7f7f8fe,
+            0xc30018200063f00003f3f87c,
+            0x000000000003f00000000000,
+            0x000000000007e00000000000,
+        ];
+        let mut chroma = Vec::with_capacity(96 * 12);
+        for row in ROWS {
+            for col in 0..96 {
+                chroma.push((row & (1u128 << (95 - col))) != 0);
+            }
+        }
+        Some(FooterLogoSeed {
+            rect_w800: [556, 7, 790, 33],
+            chroma,
+        })
+    }
+
+    fn footer_logo_descriptor(image: &DynamicImage, rect: [u32; 4]) -> Option<(Vec<bool>, f32)> {
+        let (w, h) = image.dimensions();
+        let x0 = rect[0] * w / 800;
+        let x1 = (rect[2] * w / 800).min(w);
+        let y0 = h.saturating_sub(rect[3] * w / 800);
+        let y1 = h.saturating_sub(rect[1] * w / 800).min(h);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let crop = image.crop_imm(x0, y0, x1 - x0, y1 - y0);
+        let mut white = 0u64;
+        let mut total = 0u64;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = image.get_pixel(x, y);
+                let hi = p[0].max(p[1]).max(p[2]);
+                let lo = p[0].min(p[1]).min(p[2]);
+                if hi > 215 && hi - lo < 24 {
+                    white += 1;
+                }
+                total += 1;
+            }
+        }
+        let ratio = if total == 0 {
+            0.0
+        } else {
+            white as f32 / total as f32
+        };
+        let resized = crop
+            .resize_exact(96, 12, image::imageops::FilterType::Triangle)
+            .to_rgb8();
+        let chroma = resized
+            .as_raw()
+            .chunks_exact(3)
+            .map(|rgb| {
+                let hi = rgb[0].max(rgb[1]).max(rgb[2]);
+                let lo = rgb[0].min(rgb[1]).min(rgb[2]);
+                hi > 125 && hi - lo > 14
+            })
+            .collect();
+        Some((chroma, ratio))
+    }
+
+    fn match_footer_logo_seed(image: &DynamicImage, seeds: &[FooterLogoSeed]) -> Option<[u32; 4]> {
+        let (w, h) = image.dimensions();
+        for seed in seeds {
+            let Some((observed, white_ratio)) = Self::footer_logo_descriptor(image, seed.rect_w800)
+            else {
+                continue;
+            };
+            if white_ratio < 0.65 {
+                continue;
+            }
+            let intersection = observed
+                .iter()
+                .zip(&seed.chroma)
+                .filter(|(a, b)| **a && **b)
+                .count();
+            let union = observed
+                .iter()
+                .zip(&seed.chroma)
+                .filter(|(a, b)| **a || **b)
+                .count();
+            if intersection < 100 || union == 0 || intersection as f32 / (union as f32) < 0.50 {
+                continue;
+            }
+            let x0 = seed.rect_w800[0] * w / 800;
+            let x1 = (seed.rect_w800[2] * w / 800).min(w);
+            let y0 = h.saturating_sub(seed.rect_w800[3] * w / 800);
+            let y1 = h.saturating_sub(seed.rect_w800[1] * w / 800).min(h);
+            let mut bx0 = x1;
+            let mut by0 = y1;
+            let mut bx1 = x0;
+            let mut by1 = y0;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = image.get_pixel(x, y);
+                    let hi = p[0].max(p[1]).max(p[2]);
+                    let lo = p[0].min(p[1]).min(p[2]);
+                    if hi > 125 && hi - lo > 14 {
+                        bx0 = bx0.min(x);
+                        by0 = by0.min(y);
+                        bx1 = bx1.max(x + 1);
+                        by1 = by1.max(y + 1);
+                    }
+                }
+            }
+            if bx1 <= bx0 || by1 <= by0 {
+                continue;
+            }
+            let pad = (w / 800).max(2);
+            return Some([
+                ((by0.saturating_sub(pad)) as f64 * 1000.0 / h as f64).floor() as u32,
+                ((bx0.saturating_sub(pad)) as f64 * 1000.0 / w as f64).floor() as u32,
+                (((by1 + pad).min(h)) as f64 * 1000.0 / h as f64)
+                    .ceil()
+                    .min(1000.0) as u32,
+                (((bx1 + pad).min(w)) as f64 * 1000.0 / w as f64)
+                    .ceil()
+                    .min(1000.0) as u32,
+            ]);
+        }
+        None
+    }
+
+    fn boxes_are_near_duplicates(a: [u32; 4], b: [u32; 4]) -> bool {
+        let ix = a[3].min(b[3]).saturating_sub(a[1].max(b[1])) as u64;
+        let iy = a[2].min(b[2]).saturating_sub(a[0].max(b[0])) as u64;
+        let inter = ix * iy;
+        let aa = a[3].saturating_sub(a[1]) as u64 * a[2].saturating_sub(a[0]) as u64;
+        let ba = b[3].saturating_sub(b[1]) as u64 * b[2].saturating_sub(b[0]) as u64;
+        let smaller = aa.min(ba).max(1);
+        inter * 100 / smaller >= 80
+    }
+
+    fn footer_logo_mask(image: &DynamicImage, logo: [u32; 4]) -> [u32; 4] {
+        let (w, h) = image.dimensions();
+        let (x0, y0, x1, y1) = Self::denorm_region(logo, w, h);
+        let pad = (w * 12 / 800).max(7);
+        let x0 = x0.saturating_sub(pad);
+        let y0 = y0.saturating_sub(pad);
+        let x1 = (x1 + pad).min(w);
+        let y1 = (y1 + pad).min(h);
+        [
+            (y0 as f64 * 1000.0 / h as f64).floor() as u32,
+            (x0 as f64 * 1000.0 / w as f64).floor() as u32,
+            (y1 as f64 * 1000.0 / h as f64).ceil().min(1000.0) as u32,
+            (x1 as f64 * 1000.0 / w as f64).ceil().min(1000.0) as u32,
+        ]
+    }
+
+    fn shrink_redundant_footer_box(
+        boxes: &mut [[u32; 4]],
+        logo: [u32; 4],
+        lines: &[Vec<OcrWord>],
+        w: u32,
+        h: u32,
+    ) {
+        for b in boxes.iter_mut() {
+            if b[0] < 900 || b[3] < 850 || b[2] < logo[0] || b[1] > logo[3] || b[3] < logo[1] {
+                continue;
+            }
+            let area = b[2].saturating_sub(b[0]) as u64 * b[3].saturating_sub(b[1]) as u64;
+            let logo_area =
+                logo[2].saturating_sub(logo[0]) as u64 * logo[3].saturating_sub(logo[1]) as u64;
+            if area < logo_area.saturating_mul(3) / 2 {
+                continue;
+            }
+            let other_ad_evidence: Vec<bool> = lines
+                .iter()
+                .filter_map(|line| {
+                    let Some((x0, y0, x1, y1)) = Self::line_bounds(line) else {
+                        return None;
+                    };
+                    let cx = (x0 as f64 + x1 as f64) * 500.0 / w.max(1) as f64;
+                    let cy = (y0 as f64 + y1 as f64) * 500.0 / h.max(1) as f64;
+                    let inside = cx >= b[1] as f64
+                        && cx <= b[3] as f64
+                        && cy >= b[0] as f64
+                        && cy <= b[2] as f64;
+                    if !inside {
+                        return None;
+                    }
+                    let raw_text = line
+                        .iter()
+                        .map(|w| w.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let near_seed = cx >= logo[1] as f64 - 55.0
+                        && cx <= logo[3] as f64 + 55.0
+                        && cy >= logo[0] as f64 - 30.0
+                        && cy <= logo[2] as f64 + 30.0;
+                    let is_seed_text = Self::line_fingerprint(&raw_text).contains("nettruyen");
+                    let is_other_ad = !is_seed_text
+                        && !near_seed
+                        && (Self::is_explicit_url_or_brand(&raw_text)
+                            || Self::is_strong_ad_or_anti_reup(&raw_text));
+                    Some(is_other_ad)
+                })
+                .collect();
+            let has_other_ad_evidence = other_ad_evidence.iter().any(|is_ad| *is_ad);
+            // The matched, OCR-derived seed is itself logo evidence. Shrink the
+            // surrounding OCR box only when no separate footer line supports it.
+            if !has_other_ad_evidence {
+                *b = logo;
+            }
+        }
+    }
+
     /// Quét và xóa watermark cho toàn bộ danh sách frame đã cắt
     pub async fn process_and_clean_frames(
         &self,
@@ -2762,7 +3491,7 @@ impl WatermarkService {
             }
         }));
 
-        stream.buffer_unordered(2).collect::<Vec<()>>().await;
+        stream.buffer_unordered(3).collect::<Vec<()>>().await;
         Ok(())
     }
 
@@ -4046,6 +4775,56 @@ mod safety_tests {
     }
 
     #[test]
+    fn weak_or_vertical_ocr_requests_vision_fallback() {
+        use super::OcrWord;
+        let word = |x0: f64, y0: f64, x1: f64, y1: f64, confidence: f64| OcrWord {
+            polygon: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+            text: "text".into(),
+            confidence,
+        };
+        assert!(WatermarkService::ocr_needs_vision_fallback(&[], 800, 1200));
+        assert!(WatermarkService::ocr_needs_vision_fallback(
+            &[
+                word(20.0, 20.0, 40.0, 40.0, 0.58),
+                word(50.0, 60.0, 70.0, 80.0, 0.60)
+            ],
+            800,
+            1200,
+        ));
+        assert!(WatermarkService::ocr_needs_vision_fallback(
+            &[
+                word(100.0, 50.0, 110.0, 90.0, 0.95),
+                word(100.0, 100.0, 110.0, 140.0, 0.95)
+            ],
+            800,
+            1200,
+        ));
+        assert!(!WatermarkService::ocr_needs_vision_fallback(
+            &[
+                word(100.0, 100.0, 180.0, 120.0, 0.95),
+                word(190.0, 100.0, 260.0, 120.0, 0.94)
+            ],
+            800,
+            1200,
+        ));
+    }
+
+    #[test]
+    fn ai_detection_regions_are_validated_and_keep_tile_ids() {
+        let parsed = WatermarkService::parse_ai_detection_regions(
+            r#"{"regions":[{"tile":1,"box_2d":[100,200,180,500]}]}"#,
+            2,
+        )
+        .unwrap();
+        assert_eq!(parsed, vec![(1, [100, 200, 180, 500])]);
+        assert!(WatermarkService::parse_ai_detection_regions(
+            r#"{"regions":[{"tile":2,"box_2d":[100,200,180,500]}]}"#,
+            2,
+        )
+        .is_err());
+    }
+
+    #[test]
     fn recognized_ad_words_inside_white_speech_bubble_are_kept() {
         let mut image = DynamicImage::new_rgb8(240, 120);
         for y in 0..120 {
@@ -4144,6 +4923,63 @@ mod safety_tests {
             "AI lỗi thì phải giữ box heuristic"
         );
         let _ = std::fs::remove_file(temp);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ai_detect_translation_banner_when_configured() {
+        let Ok(path) = std::env::var("MK_AI_DETECT_IN") else {
+            return;
+        };
+        let app_dir = std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
+            .join("mk-studio-v2");
+        let settings: crate::models::GlobalSettings = serde_json::from_slice(
+            &std::fs::read(app_dir.join("settings.json")).expect("đọc settings.json"),
+        )
+        .expect("parse settings.json");
+        let ai = &settings.ai;
+        let targets = crate::narration_v2::router::resolve_tiers(
+            &ai.narration_engine_v2.analyst.tiers,
+            &ai.providers,
+            &ai.base_url,
+            &ai.api_key,
+            &ai.models.main_model,
+        )
+        .into_iter()
+        .filter(|target| target.provider_id == "9router_mujvhun2")
+        .filter(|target| !crate::narration_v2::analyst::is_known_non_vision_target(target))
+        .collect::<Vec<_>>();
+        assert!(!targets.is_empty(), "không có tier vision");
+        let image = image::open(&path).expect("mở ảnh test");
+        let cfg = super::AiVerifyConfig {
+            targets,
+            timeout_secs: ai.narration_engine_v2.analyst_timeout_secs.max(60),
+        };
+        let path_buf = std::path::PathBuf::from(&path);
+        let ocr_words_by_path =
+            std::collections::HashMap::from([(path.clone(), Vec::<super::OcrWord>::new())]);
+        let out = WatermarkService::ai_enhance_boxes(
+            &cfg,
+            vec![(path_buf, Vec::new())],
+            &ocr_words_by_path,
+        )
+        .await;
+        let found = &out[0].1;
+        eprintln!(
+            "[ai-page-detect-test] dimensions={:?} regions={:?}",
+            image.dimensions(),
+            found.iter().map(|item| item.box_2d).collect::<Vec<_>>()
+        );
+        assert!(
+            !found.is_empty(),
+            "AI không trả vùng credit cho ảnh kiểm thử"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|item| item.box_2d[0] < 720 && item.box_2d[2] > 260),
+            "AI box không phủ khối banner ở giữa ảnh: {:?}",
+            found.iter().map(|item| item.box_2d).collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -4347,11 +5183,67 @@ mod safety_tests {
     }
 
     /// Nền tranh nhám (không phải banner trần, không phải bóng thoại trắng).
+    #[test]
+    fn learned_footer_seed_matches_same_mark_and_rejects_other_footer_art() {
+        use super::FooterLogoSeed;
+        let rect = [500, 10, 740, 60];
+        let mut seed_image = DynamicImage::new_rgb8(800, 807);
+        for y in 0..807 {
+            for x in 0..800 {
+                seed_image.put_pixel(x, y, Rgba([250, 250, 250, 255]));
+            }
+        }
+        // Simulated OCR-confirmed pastel footer logo: separated colored glyph strokes.
+        for glyph in 0..16u32 {
+            let gx = 515 + glyph * 12;
+            let color = Rgba([145 + (glyph % 3) as u8 * 20, 190, 230, 255]);
+            for y in (752 + (glyph % 4) * 2)..(788 - (glyph % 3) * 2) {
+                for dx in [0, 1, 4, 5] {
+                    seed_image.put_pixel(gx + dx, y, color);
+                }
+            }
+            for x in gx..gx + 6 {
+                seed_image.put_pixel(x, 752 + (glyph % 4) * 2, color);
+            }
+        }
+        let (chroma, white_ratio) =
+            WatermarkService::footer_logo_descriptor(&seed_image, rect).unwrap();
+        assert!(white_ratio > 0.65);
+        let seed = FooterLogoSeed {
+            rect_w800: rect,
+            chroma,
+        };
+        assert!(
+            WatermarkService::match_footer_logo_seed(&seed_image, std::slice::from_ref(&seed))
+                .is_some()
+        );
+
+        let mut unrelated = DynamicImage::new_rgb8(800, 807);
+        for y in 0..807 {
+            for x in 0..800 {
+                unrelated.put_pixel(x, y, Rgba([250, 250, 250, 255]));
+            }
+        }
+        for y in 752..788 {
+            for x in 560..690 {
+                unrelated.put_pixel(x, y, Rgba([175, 80, 210, 255]));
+            }
+        }
+        assert!(
+            WatermarkService::match_footer_logo_seed(&unrelated, std::slice::from_ref(&seed))
+                .is_none()
+        );
+    }
+
     fn textured_page(width: u32, height: u32) -> DynamicImage {
         let mut image = DynamicImage::new_rgb8(width, height);
         for y in 0..height {
             for x in 0..width {
-                let v = if (x / 7 + y / 13) % 2 == 0 { 110u8 } else { 190u8 };
+                let v = if (x / 7 + y / 13) % 2 == 0 {
+                    110u8
+                } else {
+                    190u8
+                };
                 image.put_pixel(x, y, Rgba([v, v / 2 + 40, v + 15, 255]));
             }
         }
@@ -4383,17 +5275,287 @@ mod safety_tests {
     }
 
     #[test]
+    fn fuzzy_wide_banner_never_seeds_protected_story_text() {
+        for stripe_width in [25, 40] {
+            let mut image = textured_page(900, 2456);
+            for y in 1000..1044 {
+                for x in 180..180 + stripe_width {
+                    image.put_pixel(x, y, Rgba([220, 20, 20, 255]));
+                }
+            }
+            // 25 px reproduces the weak (~3.97%) red path; 40 px also exercises
+            // the stronger 5% fuzzy-credit path and adjacency propagation.
+            for text in [
+                "NHIỆM VỤ: TIÊU DIỆT NHÓM ĐỊCH",
+                "HỆ THỐNG: NHÓM DỊCH CHUYỂN",
+                "NHÓM DỊCH CHUYỂN TỚI THÀNH PHỐ",
+            ] {
+                assert!(!WatermarkService::is_clear_ad_or_credit_text(text));
+                let word = ocr_word(text, 180.0, 1000.0, 810.0, 1044.0);
+                let boxes = WatermarkService::ad_text_line_boxes(&image, vec![word.clone()]);
+                assert!(boxes.is_empty(), "protected text {text:?}: {boxes:?}");
+                let boxes = WatermarkService::ad_text_line_boxes(
+                    &image,
+                    vec![ocr_word("UTOON.NET", 180.0, 950.0, 810.0, 980.0), word],
+                );
+                assert_eq!(boxes.len(), 1, "only the actual credit is selected");
+                assert!(boxes[0][2] * 2456 / 1000 < 1000, "{boxes:?}");
+            }
+        }
+    }
+
+    fn assert_dialogue_masks_are_bounded(above: bool, glyph_y: u32) {
+        let mut image = textured_page(900, 2456);
+        let (bubble_y0, bubble_y1) = if above { (870, 990) } else { (1050, 1170) };
+        for y in bubble_y0..bubble_y1 {
+            for x in 175..850 {
+                image.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        for y in glyph_y..glyph_y + 15 {
+            for x in 300..320 {
+                image.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+            }
+        }
+        let boxes = WatermarkService::ad_text_line_boxes(
+            &image,
+            vec![ocr_word("NHÓM DỊCH", 180.0, 1000.0, 810.0, 1044.0)],
+        );
+        assert_eq!(boxes.len(), 1, "actual credit stays selected: {boxes:?}");
+        let masks = WatermarkService::text_masks_for_boxes(&image, &boxes);
+        assert!(!masks[0].is_empty());
+        // Check both the broad box and the masks sent to the actual worker.
+        // OpenCV expands by 8 px; LaMa expands by 3 px. Ceil the lower bound
+        // exactly as the worker does, rather than relying on floor-only geometry.
+        for b in boxes.iter().chain(masks.iter().flatten()) {
+            let top = (b[0] as u64 * 2456 / 1000) as u32;
+            let bottom = (b[2] as u64 * 2456).div_ceil(1000) as u32;
+            if above {
+                assert!(top.saturating_sub(8) >= bubble_y1, "{b:?}");
+            } else {
+                assert!(bottom + 8 <= bubble_y0, "{b:?}");
+            }
+            let overwritten_glyph_pixels = (glyph_y..glyph_y + 15)
+                .filter(|&y| y >= top.saturating_sub(8) && y < bottom + 8)
+                .count()
+                * 20;
+            assert_eq!(overwritten_glyph_pixels, 0, "dialogue mask {b:?}");
+        }
+        for (parent, children) in boxes.iter().zip(&masks) {
+            for child in children {
+                assert!(child[0] >= parent[0] && child[1] >= parent[1]);
+                assert!(child[2] <= parent[2] && child[3] <= parent[3]);
+            }
+        }
+    }
+
+    #[test]
+    fn wide_credit_masks_stop_before_dialogue_below_even_after_worker_padding() {
+        assert_dialogue_masks_are_bounded(false, 1070);
+        // No blank margin before the first ink row: stop before that row too.
+        assert_dialogue_masks_are_bounded(false, 1050);
+    }
+
+    #[test]
+    fn wide_credit_masks_stop_before_dialogue_above_even_after_worker_padding() {
+        assert_dialogue_masks_are_bounded(true, 970);
+    }
+
+    #[test]
+    fn merge_and_padding_preserve_dialogue_caps() {
+        use super::BoundedAdBox;
+        let boxes = WatermarkService::merge_ad_boxes(
+            vec![
+                BoundedAdBox {
+                    rect_px: [1000, 180, 1042, 810],
+                    y_limits: [0, 1042],
+                },
+                BoundedAdBox {
+                    rect_px: [980, 180, 995, 810],
+                    y_limits: [0, 2456],
+                },
+                BoundedAdBox {
+                    rect_px: [1048, 180, 1060, 810],
+                    y_limits: [0, 2456],
+                },
+            ],
+            900,
+            2456,
+        );
+        assert_eq!(boxes.len(), 2, "must not merge across a cap: {boxes:?}");
+        assert!((boxes[0][2] as u64 * 2456).div_ceil(1000) <= 1042);
+    }
+
+    #[test]
+    fn text_mask_padding_stays_inside_parent_box() {
+        let image = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            900,
+            2456,
+            image::Rgb([255, 255, 255]),
+        ));
+        let parent = [383, 166, 424, 934];
+        let masks = WatermarkService::text_masks_for_boxes(&image, &[parent]);
+        assert!(!masks[0].is_empty());
+        for child in &masks[0] {
+            assert!(child[0] >= parent[0] && child[1] >= parent[1], "{child:?}");
+            assert!(child[2] <= parent[2] && child[3] <= parent[3], "{child:?}");
+        }
+    }
+
+    #[test]
+    fn vertical_fallback_uses_only_the_aligned_cluster_span() {
+        let mut words: Vec<_> = [100.0, 125.0, 150.0, 175.0]
+            .into_iter()
+            .map(|y| ocr_word("Dòng thoại", 120.0, y - 10.0, 280.0, y + 10.0))
+            .collect();
+        assert!(!WatermarkService::ocr_needs_vision_fallback(
+            &words, 800, 1200
+        ));
+        words.push(ocr_word("Khác", 650.0, 1000.0, 750.0, 1020.0));
+        assert!(!WatermarkService::ocr_needs_vision_fallback(
+            &words, 800, 1200
+        ));
+        // A word in the SAME column now extends that cluster's span.
+        words.push(ocr_word("Chữ dọc", 125.0, 340.0, 275.0, 360.0));
+        assert!(WatermarkService::ocr_needs_vision_fallback(
+            &words, 800, 1200
+        ));
+    }
+
+    #[test]
+    fn ai_box_dedup_keeps_a_banner_containing_a_small_ocr_region() {
+        let small = [300, 200, 320, 400];
+        let banner = [300, 200, 500, 800];
+        assert!(!WatermarkService::ai_box_is_duplicate(small, banner));
+        assert!(!WatermarkService::ai_box_is_duplicate(banner, small));
+        assert!(WatermarkService::ai_box_is_duplicate(banner, banner));
+        assert!(WatermarkService::ai_box_is_duplicate(
+            banner,
+            [302, 202, 502, 802]
+        ));
+        assert!(!WatermarkService::ai_box_is_duplicate(
+            banner,
+            [600, 200, 700, 800]
+        ));
+        assert!(!WatermarkService::ai_box_is_duplicate([0; 4], [0; 4]));
+    }
+
+    async fn assert_inpaint_failure_drains_workers(panic_first: bool) {
+        use std::sync::{atomic::AtomicBool, mpsc, Arc, Mutex};
+        use std::time::Duration;
+        let results: Vec<_> = (0..12)
+            .map(|index| {
+                (
+                    PathBuf::from(format!("synthetic-{index}")),
+                    vec![[0, 0, 10, 10]],
+                )
+            })
+            .collect();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let failed = Arc::new(tokio::sync::Notify::new());
+        let finished = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let worker_started = Arc::clone(&started);
+        let worker_failed = Arc::clone(&failed);
+        let worker_finished = Arc::clone(&finished);
+        let worker_calls = Arc::clone(&calls);
+        let mut task = tokio::spawn(async move {
+            WatermarkService::apply_ad_boxes_with_worker(&results, None, move |chunk| {
+                worker_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if chunk[0].0 == PathBuf::from("synthetic-0") {
+                    worker_failed.notify_one();
+                    if panic_first {
+                        panic!("synthetic worker panic");
+                    }
+                    return Err(anyhow::anyhow!("first synthetic worker error"));
+                }
+                worker_started.notify_one();
+                release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                worker_finished.store(true, std::sync::atomic::Ordering::SeqCst);
+                Err(anyhow::anyhow!("second synthetic worker error"))
+            })
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), failed.notified())
+            .await
+            .unwrap();
+        let early = tokio::time::timeout(Duration::from_millis(75), &mut task).await;
+        let returned_early = early.is_ok();
+        release_tx.send(()).unwrap();
+        let outcome = match early {
+            Ok(joined) => joined,
+            Err(_) => task.await,
+        };
+        assert!(!returned_early, "returned while a worker could still write");
+        let error = outcome.unwrap().unwrap_err().to_string();
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "must not launch the next group"
+        );
+        assert!(
+            error.contains(if panic_first {
+                "synthetic worker panic"
+            } else {
+                "first synthetic worker error"
+            }),
+            "must preserve first error: {error}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inpaint_worker_error_waits_for_all_in_flight_workers() {
+        assert_inpaint_failure_drains_workers(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inpaint_worker_panic_waits_for_all_in_flight_workers() {
+        assert_inpaint_failure_drains_workers(true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inpaint_worker_success_counts_all_groups() {
+        let results: Vec<_> = (0..12)
+            .map(|index| {
+                (
+                    PathBuf::from(format!("synthetic-{index}")),
+                    vec![[0, 0, 10, 10]],
+                )
+            })
+            .collect();
+        assert_eq!(
+            WatermarkService::apply_ad_boxes_with_worker(&results, None, |_| Ok(()))
+                .await
+                .unwrap(),
+            12
+        );
+        assert_eq!(
+            WatermarkService::apply_ad_boxes_with_worker(&[], None, |_| panic!("no work"))
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
     fn narrow_mid_page_credit_line_is_not_removed() {
         // Cùng từ khóa nhưng bề ngang hẹp (<35% trang) → giữ guard chống xoá oan chữ trong tranh.
         let image = textured_page(900, 2456);
-        let words = vec![ocr_word(
-            "NHÓM DỊCH",
-            300.0,
-            1000.0,
-            560.0,
-            1044.0,
-        )];
+        let words = vec![ocr_word("NHÓM DỊCH", 300.0, 1000.0, 560.0, 1044.0)];
         let boxes = WatermarkService::ad_text_line_boxes(&image, words);
-        assert!(boxes.is_empty(), "dòng hẹp giữa trang không được xoá: {boxes:?}");
+        assert!(
+            boxes.is_empty(),
+            "dòng hẹp giữa trang không được xoá: {boxes:?}"
+        );
     }
 }

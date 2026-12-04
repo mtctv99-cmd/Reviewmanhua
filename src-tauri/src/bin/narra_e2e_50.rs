@@ -1,5 +1,5 @@
 //! E2E Narra OpenCode: sheet → OpenCode → text (→ TTS → video khi không --text-only).
-//! Dùng: cargo run --bin narra_e2e_50 -- <path.mk> [limit] [--text-only]
+//! Dùng: cargo run --bin narra_e2e_50 -- <path.mk> [limit] [--text-only] [--out-dir <path>]
 
 use anyhow::{Context, Result};
 use mk_studio_lib::events::EventHub;
@@ -21,12 +21,16 @@ async fn main() -> Result<()> {
     env_logger::init();
 
     let mut args = std::env::args().skip(1);
-    let mk_path = PathBuf::from(args.next().context("Dùng: narra_e2e_50 <path.mk> [limit] [--text-only]")?);
+    let mk_path = PathBuf::from(args.next().context("Dùng: narra_e2e_50 <path.mk> [limit] [--text-only] [--out-dir <path>]")?);
     let mut limit: usize = 50;
     let mut text_only = false;
-    for arg in args {
+    let mut output_dir = None;
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--text-only" => text_only = true,
+            "--out-dir" => {
+                output_dir = Some(PathBuf::from(args.next().context("--out-dir cần đường dẫn")?));
+            }
             other => {
                 limit = other.parse().context("limit phải là số")?;
             }
@@ -37,7 +41,7 @@ async fn main() -> Result<()> {
         .parent()
         .context("Không tìm thấy thư mục repo")?
         .to_path_buf();
-    let out_dir = root.join(format!("test_output/narra_e2e_{}", limit));
+    let out_dir = output_dir.unwrap_or_else(|| root.join(format!("test_output/narra_e2e_{}", limit)));
     std::fs::create_dir_all(&out_dir)?;
     let final_mp4 = out_dir.join(format!("narra_e2e_{}.mp4", limit));
 

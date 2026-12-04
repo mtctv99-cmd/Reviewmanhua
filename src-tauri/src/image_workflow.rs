@@ -345,7 +345,7 @@ fn supported_image_extension(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DownloadCropFile {
     pub index: usize,
     pub name: String,
@@ -404,6 +404,9 @@ pub struct DownloadCropSessionData {
     pub download_dir: String,
     pub cropped_dir: String,
     pub downloaded_files: Vec<DownloadCropFile>,
+    /// Đổi khi nạp lại bộ ảnh; không đổi khi người dùng duyệt watermark.
+    #[serde(default = "new_input_revision")]
+    pub input_revision: String,
     pub cropped_files: Vec<DownloadCropFile>,
     pub downloaded_count: usize,
     pub cropped_count: usize,
@@ -434,6 +437,12 @@ pub struct DownloadCropSessionData {
     /// thay vì chạy lại từ đầu với thư mục hàng chục nghìn ảnh.
     #[serde(default)]
     pub watermark_scanned_files: Vec<String>,
+    /// Kết quả của lần quét lại TỪ ĐẦU (force). Giữ riêng để không đụng vào box đã duyệt
+    /// cho tới khi quét xong toàn bộ — nếu gián đoạn, kết quả cũ vẫn nguyên vẹn.
+    #[serde(default)]
+    pub watermark_rescan_boxes: Vec<WatermarkBoxMark>,
+    #[serde(default)]
+    pub watermark_rescan_files: Vec<String>,
     /// Unix seconds — cập nhật mỗi lần mutate, dùng cho sort + phát hiện busy treo.
     #[serde(default)]
     pub updated_at: u64,
@@ -475,6 +484,7 @@ pub fn default_session(id: &str, launch_origin: Option<&str>) -> DownloadCropSes
             })
             .unwrap_or_else(|| "C:\\MK_Studio\\Cropped".to_string()),
         downloaded_files: Vec::new(),
+        input_revision: new_input_revision(),
         cropped_files: Vec::new(),
         downloaded_count: 0,
         cropped_count: 0,
@@ -491,9 +501,42 @@ pub fn default_session(id: &str, launch_origin: Option<&str>) -> DownloadCropSes
         watermark_boxes: Vec::new(),
         watermarks_scanned: false,
         watermark_scanned_files: Vec::new(),
+        watermark_rescan_boxes: Vec::new(),
+        watermark_rescan_files: Vec::new(),
         updated_at: 0,
     }
 }
+fn new_input_revision() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+impl DownloadCropSessionData {
+    fn prune_watermark_inputs(&mut self) {
+        let paths: std::collections::HashSet<&str> = self
+            .downloaded_files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        self.watermark_boxes.retain(|mark| paths.contains(mark.file.as_str()));
+        self.watermark_rescan_boxes.retain(|mark| paths.contains(mark.file.as_str()));
+        for scanned in [&mut self.watermark_scanned_files, &mut self.watermark_rescan_files] {
+            let mut seen = std::collections::HashSet::new();
+            scanned.retain(|path| paths.contains(path.as_str()) && seen.insert(path.clone()));
+        }
+    }
+
+    /// Nạp lại dù cùng đường dẫn cũng phải vô hiệu hoá kết quả async đang chạy.
+    pub fn invalidate_watermark_inputs(&mut self) {
+        self.input_revision = new_input_revision();
+        self.prune_watermark_inputs();
+        self.watermark_rescan_boxes.clear();
+        self.watermark_rescan_files.clear();
+        self.watermarks_cleaned = false;
+        self.watermarks_scanned = !self.downloaded_files.is_empty()
+            && self.watermark_scanned_files.len() == self.downloaded_files.len();
+    }
+}
+
 fn now_unix_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -584,6 +627,17 @@ impl ImageWorkflowService {
             api_token: Arc::new(RwLock::new(None)),
         }
     }
+    #[cfg(test)]
+    pub(crate) fn new_for_tests(base_dir: PathBuf) -> Self {
+        std::fs::create_dir_all(&base_dir).unwrap();
+        Self {
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            base_dir,
+            app_handle: Arc::new(RwLock::new(None)),
+            api_token: Arc::new(RwLock::new(None)),
+        }
+    }
+
     pub async fn set_app_context(&self, app_handle: tauri::AppHandle, api_token: String) {
         let mut h = self.app_handle.write().await;
         *h = Some(app_handle);
@@ -664,6 +718,7 @@ impl ImageWorkflowService {
                         }
                     }
 
+                    data.prune_watermark_inputs();
                     refresh_file_staleness(&mut data);
 
                     return Some(data);
@@ -756,6 +811,21 @@ impl ImageWorkflowService {
         session.updated_at = now_unix_secs();
         Ok((session.clone(), prev_status))
     }
+    fn commit_session_update<F>(&self, session: &mut DownloadCropSessionData, f: F)
+    where
+        F: FnOnce(&mut DownloadCropSessionData),
+    {
+        let old_files = session.downloaded_files.clone();
+        let old_revision = session.input_revision.clone();
+        f(session);
+        if old_files != session.downloaded_files && old_revision == session.input_revision {
+            session.invalidate_watermark_inputs();
+        }
+        session.prune_watermark_inputs();
+        session.updated_at = now_unix_secs();
+        self.save_session_to_disk(session);
+    }
+
     pub async fn update_session<F>(&self, id: &str, f: F) -> Option<DownloadCropSessionData>
     where
         F: FnOnce(&mut DownloadCropSessionData),
@@ -764,26 +834,44 @@ impl ImageWorkflowService {
             return None;
         }
         let mut map = self.sessions.write().await;
-        if let Some(s) = map.get_mut(id) {
-            f(s);
-            s.updated_at = now_unix_secs();
-            self.save_session_to_disk(s);
-            return Some(s.clone());
-        } else if let Some(mut disk_session) = self.load_session_from_disk(id) {
-            f(&mut disk_session);
-            disk_session.updated_at = now_unix_secs();
-            self.save_session_to_disk(&disk_session);
-            map.insert(id.to_string(), disk_session.clone());
-            return Some(disk_session);
+        if !map.contains_key(id) {
+            map.insert(id.to_string(), self.load_session_from_disk(id)?);
         }
-        None
+        let session = map.get_mut(id)?;
+        self.commit_session_update(session, f);
+        Some(session.clone())
     }
-    pub async fn get_session(&self, id: &str) -> Option<DownloadCropSessionData> {
-        let map = self.sessions.read().await;
-        if let Some(s) = map.get(id) {
-            return Some(s.clone());
+
+    /// Chỉ commit vào đúng phiên/bộ ảnh đã bắt đầu tác vụ. Không tạo hoặc nạp lại
+    /// session đã bị xoá; kiểm tra và ghi đĩa cùng nằm trong một write lock.
+    pub async fn update_session_if_inputs_match<F>(
+        &self,
+        expected: &DownloadCropSessionData,
+        f: F,
+    ) -> Option<DownloadCropSessionData>
+    where
+        F: FnOnce(&mut DownloadCropSessionData),
+    {
+        let mut map = self.sessions.write().await;
+        let session = map.get_mut(&expected.session_id)?;
+        if session.input_revision != expected.input_revision
+            || session.downloaded_files != expected.downloaded_files
+        {
+            return None;
         }
-        self.load_session_from_disk(id)
+        self.commit_session_update(session, f);
+        Some(session.clone())
+    }
+
+    pub async fn get_session(&self, id: &str) -> Option<DownloadCropSessionData> {
+        if !is_valid_session_id(id) {
+            return None;
+        }
+        let mut map = self.sessions.write().await;
+        if !map.contains_key(id) {
+            map.insert(id.to_string(), self.load_session_from_disk(id)?);
+        }
+        map.get(id).cloned()
     }
     pub async fn list_sessions(&self) -> Vec<DownloadCropSessionData> {
         let mut results = Vec::new();

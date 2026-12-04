@@ -165,7 +165,7 @@ fn test_render_native_engine_subpixel_zoom_blur_and_anticopyright() {
 
     // Ghép các segment lại bằng engine.concat_segments
     let raw_concat_mp4 = root_dir.join("test_output/native_concat_raw.mp4");
-    let concat_res = engine.concat_segments(&segment_paths, &ffmpeg_bin, &raw_concat_mp4);
+    let concat_res = engine.concat_segments(&segment_paths, &ffmpeg_bin, &raw_concat_mp4, None, None);
     assert!(
         concat_res.is_ok(),
         "concat_segments failed: {:?}",
@@ -223,7 +223,7 @@ fn test_forced_fallback_concat() {
 
     let engine = RenderEngine::new();
     let out_mp4 = seg_dir.join("test_forced_fallback_out.mp4");
-    let res = engine.concat_segments(&[seg1, seg2], &ffmpeg_bin, &out_mp4);
+    let res = engine.concat_segments(&[seg1, seg2], &ffmpeg_bin, &out_mp4, None, None);
     println!("Forced fallback concat result: {:?}", res);
     assert!(
         res.is_ok(),

@@ -4,6 +4,9 @@ use anyhow::Result;
 use image::imageops::FilterType;
 use std::path::{Path, PathBuf};
 
+const MAX_SHEET_PIXELS: u64 = 16_000_000;
+const MAX_SHEET_EDGE: u32 = 16_384;
+
 /// Ghép các ảnh thành lưới `cols` cột, viền đen, nền trắng.
 /// Trả về đường dẫn file JPG trong thư mục temp.
 pub fn build_sheet(paths: &[PathBuf], cols: usize, cell_w: u32, tag: &str) -> Result<PathBuf> {
@@ -23,6 +26,7 @@ fn build_grid(
     indexed: bool,
 ) -> Result<PathBuf> {
     anyhow::ensure!(!paths.is_empty(), "sheet cần ít nhất 1 ảnh");
+    anyhow::ensure!(cols > 0 && cell_w > 0, "Số cột và chiều rộng ô phải lớn hơn 0");
     let dir = std::env::temp_dir().join("mk_vision_sheet");
     std::fs::create_dir_all(&dir)?;
     let out = dir.join(format!("sheet_{tag}.jpg"));
@@ -35,23 +39,26 @@ fn build_grid(
     } else {
         paths.len().div_ceil(cols)
     };
+    let border = 6u32;
+    let header = if indexed { 80 } else { 0 };
+    anyhow::ensure!(
+        cols <= MAX_SHEET_EDGE as usize && rows <= MAX_SHEET_EDGE as usize && cell_w <= MAX_SHEET_EDGE,
+        "Kích thước lưới vượt giới hạn sheet"
+    );
+    let sheet_w = cols as u32 * cell_w + (cols as u32 + 1) * border;
+    anyhow::ensure!(sheet_w <= MAX_SHEET_EDGE, "Chiều rộng sheet vượt giới hạn");
+    let max_sheet_h = (MAX_SHEET_PIXELS / u64::from(sheet_w)).min(u64::from(MAX_SHEET_EDGE)) as u32;
+    let reserved_h = rows as u32 * header + (rows as u32 + 1) * border;
+    anyhow::ensure!(max_sheet_h >= reserved_h + rows as u32, "Lưới có quá nhiều hàng");
+    let max_cell_h = (max_sheet_h - reserved_h) / rows as u32;
     let mut cells = Vec::with_capacity(paths.len());
     for p in paths {
         let img = image::open(p)?;
-        let ratio = img.height() as f32 / img.width().max(1) as f32;
-        let h = (cell_w as f32 * ratio).round() as u32;
-        cells.push(image::imageops::resize(
-            &img,
-            cell_w,
-            h,
-            FilterType::Lanczos3,
-        ));
+        // Giữ tỉ lệ ảnh, giới hạn trước khi resize để strip dài không làm tràn RAM/JPEG.
+        cells.push(img.resize(cell_w, max_cell_h, FilterType::Lanczos3).to_rgba8());
     }
     let cell_h = cells.iter().map(|c| c.height()).max().unwrap_or(1);
-    let border = 6u32;
-    let header = if indexed { 80 } else { 0 };
     let row_height = cell_h + header;
-    let sheet_w = cols as u32 * cell_w + (cols as u32 + 1) * border;
     let sheet_h = rows as u32 * row_height + (rows as u32 + 1) * border;
     let mut canvas = image::RgbaImage::from_pixel(
         sheet_w,
@@ -78,9 +85,8 @@ fn build_grid(
         }
         image::imageops::overlay(&mut canvas, cell, i64::from(x), i64::from(y + header));
     }
-    // ponytail: nén vừa phải (quality 75, giữ full width) — chữ phải đủ nét để model
-    // tự đọc. Payload quá giới hạn thì 413 reset đã xử lý ở opencode.rs, đừng nén
-    // mạnh làm mờ chữ cause model đọc sai thoại.
+    // Nén vừa phải trong giới hạn canvas — chữ phải đủ nét để model tự đọc.
+    // Payload quá giới hạn thì 413 reset đã xử lý ở opencode.rs.
     image::DynamicImage::ImageRgba8(canvas)
         .to_rgb8()
         .save_with_format(&out, image::ImageFormat::Jpeg)?;
@@ -120,5 +126,31 @@ fn draw_index(canvas: &mut image::RgbaImage, x: u32, y: u32, slot: usize) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_sheet_bounds_tall_strips_before_resizing() {
+        let tag = uuid::Uuid::new_v4().to_string();
+        let source = std::env::temp_dir().join(format!("mk_sheet_test_{tag}.png"));
+        image::RgbImage::from_pixel(100, 6000, image::Rgb([220, 220, 220])).save(&source).unwrap();
+        let sheet = build_indexed_sheet(&[source.clone()], &tag).unwrap();
+        let (w, h) = image::image_dimensions(&sheet).unwrap();
+        assert!(w <= MAX_SHEET_EDGE && h <= MAX_SHEET_EDGE);
+        assert!(u64::from(w) * u64::from(h) <= MAX_SHEET_PIXELS);
+        std::fs::remove_file(source).unwrap();
+        std::fs::remove_file(sheet).unwrap();
+    }
+
+    #[test]
+    fn invalid_grid_dimensions_fail_before_opening_images() {
+        let missing = PathBuf::from("missing-sheet-test-image.png");
+        assert!(build_sheet(&[missing.clone()], 0, 640, "zero-cols").is_err());
+        assert!(build_sheet(&[missing.clone()], 3, 0, "zero-width").is_err());
+        assert!(build_sheet(&[missing], usize::MAX, u32::MAX, "overflow").is_err());
     }
 }

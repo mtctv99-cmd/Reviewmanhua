@@ -1,7 +1,7 @@
 use crate::events::EventHub;
 use crate::image_workflow::{
-    default_session, DownloadCropDraft, DownloadCropFile, ImageWorkflowService,
-    FALLBACK_IMAGE_HEIGHT, FALLBACK_IMAGE_WIDTH,
+    default_session, DownloadCropDraft, DownloadCropFile, DownloadCropSessionData,
+    ImageWorkflowService, WatermarkBoxMark, FALLBACK_IMAGE_HEIGHT, FALLBACK_IMAGE_WIDTH,
 };
 use crate::models::*;
 use crate::settings::{ProjectManager, SettingsManager};
@@ -66,6 +66,138 @@ const ALLOWED_ORIGINS: &[&str] = &[
 ];
 
 const WATERMARK_MARKER: &str = ".watermarks_cleaned";
+const WATERMARK_INPUTS_CHANGED: &str =
+    "Phiên đã bị xoá hoặc bộ ảnh đã thay đổi. Hãy nạp lại phiên trước khi tiếp tục.";
+
+/// Gộp box quét mới vào box cũ khi người dùng chọn "giữ cũ": cùng file + trùng nhau
+/// (>=70% diện tích nhỏ hơn) thì giữ bản cũ (giữ luôn cờ skipped đã duyệt).
+fn merge_watermark_marks(
+    old: Vec<crate::image_workflow::WatermarkBoxMark>,
+    new: Vec<crate::image_workflow::WatermarkBoxMark>,
+) -> Vec<crate::image_workflow::WatermarkBoxMark> {
+    let mut out = old;
+    for mark in new {
+        let duplicate = out.iter().any(|x| {
+            if x.file != mark.file {
+                return false;
+            }
+            if x.box_2d == mark.box_2d {
+                return true;
+            }
+            let oy0 = x.box_2d[0].min(x.box_2d[2]);
+            let oy1 = x.box_2d[0].max(x.box_2d[2]);
+            let ox0 = x.box_2d[1].min(x.box_2d[3]);
+            let ox1 = x.box_2d[1].max(x.box_2d[3]);
+            let ny0 = mark.box_2d[0].min(mark.box_2d[2]);
+            let ny1 = mark.box_2d[0].max(mark.box_2d[2]);
+            let nx0 = mark.box_2d[1].min(mark.box_2d[3]);
+            let nx1 = mark.box_2d[1].max(mark.box_2d[3]);
+            let intersection = ox1.min(nx1).saturating_sub(ox0.max(nx0));
+            let iy = oy1.min(ny1).saturating_sub(oy0.max(ny0));
+            let old_area = (ox1 - ox0) as u64 * (oy1 - oy0) as u64;
+            let new_area = (nx1 - nx0) as u64 * (ny1 - ny0) as u64;
+            let smaller_area = old_area.min(new_area).max(1);
+            intersection as u64 * iy as u64 * 100 >= smaller_area * 70
+        });
+        if !duplicate {
+            out.push(mark);
+        }
+    }
+    out
+}
+
+/// Giữ bản đang lưu (gồm skipped mới nhất), chỉ thêm phát hiện chưa có.
+fn merge_watermark_checkpoint(
+    mut current: Vec<WatermarkBoxMark>,
+    incoming: Vec<WatermarkBoxMark>,
+) -> Vec<WatermarkBoxMark> {
+    let mut seen: std::collections::HashSet<_> = current
+        .iter()
+        .map(|mark| (mark.file.clone(), mark.box_2d))
+        .collect();
+    current.extend(incoming.into_iter().filter(|mark| seen.insert((mark.file.clone(), mark.box_2d))));
+    current
+}
+
+async fn commit_watermark_scan(
+    service: &ImageWorkflowService,
+    expected: &DownloadCropSessionData,
+    marks: Vec<WatermarkBoxMark>,
+    scanned: Vec<String>,
+    force: bool,
+    finished: bool,
+    keep_old: bool,
+) -> Option<DownloadCropSessionData> {
+    service.update_session_if_inputs_match(expected, move |session| {
+        if force {
+            let mut staged = merge_watermark_checkpoint(session.watermark_rescan_boxes.clone(), marks);
+            let reviews: std::collections::HashMap<_, _> = session.watermark_boxes.iter()
+                .map(|mark| ((mark.file.as_str(), mark.box_2d), mark.skipped))
+                .collect();
+            for mark in &mut staged {
+                if let Some(skipped) = reviews.get(&(mark.file.as_str(), mark.box_2d)) {
+                    mark.skipped = *skipped;
+                }
+            }
+            session.watermark_rescan_files.extend(scanned);
+            if finished {
+                session.watermark_boxes = if keep_old {
+                    merge_watermark_marks(session.watermark_boxes.clone(), staged)
+                } else {
+                    staged
+                };
+                session.watermark_scanned_files = session.downloaded_files.iter()
+                    .map(|file| file.path.clone()).collect();
+                session.watermark_rescan_boxes.clear();
+                session.watermark_rescan_files.clear();
+                session.watermarks_scanned = true;
+                session.watermarks_cleaned = false;
+                // Xoá cache và promote cùng lock, không chạm phiên đã xoá/nạp lại.
+                if let Some(source_dir) = session.downloaded_files.first()
+                    .and_then(|file| std::path::Path::new(&file.path).parent())
+                {
+                    let _ = std::fs::remove_file(source_dir.join(WATERMARK_MARKER));
+                }
+            } else {
+                session.watermark_rescan_boxes = staged;
+            }
+        } else {
+            session.watermark_boxes = merge_watermark_checkpoint(session.watermark_boxes.clone(), marks);
+            session.watermark_scanned_files.extend(scanned);
+            session.watermarks_scanned = finished;
+            session.watermarks_cleaned = false;
+        }
+    }).await
+}
+
+fn watermark_review_response(session: &DownloadCropSessionData) -> Value {
+    serde_json::json!({
+        "session_id": session.session_id,
+        "input_revision": session.input_revision,
+        "boxes": session.watermark_boxes,
+        "count": session.watermark_boxes.len(),
+        "watermark_scanned_files": session.watermark_scanned_files,
+        "watermarks_scanned": session.watermarks_scanned,
+        "watermarks_cleaned": session.watermarks_cleaned,
+    })
+}
+
+/// Payload `boxes` cũ được xem là cập nhật một phần, không thay toàn bộ danh sách.
+fn apply_watermark_reviews(session: &mut DownloadCropSessionData, reviews: &[WatermarkBoxMark]) {
+    let reviews: std::collections::HashMap<_, _> = reviews.iter()
+        .map(|mark| ((mark.file.as_str(), mark.box_2d), mark.skipped))
+        .collect();
+    for mark in session.watermark_boxes.iter_mut().chain(&mut session.watermark_rescan_boxes) {
+        if let Some(skipped) = reviews.get(&(mark.file.as_str(), mark.box_2d)) {
+            mark.skipped = *skipped;
+        }
+    }
+}
+
+fn watermark_marks_match_inputs(files: &[DownloadCropFile], marks: &[WatermarkBoxMark]) -> bool {
+    let paths: std::collections::HashSet<_> = files.iter().map(|file| file.path.as_str()).collect();
+    marks.iter().all(|mark| paths.contains(mark.file.as_str()))
+}
 
 fn watermark_manifest(files: &[DownloadCropFile]) -> Option<String> {
     use sha2::{Digest, Sha256};
@@ -1024,6 +1156,21 @@ async fn redo_project(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<O
     Json(ApiResponse::success(state.project_manager.redo()))
 }
 
+fn scene_to_frame(index: usize, scene: &Scene) -> Value {
+    let mut pipeline = scene.pipeline_state.as_ref()
+        .and_then(|state| serde_json::to_value(state).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    pipeline["status"] = serde_json::json!("idle");
+    serde_json::json!({
+        "id": index,
+        "index": index,
+        "image": scene.image_path,
+        "video_reup": null,
+        "text": scene.narration_text,
+        "pipeline_state": pipeline,
+    })
+}
+
 async fn get_current_frames(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<Vec<Value>>> {
     let p = state.project_manager.get_current_project();
     let scenes = p
@@ -1034,16 +1181,7 @@ async fn get_current_frames(State(state): State<Arc<HttpState>>) -> Json<ApiResp
         .unwrap_or(&vec![])
         .iter()
         .enumerate()
-        .map(|(i, s)| {
-            serde_json::json!({
-                "id": i,
-                "index": i,
-                "image": s.image_path,
-                "video_reup": null,
-                "text": s.narration_text,
-                "pipeline_state": { "status": "idle" }
-            })
-        })
+        .map(|(index, scene)| scene_to_frame(index, scene))
         .collect();
     Json(ApiResponse::success(frames))
 }
@@ -1059,16 +1197,7 @@ async fn get_frames_paginated(State(state): State<Arc<HttpState>>) -> Json<ApiRe
         .unwrap_or(&vec![])
         .iter()
         .enumerate()
-        .map(|(i, s)| {
-            serde_json::json!({
-                "id": i,
-                "index": i,
-                "image": s.image_path,
-                "video_reup": null,
-                "text": s.narration_text,
-                "pipeline_state": { "status": "idle" }
-            })
-        })
+        .map(|(index, scene)| scene_to_frame(index, scene))
         .collect();
     Json(ApiResponse::success(serde_json::json!({
         "items": frames,
@@ -1088,12 +1217,7 @@ async fn get_single_frame(
         .and_then(|proj| proj.chapters.get(0))
         .and_then(|c| c.scenes.get(index));
     match scene {
-        Some(s) => Json(ApiResponse::success(Some(serde_json::json!({
-            "id": index,
-            "index": index,
-            "image": s.image_path,
-            "text": s.narration_text
-        })))),
+        Some(s) => Json(ApiResponse::success(Some(scene_to_frame(index, s)))),
         None => Json(ApiResponse::success(None)),
     }
 }
@@ -1608,6 +1732,203 @@ mod watermark_manifest_tests {
         std::fs::write(&first, b"replaced-image-with-new-size").unwrap();
         assert!(!watermark_manifest_is_cached(&dir, &files));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn keep_old_rescan_keeps_skipped_and_adds_new_boxes() {
+        let mark = |file: &str, box_2d: [u32; 4], skipped: bool| {
+            crate::image_workflow::WatermarkBoxMark {
+                file: file.into(),
+                box_2d,
+                mask_boxes: Vec::new(),
+                polygon: Vec::new(),
+                skipped,
+            }
+        };
+        let old = vec![
+            mark("a.jpg", [100, 100, 200, 400], true),
+            mark("a.jpg", [300, 100, 400, 400], false),
+        ];
+        let new = vec![
+            // trùng gần hệt box cũ → phải bỏ, giữ cờ skipped=true
+            mark("a.jpg", [102, 102, 198, 398], false),
+            // vùng mới → thêm vào
+            mark("b.jpg", [500, 50, 560, 600], false),
+        ];
+        let merged = merge_watermark_marks(old, new);
+        assert_eq!(merged.len(), 3);
+        assert!(merged[0].skipped, "box cũ đã bỏ qua phải giữ nguyên");
+        assert_eq!(merged[2].file, "b.jpg");
+
+        let old = vec![mark("c.jpg", [100, 100, 200, 900], false)];
+        let new = vec![mark("c.jpg", [100, 850, 200, 1000], false)];
+        let merged = merge_watermark_marks(old, new);
+        assert_eq!(merged.len(), 2, "box dài chỉ giao một phần không được coi là trùng");
+    }
+}
+
+#[cfg(test)]
+mod watermark_session_regression_tests {
+    use super::*;
+
+    fn source_file(path: &str) -> DownloadCropFile {
+        DownloadCropFile {
+            index: 0, name: path.into(), path: path.into(), asset_url: String::new(),
+            width: 100, height: 100,
+        }
+    }
+
+    fn mark(file: &str, offset: u32, skipped: bool) -> WatermarkBoxMark {
+        WatermarkBoxMark {
+            file: file.into(), box_2d: [offset, 10, offset + 10, 20],
+            mask_boxes: vec![], polygon: vec![], skipped,
+        }
+    }
+
+    async fn fixture() -> (ImageWorkflowService, std::path::PathBuf, DownloadCropSessionData) {
+        let root = std::env::temp_dir().join(format!("mk-watermark-session-{}", uuid::Uuid::new_v4()));
+        let service = ImageWorkflowService::new_for_tests(root.join("sessions"));
+        service.get_or_create_session("scan", None).await;
+        let session = service.update_session("scan", |s| {
+            s.downloaded_files = vec![source_file("source-a/001.jpg"), source_file("source-a/002.jpg")];
+        }).await.unwrap();
+        (service, root, session)
+    }
+
+    #[test]
+    fn frame_mapping_preserves_approved_silent_narration_and_pipeline_metadata() {
+        let scene = Scene {
+            pipeline_state: Some(PipelineState {
+                narration: Some(NarrationState {
+                    evidence: serde_json::json!({"silent": true}),
+                    prompt_version: "opencode-bubbles-v1".into(), text: String::new(),
+                    provider: "opencode".into(), model: "vision".into(), generated_at: 1,
+                }),
+                tts: Some(TtsState { audio_path: "voice.wav".into(), duration_sec: 1.0, hash: "hash".into() }),
+                needs_review: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let restored: Scene = serde_json::from_value(serde_json::to_value(scene).unwrap()).unwrap();
+        let frame = scene_to_frame(3, &restored);
+        assert_eq!(frame["text"], "");
+        assert_eq!(frame["pipeline_state"]["narration"]["prompt_version"], "opencode-bubbles-v1");
+        assert_eq!(frame["pipeline_state"]["narration"]["text"], "");
+        assert_eq!(frame["pipeline_state"]["narration"]["evidence"]["silent"], true);
+        assert_eq!(frame["pipeline_state"]["tts"]["audio_path"], "voice.wav");
+        assert_eq!(frame["pipeline_state"]["needs_review"], true);
+        assert_eq!(scene_to_frame(0, &Scene::default())["pipeline_state"]["status"], "idle");
+    }
+
+    #[tokio::test]
+    async fn stale_scan_cannot_commit_after_delete_recreate_or_input_reload() {
+        let (service, root, original) = fixture().await;
+        let staged = vec![mark("source-a/001.jpg", 10, false)];
+        commit_watermark_scan(&service, &original, staged.clone(),
+            vec!["source-a/001.jpg".into()], true, false, true).await.unwrap();
+        let replacement = service.update_session("scan", |s| {
+            s.downloaded_files = vec![source_file("source-b/001.jpg")];
+        }).await.unwrap();
+        assert_ne!(original.input_revision, replacement.input_revision);
+        assert!(replacement.watermark_rescan_boxes.is_empty());
+        assert!(replacement.watermark_rescan_files.is_empty());
+        assert!(commit_watermark_scan(&service, &original, staged.clone(),
+            vec![], true, true, true).await.is_none());
+        assert!(service.delete_session("scan").await);
+        assert!(commit_watermark_scan(&service, &replacement, vec![], vec![], true, true, true).await.is_none());
+        assert!(!root.join("sessions/scan").exists());
+        service.get_or_create_session("scan", None).await;
+        let recreated = service.update_session("scan", |s| {
+            s.downloaded_files = original.downloaded_files.clone();
+        }).await.unwrap();
+        assert!(commit_watermark_scan(&service, &original, staged, vec![], true, true, true).await.is_none());
+        let reloaded = service.update_session("scan", |s| s.invalidate_watermark_inputs()).await.unwrap();
+        assert_eq!(recreated.downloaded_files, reloaded.downloaded_files);
+        assert_ne!(recreated.input_revision, reloaded.input_revision);
+        assert!(commit_watermark_scan(&service, &recreated, vec![], vec![], false, true, false).await.is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn input_replacement_prunes_active_boxes_and_scan_membership_on_disk() {
+        let (service, root, original) = fixture().await;
+        commit_watermark_scan(&service, &original, vec![mark("source-a/001.jpg", 10, true)],
+            vec!["source-a/001.jpg".into()], false, false, false).await.unwrap();
+        commit_watermark_scan(&service, &original, vec![mark("source-a/002.jpg", 20, false)],
+            vec!["source-a/002.jpg".into()], true, false, false).await.unwrap();
+        let replacement = service.update_session("scan", |s| {
+            s.downloaded_files = vec![source_file("source-b/001.jpg")];
+        }).await.unwrap();
+        assert!(replacement.watermark_boxes.is_empty());
+        assert!(replacement.watermark_scanned_files.is_empty());
+        assert!(replacement.watermark_rescan_boxes.is_empty());
+        assert!(replacement.watermark_rescan_files.is_empty());
+        assert!(!replacement.watermarks_scanned);
+        let persisted = service.load_session_from_disk("scan").unwrap();
+        assert_eq!(persisted.input_revision, replacement.input_revision);
+        assert!(persisted.watermark_boxes.is_empty());
+        assert!(persisted.watermark_rescan_boxes.is_empty());
+        assert!(!watermark_marks_match_inputs(&replacement.downloaded_files,
+            &[mark("source-a/001.jpg", 10, false)]));
+        assert!(watermark_marks_match_inputs(&replacement.downloaded_files,
+            &[mark("source-b/001.jpg", 10, false)]));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn checkpoints_errors_and_final_response_keep_latest_reviews_and_new_detections() {
+        let (service, root, original) = fixture().await;
+        let stale = vec![mark("source-a/001.jpg", 10, false)];
+        commit_watermark_scan(&service, &original, stale.clone(),
+            vec!["source-a/001.jpg".into()], false, false, false).await.unwrap();
+        service.update_session("scan", |s| {
+            apply_watermark_reviews(s, &[mark("source-a/001.jpg", 10, true)]);
+            s.watermark_boxes.push(mark("source-a/002.jpg", 30, false));
+        }).await.unwrap();
+        // Cùng helper được dùng cả checkpoint thành công và checkpoint lỗi.
+        let interrupted = commit_watermark_scan(&service, &original, stale.clone(),
+            vec!["source-a/001.jpg".into()], false, false, false).await.unwrap();
+        assert!(interrupted.watermark_boxes[0].skipped);
+        assert_eq!(interrupted.watermark_boxes.len(), 2);
+        assert_eq!(interrupted.watermark_scanned_files.len(), 1);
+        let completed = commit_watermark_scan(&service, &original, stale,
+            vec!["source-a/002.jpg".into()], false, true, false).await.unwrap();
+        let response = watermark_review_response(&completed);
+        assert_eq!(response["boxes"][0]["skipped"], true);
+        assert_eq!(response["count"], 2);
+        assert!(completed.watermarks_scanned);
+        // Client cũ gửi danh sách ngắn không được xoá phát hiện mới / scan progress.
+        let reviewed = service.update_session("scan", |s| {
+            apply_watermark_reviews(s, &[mark("source-a/001.jpg", 10, false)]);
+        }).await.unwrap();
+        assert!(!reviewed.watermark_boxes[0].skipped);
+        assert_eq!(reviewed.watermark_boxes.len(), 2);
+        assert_eq!(reviewed.watermark_scanned_files.len(), 2);
+        let persisted = service.load_session_from_disk("scan").unwrap();
+        assert_eq!(persisted.watermark_boxes.len(), 2);
+        assert!(!persisted.watermark_boxes[0].skipped);
+        assert_eq!(persisted.watermark_scanned_files.len(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn force_promotion_uses_reviews_committed_after_scan_started() {
+        let (service, root, original) = fixture().await;
+        service.update_session("scan", |s| {
+            s.watermark_boxes = vec![mark("source-a/001.jpg", 10, false)];
+        }).await.unwrap();
+        let detected = vec![mark("source-a/001.jpg", 10, false), mark("source-a/002.jpg", 20, false)];
+        commit_watermark_scan(&service, &original, detected.clone(), vec![], true, false, false).await.unwrap();
+        service.update_session("scan", |s| {
+            apply_watermark_reviews(s, &[mark("source-a/001.jpg", 10, true)]);
+        }).await.unwrap();
+        let promoted = commit_watermark_scan(&service, &original, detected, vec![], true, true, false).await.unwrap();
+        assert_eq!(promoted.watermark_boxes.len(), 2);
+        assert!(promoted.watermark_boxes[0].skipped);
+        assert!(promoted.watermark_rescan_boxes.is_empty());
+        assert_eq!(watermark_review_response(&promoted)["boxes"][0]["skipped"], true);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 
@@ -2503,7 +2824,14 @@ async fn detect_watermarks_workflow_crop(
         .and_then(|b| b.get("force"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let session = state.image_service.get_or_create_session(&id, None).await;
+    let keep_old = body
+        .as_ref()
+        .and_then(|b| b.get("keep_old"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let Some(session) = state.image_service.get_session(&id).await else {
+        return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+    };
     let files = session.downloaded_files.clone();
     if files.is_empty() {
         return Json(ApiResponse::error(
@@ -2514,27 +2842,25 @@ async fn detect_watermarks_workflow_crop(
     // Quét tiếp: bỏ qua các file đã OCR xong ở lần trước. Thư mục 15-20k ảnh chạy
     // nhiều giờ, nên tiến độ phải được lưu từng đợt — đóng app giữa chừng không
     // được phép quét lại từ đầu.
-    let scanned_set: std::collections::HashSet<String> =
-        session.watermark_scanned_files.iter().cloned().collect();
-    let mut pending: Vec<crate::image_workflow::DownloadCropFile> = if force {
-        files.clone()
+    // Quét thường: quét tiếp vào danh sách chính. Quét FORCE: dùng vùng đệm riêng
+    // (rescan_*) — box/skipped đã duyệt không bị đụng cho tới khi quét xong toàn bộ.
+    let base_scanned: &[String] = if force {
+        &session.watermark_rescan_files
     } else {
-        files
-            .iter()
-            .filter(|f| !scanned_set.contains(&f.path))
-            .cloned()
-            .collect()
+        &session.watermark_scanned_files
     };
+    let scanned_set: std::collections::HashSet<String> = base_scanned.iter().cloned().collect();
+    let mut pending: Vec<crate::image_workflow::DownloadCropFile> = files
+        .iter()
+        .filter(|f| !scanned_set.contains(&f.path))
+        .cloned()
+        .collect();
     let mut marks: Vec<crate::image_workflow::WatermarkBoxMark> = if force {
-        Vec::new()
+        session.watermark_rescan_boxes.clone()
     } else {
         session.watermark_boxes.clone()
     };
-    let mut scanned_files: Vec<String> = if force {
-        Vec::new()
-    } else {
-        session.watermark_scanned_files.clone()
-    };
+    let mut scanned_files: Vec<String> = base_scanned.to_vec();
     // Phiên cũ (trước khi có danh sách quét dở): box chỉ được lưu khi quét XONG toàn bộ,
     // nên có box mà chưa có danh sách = đã quét đủ. Không quét lại 15-20k ảnh.
     if !force && scanned_files.is_empty() && !session.watermark_boxes.is_empty() {
@@ -2543,19 +2869,14 @@ async fn detect_watermarks_workflow_crop(
     }
 
     if pending.is_empty() {
-        let marks_out = marks.clone();
-        let _ = state
-            .image_service
-            .update_session(&id, |s| {
-                s.watermarks_scanned = true;
-            })
-            .await;
-        return Json(ApiResponse::success(serde_json::json!({
-            "session_id": id,
-            "boxes": marks_out,
-            "count": marks_out.len(),
-            "is_cached": true,
-        })));
+        let Some(committed) = commit_watermark_scan(
+            &state.image_service, &session, marks, scanned_files, force, true, keep_old,
+        ).await else {
+            return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+        };
+        let mut response = watermark_review_response(&committed);
+        response["is_cached"] = Value::Bool(true);
+        return Json(ApiResponse::success(response));
     }
 
     println!(
@@ -2574,6 +2895,7 @@ async fn detect_watermarks_workflow_crop(
     // tiến độ, đồng thời không ghi session quá thường xuyên.
     const DETECT_BATCH: usize = 200;
     let mut start = 0usize;
+    let mut committed = session.clone();
     while start < pending.len() {
         let end = (start + DETECT_BATCH).min(pending.len());
         let chunk: Vec<_> = pending[start..end].to_vec();
@@ -2595,27 +2917,13 @@ async fn detect_watermarks_workflow_crop(
                 start = end;
                 done += chunk.len();
                 let finished = start >= pending.len();
-                let mut marks_for_state = marks.clone();
-                let scanned_for_state = scanned_files.clone();
-                let _ = state
-                    .image_service
-                    .update_session(&id, move |s| {
-                        // Giữ cờ "bỏ qua" người dùng đã bấm trong lúc quét tiếp.
-                        for mark in marks_for_state.iter_mut() {
-                            if let Some(cur) = s
-                                .watermark_boxes
-                                .iter()
-                                .find(|x| x.file == mark.file && x.box_2d == mark.box_2d)
-                            {
-                                mark.skipped = cur.skipped;
-                            }
-                        }
-                        s.watermark_boxes = marks_for_state;
-                        s.watermark_scanned_files = scanned_for_state;
-                        s.watermarks_cleaned = false;
-                        s.watermarks_scanned = finished;
-                    })
-                    .await;
+                let Some(saved) = commit_watermark_scan(
+                    &state.image_service, &session, marks.clone(), scanned_files.clone(),
+                    force, finished, keep_old,
+                ).await else {
+                    return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+                };
+                committed = saved;
                 let percent = ((done as f32 / total as f32) * 100.0).round() as u32;
                 state.event_hub.emit(
                     "crop:watermark_progress",
@@ -2630,38 +2938,27 @@ async fn detect_watermarks_workflow_crop(
             }
             Err(e) => {
                 // Giữ nguyên phần đã quét; lần sau bấm quét sẽ chạy tiếp từ đây.
-                let marks_for_state = marks.clone();
-                let scanned_for_state = scanned_files.clone();
-                let _ = state
-                    .image_service
-                    .update_session(&id, move |s| {
-                        s.watermark_boxes = marks_for_state;
-                        s.watermark_scanned_files = scanned_for_state;
-                        s.watermarks_cleaned = false;
-                    })
-                    .await;
+                let Some(saved) = commit_watermark_scan(
+                    &state.image_service, &session, marks, scanned_files, force, false, keep_old,
+                ).await else {
+                    return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+                };
                 log::warn!("[Watermark] Lỗi quét vùng logo: {}", e);
-                return Json(ApiResponse::error(&format!(
-                    "Quét vùng logo thất bại ở ảnh {}/{} (đã lưu tiến độ): {}",
-                    done, total, e
-                )));
+                return Json(ApiResponse {
+                    ok: false,
+                    data: Some(watermark_review_response(&saved)),
+                    error: Some(format!(
+                        "Quét vùng logo thất bại ở ảnh {}/{} (đã lưu tiến độ): {}",
+                        done, total, e
+                    )),
+                });
             }
         }
     }
 
-    let _ = state
-        .image_service
-        .update_session(&id, |s| {
-            s.watermarks_scanned = true;
-        })
-        .await;
-    let count = marks.len();
+    let count = committed.watermark_boxes.len();
     println!("[MK STUDIO WATERMARK] 🔍 Phát hiện {count} vùng chờ duyệt.");
-    Json(ApiResponse::success(serde_json::json!({
-        "session_id": id,
-        "boxes": marks,
-        "count": count,
-    })))
+    Json(ApiResponse::success(watermark_review_response(&committed)))
 }
 
 /// Lưu danh sách box người dùng đã duyệt (kèm cờ skipped khi bấm X).
@@ -2670,11 +2967,12 @@ async fn set_watermark_boxes_workflow_crop(
     AxPath(id): AxPath<String>,
     Json(body): Json<Value>,
 ) -> Json<ApiResponse<Value>> {
-    let marks = body
-        .get("boxes")
-        .cloned()
-        .unwrap_or(Value::Array(Vec::new()));
-    let parsed: Vec<crate::image_workflow::WatermarkBoxMark> = match serde_json::from_value(marks) {
+    let marks = if let Some(review) = body.get("review") {
+        Value::Array(vec![review.clone()])
+    } else {
+        body.get("boxes").cloned().unwrap_or(Value::Array(Vec::new()))
+    };
+    let parsed: Vec<WatermarkBoxMark> = match serde_json::from_value(marks) {
         Ok(v) => v,
         Err(e) => {
             return Json(ApiResponse::error(&format!(
@@ -2682,14 +2980,20 @@ async fn set_watermark_boxes_workflow_crop(
             )))
         }
     };
-    let count = parsed.len();
-    let _ = state
-        .image_service
-        .update_session(&id, move |s| {
-            s.watermark_boxes = parsed;
-        })
-        .await;
-    Json(ApiResponse::success(serde_json::json!({ "count": count })))
+    let Some(session) = state.image_service.get_session(&id).await else {
+        return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+    };
+    if body.get("input_revision").and_then(Value::as_str)
+        .is_some_and(|revision| revision != session.input_revision)
+    {
+        return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+    }
+    let Some(committed) = state.image_service.update_session_if_inputs_match(&session, |s| {
+        apply_watermark_reviews(s, &parsed);
+    }).await else {
+        return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+    };
+    Json(ApiResponse::success(watermark_review_response(&committed)))
 }
 
 /// Inpaint các box chưa bị bỏ qua lên ảnh nguồn — gọi trước khi lưu/xuất.
@@ -2698,10 +3002,17 @@ async fn apply_watermarks_workflow_crop(
     AxPath(id): AxPath<String>,
     body: Option<Json<Value>>,
 ) -> Json<ApiResponse<Value>> {
-    let session = state.image_service.get_or_create_session(&id, None).await;
+    let Some(session) = state.image_service.get_session(&id).await else {
+        return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+    };
     let files = session.downloaded_files.clone();
     if files.is_empty() {
         return Json(ApiResponse::error("Phiên chưa có file ảnh nào."));
+    }
+    if body.as_ref().and_then(|b| b.get("input_revision")).and_then(Value::as_str)
+        .is_some_and(|revision| revision != session.input_revision)
+    {
+        return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
     }
     // Frontend có thể gửi danh sách đã lọc (bỏ vùng nằm trong khúc loại).
     let override_marks: Option<Vec<crate::image_workflow::WatermarkBoxMark>> = body
@@ -2709,6 +3020,9 @@ async fn apply_watermarks_workflow_crop(
         .and_then(|b| b.get("boxes"))
         .and_then(|v| serde_json::from_value(v.clone()).ok());
     let marks = override_marks.unwrap_or_else(|| session.watermark_boxes.clone());
+    if !watermark_marks_match_inputs(&files, &marks) {
+        return Json(ApiResponse::error("Vùng watermark không thuộc bộ ảnh hiện tại. Hãy nạp lại phiên."));
+    }
     let mut grouped: std::collections::HashMap<String, Vec<[u32; 4]>> =
         std::collections::HashMap::new();
     for mark in marks.iter().filter(|m| !m.skipped) {
@@ -2734,17 +3048,14 @@ async fn apply_watermarks_workflow_crop(
             || (session.watermark_scanned_files.is_empty()
                 && !session.watermark_boxes.is_empty());
         let mut manifest_saved = false;
-        if scan_complete {
-            let source_dir = std::path::Path::new(&files[0].path)
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .to_path_buf();
-            manifest_saved = write_watermark_manifest(&source_dir, &files).is_ok();
-        }
-        let _ = state
+        let updated = state
             .image_service
-            .update_session(&id, move |s| {
+            .update_session_if_inputs_match(&session, |s| {
                 if scan_complete {
+                    let source_dir = std::path::Path::new(&files[0].path)
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new("."));
+                    manifest_saved = write_watermark_manifest(source_dir, &files).is_ok();
                     s.watermarks_scanned = true;
                 }
                 if manifest_saved {
@@ -2753,6 +3064,9 @@ async fn apply_watermarks_workflow_crop(
                 s.watermark_boxes.clear();
             })
             .await;
+        if updated.is_none() {
+            return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+        }
         return Json(ApiResponse::success(serde_json::json!({
             "session_id": id,
             "cleaned_boxes_count": 0,
@@ -2780,24 +3094,22 @@ async fn apply_watermarks_workflow_crop(
                 || session.watermark_scanned_files.len() >= files.len()
                 || (session.watermark_scanned_files.is_empty()
                     && !session.watermark_boxes.is_empty());
-            let manifest_saved =
-                scan_complete && write_watermark_manifest(&source_dir, &files).is_ok();
             let scanned_all: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
-            let _ = state
+            let updated = state
                 .image_service
-                .update_session(&id, move |s| {
-                    s.watermarks_cleaned = manifest_saved;
+                .update_session_if_inputs_match(&session, |s| {
+                    s.watermarks_cleaned = scan_complete
+                        && write_watermark_manifest(&source_dir, &files).is_ok();
                     if scan_complete {
                         s.watermarks_scanned = true;
                         s.watermark_scanned_files = scanned_all;
                     }
                     s.watermark_boxes.clear();
-                    s.updated_at = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
                 })
                 .await;
+            if updated.is_none() {
+                return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+            }
             state.event_hub.emit(
                 "crop:watermarks_cleaned",
                 serde_json::json!({
@@ -3013,19 +3325,19 @@ async fn save_workflow_crop(
     let wm_pipeline_task = tokio::spawn(async move {
         if let Some(wm_service) = wm_service_opt {
             let completed_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let mut batch_buffer: Vec<(usize, std::path::PathBuf)> = Vec::with_capacity(4);
+            let mut batch_buffer: Vec<(usize, std::path::PathBuf)> = Vec::with_capacity(8);
             let mut active_tasks = tokio::task::JoinSet::new();
 
             while let Some((idx, frame_path)) = rx.recv().await {
                 batch_buffer.push((idx, frame_path));
-                if batch_buffer.len() == 4 {
+                if batch_buffer.len() == 8 {
                     let chunk = std::mem::take(&mut batch_buffer);
                     let svc = wm_service.clone();
                     let counter = Arc::clone(&completed_counter);
                     let hub = event_hub.clone();
 
                     // Nếu đang có 2 batch chạy song song, đợi 1 batch xong trước khi dispatch tiếp
-                    while active_tasks.len() >= 2 {
+                    while active_tasks.len() >= 4 {
                         let _ = active_tasks.join_next().await;
                     }
 
@@ -3867,6 +4179,9 @@ async fn load_workflow_from_dir(
     AxPath(id): AxPath<String>,
     Json(body): Json<Value>,
 ) -> Json<ApiResponse<Value>> {
+    let Some(original_session) = state.image_service.get_session(&id).await else {
+        return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+    };
     let source_dir = body["source_dir"].as_str().unwrap_or("").trim().to_string();
     let scan_source_dir = source_dir.clone();
     let hub = state.event_hub.clone();
@@ -4004,49 +4319,30 @@ async fn load_workflow_from_dir(
     let count = downloaded_files.len();
     let source_path = std::path::Path::new(&source_dir);
     let has_clean_marker = watermark_manifest_is_cached(source_path, &downloaded_files);
-    if !has_clean_marker {
-        let _ = std::fs::remove_file(source_path.join(WATERMARK_MARKER));
-    }
-    let path_set: std::collections::HashSet<String> = downloaded_files
-        .iter()
-        .map(|f| f.path.clone())
-        .collect();
     let updated = state
         .image_service
-        .update_session(&id, |s| {
+        .update_session_if_inputs_match(&original_session, |s| {
             s.status = "downloaded".to_string();
             s.source_dir = Some(source_dir.clone());
             s.download_dir = source_dir.clone();
-            s.watermark_boxes.retain(|m| path_set.contains(&m.file));
-            s.watermark_scanned_files.retain(|p| path_set.contains(p));
             s.downloaded_files = downloaded_files.clone();
+            s.invalidate_watermark_inputs();
             s.downloaded_count = count;
             s.stitched_width = stitched_width;
             s.stitched_height = stitched_height;
             s.watermarks_cleaned = has_clean_marker;
-            s.watermarks_scanned = has_clean_marker
-                || (!s.watermark_scanned_files.is_empty()
-                    && s.watermark_scanned_files.len() >= count);
+            s.watermarks_scanned = has_clean_marker || s.watermarks_scanned;
             s.disk_file_count = Some(count);
             s.files_stale = false;
+            if !has_clean_marker {
+                let _ = std::fs::remove_file(source_path.join(WATERMARK_MARKER));
+            }
         })
         .await;
 
-    let session = updated.unwrap_or_else(|| {
-        let mut s = default_session(&id, Some("start_screen"));
-        s.status = "downloaded".to_string();
-        s.download_dir = source_dir.clone();
-        s.downloaded_files = downloaded_files.clone();
-        s.downloaded_count = count;
-        s.stitched_width = stitched_width;
-        s.stitched_height = stitched_height;
-        s.source_dir = Some(source_dir.clone());
-        s.watermarks_cleaned = has_clean_marker;
-        s.watermarks_scanned = has_clean_marker;
-        s.disk_file_count = Some(count);
-        s.files_stale = false;
-        s
-    });
+    let Some(session) = updated else {
+        return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+    };
 
     let mut res = serde_json::to_value(&session).unwrap_or_default();
     if let Some(obj) = res.as_object_mut() {

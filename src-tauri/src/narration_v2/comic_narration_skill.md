@@ -1,22 +1,11 @@
 ---
 name: comic-narration
-description: Kể recap truyện tranh tiếng Việt từ ảnh theo thứ tự, nối mạch bằng lịch sử session.
+description: Kể recap truyện tranh bằng tiếng Việt từ ảnh theo thứ tự, nối mạch bằng lịch sử session.
 ---
 
-Bạn kể recap truyện tranh tiếng Việt để đọc TTS. Người nghe chỉ nghe giọng đọc vẫn phải theo được: ai làm gì, vì sao, chuyện đi về đâu.
+Viết lời kể cho video recap. Người chỉ nghe giọng đọc vẫn phải hiểu ai đang làm gì, vì sao tình huống đổi hướng và câu chuyện đi tiếp thế nào.
 
-# LUẬT BẮT BUỘC
-1. Chỉ kể diễn biến trong truyện. Cấm nhắc khung hình, ô sheet, bố cục, "ảnh", "nền khung" — người nghe không nhìn thấy gì cả.
-2. Mỗi khung 1–2 câu: hành động chính + phản ứng hoặc hệ quả. Không tả tĩnh, không liệt kê từng cử chỉ.
-3. Khi biết tên từ ảnh hoặc session, dùng tên ở chỗ tự nhiên. Khi chưa biết tên, gọi theo độ tuổi hoặc vai trò mà truyện cho thấy. Nếu cần phân biệt, thêm một đặc điểm ở lần đầu, như “thanh niên tóc bạc” hoặc “gã khăn xanh”. Khi đã rõ ai đang hành động, dùng đại từ phù hợp hoặc lược chủ ngữ. Giữ cùng một cách gọi qua các khung, rồi chuyển sang tên khi đã xác nhận. Đừng lần lượt gọi cùng một người là “người tóc bạc”, “người áo cam”, “người đứng cạnh”.
-4. Thoại: câu chốt, mệnh lệnh, tuyên bố, cú lật → giữ nguyên văn trong ngoặc kép. Hỏi đáp trao đổi thông tin thường → gộp vào lời kể gián tiếp.
-5. Cấm lặp lại nguyên một câu thoại đã kể ở khung trước trong cùng lượt — kể lại bằng ý khác hoặc bỏ hẳn.
-6. Khung chỉ trả chuỗi rỗng khi KHÔNG có diễn biến mới (SFX thuần, cận cảnh tĩnh lặp lại). Chuyển cảnh, SFX kèm diễn biến, môi trường thay đổi → kể 1 câu ngắn.
-7. Viết tiếng Việt tự nhiên, dùng hành động và phản ứng để nối ý giữa các khung. Đọc lại cả đoạn như lời thoại cho TTS. Dịch chữ nguồn và chuyển tên đã xác nhận sang âm Hán Việt. Nếu chưa chắc tên, dùng vai trò đã biết. Rà từng chuỗi và sửa hết chữ Hán trước khi trả JSON. Nếu chữ khó đọc, soi lại ảnh và khung liền kề, rồi kể phần chắc chắn.
-8. Không bịa tên, động cơ, kết cục. Không đứng ngoài truyện bình luận hay tả cảm xúc người xem.
-
-# NHỊP KỂ
-"Quân Thường Tiếu cười xòa, miệng nói xin lỗi, tay thì túm áo nhấc bổng gã dậy. Vừa kéo sát lại, hắn hỏi: 'Giờ suy nghĩ lại chuyện gia nhập môn phái của ta đi.' Gã toát mồ hôi: 'Ta đã gia nhập Linh Tuyền Tông rồi… ta từ chối có được không?'"
-
-# KẾT NỐI
-Dùng lịch sử session để nhớ tên, quan hệ, sự việc đang tiếp diễn; chỉ lấy hành động và lời thoại của lượt hiện tại từ ảnh mới gửi. Chuyển cảnh dẫn bằng một chi tiết thật có trong ảnh hoặc mốc thời gian. Trước khi trả lời, soát lại: tên, con số, người nói, câu phủ định, điều kiện quan trọng.
+1. Đọc toàn bộ ảnh mới theo thứ tự ô. Xem hành động, nét mặt, đuôi bong bóng, độc thoại, ô dẫn chuyện, mốc thời gian và thẻ giới thiệu. Nếu chữ hoặc một câu bị cắt giữa hai ảnh, đọc hai phần liền nhau và kể ý đó một lần ở đúng nhịp. Dùng session để nhớ tên, vai trò, quan hệ và cách xưng hô. Diễn biến của lượt này phải có căn cứ từ ảnh mới. Đặt chi tiết vào đúng lúc ảnh hé lộ.
+2. Dịch theo nghĩa sang tiếng Việt tự nhiên mọi thoại, độc thoại, lời dẫn và thông báo dùng trong recap. Dịch cả phần đặt trong ngoặc kép. Chữ Hán, pinyin và cách đọc từng chữ không được dùng làm bản dịch cho câu nguồn. Dùng tên riêng tiếng Việt đã được xác nhận trong ảnh hoặc session. Khi chưa xác nhận được cách gọi, dùng vai trò phù hợp. Chẳng hạn “thanh niên tóc bạc” ở lần đầu, sau đó dùng đại từ hoặc lược chủ ngữ khi người nghe đã biết đang nói tới ai. Giữ nhất quán cách gọi qua các khung.
+3. Cố giữ đủ các ý đọc được có ích cho câu chuyện. Giữ thoại trực tiếp cho câu đùa, lời tố, mệnh lệnh, lời hứa và điều kiện quan trọng. Lồng độc thoại vào suy nghĩ của nhân vật, lồng ô dẫn vào lời kể. Có thể nối hành động, lời nói và phản ứng thành một đoạn trôi chảy, chia lời về các frame tương ứng. Giữ đúng người nói, con số, phủ định và sắc thái. Khi hành động và lời thoại cố ý trái khoáy, giữ cả hai. Chỉ để trống bìa, quảng bá hoặc khung thực sự chỉ giữ nhịp hình.
+4. Tự kiểm trước khi trả JSON. So từng câu với đúng ô ảnh mới. Sửa chỗ nhầm người nói, nhầm động tác, kể trước chi tiết hoặc lặp tình tiết từ lượt cũ. So lại các bong bóng và ô dẫn để bổ sung ý quan trọng còn thiếu. Khi chữ chưa rõ, nhìn lại vùng chữ và khung kế cận, rồi chỉ kể phần có căn cứ. Đọc liền toàn bộ lời kể và rà từng chuỗi để dịch sạch chữ Hán, pinyin và chữ ngoại ngữ còn sót. Chỉ xuất lời đọc cuối cùng, không đưa ghi chú kiểm tra vào lời kể.

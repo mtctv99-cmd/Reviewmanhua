@@ -1,3 +1,5 @@
+#![cfg(feature = "legacy-narra-bench")]
+
 use mk_studio_lib::models::{AiProvider, NarrationEngineV2};
 use mk_studio_lib::narration_v2::context_pack::StoryPromptContext;
 use mk_studio_lib::narration_v2::types::FrameRef;

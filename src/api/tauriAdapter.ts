@@ -1,9 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { createLogger } from "../lib/logger";
-import { localApiAuthHeaders } from "./localApiAuth";
+import { getLocalApiBaseUrl, localApiAuthHeaders } from "./localApiAuth";
 
 const logger = createLogger("TauriBridge");
-const BACKEND_BASE = "http://127.0.0.1:8765";
 
 declare global {
   interface Window {
@@ -199,7 +198,7 @@ async function dispatchIpcRoute(path: string, init?: any): Promise<Response | nu
 
 export function installDesktopBridge() {
   const bridge = {
-    backendUrl: BACKEND_BASE,
+    get backendUrl() { return getLocalApiBaseUrl(); },
     syncThemeBackground: async () => {},
     browseDirectory: async () => {
       try {
@@ -234,7 +233,7 @@ export function installDesktopBridge() {
     },
     saveFile: async (options?: any) => {
       try {
-        const res = await fetch(`${BACKEND_BASE}/dialog/save-file`, {
+        const res = await fetch(`${getLocalApiBaseUrl()}/dialog/save-file`, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...localApiAuthHeaders() },
           body: JSON.stringify(options || {}),
@@ -291,16 +290,16 @@ export function installDesktopBridge() {
   logger.debug("DesktopBridge installed");
 }
 
-export function installFetchAdapter() {
+export function installFetchAdapter(useIpc = true) {
   window.mkStudioFetch = async (path: string, init?: any) => {
-    // 1. Thử điều hướng qua IPC
-    const ipcResponse = await dispatchIpcRoute(path, init);
+    // 1. Thử điều hướng qua IPC khi chạy trong Tauri.
+    const ipcResponse = useIpc ? await dispatchIpcRoute(path, init) : null;
     if (ipcResponse) {
       return ipcResponse;
     }
 
     // 2. Fallback sang HTTP Server nội bộ (chuyên trách stream media, scraper callback)
-    const url = `${BACKEND_BASE}${path}`;
+    const url = `${getLocalApiBaseUrl()}${path}`;
     return fetch(url, {
       ...init,
       headers: {
@@ -323,8 +322,9 @@ export function installEventAdapter() {
   logger.debug("Event adapter installed");
 }
 
-export async function initTauriAdapter() {
-  installDesktopBridge();
-  installFetchAdapter();
+export function initTauriAdapter() {
+  const desktop = isTauri();
+  if (desktop) installDesktopBridge();
+  installFetchAdapter(desktop);
   installEventAdapter();
 }

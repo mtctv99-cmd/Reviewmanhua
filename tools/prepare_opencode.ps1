@@ -20,9 +20,12 @@ try {
     if ($archiveIntegrity -cne $integrity) {
         throw 'OpenCode archive integrity check failed.'
     }
-    tar.exe -xf $archive -C $tempDir package/bin/opencode.exe
+    $extractDir = Join-Path $tempDir 'extracted'
+    New-Item -ItemType Directory -Path $extractDir | Out-Null
+    $tar = Join-Path $env:SystemRoot 'System32/tar.exe'
+    & $tar -xf $archive -C $extractDir package/bin/opencode.exe
     if ($LASTEXITCODE -ne 0) { throw 'OpenCode extraction failed.' }
-    $binary = Join-Path $tempDir 'package/bin/opencode.exe'
+    $binary = Join-Path $extractDir 'package/bin/opencode.exe'
     $reported = & $binary --version
     if ($LASTEXITCODE -ne 0 -or "$reported" -ne "opencode v$version") {
         throw "Unexpected OpenCode version: $reported"

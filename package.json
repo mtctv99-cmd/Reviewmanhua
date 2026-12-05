@@ -1,7 +1,7 @@
 {
   "name": "tauri-app",
   "private": true,
-  "version": "2.3.78",
+  "version": "2.3.83",
   "type": "module",
   "scripts": {
     "dev": "vite",

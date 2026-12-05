@@ -148,7 +148,7 @@ fn decode_frame_text(reply: &str, frames: &[FrameRef]) -> Result<Vec<FrameResult
 static BUNDLED_RUNTIME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 pub(crate) fn set_bundled_runtime(resource_dir: PathBuf) {
-    match BUNDLED_RUNTIME.set(resource_dir.join("bin/opencode.exe")) {
+    match BUNDLED_RUNTIME.set(resource_dir.join("bin").join(if cfg!(windows) { "opencode.exe" } else { "opencode" })) {
         Ok(()) => {}
         Err(_) => log::warn!("OpenCode runtime path already set"),
     }
@@ -160,7 +160,7 @@ fn executable() -> Result<PathBuf> {
     }
     #[cfg(debug_assertions)]
     {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("bin/opencode.exe");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("bin").join(if cfg!(windows) { "opencode.exe" } else { "opencode" });
         if path.is_file() {
             return Ok(path);
         }
@@ -332,9 +332,8 @@ pub async fn run(
         return Ok(());
     }
     let project_hash = format!("{:x}", Sha256::digest(project.project_id.as_bytes()));
-    let dir = dirs::config_dir()
-        .context("Thiếu thư mục cấu hình")?
-        .join("mk-studio-v2/opencode-narra")
+    let dir = crate::app_paths::app_data_dir()?
+        .join("opencode-narra")
         .join(&project_hash);
     std::fs::create_dir_all(&dir)?;
     runtime_version().await?;

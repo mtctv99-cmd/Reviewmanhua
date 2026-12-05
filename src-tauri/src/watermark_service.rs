@@ -142,20 +142,20 @@ impl WatermarkService {
     }
 
     fn ocr_worker_path() -> Option<PathBuf> {
+        let name = if cfg!(windows) { "mk-ocr-worker.exe" } else { "mk-ocr-worker" };
+        let relative = PathBuf::from("bin/mk-ocr-worker").join(name);
         let mut candidates = Vec::new();
         if let Ok(exe) = std::env::current_exe() {
             if let Some(parent) = exe.parent() {
-                candidates.push(parent.join("resources/bin/mk-ocr-worker/mk-ocr-worker.exe"));
-                candidates.push(parent.join("bin/mk-ocr-worker/mk-ocr-worker.exe"));
+                candidates.push(parent.join("resources").join(&relative));
+                candidates.push(parent.join(&relative));
+                if let Some(contents) = parent.parent() {
+                    candidates.push(contents.join("Resources").join(&relative));
+                }
             }
         }
-        candidates.push(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/mk-ocr-worker/mk-ocr-worker.exe"),
-        );
-        candidates.push(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../bin/mk-ocr-worker/mk-ocr-worker.exe"),
-        );
+        candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(&relative));
+        candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(&relative));
         candidates.into_iter().find(|p| p.is_file())
     }
 

@@ -712,7 +712,7 @@ fn save_writer_failure(_: &str, _: &[FrameEvidence], _: &str) -> Option<std::pat
 
 #[cfg(not(test))]
 fn save_writer_failure(raw: &str, frames: &[FrameEvidence], reason: &str) -> Option<std::path::PathBuf> {
-    let folder=dirs::config_dir()?.join("mk-studio-v2").join("diagnostics").join("writer");
+    let folder=crate::app_paths::app_data_dir().ok()?.join("diagnostics").join("writer");
     std::fs::create_dir_all(&folder).ok()?;
     let path=folder.join(format!("writer-failure-{}.json",uuid::Uuid::new_v4().simple()));
     let raw=raw.chars().take(100_000).collect::<String>();

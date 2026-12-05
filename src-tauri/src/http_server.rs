@@ -360,7 +360,58 @@ async fn auth_token(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<Str
     Json(ApiResponse::success((*state.api_token).clone()))
 }
 
-pub async fn start_http_server(state: Arc<HttpState>, port: u16) {
+pub fn bind_local_api_listener(
+    preferred_port: u16,
+) -> std::io::Result<(std::net::TcpListener, std::net::SocketAddr)> {
+    let preferred = std::net::SocketAddr::from(([127, 0, 0, 1], preferred_port));
+    let listener = match std::net::TcpListener::bind(preferred) {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            std::net::TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))?
+        }
+        Err(error) => return Err(error),
+    };
+    listener.set_nonblocking(true)?;
+    let bound_addr = listener.local_addr()?;
+    Ok((listener, bound_addr))
+}
+
+#[cfg(test)]
+mod local_api_listener_tests {
+    use super::bind_local_api_listener;
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+
+    #[test]
+    fn binds_the_preferred_loopback_port_when_available() {
+        let probe = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let preferred_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let (_listener, bound_addr) = bind_local_api_listener(preferred_port).unwrap();
+
+        assert_eq!(bound_addr.ip(), Ipv4Addr::LOCALHOST);
+        assert_eq!(bound_addr.port(), preferred_port);
+        let _connection = std::net::TcpStream::connect(bound_addr).unwrap();
+    }
+
+    #[test]
+    fn occupied_preferred_port_falls_back_to_an_owned_ephemeral_listener() {
+        let occupied = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let preferred_port = occupied.local_addr().unwrap().port();
+
+        let (_listener, bound_addr) = bind_local_api_listener(preferred_port).unwrap();
+
+        assert_eq!(bound_addr.ip(), Ipv4Addr::LOCALHOST);
+        assert_ne!(bound_addr.port(), preferred_port);
+        let _connection = std::net::TcpStream::connect(bound_addr).unwrap();
+    }
+}
+
+pub async fn start_http_server(
+    state: Arc<HttpState>,
+    listener: std::net::TcpListener,
+) -> std::io::Result<()> {
+
     let allowed_header_values: Vec<HeaderValue> = ALLOWED_ORIGINS
         .iter()
         .filter_map(|o| o.parse::<HeaderValue>().ok())
@@ -573,21 +624,10 @@ pub async fn start_http_server(state: Arc<HttpState>, port: u16) {
         .layer(cors)
         .with_state(state);
 
-    let addr = format!("127.0.0.1:{}", port);
-    log::info!("Starting HTTP debug server at http://{}", addr);
-    match tokio::net::TcpListener::bind(&addr).await {
-        Ok(listener) => {
-            let _ = axum::serve(listener, app).await;
-        }
-        Err(e) => {
-            // Port 8765 bị chiếm = toàn bộ app chết câm lặng. Phải log rõ ràng.
-            log::error!(
-                "KHÔNG THỂ bind HTTP server tại {}: {}. App sẽ không hoạt động.",
-                addr,
-                e
-            );
-        }
-    }
+    let bound_addr = listener.local_addr()?;
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    log::info!("Serving HTTP API at http://{}", bound_addr);
+    axum::serve(listener, app).await
 }
 
 async fn events_stream(
@@ -1959,7 +1999,9 @@ mod story_memory_contract_tests {
                 story_brain,
                 story_db,
                 event_hub,
-                image_service: Arc::new(ImageWorkflowService::new()),
+                image_service: Arc::new(ImageWorkflowService::new_for_tests(
+                    dir.join("download_crop"),
+                )),
                 job_manager,
                 api_token: Arc::new("test".into()),
                 scraper_tasks: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),

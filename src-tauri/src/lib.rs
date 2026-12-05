@@ -1,6 +1,7 @@
 use std::io::Write;
 
 pub mod ai_client;
+pub mod app_paths;
 pub mod events;
 pub mod ffmpeg_locator;
 pub mod frame_sync;
@@ -49,8 +50,10 @@ struct AppState {
     story_db: Arc<StoryDb>,
     #[allow(dead_code)]
     event_hub: Arc<EventHub>,
-    /// Token cho HTTP server nội bộ (127.0.0.1:8765)
+    /// Token cho HTTP server nội bộ.
     http_api_token: Arc<String>,
+    /// URL của HTTP listener đã bind cho đúng instance này.
+    local_api_base_url: Arc<String>,
 }
 
 // ============================================================
@@ -1047,7 +1050,31 @@ fn log_from_frontend(level: String, message: String) {
     let _ = std::io::stdout().flush();
 }
 
-/// Token API cho HTTP server nội bộ — frontend gọi một lần khi khởi động.
+#[derive(Debug, Clone, serde::Serialize)]
+struct LocalApiConnection {
+    base_url: String,
+    token: String,
+}
+
+fn local_api_connection(base_url: &str, token: &str) -> LocalApiConnection {
+    LocalApiConnection {
+        base_url: base_url.to_string(),
+        token: token.to_string(),
+    }
+}
+
+/// Connection details for the HTTP server owned by this app instance.
+#[tauri::command]
+async fn get_local_api_connection(
+    state: State<'_, AppState>,
+) -> Result<LocalApiConnection, String> {
+    Ok(local_api_connection(
+        &state.local_api_base_url,
+        &state.http_api_token,
+    ))
+}
+
+/// Token API cho HTTP server nội bộ — giữ tương thích với client cũ.
 #[tauri::command]
 async fn get_local_api_token(state: State<'_, AppState>) -> Result<String, String> {
     Ok((*state.http_api_token).clone())
@@ -1255,13 +1282,34 @@ mod app_logger_tests {
     }
 }
 
+#[cfg(test)]
+mod local_api_connection_tests {
+    use super::local_api_connection;
+
+    #[test]
+    fn connection_contract_serializes_only_this_instances_base_url_and_token() {
+        let connection = local_api_connection("http://127.0.0.1:43127", "instance-token");
+        let serialized = serde_json::to_value(connection).unwrap();
+
+        assert_eq!(
+            serialized,
+            serde_json::json!({
+                "base_url": "http://127.0.0.1:43127",
+                "token": "instance-token"
+            })
+        );
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let Some(config_dir) = dirs::config_dir() else {
-        eprintln!("Không xác định được thư mục cấu hình hệ thống; dừng khởi động an toàn");
-        return;
+    let app_dir = match app_paths::app_data_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("Không xác định được thư mục dữ liệu an toàn: {e}; dừng khởi động");
+            return;
+        }
     };
-    let app_dir = config_dir.join("mk-studio-v2");
 
     if let Err(e) = std::fs::create_dir_all(&app_dir) {
         eprintln!(
@@ -1274,6 +1322,29 @@ pub fn run() {
     if let Err(e) = initialize_app_logger(&app_dir) {
         eprintln!("Không khởi tạo được file log; tiếp tục ghi stdout: {e}");
     }
+
+    // Bind trước khi Tauri mở cửa sổ để IPC luôn trỏ tới listener của instance này.
+    let (http_listener, http_addr) = match http_server::bind_local_api_listener(8765) {
+        Ok(bound) => bound,
+        Err(e) => {
+            log::error!(
+                "Không thể bind HTTP API loopback pid={} version={}: {}",
+                std::process::id(),
+                env!("CARGO_PKG_VERSION"),
+                e
+            );
+            return;
+        }
+    };
+    let api_base_url = format!("http://{}", http_addr);
+    let app_pid = std::process::id();
+    let app_version = env!("CARGO_PKG_VERSION").to_string();
+    log::info!(
+        "HTTP API bound base_url={} pid={} version={}",
+        api_base_url,
+        app_pid,
+        app_version
+    );
 
     let settings_manager = match SettingsManager::new(&app_dir) {
         Ok(manager) => Arc::new(manager),
@@ -1288,7 +1359,13 @@ pub fn run() {
     let project_manager = Arc::new(ProjectManager::new(settings_manager.clone()));
     let render_engine = Arc::new(RenderEngine::new());
     let tts_service = Arc::new(TtsService::new());
-    let image_service = Arc::new(ImageWorkflowService::new());
+    let image_service = match ImageWorkflowService::new(&app_dir) {
+        Ok(service) => Arc::new(service),
+        Err(e) => {
+            log::error!("Không khởi tạo được thư mục phiên công cụ: {}", e);
+            return;
+        }
+    };
     let ai_service = Arc::new(AiClientService::new());
     let story_brain = Arc::new(StoryBrainService::new());
     let event_hub = Arc::new(EventHub::new(256));
@@ -1306,7 +1383,6 @@ pub fn run() {
         .with_story_db(story_db.clone()),
     );
 
-    // Spawn background HTTP server on port 8765 for standalone browser debugging
     let api_token = Arc::new(uuid::Uuid::new_v4().to_string());
     let scraper_tasks = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
     let http_state = Arc::new(http_server::HttpState {
@@ -1318,21 +1394,46 @@ pub fn run() {
         image_service: image_service.clone(),
         job_manager: job_manager.clone(),
         api_token: api_token.clone(),
-        scraper_tasks: scraper_tasks.clone(),
+        scraper_tasks,
     });
+
+    let server_base_url = api_base_url.clone();
+    let server_version = app_version.clone();
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Runtime::new() {
             Ok(rt) => rt,
             Err(e) => {
-                log::error!("Không tạo được Tokio runtime cho HTTP server: {}", e);
+                log::error!(
+                    "HTTP API runtime startup failed base_url={} pid={} version={} error={}",
+                    server_base_url,
+                    app_pid,
+                    server_version,
+                    e
+                );
                 return;
             }
         };
-        rt.block_on(http_server::start_http_server(http_state, 8765));
+        match rt.block_on(http_server::start_http_server(http_state, http_listener)) {
+            Ok(()) => log::error!(
+                "HTTP API server stopped unexpectedly base_url={} pid={} version={}",
+                server_base_url,
+                app_pid,
+                server_version
+            ),
+            Err(e) => log::error!(
+                "HTTP API serve failed base_url={} pid={} version={} error={}",
+                server_base_url,
+                app_pid,
+                server_version,
+                e
+            ),
+        }
     });
 
     let image_svc_clone = image_service.clone();
     let api_token_clone = (*api_token).clone();
+    let api_base_url_clone = api_base_url.clone();
+
 
     tauri::Builder::default()
         .setup(move |app| {
@@ -1340,8 +1441,9 @@ pub fn run() {
             let app_h = app.handle().clone();
             let svc = image_svc_clone.clone();
             let tok = api_token_clone.clone();
+            let base_url = api_base_url_clone.clone();
             tauri::async_runtime::spawn(async move {
-                svc.set_app_context(app_h, tok).await;
+                svc.set_app_context(app_h, tok, base_url).await;
             });
             Ok(())
         })
@@ -1367,6 +1469,7 @@ pub fn run() {
             story_db,
             event_hub,
             http_api_token: api_token,
+            local_api_base_url: Arc::new(api_base_url),
         })
         .invoke_handler(tauri::generate_handler![
             get_system_capabilities,
@@ -1437,6 +1540,7 @@ pub fn run() {
             clear_memories,
             open_in_explorer,
             close_current_window,
+            get_local_api_connection,
             get_local_api_token,
             notify_main_window,
             log_from_frontend,

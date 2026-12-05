@@ -1,5 +1,5 @@
 import { createLogger } from '../lib/logger';
-import { ensureLocalApiToken, localApiAuthHeaders } from './localApiAuth';
+import { ensureLocalApiToken, getLocalApiBaseUrl, localApiAuthHeaders } from './localApiAuth';
 
 const logger = createLogger('ApiClient');
 
@@ -45,7 +45,7 @@ export async function maximizeDesktopWindow(): Promise<void> {
 }
 
 export function getBackendUrl() {
-  return getDesktopBridge()?.backendUrl ?? "http://127.0.0.1:8765";
+  return getLocalApiBaseUrl();
 }
 
 /** Mở URL bằng trình duyệt hệ thống (Electron) hoặc tab mới (dev). Chỉ http(s). */
@@ -79,7 +79,7 @@ function normalizeFetchFailure(error: unknown): Error {
     msg === "load failed"
   ) {
     return new Error(
-      `Không kết nối được tới backend (${getBackendUrl()}). Hãy đảm bảo backend đã chạy (mở app qua MK Studio hoặc chạy python app_backend/server_entry.py) và terminal không báo lỗi.`,
+      `Không kết nối được tới dịch vụ nội bộ (${getBackendUrl()}). Hãy thử khởi động lại MK Studio.`,
     );
   }
   return error;

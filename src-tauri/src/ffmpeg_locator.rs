@@ -655,7 +655,8 @@ impl FfmpegLocator {
             candidate_dirs.push(current.join("src-tauri").join("bin"));
             candidate_dirs.push(current.clone());
             if let Some(parent) = current.parent() {
-                candidate_dirs.push(parent.join("bin"));
+                candidate_dirs.push(parent.join("Resources").join("bin"));
+                    candidate_dirs.push(parent.join("bin"));
                 candidate_dirs.push(parent.join("src-tauri").join("bin"));
                 candidate_dirs.push(parent.to_path_buf());
             }
@@ -667,6 +668,7 @@ impl FfmpegLocator {
                 candidate_dirs.push(exe_dir.join("resources"));
                 candidate_dirs.push(exe_dir.to_path_buf());
                 if let Some(parent) = exe_dir.parent() {
+                    candidate_dirs.push(parent.join("Resources").join("bin"));
                     candidate_dirs.push(parent.join("bin"));
                     candidate_dirs.push(parent.join("resources").join("bin"));
                     candidate_dirs.push(parent.join("resources"));

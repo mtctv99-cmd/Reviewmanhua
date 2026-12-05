@@ -8,7 +8,7 @@ import { CropToolWindowRoot } from "./app/CropToolWindowRoot";
 import { MergeToolWindowRoot } from "./app/MergeToolWindowRoot";
 import { ThemeProvider } from "./theme/ThemeContext";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { Toaster } from "./components/ui";
+import { Button, Toaster } from "./components/ui";
 import type { DownloadCropLaunchOrigin } from "./features/downloadCrop/downloadCropShared";
 
 import "./styles/tokens.css";
@@ -29,14 +29,15 @@ import "./styles/index.css";
 import "./styles/pixel-theme.css";
 
 initTauriAdapter();
+const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
 
 /**
  * Tool window (download/crop/merge) có store toast riêng theo module nên cần
  * <Toaster/> ngay trong cây của cửa sổ đó; App (main window) đã tự render
  * Toaster bên trong nên chỉ dùng helper này cho tool windows.
  */
-function renderToolWindow(rootEl: HTMLElement, content: React.ReactNode) {
-  ReactDOM.createRoot(rootEl).render(
+function renderToolWindow(content: React.ReactNode) {
+  root.render(
     <React.StrictMode>
       <ErrorBoundary>
         <ThemeProvider>
@@ -49,19 +50,16 @@ function renderToolWindow(rootEl: HTMLElement, content: React.ReactNode) {
 }
 
 function render() {
-  const rootEl = document.getElementById("root") as HTMLElement;
-
   if (downloadTool) {
-    renderToolWindow(rootEl, <DownloadToolWindowRoot launchOrigin={downloadTool.launchOrigin} />);
+    renderToolWindow(<DownloadToolWindowRoot launchOrigin={downloadTool.launchOrigin} />);
   } else if (cropTool) {
     renderToolWindow(
-      rootEl,
       <CropToolWindowRoot sessionId={cropTool.sessionId} launchOrigin={cropTool.launchOrigin} />,
     );
   } else if (mergeTool) {
-    renderToolWindow(rootEl, <MergeToolWindowRoot />);
+    renderToolWindow(<MergeToolWindowRoot />);
   } else {
-    ReactDOM.createRoot(rootEl).render(
+    root.render(
       <React.StrictMode>
         <App />
       </React.StrictMode>,
@@ -69,20 +67,41 @@ function render() {
   }
 }
 
-// Lấy token API nội bộ trước khi render để mọi <img src="/assets/..."> có token từ frame đầu
-void ensureLocalApiToken()
-  .catch(() => null)
-  .then((token) => {
-    if (!token) {
-      // Server chưa lên (khởi động muộn): retry ngắn rồi render, fetchJson tự retry token
-      window.setTimeout(() => {
-        void ensureLocalApiToken();
-        render();
-      }, 800);
-      return;
-    }
+function renderBootstrap(error?: string) {
+  root.render(
+    <React.StrictMode>
+      <ThemeProvider>
+        <main className="error-boundary">
+          <div className="error-boundary-content">
+            <h2>{error ? "Không thể khởi động MK Studio" : "Đang khởi động MK Studio…"}</h2>
+            <p role={error ? "alert" : "status"} className={error ? "error-message" : undefined}>
+              {error || "Đang kết nối dịch vụ nội bộ…"}
+            </p>
+            {error && <Button onClick={() => void bootstrap()}>Thử lại</Button>}
+          </div>
+        </main>
+      </ThemeProvider>
+    </React.StrictMode>,
+  );
+}
+
+let bootstrapping = false;
+async function bootstrap() {
+  if (bootstrapping) return;
+  bootstrapping = true;
+  renderBootstrap();
+  try {
+    // Mỗi cửa sổ phải có địa chỉ listener và token trước mọi fetch/SSE/ảnh.
+    await ensureLocalApiToken();
     render();
-  });
+  } catch (reason) {
+    renderBootstrap(
+      reason instanceof Error ? reason.message : "Không kết nối được dịch vụ nội bộ của MK Studio.",
+    );
+  } finally {
+    bootstrapping = false;
+  }
+}
 
 function parseDownloadToolParams(): { launchOrigin: DownloadCropLaunchOrigin } | null {
   const params = new URLSearchParams(window.location.search);
@@ -114,4 +133,6 @@ function isMergeToolWindow(): boolean {
 const downloadTool = parseDownloadToolParams();
 const cropTool = parseCropToolParams();
 const mergeTool = isMergeToolWindow();
+
+void bootstrap();
 

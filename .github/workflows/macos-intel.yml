@@ -1,0 +1,86 @@
+name: macOS Intel distribution
+on:
+  push:
+    branches: ['codex/macos-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify native runner and toolchain
+        run: |
+          test "$(uname -m)" = x86_64
+          rustup target add x86_64-apple-darwin
+          rustc -vV
+      - run: npm ci
+      - run: npm run typecheck && npm test
+      - name: Prepare native bundled tools
+        run: bash tools/prepare_macos_resources.sh
+      - name: Rust regression tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin
+      - name: Build production app and DMG
+        run: npm run tauri build -- --target x86_64-apple-darwin --bundles app,dmg
+      - name: Archive and verify distribution
+        run: |
+          mkdir -p release
+          bundle=target/x86_64-apple-darwin/release/bundle
+          app="$bundle/macos/MK Studio v2.app"
+          test -d "$app"
+          file "$app/Contents/MacOS/mk-studio-v2" | grep -q x86_64
+          python3 - "$app" <<'PY'
+          import pathlib, re, subprocess, sys
+          for p in pathlib.Path(sys.argv[1]).rglob('*'):
+              if not p.is_file():
+                  continue
+              kind = subprocess.check_output(['file', '-b', str(p)], text=True)
+              if 'Mach-O' not in kind:
+                  continue
+              assert 'x86_64' in kind, f'Not Intel: {p}: {kind}'
+              load = subprocess.check_output(['otool', '-l', str(p)], text=True)
+              versions = re.findall(r'^\s*(?:minos|version)\s+(\d+\.\d+(?:\.\d+)?)', load, re.M)
+              # version fields are limited to LC_VERSION_MIN_MACOSX blocks below.
+              versions = re.findall(r'cmd LC_BUILD_VERSION\b[\s\S]*?\bminos\s+(\d+[.\d]*)', load) + re.findall(r'cmd LC_VERSION_MIN_MACOSX\b[\s\S]*?\bversion\s+(\d+[.\d]*)', load)
+              assert versions, f'Missing deployment metadata: {p}'
+              for version in versions:
+                  assert tuple(map(int, version.split('.')[:2])) <= (14, 0), f'Requires macOS {version}: {p}'
+          PY
+          echo '{"images":[]}' | "$app/Contents/Resources/bin/mk-ocr-worker/mk-ocr-worker"
+          "$app/Contents/Resources/bin/ffmpeg" -version
+          "$app/Contents/Resources/bin/ffprobe" -version
+          "$app/Contents/Resources/bin/opencode" --version
+          cp "$bundle"/dmg/*.dmg release/
+          ditto -c -k --sequesterRsrc --keepParent "$app" release/MK-Studio-v2-macos-intel.app.zip
+          cd release
+          shasum -a 256 *.dmg *.zip > SHA256.txt
+          shasum -a 256 -c SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MK-Studio-v2-macos-intel
+          path: release/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-intel-diagnostics
+          path: |
+            src-tauri/target/**/build/**/output
+            ${{ runner.temp }}/ocr-*.log
+          if-no-files-found: ignore
+          retention-days: 7

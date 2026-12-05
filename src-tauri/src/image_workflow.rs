@@ -100,6 +100,7 @@ pub async fn scrape_via_hidden_webview(
     app_handle: &tauri::AppHandle,
     url: &str,
     api_token: &str,
+    api_base_url: &str,
     scraper_tasks: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<
@@ -131,7 +132,7 @@ pub async fn scrape_via_hidden_webview(
                 if (reported) return;
                 reported = true;
                 try {{
-                    fetch("http://127.0.0.1:8765/workflows/download-crop/scraper-callback", {{
+                    fetch("{api_base_url}/workflows/download-crop/scraper-callback", {{
                         method: "POST",
                         headers: {{
                             "Content-Type": "application/json",
@@ -588,6 +589,7 @@ pub struct ImageWorkflowService {
     base_dir: PathBuf,
     app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
     api_token: Arc<RwLock<Option<String>>>,
+    api_base_url: Arc<RwLock<Option<String>>>,
 }
 
 /// Session id được ghép trực tiếp thành tên thư mục con dưới `base_dir`. Nếu id chứa
@@ -612,20 +614,19 @@ fn save_rgb_jpeg_buffered(img: &image::RgbImage, path: &Path) -> Result<()> {
 }
 
 impl ImageWorkflowService {
-    pub fn new() -> Self {
-        let base_dir = dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("mk-studio-v2")
+    pub fn new(app_data_dir: &Path) -> std::io::Result<Self> {
+        let base_dir = app_data_dir
             .join("data")
             .join("tool_sessions")
             .join("download_crop");
-        let _ = std::fs::create_dir_all(&base_dir);
-        Self {
+        std::fs::create_dir_all(&base_dir)?;
+        Ok(Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             base_dir,
             app_handle: Arc::new(RwLock::new(None)),
             api_token: Arc::new(RwLock::new(None)),
-        }
+            api_base_url: Arc::new(RwLock::new(None)),
+        })
     }
     #[cfg(test)]
     pub(crate) fn new_for_tests(base_dir: PathBuf) -> Self {
@@ -635,14 +636,22 @@ impl ImageWorkflowService {
             base_dir,
             app_handle: Arc::new(RwLock::new(None)),
             api_token: Arc::new(RwLock::new(None)),
+            api_base_url: Arc::new(RwLock::new(None)),
         }
     }
 
-    pub async fn set_app_context(&self, app_handle: tauri::AppHandle, api_token: String) {
+    pub async fn set_app_context(
+        &self,
+        app_handle: tauri::AppHandle,
+        api_token: String,
+        api_base_url: String,
+    ) {
         let mut h = self.app_handle.write().await;
         *h = Some(app_handle);
         let mut t = self.api_token.write().await;
         *t = Some(api_token);
+        let mut base_url = self.api_base_url.write().await;
+        *base_url = Some(api_base_url);
     }
     /// Trả None nếu session id không hợp lệ (path traversal) — mọi thao tác file phía dưới
     /// coi None như no-op thay vì chạm vào đường dẫn ngoài `base_dir`.
@@ -2225,10 +2234,13 @@ impl ImageWorkflowService {
         if image_urls.is_empty() {
             let app_h_opt = self.app_handle.read().await.clone();
             let token_opt = self.api_token.read().await.clone();
-            if let (Some(app_h), Some(token), Some(tasks)) = (app_h_opt, token_opt, scraper_tasks) {
+            let api_base_url_opt = self.api_base_url.read().await.clone();
+            if let (Some(app_h), Some(token), Some(api_base_url), Some(tasks)) =
+                (app_h_opt, token_opt, api_base_url_opt, scraper_tasks)
+            {
                 log::info!("Kích hoạt bộ cào Webview ẩn cho URL: {}", url);
                 if let Ok((wv_images, wv_next)) =
-                    scrape_via_hidden_webview(&app_h, url, &token, tasks, 20).await
+                    scrape_via_hidden_webview(&app_h, url, &token, &api_base_url, tasks, 20).await
                 {
                     image_urls = wv_images;
                     if wv_next.is_some() {
@@ -2615,12 +2627,7 @@ mod tests {
     }
 
     fn workflow_service_with_base(base_dir: PathBuf) -> ImageWorkflowService {
-        ImageWorkflowService {
-            sessions: Arc::new(RwLock::new(HashMap::new())),
-            base_dir,
-            app_handle: Arc::new(RwLock::new(None)),
-            api_token: Arc::new(RwLock::new(None)),
-        }
+        ImageWorkflowService::new_for_tests(base_dir)
     }
 
     #[tokio::test]
@@ -3014,7 +3021,9 @@ mod tests {
     }
     #[tokio::test]
     async fn test_session_lifecycle() {
-        let svc = ImageWorkflowService::new();
+        let test_root = std::env::temp_dir()
+            .join(format!("mk-image-workflow-session-{}", uuid::Uuid::new_v4()));
+        let svc = ImageWorkflowService::new_for_tests(test_root.join("download_crop"));
         let s = svc.get_or_create_session("s1", Some("editor")).await;
         assert_eq!(s.session_id, "s1");
         assert_eq!(s.launch_origin, "editor");
@@ -3029,6 +3038,7 @@ mod tests {
         let retrieved = svc.get_session("s1").await;
         assert!(retrieved.is_some());
         assert_eq!(retrieved.unwrap().stitched_height, 2400);
+        let _ = std::fs::remove_dir_all(test_root);
     }
 
     #[test]

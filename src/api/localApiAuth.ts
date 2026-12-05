@@ -1,45 +1,92 @@
 /**
- * Token auth cho HTTP server nội bộ (127.0.0.1:8765).
- *
- * Server sinh token mỗi lần chạy app và chỉ trả token qua `/auth/token`
- * cho các Origin trong whitelist (webview Tauri + Vite dev). Website lạ
- * không lấy được token → không đọc được file qua /assets, không gọi được API.
+ * Kết nối HTTP nội bộ của đúng phiên MK Studio đang chạy.
+ * Tauri cấp địa chỉ listener và token qua IPC; chỉ Vite dev dùng cổng cố định.
  */
-import { getBackendUrl } from "./client";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 
-let cachedToken: string | null = null;
-let inflight: Promise<string | null> | null = null;
-
-export function getLocalApiToken(): string | null {
-  return cachedToken;
+interface LocalApiConnection {
+  base_url: string;
+  token: string;
 }
 
-export function ensureLocalApiToken(): Promise<string | null> {
-  if (cachedToken) {
-    return Promise.resolve(cachedToken);
+const BROWSER_DEV_BASE = "http://127.0.0.1:8765";
+const CONNECTION_TIMEOUT_MS = 15000;
+const CONNECTION_ERROR = "Không kết nối được dịch vụ nội bộ của MK Studio. Hãy thử lại.";
+
+let connection: LocalApiConnection | null = null;
+let inflight: Promise<string> | null = null;
+
+/** Không đoán cổng trong Tauri, kể cả khi IPC khởi động thất bại. */
+export function getLocalApiBaseUrl(): string {
+  if (connection) {
+    return connection.base_url;
+  }
+  if (!isTauri() && import.meta.env.DEV) {
+    return BROWSER_DEV_BASE;
+  }
+  throw new Error(CONNECTION_ERROR);
+}
+
+export function getLocalApiToken(): string | null {
+  return connection?.token ?? null;
+}
+
+function validateConnection(value: LocalApiConnection): LocalApiConnection {
+  const url = new URL(value.base_url);
+  if (
+    url.protocol !== "http:" ||
+    url.hostname !== "127.0.0.1" ||
+    !url.port ||
+    url.username || url.password ||
+    url.pathname !== "/" || url.search || url.hash ||
+    typeof value.token !== "string" || !value.token.trim()
+  ) {
+    throw new Error(CONNECTION_ERROR);
+  }
+  return { base_url: url.origin, token: value.token };
+}
+
+async function discoverConnection(): Promise<LocalApiConnection> {
+  if (isTauri()) {
+    return validateConnection(await invoke<LocalApiConnection>("get_local_api_connection"));
+  }
+  if (!import.meta.env.DEV) {
+    throw new Error(CONNECTION_ERROR);
+  }
+  // Dev trong trình duyệt: /auth/token vẫn được backend kiểm tra Origin.
+  const res = await fetch(`${BROWSER_DEV_BASE}/auth/token`);
+  const json = await res.json();
+  if (!res.ok || !json?.ok || typeof json.data !== "string" || !json.data.trim()) {
+    throw new Error(CONNECTION_ERROR);
+  }
+  return { base_url: BROWSER_DEV_BASE, token: json.data };
+}
+
+export function ensureLocalApiToken(): Promise<string> {
+  if (connection) {
+    return Promise.resolve(connection.token);
   }
   if (!inflight) {
     inflight = (async () => {
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
       try {
-        const res = await fetch(`${getBackendUrl()}/auth/token`);
-        const json = (await res.json().catch(() => null)) as
-          | { ok?: boolean; data?: unknown }
-          | null;
-        const token =
-          json && json.ok && typeof json.data === "string" ? json.data : null;
-        if (token) {
-          cachedToken = token;
-        }
-        return cachedToken;
+        const discovered = await Promise.race([
+          discoverConnection(),
+          new Promise<never>((_, reject) => {
+            timeoutId = setTimeout(() => reject(new Error(CONNECTION_ERROR)), CONNECTION_TIMEOUT_MS);
+          }),
+        ]);
+        connection = discovered;
+        return discovered.token;
       } catch {
-        return null;
+        throw new Error(CONNECTION_ERROR);
       } finally {
-        // Cho phép retry nếu lần sau thất bại (server khởi động muộn)
-        window.setTimeout(() => {
-          inflight = null;
-        }, 3000);
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
       }
-    })();
+    })().finally(() => {
+      // Lỗi discovery có thể thử lại ngay; không giữ promise bị reject trong cache.
+      inflight = null;
+    });
   }
   return inflight;
 }

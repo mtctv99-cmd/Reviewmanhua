@@ -350,7 +350,7 @@ export function StoryMemoryModal({
     try {
       const res = await fetchJson<ApiResponse<boolean>>(`/story/stories/${activeStoryId}/profile`, { method: "PATCH", body: JSON.stringify({context_project_id: projectId, predecessor_project_id: predecessor || null}) });
       if (!res.ok) throw new Error(res.error || "Không lưu được chương tiền nhiệm");
-      showToast.success("Đã lưu chương tiền nhiệm. Lần chạy tiếp theo dùng ngữ cảnh đã chọn.");
+      showToast.success("Đã lưu chương tiền nhiệm. Chọn Chạy mới từ lời kể để áp dụng ngữ cảnh mới cho chương đã có lời kể.");
       await loadStoryProfile(true);
     } catch (error) { showToast.error(error instanceof Error ? error.message : "Không lưu được chương tiền nhiệm"); }
   }

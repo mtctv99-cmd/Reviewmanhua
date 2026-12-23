@@ -1,5 +1,6 @@
 import {
   type MouseEvent,
+  type TouchEvent,
   memo,
   useCallback,
   useDeferredValue,
@@ -28,6 +29,8 @@ import {
   Check,
 
   FolderOpen,
+  SlidersHorizontal,
+  Crosshair,
 
 
 
@@ -40,6 +43,7 @@ import { fetchJson, getBackendUrl, maximizeDesktopWindow, requireDesktopBridge, 
 import { getLocalApiToken, localApiTokenQuery } from "../../api/localApiAuth";
 
 import { iconSize, iconWeight, showToast, Spinner, Button, Modal } from "../../components/ui";
+import { APP_VERSION } from "../../lib/appVersion";
 
 import { tauriApi } from "../../api/tauriClient";
 
@@ -48,6 +52,12 @@ import { useDialogA11y } from "../../hooks/useDialogA11y";
 import { SessionManager } from "../../services/SessionManager";
 
 import { useUndoHistory } from "./useUndoHistory";
+import {
+  AUTO_SCROLL_SPEED_MAX,
+  AUTO_SCROLL_SPEED_MIN,
+  AUTO_SCROLL_SPEED_STEP,
+  useCropAutoScroll,
+} from "./useCropAutoScroll";
 
 import { CropSectionSidebar } from "./CropSectionSidebar";
 
@@ -123,11 +133,6 @@ const PREVIEW_ZOOM_MAX = 2.5;
 const PREVIEW_ZOOM_STEP = 0.06;
 
 const PREVIEW_ZOOM_DEFAULT = 0.20;
-
-const AUTO_SCROLL_SPEED_MIN = 20;
-const AUTO_SCROLL_SPEED_MAX = 600;
-const AUTO_SCROLL_SPEED_STEP = 20;
-const AUTO_SCROLL_SPEED_DEFAULT = 120;
 
 const PREVIEW_SCALE_MIN = 0.04;
 
@@ -402,6 +407,8 @@ type CropModalProps = {
   /** `standalone` = cửa sổ Electron riêng (khung hệ thống), không phủ overlay trên app chính. */
 
   presentation?: "modal" | "standalone";
+  /** `true` khi mở từ link Cloudflare Tunnel trên trình duyệt từ xa. */
+  remoteWeb?: boolean;
 
 };
 
@@ -424,6 +431,7 @@ export function CropModal({
   onSessionRegistered,
 
   presentation = "modal",
+  remoteWeb = false,
 
 }: CropModalProps) {
 
@@ -555,11 +563,10 @@ export function CropModal({
   }, []);
 
   const [previewZoom, setPreviewZoom] = useState(PREVIEW_ZOOM_DEFAULT);
-
-  const [autoScrollEnabled, setAutoScrollEnabled] = useState(false);
-
-  const [autoScrollSpeed, setAutoScrollSpeed] = useState(AUTO_SCROLL_SPEED_DEFAULT);
-
+  const [remoteToolsOpen, setRemoteToolsOpen] = useState(false);
+  const [remoteContainerW, setRemoteContainerW] = useState(() =>
+    typeof window !== "undefined" ? Math.max(240, window.innerWidth - 52) : 350,
+  );
 
   // AI suggest metadata (for section sidebar)
 
@@ -593,6 +600,12 @@ export function CropModal({
   const dialogPanelRef = useRef<HTMLDivElement>(null);
 
   const previewScrollRef = useRef<HTMLDivElement>(null);
+  const {
+    autoScrollEnabled,
+    setAutoScrollEnabled,
+    autoScrollSpeed,
+    setAutoScrollSpeed,
+  } = useCropAutoScroll({ scrollContainerRef: previewScrollRef });
   const [scrollViewport, setScrollViewport] = useState<{ top: number; bottom: number }>({ top: 0, bottom: 4000 });
   const lastScrollTopRef = useRef(0);
   const scrollRafRef = useRef<number | null>(null);
@@ -624,6 +637,12 @@ export function CropModal({
   const saveCropRequestIdRef = useRef(0);
 
   const lastEditedYRef = useRef<number | null>(null);
+  const [hasLastEditedY, setHasLastEditedY] = useState(false);
+  const recordLastEditedY = useCallback((y: number | null | undefined) => {
+    const valid = typeof y === "number" && Number.isFinite(y) && y > 0 ? y : null;
+    lastEditedYRef.current = valid;
+    setHasLastEditedY(valid !== null);
+  }, []);
 
   const initialResumePendingRef = useRef<boolean>(false);
 
@@ -914,7 +933,11 @@ export function CropModal({
 
       if (typeof draft.last_edited_y === "number" && Number.isFinite(draft.last_edited_y) && draft.last_edited_y > 0) {
 
-        lastEditedYRef.current = draft.last_edited_y;
+        recordLastEditedY(draft.last_edited_y);
+
+      } else {
+
+        recordLastEditedY(null);
 
       }
 
@@ -1020,6 +1043,7 @@ export function CropModal({
       });
 
     } else {
+      recordLastEditedY(null);
 
       setCuts([]);
 
@@ -1120,12 +1144,6 @@ export function CropModal({
     previewZoomRef.current = previewZoom;
   }, [previewZoom]);
 
-  const autoScrollSpeedRef = useRef(autoScrollSpeed);
-
-  useEffect(() => { autoScrollSpeedRef.current = autoScrollSpeed; }, [autoScrollSpeed]);
-
-  const autoScrollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
   const lastWheelTimeRef = useRef(0);
 
 
@@ -1224,7 +1242,9 @@ export function CropModal({
     const handleWatermarksCleaned = (e: Event) => {
       const detail = (e as CustomEvent<any>).detail;
       if (detail && (!session?.session_id || detail.session_id === session?.session_id || detail.session_id === sessionId)) {
-        setSession((prev) => (prev ? { ...prev, watermarks_cleaned: true, watermarks_scanned: true } : prev));
+        const cleaned = typeof detail.watermarks_cleaned === "boolean" ? detail.watermarks_cleaned : true;
+        const scanned = typeof detail.watermarks_scanned === "boolean" ? detail.watermarks_scanned : true;
+        setSession((prev) => (prev ? { ...prev, watermarks_cleaned: cleaned, watermarks_scanned: scanned } : prev));
         setCacheBustKey(Date.now());
         setCleanWatermarkBusy(false);
         setWatermarkProgress(null);
@@ -1465,11 +1485,13 @@ export function CropModal({
 
     }
 
-    const raw = (previewFitWidth / baseW) * previewZoom;
+    const raw = remoteWeb
+      ? (remoteContainerW / baseW) * (previewZoom / PREVIEW_ZOOM_DEFAULT)
+      : (previewFitWidth / baseW) * previewZoom;
 
     return Math.max(PREVIEW_SCALE_MIN, Math.min(raw, PREVIEW_SCALE_MAX));
 
-  }, [previewZoom, session, layoutCanvasW, previewFitWidth]);
+  }, [previewZoom, session, layoutCanvasW, previewFitWidth, remoteWeb, remoteContainerW]);
 
   // Giữ nguyên vị trí đang nhìn khi thu/phóng (Anchor Zoom around viewport / mouse cursor)
   useLayoutEffect(() => {
@@ -1624,31 +1646,6 @@ export function CropModal({
     window.addEventListener("keyup", onKeyUp);
     return () => window.removeEventListener("keyup", onKeyUp);
   }, []);
-
-  useEffect(() => {
-    if (!autoScrollEnabled) {
-      if (autoScrollTimerRef.current) {
-        clearInterval(autoScrollTimerRef.current);
-        autoScrollTimerRef.current = null;
-      }
-      return;
-    }
-
-    autoScrollTimerRef.current = setInterval(() => {
-      const el = previewScrollRef.current;
-      if (!el) {
-        return;
-      }
-      el.scrollTop += Math.round(autoScrollSpeedRef.current * 0.1);
-    }, 100);
-
-    return () => {
-      if (autoScrollTimerRef.current) {
-        clearInterval(autoScrollTimerRef.current);
-        autoScrollTimerRef.current = null;
-      }
-    };
-  }, [autoScrollEnabled]);
 
 
 
@@ -2126,54 +2123,60 @@ export function CropModal({
   }, [acceptWatermarkSnapshot]);
 
   const runDetectWatermarks = useCallback(
-    async (silent = false, force = false, keepOld = false): Promise<void> => {
-    if (!session || cleanWatermarkBusyRef.current) return;
-    const scannedCount = session.watermark_scanned_files?.length ?? 0;
-    const pendingScanCount = Math.max(0, (session.downloaded_files?.length ?? 0) - scannedCount);
-    // Còn file chưa quét thì cho phép chạy tiếp kể cả khi đã có box từ đợt trước.
-    if ((session.watermark_boxes?.length ?? 0) > 0 && !force && pendingScanCount === 0) return;
-    const sid = session.session_id;
+    (silent = false, force = false, keepOld = false): Promise<void> => {
+      if (!session || cleanWatermarkBusyRef.current) return Promise.resolve();
+      const scannedCount = session.watermark_scanned_files?.length ?? 0;
+      const pendingScanCount = Math.max(0, (session.downloaded_files?.length ?? 0) - scannedCount);
+      // Còn file chưa quét thì cho phép chạy tiếp kể cả khi đã có box từ đợt trước.
+      if ((session.watermark_boxes?.length ?? 0) > 0 && !force && pendingScanCount === 0) return Promise.resolve();
+      const sid = session.session_id;
 
-    cleanWatermarkBusyRef.current = true;
-    setCleanWatermarkBusy(true);
-    setWatermarkProgress({ completed: 0, total: session.downloaded_files?.length || 1, percent: 0 });
-    if (!silent) {
-      showToast.info("Đang quét vùng logo/text để duyệt (chưa xoá)...");
-    }
-
-    try {
-      const resp = await fetchJson<ApiResponse<{ boxes?: WatermarkBoxMark[]; count?: number }>>(
-        `/workflows/download-crop/${sid}/detect-watermarks`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ai_verify: aiVerifyWatermark, force, keep_old: keepOld }),
-          timeout: 0,
+      const run = (async () => {
+        cleanWatermarkBusyRef.current = true;
+        setCleanWatermarkBusy(true);
+        setWatermarkProgress({ completed: 0, total: session.downloaded_files?.length || 1, percent: 0 });
+        if (!silent) {
+          showToast.info("Đang quét vùng logo/text để duyệt (chưa xoá)...");
         }
-      );
 
-      await watermarkReviewQueueRef.current;
-      await reloadWatermarkSession(session);
-      if (!silent) {
-        showToast.success(`Phát hiện ${resp.data?.count ?? resp.data?.boxes?.length ?? 0} vùng chờ duyệt. Bấm × trên khung để bỏ vùng không muốn xoá.`);
-      }
-    } catch (reason) {
-      // Backend đã lưu từng đợt; nạp cả box và scanned_files trước khi cho duyệt tiếp.
-      await watermarkReviewQueueRef.current;
-      try {
-        await reloadWatermarkSession(session);
-      } catch {
-        showToast.error("Không nạp lại được tiến độ quét. Hãy nạp lại phiên trước khi duyệt watermark.");
-      }
-      if (!silent) {
-        showToast.error(reason instanceof Error ? reason.message : "Quét vùng logo thất bại.");
-      }
-    } finally {
-      cleanWatermarkBusyRef.current = false;
-      setCleanWatermarkBusy(false);
-      setWatermarkProgress(null);
-    }
-  }, [session, aiVerifyWatermark, reloadWatermarkSession]);
+        try {
+          const resp = await fetchJson<ApiResponse<{ boxes?: WatermarkBoxMark[]; count?: number }>>(
+            `/workflows/download-crop/${sid}/detect-watermarks`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ai_verify: aiVerifyWatermark, force, keep_old: keepOld }),
+              timeout: 0,
+            }
+          );
+
+          await watermarkReviewQueueRef.current;
+          await reloadWatermarkSession(session);
+          if (!silent) {
+            showToast.success(`Phát hiện ${resp.data?.count ?? resp.data?.boxes?.length ?? 0} vùng chờ duyệt. Bấm × trên khung để bỏ vùng không muốn xoá.`);
+          }
+        } catch (reason) {
+          // Backend đã lưu từng đợt; nạp cả box và scanned_files trước khi cho duyệt tiếp.
+          await watermarkReviewQueueRef.current;
+          try {
+            await reloadWatermarkSession(session);
+          } catch {
+            showToast.error("Không nạp lại được tiến độ quét. Hãy nạp lại phiên trước khi duyệt watermark.");
+          }
+          if (!silent) {
+            showToast.error(reason instanceof Error ? reason.message : "Quét vùng logo thất bại.");
+          }
+        } finally {
+          cleanWatermarkBusyRef.current = false;
+          setCleanWatermarkBusy(false);
+          setWatermarkProgress(null);
+        }
+      })();
+      cleanWatermarkPromiseRef.current = run;
+      return run;
+    },
+    [session, aiVerifyWatermark, reloadWatermarkSession],
+  );
 
   const toggleWatermarkBox = useCallback((file: string, markIndex: number) => {
     const current = sessionRef.current;
@@ -2211,40 +2214,48 @@ export function CropModal({
   /** Box nằm trong khúc bị loại thì không cần xoá (không xuất ra video). */
   const boxInExcludedRange = useCallback(
     (file: string, box: [number, number, number, number]) => {
-      // ponytail: đọc từ ref để tránh re-render cascade khi excludedRanges thay đổi (click đặt dao).
-      // Giá trị luôn đúng vì ref được sync trong useEffect phía trên.
-      const ranges = excludedRangesRef.current;
+      const ranges = excludedRanges;
       if (!ranges.length) return false;
       const layout = fileLayoutMap.get(file);
       if (!layout) return false;
       const yMid = layout.top + ((box[0] + box[2]) / 2000) * layout.height;
       return isPointInRanges(yMid, ranges);
     },
-    [fileLayoutMap],
+    [fileLayoutMap, excludedRanges],
   );
 
   const applyWatermarkBoxes = useCallback(async (): Promise<number> => {
     if (!session) return 0;
-    const pending = (session.watermark_boxes ?? []).filter(
+    const snap = sessionRef.current?.session_id === session.session_id ? sessionRef.current : session;
+    const allMarks = snap.watermark_boxes ?? [];
+    const pending = allMarks.filter(
       (mark) => !mark.skipped && !boxInExcludedRange(mark.file, mark.box_2d),
     );
-    if (pending.length === 0) return 0;
-    // Hiện popup tiến trình ngay từ bước xoá vùng đã duyệt.
-    setBusyState("crop");
-    setCleanWatermarkBusy(true);
-    setWatermarkProgress({
-      completed: 0,
-      total: session.downloaded_files?.length || 1,
-      percent: 0,
-    });
-    setSliceProgress(null);
+    // Box bị bỏ qua hết / quét xong không có vùng nào: vẫn gọi backend để chốt cache
+    // (xoá boxes + ghi manifest) thay vì trả về sớm khiến lần sau quét lại toàn bộ.
+    const needsFinalize = pending.length > 0
+      || allMarks.length > 0
+      || (Boolean(snap.watermarks_scanned) && !snap.watermarks_cleaned);
+    if (!needsFinalize) return 0;
+    const hasPending = pending.length > 0;
+    if (hasPending) {
+      // Hiện popup tiến trình ngay từ bước xoá vùng đã duyệt.
+      setBusyState("crop");
+      setCleanWatermarkBusy(true);
+      setWatermarkProgress({
+        completed: 0,
+        total: snap.downloaded_files?.length || 1,
+        percent: 0,
+      });
+      setSliceProgress(null);
+    }
     try {
       await watermarkReviewQueueRef.current;
-      await fetchJson(`/workflows/download-crop/${session.session_id}/apply-watermarks`, {
+      await fetchJson(`/workflows/download-crop/${snap.session_id}/apply-watermarks`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          input_revision: session.input_revision,
+          input_revision: snap.input_revision,
           boxes: pending.map((mark) => ({
             file: mark.file,
             box_2d: mark.box_2d,
@@ -2255,14 +2266,17 @@ export function CropModal({
         }),
         timeout: 0,
       });
+      // Đọc lại state chuẩn từ backend: partial scan có thể vẫn chưa cleaned/scanned.
+      await reloadWatermarkSession(snap);
     } finally {
-      setCleanWatermarkBusy(false);
-      setWatermarkProgress(null);
+      if (hasPending) {
+        setCleanWatermarkBusy(false);
+        setWatermarkProgress(null);
+      }
     }
-    setSession((prev) => (prev ? { ...prev, watermark_boxes: [], watermarks_cleaned: true, watermarks_scanned: true } : prev));
     setCacheBustKey(Date.now());
     return pending.length;
-  }, [session, boxInExcludedRange]);
+  }, [session, boxInExcludedRange, reloadWatermarkSession]);
 
 
   /** Box watermark đã phát hiện, nhóm theo file để vẽ đè lên preview. */
@@ -2322,28 +2336,33 @@ export function CropModal({
   }, [session?.session_id, session?.watermarks_cleaned, session?.watermarks_scanned, session?.watermark_boxes, session?.downloaded_files?.length, step, autoRemoveWatermark, runDetectWatermarks]);
 
   async function handleSaveCrop(promptForNewDir = true) {
-    if (!session) {
+    if (remoteWeb || !session) {
       return;
     }
     if (session.files_stale) {
       setError("Thư mục ảnh đã thay đổi so với phiên (ảnh bị xoá hoặc đổi tên). Hãy nạp lại thư mục trước khi cắt/xuất.");
       return;
     }
+    const startGeneration = saveCropRequestIdRef.current;
 
-    // Nếu người dùng bật tự xóa logo và tiến trình xóa ngầm đang chạy -> đợi hoàn tất trước khi cắt
-    if (autoRemoveWatermark && cleanWatermarkBusyRef.current && cleanWatermarkPromiseRef.current) {
+    // Nếu tiến trình quét/xóa logo ngầm đang chạy -> đợi hoàn tất trước khi cắt
+    if (cleanWatermarkBusyRef.current && cleanWatermarkPromiseRef.current) {
       setBusyState("crop");
       setSliceProgress({
         current: 0,
         total: 100,
         percent: 0,
-        message: "Đang đợi hoàn tất xóa logo trên các trang truyện...",
+        message: "Đang đợi hoàn tất quét/xóa logo trên các trang truyện...",
       });
       try {
         await cleanWatermarkPromiseRef.current;
       } catch {
-        // tiếp tục cắt
+        // tiếp tục cắt nếu quét lỗi, trừ khi người dùng đã bấm dừng
       }
+      if (saveCropRequestIdRef.current !== startGeneration) {
+        return;
+      }
+      setSliceProgress(null);
     }
 
     let targetSaveDir = saveDir;
@@ -2372,6 +2391,10 @@ export function CropModal({
       setCleanWatermarkBusy(false);
       setWatermarkProgress(null);
       setError(reason instanceof Error ? reason.message : "Xoá vùng đã duyệt thất bại.");
+      return;
+    }
+    if (saveCropRequestIdRef.current !== startGeneration) {
+      setSliceProgress(null);
       return;
     }
 
@@ -2463,7 +2486,7 @@ export function CropModal({
   async function handleCancelCropOperation() {
     const sid = session?.session_id;
     if (sid) {
-      void fetchJson(`/workflows/download-crop/${sid}/cancel`, { method: "POST" }).catch(() => undefined);
+      if (!remoteWeb) void fetchJson(`/workflows/download-crop/${sid}/cancel`, { method: "POST" }).catch(() => undefined);
     }
     saveCropRequestIdRef.current += 1;
     suggestRequestIdRef.current += 1;
@@ -2473,18 +2496,42 @@ export function CropModal({
     showToast.custom("Đã dừng thao tác.");
   }
 
-  function handlePreviewClick(event: MouseEvent<HTMLDivElement>) {
-    if (!session || event.button !== 0) {
+  const webClickTimerRef = useRef<number | null>(null);
+  const webLastTapRef = useRef<{ y: number; time: number } | null>(null);
+  const webLastToggleRef = useRef(0);
+  const webLongPressTimerRef = useRef<number | null>(null);
+  const webTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const webSuppressClickUntilRef = useRef(0);
+  const cancelPendingWebClick = useCallback(() => {
+    if (webClickTimerRef.current !== null) {
+      window.clearTimeout(webClickTimerRef.current);
+      webClickTimerRef.current = null;
+    }
+  }, []);
+  const cancelWebLongPress = useCallback(() => {
+    if (webLongPressTimerRef.current !== null) {
+      window.clearTimeout(webLongPressTimerRef.current);
+      webLongPressTimerRef.current = null;
+    }
+    webTouchStartRef.current = null;
+  }, []);
+  useEffect(() => () => {
+    cancelPendingWebClick();
+    cancelWebLongPress();
+  }, [cancelPendingWebClick, cancelWebLongPress]);
+
+  const placeCutAtClientY = useCallback((clientY: number, container: HTMLElement) => {
+    if (!session) {
       return;
     }
 
     saveToHistory();
 
-    const rect = event.currentTarget.getBoundingClientRect();
-    const y = (event.clientY - rect.top) / previewScale;
+    const rect = container.getBoundingClientRect();
+    const y = (clientY - rect.top) / previewScale;
     const h = session.stitched_height;
     const yNorm = Math.round(Math.max(1, Math.min(h - 1, y)));
-    lastEditedYRef.current = yNorm;
+    recordLastEditedY(yNorm);
 
     const currentPoints = [0, ...normalizedCuts, h];
 
@@ -2543,8 +2590,12 @@ export function CropModal({
 
     if (wasExcluded) {
       // Cắt trong khối LOẠI: dao mới nằm lọt trong khối gộp nên được ẩn đi cho gọn.
-      // Muốn giữ lại nửa nào thì chuột phải vào nửa đó để tách.
-      showToast.info("Đã thêm dao trong khúc LOẠI (dao gộp ẩn). Chuột phải vào nửa muốn giữ để tách.");
+      // Muốn giữ lại nửa nào thì chuột phải (hoặc đúp chuột trên web) vào nửa đó để tách.
+      showToast.info(
+        remoteWeb
+          ? "Đã thêm dao trong khúc LOẠI (dao gộp ẩn). Đúp chuột vào nửa muốn giữ để tách."
+          : "Đã thêm dao trong khúc LOẠI (dao gộp ẩn). Chuột phải vào nửa muốn giữ để tách."
+      );
       return;
     }
 
@@ -2591,11 +2642,44 @@ export function CropModal({
         setExcludedRanges(merged);
       }
     }
+  }, [session, previewScale, normalizedCuts, saveToHistory, remoteWeb]);
+
+  function handlePreviewClick(event: MouseEvent<HTMLDivElement>) {
+    if (!session || event.button !== 0) {
+      return;
+    }
+    if (remoteWeb) {
+      const now = Date.now();
+      if (now < webSuppressClickUntilRef.current) {
+        return;
+      }
+      const clientY = event.clientY;
+      const prev = webLastTapRef.current;
+      if (event.detail > 1 || (prev && now - prev.time < 280 && Math.abs(clientY - prev.y) < 36)) {
+        cancelPendingWebClick();
+        webLastTapRef.current = null;
+        if (now - webLastToggleRef.current > 180) {
+          webLastToggleRef.current = now;
+          handlePreviewContextMenu(event);
+        }
+        return;
+      }
+      webLastTapRef.current = { y: clientY, time: now };
+      const container = event.currentTarget;
+      cancelPendingWebClick();
+      webClickTimerRef.current = window.setTimeout(() => {
+        webClickTimerRef.current = null;
+        webLastTapRef.current = null;
+        placeCutAtClientY(clientY, container);
+      }, 240);
+      return;
+    }
+    placeCutAtClientY(event.clientY, event.currentTarget);
   }
 
   function removeCutByNormalizedValue(cut: number) {
     saveToHistory();
-    lastEditedYRef.current = cut;
+    recordLastEditedY(cut);
     const h = session?.stitched_height || 0;
     const roundedCut = Math.round(cut);
 
@@ -2650,7 +2734,7 @@ export function CropModal({
     const sec = sectionsRef.current[index];
     if (!sec) return;
 
-    lastEditedYRef.current = (sec.start + sec.end) / 2;
+    recordLastEditedY((sec.start + sec.end) / 2);
 
     const isCurrentlyExcluded = excludedSectionsSetRef.current.has(index);
 
@@ -2747,7 +2831,7 @@ export function CropModal({
     const spanStart = secs[0].start;
     const spanEnd = secs[secs.length - 1].end;
     const spanHeight = spanEnd - spanStart;
-    lastEditedYRef.current = (spanStart + spanEnd) / 2;
+    recordLastEditedY((spanStart + spanEnd) / 2);
 
     const allExcluded = indices.every((idx) => excludedSectionsSetRef.current.has(idx));
     if (allExcluded) {
@@ -2867,6 +2951,17 @@ export function CropModal({
 
   const [highlightedSection, setHighlightedSection] = useState<{ start: number; end: number; key: number } | null>(null);
 
+  const handleJumpToLastEdit = useCallback(() => {
+    const el = previewScrollRef.current;
+    const y = lastEditedYRef.current;
+    if (!el || y === null || y <= 0) {
+      showToast.info("Chưa có vị trí sửa nào trong phiên này.");
+      return;
+    }
+    const targetTop = Math.max(0, y * (previewScaleRef.current || 1) - el.clientHeight / 3);
+    el.scrollTo({ top: targetTop, behavior: "smooth" });
+  }, []);
+
   const handleScrollToSection = useCallback((sectionStart: number, sectionEnd: number) => {
     const el = previewScrollRef.current;
     if (el) {
@@ -2879,20 +2974,12 @@ export function CropModal({
 
 
 
-  /** Chuột phải một lần trên ảnh hoặc trên thanh cắt (chế độ Cắt): bật/tắt loại khúc chứa điểm bấm — không xóa dao cắt. */
-  const handlePreviewContextMenu = useCallback(
-    (event: MouseEvent<HTMLDivElement>) => {
-      if (!session) {
-        return;
-      }
-
-      event.preventDefault();
-      event.stopPropagation();
-
-      const container = (event.currentTarget.closest(".download-crop-preview") || event.currentTarget) as HTMLElement;
+  const toggleSectionAtClientY = useCallback(
+    (clientY: number, target: HTMLElement) => {
+      if (!session) return;
+      const container = (target.closest(".download-crop-preview") || target) as HTMLElement;
       const rect = container.getBoundingClientRect();
-
-      const y = Math.max(0, Math.min(session.stitched_height, (event.clientY - rect.top) / previewScale));
+      const y = Math.max(0, Math.min(session.stitched_height, (clientY - rect.top) / previewScale));
       const curSecs = sectionsRef.current;
       let hit: (typeof curSecs)[0] | undefined;
       let sLo = 0, sHi = curSecs.length - 1;
@@ -2921,6 +3008,79 @@ export function CropModal({
     [session, previewScale, toggleExcludedSection],
   );
 
+  /** Chuột phải một lần trên ảnh hoặc trên thanh cắt (chế độ Cắt): bật/tắt loại khúc chứa điểm bấm — không xóa dao cắt. */
+  const handlePreviewContextMenu = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      if (!session) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      toggleSectionAtClientY(event.clientY, event.currentTarget);
+    },
+    [session, toggleSectionAtClientY],
+  );
+
+  const handleWebTouchStart = useCallback(
+    (event: TouchEvent<HTMLDivElement>) => {
+      if (!remoteWeb || !session || event.touches.length !== 1) {
+        cancelWebLongPress();
+        return;
+      }
+      const touch = event.touches[0];
+      const target = event.currentTarget;
+      const startX = touch.clientX;
+      const startY = touch.clientY;
+      cancelWebLongPress();
+      webTouchStartRef.current = { x: startX, y: startY };
+      webLongPressTimerRef.current = window.setTimeout(() => {
+        webLongPressTimerRef.current = null;
+        webTouchStartRef.current = null;
+        cancelPendingWebClick();
+        webLastTapRef.current = null;
+        const now = Date.now();
+        webSuppressClickUntilRef.current = now + 700;
+        if (now - webLastToggleRef.current > 180) {
+          webLastToggleRef.current = now;
+          navigator.vibrate?.(18);
+          toggleSectionAtClientY(startY, target);
+        }
+      }, 450);
+    },
+    [remoteWeb, session, cancelWebLongPress, cancelPendingWebClick, toggleSectionAtClientY],
+  );
+
+  const handleWebTouchMove = useCallback(
+    (event: TouchEvent<HTMLDivElement>) => {
+      const start = webTouchStartRef.current;
+      if (!start || event.touches.length !== 1) {
+        cancelWebLongPress();
+        return;
+      }
+      const touch = event.touches[0];
+      if (Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > 10) {
+        cancelWebLongPress();
+      }
+    },
+    [cancelWebLongPress],
+  );
+
+  const handlePreviewDoubleClick = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      if (!remoteWeb) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelPendingWebClick();
+      webLastTapRef.current = null;
+      const now = Date.now();
+      if (now - webLastToggleRef.current > 180) {
+        webLastToggleRef.current = now;
+        handlePreviewContextMenu(event);
+      }
+    },
+    [remoteWeb, cancelPendingWebClick, handlePreviewContextMenu],
+  );
+
   const canFinalize =
 
     finalizeMode === "save_only"
@@ -2942,6 +3102,44 @@ export function CropModal({
   const showImportGate = (!session || !session.downloaded_files?.length) && !sessionId && busyState === "idle";
 
   const isStandalone = presentation === "standalone";
+  const [cropWebLink, setCropWebLink] = useState("");
+  const [cropWebBusy, setCropWebBusy] = useState(false);
+  const cropWebSessionId = session?.session_id;
+  const cropWebRevision = session?.input_revision;
+
+  useEffect(() => {
+    if (!remoteWeb) return;
+    const update = () => {
+      const w = previewScrollRef.current?.clientWidth || window.innerWidth - 44;
+      setRemoteContainerW(Math.max(220, w - 8));
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [remoteWeb, session?.session_id]);
+
+  useEffect(() => {
+    if (!isStandalone || remoteWeb) return;
+    setCropWebLink("");
+    return () => { void tauriApi.stopCropWeb().catch(() => undefined); };
+  }, [isStandalone, remoteWeb, cropWebSessionId, cropWebRevision]);
+
+  async function toggleCropWeb() {
+    if (cropWebBusy) return;
+    setCropWebBusy(true);
+    try {
+      if (cropWebLink) {
+        await tauriApi.stopCropWeb();
+        setCropWebLink("");
+      } else if (cropWebSessionId && cropWebRevision) {
+        setCropWebLink(await tauriApi.startCropWeb(cropWebSessionId, cropWebRevision));
+      }
+    } catch (error) {
+      showToast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCropWebBusy(false);
+    }
+  }
 
   /** Popup chọn thư mục chỉ dùng trong modal (trình duyệt / fallback); cửa cắt riêng nhận phiên từ cửa chính trước. */
 
@@ -2997,10 +3195,10 @@ export function CropModal({
 
       >
 
-        <div className="download-crop-shell download-crop-shell--crop download-crop-shell--dense">
+        <div className={`download-crop-shell download-crop-shell--crop download-crop-shell--dense${remoteWeb ? " crop-web-mobile" : ""}`}>
 
           <div className="download-crop-header download-crop-header--toolbar modal-header">
-            <h2 id="crop-modal-title">Cắt ảnh</h2>
+            <h2 id="crop-modal-title">Cắt ảnh · v{APP_VERSION}</h2>
             <button
               type="button"
               className="close-btn modal-close close-btn--compact"
@@ -3010,7 +3208,37 @@ export function CropModal({
               <X size={iconSize.md} weight={iconWeight.regular} />
             </button>
           </div>
-          {step === "crop" && session && (
+          {isStandalone && !remoteWeb && session && (
+            <div className="no-drag crop-threshold-row">
+              <button
+                type="button"
+                className="crop-threshold-btn"
+                disabled={cropWebBusy || (!cropWebLink && (!cropWebRevision || busyState !== "idle" || !session.downloaded_files.length || session.files_stale))}
+                title="Chia sẻ giao diện Crop Tool của phiên này qua Cloudflare trong tối đa 2 giờ. Ai có link đều truy cập được."
+                onClick={() => void toggleCropWeb()}
+              >
+                {cropWebBusy ? "Đang xử lý…" : cropWebLink ? "Tắt web" : "Start Web"}
+              </button>
+              {cropWebLink && (
+                <>
+                  <input aria-label="Link xem Crop Tool" value={cropWebLink} readOnly onFocus={(e) => e.currentTarget.select()} />
+                  <button type="button" className="crop-threshold-btn" onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(cropWebLink);
+                      showToast.success("Đã chép link Crop Tool.");
+                    } catch {
+                      showToast.info("Chọn ô link rồi nhấn Ctrl+C để chép.");
+                    }
+                  }}>Chép link</button>
+                  <span>Trên web: click 1 lần đặt dao, đúp chuột/chạm = vùng bỏ (tối đa 2 giờ).</span>
+                </>
+              )}
+              <span style={{ marginLeft: "auto", fontSize: "11px", color: "var(--text-tertiary)", fontFamily: "monospace" }}>
+                v{APP_VERSION}
+              </span>
+            </div>
+          )}
+          {step === "crop" && session && !remoteWeb && (
             <div
               className="no-drag crop-threshold-row"
               title="Tự động loại bỏ các khúc ngắn hơn số px này (nhập 0 để tắt)."
@@ -3257,6 +3485,21 @@ export function CropModal({
               {/* Toolbar dọc bên trái mới */}
 
               <aside className="crop-left-toolbar">
+                {remoteWeb && (
+                  <>
+                    <button
+                      type="button"
+                      className={`crop-left-toolbar-btn ${remoteToolsOpen ? "is-active" : ""}`}
+                      onClick={() => setRemoteToolsOpen((open) => !open)}
+                      title="Lọc khúc"
+                      aria-label="Lọc khúc"
+                      aria-expanded={remoteToolsOpen}
+                    >
+                      <SlidersHorizontal size={18} weight={iconWeight.regular} />
+                    </button>
+                    <div className="crop-left-toolbar-divider" />
+                  </>
+                )}
 
                 <button
 
@@ -3278,7 +3521,9 @@ export function CropModal({
 
                 <span className="crop-left-toolbar-readout" style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 'bold' }}>
 
-                  {Math.round(previewZoom * 100)}%
+                  {remoteWeb
+                    ? `${Math.round((previewZoom / PREVIEW_ZOOM_DEFAULT) * 100)}%`
+                    : `${Math.round(previewZoom * 100)}%`}
 
                 </span>
 
@@ -3324,6 +3569,17 @@ export function CropModal({
                   aria-label="Tốc độ cuộn"
                 >
                   <span style={{ fontSize: '9px', fontWeight: 'bold', fontFamily: 'monospace' }}>{autoScrollSpeed}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="crop-left-toolbar-btn"
+                  onClick={handleJumpToLastEdit}
+                  disabled={!hasLastEditedY}
+                  title="Chuyển đến vị trí sửa cuối"
+                  aria-label="Về chỗ sửa cuối"
+                >
+                  <Crosshair size={18} weight={iconWeight.regular} />
                 </button>
 
                 
@@ -3409,29 +3665,71 @@ export function CropModal({
 
                 <div className="crop-left-toolbar-divider" />
 
-                <button
-                  type="button"
-                  className="crop-left-toolbar-btn btn-export"
+                {!remoteWeb && (
+                  <button
+                    type="button"
+                    className="crop-left-toolbar-btn btn-export"
 
-                  onClick={() => void handleSaveCrop()}
+                    onClick={() => void handleSaveCrop()}
 
-                  disabled={busyState !== 'idle' || Boolean(session?.files_stale)}
+                    disabled={busyState !== 'idle' || Boolean(session?.files_stale)}
 
-                  title={session?.files_stale ? "Thư mục ảnh đã thay đổi — nạp lại thư mục trước khi xuất" : "Lưu & xuất [Ctrl+S]"}
+                    title={session?.files_stale ? "Thư mục ảnh đã thay đổi — nạp lại thư mục trước khi xuất" : "Lưu & xuất [Ctrl+S]"}
 
-                  aria-busy={busyState === 'crop' || undefined}
+                    aria-busy={busyState === 'crop' || undefined}
 
-                >
+                  >
 
-                  {busyState === 'crop' ? <Spinner size={16} /> : <Check weight={iconWeight.regular} size={18} />}
+                    {busyState === 'crop' ? <Spinner size={16} /> : <Check weight={iconWeight.regular} size={18} />}
 
-                </button>
+                  </button>
+                )}
 
               </aside>
 
 
 
               <div className="download-crop-canvas-panel download-crop-crop-focus download-crop-canvas-panel--flush" style={{ position: 'relative' }}>
+                {remoteWeb && remoteToolsOpen && (
+                  <div className="crop-web-tools-popover" role="dialog" aria-label="Công cụ lọc khúc">
+                    <div className="crop-web-tools-popover__row">
+                      <span>Loại khúc &lt;</span>
+                      <input
+                        type="number"
+                        className="crop-threshold-input"
+                        value={shortSectionThreshold}
+                        onChange={(e) => updateShortSectionThreshold(Number(e.target.value) || 0)}
+                        onBlur={() => handleApplyThresholdToCurrentCuts(shortSectionThreshold)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleApplyThresholdToCurrentCuts(shortSectionThreshold);
+                        }}
+                        min="0"
+                        max="3000"
+                        step="50"
+                      />
+                      <span>px</span>
+                      <button
+                        type="button"
+                        className="crop-threshold-btn"
+                        onClick={() => handleApplyThresholdToCurrentCuts(shortSectionThreshold)}
+                      >
+                        Lọc
+                      </button>
+                      <button
+                        type="button"
+                        className="crop-threshold-btn"
+                        onClick={() => setRemoteToolsOpen(false)}
+                        aria-label="Đóng"
+                        style={{ marginLeft: "auto" }}
+                      >
+                        <X size={14} weight={iconWeight.regular} />
+                      </button>
+                    </div>
+                    <p className="crop-web-tools-popover__hint">
+                      Chạm 1 lần đặt dao · Đúp chạm hoặc nhấn giữ vùng bỏ · Chạm dao để xóa
+                    </p>
+                  </div>
+                )}
 
 
 
@@ -3447,11 +3745,21 @@ export function CropModal({
                       width: `${layoutCanvasW * previewScale}px`,
                       height: `${session.stitched_height * previewScale}px`,
                       pointerEvents: busyState === "suggest" ? "none" : "auto",
+                      touchAction: remoteWeb ? "manipulation" : undefined,
                     }}
                     onClick={handlePreviewClick}
+                    onDoubleClick={handlePreviewDoubleClick}
                     onContextMenu={handlePreviewContextMenu}
+                    onTouchStart={remoteWeb ? handleWebTouchStart : undefined}
+                    onTouchMove={remoteWeb ? handleWebTouchMove : undefined}
+                    onTouchEnd={remoteWeb ? cancelWebLongPress : undefined}
+                    onTouchCancel={remoteWeb ? cancelWebLongPress : undefined}
                     role="application"
-                    aria-label="Ảnh ghép: trái thêm đường cắt; phải trên đường cam xóa đường; phải trên ảnh loại khúc"
+                    aria-label={
+                      remoteWeb
+                        ? "Ảnh ghép: click/chạm 1 lần thêm đường cắt; đúp chuột/chạm hoặc chuột phải bật/tắt vùng bỏ"
+                        : "Ảnh ghép: trái thêm đường cắt; phải trên đường cam xóa đường; phải trên ảnh loại khúc"
+                    }
                   >
                     {/* Layer 1: Preview Images (Virtualization: chỉ decode & fetch các ảnh trong viewport) */}
                     <div style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
@@ -3497,8 +3805,18 @@ export function CropModal({
                             title="Chuột trái hoặc bấm nút X bên phải để xóa dao cắt này. Chuột phải để bật/tắt loại khúc."
                             onClick={(event) => {
                               event.stopPropagation();
+                              cancelPendingWebClick();
+                              if (remoteWeb && Date.now() < webSuppressClickUntilRef.current) return;
                               removeCutByNormalizedValue(cut);
                             }}
+                            onDoubleClick={(event) => {
+                              if (!remoteWeb) return;
+                              handlePreviewDoubleClick(event);
+                            }}
+                            onTouchStart={remoteWeb ? (e) => { e.stopPropagation(); handleWebTouchStart(e); } : undefined}
+                            onTouchMove={remoteWeb ? handleWebTouchMove : undefined}
+                            onTouchEnd={remoteWeb ? cancelWebLongPress : undefined}
+                            onTouchCancel={remoteWeb ? cancelWebLongPress : undefined}
                             onContextMenu={(event) => {
                               // Chú ý: Chuột phải không xóa dao, mà luôn bật/tắt vùng loại!
                               handlePreviewContextMenu(event);
@@ -3610,7 +3928,8 @@ export function CropModal({
 
               </div>
 
-              <aside className="crop-right-panel">
+              {!remoteWeb && (
+                <aside className="crop-right-panel">
                 {suggestProgress && busyState === "suggest" && (
                   <div className="crop-suggest-progress-bar" style={{ padding: "8px 12px", borderBottom: "1px solid var(--color-border)", display: "flex", flexDirection: "column", gap: "6px" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "var(--color-text-dim)" }}>
@@ -3634,6 +3953,7 @@ export function CropModal({
                   onToggleExcludeGroup={toggleExcludedGroup}
                   onScrollToSection={handleScrollToSection}
                   shortSectionThreshold={shortSectionThreshold}
+                  remoteWeb={remoteWeb}
                 />
 
                 <div className="crop-right-controls">
@@ -3689,6 +4009,7 @@ export function CropModal({
 
 
               </aside>
+              )}
             </div>
           ) : null}
 

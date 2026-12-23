@@ -69,6 +69,15 @@ pub struct Scene {
     pub zoom_center: [f32; 2],
     pub base_zoom: f32,
     pub pipeline_state: Option<PipelineState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processing_error: Option<FrameProcessingError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FrameProcessingError {
+    pub stage: String,
+    pub error: String,
+    pub failed_at: u64,
 }
 
 impl Default for Scene {
@@ -82,6 +91,7 @@ impl Default for Scene {
             zoom_center: [0.5, 0.5],
             base_zoom: 1.0,
             pipeline_state: None,
+            processing_error: None,
         }
     }
 }
@@ -233,6 +243,9 @@ pub struct AiSettings {
     pub narration_pipeline: NarrationPipelineSettings,
     pub narration_engine_v3: NarrationEngineV3,
     pub narration_engine_v2: NarrationEngineV2,
+    /// Tầng Vision riêng cho AI Verify watermark (nhanh/rẻ). Rỗng = tự ưu tiên model flash/lite từ analyst.tiers.
+    #[serde(default)]
+    pub watermark_verify: NarrationCallSiteV2,
     pub prompt_versions: PromptVersions,
     pub models: AiModels,
 }
@@ -262,6 +275,7 @@ impl Default for AiSettings {
             narration_pipeline: NarrationPipelineSettings::default(),
             narration_engine_v3: NarrationEngineV3::default(),
             narration_engine_v2: NarrationEngineV2::default(),
+            watermark_verify: NarrationCallSiteV2::default(),
             prompt_versions: PromptVersions::default(),
             models: AiModels::default(),
         }
@@ -469,6 +483,16 @@ pub struct NarrationEngineV2 {
     #[serde(default = "default_vision_sheet")]
     pub vision_sheet: bool,
     pub opencode_sheet_size: usize,
+    pub opencode_model_source: OpenCodeModelSource,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenCodeModelSource {
+    #[default]
+    External,
+    App,
+    Codex,
 }
 
 impl Default for NarrationEngineV2 {
@@ -508,6 +532,7 @@ impl Default for NarrationEngineV2 {
             render_options: crate::narration_v2::beats::RenderOptions::default(),
             vision_sheet: true,
             opencode_sheet_size: 6,
+            opencode_model_source: OpenCodeModelSource::default(),
         }
     }
 }
@@ -1257,6 +1282,13 @@ impl<T: Serialize> ApiResponse<T> {
 #[cfg(test)]
 mod ai_settings_tests {
     use super::*;
+
+    #[test]
+    fn legacy_scene_without_processing_error_deserializes() {
+        let old = serde_json::json!({"id":"s1","image_path":"a.png","narration_text":"","duration_sec":3.0,"zoom_center":[0.5,0.5],"base_zoom":1.0,"pipeline_state":null});
+        let scene: Scene = serde_json::from_value(old).unwrap();
+        assert!(scene.processing_error.is_none());
+    }
 
     #[test]
     fn old_project_keeps_story_link_and_gets_context_default() {

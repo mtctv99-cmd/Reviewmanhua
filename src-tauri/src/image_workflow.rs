@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -316,7 +317,7 @@ pub struct CroppedFrame {
 
 /// Kiểm tra nhanh magic bytes: chỉ chấp nhận JPEG / PNG / WebP / GIF / AVIF.
 /// Lọc bỏ trang HTML lỗi (403, hotlink protection) trước đây bị lưu thành .jpg hỏng.
-fn supported_image_extension(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn supported_image_extension(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() < 12 {
         return None;
     }
@@ -586,10 +587,15 @@ fn refresh_file_staleness(data: &mut DownloadCropSessionData) {
 }
 pub struct ImageWorkflowService {
     sessions: Arc<RwLock<HashMap<String, DownloadCropSessionData>>>,
+    cancel_flags: Arc<RwLock<HashMap<String, Arc<AtomicBool>>>>,
     base_dir: PathBuf,
     app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
     api_token: Arc<RwLock<Option<String>>>,
     api_base_url: Arc<RwLock<Option<String>>>,
+}
+
+fn is_cancelled(flag: Option<&AtomicBool>) -> bool {
+    flag.is_some_and(|f| f.load(Ordering::Relaxed))
 }
 
 /// Session id được ghép trực tiếp thành tên thư mục con dưới `base_dir`. Nếu id chứa
@@ -622,6 +628,7 @@ impl ImageWorkflowService {
         std::fs::create_dir_all(&base_dir)?;
         Ok(Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            cancel_flags: Arc::new(RwLock::new(HashMap::new())),
             base_dir,
             app_handle: Arc::new(RwLock::new(None)),
             api_token: Arc::new(RwLock::new(None)),
@@ -633,11 +640,31 @@ impl ImageWorkflowService {
         std::fs::create_dir_all(&base_dir).unwrap();
         Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            cancel_flags: Arc::new(RwLock::new(HashMap::new())),
             base_dir,
             app_handle: Arc::new(RwLock::new(None)),
             api_token: Arc::new(RwLock::new(None)),
             api_base_url: Arc::new(RwLock::new(None)),
         }
+    }
+
+    /// Đặt lại cờ hủy cho session trước khi bắt đầu một tác vụ dài (cắt ảnh / gợi ý).
+    pub async fn reset_cancel_flag(&self, id: &str) -> Arc<AtomicBool> {
+        let mut flags = self.cancel_flags.write().await;
+        let flag = flags
+            .entry(id.to_string())
+            .or_insert_with(|| Arc::new(AtomicBool::new(false)));
+        flag.store(false, Ordering::SeqCst);
+        Arc::clone(flag)
+    }
+
+    /// Kích hoạt cờ hủy để dừng sớm các worker Rayon/blocking đang chạy cho session.
+    pub async fn trigger_cancel(&self, id: &str) {
+        let mut flags = self.cancel_flags.write().await;
+        let flag = flags
+            .entry(id.to_string())
+            .or_insert_with(|| Arc::new(AtomicBool::new(true)));
+        flag.store(true, Ordering::SeqCst);
     }
 
     pub async fn set_app_context(
@@ -882,6 +909,12 @@ impl ImageWorkflowService {
         }
         map.get(id).cloned()
     }
+    pub(crate) async fn has_review_inputs(&self, id: &str, revision: &str) -> bool {
+        self.sessions.read().await.get(id).is_some_and(|session| {
+            session.input_revision == revision && !session.files_stale
+        })
+    }
+
     pub async fn list_sessions(&self) -> Vec<DownloadCropSessionData> {
         let mut results = Vec::new();
         if let Ok(entries) = std::fs::read_dir(&self.base_dir) {
@@ -1199,20 +1232,37 @@ impl ImageWorkflowService {
         stitched_height: u32,
         progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
     ) -> (Vec<f64>, Vec<f64>, Vec<String>, Vec<Value>) {
+        Self::compute_heuristic_cuts_with_options(files, stitched_height, progress, None)
+            .unwrap_or_default()
+    }
+
+    /// Phân tích heuristic có hỗ trợ cờ hủy `cancel_flag` để dừng sớm khi người dùng bấm Hủy.
+    pub fn compute_heuristic_cuts_with_options(
+        files: &[DownloadCropFile],
+        stitched_height: u32,
+        progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
+        cancel_flag: Option<&AtomicBool>,
+    ) -> Result<(Vec<f64>, Vec<f64>, Vec<String>, Vec<Value>)> {
+        if is_cancelled(cancel_flag) {
+            anyhow::bail!("Đã hủy bởi người dùng");
+        }
         if files.is_empty() || stitched_height == 0 {
-            return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
         }
 
         use rayon::prelude::*;
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::AtomicUsize;
 
         let total_files = files.len();
         let counter = AtomicUsize::new(0);
 
-        // Decode đa luồng bằng Rayon cực nhanh trên toàn bộ CPU cores
-        let file_rows: Vec<Vec<Option<u8>>> = files
+        // Decode đa luồng bằng Rayon cực nhanh trên toàn bộ CPU cores, dừng sớm nếu có cờ hủy
+        let file_rows: Result<Vec<Vec<Option<u8>>>> = files
             .par_iter()
             .map(|f| {
+                if is_cancelled(cancel_flag) {
+                    anyhow::bail!("Đã hủy bởi người dùng");
+                }
                 let file_path = Path::new(&f.path);
                 // An unreadable source must never be treated as a black/white gap.
                 let rows = Self::compute_solid_rows_rgb(file_path)
@@ -1221,9 +1271,13 @@ impl ImageWorkflowService {
                 if let Some(cb) = progress {
                     cb(done, total_files);
                 }
-                rows
+                Ok(rows)
             })
             .collect();
+        let file_rows = file_rows?;
+        if is_cancelled(cancel_flag) {
+            anyhow::bail!("Đã hủy bởi người dùng");
+        }
 
         // Ghép màu nền tuyệt đối của từng hàng theo thứ tự ảnh trên canvas.
         let mut all_solid_rows = Vec::with_capacity(stitched_height as usize);
@@ -1291,7 +1345,7 @@ impl ImageWorkflowService {
             total_h
         );
 
-        (final_cuts, final_confs, final_reasons, resp_excl)
+        Ok((final_cuts, final_confs, final_reasons, resp_excl))
     }
 
     /// Gộp các khoảng [start, end] kề nhau hoặc chênh nhau <= `tol` px thành một.
@@ -1376,7 +1430,33 @@ impl ImageWorkflowService {
         output_dir: &Path,
         on_frame_ready: Option<&(dyn Fn(usize, &Path) + Sync + Send)>,
     ) -> Result<Vec<CroppedFrame>> {
+        Self::execute_crop_slices_with_options(
+            ffmpeg_bin,
+            files,
+            cuts,
+            excluded_sections,
+            output_dir,
+            on_frame_ready,
+            None,
+        )
+    }
+
+    /// Cắt & ghép các khúc ảnh ra thư mục staging tạm trước khi tráo atomic sang `output_dir`,
+    /// đồng thời kiểm tra `cancel_flag` để dừng sớm nếu người dùng hủy thao tác.
+    pub fn execute_crop_slices_with_options(
+        ffmpeg_bin: &str,
+        files: &[DownloadCropFile],
+        cuts: &[f64],
+        excluded_sections: &[usize],
+        output_dir: &Path,
+        on_frame_ready: Option<&(dyn Fn(usize, &Path) + Sync + Send)>,
+        cancel_flag: Option<&AtomicBool>,
+    ) -> Result<Vec<CroppedFrame>> {
         use rayon::prelude::*;
+
+        if is_cancelled(cancel_flag) {
+            anyhow::bail!("Đã hủy bởi người dùng");
+        }
 
         let resolved_ffmpeg = if ffmpeg_bin == "ffmpeg" || !Path::new(ffmpeg_bin).exists() {
             let found = crate::ffmpeg_locator::FfmpegLocator::locate_ffmpeg();
@@ -1503,6 +1583,9 @@ impl ImageWorkflowService {
         let loaded_images: std::collections::HashMap<PathBuf, Arc<image::RgbImage>> = files
             .par_iter()
             .filter_map(|f| {
+                if is_cancelled(cancel_flag) {
+                    return None;
+                }
                 let p = PathBuf::from(&f.path);
                 if !needed_paths.contains(&p) {
                     return None;
@@ -1520,6 +1603,9 @@ impl ImageWorkflowService {
                 }
             })
             .collect();
+        if is_cancelled(cancel_flag) {
+            anyhow::bail!("Đã hủy bởi người dùng");
+        }
 
         for task in &mut tasks {
             let mut decoded_section_h = 0;
@@ -1562,6 +1648,7 @@ impl ImageWorkflowService {
             .max()
             .unwrap_or(max_w);
 
+        // Kiểm tra không cho xuất đè vào thư mục chứa ảnh nguồn trước khi chạm tới output_dir
         let canonical_output = std::fs::canonicalize(output_dir)?;
         for band in &bands {
             if band
@@ -1577,21 +1664,32 @@ impl ImageWorkflowService {
                 anyhow::bail!("Thư mục lưu trùng với thư mục ảnh nguồn: {:?}. Chọn thư mục khác để tránh mất ảnh gốc.", output_dir);
             }
         }
-        if let Ok(entries) = std::fs::read_dir(output_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                    if name.starts_with("frame_") && name.ends_with(".jpg") {
-                        std::fs::remove_file(&p)?;
-                    }
-                }
+
+        // Tạo thư mục staging tạm ngay trong output_dir để đảm bảo atomic swap (lỗi/hủy không làm mất frame cũ)
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let staging_dir = output_dir.join(format!(".mk_crop_staging_{}_{}", std::process::id(), nanos));
+        std::fs::create_dir_all(&staging_dir)?;
+        struct StagingGuard(PathBuf);
+        impl Drop for StagingGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
             }
         }
+        let _staging_guard = StagingGuard(staging_dir.clone());
+        for task in &mut tasks {
+            task.out_path = staging_dir.join(&task.out_filename);
+        }
 
-        // 2. Cắt & Encode JPEG song song đa luồng bằng Rayon cực nhanh (Zero-copy row slices + BufWriter)
+        // 2. Cắt & Encode JPEG song song đa luồng bằng Rayon vào thư mục staging
         let results: Result<Vec<Option<CroppedFrame>>> = tasks
             .into_par_iter()
             .map(|task| {
+                if is_cancelled(cancel_flag) {
+                    anyhow::bail!("Đã hủy bởi người dùng");
+                }
                 let out_frame = if task.intersecting_bands.len() == 1 {
                     let band = &task.intersecting_bands[0];
                     let cached_img = loaded_images
@@ -1701,7 +1799,37 @@ impl ImageWorkflowService {
             })
             .collect();
 
-        let output_frames = results?.into_iter().flatten().collect();
+        let staged_frames: Vec<CroppedFrame> = results?.into_iter().flatten().collect();
+        if is_cancelled(cancel_flag) {
+            anyhow::bail!("Đã hủy bởi người dùng");
+        }
+
+        // Chỉ xóa frame_*.jpg cũ sau khi toàn bộ frame mới đã encode thành công trong staging
+        if let Ok(entries) = std::fs::read_dir(output_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("frame_") && name.ends_with(".jpg") {
+                        std::fs::remove_file(&p)?;
+                    }
+                }
+            }
+        }
+
+        let mut output_frames = Vec::with_capacity(staged_frames.len());
+        for frame in staged_frames {
+            let file_name = frame
+                .path
+                .file_name()
+                .ok_or_else(|| anyhow!("Thiếu tên file frame tạm"))?;
+            let final_path = output_dir.join(file_name);
+            std::fs::rename(&frame.path, &final_path)?;
+            output_frames.push(CroppedFrame {
+                path: final_path,
+                width: frame.width,
+                height: frame.height,
+            });
+        }
 
         Ok(output_frames)
     }
@@ -2827,6 +2955,76 @@ mod tests {
             ImageWorkflowService::execute_crop_slices("ffmpeg", &files, &[], &[], &root).is_err()
         );
         assert_eq!(std::fs::read(&output).unwrap(), previous);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn test_crop_slice_cancel_preserves_previous_output_and_cleans_staging() {
+        let root = std::env::temp_dir().join(format!("mk-crop-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let input = root.join("src_01.png");
+        image::RgbImage::from_pixel(40, 80, image::Rgb([12, 34, 56]))
+            .save(&input)
+            .unwrap();
+        let previous_out = root.join("frame_0001.jpg");
+        std::fs::write(&previous_out, b"keep-previous-frame").unwrap();
+
+        let files = vec![DownloadCropFile {
+            index: 0,
+            name: "src_01.png".into(),
+            path: input.to_string_lossy().into(),
+            asset_url: String::new(),
+            width: 40,
+            height: 80,
+        }];
+        let cancel_flag = AtomicBool::new(true);
+        let err = ImageWorkflowService::execute_crop_slices_with_options(
+            "ffmpeg",
+            &files,
+            &[40.0],
+            &[],
+            &root,
+            None,
+            Some(&cancel_flag),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Đã hủy"));
+        assert_eq!(std::fs::read(&previous_out).unwrap(), b"keep-previous-frame");
+        let has_staging = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".mk_crop_staging_"));
+        assert!(!has_staging, "Thư mục staging phải được dọn sạch khi hủy");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn test_compute_heuristic_cuts_respects_cancel_flag() {
+        let root = std::env::temp_dir().join(format!("mk-heuristic-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let input = root.join("src_01.png");
+        image::RgbImage::from_pixel(40, 80, image::Rgb([255, 255, 255]))
+            .save(&input)
+            .unwrap();
+        let files = vec![DownloadCropFile {
+            index: 0,
+            name: "src_01.png".into(),
+            path: input.to_string_lossy().into(),
+            asset_url: String::new(),
+            width: 40,
+            height: 80,
+        }];
+        let cancel_flag = AtomicBool::new(true);
+        let err = ImageWorkflowService::compute_heuristic_cuts_with_options(
+            &files,
+            80,
+            None,
+            Some(&cancel_flag),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Đã hủy"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

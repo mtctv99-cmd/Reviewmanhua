@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
-import { X, Plus, Trash, ArrowUp, ArrowDown, Sparkle, VideoCamera, SpeakerHigh } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowDown, ArrowUp, Plus, Trash, X } from "@phosphor-icons/react";
 import { Button, Modal, Spinner, showToast } from "../../components/ui";
 import { fetchJson, getBackendUrl } from "../../api/client";
 import { tauriApi } from "../../api/tauriClient";
@@ -473,6 +473,7 @@ export function EditorUnifiedSettingsModal({
       setRenderSaving(false);
     }
   }, [frames.length, onClose, onRenderStarted, renderSaving, store]);
+  const modalTitle = activeMainTab === "ai" ? "Cài đặt AI" : "Studio dựng video";
 
   return (
     <Modal
@@ -482,7 +483,7 @@ export function EditorUnifiedSettingsModal({
       ariaLabelledBy="unified-settings-title"
     >
       <div className="modal-header unified-settings-header">
-        <h2 id="unified-settings-title">{activeMainTab === "ai" ? "Cài đặt AI" : "Studio dựng video"}</h2>
+        <h2 id="unified-settings-title">{modalTitle}</h2>
         <div className="unified-settings-switcher" role="tablist" aria-label="Chọn nhóm cài đặt">
           <button
             type="button"
@@ -491,8 +492,7 @@ export function EditorUnifiedSettingsModal({
             className={activeMainTab === "ai" ? "is-active" : ""}
             onClick={() => setActiveMainTab("ai")}
           >
-            <Sparkle size={14} weight="bold" />
-            <span>AI</span>
+            AI
           </button>
           <button
             type="button"
@@ -501,28 +501,23 @@ export function EditorUnifiedSettingsModal({
             className={activeMainTab === "studio" ? "is-active" : ""}
             onClick={() => setActiveMainTab("studio")}
           >
-            <VideoCamera size={14} weight="bold" />
-            <span>Studio</span>
+            Studio
           </button>
         </div>
-
         <button
           type="button"
           className="close-btn modal-close render-modal__close"
           onClick={onClose}
           aria-label="Đóng"
         >
-          <X size={16} weight="bold" />
+          <X size={16} weight="regular" />
         </button>
       </div>
 
       {activeMainTab === "ai" ? (
         <div className="modal-body unified-ai-body">
-
-          {/* Card chứa 2 sub-tab: AI Provider & Server TTS */}
-          <div className="unified-ai-card">
+          <section className="settings-section">
             <div className="unified-ai-card-head">
-              {/* 2 sub-tab switcher */}
               <div className="unified-subtabs" role="tablist" aria-label="AI Providers / Server TTS">
                 <button
                   type="button"
@@ -543,7 +538,6 @@ export function EditorUnifiedSettingsModal({
                   Server TTS
                 </button>
               </div>
-
               {providerSubTab === "ai_provider" && !showAddForm && (
                 <Button
                   type="button"
@@ -553,65 +547,52 @@ export function EditorUnifiedSettingsModal({
                   onClick={() => setShowAddForm(true)}
                   disabled={formBusy}
                 >
-                  <Plus size={12} weight="bold" /> Thêm Provider
+                  <Plus size={16} weight="regular" /> Thêm provider
                 </Button>
               )}
             </div>
 
-            {/* Sub-tab 1: AI Providers */}
             {providerSubTab === "ai_provider" && (
               <>
                 {showAddForm && (
-                  <div
-                    style={{
-                      padding: "8px 10px",
-                      marginBottom: "8px",
-                      background: "rgba(0,0,0,0.2)",
-                      border: "1px solid var(--border-default)",
-                      borderRadius: "var(--radius-sm)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "6px",
-                    }}
-                  >
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1.6fr 1.2fr", gap: "6px" }}>
-                      <div>
-                        <label style={{ display: "block", fontSize: "10px", marginBottom: "2px", color: "var(--text-secondary)" }}>Tên Provider</label>
+                  <div className="settings-add-form">
+                    <div className="settings-form-grid">
+                      <div className="settings-field">
+                        <label className="settings-label" htmlFor="provider-name">Tên provider</label>
                         <input
+                          id="provider-name"
                           type="text"
                           placeholder="VD: OpenRouter"
                           value={newName}
                           onChange={(e) => setNewName(e.target.value)}
                           disabled={addingLoading}
-                          style={{ width: "100%", padding: "4px 6px", fontSize: "11px" }}
                           autoFocus
                         />
                       </div>
-                      <div>
-                        <label style={{ display: "block", fontSize: "10px", marginBottom: "2px", color: "var(--text-secondary)" }}>Base URL</label>
+                      <div className="settings-field">
+                        <label className="settings-label" htmlFor="provider-url">Base URL</label>
                         <input
+                          id="provider-url"
                           type="url"
                           placeholder="https://openrouter.ai/api/v1"
                           value={newUrl}
                           onChange={(e) => setNewUrl(e.target.value)}
                           disabled={addingLoading}
-                          style={{ width: "100%", padding: "4px 6px", fontSize: "11px" }}
                         />
                       </div>
-                      <div>
-                        <label style={{ display: "block", fontSize: "10px", marginBottom: "2px", color: "var(--text-secondary)" }}>API Key</label>
+                      <div className="settings-field">
+                        <label className="settings-label" htmlFor="provider-key">API Key</label>
                         <input
+                          id="provider-key"
                           type="password"
                           placeholder="sk-..."
                           value={newKey}
                           onChange={(e) => setNewKey(e.target.value)}
                           disabled={addingLoading}
-                          style={{ width: "100%", padding: "4px 6px", fontSize: "11px" }}
                         />
                       </div>
                     </div>
-
-                    <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
+                    <div className="settings-form-actions">
                       <Button
                         type="button"
                         variant="ghost"
@@ -623,7 +604,6 @@ export function EditorUnifiedSettingsModal({
                           setNewKey("");
                         }}
                         disabled={addingLoading}
-                        style={{ padding: "2px 8px", fontSize: "11px" }}
                       >
                         Hủy
                       </Button>
@@ -634,78 +614,73 @@ export function EditorUnifiedSettingsModal({
                         onClick={() => void handleConfirmAddProvider()}
                         disabled={addingLoading || !newUrl.trim()}
                         loading={addingLoading}
-                        style={{ padding: "2px 8px", fontSize: "11px" }}
                       >
-                        Lưu Provider
+                        Lưu provider
                       </Button>
                     </div>
                   </div>
                 )}
 
                 {providers.length === 0 ? (
-                  <div style={{ padding: "8px", textAlign: "center", fontSize: "11px", color: "var(--text-tertiary)", background: "rgba(0,0,0,0.15)", borderRadius: "var(--radius-sm)", border: "1px dashed var(--border-subtle)" }}>
-                    Chưa có AI provider nào. Bấm <strong>"+ Thêm Provider"</strong> để cấu hình endpoint.
-                  </div>
+                  <p className="settings-empty">
+                    Chưa có AI provider nào. Bấm "Thêm provider" để cấu hình endpoint.
+                  </p>
                 ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                  <div className="settings-provider-list">
                     {providers.map((p, i) => (
                       <div
                         key={p.id}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          padding: "4px 8px",
-                          background: "rgba(0,0,0,0.15)",
-                          borderRadius: "var(--radius-sm)",
-                          border: "1px solid var(--border-subtle)",
-                          opacity: p.enabled ? 1 : 0.6,
-                        }}
+                        className={`settings-provider-row${p.enabled ? "" : " is-disabled"}`}
                       >
-                        <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
-                          <span style={{ fontSize: "12px", fontWeight: 500, color: "var(--text-primary)" }}>{p.name}</span>
-                          {providerModelsCache[p.id] && providerModelsCache[p.id].length > 0 && (
-                            <span style={{ fontSize: "10px", padding: "1px 6px", background: "rgba(0, 200, 100, 0.15)", color: "var(--success)", borderRadius: "4px" }}>
-                              {providerModelsCache[p.id].length} models
-                            </span>
+                        <div className="settings-provider-main">
+                          <div className="settings-provider-title">
+                            <span className="settings-provider-name">{p.name}</span>
+                            <span className={`settings-status-dot${p.enabled ? " is-on" : ""}`} aria-hidden />
+                            {providerModelsCache[p.id] && providerModelsCache[p.id].length > 0 && (
+                              <span className="settings-count">{providerModelsCache[p.id].length} model</span>
+                            )}
+                          </div>
+                          <span className="settings-provider-url" title={p.base_url}>{p.base_url}</span>
+                          {providerModelsError[p.id] && (
+                            <span className="settings-provider-error" role="status">{providerModelsError[p.id]}</span>
                           )}
-                          <span style={{ fontSize: "10px", color: "var(--text-tertiary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "220px" }}>{p.base_url}</span>
                         </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                        <div className="settings-provider-actions">
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
+                            className="settings-icon-btn"
+                            title="Tải danh sách model"
+                            aria-label={`Tải danh sách model của ${p.name}`}
                             disabled={loadingProviderId === p.id}
                             onClick={() => handleFetchProviderModels(p)}
-                            style={{ padding: "1px 6px", fontSize: "10px", color: "var(--text-secondary)" }}
                           >
-                            {loadingProviderId === p.id ? "Đang tải..." : "🔄 Tải models"}
+                            {loadingProviderId === p.id
+                              ? <Spinner size={14} />
+                              : <ArrowClockwise size={16} weight="regular" aria-hidden />}
                           </Button>
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
                             onClick={() => handleToggleProvider(i)}
-                            style={{ padding: "1px 6px", fontSize: "10px", color: p.enabled ? "var(--success)" : "var(--text-tertiary)" }}
+                            aria-pressed={p.enabled}
                           >
-                            {p.enabled ? "Bật" : "Tắt"}
+                            {p.enabled ? "Đang bật" : "Đang tắt"}
                           </Button>
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
+                            className="settings-icon-btn is-danger"
+                            title="Xóa provider"
+                            aria-label={`Xóa ${p.name}`}
                             onClick={() => handleRemoveProvider(i)}
-                            style={{ padding: "1px 4px" }}
                           >
-                            <Trash size={12} color="var(--error)" />
+                            <Trash size={16} weight="regular" aria-hidden />
                           </Button>
                         </div>
-                        {providerModelsError[p.id] && (
-                          <span role="status" style={{ color: "var(--danger, #ff4d4f)", fontSize: "10px", marginLeft: "6px" }}>
-                            {providerModelsError[p.id]}
-                          </span>
-                        )}
                       </div>
                     ))}
                   </div>
@@ -713,251 +688,231 @@ export function EditorUnifiedSettingsModal({
               </>
             )}
 
-            {/* Sub-tab 2: Server TTS */}
             {providerSubTab === "tts_server" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1.2fr auto", gap: "6px", alignItems: "flex-end" }}>
-                  <div>
-                    <label style={{ display: "block", fontSize: "10px", marginBottom: "2px", color: "var(--text-secondary)" }}>URL Server TTS (bắt buộc)</label>
+              <div className="settings-tts-form">
+                <div className="settings-form-grid settings-form-grid--tts">
+                  <div className="settings-field">
+                    <label className="settings-label" htmlFor="tts-url">URL Server TTS (bắt buộc)</label>
                     <input
+                      id="tts-url"
                       type="text"
                       placeholder="https://api.your-tts.com/v1/tts/synthesize"
                       value={vbeeUrl}
                       onChange={(e) => setVbeeUrl(e.target.value)}
                       disabled={isLoadingVbee || isSavingVbee}
-                      style={{ width: "100%", padding: "4px 6px", fontSize: "11px" }}
                     />
                   </div>
-                  <div>
-                    <label style={{ display: "block", fontSize: "10px", marginBottom: "2px", color: "var(--text-secondary)" }}>API Key / Token</label>
+                  <div className="settings-field">
+                    <label className="settings-label" htmlFor="tts-key">API Key / Token</label>
                     <input
+                      id="tts-key"
                       type="password"
                       placeholder={isApiKeySet ? "••••••••••••••••" : "Nhập API Key nếu có"}
                       value={vbeeApiKey}
                       onChange={(e) => setVbeeApiKey(e.target.value)}
                       disabled={isLoadingVbee || isSavingVbee}
-                      style={{ width: "100%", padding: "4px 6px", fontSize: "11px" }}
                     />
                   </div>
                   <Button
                     variant="primary"
-                    size="sm"
+                    size="md"
                     type="button"
                     disabled={isLoadingVbee || isSavingVbee}
                     onClick={handleSaveVbee}
-                    style={{ padding: "4px 10px", fontSize: "11px" }}
                   >
-                    {isSavingVbee ? "Đang kết nối..." : "Lưu & Tải giọng"}
+                    {isSavingVbee ? "Đang kết nối…" : "Lưu & tải giọng"}
                   </Button>
                 </div>
 
-                {/* Danh sách giọng đọc đã tải */}
                 {voices.length > 0 && (
-                  <div style={{ marginTop: "4px", padding: "6px 8px", background: "rgba(0,0,0,0.2)", borderRadius: "var(--radius-sm)", border: "1px solid var(--border-subtle)" }}>
-                    <div style={{ fontSize: "11px", fontWeight: 600, color: "var(--success)", marginBottom: "4px" }}>
-                      ✓ Đã kết nối: {voices.length} giọng đọc sẵn sàng
-                    </div>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", maxHeight: "80px", overflowY: "auto" }}>
+                  <div className="settings-voices">
+                    <span className="settings-status success">Đã kết nối · {voices.length} giọng đọc</span>
+                    <div className="settings-voice-list">
                       {voices.map(v => (
-                        <span key={v.id} style={{ fontSize: "10px", padding: "2px 6px", background: "var(--bg-hover)", borderRadius: "3px", color: "var(--text-primary)" }}>
-                          {v.name}
-                        </span>
+                        <span key={v.id} className="settings-voice-chip">{v.name}</span>
                       ))}
                     </div>
                   </div>
                 )}
-
               </div>
             )}
-          </div>
+          </section>
 
-          {/* Card: Model Fallback mặc định cho Toàn hệ thống */}
-          <div style={{ padding: "8px 10px", background: "var(--bg-elevated)", borderRadius: "var(--radius-md)", border: "1px solid var(--border-default)", display: "flex", flexDirection: "column", gap: "6px" }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>
-                Model Fallback mặc định (Dành cho tất cả tính năng)
-              </span>
-              <span style={{ fontSize: "10px", color: "var(--text-tertiary)" }}>Dự phòng nếu tính năng chưa chọn Model riêng</span>
+          <section className="settings-section">
+            <div className="settings-section-head">
+              <h3 className="settings-section-title">Model fallback mặc định</h3>
+              <span className="settings-section-desc">Dự phòng nếu tính năng chưa chọn model riêng</span>
             </div>
-            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-              <select
-                className="modern-select"
-                value={(() => {
-                  const fm = aiSettings.models?.fallback_model || aiSettings.models?.main_model || "";
-                  const match = modelsCatalog.find(opt => opt.model === fm);
-                  return match ? match.providerId + ":::" + match.model : "custom:::" + fm;
-                })()}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (!val) return;
-                  const [, mName] = val.split(":::");
-                  onPatchAISettings({
-                    models: {
-                      ...aiSettings.models,
-                      fallback_model: mName || "",
-                    },
-                  });
-                }}
-                disabled={formBusy}
-                style={{ width: "100%", fontSize: "12px", padding: "4px 8px" }}
-              >
-                <option value="">— Chọn Model Fallback mặc định toàn hệ thống —</option>
-                {modelsCatalog.map((opt, oi) => (
-                  <option key={"fallback-opt-" + oi} value={opt.providerId + ":::" + opt.model}>
-                    [{opt.providerName}] {opt.model}
-                  </option>
-                ))}
-                {aiSettings.models?.fallback_model && !modelsCatalog.some(opt => opt.model === aiSettings.models.fallback_model) && (
-                  <option value={"custom:::" + aiSettings.models.fallback_model}>
-                    [Custom] {aiSettings.models.fallback_model}
-                  </option>
-                )}
-              </select>
-            </div>
-          </div>
+            <select
+              className="modern-select settings-select"
+              aria-label="Model fallback mặc định"
+              value={(() => {
+                const fm = aiSettings.models?.fallback_model || aiSettings.models?.main_model || "";
+                const match = modelsCatalog.find(opt => opt.model === fm);
+                return match ? match.providerId + ":::" + match.model : "custom:::" + fm;
+              })()}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (!val) return;
+                const [, mName] = val.split(":::");
+                onPatchAISettings({
+                  models: {
+                    ...aiSettings.models,
+                    fallback_model: mName || "",
+                  },
+                });
+              }}
+              disabled={formBusy}
+            >
+              <option value="">— Chọn model fallback mặc định —</option>
+              {modelsCatalog.map((opt, oi) => (
+                <option key={"fallback-opt-" + oi} value={opt.providerId + ":::" + opt.model}>
+                  [{opt.providerName}] {opt.model}
+                </option>
+              ))}
+              {aiSettings.models?.fallback_model && !modelsCatalog.some(opt => opt.model === aiSettings.models.fallback_model) && (
+                <option value={"custom:::" + aiSettings.models.fallback_model}>
+                  [Custom] {aiSettings.models.fallback_model}
+                </option>
+              )}
+            </select>
+          </section>
 
-          {/* Phía dưới: Fallback Tiers */}
-          <div>
-            <div style={{ marginBottom: "6px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-primary)" }}>
-                Narra · OpenCode
-              </span>
+          <section className="settings-section">
+            <div className="settings-section-head">
+              <h3 className="settings-section-title">Narra · OpenCode</h3>
+              <div className="settings-runtime">
+                <span role="status" className={`settings-status${narraRuntimeError ? " error" : ""}`}>
+                  {narraRuntime || "Đang kiểm tra OpenCode…"}
+                </span>
+                <Button type="button" variant="ghost" size="sm" disabled={!narraRuntime} onClick={() => void checkNarraRuntime()}>
+                  Kiểm tra lại
+                </Button>
+              </div>
             </div>
-
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
-              <span role="status" style={{ fontSize: "12px", color: narraRuntimeError ? "var(--error)" : "var(--text-secondary)" }}>
-                {narraRuntime || "Đang kiểm tra OpenCode…"}
-              </span>
-              <Button type="button" variant="ghost" size="sm" disabled={!narraRuntime} onClick={() => void checkNarraRuntime()}>
-                Kiểm tra lại
-              </Button>
-            </div>
-            <p style={{ fontSize: "12px", marginBottom: "8px" }}>
+            <p className="settings-section-desc">
               6 ảnh mỗi sheet, tối đa 2 sheet mỗi lượt. TTS và dựng video theo từng sheet.
             </p>
 
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <div
-                style={{
-                  padding: "6px 10px",
-                  background: "var(--bg-elevated)",
-                  borderRadius: "var(--radius-md)",
-                  border: "1px solid var(--border-subtle)",
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
-                  <div>
-                    <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-primary)" }}>Thiết lập model cho OpenCode</span>
-                    <span style={{ fontSize: "10px", color: "var(--text-tertiary)", marginLeft: "4px" }}>— Chọn nhà cung cấp và model hỗ trợ ảnh cho Narra. App ưu tiên model ở đầu danh sách.</span>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={addTier}
-                    disabled={formBusy}
-                    style={{ fontSize: "10px", padding: "1px 6px" }}
-                  >
-                    <Plus size={10} weight="bold" /> Thêm tầng
-                  </Button>
+            <div className="settings-tier-box">
+              <div className="settings-tier-head">
+                <div>
+                  <span className="settings-tier-title">Thiết lập model cho OpenCode</span>
+                  <span className="settings-section-desc"> Chọn provider và model hỗ trợ ảnh; app ưu tiên model ở đầu danh sách.</span>
                 </div>
-
-                {narraTiers.length === 0 ? (
-                  <div style={{ fontSize: "10px", color: "var(--text-tertiary)", fontStyle: "italic", padding: "1px 0" }}>
-                    Chưa cấu hình. Bấm "+ Thêm tầng" để chỉ định Provider & Model.
-                  </div>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-                    {narraTiers.map((tier, ti) => (
-                      <div
-                        key={ti}
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "24px 1fr auto",
-                          gap: "6px",
-                          alignItems: "center",
-                        }}
-                      >
-                        <span style={{ fontSize: "11px", fontWeight: 600, color: ti === 0 ? "var(--text-primary)" : "var(--text-tertiary)" }}>
-                          #{ti + 1}
-                        </span>
-
-                        <div style={{ width: "100%" }}>
-                          <select
-                            className="modern-select"
-                            value={tier.provider_id + ":::" + tier.model}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (!val) return;
-                              const [pId, mName] = val.split(":::");
-                              const next = narraTiers.map((t, i) => (i === ti ? { ...t, provider_id: pId || "", model: mName || "" } : t));
-                              updateTiers(next);
-                            }}
-                            disabled={formBusy}
-                            style={{ width: "100%", fontSize: "12px", padding: "4px 8px" }}
-                          >
-                            <option value="">— Chọn Model từ tất cả Provider —</option>
-                            {tier.model && !modelsCatalog.some(opt => opt.providerId === tier.provider_id && opt.model === tier.model) && (
-                              <option value={tier.provider_id + ":::" + tier.model}>
-                                [{providers.find(p => p.id === tier.provider_id)?.name || tier.provider_id || "Provider chính"}] {tier.model} (đã lưu)
-                              </option>
-                            )}
-                            {modelsCatalog.map((opt, oi) => (
-                              <option key={ti + "-" + oi} value={opt.providerId + ":::" + opt.model}>
-                                [{opt.providerName}] {opt.model}
-                              </option>
-                            ))}
-
-                          </select>
-                          {isTextOnlyModel(tier.model) && (
-                            <div style={{ color: "var(--danger, #ff4d4f)", fontSize: "10px", marginTop: "2px", fontWeight: 500 }}>
-                              Model này chỉ nhận văn bản. Hãy chọn model hỗ trợ ảnh.
-                            </div>
-                          )}
-                        </div>
-
-                        <div style={{ display: "inline-flex", gap: "2px" }}>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => moveTier(ti, -1)}
-                            disabled={formBusy || ti === 0}
-                            style={{ padding: "2px 3px" }}
-                          >
-                            <ArrowUp size={10} weight="bold" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => moveTier(ti, 1)}
-                            disabled={formBusy || ti === narraTiers.length - 1}
-                            style={{ padding: "2px 3px" }}
-                          >
-                            <ArrowDown size={10} weight="bold" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => removeTier(ti)}
-                            disabled={formBusy}
-                            style={{ padding: "2px 3px" }}
-                          >
-                            <Trash size={10} color="var(--error)" />
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={addTier}
+                  disabled={formBusy || aiSettings.narration_engine_v2.opencode_model_source !== "app"}
+                >
+                  <Plus size={16} weight="regular" /> Thêm tầng
+                </Button>
               </div>
+
+              <label>
+                Nguồn model lời kể
+                <select
+                  value={aiSettings.narration_engine_v2.opencode_model_source}
+                  disabled={formBusy}
+                  onChange={(event) => onPatchAISettings({
+                    narration_engine_v2: {
+                      ...aiSettings.narration_engine_v2,
+                      opencode_model_source: event.target.value === "app" || event.target.value === "codex"
+                        ? event.target.value : "external",
+                    },
+                  })}
+                >
+                  <option value="external">Model mặc định của OpenCode</option>
+                  <option value="app">Model trong cài đặt MK Studio</option>
+                  <option value="codex">Model mặc định của Codex CLI</option>
+                </select>
+              </label>
+              {aiSettings.narration_engine_v2.opencode_model_source !== "app" ? null : narraTiers.length === 0 ? (
+                <p className="settings-empty">Chưa cấu hình. Bấm "Thêm tầng" để chỉ định provider và model.</p>
+              ) : (
+                <div className="settings-tier-rows">
+                  {narraTiers.map((tier, ti) => (
+                    <div className="settings-tier-row" key={ti}>
+                      <span className="settings-tier-index">{ti + 1}</span>
+                      <div className="settings-tier-select">
+                        <select
+                          className="modern-select settings-select"
+                          aria-label={`Tầng ${ti + 1}`}
+                          value={tier.provider_id + ":::" + tier.model}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!val) return;
+                            const [pId, mName] = val.split(":::");
+                            const next = narraTiers.map((t, i) => (i === ti ? { ...t, provider_id: pId || "", model: mName || "" } : t));
+                            updateTiers(next);
+                          }}
+                          disabled={formBusy}
+                        >
+                          <option value="">— Chọn model từ tất cả provider —</option>
+                          {tier.model && !modelsCatalog.some(opt => opt.providerId === tier.provider_id && opt.model === tier.model) && (
+                            <option value={tier.provider_id + ":::" + tier.model}>
+                              [{providers.find(p => p.id === tier.provider_id)?.name || tier.provider_id || "Provider chính"}] {tier.model} (đã lưu)
+                            </option>
+                          )}
+                          {modelsCatalog.map((opt, oi) => (
+                            <option key={ti + "-" + oi} value={opt.providerId + ":::" + opt.model}>
+                              [{opt.providerName}] {opt.model}
+                            </option>
+                          ))}
+                        </select>
+                        {isTextOnlyModel(tier.model) && (
+                          <span className="settings-provider-error">Model này chỉ nhận văn bản. Chọn model hỗ trợ ảnh.</span>
+                        )}
+                      </div>
+                      <div className="settings-tier-actions">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="settings-icon-btn"
+                          title="Đưa lên"
+                          aria-label="Đưa tầng lên"
+                          onClick={() => moveTier(ti, -1)}
+                          disabled={formBusy || ti === 0}
+                        >
+                          <ArrowUp size={16} weight="regular" aria-hidden />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="settings-icon-btn"
+                          title="Đưa xuống"
+                          aria-label="Đưa tầng xuống"
+                          onClick={() => moveTier(ti, 1)}
+                          disabled={formBusy || ti === narraTiers.length - 1}
+                        >
+                          <ArrowDown size={16} weight="regular" aria-hidden />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="settings-icon-btn is-danger"
+                          title="Xóa tầng"
+                          aria-label="Xóa tầng"
+                          onClick={() => removeTier(ti)}
+                          disabled={formBusy}
+                        >
+                          <Trash size={16} weight="regular" aria-hidden />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          </div>
+          </section>
         </div>
       ) : (
-        <div className="modal-body render-modal" style={{ paddingTop: "2px", gap: "6px" }}>
+        <div className="modal-body render-modal">
           <div className="render-modal__preview">
             <RenderPreviewCanvas
               profile={store.profile}
@@ -984,25 +939,24 @@ export function EditorUnifiedSettingsModal({
             {renderLoading ? (
               <div className="render-modal__loading"><Spinner size={18} /><span>Đang tải cấu hình…</span></div>
             ) : (
-                <>
-                  {activeRenderSubTab === "audio" && <AudioTab store={store} ttsOptions={ttsOptions} />}
-                  {activeRenderSubTab === "animation" && <AnimationTab store={store} />}
-                  {activeRenderSubTab === "anti_copyright" && <AntiCopyrightTab store={store} />}
-                  {activeRenderSubTab === "logo" && <LogoTab store={store} />}
-                  {activeRenderSubTab === "intro_outro" && <IntroOutroTab store={store} />}
-                </>
+              <>
+                {activeRenderSubTab === "audio" && <AudioTab store={store} ttsOptions={ttsOptions} />}
+                {activeRenderSubTab === "animation" && <AnimationTab store={store} />}
+                {activeRenderSubTab === "anti_copyright" && <AntiCopyrightTab store={store} />}
+                {activeRenderSubTab === "logo" && <LogoTab store={store} />}
+                {activeRenderSubTab === "intro_outro" && <IntroOutroTab store={store} />}
+              </>
             )}
           </div>
         </div>
       )}
 
-      <div className="modal-footer render-modal__footer" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px", padding: "8px 16px" }}>
+      <div className="modal-footer unified-settings-footer">
         <Button variant="ghost" onClick={onClose}>
           Đóng
         </Button>
-
         <Button
-          variant="primary"
+          variant={activeMainTab === "studio" ? "secondary" : "primary"}
           onClick={async () => {
             try {
               await handleSaveVbee();

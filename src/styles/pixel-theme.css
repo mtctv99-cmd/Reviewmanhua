@@ -1,9 +1,9 @@
 /**
- * modern-theme.css — Clean Pro Studio Overrides
- * Căng chỉnh tỷ lệ & góc cạnh sắc nét chuẩn pro studio.
+ * pixel-theme.css — final skin layer (must stay last in main.tsx)
+ * Quiet studio chrome: soft radii, hairline borders, no glow.
  */
 
-/* Bo góc tinh tế & transition cho controls */
+/* Transition named properties only */
 button,
 .btn,
 input,
@@ -14,13 +14,13 @@ select,
 .modal-content,
 .hero-card,
 .workspace-panel {
-  transition: background-color var(--duration-fast) var(--ease-out),
-              border-color var(--duration-fast) var(--ease-out),
-              box-shadow var(--duration-fast) var(--ease-out),
-              transform var(--duration-fast) var(--ease-out);
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
 }
 
-/* Bo góc chuẩn control sắc nét */
 input,
 textarea,
 select {
@@ -33,12 +33,12 @@ select {
 input:focus,
 textarea:focus,
 select:focus {
-  border-color: var(--accent-primary) !important;
-  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.18) !important;
+  border-color: var(--border-focus) !important;
+  box-shadow: var(--shadow-focus) !important;
   outline: none !important;
 }
 
-/* Nút bấm sắc nét */
+/* Buttons */
 button,
 .btn {
   border-radius: var(--radius-control) !important;
@@ -46,23 +46,28 @@ button,
   letter-spacing: normal !important;
 }
 
-/* Card & Panels bo góc chuẩn tỷ lệ studio */
+/* Cards & panels */
 .card,
 .panel-card,
 .hero-card,
 .workspace-panel,
-.modal-dialog,
-.modern-popup,
 .tool-card {
   border-radius: var(--radius-card) !important;
-  border: 1px solid var(--border-default) !important;
-  box-shadow: var(--shadow-sm);
+  border: 1px solid var(--border-subtle) !important;
+  box-shadow: none;
 }
 
-/* Scrollbar mỏng, thanh lịch */
+.modal-dialog,
+.modern-popup {
+  border-radius: var(--radius-xl) !important;
+  border: 1px solid var(--border-default) !important;
+  box-shadow: var(--shadow-floating) !important;
+}
+
+/* Scrollbar */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -70,16 +75,16 @@ button,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
+  background: var(--scrollbar-thumb);
   border-radius: 9999px !important;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.3);
+  background: var(--scrollbar-thumb-hover);
 }
 
-/* Focus ring tinh tế */
+/* Focus ring */
 :focus-visible {
-  outline: 2px solid var(--accent-primary) !important;
-  outline-offset: 1px;
+  outline: 2px solid var(--signal) !important;
+  outline-offset: 2px;
 }

@@ -1,9 +1,10 @@
-﻿import { useEffect, useState, lazy, Suspense } from "react";
+import { useEffect, useRef, useState, lazy, Suspense } from "react";
 import { Plus, FolderOpen, CalendarBlank, Gear, Toolbox, X, DownloadSimple, Crop, BookOpen, VideoCamera, Sparkle, SpeakerHigh } from "@phosphor-icons/react";
 
 import { fetchJson, getDesktopBridge, maximizeDesktopWindow } from "../../api/client";
 import type { ApiResponse } from "../../api/types";
 import { Button, Input, Modal, Skeleton, EmptyState, showToast, ThemeToggle, Spinner } from "../../components/ui";
+import { APP_VERSION } from "../../lib/appVersion";
 
 const StoryMemoryModal = lazy(() =>
   import("../../features/storyMemory/StoryMemoryModal").then((m) => ({ default: m.StoryMemoryModal }))
@@ -35,6 +36,7 @@ type ChapterContext = {
   updated_at: number;
   last_frame?: number;
 };
+type ProjectCollision = { path: string };
 type CreationStoryProfile = {
   summary?: string;
   tone?: string;
@@ -162,8 +164,26 @@ export function StartScreenPage({
   const [newStoryContextName, setNewStoryContextName] = useState("");
   const [predecessorId, setPredecessorId] = useState<string>("");
   const [storyProfile, setStoryProfile] = useState<CreationStoryProfile | null>(null);
+  const [loadedStoryProfileId, setLoadedStoryProfileId] = useState("");
+  const [storyProfileError, setStoryProfileError] = useState("");
+  const [storyProfileRetry, setStoryProfileRetry] = useState(0);
   const [creationError, setCreationError] = useState("");
   const [pendingProjectId, setPendingProjectId] = useState<string | null>(null);
+  const linkedProjectRef = useRef<string | null>(null);
+  const pendingStoryRef = useRef<{ key: string; id: string; name: string } | null>(null);
+  const creationRequests = useRef(new Map<string, string>());
+  const projectCreationBodies = useRef(new Map<string, string>());
+  const projectIntentKey = JSON.stringify([
+    createName.trim(),
+    createPath.trim(),
+    isCreatingNewStory ? ["new", newStoryContextName.trim()] : ["existing", selectedStoryContextId, predecessorId],
+  ]);
+  function requestIdFor(key: string) {
+    const requestId = creationRequests.current.get(key) ?? crypto.randomUUID();
+    creationRequests.current.set(key, requestId);
+    return requestId;
+  }
+  const [projectCollision, setProjectCollision] = useState<ProjectCollision | null>(null);
   const [showMemoryModal, setShowMemoryModal] = useState(false);
   const [recentLoading, setRecentLoading] = useState(true);
   const [toolsLoading, setToolsLoading] = useState(true);
@@ -172,6 +192,9 @@ export function StartScreenPage({
   const [creatingStoryContext, setCreatingStoryContext] = useState(false);
 
   const isOpeningProject = openingProjectPath !== null;
+  const isStoryProfilePending = Boolean(
+    showNewDialog && !isCreatingNewStory && selectedStoryContextId && loadedStoryProfileId !== selectedStoryContextId,
+  );
 
   useEffect(() => {
     void getDesktopBridge()?.windowAction("reset-start");
@@ -318,6 +341,11 @@ export function StartScreenPage({
 
   useEffect(() => {
     if (!showNewDialog) {
+      pendingStoryRef.current = null;
+      creationRequests.current.clear();
+      projectCreationBodies.current.clear();
+      setPendingProjectId("");
+      linkedProjectRef.current = null;
       return;
     }
     let cancelled = false;
@@ -351,33 +379,45 @@ export function StartScreenPage({
     if (!showNewDialog || isCreatingNewStory || !selectedStoryContextId) {
       setStoryProfile(null);
       setPredecessorId("");
+      setLoadedStoryProfileId("");
+      setStoryProfileError("");
       return;
     }
     let cancelled = false;
+    setLoadedStoryProfileId("");
+    setStoryProfileError("");
+    setStoryProfile(null);
+    setPredecessorId("");
     void (async () => {
       try {
         const res = await fetchJson<ApiResponse<CreationStoryProfile>>(
           `/story/stories/${encodeURIComponent(selectedStoryContextId)}/profile`
         );
-        if (!cancelled && res.ok && res.data) {
+        if (!res.ok || !res.data) {
+          throw new Error("Story profile load failed");
+        }
+        if (!cancelled) {
           setStoryProfile({ ...res.data, project_contexts: res.data.project_contexts ?? [] });
           const sorted = [...(res.data.project_contexts ?? [])].sort((a, b) => b.updated_at - a.updated_at);
           setPredecessorId(sorted[0]?.project_id || "");
+          setLoadedStoryProfileId(selectedStoryContextId);
         }
       } catch {
         if (!cancelled) {
           setStoryProfile(null);
           setPredecessorId("");
+          setStoryProfileError("Không tải được hồ sơ Story Art. Vui lòng thử lại.");
         }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [showNewDialog, isCreatingNewStory, selectedStoryContextId]);
+  }, [showNewDialog, isCreatingNewStory, selectedStoryContextId, storyProfileRetry]);
 
   async function handleCreate() {
     if (creatingProject || creatingStoryContext || isOpeningProject) return;
+    if (!isCreatingNewStory && selectedStoryContextId && loadedStoryProfileId !== selectedStoryContextId) return;
     const nameError = validateProjectName(createName);
     if (nameError) {
       setCreationError(nameError);
@@ -400,47 +440,77 @@ export function StartScreenPage({
     setCreatingProject(true);
     setCreationError("");
     let createdId = pendingProjectId;
+    let createBody = projectCreationBodies.current.get(projectIntentKey);
     try {
+      if (!createdId && !projectCollision && !createBody) {
+        const check = await fetchJson<ApiResponse<{ exists: boolean; path: string }>>("/projects/check-create", {
+          method: "POST",
+          body: JSON.stringify({ name: createName.trim(), path: createPath.trim() }),
+        });
+        if (!check.ok) throw new Error(check.error || "Không kiểm tra được dự án.");
+        if (check.data?.exists) {
+          setProjectCollision({ path: check.data.path });
+          return;
+        }
+      }
       let finalStoryId = selectedStoryContextId;
       let finalStoryName = storyContexts.find((c) => c.id === selectedStoryContextId)?.name || "";
 
       // 1. Tự động tạo Story Art mới vào SQLite nếu người dùng đang ở chế độ tạo mới
       if (isCreatingNewStory) {
         setCreatingStoryContext(true);
-        const storyRes = await fetchJson<ApiResponse<StoryContextOption>>("/story/stories", {
-          method: "POST",
-          body: JSON.stringify({ name: newStoryContextName.trim() }),
-        });
-        if (!storyRes.ok || !storyRes.data?.id) {
-          throw new Error(storyRes.error || "Không tạo được Story Art.");
+        const storyKey = newStoryContextName.trim();
+        if (pendingStoryRef.current?.key === storyKey) {
+          finalStoryId = pendingStoryRef.current.id;
+          finalStoryName = pendingStoryRef.current.name;
+        } else {
+          const storyRes = await fetchJson<ApiResponse<StoryContextOption>>("/story/stories", {
+            method: "POST",
+            body: JSON.stringify({ name: storyKey, request_id: requestIdFor('story:' + storyKey) }),
+          });
+          if (!storyRes.ok || !storyRes.data?.id) throw new Error(storyRes.error || "Không tạo được Story Art.");
+          finalStoryId = storyRes.data.id;
+          finalStoryName = storyRes.data.name;
+          pendingStoryRef.current = { key: storyKey, id: finalStoryId, name: finalStoryName };
+          setStoryContexts((current) => current.some((c) => c.id === storyRes.data!.id) ? current : [...current, storyRes.data!]);
         }
-        finalStoryId = storyRes.data.id;
-        finalStoryName = storyRes.data.name;
-        setStoryContexts((current) => {
-          if (current.some((c) => c.id === storyRes.data!.id)) return current;
-          return [...current, storyRes.data!];
-        });
       }
 
       // 2. Tạo dự án file .mk
       if (!createdId) {
-        const res = await fetchJson<ApiResponse<{ project_id: string }>>("/projects/create", {
-          method: "POST",
-          body: JSON.stringify({
+        if (!createBody) {
+          createBody = JSON.stringify({
+            request_id: crypto.randomUUID(),
             name: createName.trim(),
             path: createPath.trim(),
             ...(finalStoryId ? { story_id: finalStoryId, story_arc_name: finalStoryName } : {}),
-          }),
+            ...(projectCollision ? { create_unique: true } : {}),
+          });
+          projectCreationBodies.current.set(projectIntentKey, createBody);
+        }
+        setProjectCollision(null);
+        const res = await fetchJson<ApiResponse<{ project_id: string }>>("/projects/create", {
+          method: "POST",
+          body: createBody,
         });
         if (!res.ok || !res.data?.project_id) {
+          if ((res.error || "").includes("PROJECT_EXISTS")) {
+            projectCreationBodies.current.delete(projectIntentKey);
+            const check = await fetchJson<ApiResponse<{ exists: boolean; path: string }>>("/projects/check-create", {
+              method: "POST",
+              body: JSON.stringify({ name: createName.trim(), path: createPath.trim() }),
+            });
+            if (check.ok && check.data?.exists) setProjectCollision({ path: check.data.path });
+          }
           throw new Error(res.error || "Không nhận được ID dự án đã tạo.");
         }
         createdId = res.data.project_id;
         setPendingProjectId(createdId);
+        setProjectCollision(null);
       }
 
       // 3. Liên kết Story Art vào SQLite database (đảm bảo logic không bị lủng giữa file .mk và DB)
-      if (finalStoryId) {
+      if (finalStoryId && linkedProjectRef.current !== createdId) {
         const res = await fetchJson<ApiResponse<boolean>>(
           `/story/stories/${encodeURIComponent(finalStoryId)}/profile`,
           {
@@ -454,6 +524,7 @@ export function StartScreenPage({
         if (!res.ok || res.data !== true) {
           throw new Error(res.error || "Không lưu được liên kết Story Art vào database.");
         }
+        linkedProjectRef.current = createdId;
       }
 
       await maximizeDesktopWindow();
@@ -461,15 +532,18 @@ export function StartScreenPage({
       onOpenEditor();
       setShowNewDialog(false);
       setPendingProjectId(null);
+      linkedProjectRef.current = null;
+      pendingStoryRef.current = null;
+      setProjectCollision(null);
       setIsCreatingNewStory(false);
       setNewStoryContextName("");
       setSelectedStoryContextId("");
       setPredecessorId("");
     } catch (reason) {
       const detail = reason instanceof Error ? reason.message : "Không tạo được dự án.";
-      const message = createdId
+      const message = createdId && linkedProjectRef.current !== createdId && (isCreatingNewStory || selectedStoryContextId)
         ? `Dự án đã tạo (${createdId}) nhưng chưa hoàn tất liên kết Story Art. ${detail} Nhấn Thử lại để tiếp tục.`
-        : detail;
+        : createdId ? `Dự án đã tạo (${createdId}) nhưng chưa mở được trình chỉnh sửa. ${detail} Nhấn Thử lại để tiếp tục.` : detail;
       setCreationError(message);
       showToast.error(message);
     } finally {
@@ -478,6 +552,22 @@ export function StartScreenPage({
     }
   }
 
+  async function handleReuseCollision() {
+    if (!projectCollision || creatingProject || creatingStoryContext) return;
+    setOpeningProjectPath(projectCollision.path);
+    try {
+      const response = await fetchJson<ApiResponse<unknown>>("/projects/open", { method: "POST", body: JSON.stringify({ path: projectCollision.path }) });
+      if (!response.ok) throw new Error(response.error || "Không mở được dự án hiện có.");
+      await maximizeDesktopWindow();
+      onOpenEditor();
+      setShowNewDialog(false);
+      setProjectCollision(null);
+      setCreationError("");
+    } catch (reason) {
+      showToast.error(reason instanceof Error ? reason.message : "Không mở được dự án.");
+      setOpeningProjectPath(null);
+    }
+  }
   return (
     <section className="page page-start">
       <div className="start-top-bar">
@@ -485,6 +575,7 @@ export function StartScreenPage({
       </div>
       <div className="start-hero-container">
         <div className="start-content-frame">
+          <div className="start-main">
           <header className="brand-intro">
             <div className="app-logo-brand">
               <svg
@@ -509,7 +600,12 @@ export function StartScreenPage({
                 />
               </svg>
             </div>
-            <h1 className="brand-title">MK Studio</h1>
+            <div className="brand-copy">
+              <h1 className="brand-title">
+                MK Studio <span className="brand-version">v{APP_VERSION}</span>
+              </h1>
+              <p className="brand-subtitle">Dựng video truyện tranh từ ảnh, lời kể và giọng đọc.</p>
+            </div>
           </header>
 
           {bootstrapProgress.pct < 100 && (
@@ -525,10 +621,10 @@ export function StartScreenPage({
             <button
               type="button"
               className="action-card-hero ui-surface-row ui-focus-ring primary-btn"
-              onClick={() => setShowNewDialog(true)}
+              onClick={() => { setCreationError(""); setProjectCollision(null); setShowNewDialog(true); }}
               disabled={isOpeningProject || creatingProject}
             >
-              <div className="card-icon-modern ui-icon-chip">
+              <div className="card-icon-modern">
                 <Plus weight="regular" />
               </div>
               <div className="card-body-center">
@@ -542,7 +638,7 @@ export function StartScreenPage({
               onClick={() => void handleOpen("")}
               disabled={isOpeningProject || creatingProject}
             >
-              <div className="card-icon-modern ui-icon-chip">
+              <div className="card-icon-modern">
                 <FolderOpen weight="regular" />
               </div>
               <div className="card-body-center">
@@ -563,9 +659,9 @@ export function StartScreenPage({
               <div className="recent-list-container">
                 {recentLoading ? (
                   <>
-                    <Skeleton height={48} />
-                    <Skeleton height={48} />
-                    <Skeleton height={48} />
+                    <Skeleton height={60} />
+                    <Skeleton height={60} />
+                    <Skeleton height={60} />
                   </>
                 ) : recentProjects.length > 0 ? (
                   <div className="recent-rows-list">
@@ -616,8 +712,8 @@ export function StartScreenPage({
               <div className="tool-list-start">
                 {toolsLoading ? (
                   <>
-                    <Skeleton height={64} />
-                    <Skeleton height={64} />
+                    <Skeleton height={60} />
+                    <Skeleton height={60} />
                   </>
                 ) : tools.length > 0 ? (
                   tools
@@ -654,12 +750,12 @@ export function StartScreenPage({
                       }}
                     >
                       <div className={`tool-row-icon ui-icon-chip ${tool.kind}`}>
-                        {tool.id === "download-images" ? <DownloadSimple weight="bold" /> :
-                         tool.id === "crop-images" ? <Crop weight="bold" /> :
-                         tool.id === "story-memory" ? <BookOpen weight="bold" /> :
-                         tool.id === "merge-videos" ? <VideoCamera weight="bold" /> :
-                         tool.id === "ai-settings" ? <Sparkle weight="bold" /> :
-                         tool.id === "tts" ? <SpeakerHigh weight="bold" /> :
+                        {tool.id === "download-images" ? <DownloadSimple weight="regular" /> :
+                         tool.id === "crop-images" ? <Crop weight="regular" /> :
+                         tool.id === "story-memory" ? <BookOpen weight="regular" /> :
+                         tool.id === "merge-videos" ? <VideoCamera weight="regular" /> :
+                         tool.id === "ai-settings" ? <Sparkle weight="regular" /> :
+                         tool.id === "tts" ? <SpeakerHigh weight="regular" /> :
                          tool.kind === "global" ? <Gear weight="regular" /> : <Toolbox weight="regular" />}
                       </div>
                       <div className="tool-row-copy">
@@ -679,6 +775,7 @@ export function StartScreenPage({
               </div>
             </div>
           </section>
+          </div>
 
           <div className="start-footer-exit">
             <button
@@ -720,7 +817,18 @@ export function StartScreenPage({
           </div>
 
           <div className="modal-body">
-            <fieldset disabled={creatingProject || creatingStoryContext || !!pendingProjectId} style={{ border: 0, padding: 0, margin: 0, minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
+            {projectCollision && (
+              <div role="alert" className="project-collision-warning">
+                <p>Dự án này đã tồn tại. Chọn tạo mới thành bản riêng hoặc dùng lại dự án đang có.</p>
+                <p className="project-collision-path">{projectCollision.path}</p>
+                <div className="project-collision-actions">
+                  <Button variant="primary" disabled={creatingProject || creatingStoryContext || isOpeningProject} onClick={() => void handleCreate()}>Tạo mới</Button>
+                  <Button variant="secondary" disabled={creatingProject || creatingStoryContext || isOpeningProject} onClick={() => void handleReuseCollision()}>Dùng lại</Button>
+                  <Button variant="ghost" disabled={creatingProject || creatingStoryContext || isOpeningProject} onClick={() => { setProjectCollision(null); setCreationError(""); }}>Hủy</Button>
+                </div>
+              </div>
+            )}
+            <fieldset disabled={creatingProject || creatingStoryContext || !!pendingProjectId || !!projectCollision} style={{ border: 0, padding: 0, margin: 0, minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
             <Input
               label="Tên dự án"
               placeholder="Nhập tên dự án…"
@@ -818,6 +926,14 @@ export function StartScreenPage({
               </div>
             )}
 
+            {!isCreatingNewStory && selectedStoryContextId && storyProfileError && (
+              <div className="ui-field-span">
+                <p role="alert">{storyProfileError}</p>
+                <Button type="button" onClick={() => setStoryProfileRetry(retry => retry + 1)}>
+                  Thử tải lại
+                </Button>
+              </div>
+            )}
             {!isCreatingNewStory && selectedStoryContextId && storyProfile && storyProfile.project_contexts.length > 0 && (
               <div className="ui-field-span">
                 <label htmlFor="project-predecessor" className="input-label">
@@ -847,7 +963,7 @@ export function StartScreenPage({
             {creationError && <p role="alert">{creationError}</p>}
           </div>
 
-          <div className="modal-footer">
+          {!projectCollision && <div className="modal-footer">
             <Button
               variant="ghost"
               onClick={() => {
@@ -866,10 +982,11 @@ export function StartScreenPage({
               variant="primary"
               loading={creatingProject || creatingStoryContext}
               onClick={() => void handleCreate()}
+              disabled={isStoryProfilePending}
             >
-              {pendingProjectId ? "Thử lại" : "Tạo"}
+              {pendingProjectId || projectCreationBodies.current.has(projectIntentKey) ? "Thử lại" : "Tạo"}
             </Button>
-          </div>
+          </div>}
         </Modal>
 
         {showMemoryModal ? (

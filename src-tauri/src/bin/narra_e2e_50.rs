@@ -9,7 +9,6 @@ use mk_studio_lib::narration_v2::opencode;
 use mk_studio_lib::narration_v2::types::{FrameRef, FrameResult};
 use mk_studio_lib::render_engine::RenderEngine;
 use mk_studio_lib::settings::{ProjectManager, SettingsManager};
-use mk_studio_lib::story_brain::StoryBrainService;
 use mk_studio_lib::story_db::StoryDb;
 use mk_studio_lib::tts::TtsService;
 use std::path::PathBuf;
@@ -45,8 +44,7 @@ async fn main() -> Result<()> {
     std::fs::create_dir_all(&out_dir)?;
     let final_mp4 = out_dir.join(format!("narra_e2e_{}.mp4", limit));
 
-    let app_dir = PathBuf::from(std::env::var("APPDATA").context("Thiếu APPDATA")?)
-        .join("mk-studio-v2");
+    let app_dir = mk_studio_lib::app_paths::app_data_dir()?;
     let settings_mgr = Arc::new(SettingsManager::new(&app_dir)?);
     let project_mgr = Arc::new(ProjectManager::new(settings_mgr.clone()));
 
@@ -102,9 +100,11 @@ async fn main() -> Result<()> {
             &project_mgr,
             &project,
             &frame_refs,
+            opencode::RunMode::Resume,
             Some(story_db.as_ref()),
             None,
             &on_batch,
+            None,
             None,
             &config_resolver,
         )
@@ -136,15 +136,13 @@ async fn main() -> Result<()> {
     project_mgr_full.update_current_project(project.clone());
     let render_engine = Arc::new(RenderEngine::new());
     let tts_service = Arc::new(TtsService::new());
-    let story_brain = Arc::new(StoryBrainService::new());
     let event_hub = Arc::new(EventHub::new(1024));
     let jobs = Arc::new(
         JobManager::new(
             render_engine,
             tts_service,
-            story_brain,
             settings_mgr,
-            project_mgr,
+            project_mgr_full.clone(),
             event_hub.clone(),
         )
         .with_story_db(story_db),
@@ -175,7 +173,7 @@ async fn main() -> Result<()> {
     profile.output.resolution = "720p".to_string();
     profile.output.fps = 24;
 
-    let job_id = jobs
+    let result = jobs
         .run_streaming_full_pipeline(
             Some(format!("narra_e2e_{}", limit)),
             project,
@@ -186,8 +184,14 @@ async fn main() -> Result<()> {
             false, // force_tts
             None,
         )
-        .await?;
+        .await;
 
+    if let Some(updated) = project_mgr_full.get_current_project() {
+        let report: String = updated.chapters.iter().flat_map(|chapter| &chapter.scenes)
+            .enumerate().map(|(index, scene)| format!("F{}: {}\n", index + 1, scene.narration_text)).collect();
+        std::fs::write(out_dir.join("narration_only.txt"), report)?;
+    }
+    let job_id = result?;
     println!("Job {} xong trong {:.1?}", job_id, started.elapsed());
     println!("Video: {}", final_mp4.display());
     anyhow::ensure!(final_mp4.is_file(), "Không tạo được file video đầu ra");

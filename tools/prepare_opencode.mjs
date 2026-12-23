@@ -21,7 +21,7 @@ try {
   if (createHash('sha512').update(archive).digest('base64') !== integrity) throw new Error('OpenCode archive integrity mismatch');
   await writeFile(join(temp, 'runtime.tgz'), archive);
   const name = process.platform === 'win32' ? 'opencode.exe' : 'opencode';
-  execFileSync('tar', ['-xf', join(temp, 'runtime.tgz'), '-C', temp, `package/bin/${name}`]);
+  execFileSync('tar', ['-xf', 'runtime.tgz', `package/bin/${name}`], { cwd: temp });
   const binary = join(temp, 'package', 'bin', name);
   await chmod(binary, 0o755);
   const reported = execFileSync(binary, ['--version'], { encoding: 'utf8', timeout: 30000 }).trim();

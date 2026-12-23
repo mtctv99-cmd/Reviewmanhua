@@ -1,3 +1,4 @@
+import { FrameRetryPicker, type RetrySelection } from "./FrameRetryPicker";
 import {
   type MouseEvent,
   type SyntheticEvent,
@@ -9,11 +10,13 @@ import {
   useState,
 } from "react";
 import { Warning, X, FileText } from "@phosphor-icons/react";
-import { fetchJson, getBackendUrl, requireDesktopBridge } from "../../api/client";
+import { invoke } from "@tauri-apps/api/core";
+import { fetchJson, getBackendUrl, NO_TIMEOUT, requireDesktopBridge } from "../../api/client";
 import { EditorFrameList } from "../../features/editor/EditorFrameList";
 import { EditorFrameListVirtualized } from "../../features/editor/EditorFrameListVirtualized";
+import { shouldVirtualizeFrameList } from "../../features/editor/frameListUtils";
 import { ttsAssetUrl } from "../../features/tts/ttsAssetUrl";
-import { Button, EmptyState, Skeleton, showToast } from "../../components/ui";
+import { Button, EmptyState, Modal, Skeleton, showToast } from "../../components/ui";
 import { createLogger } from "../../lib/logger";
 import {
   STATUS_IDLE,
@@ -32,9 +35,11 @@ import { usePipelineJobs } from "./usePipelineJobs";
 import { useEditorAISettings } from "./useEditorAISettings";
 import { EditorWorkspaceModals } from "./EditorWorkspaceModals";
 import { EditorRibbon } from "./EditorRibbon";
+import { createImageImportPayload, retryableFailuresForStage } from "./editorImport";
+import { DuplicateChoiceModal, ImageImportOptionsModal, type ImageImportOptions } from "./ImageImportOptionsModal";
+import { frameMoveArgs, type OrderedProject } from "./frameOrder";
 
 const logger = createLogger("EditorWorkspacePage");
-const VIRTUALIZED_FRAME_THRESHOLD = 80;
 const FALLBACK_EDITOR_GRID_HEIGHT = 640;
 
 export function EditorWorkspacePage({
@@ -46,6 +51,13 @@ export function EditorWorkspacePage({
 }: EditorWorkspaceProps) {
   const [statusText, setStatusText] = useState(STATUS_IDLE);
   const [importingType, setImportingType] = useState<"images" | "text" | null>(null);
+  const [imageImportSelection, setImageImportSelection] = useState<{ paths: string[]; projectId: string | null } | null>(null);
+  const [duplicatePrompt, setDuplicatePrompt] = useState<{ count: number; resolve: (choice: "skip" | "keep" | null) => void } | null>(null);
+  const [retryPrompt, setRetryPrompt] = useState<{ failed: Record<RetrySelection["stage"], string[]>; resolve: (selection: RetrySelection | null) => void } | null>(null);
+  const importBusyRef = useRef(false);
+  const duplicatePromptRef = useRef<typeof duplicatePrompt>(null);
+  const retryPromptRef = useRef<typeof retryPrompt>(null);
+  const currentProjectIdRef = useRef<string | null>(null);
   const [showStoryMemoryModal, setShowStoryMemoryModal] = useState(false);
   const [showRenderSettingsModal, setShowRenderSettingsModal] = useState(false);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -53,9 +65,9 @@ export function EditorWorkspacePage({
   const [frameContextMenu, setFrameContextMenu] = useState<FrameContextMenuState | null>(null);
   const [showBatchRunChoiceModal, setShowBatchRunChoiceModal] = useState(false);
   const [highlightedFrameIndex, setHighlightedFrameIndex] = useState<number | null>(null);
+  const [regeneratingTtsFrameId, setRegeneratingTtsFrameId] = useState<string | null>(null);
   const editorGridRef = useRef<HTMLDivElement | null>(null);
   const [editorGridHeight, setEditorGridHeight] = useState(0);
-
   const {
     frames,
     setFrames,
@@ -74,6 +86,7 @@ export function EditorWorkspacePage({
     refreshToken,
     setStatusText,
   });
+  currentProjectIdRef.current = project?.project_id ?? null;
   const {
     saveText,
     setSaveText,
@@ -95,8 +108,15 @@ export function EditorWorkspacePage({
     setProject,
     setStatusText,
   });
+  const saveForSnapshotRef = useRef<() => Promise<boolean>>(async () => true);
+  const ensureBeforeSnapshot = useCallback(async (message: string) => {
+    await ensureAutosavesSettled(message);
+    if (!(await saveForSnapshotRef.current())) {
+      throw new Error("Không thể tiếp tục khi chưa lưu được dự án.");
+    }
+  }, [ensureAutosavesSettled]);
   const refreshWorkspaceStateWithDraftHandling = useCallback(
-    async (forceFresh = false, clearDrafts = true) => {
+    async (forceFresh = false, clearDrafts = false) => {
       await refreshWorkspaceState(forceFresh);
       if (clearDrafts) {
         clearAllFrameDrafts();
@@ -106,12 +126,16 @@ export function EditorWorkspacePage({
   );
   const {
     processingFrameIndices,
+    narrationPreviews,
     activeJobId,
     setActiveJobId,
+    setJobLaunchPending,
     jobLaunchPending,
     stoppingJob,
     errorFrameCount,
+    fetchErrorFrameCount,
     renderVideoJob,
+    renderMode,
     setRenderVideoJob,
     renderVideoJobIdRef,
     generatorBusy,
@@ -128,6 +152,7 @@ export function EditorWorkspacePage({
     handleRunFrame,
     queueBatchRun,
     cleanupPipelineJobResources,
+    submitRetry,
   } = usePipelineJobs({
     frames,
     setFrames,
@@ -135,9 +160,9 @@ export function EditorWorkspacePage({
     setSelectedFrameIndex,
     selectedFrameIndex,
     invalidateFrameDraft,
-    clearAllFrameDrafts,
     refreshProjectSummary,
     refreshWorkspaceState: refreshWorkspaceStateWithDraftHandling,
+    ensureBeforeSnapshot,
     onHighlightFrames: (indices) => {
       if (indices.length > 0) {
         setHighlightedFrameIndex(indices[0]);
@@ -189,6 +214,7 @@ export function EditorWorkspacePage({
     setActiveJobId,
     onBack,
   });
+  saveForSnapshotRef.current = async () => project?.dirty ? handleSaveProject({ silent: true }) : true;
   const {
     showAISettingsModal,
     aiSettings,
@@ -225,22 +251,59 @@ export function EditorWorkspacePage({
     handleCancelActiveJob,
   ]);
 
-  const handleRetryFailed = useCallback(async () => {
-    if (generatorBusy) return;
+  const handleMoveFrame = async (frameIndex: number, direction: -1 | 1) => {
+    closeFrameContextMenu();
+    if (generatorBusy || jobLaunchPending || stoppingJob || importingType !== null || !project?.project_id) return;
+    setJobLaunchPending(true);
     try {
-      const resp = await fetchJson<ApiResponse<{ retried: number; message?: string }>>(
-        "/pipeline/retry-failed",
-        { method: "POST" },
-      );
-      if (resp.data?.retried && resp.data.retried > 0) {
-        showToast.custom(`Đang chạy lại ${resp.data.retried} khung bị lỗi…`);
-      }
-    } catch (reason) {
-      showToast.error(
-        reason instanceof Error ? reason.message : "Retry thất bại.",
-      );
+      await ensureBeforeSnapshot("Không thể đổi thứ tự frame khi bản nháp chưa lưu được.");
+      const current = await invoke<OrderedProject | null>("get_current_project");
+      const args = frameMoveArgs(current, project.project_id, frames, frameIndex, direction);
+      await invoke("reorder_scenes", args);
+      await refreshWorkspaceState(true);
+      setSelectedFrameIndex(frameIndex + direction);
+    } catch (error) {
+      showToast.error(String(error));
+    } finally {
+      setJobLaunchPending(false);
     }
-  }, [generatorBusy]);
+  };
+
+  const handleRetryFailed = useCallback(async () => {
+    if (generatorBusy || jobLaunchPending || !project?.project_id) return;
+    let submitted = false;
+    setJobLaunchPending(true);
+    try {
+      await ensureBeforeSnapshot("Không thể thử lại khi bản nháp chưa lưu được.");
+      const errors = await fetchJson<ApiResponse<{ error_frames: Array<{ scene_id: string; stage: string; error: string }>; total: number }>>("/pipeline/error-frames", { timeout: NO_TIMEOUT });
+      const allErrors = errors.data?.error_frames ?? [];
+      const narrationErrors = retryableFailuresForStage(allErrors, "narration");
+      const ttsErrors = retryableFailuresForStage(allErrors, "tts");
+      const selection = await new Promise<RetrySelection | null>((resolve) => {
+        const prompt = {
+          failed: {
+            narration: narrationErrors.map(item => item.scene_id),
+            tts: ttsErrors.map(item => item.scene_id),
+          },
+          resolve,
+        };
+        retryPromptRef.current = prompt;
+        setRetryPrompt(prompt);
+      });
+      if (!selection) return;
+      const { stage, sceneIds: targets } = selection;
+      submitted = true;
+      await submitRetry(project.project_id, targets, stage);
+    } catch (reason) {
+      if (submitted) {
+        void refreshWorkspaceState(true).catch(() => undefined);
+        void fetchErrorFrameCount();
+      }
+      showToast.error(reason instanceof Error ? reason.message : "Thử lại thất bại.");
+    } finally {
+      setJobLaunchPending(false);
+    }
+  }, [ensureBeforeSnapshot, fetchErrorFrameCount, generatorBusy, jobLaunchPending, project?.project_id, refreshWorkspaceState, setJobLaunchPending, submitRetry]);
 
   function setProjectDirtyState(dirty: boolean) {
     setProject((current) => (current ? { ...current, dirty } : current));
@@ -301,40 +364,31 @@ export function EditorWorkspacePage({
   }, []);
 
   async function handleImportFiles(type: "images" | "videos" | "text") {
-    if (importingType !== null) {
-      return;
-    }
+    if (importBusyRef.current || importingType !== null || generatorBusy || jobLaunchPending) return;
+    importBusyRef.current = true;
+    let awaitingImageOptions = false;
     try {
       const desktop = requireDesktopBridge("Nhập file");
       const filters = [];
       if (type === "images") filters.push({ name: "Ảnh", extensions: ["jpg", "jpeg", "png", "webp"] });
       else if (type === "videos") filters.push({ name: "Video", extensions: ["mp4", "mov", "avi", "mkv"] });
       else filters.push({ name: "Văn bản", extensions: ["txt", "srt"] });
-
       const resp = await desktop.browseFiles({ filters, multiple: type !== "text" });
-
       if (resp.ok && resp.paths && resp.paths.length > 0) {
-        if (type === "images" || type === "text") {
-          setImportingType(type);
+        if (type === "images") {
+          setImageImportSelection({ paths: resp.paths, projectId: currentProjectIdRef.current });
+          awaitingImageOptions = true;
+          return;
         }
-        setStatusText(`Đang nhập ${resp.paths.length} file (${type})…`);
-
-        let endpoint = `/projects/current/frames/import-${type}`;
-        let payload: any = { file_paths: resp.paths, append_mode: true };
-
-        // Text API expects a single file_path string
-        if (type === "text") {
-          payload = { file_path: resp.paths[0], append_mode: true };
-        }
-
-        await fetchJson(endpoint, {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
-
+        setJobLaunchPending(true);
+        await ensureBeforeSnapshot("Không thể nhập file khi bản nháp chưa lưu được.");
+        if (type === "text") setImportingType(type);
+        setStatusText(`Đang nhập ${resp.paths.length} file (${type}).`);
+        const endpoint = `/projects/current/frames/import-${type}`;
+        const payload = type === "text" ? { file_path: resp.paths[0], append_mode: true } : { file_paths: resp.paths, append_mode: true };
+        await fetchJson(endpoint, { method: "POST", body: JSON.stringify(payload) });
         setStatusText("Nhập xong.");
-
-        await refreshWorkspaceState();
+        await refreshWorkspaceState(true);
       }
     } catch (err) {
       logger.error("Nhập file thất bại", err, { type });
@@ -342,11 +396,59 @@ export function EditorWorkspacePage({
       setStatusText(message);
       showToast.error(message);
     } finally {
-      setImportingType(null);
+      if (!awaitingImageOptions) {
+        importBusyRef.current = false;
+        setImportingType(null);
+        setJobLaunchPending(false);
+      }
     }
   }
 
+  async function commitImageImport(options: ImageImportOptions) {
+    const selection = imageImportSelection;
+    setImageImportSelection(null);
+    if (!selection || currentProjectIdRef.current !== selection.projectId) { importBusyRef.current = false; return; }
+    setJobLaunchPending(true);
+    setImportingType("images");
+    try {
+      await ensureBeforeSnapshot("Không thể nhập ảnh khi bản nháp chưa lưu được.");
+      if (currentProjectIdRef.current !== selection.projectId) return;
+      setStatusText(`Đang nhập ${selection.paths.length} ảnh.`);
+      const payload = createImageImportPayload(selection.paths, options);
+      const endpoint = "/projects/current/frames/import-images";
+      const response = await fetchJson<ApiResponse<{ requires_duplicate_choice?: boolean; duplicates?: unknown[] }>>(endpoint, {
+        method: "POST", body: JSON.stringify(payload),
+      });
+      if (response.data?.requires_duplicate_choice) {
+        const choice = await new Promise<"skip" | "keep" | null>((resolve) => {
+          const prompt = { count: response.data?.duplicates?.length ?? 0, resolve };
+          duplicatePromptRef.current = prompt;
+          setDuplicatePrompt(prompt);
+        });
+        if (choice === null || currentProjectIdRef.current !== selection.projectId) return;
+        await fetchJson(endpoint, { method: "POST", body: JSON.stringify({ ...payload, duplicates: choice }) });
+      }
+      if (currentProjectIdRef.current !== selection.projectId) return;
+      setStatusText("Nhập xong.");
+      await refreshWorkspaceState(true);
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : "Không thể nhập ảnh.";
+      setStatusText(message);
+      showToast.error(message);
+    } finally {
+      importBusyRef.current = false;
+      setImportingType(null);
+      setJobLaunchPending(false);
+    }
+  }
+
+  useEffect(() => () => {
+    duplicatePromptRef.current?.resolve(null);
+    retryPromptRef.current?.resolve(null);
+  }, []);
+
   async function handleToolAction(toolId: string) {
+    if (generatorBusy || jobLaunchPending || stoppingJob) return;
     console.log("EditorWorkspacePage: Tool clicked:", toolId);
     // Khi mở công cụ khác, tự động thu nhỏ popup render xuống góc để người dùng thao tác thoải mái
     window.dispatchEvent(new CustomEvent("mk-studio:minimize-render-modal"));
@@ -425,7 +527,7 @@ export function EditorWorkspacePage({
     setSelectedFrameIndex(frame.index);
 
     const menuWidth = 220;
-    const menuHeight = 176;
+    const menuHeight = 260;
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
 
@@ -483,6 +585,36 @@ export function EditorWorkspacePage({
     [ttsPlaying],
   );
 
+  const handleRegenerateFrameTts = useCallback(async (sceneId: string) => {
+    if (generatorBusy || jobLaunchPending || regeneratingTtsFrameId !== null) return;
+    const frame = frames.find((item) => item.scene_id === sceneId);
+    if (!frame?.text.trim()) {
+      showToast.error("Khung này chưa có lời kể để tạo giọng.");
+      return;
+    }
+    setRegeneratingTtsFrameId(sceneId);
+    setJobLaunchPending(true);
+    try {
+      await ensureBeforeSnapshot("Không thể tạo giọng khi bản nháp chưa lưu được.");
+      await fetchJson<ApiResponse<{ tts?: unknown }>>("/pipeline/tts-frame", {
+        method: "POST",
+        body: JSON.stringify({ project_id: project?.project_id, scene_id: sceneId }),
+        timeout: NO_TIMEOUT,
+      });
+      await refreshWorkspaceState(true);
+      await fetchErrorFrameCount();
+      showToast.success("Đã tạo lại giọng cho khung.");
+    } catch (reason) {
+      await refreshWorkspaceState(true).catch(() => undefined);
+      await fetchErrorFrameCount();
+      const message = reason instanceof Error ? reason.message : "Không thể tạo lại giọng cho khung.";
+      showToast.error(message);
+    } finally {
+      setRegeneratingTtsFrameId(null);
+      setJobLaunchPending(false);
+    }
+  }, [ensureBeforeSnapshot, fetchErrorFrameCount, frames, generatorBusy, jobLaunchPending, project?.project_id, refreshWorkspaceState, regeneratingTtsFrameId, setJobLaunchPending]);
+
   const isPreviewMode = !project?.has_project;
 
   // Keyboard Shortcuts handler - use refs to avoid re-subscription on state changes
@@ -526,7 +658,7 @@ export function EditorWorkspacePage({
       if (e.ctrlKey || e.metaKey) {
         if (e.key === "s") {
           e.preventDefault();
-          void handleSaveProject();
+          if (importingType === null) void handleSaveProject();
           return;
         }
         if (e.key === "Enter" && e.shiftKey) {
@@ -550,14 +682,14 @@ export function EditorWorkspacePage({
           setSelectedFrameIndex(prev => (framesLengthRef.current > 0 ? Math.min(framesLengthRef.current - 1, prev + 1) : 0));
         } else if (e.key === "Delete") {
           e.preventDefault();
-          if (selectedFrameRef.current) requestDeleteFrame(selectedFrameRef.current.index);
+          if (selectedFrameRef.current && !generatorBusy && !jobLaunchPending && !stoppingJob) requestDeleteFrame(selectedFrameRef.current.index);
         }
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [frameContextMenu, handleRunBatch, handleRunFrame, handleSaveProject, requestDeleteFrame]);
+  }, [frameContextMenu, handleRunBatch, handleRunFrame, handleSaveProject, importingType, requestDeleteFrame]);
 
   useEffect(() => {
     if (!frameContextMenu) return;
@@ -577,19 +709,45 @@ export function EditorWorkspacePage({
     };
   }, [frameContextMenu]);
 
-  const shouldVirtualizeFrameList = frames.length >= VIRTUALIZED_FRAME_THRESHOLD;
+  const useVirtualizedFrameList = shouldVirtualizeFrameList(frames.length);
   const completedFrameIndices = useMemo<ReadonlySet<number>>(() => {
     return new Set(frames.filter((f) => f.text && f.text.length > 0).map((f) => f.index));
   }, [frames]);
 
   return (
     <section className="page page-editor">
+      <ImageImportOptionsModal
+        open={imageImportSelection !== null}
+        selectedCount={imageImportSelection?.paths.length ?? 0}
+        onCancel={() => { setImageImportSelection(null); importBusyRef.current = false; }}
+        onImport={(options) => void commitImageImport(options)}
+      />
+      <DuplicateChoiceModal
+        open={duplicatePrompt !== null}
+        duplicateCount={duplicatePrompt?.count ?? 0}
+        onCancel={() => { duplicatePrompt?.resolve(null); setDuplicatePrompt(null); duplicatePromptRef.current = null; }}
+        onChoose={(choice) => { duplicatePrompt?.resolve(choice); setDuplicatePrompt(null); duplicatePromptRef.current = null; }}
+      />
+      <Modal open={retryPrompt !== null} onClose={() => { retryPrompt?.resolve(null); setRetryPrompt(null); retryPromptRef.current = null; }} panelClassName="image-import-modal" closeOnBackdropClick>
+          <div className="modal-header">Chọn khung làm lại</div>
+          <div className="modal-body">
+            {retryPrompt && <FrameRetryPicker frames={frames} failed={retryPrompt.failed} onConfirm={selection => {
+              retryPrompt.resolve(selection);
+              setRetryPrompt(null);
+              retryPromptRef.current = null;
+            }} />}
+          </div>
+        <div className="modal-footer image-import-modal__duplicate-actions">
+          <Button variant="ghost" onClick={() => { retryPrompt?.resolve(null); setRetryPrompt(null); retryPromptRef.current = null; }}>Hủy</Button>
+        </div>
+      </Modal>
       <EditorRibbon
         statusText={statusText}
         project={project}
         frames={frames}
         saveText={saveText}
         generatorBusy={generatorBusy}
+        activeJobId={activeJobId}
         stoppingJob={stoppingJob}
         jobLaunchPending={jobLaunchPending}
         currentProcessingFrameIndex={currentProcessingFrameIndex}
@@ -602,17 +760,17 @@ export function EditorWorkspacePage({
         isPreviewMode={isPreviewMode}
         tools={tools}
         onOpenProject={() => void handleOpenProject()}
-        openProjectPending={openProjectPending}
-        onSaveProject={() => void handleSaveProject()}
+        openProjectPending={openProjectPending || imageImportSelection !== null || importingType === "images"}
+        onSaveProject={() => { if (importingType === null) void handleSaveProject(); }}
         onImportFiles={(type) => void handleImportFiles(type)}
         importingType={importingType}
         onOpenAISettings={() => void openAISettingsModal()}
         onOpenRenderSettings={() => setShowRenderSettingsModal(true)}
         onToolAction={(toolId) => void handleToolAction(toolId)}
-        onUndo={() => void handleUndo()}
-        onRedo={() => void handleRedo()}
-        onClearAll={() => setClearAllPending(true)}
-        onCloseProject={() => void handleCloseProject()}
+        onUndo={() => { if (!generatorBusy && !jobLaunchPending && !stoppingJob) void handleUndo(); }}
+        onRedo={() => { if (!generatorBusy && !jobLaunchPending && !stoppingJob) void handleRedo(); }}
+        onClearAll={() => { if (!generatorBusy && !jobLaunchPending && !stoppingJob) setClearAllPending(true); }}
+        onCloseProject={() => { if (!generatorBusy && !jobLaunchPending && !stoppingJob) void handleCloseProject(); }}
         onToggleTtsCombined={toggleTtsCombined}
         onRunBatch={() => void handleRunBatch()}
         errorFrameCount={errorFrameCount}
@@ -656,7 +814,7 @@ export function EditorWorkspacePage({
       />
 
       <div
-        className={`editor-grid${shouldVirtualizeFrameList ? " editor-grid--virtualized" : ""}`}
+        className={`editor-grid${useVirtualizedFrameList ? " editor-grid--virtualized" : ""}`}
         ref={editorGridRef}
       >
         {initialLoading && frames.length === 0 ? (
@@ -673,7 +831,7 @@ export function EditorWorkspacePage({
           />
         ) : (
           <>
-            {shouldVirtualizeFrameList ? (
+            {useVirtualizedFrameList ? (
               <EditorFrameListVirtualized
                 frames={frames}
                 selectedFrameIndex={selectedFrameIndex}
@@ -691,10 +849,13 @@ export function EditorWorkspacePage({
                 onSetRenderZoom={handleSetRenderZoom}
                 onClearRenderZoom={handleClearRenderZoom}
                 onToggleTtsFrame={toggleTtsFrame}
-                onDeleteFrame={requestDeleteFrame}
+                onRegenerateTts={handleRegenerateFrameTts}
+                regeneratingTtsFrameId={regeneratingTtsFrameId}
+                onDeleteFrame={(index) => { if (!generatorBusy && !jobLaunchPending && !stoppingJob) requestDeleteFrame(index); }}
                 onFrameTextChange={handleFrameTextChange}
                 draftTexts={draftTextsRef.current}
                 draftTextsVersion={draftTextsVersion}
+                narrationPreviews={narrationPreviews}
                 backendUrl={getBackendUrl()}
                 containerHeight={editorGridHeight || FALLBACK_EDITOR_GRID_HEIGHT}
               />
@@ -716,10 +877,13 @@ export function EditorWorkspacePage({
                 onSetRenderZoom={handleSetRenderZoom}
                 onClearRenderZoom={handleClearRenderZoom}
                 onToggleTtsFrame={toggleTtsFrame}
-                onDeleteFrame={requestDeleteFrame}
+                onRegenerateTts={handleRegenerateFrameTts}
+                regeneratingTtsFrameId={regeneratingTtsFrameId}
+                onDeleteFrame={(index) => { if (!generatorBusy && !jobLaunchPending && !stoppingJob) requestDeleteFrame(index); }}
                 onFrameTextChange={handleFrameTextChange}
                 draftTexts={draftTextsRef.current}
                 draftTextsVersion={draftTextsVersion}
+                narrationPreviews={narrationPreviews}
                 backendUrl={getBackendUrl()}
               />
             )}
@@ -737,18 +901,26 @@ export function EditorWorkspacePage({
             variant="secondary"
             size="sm"
             className="frame-context-menu-item"
-            disabled={!frameContextMenu.canProcess || generatorBusy}
+            disabled={!frameContextMenu.canProcess || generatorBusy || jobLaunchPending || stoppingJob}
             onClick={() => void handleProcessSingleFrame(frameContextMenu.frameIndex)}
           >
             Chạy khung này
           </Button>
+          {([-1, 1] as const).map(direction => (
+            <Button key={direction} variant="secondary" size="sm" className="frame-context-menu-item"
+              disabled={generatorBusy || jobLaunchPending || stoppingJob || importingType !== null || !frames[frameContextMenu.frameIndex + direction]?.scene_id}
+              onClick={() => void handleMoveFrame(frameContextMenu.frameIndex, direction)}>
+              {direction === -1 ? "Di chuyển lên" : "Di chuyển xuống"}
+            </Button>
+          ))}
           <Button
             variant="secondary"
             size="sm"
             className="frame-context-menu-item"
+            disabled={generatorBusy || jobLaunchPending || stoppingJob}
             onClick={() => {
               closeFrameContextMenu();
-              void handleInsertFrame(frameContextMenu.frameIndex);
+              if (!generatorBusy && !jobLaunchPending && !stoppingJob) void handleInsertFrame(frameContextMenu.frameIndex);
             }}
           >
             Chèn phía trên
@@ -757,9 +929,10 @@ export function EditorWorkspacePage({
             variant="secondary"
             size="sm"
             className="frame-context-menu-item"
+            disabled={generatorBusy || jobLaunchPending || stoppingJob}
             onClick={() => {
               closeFrameContextMenu();
-              void handleInsertFrame(frameContextMenu.frameIndex + 1);
+              if (!generatorBusy && !jobLaunchPending && !stoppingJob) void handleInsertFrame(frameContextMenu.frameIndex + 1);
             }}
           >
             Chèn phía dưới
@@ -768,10 +941,10 @@ export function EditorWorkspacePage({
             variant="secondary"
             size="sm"
             className="frame-context-menu-item"
-            disabled={!frameContextMenu.canDelete}
+            disabled={!frameContextMenu.canDelete || generatorBusy || jobLaunchPending || stoppingJob}
             onClick={() => {
               closeFrameContextMenu();
-              requestDeleteFrame(frameContextMenu.frameIndex);
+              if (!generatorBusy && !jobLaunchPending && !stoppingJob) requestDeleteFrame(frameContextMenu.frameIndex);
             }}
           >
             Xóa dòng
@@ -786,6 +959,7 @@ export function EditorWorkspacePage({
         setShowRenderSettingsModal={setShowRenderSettingsModal}
         frames={frames}
         renderVideoJob={renderVideoJob}
+        renderMode={renderMode}
         setRenderVideoJob={setRenderVideoJob}
         renderVideoJobIdRef={renderVideoJobIdRef}
         showAISettingsModal={showAISettingsModal}
@@ -804,10 +978,10 @@ export function EditorWorkspacePage({
         handlePatchAISettings={handlePatchAISettings}
         frameDeletePending={frameDeletePending}
         setFrameDeletePending={setFrameDeletePending}
-        confirmDeleteFrame={confirmDeleteFrame}
+        confirmDeleteFrame={async () => { if (!generatorBusy && !jobLaunchPending && !stoppingJob) await confirmDeleteFrame(); }}
         clearAllPending={clearAllPending}
         setClearAllPending={setClearAllPending}
-        confirmClearAllFrames={confirmClearAllFrames}
+        confirmClearAllFrames={async () => { if (!generatorBusy && !jobLaunchPending && !stoppingJob) await confirmClearAllFrames(); }}
         closeProjectDiscardPending={closeProjectDiscardPending}
         setCloseProjectDiscardPending={setCloseProjectDiscardPending}
         handleDiscardCloseProject={handleDiscardCloseProject}

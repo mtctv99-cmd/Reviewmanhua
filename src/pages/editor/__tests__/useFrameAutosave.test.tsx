@@ -91,6 +91,18 @@ describe("useFrameAutosave — flush trước Save/Close", () => {
     expect(result.current.draftTextsRef.current.size).toBe(0);
   });
 
+  it("keeps failed text draft intact when a job cannot flush", async () => {
+    vi.mocked(fetchJson).mockRejectedValue(new Error("offline"));
+    const { result } = makeHook();
+    act(() => result.current.handleFrameTextChange(0, 1, "keep this narration"));
+
+    await act(async () => {
+      await expect(result.current.ensureAutosavesSettled("cannot run")).rejects.toThrow("cannot run");
+    });
+
+    expect(result.current.draftTextsRef.current.get(0)).toBe("keep this narration");
+  });
+
   it("discardPendingAutosaves hủy timer + draft nên không PATCH hồi sinh text", async () => {
     const { result } = makeHook();
 

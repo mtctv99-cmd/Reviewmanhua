@@ -9,7 +9,7 @@ use std::collections::BinaryHeap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,8 +126,8 @@ impl WatermarkService {
         let mut results: Vec<(PathBuf, Vec<[u32; 4]>)> = Vec::with_capacity(ocr_results.len());
         for image_result in ocr_results {
             let path = PathBuf::from(image_result.path);
-            let image =
-                image::open(&path).map_err(|e| format!("Không mở được ảnh OCR {:?}: {e}", path))?;
+            let image = crate::image_workflow::open_image_robust(&path)
+                .map_err(|e| format!("Không mở được ảnh OCR {:?}: {e}", path))?;
             let lines = Self::group_ocr_lines(image_result.words);
             let boxes = Self::select_ad_boxes(&image, lines, &[], &[]);
             results.push((path, boxes));
@@ -164,7 +164,7 @@ impl WatermarkService {
         let mut results = Vec::with_capacity(ocr_results.len());
         for image_result in ocr_results {
             let path = PathBuf::from(image_result.path);
-            let image = image::open(&path)
+            let image = crate::image_workflow::open_image_robust(&path)
                 .map_err(|e| anyhow::anyhow!("Không mở được ảnh OCR {:?}: {e}", path))?;
             let lines = Self::group_ocr_lines(image_result.words);
             let boxes = Self::select_ad_boxes(&image, lines, &[], &[]);
@@ -889,6 +889,27 @@ impl WatermarkService {
                     && !candidates[j].is_protected_story_text
                     && adjacent(&candidates[i], &candidates[j])
                 {
+                    // Chặn BFS hút nhầm lời thoại nằm trong bóng thoại ngay sát dưới/trên banner
+                    let is_neighbor_speech_bubble = !candidates[j].is_ad
+                        && !candidates[j].is_strong
+                        && !candidates[j].bare_banner
+                        && Self::looks_like_speech_bubble(
+                            image,
+                            candidates[j].raw_x0,
+                            candidates[j].raw_y0,
+                            candidates[j].raw_x1,
+                            candidates[j].raw_y1,
+                        )
+                        && !Self::has_red_ad_text(
+                            image,
+                            candidates[j].raw_x0,
+                            candidates[j].raw_y0,
+                            candidates[j].raw_x1,
+                            candidates[j].raw_y1,
+                        );
+                    if is_neighbor_speech_bubble {
+                        continue;
+                    }
                     in_ad_block[j] = true;
                     queue.push(j);
                 }
@@ -2183,8 +2204,8 @@ impl WatermarkService {
         if marks.is_empty() {
             return Ok(FrameCleanOutcome::default());
         }
-        let image =
-            image::open(path).map_err(|e| format!("Không mở được frame {:?}: {e}", path))?;
+        let image = crate::image_workflow::open_image_robust(path)
+            .map_err(|e| format!("Không mở được frame {:?}: {e}", path))?;
         let (width, height) = image.dimensions();
         let mut ocr = Self::ocr_words_for_files(&[path.to_path_buf()])
             .map_err(|e| format!("Không chạy được OCR offline: {e}"))?;
@@ -2257,8 +2278,8 @@ impl WatermarkService {
         if regions.is_empty() {
             return Ok(0);
         }
-        let image =
-            image::open(path).map_err(|e| format!("Không mở được frame {:?}: {e}", path))?;
+        let image = crate::image_workflow::open_image_robust(path)
+            .map_err(|e| format!("Không mở được frame {:?}: {e}", path))?;
         let (width, height) = image.dimensions();
         let mut ocr = Self::ocr_words_for_files(&[path.to_path_buf()])
             .map_err(|e| format!("Không chạy được OCR offline: {e}"))?;
@@ -2369,45 +2390,116 @@ impl WatermarkService {
         .unwrap_or(0)
     }
 
-    /// AI xác nhận box heuristic: mỗi lần gửi tối đa 8 dải cắt (text + cảnh quanh nó).
+    /// AI xác nhận box heuristic: mỗi lần gửi tối đa 8 ô cắt (text + cảnh quanh nó) ghép lưới.
+    /// Chạy song song tối đa 6 ảnh cùng lúc và dừng sớm nếu có `cancel_flag`.
     /// Chỉ giữ box model kết luận "credit"; "story"/"unknown" bị bỏ.
     /// Lỗi AI (mạng, JSON) → giữ nguyên box của lần chọn heuristic.
     async fn ai_filter_boxes(
         cfg: &AiVerifyConfig,
         per_file: Vec<(PathBuf, Vec<AdBoxes>)>,
+        cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Vec<(PathBuf, Vec<AdBoxes>)> {
         const BATCH: usize = 8;
-        let client = reqwest::Client::new();
-        let mut out = Vec::with_capacity(per_file.len());
-        for (path, boxes) in per_file {
-            if boxes.is_empty() {
-                out.push((path, boxes));
+        const AI_CONCURRENCY: usize = 6;
+        let total = per_file.len();
+        let mut slots: Vec<Option<(PathBuf, Vec<AdBoxes>)>> = vec![None; total];
+        let client = Arc::new(reqwest::Client::new());
+        let sem = Arc::new(tokio::sync::Semaphore::new(AI_CONCURRENCY));
+        let mut join_set = tokio::task::JoinSet::new();
+
+        for (idx, (path, boxes)) in per_file.into_iter().enumerate() {
+            if cancel_flag
+                .as_ref()
+                .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+                || boxes.is_empty()
+            {
+                slots[idx] = Some((path, boxes));
                 continue;
             }
-            let image = match image::open(&path) {
-                Ok(image) => image,
-                Err(_) => {
-                    out.push((path, boxes));
-                    continue;
+            let client = Arc::clone(&client);
+            let sem = Arc::clone(&sem);
+            let cfg = cfg.clone();
+            let task_cancel = cancel_flag.clone();
+            join_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return (idx, (path, boxes));
+                };
+                if task_cancel
+                    .as_ref()
+                    .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+                {
+                    return (idx, (path, boxes));
                 }
-            };
-            let mut kept = Vec::new();
-            for chunk in boxes.chunks(BATCH) {
-                let preview: Vec<[u32; 4]> = chunk.iter().map(|b| b.box_2d).collect();
-                match Self::ai_judge_boxes(&client, cfg, &image, &preview).await {
-                    Ok(flags) if flags.len() == chunk.len() => {
-                        for (item, is_credit) in chunk.iter().zip(flags) {
-                            if is_credit {
-                                kept.push(item.clone());
+                let open_path = path.clone();
+                let image_res = tokio::task::spawn_blocking(move || {
+                    crate::image_workflow::open_image_robust(&open_path)
+                })
+                .await;
+                let image = match image_res {
+                    Ok(Ok(img)) => img,
+                    _ => return (idx, (path, boxes)),
+                };
+                let mut kept = Vec::new();
+                let mut cancelled = false;
+                for chunk in boxes.chunks(BATCH) {
+                    if task_cancel
+                        .as_ref()
+                        .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+                    {
+                        cancelled = true;
+                        break;
+                    }
+                    let preview: Vec<[u32; 4]> = chunk.iter().map(|b| b.box_2d).collect();
+                    match Self::ai_judge_boxes(&client, &cfg, &image, &preview).await {
+                        Ok(flags) if flags.len() == chunk.len() => {
+                            for (item, is_credit) in chunk.iter().zip(flags) {
+                                if is_credit {
+                                    kept.push(item.clone());
+                                }
                             }
                         }
+                        _ => kept.extend_from_slice(chunk),
                     }
-                    _ => kept.extend_from_slice(chunk),
                 }
-            }
-            out.push((path, kept));
+                if cancelled {
+                    return (idx, (path, boxes));
+                }
+                (idx, (path, kept))
+            });
         }
-        out
+
+        while let Some(res) = join_set.join_next().await {
+            if let Ok((idx, item)) = res {
+                slots[idx] = Some(item);
+            }
+        }
+        slots.into_iter().flatten().collect()
+    }
+
+    /// Ghép các ô crop thành lưới 2 cột (hàng trên xuống, trái sang phải) để gửi 1 ảnh.
+    fn compose_judge_grid(strips: &[DynamicImage], cell_w: u32, gap: u32) -> image::RgbImage {
+        let cols = if strips.len() <= 1 { 1 } else { 2 };
+        let rows = strips.len().div_ceil(cols);
+        let cell_h = strips.iter().map(|s| s.height()).max().unwrap_or(1).max(1);
+        let canvas_w = cols as u32 * cell_w + gap * (cols as u32 - 1);
+        let canvas_h = rows as u32 * cell_h + gap * (rows as u32 - 1);
+        let mut canvas = image::RgbImage::from_pixel(
+            canvas_w.max(1),
+            canvas_h.max(1),
+            image::Rgb([225, 225, 225]),
+        );
+        for (index, strip) in strips.iter().enumerate() {
+            let row = index / cols;
+            let col = index % cols;
+            let cell_x = col as u32 * (cell_w + gap);
+            let cell_y = row as u32 * (cell_h + gap);
+            let cell = image::RgbImage::from_pixel(cell_w, cell_h, image::Rgb([255, 255, 255]));
+            image::imageops::overlay(&mut canvas, &cell, cell_x as i64, cell_y as i64);
+            let x = cell_x + (cell_w - strip.width()) / 2;
+            let y = cell_y + (cell_h - strip.height()) / 2;
+            image::imageops::overlay(&mut canvas, &strip.to_rgb8(), x as i64, y as i64);
+        }
+        canvas
     }
 
     async fn ai_judge_boxes(
@@ -2421,7 +2513,7 @@ impl WatermarkService {
         use image::imageops::FilterType;
 
         let (w, h) = image.dimensions();
-        let strip_w = 520u32;
+        let cell_w = 520u32;
         let pad = 6u32;
         let mut strips: Vec<DynamicImage> = Vec::with_capacity(boxes.len());
         for b in boxes {
@@ -2435,36 +2527,33 @@ impl WatermarkService {
                 return Err(anyhow!("box rỗng"));
             }
             let crop = image.crop_imm(cx0, cy0, cx1 - cx0, cy1 - cy0);
-            let scale = (strip_w as f32 / crop.width().max(1) as f32)
+            let scale = (cell_w as f32 / crop.width().max(1) as f32)
                 .min(320.0 / crop.height().max(1) as f32)
                 .min(2.0);
             let nw = ((crop.width() as f32 * scale).round() as u32).max(1);
             let nh = ((crop.height() as f32 * scale).round() as u32).max(1);
             strips.push(crop.resize_exact(nw, nh, FilterType::Triangle));
         }
-        let gap = 10u32;
-        let total_h: u32 = strips.iter().map(|s| s.height()).sum::<u32>()
-            + gap * (strips.len().saturating_sub(1) as u32);
-        let mut canvas =
-            image::RgbImage::from_pixel(strip_w, total_h.max(1), image::Rgb([255, 255, 255]));
-        let mut y = 0i64;
-        for strip in &strips {
-            let x = ((strip_w - strip.width()) / 2) as i64;
-            image::imageops::overlay(&mut canvas, &strip.to_rgb8(), x, y);
-            y += strip.height() as i64 + gap as i64;
+        if strips.is_empty() {
+            return Ok(Vec::new());
         }
+        // Ghép lưới 2 cột để mỗi ô giữ độ phân giải tốt hơn so với xếp dọc 1 cột dài.
+        let cols = if strips.len() <= 1 { 1 } else { 2 };
+        let canvas = Self::compose_judge_grid(&strips, cell_w, 12);
         let mut buf = Vec::new();
         JpegEncoder::new_with_quality(&mut buf, 88)
             .encode_image(&DynamicImage::ImageRgb8(canvas))?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
         let prompt = format!(
-            "Ảnh gồm {} dải cắt xếp dọc từ trên xuống, mỗi dải là một vùng chữ lấy từ trang truyện tranh. \
-             Phân loại từng dải theo thứ tự: \"credit\" nếu là credit/quảng cáo của nhóm dịch, website, kênh YouTube, \
+            "Ảnh là lưới {cols} cột gồm {count} ô cắt từ trang truyện tranh, ngăn cách bởi viền xám. \
+             Mỗi ô là một vùng chữ (kèm cảnh quanh nó). Đọc các ô theo thứ tự hàng trên xuống, \
+             trong mỗi hàng từ trái sang phải; hàng cuối có thể thiếu ô. \
+             Phân loại từng ô theo thứ tự đó: \"credit\" nếu là credit/quảng cáo của nhóm dịch, website, kênh YouTube, \
              mời theo dõi, cảnh báo reup/ăn cắp, hoặc logo thương hiệu; \"story\" nếu là lời thoại nhân vật, lời kể, \
              text hệ thống/nhiệm vụ/thông báo bên trong cốt truyện. \
-             Chỉ trả JSON đúng định dạng: {{\"verdicts\":[...]}} với đúng {} phần tử, mỗi phần tử là \"credit\" hoặc \"story\", không giải thích.",
-            strips.len(),
-            strips.len()
+             Chỉ trả JSON đúng định dạng: {{\"verdicts\":[...]}} với đúng {count} phần tử, mỗi phần tử là \"credit\" hoặc \"story\", không giải thích.",
+            cols = cols,
+            count = strips.len(),
         );
         let messages = vec![crate::narration_v2::ai_call::ChatMessage::user_multimodal(
             prompt,
@@ -2676,39 +2765,149 @@ impl WatermarkService {
         union > 0 && intersection * 100 >= union * 65
     }
 
+    /// Kiểm tra nhanh ảnh có hoàn toàn đơn sắc (trắng/đen trơn) để bỏ qua AI fallback vô ích.
+    fn is_flat_monochrome_image(image: &DynamicImage) -> bool {
+        let (w, h) = image.dimensions();
+        if w == 0 || h == 0 {
+            return true;
+        }
+        let rgb = image.to_rgb8();
+        let step_x = (w / 12).max(1);
+        let step_y = (h / 16).max(1);
+        let mut min_l = 255u8;
+        let mut max_l = 0u8;
+        let mut y = 0;
+        while y < h {
+            let mut x = 0;
+            while x < w {
+                let p = rgb.get_pixel(x, y);
+                let luma = ((p[0] as u16 * 30 + p[1] as u16 * 59 + p[2] as u16 * 11) / 100) as u8;
+                min_l = min_l.min(luma);
+                max_l = max_l.max(luma);
+                if max_l.saturating_sub(min_l) >= 24 {
+                    return false;
+                }
+                x += step_x;
+            }
+            y += step_y;
+        }
+        true
+    }
+
     async fn ai_enhance_boxes(
         cfg: &AiVerifyConfig,
         per_file: Vec<(PathBuf, Vec<AdBoxes>)>,
         ocr_words_by_path: &std::collections::HashMap<String, Vec<OcrWord>>,
+        cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Vec<(PathBuf, Vec<AdBoxes>)> {
-        let mut out = Self::ai_filter_boxes(cfg, per_file).await;
-        let client = reqwest::Client::new();
-        for (path, boxes) in &mut out {
-            let Some(words) = ocr_words_by_path.get(&path.to_string_lossy().into_owned()) else {
-                continue;
-            };
-            let Ok(image) = image::open(&*path) else {
-                continue;
-            };
-            if !Self::ocr_needs_vision_fallback(words, image.width(), image.height()) {
-                continue;
+        const AI_CONCURRENCY: usize = 6;
+        let mut out = Self::ai_filter_boxes(cfg, per_file, cancel_flag.clone()).await;
+        if cancel_flag
+            .as_ref()
+            .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+        {
+            return out;
+        }
+
+        let client = Arc::new(reqwest::Client::new());
+        let sem = Arc::new(tokio::sync::Semaphore::new(AI_CONCURRENCY));
+        let mut join_set = tokio::task::JoinSet::new();
+
+        for (idx, (path, boxes)) in out.iter().enumerate() {
+            if cancel_flag
+                .as_ref()
+                .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+            {
+                break;
             }
-            match Self::ai_detect_page_boxes(&client, cfg, &image, words).await {
-                Ok(detected) => {
-                    for item in detected {
-                        let duplicate = boxes
-                            .iter()
-                            .any(|old| Self::ai_box_is_duplicate(old.box_2d, item.box_2d));
-                        if !duplicate {
-                            boxes.push(item);
+            let Some(words) = ocr_words_by_path
+                .get(&path.to_string_lossy().into_owned())
+                .cloned()
+            else {
+                continue;
+            };
+            let path_clone = path.clone();
+            let existing_boxes = boxes.clone();
+            let client = Arc::clone(&client);
+            let sem = Arc::clone(&sem);
+            let cfg = cfg.clone();
+            let task_cancel = cancel_flag.clone();
+
+            join_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return (idx, Vec::new());
+                };
+                if task_cancel
+                    .as_ref()
+                    .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+                {
+                    return (idx, Vec::new());
+                }
+                let open_path = path_clone.clone();
+                let prep = tokio::task::spawn_blocking(move || {
+                    let image = crate::image_workflow::open_image_robust(&open_path).ok()?;
+                    if !Self::ocr_needs_vision_fallback(&words, image.width(), image.height()) {
+                        return None;
+                    }
+                    if words.is_empty() && Self::is_flat_monochrome_image(&image) {
+                        return None;
+                    }
+                    Some((image, words))
+                })
+                .await
+                .ok()
+                .flatten();
+
+                let Some((image, words)) = prep else {
+                    return (idx, Vec::new());
+                };
+                if task_cancel
+                    .as_ref()
+                    .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+                {
+                    return (idx, Vec::new());
+                }
+                match Self::ai_detect_page_boxes(&client, &cfg, &image, &words).await {
+                    Ok(detected) => {
+                        if task_cancel
+                            .as_ref()
+                            .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+                        {
+                            return (idx, Vec::new());
                         }
+                        let extra: Vec<AdBoxes> = detected
+                            .into_iter()
+                            .filter(|item| {
+                                !existing_boxes
+                                    .iter()
+                                    .any(|old| Self::ai_box_is_duplicate(old.box_2d, item.box_2d))
+                            })
+                            .collect();
+                        (idx, extra)
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "[Watermark] AI fallback không quét được ảnh {:?}: {}",
+                            path_clone,
+                            error
+                        );
+                        (idx, Vec::new())
                     }
                 }
-                Err(error) => log::warn!(
-                    "[Watermark] AI fallback không quét được ảnh {:?}: {}",
-                    path,
-                    error
-                ),
+            });
+        }
+
+        while let Some(res) = join_set.join_next().await {
+            if let Ok((idx, extra)) = res {
+                for item in extra {
+                    let duplicate = out[idx]
+                        .1
+                        .iter()
+                        .any(|old| Self::ai_box_is_duplicate(old.box_2d, item.box_2d));
+                    if !duplicate {
+                        out[idx].1.push(item);
+                    }
+                }
             }
         }
         out
@@ -2721,7 +2920,18 @@ impl WatermarkService {
         event_hub: Option<&EventHub>,
         ai: Option<&AiVerifyConfig>,
     ) -> Result<Vec<(PathBuf, Vec<AdBoxes>)>> {
-        self.compute_ad_boxes(files, event_hub, ai).await
+        self.compute_ad_boxes(files, event_hub, ai, None).await
+    }
+
+    /// Giống `detect_ad_boxes` nhưng hỗ trợ cờ hủy `cancel_flag` để dừng sớm giữa chừng.
+    pub async fn detect_ad_boxes_with_cancel(
+        &self,
+        files: &[DownloadCropFile],
+        event_hub: Option<&EventHub>,
+        ai: Option<&AiVerifyConfig>,
+        cancel_flag: Option<Arc<AtomicBool>>,
+    ) -> Result<Vec<(PathBuf, Vec<AdBoxes>)>> {
+        self.compute_ad_boxes(files, event_hub, ai, cancel_flag).await
     }
 
     /// Inpaint các box đã chọn lên file gốc — gọi lúc lưu/xuất.
@@ -2817,7 +3027,7 @@ impl WatermarkService {
         event_hub: Option<&EventHub>,
         ai: Option<&AiVerifyConfig>,
     ) -> Result<usize> {
-        let results = self.compute_ad_boxes(files, event_hub, ai).await?;
+        let results = self.compute_ad_boxes(files, event_hub, ai, None).await?;
         // Inpaint bằng mask từng từ để không xoá tranh giữa các chữ.
         let flat: Vec<(PathBuf, Vec<[u32; 4]>)> = results
             .iter()
@@ -2841,7 +3051,14 @@ impl WatermarkService {
         files: &[DownloadCropFile],
         event_hub: Option<&EventHub>,
         ai: Option<&AiVerifyConfig>,
+        cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<Vec<(PathBuf, Vec<AdBoxes>)>> {
+        if cancel_flag
+            .as_ref()
+            .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+        {
+            anyhow::bail!("Đã hủy bởi người dùng");
+        }
         if files.is_empty() {
             return Ok(Vec::new());
         }
@@ -2883,6 +3100,12 @@ impl WatermarkService {
         let mut all_ocr: Vec<OcrImageResult> = Vec::with_capacity(total);
         // Chạy tuần tự 1 chunk mỗi lần với worker ưu tiên thấp để không nghẽn CPU
         for group in chunks.chunks(2) {
+            if cancel_flag
+                .as_ref()
+                .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+            {
+                anyhow::bail!("Đã hủy bởi người dùng");
+            }
             let handles: Vec<_> = group
                 .iter()
                 .map(|chunk| {
@@ -2907,6 +3130,12 @@ impl WatermarkService {
                 emit_progress(event_hub, done, true);
             }
         }
+        if cancel_flag
+            .as_ref()
+            .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+        {
+            anyhow::bail!("Đã hủy bởi người dùng");
+        }
         if !ocr_failures.is_empty() {
             return Err(anyhow!(
                 "Quét OCR chưa hoàn tất: {} ảnh lỗi, ví dụ: {}. Không ghi cache; thử lại.",
@@ -2915,67 +3144,13 @@ impl WatermarkService {
             ));
         }
 
-        // ---- Xây chrome text: dòng lặp lại trên nhiều trang = banner site chèn sẵn ----
-        let (per_file_line_texts, per_file_line_rects): (
-            Vec<Vec<(String, f32)>>,
-            Vec<Vec<(ChromeRect, String)>>,
-        ) = all_ocr
-            .iter()
-            .filter_map(|result| {
-                let path = PathBuf::from(&result.path);
-                // Chỉ đọc header để lấy kích thước, rẻ hơn mở toàn ảnh
-                let (width, height) = image::image_dimensions(&path).ok()?;
-                let (width, height) = (width as f32, height as f32);
-                let lines = Self::group_ocr_lines(result.words.clone());
-                let mut texts = Vec::with_capacity(lines.len());
-                let mut rects = Vec::with_capacity(lines.len());
-                for line in lines {
-                    let text = line
-                        .iter()
-                        .map(|w| w.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let x0 = line
-                        .iter()
-                        .flat_map(|w| w.polygon.iter().map(|p| p[0]))
-                        .fold(f64::INFINITY, f64::min) as f32;
-                    let y0 = line
-                        .iter()
-                        .flat_map(|w| w.polygon.iter().map(|p| p[1]))
-                        .fold(f64::INFINITY, f64::min) as f32;
-                    let x1 = line
-                        .iter()
-                        .flat_map(|w| w.polygon.iter().map(|p| p[0]))
-                        .fold(f64::NEG_INFINITY, f64::max) as f32;
-                    let y1 = line
-                        .iter()
-                        .flat_map(|w| w.polygon.iter().map(|p| p[1]))
-                        .fold(f64::NEG_INFINITY, f64::max) as f32;
-                    texts.push((
-                        text.clone(),
-                        (y0 / height * 1000.0 + y1 / height * 1000.0) * 0.5,
-                    ));
-                    rects.push((
-                        ChromeRect {
-                            x0: x0 / width * 1000.0,
-                            y0: y0 / height * 1000.0,
-                            x1: x1 / width * 1000.0,
-                            y1: y1 / height * 1000.0,
-                        },
-                        text,
-                    ));
-                }
-                Some((texts, rects))
-            })
-            .unzip();
-        let chrome_texts = Arc::new(Self::build_chrome_texts(&per_file_line_texts));
-        let chrome_rects = Arc::new(Self::build_chrome_rects(&per_file_line_rects));
+        // Chrome text/rect detection đang tạm tắt (build_chrome_rects trả rỗng để tránh xóa nhầm trang-strip),
+        // nên bỏ qua bước đọc dimensions + tính bigram lặp lại ở đây để tiết kiệm I/O và CPU.
+        let chrome_texts: Arc<Vec<(String, std::collections::HashSet<String>)>> =
+            Arc::new(Vec::new());
+        let chrome_rects: Arc<Vec<(ChromeRect, std::collections::HashSet<String>, String)>> =
+            Arc::new(Vec::new());
         let footer_logo_seeds = Arc::new(Self::build_footer_logo_seeds(&all_ocr));
-        println!(
-            "[MK STUDIO WATERMARK] 🔁 Chrome texts: {} | Chrome rects: {}",
-            chrome_texts.len(),
-            chrome_rects.len()
-        );
 
         // ---- PHA 2: chọn box theo keyword + chrome (+ AI xác nhận) ----
         let all_ocr = Arc::new(all_ocr);
@@ -2985,6 +3160,12 @@ impl WatermarkService {
         let mut failures: Vec<String> = Vec::new();
         // Chạy tuần tự 1 chunk mỗi lần với worker ưu tiên thấp để không nghẽn CPU
         for group in chunks.chunks(2) {
+            if cancel_flag
+                .as_ref()
+                .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+            {
+                anyhow::bail!("Đã hủy bởi người dùng");
+            }
             let handles: Vec<_> = group
                 .iter()
                 .map(|chunk| {
@@ -2997,7 +3178,14 @@ impl WatermarkService {
                     let all_ocr = Arc::clone(&all_ocr);
                     let collected = Arc::clone(&collected);
                     let ai_cfg = ai.cloned();
+                    let chunk_cancel = cancel_flag.clone();
                     tokio::spawn(async move {
+                        if chunk_cancel
+                            .as_ref()
+                            .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+                        {
+                            anyhow::bail!("Đã hủy bởi người dùng");
+                        }
                         let chunk_paths: std::collections::HashSet<String> = chunk
                             .iter()
                             .map(|path| path.to_string_lossy().into_owned())
@@ -3008,6 +3196,7 @@ impl WatermarkService {
                                 .filter(|result| chunk_paths.contains(&result.path))
                                 .map(|result| (result.path.clone(), result.words.clone()))
                                 .collect();
+                        let block_cancel = chunk_cancel.clone();
                         let computed = tokio::task::spawn_blocking(move || {
                             let chunk_set: std::collections::HashSet<String> = chunk
                                 .iter()
@@ -3018,8 +3207,14 @@ impl WatermarkService {
                             for image_result in
                                 all_ocr.iter().filter(|r| chunk_set.contains(&r.path))
                             {
+                                if block_cancel
+                                    .as_ref()
+                                    .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+                                {
+                                    return Err(anyhow!("Đã hủy bởi người dùng"));
+                                }
                                 let path = PathBuf::from(&image_result.path);
-                                let image = image::open(&path).map_err(|e| {
+                                let image = crate::image_workflow::open_image_robust(&path).map_err(|e| {
                                     anyhow!("Không mở được ảnh OCR {:?}: {e}", path)
                                 })?;
                                 let lines = Self::group_ocr_lines(image_result.words.clone());
@@ -3075,12 +3270,30 @@ impl WatermarkService {
                         })
                         .await
                         .map_err(|e| anyhow!("Task chọn box kết thúc bất thường: {e}"))??;
+                        if chunk_cancel
+                            .as_ref()
+                            .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+                        {
+                            anyhow::bail!("Đã hủy bởi người dùng");
+                        }
                         let results = match ai_cfg.as_ref() {
                             Some(cfg) => {
-                                Self::ai_enhance_boxes(cfg, computed, &ocr_words_by_path).await
+                                Self::ai_enhance_boxes(
+                                    cfg,
+                                    computed,
+                                    &ocr_words_by_path,
+                                    chunk_cancel.clone(),
+                                )
+                                .await
                             }
                             None => computed,
                         };
+                        if chunk_cancel
+                            .as_ref()
+                            .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+                        {
+                            anyhow::bail!("Đã hủy bởi người dùng");
+                        }
                         collected.lock().unwrap().extend(results);
                         counter.fetch_add(chunk_len, AtomicOrdering::SeqCst);
                         Ok::<(), anyhow::Error>(())
@@ -3096,6 +3309,12 @@ impl WatermarkService {
                 }
                 emit_progress(event_hub, clean_counter.load(AtomicOrdering::SeqCst), false);
             }
+        }
+        if cancel_flag
+            .as_ref()
+            .is_some_and(|f| f.load(AtomicOrdering::Relaxed))
+        {
+            anyhow::bail!("Đã hủy bởi người dùng");
         }
         if !failures.is_empty() {
             return Err(anyhow!(
@@ -3183,7 +3402,7 @@ impl WatermarkService {
             if candidate_rects.is_empty() {
                 continue;
             }
-            let Ok(image) = image::open(&path) else {
+            let Ok(image) = crate::image_workflow::open_image_robust(&path) else {
                 continue;
             };
             for rect in candidate_rects {
@@ -3474,7 +3693,10 @@ impl WatermarkService {
             let completed_counter = Arc::clone(&completed_counter);
             async move {
                 let paths: Vec<PathBuf> = chunk.iter().map(|(_, p)| p.clone()).collect();
-                let _ = tokio::task::spawn_blocking(move || Self::clean_file_batch(&paths)).await;
+                let outcome = tokio::task::spawn_blocking(move || Self::clean_file_batch(&paths))
+                    .await
+                    .map_err(|error| format!("Task làm sạch watermark kết thúc bất thường: {error}"))
+                    .and_then(|result| result);
 
                 let done = completed_counter.fetch_add(chunk.len(), AtomicOrdering::SeqCst) + chunk.len();
                 if let Some(hub) = event_hub {
@@ -3488,10 +3710,24 @@ impl WatermarkService {
                         }),
                     );
                 }
+                outcome
             }
         }));
 
-        stream.buffer_unordered(3).collect::<Vec<()>>().await;
+        let failures: Vec<String> = stream
+            .buffer_unordered(3)
+            .collect::<Vec<Result<usize, String>>>()
+            .await
+            .into_iter()
+            .filter_map(|result| result.err())
+            .collect();
+        if !failures.is_empty() {
+            anyhow::bail!(
+                "Làm sạch watermark thất bại trên {} lô: {}",
+                failures.len(),
+                failures.join("; ")
+            );
+        }
         Ok(())
     }
 
@@ -3508,7 +3744,10 @@ impl WatermarkService {
         }
 
         let paths: Vec<PathBuf> = batch.iter().map(|(_, p)| p.clone()).collect();
-        let _ = tokio::task::spawn_blocking(move || Self::clean_file_batch(&paths)).await;
+        let outcome = tokio::task::spawn_blocking(move || Self::clean_file_batch(&paths))
+            .await
+            .map_err(|error| format!("Task làm sạch watermark kết thúc bất thường: {error}"))
+            .and_then(|result| result);
 
         let done = completed_counter.fetch_add(batch.len(), AtomicOrdering::SeqCst) + batch.len();
         if let Some(hub) = event_hub {
@@ -3522,6 +3761,7 @@ impl WatermarkService {
             );
         }
 
+        outcome.map_err(|error| anyhow!("Làm sạch watermark thất bại: {error}"))?;
         Ok(())
     }
 
@@ -3544,7 +3784,7 @@ impl WatermarkService {
             return Ok(());
         }
 
-        let mut img = image::open(image_path)?;
+        let mut img = crate::image_workflow::open_image_robust(image_path)?;
         let (width, height) = img.dimensions();
 
         for b in boxes {
@@ -4915,14 +5155,62 @@ mod safety_tests {
             masks: Vec::new(),
             polygon: Vec::new(),
         }];
-        let out =
-            WatermarkService::ai_filter_boxes(&cfg, vec![(temp.clone(), boxes.clone())]).await;
+        let out = WatermarkService::ai_filter_boxes(
+            &cfg,
+            vec![(temp.clone(), boxes.clone())],
+            None,
+        )
+        .await;
         assert_eq!(
             out[0].1.iter().map(|b| b.box_2d).collect::<Vec<_>>(),
             vec![[0u32, 0u32, 100u32, 100u32]],
             "AI lỗi thì phải giữ box heuristic"
         );
         let _ = std::fs::remove_file(temp);
+    }
+
+    #[test]
+    fn judge_grid_lays_out_two_columns_row_major() {
+        use image::Rgb;
+        let strip = |color: [u8; 3]| {
+            DynamicImage::ImageRgb8(image::RgbImage::from_pixel(40, 20, Rgb(color)))
+        };
+        let strips = vec![
+            strip([255, 0, 0]),
+            strip([0, 255, 0]),
+            strip([0, 0, 255]),
+        ];
+        let grid = WatermarkService::compose_judge_grid(&strips, 52, 12);
+        assert_eq!(grid.dimensions(), (116, 52));
+        assert_eq!(*grid.get_pixel(10, 10), Rgb([255, 0, 0]));
+        assert_eq!(*grid.get_pixel(52 + 12 + 10, 10), Rgb([0, 255, 0]));
+        assert_eq!(*grid.get_pixel(10, 20 + 12 + 10), Rgb([0, 0, 255]));
+    }
+
+    #[tokio::test]
+    async fn ai_cancel_flag_stops_filter_and_enhance_without_network() {
+        let cfg = super::AiVerifyConfig {
+            targets: Vec::new(),
+            timeout_secs: 1,
+        };
+        let boxes = vec![super::AdBoxes {
+            box_2d: [1, 2, 3, 4],
+            masks: Vec::new(),
+            polygon: Vec::new(),
+        }];
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let out = WatermarkService::ai_filter_boxes(
+            &cfg,
+            vec![(PathBuf::from("missing.jpg"), boxes)],
+            Some(std::sync::Arc::clone(&cancel)),
+        )
+        .await;
+        assert_eq!(out[0].1.len(), 1, "hủy thì giữ nguyên box heuristic");
+        let words: std::collections::HashMap<String, Vec<super::OcrWord>> =
+            std::collections::HashMap::new();
+        let out = WatermarkService::ai_enhance_boxes(&cfg, out, &words, Some(cancel)).await;
+        assert_eq!(out[0].1.len(), 1);
+        assert_eq!(out[0].1[0].box_2d, [1, 2, 3, 4]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -4961,6 +5249,7 @@ mod safety_tests {
             &cfg,
             vec![(path_buf, Vec::new())],
             &ocr_words_by_path,
+            None,
         )
         .await;
         let found = &out[0].1;
@@ -5025,9 +5314,12 @@ mod safety_tests {
                 polygon: Vec::new(),
             })
             .collect();
-        let out =
-            WatermarkService::ai_filter_boxes(&cfg, vec![(std::path::PathBuf::from(path), items)])
-                .await;
+        let out = WatermarkService::ai_filter_boxes(
+            &cfg,
+            vec![(std::path::PathBuf::from(path), items)],
+            None,
+        )
+        .await;
         eprintln!(
             "[ai-verify-test] in={boxes:?} kept={:?}",
             out[0].1.iter().map(|b| b.box_2d).collect::<Vec<_>>()
@@ -5557,5 +5849,59 @@ mod safety_tests {
             boxes.is_empty(),
             "dòng hẹp giữa trang không được xoá: {boxes:?}"
         );
+    }
+
+    #[test]
+    fn bfs_does_not_absorb_adjacent_speech_bubble() {
+        // Nền xám tranh + bóng thoại trắng viền đen nằm cách banner quảng cáo < 55px
+        let mut rgb = image::RgbImage::from_pixel(900, 1000, image::Rgb([110, 110, 110]));
+        // Vẽ bóng thoại trắng ở y=210..330, x=240..660 có viền đen
+        for y in 210..330 {
+            for x in 240..660 {
+                let is_border = y <= 212 || y >= 327 || x <= 242 || x >= 657;
+                rgb.put_pixel(
+                    x,
+                    y,
+                    if is_border {
+                        image::Rgb([20, 20, 20])
+                    } else {
+                        image::Rgb([255, 255, 255])
+                    },
+                );
+            }
+        }
+        let image = DynamicImage::ImageRgb8(rgb);
+        let words = vec![
+            ocr_word("Theo dõi tại nettruyen.com", 250.0, 140.0, 650.0, 180.0),
+            ocr_word("Anh ta mạnh quá", 300.0, 250.0, 600.0, 290.0),
+        ];
+        let boxes = WatermarkService::ad_text_line_boxes(&image, words);
+        assert_eq!(boxes.len(), 1, "chỉ được xoá dòng banner, không nuốt bóng thoại: {boxes:?}");
+        // ymax (0..1000) phải dừng trước vùng bóng thoại (y=250 -> ymax <= 210)
+        assert!(boxes[0][2] < 230, "box banner không được lan vào bóng thoại: {:?}", boxes[0]);
+    }
+
+    #[tokio::test]
+    async fn detect_ad_boxes_with_cancel_stops_immediately() {
+        let svc = WatermarkService::new();
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let files = vec![super::DownloadCropFile {
+            index: 0,
+            name: "01.jpg".into(),
+            path: "nonexistent.jpg".into(),
+            asset_url: String::new(),
+            width: 800,
+            height: 1200,
+        }];
+        let err = svc
+            .detect_ad_boxes_with_cancel(
+                &files,
+                None,
+                None,
+                Some(std::sync::Arc::clone(&flag)),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Đã hủy"));
     }
 }

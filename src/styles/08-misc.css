@@ -1,30 +1,22 @@
-/* Ô nhập frame: một khối phẳng, không viền card kép (tránh nhiễu hình / “sổ kẻ ngang”) */
+/* Ô nhập frame: phẳng, không viền card kép */
 .frame-editor-textarea {
   flex: 1 1 auto;
   width: 100%;
-  min-height: calc(var(--frame-card-min-height) - 22px);
-  height: 100%;
+  min-height: 96px;
+  height: auto;
   margin: 0;
-  padding: 14px 16px;
+  padding: 8px 12px;
   box-sizing: border-box;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.03);
-  font-family: var(--font-family);
-  font-size: var(--text-base);
+  border: 1px solid transparent !important;
+  border-radius: var(--radius-lg);
+  background: transparent !important;
+  font-family: var(--font-sans);
+  font-size: var(--text-h4);
   line-height: var(--leading-relaxed);
   color: var(--text-primary);
-  resize: vertical;
+  resize: none;
   overflow-y: auto;
   scrollbar-width: thin;
-}
-
-.frame-editor-textarea.has-overlay-status {
-  padding-top: 56px;
-}
-
-.frame-editor-textarea.has-overlay-status:focus {
-  padding-top: 56px;
 }
 
 .frame-editor-textarea[readonly] {
@@ -36,11 +28,15 @@
   color: var(--text-tertiary);
 }
 
+.frame-editor-textarea:hover:not([readonly]) {
+  background: var(--bg-input) !important;
+}
+
 .frame-editor-textarea:focus {
   outline: none;
-  border-color: rgba(var(--accent-rgb), 0.46);
-  background: rgba(255, 255, 255, 0.045);
-  box-shadow: var(--shadow-focus);
+  border-color: var(--border-subtle) !important;
+  background: var(--bg-input) !important;
+  box-shadow: none !important;
   color: var(--text-primary);
 }
 
@@ -56,28 +52,10 @@
   border: 0;
 }
 
-.frame-tts-play-btn {
-  position: absolute;
-  top: 12px;
-  right: 44px;
-  z-index: 10;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-}
-
-.frame-delete-btn {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 10;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+.frame-tts-play-btn,
+.frame-delete-btn,
+.frame-regenerate-tts-btn {
+  position: static;
 }
 
 /* TTS modal + ribbon nút phát bản gộp */

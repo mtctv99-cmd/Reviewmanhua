@@ -12,18 +12,24 @@
   font-size: var(--text-sm);
   font-weight: var(--font-medium);
   color: var(--text-secondary);
+  line-height: 16px;
 }
 
 .input {
   width: 100%;
-  padding: 12px 14px;
+  height: var(--control-height-tool);
+  padding: 0 12px;
   background: var(--bg-input);
   border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
   color: var(--text-primary);
   font-size: var(--text-base);
-  font-weight: var(--font-medium);
+  font-weight: var(--font-normal);
   font-family: var(--font-sans);
-  transition: border-color var(--duration-fast) var(--ease-out);
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
 }
 
 .input::placeholder {
@@ -31,21 +37,21 @@
 }
 
 .input:focus {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: 2px;
-  border-color: var(--accent-primary);
+  outline: none;
+  border-color: var(--border-focus);
   background: var(--bg-input);
-  box-shadow: none;
+  box-shadow: var(--shadow-focus);
 }
 
 .input:disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
 
 .input-hint {
   font-size: var(--text-sm);
   color: var(--text-tertiary);
+  line-height: 1.45;
 }
 
 .input-group-error .input {
@@ -53,8 +59,7 @@
 }
 
 .input-group-error .input:focus {
-  outline-color: var(--error);
-  box-shadow: none;
+  box-shadow: 0 0 0 2px rgba(var(--error-rgb), 0.35);
 }
 
 .input-group-modern.input-group-error .modern-select {
@@ -62,5 +67,5 @@
 }
 
 .input-hint-error {
-  color: var(--error);
+  color: var(--error-text);
 }

@@ -65,6 +65,8 @@ _expected_*.json
 .v2c/
 tools/*.jpg
 tools/*.txt
+!/tools/opencode-LICENSE.txt
+!/tools/ocr-worker-requirements-macos.txt
 tools/*.json
 tools/boxprev/
 scripts/run_chiton_*.py

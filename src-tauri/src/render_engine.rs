@@ -2324,6 +2324,35 @@ impl RenderEngine {
         cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         on_spawn_pid: Option<std::sync::Arc<dyn Fn(u32) + Send + Sync>>,
     ) -> Result<()> {
+        let staged = final_mp4.with_file_name(format!(
+            ".{}.{}.staging.mp4",
+            final_mp4.file_stem().and_then(|s| s.to_str()).unwrap_or("render"),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut plan = ConcatValidation::default();
+        let result = self.concat_segments_inner(
+            segments, ffmpeg_bin, &staged, cancel_flag.clone(), on_spawn_pid, &mut plan,
+        )
+        .and_then(|()| {
+            let ffmpeg = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin(ffmpeg_bin);
+            validate_staged_concat(segments, &staged, &ffmpeg, &plan, cancel_flag.as_deref())
+        })
+        .and_then(|()| replace_staged_concat(&staged, final_mp4, cancel_flag.as_deref()));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&staged);
+        }
+        result
+    }
+
+    fn concat_segments_inner(
+        &self,
+        segments: &[std::path::PathBuf],
+        ffmpeg_bin: &str,
+        final_mp4: &Path,
+        cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        on_spawn_pid: Option<std::sync::Arc<dyn Fn(u32) + Send + Sync>>,
+        plan: &mut ConcatValidation,
+    ) -> Result<()> {
         if segments.is_empty() {
             return Err(anyhow!("Không có segment nào để ghép"));
         }
@@ -2346,6 +2375,7 @@ impl RenderEngine {
                 crate::ffmpeg_locator::FfmpegLocator::probe_media_meta(&ffmpeg_bin_resolved, p)
             })
             .collect::<Vec<_>>();
+        plan.expected_audio = Some(metas.iter().any(|meta| meta.audio.is_some()));
         if metas.iter().any(|m| m.video.is_none()) {
             return Err(anyhow!("Không đọc được thông số video của đoạn cần ghép"));
         }
@@ -2403,7 +2433,8 @@ impl RenderEngine {
                     if flag.load(std::sync::atomic::Ordering::Relaxed) {
                         let _ = child.kill();
                         let _ = std::fs::remove_file(&list_file);
-                        return Err(anyhow!("Đã hủy tiến trình ghép video"));
+                        let _ = child.wait();
+                        return Err(ConcatCancelled.into());
                     }
                 }
                 match child.try_wait()? {
@@ -2427,7 +2458,7 @@ impl RenderEngine {
         }
 
         // 2. Chuẩn hóa đoạn lệch, sau đó copy video và đồng bộ audio.
-        match self.try_smart_normalize_and_concat(segments, &metas, &ffmpeg_bin_resolved, final_mp4)
+        match self.try_smart_normalize_and_concat(segments, &metas, &ffmpeg_bin_resolved, final_mp4, plan)
         {
             Ok(true) => {
                 log::info!("Pass 2: Chuẩn hóa chọn lọc và ghép copy video thành công!");
@@ -2470,6 +2501,7 @@ impl RenderEngine {
         metas: &[crate::ffmpeg_locator::MediaStreamMeta],
         ffmpeg_bin: &str,
         final_mp4: &Path,
+        plan: &mut ConcatValidation,
     ) -> Result<bool> {
         if segments.len() <= 1 {
             return Ok(false);
@@ -2880,6 +2912,10 @@ impl RenderEngine {
             .output();
 
         let _ = std::fs::remove_file(&list_file);
+        if concat_out.as_ref().is_ok_and(|result| result.status.success()) {
+            plan.normalized = normalized_segments;
+            plan.temp_files = std::mem::take(&mut temp_files);
+        }
         for f in temp_files {
             let _ = std::fs::remove_file(f);
         }
@@ -3174,7 +3210,8 @@ impl RenderEngine {
                     for f in &temp_audio_fixed_files {
                         let _ = std::fs::remove_file(f);
                     }
-                    return Err(anyhow!("Đã hủy tiến trình ghép video fallback"));
+                    let _ = child.wait();
+                    return Err(ConcatCancelled.into());
                 }
             }
             match child.try_wait()? {
@@ -3240,7 +3277,8 @@ impl RenderEngine {
                         for f in &temp_audio_fixed_files {
                             let _ = std::fs::remove_file(f);
                         }
-                        return Err(anyhow!("Đã hủy tiến trình ghép video fallback CPU"));
+                        let _ = child.wait();
+                        return Err(ConcatCancelled.into());
                     }
                 }
                 match child_cpu.try_wait()? {
@@ -3277,6 +3315,186 @@ impl RenderEngine {
 
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct ConcatValidation {
+    expected_audio: Option<bool>,
+    normalized: Vec<PathBuf>,
+    temp_files: Vec<PathBuf>,
+}
+
+impl Drop for ConcatValidation {
+    fn drop(&mut self) {
+        for path in &self.temp_files {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn validate_staged_concat(
+    segments: &[PathBuf],
+    output: &Path,
+    ffmpeg: &str,
+    plan: &ConcatValidation,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> anyhow::Result<()> {
+    check_concat_cancel(cancel)?;
+    let segments = if plan.normalized.is_empty() { segments } else { plan.normalized.as_slice() };
+    let actual = crate::ffmpeg_locator::FfmpegLocator::probe_media_meta(ffmpeg, output);
+    anyhow::ensure!(actual.video.is_some(), "Tệp ghép không có luồng video hợp lệ");
+    let expected_audio = plan.expected_audio.unwrap_or_else(|| segments.iter().any(|path| crate::ffmpeg_locator::FfmpegLocator::probe_media_meta(ffmpeg, path).audio.is_some()));
+    anyhow::ensure!(!expected_audio || actual.audio.is_some(), "Tệp ghép thiếu luồng âm thanh");
+    let mut durations = Vec::with_capacity(segments.len());
+    for path in segments {
+        check_concat_cancel(cancel)?;
+        durations.push(crate::ffmpeg_locator::FfmpegLocator::probe_video_duration(ffmpeg, path));
+    }
+    let expected_duration: f32 = durations.iter().sum();
+    let actual_duration = crate::ffmpeg_locator::FfmpegLocator::probe_video_duration(ffmpeg, output);
+    anyhow::ensure!(expected_duration.is_finite() && expected_duration > 0.0, "Thời lượng các đoạn đầu vào không hợp lệ");
+    anyhow::ensure!(actual_duration.is_finite() && actual_duration > 0.0, "Thời lượng tệp ghép không hợp lệ");
+    let tolerance = (expected_duration * 0.08).max(1.5);
+    anyhow::ensure!((actual_duration - expected_duration).abs() <= tolerance,
+        "Thời lượng tệp ghép lệch dự kiến ({}s so với {}s)", actual_duration, expected_duration);
+    run_concat_check(
+        crate::process_util::std_cmd(ffmpeg)
+            .args(["-v", "error", "-xerror", "-err_detect", "explode", "-nostdin", "-i"])
+            .arg(output)
+            .args(["-map", "0:v:0", "-map", "0:a?", "-f", "null", "-"]),
+        cancel,
+    )?;
+    let video = actual.video.as_ref().context("MP4 thiếu luồng hình")?;
+    let source_filter = format!(
+        "scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=black,scale=16:16:flags=area",
+        video.width, video.height, video.width, video.height
+    );
+    let fps = crate::ffmpeg_locator::FfmpegLocator::parse_fps(&video.fps)
+        .filter(|rate| rate.is_finite() && *rate > 0.0)
+        .unwrap_or(30.0);
+    for index in concat_sample_indices(segments.len()) {
+        let duration = durations[index] as f64;
+        let mut offset = if duration <= 2.0 / fps { 0.0 } else { duration * 0.5 };
+        let sample = |path: &Path, time: f64, count: usize, filter: &str| {
+            run_concat_check(
+                crate::process_util::std_cmd(ffmpeg)
+                    .args(["-v", "error", "-nostdin", "-ss", &format!("{time:.7}"), "-i"])
+                    .arg(path)
+                    .args(["-an", "-vf", filter, "-fps_mode", "passthrough", "-frames:v", &count.to_string(),
+                           "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]),
+                cancel,
+            )
+        };
+        let mut reference = sample(&segments[index], offset, 1, &source_filter)?;
+        if reference.is_empty() && offset > 0.0 {
+            offset = 0.0;
+            reference = sample(&segments[index], offset, 1, &source_filter)?;
+        }
+        let timestamp = durations[..index].iter().map(|duration| *duration as f64).sum::<f64>() + offset;
+        let frames = sample(output, (timestamp - 2.0 / fps).max(0.0), 5, "scale=16:16:flags=area")?;
+        let scene = index + 1;
+        let matches = concat_sample_matches(&reference, &frames).ok_or_else(|| {
+            anyhow::anyhow!("Không lấy được mẫu hình hợp lệ để đối chiếu cảnh {scene}.")
+        })?;
+        anyhow::ensure!(matches,
+            "Cảnh {scene}/{} tại {timestamp:.3}s trong MP4 không khớp nguồn, có thể thiếu, lặp hoặc sai thứ tự", segments.len());
+    }
+    check_concat_cancel(cancel)
+}
+
+fn concat_sample_indices(count: usize) -> Vec<usize> {
+    if count <= 9 {
+        return (0..count).collect();
+    }
+    (0..9).map(|slot| (slot * (count - 1) + 4) / 8).collect()
+}
+
+fn concat_sample_matches(reference: &[u8], frames: &[u8]) -> Option<bool> {
+    const SIZE: usize = 16 * 16 * 3;
+    if reference.len() != SIZE || frames.is_empty() || frames.len() % SIZE != 0 {
+        return None;
+    }
+    Some(frames.chunks_exact(SIZE).take(5).any(|frame| {
+        frame.iter().zip(reference).map(|(actual, expected)| actual.abs_diff(*expected) as usize).sum::<usize>() <= 14 * SIZE
+    }))
+}
+
+#[derive(Debug)]
+pub(crate) struct ConcatCancelled;
+
+impl std::fmt::Display for ConcatCancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Đã hủy ghép video")
+    }
+}
+
+impl std::error::Error for ConcatCancelled {}
+
+fn check_concat_cancel(cancel: Option<&std::sync::atomic::AtomicBool>) -> anyhow::Result<()> {
+    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
+        return Err(ConcatCancelled.into());
+    }
+    Ok(())
+}
+
+fn replace_staged_concat(
+    staged: &Path,
+    final_mp4: &Path,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<()> {
+    check_concat_cancel(cancel)?;
+    // Both paths are in the same directory. Keep the old file reachable until replacement.
+    std::fs::rename(staged, final_mp4).context("Không thể ghi MP4 vào đường dẫn đích")
+}
+
+fn run_concat_check(
+    command: &mut std::process::Command,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::process::Stdio;
+    check_concat_cancel(cancel)?;
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let status = loop {
+        match check_concat_cancel(cancel).and_then(|_| Ok(child.try_wait()?)) {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(error);
+            }
+        }
+    };
+    let bytes = reader.join().map_err(|_| anyhow::anyhow!("Không đọc được mẫu MP4"))??;
+    anyhow::ensure!(status.success(), "FFmpeg không thể giải mã khi kiểm tra MP4 ({status})");
+    Ok(bytes)
+}
+
+#[cfg(test)]
+fn validate_concat_output(segments: &[PathBuf], output: &Path, ffmpeg: &str) -> anyhow::Result<()> {
+    validate_staged_concat(segments, output, ffmpeg, &ConcatValidation::default(), None)
+}
+
+#[test]
+fn concat_sampling_limits_and_tolerance() {
+    assert_eq!(concat_sample_indices(3), vec![0, 1, 2]);
+    assert_eq!(concat_sample_indices(500), vec![0, 62, 125, 187, 250, 312, 374, 437, 499]);
+    let reference = [255; 768];
+    let mut frames = [0; 768 * 5];
+    assert_eq!(concat_sample_matches(&reference, &[]), None);
+    assert_eq!(concat_sample_matches(&[], &frames), None);
+    assert_eq!(concat_sample_matches(&reference, &reference), Some(true));
+    assert_eq!(concat_sample_matches(&reference, &frames), Some(false));
+    frames[768 * 4..].fill(255);
+    assert_eq!(concat_sample_matches(&reference, &frames), Some(true));
+    assert!(check_concat_cancel(Some(&std::sync::atomic::AtomicBool::new(true))).is_err());
 }
 
 /// Hệ số trọng số nội suy Bicubic Spline (Catmull-Rom A = -0.75 tương đương chuẩn OpenCV INTER_CUBIC)
@@ -3431,5 +3649,144 @@ mod tests {
 
         let (w_draft, h_draft) = crate::static_frame::calculate_dimensions("9:16", true, 1.0);
         assert_eq!((w_draft, h_draft), (360, 640));
+    }
+
+    #[test]
+    fn failed_concat_keeps_previous_final_video_intact() {
+        let root = std::env::temp_dir().join(format!("mk-concat-preserve-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let invalid = root.join("invalid.mp4");
+        let final_path = root.join("final.mp4");
+        std::fs::write(&invalid, b"not a video").unwrap();
+        std::fs::write(&final_path, b"previous good output").unwrap();
+        let engine = RenderEngine::new();
+        let result = engine.concat_segments(&[invalid], &crate::ffmpeg_locator::FfmpegLocator::locate_ffmpeg(), &final_path, None, None);
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"previous good output");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cancel_at_publish_boundary_keeps_previous_mp4() {
+        use std::sync::atomic::AtomicBool;
+
+        let root = std::env::temp_dir().join(format!("mk-concat-cancel-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let staged = root.join("staged.mp4");
+        let destination = root.join("final.mp4");
+        std::fs::write(&staged, b"new output").unwrap();
+        std::fs::write(&destination, b"old output").unwrap();
+        let error = replace_staged_concat(&staged, &destination, Some(&AtomicBool::new(true))).unwrap_err();
+        assert!(error.is::<ConcatCancelled>());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"old output");
+        assert_eq!(std::fs::read(&staged).unwrap(), b"new output");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn concat_publication_cleans_staging_when_windows_denies_replacement() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let ffmpeg = crate::ffmpeg_locator::FfmpegLocator::locate_ffmpeg();
+        let root = std::env::temp_dir().join(format!("mk-concat-sharing-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let segment = root.join("segment.mp4");
+        let destination = root.join("final.mp4");
+        let generated = process_util::std_cmd(&ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=10:d=1", "-c:v", "libx264"])
+            .arg(&segment)
+            .output()
+            .unwrap();
+        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        std::fs::write(&destination, b"old output").unwrap();
+        let engine = RenderEngine::new();
+        // Shared reads and writes are allowed. Deletion and rename are denied while this handle is open.
+        let locked = std::fs::OpenOptions::new().read(true).share_mode(0x3).open(&destination).unwrap();
+        let error = engine.concat_segments(std::slice::from_ref(&segment), &ffmpeg, &destination, None, None).unwrap_err();
+        assert!(error.is::<std::io::Error>(), "{error:#}");
+        assert_eq!(std::fs::read(&destination).unwrap(), b"old output");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "failed publication left a staging or backup file");
+        drop(locked);
+
+        engine.concat_segments(std::slice::from_ref(&segment), &ffmpeg, &destination, None, None).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), std::fs::read(&segment).unwrap());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concat_validation_checks_scene_order_even_when_duration_matches() {
+        let ffmpeg = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin("ffmpeg");
+        let version = process_util::std_cmd(&ffmpeg).arg("-version").output();
+        if !version.is_ok_and(|output| output.status.success()) {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("mk-scenes-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let make_video = |name: &str, graph: &str| {
+            let path = root.join(format!("{name}.mp4"));
+            let result = process_util::std_cmd(&ffmpeg)
+                .args(["-v", "error", "-f", "lavfi", "-i", graph, "-f", "lavfi", "-i",
+                    "anullsrc=r=48000:cl=stereo", "-shortest", "-c:v", "libx264", "-c:a", "aac"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            path
+        };
+        let segments = ["red", "green", "blue"].map(|color| {
+            make_video(color, &format!("color={color}:s=64x64:r=10:d=1"))
+        });
+        for (name, middle, last) in [
+            ("valid", "green", "blue"),
+            ("duplicate", "red", "blue"),
+            ("missing", "black", "blue"),
+            ("swapped", "blue", "green"),
+        ] {
+            let graph = format!(
+                "color=red:s=64x64:r=10:d=1[first];color={middle}:s=64x64:r=10:d=1[second];color={last}:s=64x64:r=10:d=1[third];[first][second][third]concat=n=3:v=1:a=0"
+            );
+            let output = make_video(name, &graph);
+            let result = validate_concat_output(&segments, &output, &ffmpeg);
+            if name == "valid" {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("2/3"), "{name}: {error}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concat_validation_accepts_valid_media_and_rejects_missing_audio_or_duration_mismatch() {
+        let ffmpeg = crate::ffmpeg_locator::FfmpegLocator::ensure_ffmpeg_bin("ffmpeg");
+        let version = process_util::std_cmd(&ffmpeg).arg("-version").output();
+        if !version.is_ok_and(|output| output.status.success()) { return; }
+        let root = std::env::temp_dir().join(format!("mk-concat-validate-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let make_media = |path: &Path, seconds: &str, audio: bool| {
+            let mut command = process_util::std_cmd(&ffmpeg);
+            command.args(["-y", "-nostdin", "-f", "lavfi", "-i"])
+                .arg(format!("color=c=black:s=64x64:r=10:d={seconds}"));
+            if audio { command.args(["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]); }
+            command.args(["-t", seconds, "-c:v", "libx264", "-pix_fmt", "yuv420p"]);
+            if audio { command.args(["-c:a", "aac", "-shortest"]); } else { command.arg("-an"); }
+            command.arg(path).output().unwrap().status.success()
+        };
+        let source = root.join("source.mp4");
+        let valid = root.join("valid.mp4");
+        let no_audio = root.join("no-audio.mp4");
+        let long = root.join("long.mp4");
+        if !make_media(&source, "1", true) || !make_media(&valid, "1", true)
+            || !make_media(&no_audio, "1", false) || !make_media(&long, "3", true) {
+            let _ = std::fs::remove_dir_all(root);
+            return;
+        }
+        assert!(validate_concat_output(&[source.clone()], &valid, &ffmpeg).is_ok());
+        assert!(validate_concat_output(&[source.clone()], &no_audio, &ffmpeg).is_err());
+        assert!(validate_concat_output(&[source], &long, &ffmpeg).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

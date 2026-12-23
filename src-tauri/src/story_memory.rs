@@ -2009,12 +2009,20 @@ mod tests {
         }
         assert_eq!(db.story_memory_snapshot(&story.id, Some("C"), None).unwrap().timeline.len(), 3);
         db.set_project_predecessor(&story.id, "B", None).unwrap();
-        let snapshot = db.story_memory_snapshot(&story.id, Some("C"), None).unwrap();
-        assert_eq!(snapshot.timeline.iter().map(|e| e.source_project.as_str()).collect::<Vec<_>>(), vec!["C"]);
-        let checkpoints: i64 = db.conn.lock().unwrap().query_row(
-            "SELECT COUNT(*) FROM story_memory_checkpoints WHERE story_id=?1 AND project_id='B'",
-            params![story.id], |r| r.get(0),
+        for project in ["B", "C"] {
+            let snapshot = db.story_memory_snapshot(&story.id, Some(project), None).unwrap();
+            assert!(snapshot.timeline.is_empty(), "stale timeline for {project}");
+        }
+        let unaffected = db.story_memory_snapshot(&story.id, Some("A"), None).unwrap();
+        assert_eq!(unaffected.timeline.iter().map(|entry| entry.source_project.as_str()).collect::<Vec<_>>(), vec!["A"]);
+        let (batches, checkpoints): (i64, i64) = db.conn.lock().unwrap().query_row(
+            "SELECT
+                (SELECT COUNT(*) FROM story_memory_batches WHERE story_id=?1 AND project_id IN ('B', 'C')),
+                (SELECT COUNT(*) FROM story_memory_checkpoints WHERE story_id=?1 AND project_id IN ('B', 'C'))",
+            params![story.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
+        assert_eq!(batches, 0);
         assert_eq!(checkpoints, 0);
     }
 }

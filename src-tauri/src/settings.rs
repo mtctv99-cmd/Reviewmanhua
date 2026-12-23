@@ -19,6 +19,32 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
+fn resolve_project_path(title: &str, file_path: &Path) -> PathBuf {
+    // HTTP creation normally receives a directory from the folder picker. If that
+    // directory disappears before Create, keep treating it as a directory. A
+    // missing explicit `.mk` path remains a file destination for callers that
+    // intentionally pass a project file path.
+    let explicit_project_file = file_path.extension().and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mk"));
+    if file_path.is_dir() || (!file_path.exists() && !explicit_project_file) {
+        file_path.join(format!("{}.mk", sanitize_filename(title)))
+    } else {
+        file_path.to_path_buf()
+    }
+}
+
+fn validate_project_parent(parent: &Path) -> Result<()> {
+    let mut probe = parent;
+    while !probe.exists() {
+        let Some(next) = probe.parent() else { break };
+        probe = next;
+    }
+    if probe.exists() && !probe.is_dir() {
+        return Err(anyhow!("Thư mục lưu dự án không hợp lệ; đường dẫn cha là tệp: {}", probe.display()));
+    }
+    Ok(())
+}
+
 // ============================================================
 // MIGRATION: dự án định dạng V1 (.mk cũ) → Project V2
 // ============================================================
@@ -99,6 +125,7 @@ pub fn migrate_v1_project(content: &str) -> Option<Project> {
                 zoom_center: [0.5, 0.5],
                 base_zoom: 1.0,
                 pipeline_state: None,
+                processing_error: None,
             });
         }
     }
@@ -378,7 +405,7 @@ impl ProjectManager {
         title: &str,
         story_id: Option<String>,
         story_arc_name: Option<String>,
-    ) -> Project {
+    ) -> Result<Project> {
         self.new_project_with_path(title, story_id, story_arc_name, None)
     }
 
@@ -388,7 +415,16 @@ impl ProjectManager {
         story_id: Option<String>,
         story_arc_name: Option<String>,
         file_path: Option<&Path>,
-    ) -> Project {
+    ) -> Result<Project> {
+        let resolved_path = file_path.map(|path| self.project_creation_path(title, path)).transpose()?;
+        let project = self.prepare_project(title, story_id, story_arc_name);
+        if let Some(path) = &resolved_path {
+            Self::publish_project(&project, path)?;
+        }
+        self.activate_created_project(project, resolved_path)
+    }
+
+    pub(crate) fn prepare_project(&self, title: &str, story_id: Option<String>, story_arc_name: Option<String>) -> Project {
         let profile = self.settings_manager.get_render_profile();
         let aspect = profile.aspect.ratio.as_str();
         let render_settings = RenderSettings::from_aspect_ratio(aspect);
@@ -405,26 +441,38 @@ impl ProjectManager {
             scenes: Vec::new(),
         }];
 
-        let resolved_path = file_path.map(|p| {
-            if p.is_dir() {
-                let safe_name = sanitize_filename(title);
-                p.join(format!("{}.mk", safe_name))
-            } else {
-                p.to_path_buf()
-            }
-        });
+        proj
+    }
 
-        if let Some(ref path) = resolved_path {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Ok(json) = serde_json::to_string_pretty(&proj) {
-                if fs::write(path, json).is_ok() {
-                    let _ = self.settings_manager.add_recent_file(
-                        path.to_str().unwrap_or_default(),
-                    );
+    pub(crate) fn publish_project(project: &Project, path: &Path) -> Result<()> {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            validate_project_parent(parent)?;
+            fs::create_dir_all(parent)?;
+        }
+        let temporary = path.with_file_name(format!(".{}.tmp", uuid::Uuid::new_v4()));
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+        let result = (|| -> Result<()> {
+            serde_json::to_writer_pretty(&mut file, project)?;
+            file.flush()?;
+            file.sync_all()?;
+            drop(file);
+            fs::hard_link(&temporary, path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    anyhow!("PROJECT_EXISTS: Dự án đã tồn tại tại {}", path.display())
+                } else {
+                    anyhow!("Không thể tạo dự án tại {}: {}", path.display(), error)
                 }
-            }
+            })?;
+            Ok(())
+        })();
+        let _ = fs::remove_file(temporary);
+        result
+    }
+
+    pub(crate) fn activate_created_project(&self, proj: Project, resolved_path: Option<PathBuf>) -> Result<Project> {
+        if let Some(path) = &resolved_path {
+            let _ = self.settings_manager.add_recent_file(path.to_str().unwrap_or_default());
         }
 
         { let mut current=self.current_project.lock().unwrap(); let mut path=self.current_path.lock().unwrap(); *current=Some(proj.clone()); *path=resolved_path; }
@@ -432,7 +480,34 @@ impl ProjectManager {
         self.redo_stack.lock().unwrap().clear();
         *self.modified.lock().unwrap() = false;
 
-        proj
+        Ok(proj)
+    }
+
+    pub fn project_creation_path(&self, title: &str, file_path: &Path) -> Result<PathBuf> {
+        if file_path.is_file() && !file_path.extension().and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mk")) {
+            return Err(anyhow!("Đường dẫn lưu dự án phải là thư mục hoặc tệp .mk: {}", file_path.display()));
+        }
+        let resolved = resolve_project_path(title, file_path);
+        if let Some(parent) = resolved.parent() {
+            validate_project_parent(parent)?;
+        }
+        Ok(resolved)
+    }
+
+    pub fn next_available_project_path(&self, title: &str, file_path: &Path) -> (String, PathBuf) {
+        let initial = resolve_project_path(title, file_path);
+        let parent = initial.parent().unwrap_or_else(|| Path::new("."));
+        let extension = initial.extension().and_then(|x| x.to_str()).unwrap_or("mk");
+        let stem = initial.file_stem().and_then(|x| x.to_str()).unwrap_or("Du_An_Moi");
+        let mut index = 2u32;
+        loop {
+            let candidate_title = format!("{} ({})", stem, index);
+            let candidate = parent.join(format!("{} ({}).{}", stem, index, extension));
+            let output = parent.join(format!("{}.mp4", sanitize_filename(&candidate_title)));
+            if !candidate.exists() && !output.exists() { return (candidate_title, candidate); }
+            index = index.saturating_add(1);
+        }
     }
 
     pub fn set_project_story_arc(
@@ -490,6 +565,7 @@ impl ProjectManager {
                 )
             })?,
         };
+
 
         { let mut current=self.current_project.lock().unwrap(); let mut current_path=self.current_path.lock().unwrap(); *current=Some(p.clone()); *current_path=Some(path.to_path_buf()); }
         self.undo_stack.lock().unwrap().clear();
@@ -747,30 +823,38 @@ impl ProjectManager {
         }
     }
 
-    pub fn reorder_scenes(
-        &self,
-        chapter_idx: usize,
-        from_idx: usize,
-        to_idx: usize,
-    ) -> Result<Project> {
-        self.record_snapshot();
-        let mut guard = self.current_project.lock().unwrap();
-        let proj = guard
-            .as_mut()
-            .ok_or_else(|| anyhow!("Chưa mở dự án"))?;
+    pub fn reorder_scenes(&self, chapter_idx: usize, from_idx: usize, to_idx: usize) -> Result<Project> {
+        self.reorder_scenes_checked(chapter_idx, from_idx, to_idx, None, None)
+    }
 
-        if chapter_idx < proj.chapters.len() {
-            let scenes = &mut proj.chapters[chapter_idx].scenes;
-            if from_idx < scenes.len() && to_idx < scenes.len() {
-                let scene = scenes.remove(from_idx);
-                scenes.insert(to_idx, scene);
-                Ok(proj.clone())
-            } else {
-                Err(anyhow!("Index không hợp lệ"))
+    pub(crate) fn reorder_scenes_checked(
+        &self, chapter_idx: usize, from_idx: usize, to_idx: usize,
+        expected_project_id: Option<&str>, expected_scene_id: Option<&str>,
+    ) -> Result<Project> {
+        self.edit_scenes(chapter_idx, expected_project_id, |scenes| {
+            if from_idx >= scenes.len() || to_idx >= scenes.len() {
+                anyhow::bail!("Vị trí frame không hợp lệ");
             }
-        } else {
-            Err(anyhow!("Chapter index không hợp lệ"))
+            if let Some(scene_id) = expected_scene_id {
+                anyhow::ensure!(scenes[from_idx].id == scene_id, "Frame đã thay đổi");
+            }
+            let scene = scenes.remove(from_idx);
+            scenes.insert(to_idx, scene);
+            Ok(())
+        })
+    }
+
+    pub(crate) fn edit_scenes(&self, chapter_idx: usize, expected_project_id: Option<&str>, update: impl FnOnce(&mut Vec<Scene>) -> Result<()>) -> Result<Project> {
+        let expected = self.get_current_project().ok_or_else(|| anyhow::anyhow!("Chưa mở dự án"))?;
+        let _guard = self.try_job_lock(&expected.project_id)?;
+        if let Some(project_id) = expected_project_id {
+            anyhow::ensure!(expected.project_id == project_id, "Dự án đã thay đổi");
         }
+        let path = self.get_current_path().ok_or_else(|| anyhow::anyhow!("Chưa có đường dẫn dự án"))?;
+        let mut candidate = expected.clone();
+        let chapter = candidate.chapters.get_mut(chapter_idx).ok_or_else(|| anyhow::anyhow!("Chương không hợp lệ"))?;
+        update(&mut chapter.scenes)?;
+        self.persist_structural_edit(&expected, &path, candidate)
     }
 
     pub fn clear_all_scenes(&self, chapter_idx: usize) -> Result<Project> {
@@ -795,6 +879,47 @@ impl ProjectManager {
     pub fn try_job_lock(&self, project_id: &str) -> Result<tokio::sync::OwnedMutexGuard<()>> {
         let lock=self.job_locks.lock().unwrap().entry(project_id.to_string()).or_insert_with(||std::sync::Arc::new(tokio::sync::Mutex::new(()))).clone();
         lock.try_lock_owned().map_err(|_|anyhow!("Dự án này đang có tác vụ Narra/render. Dừng hoặc chờ tác vụ hiện tại."))
+    }
+
+    /// Persist a structural editor change before publishing it in memory.
+    /// The caller must validate and stage any external files first.
+    pub fn commit_structural_edit(&self, expected: &Project, expected_path: &Path, candidate: Project) -> Result<()> {
+        self.persist_structural_edit(expected, expected_path, candidate).map(|_| ())
+    }
+
+    fn persist_structural_edit(&self, expected: &Project, expected_path: &Path, mut candidate: Project) -> Result<Project> {
+        anyhow::ensure!(candidate.project_id == expected.project_id, "Dự án đã thay đổi danh tính");
+        let mut current = self.current_project.lock().unwrap();
+        let live = current.as_ref().ok_or_else(|| anyhow!("Chưa mở dự án"))?;
+        anyhow::ensure!(live.project_id == expected.project_id, "Dự án đã thay đổi");
+        anyhow::ensure!(serde_json::to_vec(live)? == serde_json::to_vec(expected)?, "Dự án đã thay đổi, hãy thử lại");
+        let path = self.current_path.lock().unwrap().clone()
+            .ok_or_else(|| anyhow!("Hãy lưu dự án trước khi nhập ảnh"))?;
+        anyhow::ensure!(path == expected_path, "Đường dẫn dự án đã đổi; hủy chỉnh sửa để tránh ghi nhầm tệp");
+        candidate.updated_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        let tmp = path.with_extension("mk.tmp");
+        fs::write(&tmp, serde_json::to_vec_pretty(&candidate)?)?;
+        let backup = path.with_extension("mk.bak");
+        if path.exists() && fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false) {
+            // Backup bằng hard link (rẻ, cùng ổ đĩa); fallback copy nếu FS không hỗ trợ.
+            let _ = fs::remove_file(&backup);
+            if fs::hard_link(&path, &backup).is_err() {
+                fs::copy(&path, &backup)?;
+            }
+        }
+        if fs::rename(&tmp, &path).is_err() {
+            if let Err(err) = fs::copy(&tmp, &path) {
+                if backup.exists() { let _ = fs::copy(&backup, &path); }
+                let _ = fs::remove_file(&tmp);
+                return Err(err.into());
+            }
+            fs::remove_file(&tmp)?;
+        }
+        *current = Some(candidate.clone());
+        self.undo_stack.lock().unwrap().push_back(expected.clone());
+        self.redo_stack.lock().unwrap().clear();
+        *self.modified.lock().unwrap() = false;
+        Ok(candidate)
     }
 
     /// Commit a job batch while holding project identity and path stable.
@@ -851,7 +976,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let settings=std::sync::Arc::new(SettingsManager { settings_dir: dir.clone(), settings: Mutex::new(GlobalSettings::default()) });
         let manager=ProjectManager::new(settings);
-        let mut a=manager.new_project_with_path("A",None,None,Some(&dir.join("a.mk")));
+        let mut a=manager.new_project_with_path("A",None,None,Some(&dir.join("a.mk"))).unwrap();
         a.chapters[0].scenes=vec![Scene {id:"s1".into(),image_path:"a.jpg".into(),..Default::default()}];
         a.chapters.push(Chapter {id:"ch2".into(),chapter_number:2,title:"2".into(),scenes:vec![Scene {id:"s2".into(),image_path:"b.jpg".into(),..Default::default()}]});
         manager.update_current_project(a.clone());manager.save_project(None).unwrap();
@@ -859,7 +984,7 @@ mod tests {
         let disk:Project=serde_json::from_slice(&fs::read(dir.join("a.mk")).unwrap()).unwrap();
         assert_eq!(disk.chapters[1].scenes[0].narration_text,"Đúng chương hai");
         assert!(disk.chapters[0].scenes[0].narration_text.is_empty());
-        let b=manager.new_project("B",None,None);
+        let b=manager.new_project("B",None,None).unwrap();
         assert!(manager.commit_job_update(&a,|_|panic!("must not update B")).is_err());
         assert_eq!(manager.get_current_project().unwrap().project_id,b.project_id);
         manager.update_current_project(a.clone());
@@ -878,11 +1003,58 @@ mod tests {
             settings: Mutex::new(GlobalSettings::default()),
         });
         let projects = ProjectManager::new(settings);
-        projects.new_project("example", Some("story-1".into()), Some("arc-1".into()));
+        projects.new_project("example", Some("story-1".into()), Some("arc-1".into())).unwrap();
         let project = projects.set_project_session_window_size(7).unwrap();
         assert_eq!(project.story_id.as_deref(), Some("story-1"));
         assert_eq!(project.story_arc_name.as_deref(), Some("arc-1"));
         assert_eq!(project.session_window_size, 7);
+    }
+
+    #[test]
+    fn file_backed_create_never_overwrites_or_publishes_on_failure() {
+        let dir = std::env::temp_dir().join(format!("mk-project-create-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let settings = std::sync::Arc::new(SettingsManager { settings_dir: dir.clone(), settings: Mutex::new(GlobalSettings::default()) });
+        let manager = ProjectManager::new(settings);
+        let existing = dir.join("Same.mk");
+        fs::write(&existing, "keep-me").unwrap();
+        manager.new_project("Current", None, None).unwrap();
+        let before = manager.get_current_project().unwrap().project_id;
+        let error = manager.new_project_with_path("Same", None, None, Some(&existing)).unwrap_err();
+        assert!(error.to_string().contains("PROJECT_EXISTS"));
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "keep-me");
+        assert_eq!(manager.get_current_project().unwrap().project_id, before);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unique_project_path_numbers_title_and_skips_file_and_output_conflicts() {
+        let dir = std::env::temp_dir().join(format!("mk-project-unique-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Story.mk"), "existing").unwrap();
+        fs::write(dir.join("Story (2).mp4"), "existing output").unwrap();
+        let settings = std::sync::Arc::new(SettingsManager { settings_dir: dir.clone(), settings: Mutex::new(GlobalSettings::default()) });
+        let manager = ProjectManager::new(settings);
+        let (name, path) = manager.next_available_project_path("Story", &dir);
+        assert_eq!(name, "Story (3)");
+        assert_eq!(path, dir.join("Story (3).mk"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_selected_folder_stays_a_folder_and_regular_file_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("mk-project-path-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let settings = std::sync::Arc::new(SettingsManager { settings_dir: dir.clone(), settings: Mutex::new(GlobalSettings::default()) });
+        let manager = ProjectManager::new(settings);
+        let missing = dir.join("Thư mục . drafts");
+        assert_eq!(manager.project_creation_path("Chuyện mới.mk", &missing).unwrap(), missing.join("Chuyện mới.mk.mk"));
+        let regular = dir.join("not-a-folder");
+        fs::write(&regular, "content").unwrap();
+        assert!(manager.project_creation_path("Title", &regular).is_err());
+        assert!(manager.new_project_with_path("Title", None, None, Some(&regular)).is_err());
+        assert!(manager.project_creation_path("Title", &regular.join("missing-folder")).unwrap_err().to_string().contains("đường dẫn cha là tệp"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     // Mô phỏng đúng cấu trúc file .mk V1 (row dạng 5 phần tử có null, và row chỉ 3 phần tử).

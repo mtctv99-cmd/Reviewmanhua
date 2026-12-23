@@ -5,16 +5,16 @@ cd "$(dirname "$0")/.."
 mkdir -p src-tauri/bin
 # Static macOS Intel distributions avoid dependencies on the runner's Homebrew prefix.
 for tool in ffmpeg ffprobe; do
-  curl --fail --location --retry 3 "https://evermeet.cx/ffmpeg/getrelease/$tool/zip" -o "$RUNNER_TEMP/$tool.zip"
+  curl --fail --location --retry 3 "https://evermeet.cx/ffmpeg/${tool}-7.1.1.zip" -o "$RUNNER_TEMP/$tool.zip"
   unzip -o "$RUNNER_TEMP/$tool.zip" -d src-tauri/bin
   chmod +x "src-tauri/bin/$tool"
   file "src-tauri/bin/$tool" | grep -q x86_64
   "src-tauri/bin/$tool" -version
   otool -L "src-tauri/bin/$tool"
 done
-python3 -m venv "$RUNNER_TEMP/ocr-venv"
+"${PYTHON:-python3.11}" -m venv "$RUNNER_TEMP/ocr-venv"
 py="$RUNNER_TEMP/ocr-venv/bin/python"
-"$py" -m pip install -r tools/ocr-worker-requirements.txt
+"$py" -m pip install -r tools/ocr-worker-requirements-macos.txt
 "$py" -m PyInstaller --noconfirm --clean --onedir --name mk-ocr-worker \
   --distpath "$RUNNER_TEMP/ocr-dist" --workpath "$RUNNER_TEMP/ocr-work" --specpath "$RUNNER_TEMP" \
   --collect-data rapidocr --collect-data omegaconf --collect-data yaml \

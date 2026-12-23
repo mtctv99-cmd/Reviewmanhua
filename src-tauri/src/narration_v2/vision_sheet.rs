@@ -10,30 +10,37 @@ const MAX_SHEET_EDGE: u32 = 16_384;
 /// Ghép các ảnh thành lưới `cols` cột, viền đen, nền trắng.
 /// Trả về đường dẫn file JPG trong thư mục temp.
 pub fn build_sheet(paths: &[PathBuf], cols: usize, cell_w: u32, tag: &str) -> Result<PathBuf> {
-    build_grid(paths, cols, cell_w, tag, false)
+    let out = temporary_sheet_path(tag)?;
+    build_grid(paths, cols, cell_w, &out, false)?;
+    Ok(out)
 }
 
 pub fn build_indexed_sheet(paths: &[PathBuf], tag: &str) -> Result<PathBuf> {
+    let out = temporary_sheet_path(tag)?;
+    build_indexed_sheet_to(paths, &out)?;
+    Ok(out)
+}
+
+pub fn build_indexed_sheet_to(paths: &[PathBuf], out: &Path) -> Result<()> {
     anyhow::ensure!(paths.len() <= 12, "Sheet tối đa 12 frame");
-    build_grid(paths, 3, if paths.len() <= 6 { 640 } else { 480 }, tag, true)
+    build_grid(paths, 3, if paths.len() <= 6 { 640 } else { 480 }, out, true)
+}
+
+fn temporary_sheet_path(tag: &str) -> Result<PathBuf> {
+    let dir = std::env::temp_dir().join("mk_vision_sheet");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir.join(format!("sheet_{tag}.jpg")))
 }
 
 fn build_grid(
     paths: &[PathBuf],
     cols: usize,
     cell_w: u32,
-    tag: &str,
+    out: &Path,
     indexed: bool,
-) -> Result<PathBuf> {
+) -> Result<()> {
     anyhow::ensure!(!paths.is_empty(), "sheet cần ít nhất 1 ảnh");
     anyhow::ensure!(cols > 0 && cell_w > 0, "Số cột và chiều rộng ô phải lớn hơn 0");
-    let dir = std::env::temp_dir().join("mk_vision_sheet");
-    std::fs::create_dir_all(&dir)?;
-    let out = dir.join(format!("sheet_{tag}.jpg"));
-    if out.exists() {
-        // Tránh dùng lại sheet cũ của run trước (tag trùng khi resume).
-        let _ = std::fs::remove_file(&out);
-    }
     let rows = if indexed {
         paths.len().div_ceil(cols).max(2)
     } else {
@@ -89,9 +96,8 @@ fn build_grid(
     // Payload quá giới hạn thì 413 reset đã xử lý ở opencode.rs.
     image::DynamicImage::ImageRgba8(canvas)
         .to_rgb8()
-        .save_with_format(&out, image::ImageFormat::Jpeg)?;
-    anyhow::ensure!(Path::new(&out).exists(), "không ghi được sheet");
-    Ok(out)
+        .save_with_format(out, image::ImageFormat::Jpeg)?;
+    Ok(())
 }
 
 fn draw_index(canvas: &mut image::RgbaImage, x: u32, y: u32, slot: usize) {
@@ -152,5 +158,55 @@ mod tests {
         assert!(build_sheet(&[missing.clone()], 0, 640, "zero-cols").is_err());
         assert!(build_sheet(&[missing.clone()], 3, 0, "zero-width").is_err());
         assert!(build_sheet(&[missing], usize::MAX, u32::MAX, "overflow").is_err());
+    }
+
+    #[test]
+    fn indexed_sheet_places_frames_in_cell_order_with_printed_labels() {
+        let dir = std::env::temp_dir().join(format!("mk_sheet_order_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let colors = [
+            image::Rgb([220, 40, 40]),
+            image::Rgb([40, 180, 60]),
+            image::Rgb([40, 80, 220]),
+            image::Rgb([230, 200, 30]),
+        ];
+        let paths: Vec<PathBuf> = colors.iter().enumerate().map(|(i, color)| {
+            let path = dir.join(format!("f{i}.png"));
+            image::RgbImage::from_pixel(20, 20, *color).save(&path).unwrap();
+            path
+        }).collect();
+        let out = dir.join("sheet.jpg");
+        build_indexed_sheet_to(&paths, &out).unwrap();
+        let sheet = image::open(&out).unwrap().to_rgb8();
+        const CELL_W: u32 = 640;
+        const HEADER: u32 = 80;
+        const BORDER: u32 = 6;
+        let (w, h) = sheet.dimensions();
+        // 4 frame: 3 cột, 2 hàng (rows = max(ceil(4/3), 2)).
+        assert_eq!(w, 3 * CELL_W + 4 * BORDER);
+        assert_eq!(h, 2 * (CELL_W + HEADER) + 3 * BORDER);
+        for (slot, color) in colors.iter().enumerate() {
+            let col = (slot % 3) as u32;
+            let row = (slot / 3) as u32;
+            let x = BORDER + col * (CELL_W + BORDER) + CELL_W / 2;
+            let y = BORDER + row * (CELL_W + HEADER + BORDER) + HEADER + CELL_W / 2;
+            let pixel = sheet.get_pixel(x, y);
+            for channel in 0..3 {
+                assert!(
+                    (pixel[channel] as i32 - color[channel] as i32).abs() <= 40,
+                    "ô {slot} sai ảnh tại ({x},{y}): {pixel:?} != {color:?}"
+                );
+            }
+        }
+        // Header ô 1 phải có nét số in (màu tối trên nền sáng).
+        let dark_pixels = (BORDER + 10..BORDER + HEADER - 4)
+            .flat_map(|y| (BORDER + 20..BORDER + 120).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let p = sheet.get_pixel(x, y);
+                u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2]) < 300
+            })
+            .count();
+        assert!(dark_pixels > 100, "không thấy số ô in trên lưới");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

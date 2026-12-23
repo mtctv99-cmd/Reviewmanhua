@@ -25,7 +25,6 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => jsonResponse([])));
   delete window.mkStudioDesktop;
   delete window.mkStudioFetch;
-  delete window.mkStudioEvents;
 });
 
 afterEach(() => {
@@ -35,7 +34,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
   delete window.mkStudioDesktop;
   delete window.mkStudioFetch;
-  delete window.mkStudioEvents;
 });
 
 describe("kết nối HTTP nội bộ theo phiên Tauri", () => {

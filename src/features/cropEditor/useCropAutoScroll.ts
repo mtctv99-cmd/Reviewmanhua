@@ -1,13 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-export const AUTO_SCROLL_SPEED_MIN = 1;
-export const AUTO_SCROLL_SPEED_MAX = 50;
-export const AUTO_SCROLL_SPEED_DEFAULT = 15;
+export const AUTO_SCROLL_SPEED_MIN = 20;
+export const AUTO_SCROLL_SPEED_MAX = 600;
+export const AUTO_SCROLL_SPEED_STEP = 20;
+export const AUTO_SCROLL_SPEED_DEFAULT = 120;
 
 export interface UseCropAutoScrollOptions {
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
 }
 
+/**
+ * Hook quản lý tự động cuộn mượt trong vùng preview cắt ảnh.
+ * Dùng interval 100ms (bước cuộn = speed * 0.1 px) để khớp tốc độ px/giây hiển thị trên UI.
+ */
 export function useCropAutoScroll({ scrollContainerRef }: UseCropAutoScrollOptions) {
   const [autoScrollEnabled, setAutoScrollEnabled] = useState(false);
   const [autoScrollSpeed, setAutoScrollSpeed] = useState(AUTO_SCROLL_SPEED_DEFAULT);
@@ -31,7 +36,7 @@ export function useCropAutoScroll({ scrollContainerRef }: UseCropAutoScrollOptio
       const el = scrollContainerRef.current;
       if (!el) return;
       el.scrollTop += Math.round(autoScrollSpeedRef.current * 0.1);
-    }, 16);
+    }, 100);
 
     return () => {
       if (autoScrollTimerRef.current) {
@@ -41,7 +46,7 @@ export function useCropAutoScroll({ scrollContainerRef }: UseCropAutoScrollOptio
     };
   }, [autoScrollEnabled, scrollContainerRef]);
 
-  const toggleAutoScroll = () => setAutoScrollEnabled((prev) => !prev);
+  const toggleAutoScroll = useCallback(() => setAutoScrollEnabled((prev) => !prev), []);
 
   return {
     autoScrollEnabled,

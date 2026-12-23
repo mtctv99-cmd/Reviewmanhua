@@ -161,14 +161,17 @@ export function useEditorProjectActions({
     }
   }, [closeProject, setStatusText]);
 
-  const handleSaveProject = useCallback(async () => {
+  const handleSaveProject = useCallback(async (options?: { silent?: boolean }): Promise<boolean> => {
+    const silent = options?.silent === true;
     clearSaveTextResetTimer();
-    setSaveText("Đang lưu…");
+    if (!silent) setSaveText("Đang lưu…");
     try {
       await ensureAutosavesSettled("Tự động lưu vừa thất bại. Hãy sửa lỗi lưu trước khi bấm Lưu.");
-      
+
       let targetPath = project?.path ?? null;
       if (!targetPath) {
+        // Snapshot ngầm trước khi chạy job không được tự mở hộp thoại Save.
+        if (silent) return false;
         const defaultName = (project?.name || "Du_An_Moi").replace(/[<>:"/\\|?*]/g, "_");
         const desktop = getDesktopBridge();
         if (desktop?.saveFile) {
@@ -178,7 +181,7 @@ export function useEditorProjectActions({
           });
           if (!res.ok || !res.path) {
             resetSaveTextWithMessage("Đã hủy lưu", 1000);
-            return;
+            return false;
           }
           targetPath = res.path;
         }
@@ -189,12 +192,18 @@ export function useEditorProjectActions({
         body: JSON.stringify({ path: targetPath }),
       });
       setProjectDirtyState(false);
-      resetSaveTextWithMessage("Đã lưu", 1200);
-      showToast.success("Đã lưu dự án thành công.");
+      if (!silent) {
+        resetSaveTextWithMessage("Đã lưu", 1200);
+        showToast.success("Đã lưu dự án thành công.");
+      }
       await refreshWorkspaceState();
+      return true;
     } catch (reason) {
       setProjectDirtyState(true);
-      resetSaveTextWithMessage(reason instanceof Error ? reason.message : "Lưu thất bại");
+      if (!silent) {
+        resetSaveTextWithMessage(reason instanceof Error ? reason.message : "Lưu thất bại");
+      }
+      return false;
     }
   }, [
     clearSaveTextResetTimer,
@@ -269,8 +278,14 @@ export function useEditorProjectActions({
   ]);
 
   const handleUndo = useCallback(async () => {
-    // Undo cũng dịch/khôi phục index frame: bỏ draft + timer theo index cũ
-    // trước khi refresh trạng thái để không PATCH nhầm frame.
+    // Undo cũng dịch/khôi phục index frame: flush draft đang gõ trước, rồi bỏ
+    // draft + timer theo index cũ để không PATCH nhầm frame sau khi undo.
+    try {
+      await ensureAutosavesSettled("Không thể hoàn tác khi bản nháp chưa lưu được.");
+    } catch (reason) {
+      setStatusText(reason instanceof Error ? reason.message : "Không thể hoàn tác khi bản nháp chưa lưu được.");
+      return;
+    }
     discardPendingAutosaves();
     try {
       await fetchJson<ApiResponse<{ applied: boolean; frame_count: number }>>("/projects/current/undo", {
@@ -282,39 +297,46 @@ export function useEditorProjectActions({
     } catch {
       setStatusText("Hoàn tác thất bại.");
     }
-  }, [discardPendingAutosaves, refreshWorkspaceState, setStatusText]);
+  }, [discardPendingAutosaves, ensureAutosavesSettled, refreshWorkspaceState, setStatusText]);
 
   const handleRedo = useCallback(async () => {
-    discardPendingAutosaves();
     try {
+      await ensureAutosavesSettled("Không thể làm lại khi bản nháp chưa lưu được.");
       await fetchJson<ApiResponse<{ applied: boolean; frame_count: number }>>("/projects/current/redo", {
         method: "POST",
         body: "{}",
       });
       setStatusText("Đã làm lại.");
       await refreshWorkspaceState();
-    } catch {
-      setStatusText("Làm lại thất bại.");
+    } catch (reason) {
+      setStatusText(reason instanceof Error ? reason.message : "Làm lại thất bại.");
     }
-  }, [discardPendingAutosaves, refreshWorkspaceState, setStatusText]);
+  }, [ensureAutosavesSettled, refreshWorkspaceState, setStatusText]);
 
   const confirmClearAllFrames = useCallback(async () => {
     setClearAllPending(false);
-    // Clear-all xóa mọi text; bỏ draft + debounce timer trước để text đã xóa
-    // không bị PATCH pending hồi sinh sau khi backend clear.
+    // Clear-all xóa mọi text: flush draft trước để nội dung đang gõ được lưu
+    // trước khi xóa, rồi bỏ draft + timer để PATCH pending không hồi sinh text.
+    try {
+      await ensureAutosavesSettled("Không thể xóa toàn bộ khi bản nháp chưa lưu được.");
+    } catch (reason) {
+      setStatusText(reason instanceof Error ? reason.message : "Không thể xóa toàn bộ khi bản nháp chưa lưu được.");
+      return;
+    }
     discardPendingAutosaves();
     try {
       await fetchJson<ApiResponse<{ ok: boolean; frame_count: number }>>("/projects/current/frames/clear-all", {
         method: "POST",
         body: "{}",
       });
+      discardPendingAutosaves();
       setSelectedFrameIndex(0);
       setFrames([]);
       setStatusText("Đã xóa toàn bộ ảnh và văn bản.");
     } catch {
       setStatusText("Không xóa sạch được dự án.");
     }
-  }, [discardPendingAutosaves, setFrames, setSelectedFrameIndex, setStatusText]);
+  }, [discardPendingAutosaves, ensureAutosavesSettled, setFrames, setSelectedFrameIndex, setStatusText]);
 
   const handleInsertFrame = useCallback(async (index: number) => {
     // Chèn dòng làm index của mọi frame phía sau dịch +1: flush text đang gõ

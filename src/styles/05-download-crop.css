@@ -1110,3 +1110,69 @@
 .spin {
   animation: spin 1s linear infinite;
 }
+
+/* === Crop Web (điện thoại / xem từ xa): full khung ảnh, gom top bar vào nút cột trái === */
+.crop-web-mobile {
+  gap: 0 !important;
+  padding: 0 !important;
+}
+
+.crop-web-mobile .crop-left-toolbar {
+  width: 44px;
+  gap: 6px;
+  padding: 6px 3px;
+}
+
+.crop-web-mobile .crop-left-toolbar-btn {
+  width: 34px;
+  height: 34px;
+}
+
+.crop-web-mobile .download-crop-preview-scroll.download-crop-preview--crop {
+  padding: 4px !important;
+  justify-content: safe center;
+}
+
+.crop-web-mobile .download-crop-preview {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.crop-web-tools-popover {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  max-width: 340px;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.crop-web-tools-popover__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.crop-web-tools-popover__check {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.crop-web-tools-popover__hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}

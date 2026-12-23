@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
+import { APP_VERSION } from "../lib/appVersion";
 import { getDesktopBridge } from "../api/client";
 import { useEventStream } from "../hooks/useEventStream";
 import { CropModal } from "../features/cropEditor/CropModal";
@@ -9,14 +10,15 @@ import type { DownloadCropLaunchOrigin } from "../features/downloadCrop/download
 type CropToolWindowRootProps = {
   sessionId: string | null;
   launchOrigin: DownloadCropLaunchOrigin;
+  remoteWeb?: boolean;
 };
 
-export function CropToolWindowRoot({ sessionId, launchOrigin }: CropToolWindowRootProps) {
+export function CropToolWindowRoot({ sessionId, launchOrigin, remoteWeb = false }: CropToolWindowRootProps) {
   const desktop = getDesktopBridge();
   const [resolvedSessionId, setResolvedSessionId] = useState<string | null>(sessionId);
   // Bắt SSE crop:suggest_progress / crop:heuristic_suggested — trước đây cửa sổ
   // standalone không mount useEventStream nên progress bar đứng yên.
-  useEventStream();
+  useEventStream(!remoteWeb);
 
   useEffect(() => {
     setResolvedSessionId(sessionId);
@@ -25,7 +27,7 @@ export function CropToolWindowRoot({ sessionId, launchOrigin }: CropToolWindowRo
   useEffect(() => {
     document.documentElement.classList.add("crop-tool-window");
     const prevTitle = document.title;
-    document.title = "Cắt ảnh · MK Studio";
+    document.title = `Cắt ảnh · MK Studio v${APP_VERSION}`;
     return () => {
       document.documentElement.classList.remove("crop-tool-window");
       document.title = prevTitle;
@@ -33,6 +35,7 @@ export function CropToolWindowRoot({ sessionId, launchOrigin }: CropToolWindowRo
   }, []);
 
   const handleCloseWindow = async () => {
+    if (remoteWeb) return;
     try {
       await invoke("close_current_window");
     } catch {
@@ -43,6 +46,7 @@ export function CropToolWindowRoot({ sessionId, launchOrigin }: CropToolWindowRo
   return (
     <CropModal
       presentation="standalone"
+      remoteWeb={remoteWeb}
       sessionId={resolvedSessionId}
       launchOrigin={launchOrigin}
       onClose={handleCloseWindow}

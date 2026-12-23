@@ -28,3 +28,4 @@ pub use types::{FrameRef, FrameResult, NarrationRunStopped};
 mod memory_e2e_tests;
 
 pub mod opencode;
+pub mod opencode_workspace;

@@ -2,7 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { initTauriAdapter } from "./api/tauriAdapter";
-import { ensureLocalApiToken } from "./api/localApiAuth";
+import { ensureLocalApiToken, getRemoteCropWebSession } from "./api/localApiAuth";
 import { DownloadToolWindowRoot } from "./app/DownloadToolWindowRoot";
 import { CropToolWindowRoot } from "./app/CropToolWindowRoot";
 import { MergeToolWindowRoot } from "./app/MergeToolWindowRoot";
@@ -50,7 +50,16 @@ function renderToolWindow(content: React.ReactNode) {
 }
 
 function render() {
-  if (downloadTool) {
+  const remoteCrop = getRemoteCropWebSession();
+  if (remoteCrop) {
+    renderToolWindow(
+      <CropToolWindowRoot
+        sessionId={remoteCrop.sessionId}
+        launchOrigin={remoteCrop.launchOrigin}
+        remoteWeb
+      />,
+    );
+  } else if (downloadTool) {
     renderToolWindow(<DownloadToolWindowRoot launchOrigin={downloadTool.launchOrigin} />);
   } else if (cropTool) {
     renderToolWindow(

@@ -67,6 +67,7 @@ export type PipelineState = {
 export type Frame = {
   id: number;
   index: number;
+  scene_id?: string;
   image: string | null;
   video_reup: string | null;
   text: string;
@@ -76,6 +77,7 @@ export type Frame = {
 };
 
 export type ProjectSummary = {
+  project_id?: string;
   name: string;
   path: string | null;
   has_project: boolean;
@@ -203,6 +205,7 @@ export type NarrationEngineV2Settings = {
   beats_batch_size: number;
   vision_sheet: boolean;
   opencode_sheet_size?: number;
+  opencode_model_source: "external" | "app" | "codex";
   chars_per_sec: number;
   render_options: RenderOptionsV2;
 };

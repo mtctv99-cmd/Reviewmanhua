@@ -18,7 +18,10 @@ vi.mock("react-dom/client", async (importOriginal) => {
   };
   return { ...actual, createRoot, default: { createRoot } };
 });
-vi.mock("./api/localApiAuth", () => ({ ensureLocalApiToken: mocks.ensure }));
+vi.mock("./api/localApiAuth", () => ({
+  ensureLocalApiToken: mocks.ensure,
+  getRemoteCropWebSession: () => null,
+}));
 vi.mock("./api/tauriAdapter", () => ({ initTauriAdapter: mocks.init }));
 vi.mock("./App", () => ({ default: () => {
   mocks.mounted("main");

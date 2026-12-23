@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { APP_VERSION } from "../../lib/appVersion";
 import {
   FolderOpen,
   FloppyDisk,
@@ -8,7 +9,6 @@ import {
   SpeakerHigh,
   VideoCamera,
   GitMerge,
-  Sparkle,
   ArrowCounterClockwise,
   ArrowClockwise,
   Play,
@@ -36,6 +36,7 @@ interface EditorRibbonProps {
   frames: Frame[];
   saveText: string;
   generatorBusy: boolean;
+  activeJobId: string | null;
   stoppingJob: boolean;
   jobLaunchPending: boolean;
   currentProcessingFrameIndex: number | null;
@@ -83,7 +84,7 @@ function getToolIcon(toolId: string): Icon {
     case "tts":
       return SpeakerHigh;
     case "ai-settings":
-      return Sparkle;
+      return SlidersHorizontal;
     case "merge-videos":
       return GitMerge;
     default:
@@ -106,6 +107,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
   frames,
   saveText,
   generatorBusy,
+  activeJobId,
   stoppingJob,
   jobLaunchPending,
   currentProcessingFrameIndex,
@@ -135,6 +137,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
   onRetryFailed,
 }: EditorRibbonProps) {
   const hasActiveProcessingJob = generatorBusy || stoppingJob || jobLaunchPending;
+  const isWaitingForJob = jobLaunchPending && activeJobId === null;
   const pipelineProgress =
     generatorBusy && currentProcessingFrameIndex !== null && totalProcessingFrames > 0
       ? {
@@ -182,7 +185,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
     <section className="ribbon-shell">
       <div className="ribbon-titlebar">
         <div className="ribbon-titlebar-left" role="region" aria-label="Tên dự án">
-          <span className="titlebar-app-name">MK Studio</span>
+          <span className="titlebar-app-name">MK Studio v{APP_VERSION}</span>
           {project?.name && (
             <>
               <span className="titlebar-sep" aria-hidden>:</span>
@@ -230,20 +233,22 @@ export const EditorRibbon = React.memo(function EditorRibbon({
               </span>
             </>
           )}
-          {errorFrameCount > 0 && (
-            <span className="ribbon-error-badge">
-              <span className="ribbon-error-count">{errorFrameCount}</span>
-              <span className="ribbon-error-label">lỗi</span>
+          {project?.project_id && (
+            <span className={`ribbon-error-badge${errorFrameCount > 0 ? " has-errors" : ""}`}>
+              {errorFrameCount > 0 && (
+                <span className="ribbon-error-count">{errorFrameCount} khung lỗi</span>
+              )}
               <Button
-                variant="danger"
+                variant="ghost"
                 size="sm"
                 className="ribbon-retry-btn"
-                title="Chạy lại các khung bị lỗi"
-                aria-label="Chạy lại các khung bị lỗi"
-                icon={<ArrowClockwise weight="bold" aria-hidden />}
+                title="Chọn khung để viết lại lời hoặc tạo lại giọng đọc"
+                aria-label="Chọn khung chạy lại lời hoặc TTS"
+                icon={<ArrowClockwise weight="regular" aria-hidden />}
                 onClick={onRetryFailed}
+                disabled={generatorBusy || jobLaunchPending || !project?.project_id}
               >
-                Retry
+                Chạy lại
               </Button>
             </span>
           )}
@@ -269,13 +274,13 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 type="button"
                 className={`ribbon-button ribbon-button--file-dropdown ${fileMenuOpen ? "is-active" : ""}`}
                 onClick={() => setFileMenuOpen((prev) => !prev)}
-                data-tooltip="Thao tác File & Dự án"
-                aria-label="Thao tác File & Dự án"
+                data-tooltip="Thao tác Tệp & Dự án"
+                aria-label="Thao tác Tệp & Dự án"
                 aria-expanded={fileMenuOpen}
               >
                 <FolderOpen className="ribbon-btn-icon" weight="regular" />
-                <span>File</span>
-                <CaretDown size={11} weight="bold" style={{ marginLeft: "2px", opacity: 0.7 }} />
+                <span>Tệp</span>
+                <CaretDown size={12} weight="regular" style={{ opacity: 0.7 }} />
               </button>
 
               {fileMenuOpen && (
@@ -307,7 +312,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                       setFileMenuOpen(false);
                       onSaveProject();
                     }}
-                    disabled={isPreviewMode}
+                    disabled={isPreviewMode || importingType !== null}
                   >
                     <FloppyDisk size={16} className="ribbon-tool-menu-icon" weight="regular" />
                     <div className="ribbon-tool-menu-text">
@@ -325,7 +330,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                       setFileMenuOpen(false);
                       onImportFiles("images");
                     }}
-                    disabled={importingType !== null}
+                    disabled={importingType !== null || hasActiveProcessingJob}
                   >
                     {importingType === "images" ? (
                       <Spinner size={16} className="ribbon-tool-menu-icon" />
@@ -345,7 +350,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                       setFileMenuOpen(false);
                       onImportFiles("text");
                     }}
-                    disabled={importingType !== null}
+                    disabled={importingType !== null || hasActiveProcessingJob}
                   >
                     {importingType === "text" ? (
                       <Spinner size={16} className="ribbon-tool-menu-icon" />
@@ -372,8 +377,8 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 aria-expanded={toolMenuOpen}
               >
                 <Wrench className="ribbon-btn-icon" weight="regular" />
-                <span>Tool</span>
-                <CaretDown size={11} weight="bold" style={{ marginLeft: "2px", opacity: 0.7 }} />
+                <span>Công cụ</span>
+                <CaretDown size={12} weight="regular" style={{ opacity: 0.7 }} />
               </button>
 
               {toolMenuOpen && (
@@ -427,29 +432,35 @@ export const EditorRibbon = React.memo(function EditorRibbon({
               <button
                 type="button"
                 className="ribbon-button ribbon-button--run"
-                disabled={stoppingJob || (!generatorBusy && frames.length === 0)}
+                disabled={stoppingJob || isWaitingForJob || (!generatorBusy && frames.length === 0)}
                 data-tooltip={
-                  generatorBusy
+                  isWaitingForJob
+                    ? "Đang xử lý, vui lòng chờ"
+                    : generatorBusy
                     ? "Dừng tác vụ hiện tại"
                     : frames.length === 0
                       ? "Chưa có frame nào"
-                      : "Run (Tạo text / Dựng video)"
+                      : "Chạy tạo lời và dựng video"
                 }
                 aria-label={
-                  generatorBusy
+                  isWaitingForJob
+                    ? "Đang chạy"
+                    : generatorBusy
                     ? "Dừng"
                     : frames.length === 0
                       ? "Chưa có frame"
-                      : "Run"
+                      : "Chạy"
                 }
                 onClick={onRunBatch}
               >
-                {hasActiveProcessingJob ? (
+                {isWaitingForJob ? (
+                  <Spinner size={16} className="ribbon-btn-icon" />
+                ) : hasActiveProcessingJob ? (
                   <Stop className="ribbon-btn-icon" weight="fill" />
                 ) : (
-                  <Sparkle className="ribbon-btn-icon" weight="fill" />
+                  <Play className="ribbon-btn-icon" weight="fill" />
                 )}
-                <span>{hasActiveProcessingJob ? "Dừng" : "Run"}</span>
+                <span>{isWaitingForJob ? "Đang chạy…" : hasActiveProcessingJob ? "Dừng" : "Chạy"}</span>
               </button>
               {project?.tts?.combined?.audio_path && (
                 <button
@@ -478,7 +489,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 className="ribbon-button ribbon-button--icon-only"
                 data-tooltip="Hoàn tác (Ctrl+Z)"
                 aria-label="Hoàn tác"
-                disabled={!project?.can_undo}
+                disabled={!project?.can_undo || hasActiveProcessingJob}
                 onClick={onUndo}
               >
                 <ArrowCounterClockwise className="ribbon-btn-icon" weight="regular" aria-hidden />
@@ -488,7 +499,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
                 className="ribbon-button ribbon-button--icon-only"
                 data-tooltip="Làm lại (Ctrl+Y)"
                 aria-label="Làm lại"
-                disabled={!project?.can_redo}
+                disabled={!project?.can_redo || hasActiveProcessingJob}
                 onClick={onRedo}
               >
                 <ArrowClockwise className="ribbon-btn-icon" weight="regular" aria-hidden />
@@ -500,7 +511,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
               <button
                 type="button"
                 className="ribbon-button ribbon-button--icon-only ribbon-button--danger"
-                disabled={frames.length === 0}
+                disabled={frames.length === 0 || hasActiveProcessingJob}
                 data-tooltip="Xóa toàn bộ frames"
                 aria-label="Xóa toàn bộ"
                 onClick={onClearAll}
@@ -514,6 +525,7 @@ export const EditorRibbon = React.memo(function EditorRibbon({
               <button
                 type="button"
                 className="ribbon-button ribbon-button--icon-only ribbon-button--close"
+                disabled={hasActiveProcessingJob}
                 data-tooltip={project?.dirty ? "Đóng dự án (có thay đổi chưa lưu)" : "Đóng dự án"}
                 aria-label={project?.dirty ? "Đóng dự án (có thay đổi chưa lưu)" : "Đóng dự án"}
                 onClick={onCloseProject}

@@ -8,7 +8,6 @@ declare global {
   interface Window {
     mkStudioDesktop?: any;
     mkStudioFetch?: (path: string, init?: any) => Promise<any>;
-    mkStudioEvents?: (path: string) => any;
   }
 }
 
@@ -117,7 +116,7 @@ async function dispatchIpcRoute(path: string, init?: any): Promise<Response | nu
       return mockJsonResponse(data);
     }
     if (cleanPath === "/story/stories" && method === "POST") {
-      const data = await invoke("create_story", { name: body?.name || body?.title || "" });
+      const data = await invoke("create_story", { name: body?.name || body?.title || "", requestId: body?.request_id });
       return mockJsonResponse(data);
     }
     const profileRoute = cleanPath.match(/^\/story\/stories\/([^/]+)\/profile$/);
@@ -312,19 +311,8 @@ export function installFetchAdapter(useIpc = true) {
   logger.debug("Unified IPC & HTTP Fetch adapter installed");
 }
 
-export function installEventAdapter() {
-  window.mkStudioEvents = (_path: string) => {
-    return {
-      addEventListener: () => {},
-      close: () => {},
-    };
-  };
-  logger.debug("Event adapter installed");
-}
-
 export function initTauriAdapter() {
   const desktop = isTauri();
   if (desktop) installDesktopBridge();
   installFetchAdapter(desktop);
-  installEventAdapter();
 }

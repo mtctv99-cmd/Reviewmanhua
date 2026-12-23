@@ -21,24 +21,28 @@
 
 .input-with-action {
   display: flex;
-  gap: 12px;
+  gap: 8px;
   align-items: flex-end;
 }
 
 .action-small-btn {
-  background: var(--bg-elevated);
+  background: var(--bg-input);
   border: 1px solid var(--border-default);
   color: var(--text-primary);
-  border-radius: 12px;
+  border-radius: var(--radius-control);
   padding: 0 16px;
-  font-size: 12px;
-  font-weight: 600;
+  height: var(--control-height-tool);
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
   cursor: pointer;
-  transition: all 0.2s;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
 }
 
 .action-small-btn:hover {
-  background: var(--bg-active);
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
 }
 
 .context-select {
@@ -64,10 +68,11 @@
 }
 
 .context-inline-create {
-  margin-top: 8px;
-  padding: 12px 14px;
-  border: 1px dashed var(--border-default);
-  background: var(--bg-surface);
+  margin-top: 0;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-input);
 }
 
 .input-group-modern.compact {
@@ -75,10 +80,10 @@
 }
 
 .modal-footer {
-  margin-top: 18px;
+  margin-top: 16px;
   display: flex;
   justify-content: flex-end;
-  gap: 12px;
+  gap: 8px;
 }
 
 .btn-cancel {

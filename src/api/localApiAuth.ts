@@ -9,12 +9,28 @@ interface LocalApiConnection {
   token: string;
 }
 
+export interface RemoteCropWebSession {
+  sessionId: string;
+  launchOrigin: "editor" | "start_screen";
+}
+
 const BROWSER_DEV_BASE = "http://127.0.0.1:8765";
 const CONNECTION_TIMEOUT_MS = 15000;
 const CONNECTION_ERROR = "Không kết nối được dịch vụ nội bộ của MK Studio. Hãy thử lại.";
 
 let connection: LocalApiConnection | null = null;
 let inflight: Promise<string> | null = null;
+let remoteCropWebSession: RemoteCropWebSession | null = null;
+
+function readRemoteCropWebToken(): string | null {
+  if (typeof window === "undefined" || isTauri()) return null;
+  const raw = window.location.hash.slice(1).trim();
+  return /^[a-f0-9]{64}$/.test(raw) ? raw : null;
+}
+
+export function getRemoteCropWebSession(): RemoteCropWebSession | null {
+  return remoteCropWebSession;
+}
 
 /** Không đoán cổng trong Tauri, kể cả khi IPC khởi động thất bại. */
 export function getLocalApiBaseUrl(): string {
@@ -49,6 +65,23 @@ function validateConnection(value: LocalApiConnection): LocalApiConnection {
 async function discoverConnection(): Promise<LocalApiConnection> {
   if (isTauri()) {
     return validateConnection(await invoke<LocalApiConnection>("get_local_api_connection"));
+  }
+  const remoteToken = readRemoteCropWebToken();
+  if (remoteToken) {
+    const res = await fetch(`${window.location.origin}/__crop_web/auth`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${remoteToken}` },
+      cache: "no-store",
+    });
+    const json = await res.json();
+    if (!res.ok || !json?.ok || typeof json?.data?.session_id !== "string") {
+      throw new Error("Link xem Crop Tool không hợp lệ hoặc đã hết hạn.");
+    }
+    remoteCropWebSession = {
+      sessionId: json.data.session_id,
+      launchOrigin: json.data.launch_origin === "editor" ? "editor" : "start_screen",
+    };
+    return { base_url: window.location.origin, token: remoteToken };
   }
   if (!import.meta.env.DEV) {
     throw new Error(CONNECTION_ERROR);
@@ -99,7 +132,7 @@ export function localApiAuthHeaders(): Record<string, string> {
 
 /** Query string "?token=..." (hoặc rỗng) — dùng cho EventSource và <img src>. */
 export function localApiTokenQuery(prefix: "?" | "&" = "?"): string {
-  const token = getLocalApiToken();
+  const token = remoteCropWebSession ? null : getLocalApiToken();
   return token ? `${prefix}token=${encodeURIComponent(token)}` : "";
 }
 
@@ -109,7 +142,7 @@ export function withLocalApiToken(url: string): string {
     !url ||
     url.startsWith("data:") ||
     url.startsWith("blob:") ||
-    /^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(url)
+    (!remoteCropWebSession && /^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(url))
   ) {
     return url;
   }

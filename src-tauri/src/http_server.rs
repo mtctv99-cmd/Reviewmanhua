@@ -446,6 +446,7 @@ pub async fn start_http_server(
             get(get_render_profile).post(save_render_profile),
         )
         .route("/projects/recent", get(get_recent_projects))
+        .route("/projects/check-create", post(check_create_project))
         .route("/projects/current", get(get_current_project))
         .route(
             "/projects/current/context-settings",
@@ -521,6 +522,7 @@ pub async fn start_http_server(
         .route("/pipeline/cancel-job/{id}", post(cancel_job))
         .route("/pipeline/retry-failed", post(pipeline_retry_failed))
         .route("/pipeline/error-frames", get(pipeline_error_frames))
+        .route("/pipeline/tts-frame", post(pipeline_tts_frame))
         .route("/tools", get(list_tools))
         .route("/tools/merge-videos/run", post(run_merge_videos))
         .route(
@@ -1146,10 +1148,55 @@ async fn create_project(
     let story_id = body["story_id"].as_str().map(|s| s.to_string());
     let story_arc = body["story_arc_name"].as_str().map(|s| s.to_string());
     let file_path = body["path"].as_str().map(std::path::Path::new);
-    let p = state
+    if let Some(request_id) = body["request_id"].as_str() {
+        return Json(match state.story_db.create_project_once(
+            &state.project_manager, request_id, name, file_path, story_id, story_arc,
+            body["create_unique"].as_bool().unwrap_or(false),
+        ) {
+            Ok(project) => ApiResponse::success(project),
+            Err(error) => ApiResponse::error(&error.to_string()),
+        });
+    }
+    if let Some(path) = file_path {
+        if let Err(err) = state.project_manager.project_creation_path(name, path) {
+            return Json(ApiResponse::error(&err.to_string()));
+        }
+    }
+    let mut effective_name = name.to_string();
+    let mut effective_path = file_path.map(std::path::Path::to_path_buf);
+    if body["create_unique"].as_bool().unwrap_or(false) {
+        if let Some(path) = file_path {
+            let (next_name, next_path) = state.project_manager.next_available_project_path(name, path);
+            effective_name = next_name;
+            effective_path = Some(next_path);
+        }
+    }
+    let result = state
         .project_manager
-        .new_project_with_path(name, story_id, story_arc, file_path);
-    Json(ApiResponse::success(p))
+        .new_project_with_path(&effective_name, story_id, story_arc, effective_path.as_deref());
+    match result {
+        Ok(project) => Json(ApiResponse::success(project)),
+        Err(err) => Json(ApiResponse::error(&err.to_string())),
+    }
+}
+
+async fn check_create_project(
+    State(state): State<Arc<HttpState>>,
+    Json(body): Json<Value>,
+) -> Json<ApiResponse<Value>> {
+    let name = body["name"].as_str().unwrap_or("Dự án mới");
+    let Some(path) = body["path"].as_str() else {
+        return Json(ApiResponse::error("Thiếu đường dẫn dự án"));
+    };
+    let resolved = match state.project_manager.project_creation_path(name, std::path::Path::new(path)) {
+        Ok(path) => path,
+        Err(err) => return Json(ApiResponse::error(&err.to_string())),
+    };
+    let exists = resolved.exists();
+    Json(ApiResponse::success(serde_json::json!({
+        "exists": exists,
+        "path": resolved.to_string_lossy(),
+    })))
 }
 
 async fn open_project(
@@ -1204,6 +1251,7 @@ fn scene_to_frame(index: usize, scene: &Scene) -> Value {
     serde_json::json!({
         "id": index,
         "index": index,
+        "scene_id": scene.id,
         "image": scene.image_path,
         "video_reup": null,
         "text": scene.narration_text,
@@ -1266,6 +1314,9 @@ async fn add_frame(
     State(state): State<Arc<HttpState>>,
     Json(body): Json<Value>,
 ) -> Json<ApiResponse<Value>> {
+    let Some(mut proj)=state.project_manager.get_current_project() else{return Json(ApiResponse::error("Chưa mở dự án"));};
+    let _guard=match state.project_manager.try_job_lock(&proj.project_id){Ok(g)=>g,Err(e)=>return Json(ApiResponse::error(&e.to_string()))};
+    let expected_path=match state.project_manager.get_current_path(){Some(p)=>p,None=>return Json(ApiResponse::error("Hãy lưu dự án trước khi chỉnh sửa"))};
     let scene = Scene {
         id: format!(
             "s_{}",
@@ -1281,39 +1332,78 @@ async fn add_frame(
         base_zoom: 1.0,
         ..Default::default()
     };
-    match state.project_manager.add_scene(0, scene) {
-        Ok(_) => Json(ApiResponse::success(serde_json::json!(true))),
-        Err(e) => Json(ApiResponse::error(&e.to_string())),
-    }
+    let Some(ch)=proj.chapters.get_mut(0) else{return Json(ApiResponse::error("Không tìm thấy chương"));};ch.scenes.push(scene);
+    let expected=state.project_manager.get_current_project().unwrap();
+    match state.project_manager.commit_structural_edit(&expected,&expected_path,proj){Ok(())=>Json(ApiResponse::success(serde_json::json!(true))),Err(e)=>Json(ApiResponse::error(&e.to_string()))}
 }
 
 async fn import_images(
     State(state): State<Arc<HttpState>>,
     Json(body): Json<Value>,
 ) -> Json<ApiResponse<Value>> {
-    let paths = body["file_paths"].as_array();
-    if let Some(list) = paths {
-        for p in list {
-            if let Some(path_str) = p.as_str() {
-                let scene = Scene {
-                    id: format!(
-                        "s_{}",
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap()
-                            .as_millis()
-                    ),
-                    image_path: path_str.to_string(),
-                    duration_sec: 3.0,
-                    zoom_center: [0.5, 0.5],
-                    base_zoom: 1.0,
-                    ..Default::default()
-                };
-                let _ = state.project_manager.add_scene(0, scene);
-            }
+    use sha2::{Digest, Sha256};
+    use std::path::PathBuf;
+    let Some(paths) = body["file_paths"].as_array() else { return Json(ApiResponse::error("Thiếu danh sách ảnh")); };
+    if !matches!(body["source_mode"].as_str().unwrap_or("copy"),"copy"|"link") { return Json(ApiResponse::error("source_mode phải là copy hoặc link")); }
+    if !matches!(body["order"].as_str().unwrap_or("natural"),"natural"|"keep_selected") { return Json(ApiResponse::error("order phải là natural hoặc keep_selected")); }
+    let Some(project) = state.project_manager.get_current_project() else { return Json(ApiResponse::error("Chưa mở dự án")); };
+    let Some(project_path) = state.project_manager.get_current_path() else { return Json(ApiResponse::error("Hãy lưu dự án trước khi nhập ảnh")); };
+    let _job_guard = match state.project_manager.try_job_lock(&project.project_id) { Ok(g) => g, Err(e) => return Json(ApiResponse::error(&e.to_string())) };
+    let source_paths: Vec<PathBuf> = paths.iter().filter_map(Value::as_str).map(PathBuf::from).collect();
+    if source_paths.len() != paths.len() || source_paths.is_empty() { return Json(ApiResponse::error("Danh sách đường dẫn ảnh không hợp lệ")); }
+    let mut entries = Vec::new();
+    for source in source_paths {
+        let bytes = match std::fs::read(&source) { Ok(b) => b, Err(e) => return Json(ApiResponse::error(&format!("Không đọc được ảnh {}: {e}", source.display()))) };
+        if image::load_from_memory(&bytes).is_err() {
+            return Json(ApiResponse::error(&format!("Tệp không phải ảnh hợp lệ: {}", source.display())));
         }
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        entries.push((source, hash));
     }
-    Json(ApiResponse::success(serde_json::json!(true)))
+    if body["order"].as_str().unwrap_or("natural") == "natural" {
+        fn chunks(s: &str) -> Vec<String> { let mut out=Vec::new(); let mut cur=String::new(); let mut digit=None; for c in s.to_lowercase().chars(){let d=c.is_ascii_digit(); if digit.is_some_and(|x|x!=d){out.push(std::mem::take(&mut cur));} cur.push(c); digit=Some(d);} if !cur.is_empty(){out.push(cur)} out }
+        entries.sort_by(|a,b| { let ak=chunks(a.0.file_name().unwrap_or_default().to_string_lossy().as_ref()); let bk=chunks(b.0.file_name().unwrap_or_default().to_string_lossy().as_ref()); let mut ord=std::cmp::Ordering::Equal; for (x,y) in ak.iter().zip(&bk){ord=if x.chars().all(|c|c.is_ascii_digit())&&y.chars().all(|c|c.is_ascii_digit()){x.parse::<u128>().unwrap_or(0).cmp(&y.parse::<u128>().unwrap_or(0))}else{x.cmp(y)};if ord!=std::cmp::Ordering::Equal{return ord}} ak.len().cmp(&bk.len()) });
+    }
+    let mut known_hashes=std::collections::HashSet::new(); let mut known_paths=std::collections::HashSet::new();
+    let project_root=project_path.parent().unwrap_or(&project_path);
+    for s in project.chapters.iter().flat_map(|c| &c.scenes) { let raw=PathBuf::from(&s.image_path); let p=if raw.is_absolute(){raw}else{project_root.join(raw)}; known_paths.insert(p.canonicalize().unwrap_or(p.clone()).to_string_lossy().to_lowercase()); if let Ok(b)=std::fs::read(&p){known_hashes.insert(format!("{:x}",Sha256::digest(b)));} }
+    let mut duplicate_list=Vec::new(); let mut batch_seen=std::collections::HashSet::new();
+    for (source,hash) in &entries { let canonical=source.canonicalize().unwrap_or(source.clone()).to_string_lossy().to_lowercase(); let path_dup=known_paths.contains(&canonical); let content_dup=known_hashes.contains(hash)||!batch_seen.insert(hash.clone()); if path_dup||content_dup { duplicate_list.push(serde_json::json!({"source_path":source,"scene_id":project.chapters.iter().flat_map(|c|&c.scenes).find(|s|{let raw=PathBuf::from(&s.image_path);let p=if raw.is_absolute(){raw}else{project_root.join(raw)};p.canonicalize().unwrap_or(p).to_string_lossy().eq_ignore_ascii_case(&canonical)}).map(|s|s.id.clone()),"match":if path_dup{"path"}else{"content"}})); } }
+    let choice=body["duplicates"].as_str().unwrap_or("ask");
+    if !duplicate_list.is_empty() && choice=="ask" { return Json(ApiResponse::success(serde_json::json!({"requires_duplicate_choice":true,"duplicates":duplicate_list}))); }
+    if !matches!(choice,"ask"|"skip"|"keep") {return Json(ApiResponse::error("Lựa chọn xử lý ảnh trùng không hợp lệ"));}
+    let mut candidate=project.clone(); let Some(chapter)=candidate.chapters.get_mut(0) else{return Json(ApiResponse::error("Dự án không có chương"));};
+    let mut imported=Vec::new(); let mut skipped=Vec::new(); let mut staged=Vec::new(); let images_dir=project_path.parent().unwrap_or(&project_path).join("images");
+    if body["source_mode"].as_str().unwrap_or("copy")=="copy" { if let Err(e)=std::fs::create_dir_all(&images_dir){return Json(ApiResponse::error(&e.to_string()));} }
+    for (source,hash) in entries {
+        let duplicate=known_hashes.contains(&hash)||known_paths.contains(&source.canonicalize().unwrap_or(source.clone()).to_string_lossy().to_lowercase());
+        if duplicate && choice=="skip" {skipped.push(source.to_string_lossy().to_string());continue;}
+        let selected_ext=source.extension().and_then(|v|v.to_str()).filter(|e|e.len()<=8&&e.chars().all(|c|c.is_ascii_alphanumeric())).unwrap_or("img");
+        let dest=if body["source_mode"].as_str().unwrap_or("copy")=="link" {source.clone()} else {
+            let dest=images_dir.join(format!("{hash}.{selected_ext}"));
+            if dest.exists() {
+                let existing=std::fs::read(&dest).ok().map(|b|format!("{:x}",Sha256::digest(b)));
+                if existing.as_deref()!=Some(hash.as_str()){for p in &staged{let _=std::fs::remove_file(p);}return Json(ApiResponse::error("Tệp đích content-addressed tồn tại nhưng hash không khớp"));}
+            } else {
+                let bytes=match std::fs::read(&source){Ok(b)=>b,Err(e)=>{for p in &staged{let _=std::fs::remove_file(p);}return Json(ApiResponse::error(&e.to_string()));}};
+                if format!("{:x}",Sha256::digest(&bytes))!=hash{for p in &staged{let _=std::fs::remove_file(p);}return Json(ApiResponse::error("Tệp nguồn thay đổi trong lúc nhập ảnh; hãy thử lại"));}
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&dest){
+                    Ok(mut file)=>{staged.push(dest.clone());if let Err(e)=std::io::Write::write_all(&mut file,&bytes){for p in &staged{let _=std::fs::remove_file(p);}return Json(ApiResponse::error(&format!("Không thể sao chép ảnh: {e}")));}},
+                    Err(e)=>{for p in &staged{let _=std::fs::remove_file(p);}return Json(ApiResponse::error(&format!("Không thể tạo tệp ảnh mới: {e}")));}
+                }
+            }
+            dest
+        };
+        let ref_path=if body["source_mode"].as_str().unwrap_or("copy")=="copy" {
+            PathBuf::from("images").join(format!("{hash}.{selected_ext}")).to_string_lossy().to_string()
+        } else { dest.to_string_lossy().to_string() };
+        let id=format!("s_{}",uuid::Uuid::new_v4().simple()); imported.push(id.clone());
+        chapter.scenes.push(Scene{id,image_path:ref_path,duration_sec:3.0,zoom_center:[0.5,0.5],base_zoom:1.0,..Default::default()});
+        known_hashes.insert(hash);
+    }
+    let frames:Vec<Value>=candidate.chapters[0].scenes.iter().enumerate().map(|(i,s)|scene_to_frame(i,s)).collect();
+    if let Err(e)=state.project_manager.commit_structural_edit(&project,&project_path,candidate){for p in staged{let _=std::fs::remove_file(p);}return Json(ApiResponse::error(&e.to_string()));}
+    Json(ApiResponse::success(serde_json::json!({"requires_duplicate_choice":false,"imported":imported,"skipped":skipped,"frames":frames})))
 }
 
 async fn import_text(
@@ -1321,6 +1411,10 @@ async fn import_text(
     Json(body): Json<Value>,
 ) -> Json<ApiResponse<Value>> {
     let text = body["text"].as_str().unwrap_or("");
+    let Some(mut proj)=state.project_manager.get_current_project() else{return Json(ApiResponse::error("Chưa mở dự án"));};
+    let _guard=match state.project_manager.try_job_lock(&proj.project_id){Ok(g)=>g,Err(e)=>return Json(ApiResponse::error(&e.to_string()))};
+    let expected_path=match state.project_manager.get_current_path(){Some(p)=>p,None=>return Json(ApiResponse::error("Hãy lưu dự án trước khi chỉnh sửa"))};
+    let Some(ch)=proj.chapters.get_mut(0) else{return Json(ApiResponse::error("Không tìm thấy chương"));};
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let scene = Scene {
             id: format!(
@@ -1336,14 +1430,19 @@ async fn import_text(
             base_zoom: 1.0,
             ..Default::default()
         };
-        let _ = state.project_manager.add_scene(0, scene);
+        ch.scenes.push(scene);
     }
-    Json(ApiResponse::success(serde_json::json!(true)))
+    let expected=state.project_manager.get_current_project().unwrap();
+    match state.project_manager.commit_structural_edit(&expected,&expected_path,proj){Ok(())=>Json(ApiResponse::success(serde_json::json!(true))),Err(e)=>Json(ApiResponse::error(&e.to_string()))}
 }
 
 async fn clear_all_frames(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<Value>> {
-    let _ = state.project_manager.clear_all_scenes(0);
-    Json(ApiResponse::success(serde_json::json!(true)))
+    let Some(mut proj)=state.project_manager.get_current_project() else{return Json(ApiResponse::error("Chưa mở dự án"));};
+    let _guard=match state.project_manager.try_job_lock(&proj.project_id){Ok(g)=>g,Err(e)=>return Json(ApiResponse::error(&e.to_string()))};
+    let expected_path=match state.project_manager.get_current_path(){Some(p)=>p,None=>return Json(ApiResponse::error("Hãy lưu dự án trước khi chỉnh sửa"))};
+    let Some(ch)=proj.chapters.get_mut(0) else{return Json(ApiResponse::error("Không tìm thấy chương"));};ch.scenes.clear();
+    let expected=state.project_manager.get_current_project().unwrap();
+    match state.project_manager.commit_structural_edit(&expected,&expected_path,proj){Ok(())=>Json(ApiResponse::success(serde_json::json!(true))),Err(e)=>Json(ApiResponse::error(&e.to_string()))}
 }
 
 async fn update_frame(
@@ -1351,30 +1450,45 @@ async fn update_frame(
     AxPath(index): AxPath<usize>,
     Json(body): Json<Value>,
 ) -> Json<ApiResponse<Value>> {
-    let p = state.project_manager.get_current_project();
-    if let Some(mut proj) = p {
-        if let Some(scene) = proj
-            .chapters
-            .get_mut(0)
-            .and_then(|c| c.scenes.get_mut(index))
-        {
-            if let Some(t) = body["text"].as_str() {
-                scene.narration_text = t.to_string();
+    let Some(project_id) = state.project_manager.get_current_project().map(|p| p.project_id) else {
+        return Json(ApiResponse::error("Chưa mở dự án"));
+    };
+    // Autosave nhiều frame có thể chồng PATCH: chờ ngắn thay vì fail ngay,
+    // nhưng vẫn trả lỗi nếu job dài (Narra/render) đang giữ lock.
+    let _guard = {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+        loop {
+            match state.project_manager.try_job_lock(&project_id) {
+                Ok(guard) => break guard,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                Err(error) => return Json(ApiResponse::error(&error.to_string())),
             }
-            let updated = scene.clone();
-            let _ = state.project_manager.update_scene(0, index, updated);
-            return Json(ApiResponse::success(serde_json::json!({ "index": index })));
         }
-    }
-    Json(ApiResponse::error("Frame not found"))
+    };
+    // Đọc lại project SAU khi lấy lock để không ghi đè thay đổi vừa commit.
+    let Some(expected) = state.project_manager.get_current_project() else {
+        return Json(ApiResponse::error("Chưa mở dự án"));
+    };
+    let mut proj = expected.clone();
+    let expected_path=match state.project_manager.get_current_path(){Some(p)=>p,None=>return Json(ApiResponse::error("Hãy lưu dự án trước khi chỉnh sửa"))};
+    if body["text"].as_str().is_some_and(|text|expected.chapters.get(0).and_then(|c|c.scenes.get(index)).is_some_and(|scene|scene.narration_text==text)) {return Json(ApiResponse::success(serde_json::json!({"index":index})));}
+    let Some(scene)=proj.chapters.get_mut(0).and_then(|c|c.scenes.get_mut(index)) else{return Json(ApiResponse::error("Frame not found"));};
+    if let Some(t)=body["text"].as_str(){ if scene.narration_text!=t {scene.narration_text=t.to_string();scene.audio_path=None;scene.processing_error=None;if let Some(p)=scene.pipeline_state.as_mut(){p.tts=None;p.sync=None;p.narration=None;} } }
+    match state.project_manager.commit_structural_edit(&expected,&expected_path,proj){Ok(())=>Json(ApiResponse::success(serde_json::json!({"index":index}))),Err(e)=>Json(ApiResponse::error(&e.to_string()))}
 }
 
 async fn delete_frame(
     State(state): State<Arc<HttpState>>,
     AxPath(index): AxPath<usize>,
 ) -> Json<ApiResponse<Value>> {
-    let _ = state.project_manager.remove_scene(0, index);
-    Json(ApiResponse::success(serde_json::json!(true)))
+    let Some(mut proj)=state.project_manager.get_current_project() else{return Json(ApiResponse::error("Chưa mở dự án"));};
+    let _guard=match state.project_manager.try_job_lock(&proj.project_id){Ok(g)=>g,Err(e)=>return Json(ApiResponse::error(&e.to_string()))};
+    let expected_path=match state.project_manager.get_current_path(){Some(p)=>p,None=>return Json(ApiResponse::error("Hãy lưu dự án trước khi chỉnh sửa"))};
+    let Some(ch)=proj.chapters.get_mut(0) else{return Json(ApiResponse::error("Không tìm thấy chương"));};if index>=ch.scenes.len(){return Json(ApiResponse::error("Frame not found"));}ch.scenes.remove(index);
+    let expected=state.project_manager.get_current_project().unwrap();
+    match state.project_manager.commit_structural_edit(&expected,&expected_path,proj){Ok(())=>Json(ApiResponse::success(serde_json::json!(true))),Err(e)=>Json(ApiResponse::error(&e.to_string()))}
 }
 
 async fn list_stories(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<Vec<StorySummary>>> {
@@ -1389,7 +1503,8 @@ async fn create_story(
     Json(body): Json<Value>,
 ) -> Json<ApiResponse<StorySummary>> {
     let name = body["name"].as_str().unwrap_or("Story Arc Mới");
-    match state.story_db.create_story(name) {
+    let request_id = body["request_id"].as_str();
+    match state.story_db.create_story_once(name, request_id) {
         Ok(s) => Json(ApiResponse::success(s)),
         Err(e) => Json(ApiResponse::error(&e.to_string())),
     }
@@ -1987,7 +2102,6 @@ mod story_memory_contract_tests {
         let job_manager = Arc::new(crate::jobs::JobManager::new(
             Arc::new(crate::render_engine::RenderEngine::new()),
             Arc::new(crate::tts::TtsService::new()),
-            story_brain.clone(),
             settings_manager.clone(),
             project_manager.clone(),
             event_hub.clone(),
@@ -2008,6 +2122,94 @@ mod story_memory_contract_tests {
             }),
             dir,
         )
+    }
+
+    #[tokio::test]
+    async fn story_creation_retries_keep_the_same_id() {
+        let (state, dir) = fixture();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let body = serde_json::json!({ "name": "Story", "request_id": request_id });
+        let Json(first) = create_story(State(state.clone()), Json(body.clone())).await;
+        assert!(first.ok);
+        let first_id = first.data.unwrap().id;
+        let Json(retry) = create_story(State(state.clone()), Json(body)).await;
+        assert!(retry.ok);
+        assert_eq!(retry.data.unwrap().id, first_id);
+
+        let Json(conflict) = create_story(
+            State(state.clone()),
+            Json(serde_json::json!({ "name": "Other", "request_id": request_id })),
+        )
+        .await;
+        assert!(!conflict.ok);
+        let Json(invalid) = create_story(
+            State(state.clone()),
+            Json(serde_json::json!({ "name": "Story", "request_id": "invalid" })),
+        )
+        .await;
+        assert!(!invalid.ok);
+        assert_eq!(state.story_db.list_stories().unwrap().len(), 1);
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn direct_image_import_is_ordered_validated_deduplicated_and_durable() {
+        let (state, dir) = fixture();
+        let mk = dir.join("truyện.mk");
+        state.project_manager.new_project_with_path("truyện",None,None,Some(&mk)).unwrap();
+        let source = dir.join("ảnh 10.png");
+        let other = dir.join("ảnh 2.png");
+        image::RgbImage::from_pixel(4,4,image::Rgb([10,20,30])).save(&source).unwrap();
+        image::RgbImage::from_pixel(4,4,image::Rgb([30,20,10])).save(&other).unwrap();
+        let Json(first)=import_images(State(state.clone()),Json(serde_json::json!({"file_paths":[source.clone(),other.clone()],"order":"natural","source_mode":"copy","duplicates":"ask"}))).await;
+        assert!(first.ok);
+        assert_eq!(first.data.as_ref().unwrap()["imported"].as_array().unwrap().len(),2);
+        let project=state.project_manager.get_current_project().unwrap();
+        assert!(project.chapters[0].scenes[0].image_path.contains("images"));
+        let first_bytes=std::fs::read(dir.join(&project.chapters[0].scenes[0].image_path)).unwrap();
+        let expected_first=std::fs::read(&other).unwrap();
+        assert_eq!(first_bytes,expected_first,"natural ordering should place frame 2 before frame 10");
+        assert!(dir.join(&project.chapters[0].scenes[0].image_path).is_file());
+        let persisted:Project=serde_json::from_slice(&std::fs::read(&mk).unwrap()).unwrap();
+        assert_eq!(persisted.chapters[0].scenes.len(),2);
+        let dupe=dir.join("same-bytes.png");std::fs::copy(dir.join(&persisted.chapters[0].scenes[0].image_path),&dupe).unwrap();
+        let Json(prompt)=import_images(State(state.clone()),Json(serde_json::json!({"file_paths":[dupe],"duplicates":"ask"}))).await;
+        assert!(prompt.ok);assert_eq!(prompt.data.unwrap()["requires_duplicate_choice"],true);
+        let dupe=dir.join("same-bytes.png");
+        let Json(skipped)=import_images(State(state.clone()),Json(serde_json::json!({"file_paths":[dupe],"duplicates":"skip"}))).await;
+        assert_eq!(skipped.data.unwrap()["skipped"].as_array().unwrap().len(),1);
+        let linked=dir.join("linked.png");image::RgbImage::from_pixel(4,4,image::Rgb([1,2,3])).save(&linked).unwrap();
+        let Json(link_result)=import_images(State(state.clone()),Json(serde_json::json!({"file_paths":[linked.clone()],"source_mode":"link","duplicates":"keep"}))).await;
+        assert_eq!(link_result.data.unwrap()["imported"].as_array().unwrap().len(),1);
+        let linked_scene=state.project_manager.get_current_project().unwrap().chapters[0].scenes.last().unwrap().clone();
+        assert_eq!(std::path::Path::new(&linked_scene.image_path),linked.as_path());
+        let odd=dir.join("no-extension!");
+        let mut encoded=std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4,4,image::Rgb([9,8,7]))).write_to(&mut encoded,image::ImageFormat::Png).unwrap();
+        std::fs::write(&odd,encoded.into_inner()).unwrap();
+        let Json(odd_result)=import_images(State(state.clone()),Json(serde_json::json!({"file_paths":[odd],"source_mode":"copy","duplicates":"keep"}))).await;
+        assert_eq!(odd_result.data.unwrap()["imported"].as_array().unwrap().len(),1);
+        let odd_scene=state.project_manager.get_current_project().unwrap().chapters[0].scenes.last().unwrap().clone();
+        assert!(odd_scene.image_path.ends_with(".img"));
+        assert!(dir.join(&odd_scene.image_path).is_file());
+        let bad=dir.join("hư.bmp");std::fs::write(&bad,b"not an image").unwrap();
+        let before=state.project_manager.get_current_project().unwrap().chapters[0].scenes.len();
+        let Json(invalid)=import_images(State(state.clone()),Json(serde_json::json!({"file_paths":[bad]}))).await;
+        assert!(!invalid.ok);assert_eq!(state.project_manager.get_current_project().unwrap().chapters[0].scenes.len(),before);
+        assert_eq!(serde_json::from_slice::<Project>(&std::fs::read(&mk).unwrap()).unwrap().chapters[0].scenes.len(),before);
+        let _=std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn render_full_rejects_unknown_mode_and_force_flags_for_split_modes() {
+        let (state,dir)=fixture();
+        state.project_manager.new_project_with_path("mode-check",None,None,Some(&dir.join("mode-check.mk"))).unwrap();
+        let Json(unknown)=render_full(State(state.clone()),Json(serde_json::json!({"mode":"provider"}))).await;
+        assert!(!unknown.ok);
+        let Json(forced)=render_full(State(state.clone()),Json(serde_json::json!({"mode":"tts_only","force_tts":true}))).await;
+        assert!(!forced.ok);
+        let _=std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -2076,7 +2278,7 @@ mod story_memory_contract_tests {
         assert!(!missing.ok);
         state
             .project_manager
-            .new_project("P", Some(b.id.clone()), None);
+            .new_project("P", Some(b.id.clone()), None).unwrap();
         assert_eq!(
             resolve_memory_story(&state.project_manager, &state.story_db, None, None).unwrap(),
             b.id
@@ -2210,8 +2412,11 @@ async fn render_full(
         None => return Json(ApiResponse::error("Chưa mở dự án")),
     };
 
+    let mode=body["mode"].as_str().unwrap_or("full");
+    if !matches!(mode,"full"|"tts_only"|"render_only") {return Json(ApiResponse::error("mode must be full, tts_only or render_only"));}
     let force_text = body["force_text"].as_bool().unwrap_or(false);
     let force_tts = body["force_tts"].as_bool().unwrap_or(false);
+    if mode!="full" && (force_text || force_tts) {return Json(ApiResponse::error("force_text and force_tts must be false for split modes"));}
     // "Chạy mới từ Text" ≡ text + TTS đều mới → luôn ép TTS + dọn audio/segment cũ.
     let effective_force_tts = force_tts || force_text;
     let start_idx = body["start_frame_index"].as_u64().map(|v| v as usize);
@@ -2248,6 +2453,8 @@ async fn render_full(
     let job_mgr = state.job_manager.clone();
     let job_id = format!("job_{}", uuid::Uuid::new_v4().simple());
     let jid = job_id.clone();
+    let job_type=match mode {"tts_only"=>"render.tts-only","render_only"=>"render.render-only",_=>"render.full"};
+    let mode=mode.to_string();
 
     tokio::spawn(async move {
         // Đăng ký job render.full NGAY từ đầu để poll `/jobs/{id}` tìm thấy
@@ -2255,11 +2462,17 @@ async fn render_full(
         job_mgr
             .register_job_if_absent(crate::models::Job::new(
                 jid.clone(),
-                "render.full".to_string(),
+                job_type.to_string(),
                 "Đang chuẩn bị (narration & render)...".to_string(),
             ))
             .await;
         let _cancel_flag = job_mgr.get_or_create_cancel_flag(&jid).await;
+
+        match mode.as_str() {
+            "tts_only" => { if let Err(e)=job_mgr.run_tts_only(Some(jid.clone()),proj,output_dir,profile).await { log::error!("TTS-only failed: {}",e); } return; }
+            "render_only" => { if let Err(e)=job_mgr.run_render_only(Some(jid.clone()),proj,output_dir,final_mp4,profile).await { log::error!("Render-only failed: {}",e); } return; }
+            _ => {}
+        }
 
         // Chạy quy trình streaming gối đầu đa tầng (Narration -> TTS -> Ken Burns Render song song qua mpsc)
         if let Err(e) = job_mgr
@@ -2283,13 +2496,28 @@ async fn render_full(
     Json(ApiResponse::success(serde_json::json!({ "id": job_id })))
 }
 
-async fn pipeline_retry_failed() -> Json<ApiResponse<Value>> {
-    Json(ApiResponse::success(serde_json::json!({ "retried": 0 })))
+async fn pipeline_retry_failed(State(state): State<Arc<HttpState>>, Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
+    let Some(project)=state.project_manager.get_current_project() else{return Json(ApiResponse::error("Chưa mở dự án"));};
+    if body["project_id"].as_str()!=Some(project.project_id.as_str()){return Json(ApiResponse::error("Project ID không khớp dự án đang mở"));}
+    let Some(scene_ids)=body["scene_ids"].as_array().map(|v|v.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()) else{return Json(ApiResponse::error("Thiếu scene_ids"));};
+    let stage=body["stage"].as_str().unwrap_or("");
+    let profile=body.get("profile").and_then(|v|serde_json::from_value::<crate::models::RenderProfile>(v.clone()).ok());
+    match state.job_manager.retry_failed_frames(project,scene_ids,stage.to_string(),profile).await {
+        Ok(job_id)=>Json(ApiResponse::success(serde_json::json!({"id":job_id}))),
+        Err(e)=>Json(ApiResponse::error(&e.to_string()))
+    }
 }
-async fn pipeline_error_frames() -> Json<ApiResponse<Value>> {
-    Json(ApiResponse::success(
-        serde_json::json!({ "error_frames": [], "total": 0 }),
-    ))
+async fn pipeline_error_frames(State(state): State<Arc<HttpState>>) -> Json<ApiResponse<Value>> {
+    let frames:Vec<Value>=state.project_manager.get_current_project().map(|p|p.chapters.iter().flat_map(|c|&c.scenes).filter_map(|s|s.processing_error.as_ref().map(|e|serde_json::json!({"scene_id":s.id,"image":s.image_path,"stage":e.stage,"error":e.error,"failed_at":e.failed_at}))).collect()).unwrap_or_default();
+    Json(ApiResponse::success(serde_json::json!({"error_frames":frames,"total":frames.len()})))
+}
+async fn pipeline_tts_frame(State(state): State<Arc<HttpState>>, Json(body): Json<Value>) -> Json<ApiResponse<Value>> {
+    let Some(project)=state.project_manager.get_current_project() else{return Json(ApiResponse::error("Chưa mở dự án"));};
+    let Some(project_id)=body["project_id"].as_str() else{return Json(ApiResponse::error("Thiếu project_id"));};
+    if project_id!=project.project_id{return Json(ApiResponse::error("Project ID không khớp dự án đang mở"));}
+    let Some(scene_id)=body["scene_id"].as_str() else{return Json(ApiResponse::error("Thiếu scene_id"));};
+    let profile=match body.get("profile").cloned().and_then(|v|serde_json::from_value::<crate::models::RenderProfile>(v).ok()){Some(p)=>p,None=>state.settings_manager.get_render_profile()};
+    match state.job_manager.regenerate_frame_tts(project,scene_id.to_string(),profile).await {Ok(state)=>Json(ApiResponse::success(serde_json::json!({"tts":state}))),Err(e)=>Json(ApiResponse::error(&e.to_string()))}
 }
 async fn list_tools() -> Json<ApiResponse<Vec<Value>>> {
     Json(ApiResponse::success(vec![
@@ -2687,6 +2915,8 @@ async fn suggest_workflow_crop(
         stitched_height
     );
 
+    let cancel_flag = state.image_service.reset_cancel_flag(&id).await;
+
     // Decode toàn bộ ảnh nặng — chạy ngoài async runtime để không đơ SSE/request khác
     let compute_result = tokio::task::spawn_blocking(move || {
         let progress = move |current: usize, total: usize| {
@@ -2700,16 +2930,20 @@ async fn suggest_workflow_crop(
                 }),
             );
         };
-        ImageWorkflowService::compute_heuristic_cuts_with_progress(
+        ImageWorkflowService::compute_heuristic_cuts_with_options(
             &files,
             stitched_height,
             Some(&progress),
+            Some(&cancel_flag),
         )
     })
     .await;
 
     let (cuts, confidences, reasons, excluded_ranges) = match compute_result {
-        Ok(result) => result,
+        Ok(Ok(result)) => result,
+        Ok(Err(e)) => {
+            return Json(ApiResponse::error(&format!("{}", e)));
+        }
         Err(e) => {
             return Json(ApiResponse::error(&format!(
                 "Phân tích heuristic thất bại: {}",
@@ -2805,6 +3039,8 @@ async fn cancel_workflow_session(
     println!("[MK STUDIO HTTP] 🛑 Hủy/Dừng thao tác cho session '{}'", id);
     use std::io::Write;
     let _ = std::io::stdout().flush();
+    // Kích hoạt cờ hủy để dừng sớm các worker Rayon/blocking đang chạy cho session
+    state.image_service.trigger_cancel(&id).await;
     let updated = state
         .image_service
         .update_session(&id, |s| {
@@ -2817,6 +3053,51 @@ async fn cancel_workflow_session(
     ))
 }
 
+fn is_fast_vision_model(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| matches!(tok, "flash" | "lite" | "mini" | "haiku" | "nano" | "fast"))
+}
+
+fn resolve_watermark_verify_targets(
+    ai: &crate::models::AiSettings,
+) -> Vec<crate::narration_v2::router::TierTarget> {
+    let custom_tiers = !ai.watermark_verify.tiers.is_empty();
+    let source_tiers = if custom_tiers {
+        &ai.watermark_verify.tiers
+    } else {
+        &ai.narration_engine_v2.analyst.tiers
+    };
+    let mut targets = crate::narration_v2::router::resolve_tiers(
+        source_tiers,
+        &ai.providers,
+        &ai.base_url,
+        &ai.api_key,
+        &ai.models.get_fallback_model(),
+    )
+    .into_iter()
+    .filter(|t| !crate::narration_v2::analyst::is_known_non_vision_target(t))
+    .collect::<Vec<_>>();
+
+    // Nếu chưa cấu hình riêng cho watermark: đẩy model Vision nhẹ/nhanh (flash/lite/mini...)
+    // lên đầu danh sách để không dùng model nặng (pro/opus) cho tác vụ phân loại credit/story.
+    if !custom_tiers && targets.len() > 1 {
+        let mut fast = Vec::with_capacity(targets.len());
+        let mut heavy = Vec::with_capacity(targets.len());
+        for t in targets {
+            if is_fast_vision_model(&t.model) {
+                fast.push(t);
+            } else {
+                heavy.push(t);
+            }
+        }
+        fast.extend(heavy);
+        targets = fast;
+    }
+    targets
+}
+
 fn build_ai_verify_config(
     state: &Arc<HttpState>,
     ai_verify: bool,
@@ -2826,23 +3107,15 @@ fn build_ai_verify_config(
     }
     let settings = state.settings_manager.get_settings();
     let ai = &settings.ai;
-    let targets = crate::narration_v2::router::resolve_tiers(
-        &ai.narration_engine_v2.analyst.tiers,
-        &ai.providers,
-        &ai.base_url,
-        &ai.api_key,
-        &ai.models.main_model,
-    )
-    .into_iter()
-    .filter(|t| !crate::narration_v2::analyst::is_known_non_vision_target(t))
-    .collect::<Vec<_>>();
+    let targets = resolve_watermark_verify_targets(ai);
     if targets.is_empty() {
         log::warn!("[Watermark] ai_verify bật nhưng không có tier vision hợp lệ; dùng heuristic.");
         return None;
     }
     println!(
-        "[MK STUDIO WATERMARK] 🤖 AI xác nhận vùng xoá qua {} tier (vision)",
-        targets.len()
+        "[MK STUDIO WATERMARK] 🤖 AI xác nhận vùng xoá qua {} tier (primary: {})",
+        targets.len(),
+        targets[0].model
     );
     Some(crate::watermark_service::AiVerifyConfig {
         targets,
@@ -2932,16 +3205,35 @@ async fn detect_watermarks_workflow_crop(
     let service = crate::watermark_service::WatermarkService::new();
     let total = files.len();
     let mut done = total - pending.len();
+    let cancel_flag = state.image_service.reset_cancel_flag(&id).await;
 
-    // Mỗi đợt 200 ảnh: lưu kết quả ngay để gián đoạn (đóng app/hết pin) vẫn giữ
-    // tiến độ, đồng thời không ghi session quá thường xuyên.
-    const DETECT_BATCH: usize = 200;
+    // Mỗi đợt 64 ảnh: khớp 1 lần chạy OCR worker (không spawn nhiều lần) và cập nhật % UI liên tục,
+    // đồng thời lưu tiến độ từng đợt để gián đoạn vẫn giữ nguyên phần đã quét.
+    const DETECT_BATCH: usize = 64;
     let mut start = 0usize;
     let mut committed = session.clone();
     while start < pending.len() {
+        if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+            let Some(saved) = commit_watermark_scan(
+                &state.image_service, &session, marks, scanned_files, force, false, keep_old,
+            ).await else {
+                return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
+            };
+            return Json(ApiResponse {
+                ok: false,
+                data: Some(watermark_review_response(&saved)),
+                error: Some(format!(
+                    "Đã hủy quét ở ảnh {}/{} (đã lưu tiến độ).",
+                    done, total
+                )),
+            });
+        }
         let end = (start + DETECT_BATCH).min(pending.len());
         let chunk: Vec<_> = pending[start..end].to_vec();
-        match service.detect_ad_boxes(&chunk, None, ai.as_ref()).await {
+        match service
+            .detect_ad_boxes_with_cancel(&chunk, None, ai.as_ref(), Some(cancel_flag.clone()))
+            .await
+        {
             Ok(results) => {
                 for (path, items) in &results {
                     let file = path.to_string_lossy().into_owned();
@@ -3057,10 +3349,18 @@ async fn apply_watermarks_workflow_crop(
         return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
     }
     // Frontend có thể gửi danh sách đã lọc (bỏ vùng nằm trong khúc loại).
-    let override_marks: Option<Vec<crate::image_workflow::WatermarkBoxMark>> = body
-        .as_ref()
-        .and_then(|b| b.get("boxes"))
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let override_marks: Option<Vec<crate::image_workflow::WatermarkBoxMark>> =
+        match body.as_ref().and_then(|b| b.get("boxes")) {
+            None | Some(Value::Null) => None,
+            Some(value) => match serde_json::from_value(value.clone()) {
+                Ok(marks) => Some(marks),
+                Err(e) => {
+                    return Json(ApiResponse::error(&format!(
+                        "Danh sách box không hợp lệ: {e}"
+                    )))
+                }
+            },
+        };
     let marks = override_marks.unwrap_or_else(|| session.watermark_boxes.clone());
     if !watermark_marks_match_inputs(&files, &marks) {
         return Json(ApiResponse::error("Vùng watermark không thuộc bộ ảnh hiện tại. Hãy nạp lại phiên."));
@@ -3106,9 +3406,19 @@ async fn apply_watermarks_workflow_crop(
                 s.watermark_boxes.clear();
             })
             .await;
-        if updated.is_none() {
+        let Some(updated) = updated else {
             return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
-        }
+        };
+        state.event_hub.emit(
+            "crop:watermarks_cleaned",
+            serde_json::json!({
+                "session_id": id,
+                "cleaned_files_count": 0,
+                "cleaned_boxes_count": 0,
+                "watermarks_scanned": updated.watermarks_scanned,
+                "watermarks_cleaned": updated.watermarks_cleaned,
+            }),
+        );
         return Json(ApiResponse::success(serde_json::json!({
             "session_id": id,
             "cleaned_boxes_count": 0,
@@ -3149,20 +3459,26 @@ async fn apply_watermarks_workflow_crop(
                     s.watermark_boxes.clear();
                 })
                 .await;
-            if updated.is_none() {
+            let Some(updated) = updated else {
                 return Json(ApiResponse::error(WATERMARK_INPUTS_CHANGED));
-            }
+            };
+            let watermarks_scanned = updated.watermarks_scanned;
+            let watermarks_cleaned = updated.watermarks_cleaned;
             state.event_hub.emit(
                 "crop:watermarks_cleaned",
                 serde_json::json!({
                     "session_id": id,
                     "cleaned_files_count": files.len(),
                     "cleaned_boxes_count": count,
+                    "watermarks_scanned": watermarks_scanned,
+                    "watermarks_cleaned": watermarks_cleaned,
                 }),
             );
             Json(ApiResponse::success(serde_json::json!({
                 "session_id": id,
                 "cleaned_boxes_count": count,
+                "watermarks_scanned": watermarks_scanned,
+                "watermarks_cleaned": watermarks_cleaned,
             })))
         }
         Err(e) => {
@@ -3243,6 +3559,9 @@ async fn clean_watermarks_workflow_crop(
                     s.watermarks_cleaned = manifest_saved;
                     s.watermarks_scanned = true;
                     s.watermark_scanned_files = scanned_all;
+                    s.watermark_boxes.clear();
+                    s.watermark_rescan_boxes.clear();
+                    s.watermark_rescan_files.clear();
                     s.updated_at = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
@@ -3260,6 +3579,8 @@ async fn clean_watermarks_workflow_crop(
                     "session_id": id,
                     "cleaned_files_count": files.len(),
                     "cleaned_boxes_count": cleaned_boxes_count,
+                    "watermarks_scanned": true,
+                    "watermarks_cleaned": manifest_saved,
                 }),
             );
 
@@ -3361,10 +3682,14 @@ async fn save_workflow_crop(
     };
 
     let event_hub = state.event_hub.clone();
+    let wm_errors: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
 
     // Pipeline xóa logo AI: Nhận từng frame vừa cắt xong, gom batch 4 ảnh gọi AI Vision quét
     // Chạy song song gối đầu (concurrency=2) để không bị nghẽn chờ từng request
-    let wm_pipeline_task = tokio::spawn(async move {
+    let wm_pipeline_task = {
+        let wm_errors = Arc::clone(&wm_errors);
+        tokio::spawn(async move {
         if let Some(wm_service) = wm_service_opt {
             let completed_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let mut batch_buffer: Vec<(usize, std::path::PathBuf)> = Vec::with_capacity(8);
@@ -3377,6 +3702,7 @@ async fn save_workflow_crop(
                     let svc = wm_service.clone();
                     let counter = Arc::clone(&completed_counter);
                     let hub = event_hub.clone();
+                    let errors = Arc::clone(&wm_errors);
 
                     // Nếu đang có 2 batch chạy song song, đợi 1 batch xong trước khi dispatch tiếp
                     while active_tasks.len() >= 4 {
@@ -3384,14 +3710,19 @@ async fn save_workflow_crop(
                     }
 
                     active_tasks.spawn(async move {
-                        let _ = svc
+                        if let Err(error) = svc
                             .process_single_batch(
                                 &chunk,
                                 estimated_total_frames,
                                 &counter,
                                 Some(&hub),
                             )
-                            .await;
+                            .await
+                        {
+                            if let Ok(mut list) = errors.lock() {
+                                list.push(error.to_string());
+                            }
+                        }
                     });
                 }
             }
@@ -3401,22 +3732,30 @@ async fn save_workflow_crop(
                 let svc = wm_service.clone();
                 let counter = Arc::clone(&completed_counter);
                 let hub = event_hub.clone();
+                let errors = Arc::clone(&wm_errors);
                 active_tasks.spawn(async move {
-                    let _ = svc
+                    if let Err(error) = svc
                         .process_single_batch(&chunk, estimated_total_frames, &counter, Some(&hub))
-                        .await;
+                        .await
+                    {
+                        if let Ok(mut list) = errors.lock() {
+                            list.push(error.to_string());
+                        }
+                    }
                 });
             }
 
             // Chờ toàn bộ các tác vụ gối đầu hoàn tất
             while let Some(_) = active_tasks.join_next().await {}
         }
-    });
+        })
+    };
 
     // ffmpeg batch + stitching — đẩy sang blocking thread pool, báo callback từng frame vừa lưu xong
     let hub_slice = state.event_hub.clone();
     let sid_slice = id.clone();
     let total_slice = estimated_total_frames;
+    let cancel_flag = state.image_service.reset_cancel_flag(&id).await;
     let crop_result = tokio::task::spawn_blocking(move || {
         let last_emitted_pct = std::sync::atomic::AtomicU32::new(0);
         let last_emitted_idx = std::sync::atomic::AtomicUsize::new(0);
@@ -3446,12 +3785,16 @@ async fn save_workflow_crop(
                 );
             }
         };
-        ImageWorkflowService::execute_crop_slices_with_callback(&ffmpeg_bin, &files, &cuts, &excluded, &out_dir, Some(&cb))
+        ImageWorkflowService::execute_crop_slices_with_options(&ffmpeg_bin, &files, &cuts, &excluded, &out_dir, Some(&cb), Some(&cancel_flag))
     })
     .await;
 
     // Đợi pipeline xóa logo xử lý nốt các batch còn lại
     let _ = wm_pipeline_task.await;
+    let wm_error = wm_errors
+        .lock()
+        .ok()
+        .and_then(|list| list.first().cloned());
 
     match crop_result {
         Ok(Ok(frames)) => {
@@ -3484,9 +3827,16 @@ async fn save_workflow_crop(
                     s.cropped_files = cropped_files;
                     s.cropped_count = count;
                     s.status = "cropped".to_string();
-                    s.error = None;
+                    s.error = wm_error.clone();
                 })
                 .await;
+
+            if let Some(error) = wm_error {
+                log::warn!("[Watermark] Xóa logo tự động sau khi cắt thất bại: {error}");
+                return Json(ApiResponse::error(&format!(
+                    "Đã cắt ảnh nhưng xóa logo tự động thất bại: {error}"
+                )));
+            }
 
             Json(ApiResponse::success(
                 serde_json::to_value(updated.unwrap_or(session)).unwrap_or_default(),
@@ -4404,4 +4754,33 @@ async fn load_workflow_from_dir(
     );
 
     Json(ApiResponse::success(res))
+}
+
+#[cfg(test)]
+mod watermark_ai_tests {
+    use super::*;
+    use crate::models::{AiSettings, NarrationCallSiteV2, NarrationTier};
+
+    #[test]
+    fn default_ai_settings_prioritizes_fast_vision_model_for_watermark() {
+        let ai = AiSettings::default();
+        let targets = resolve_watermark_verify_targets(&ai);
+        assert!(targets.len() >= 2);
+        assert_eq!(targets[0].model, "gemini-3.8-flash");
+        assert_eq!(targets[1].model, "gemini-3.1-pro");
+    }
+
+    #[test]
+    fn custom_watermark_verify_tiers_override_analyst_tiers() {
+        let mut ai = AiSettings::default();
+        ai.watermark_verify = NarrationCallSiteV2 {
+            tiers: vec![NarrationTier {
+                provider_id: "server_hub_cloud".to_string(),
+                model: "gemini-3.1-flash-lite".to_string(),
+            }],
+        };
+        let targets = resolve_watermark_verify_targets(&ai);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].model, "gemini-3.1-flash-lite");
+    }
 }

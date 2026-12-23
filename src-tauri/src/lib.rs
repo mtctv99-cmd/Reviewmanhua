@@ -2,6 +2,7 @@ use std::io::Write;
 
 pub mod ai_client;
 pub mod app_paths;
+mod crop_web;
 pub mod events;
 pub mod ffmpeg_locator;
 pub mod frame_sync;
@@ -11,7 +12,6 @@ pub mod image_workflow;
 pub mod jobs;
 pub mod media_path;
 pub mod models;
-pub mod narration;
 pub mod narration_v2;
 pub mod process_util;
 pub mod render_engine;
@@ -54,6 +54,7 @@ struct AppState {
     http_api_token: Arc<String>,
     /// URL của HTTP listener đã bind cho đúng instance này.
     local_api_base_url: Arc<String>,
+    crop_web: crop_web::CropWeb,
 }
 
 // ============================================================
@@ -122,9 +123,10 @@ async fn new_project(
     story_id: Option<String>,
     story_arc_name: Option<String>,
 ) -> Result<Project, String> {
-    Ok(state
+    state
         .project_manager
-        .new_project(&title, story_id, story_arc_name))
+        .new_project(&title, story_id, story_arc_name)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -219,10 +221,12 @@ async fn reorder_scenes(
     chapter_idx: usize,
     from_idx: usize,
     to_idx: usize,
+    expected_project_id: Option<String>,
+    expected_scene_id: Option<String>,
 ) -> Result<Project, String> {
     state
         .project_manager
-        .reorder_scenes(chapter_idx, from_idx, to_idx)
+        .reorder_scenes_checked(chapter_idx, from_idx, to_idx, expected_project_id.as_deref(), expected_scene_id.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -232,36 +236,18 @@ async fn get_current_project(state: State<'_, AppState>) -> Result<Option<Projec
 }
 
 #[tauri::command]
-async fn import_images(
-    state: State<'_, AppState>,
-    chapter_idx: usize,
-    paths: Vec<String>,
-) -> Result<Project, String> {
-    let mut proj = state
-        .project_manager
-        .get_current_project()
-        .ok_or("Chưa mở dự án")?;
-    for path in paths {
-        let scene = Scene {
-            id: format!(
-                "scene_{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis()
-            ),
+async fn import_images(state: State<'_, AppState>, chapter_idx: usize, paths: Vec<String>) -> Result<Project, String> {
+    state.project_manager.edit_scenes(chapter_idx, None, |scenes| {
+        scenes.extend(paths.into_iter().map(|path| Scene {
+            id: format!("scene_{}", uuid::Uuid::new_v4()),
             image_path: path,
             duration_sec: 3.0,
             zoom_center: [0.5, 0.5],
             base_zoom: 1.0,
             ..Default::default()
-        };
-        proj = state
-            .project_manager
-            .add_scene(chapter_idx, scene)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(proj)
+        }));
+        Ok(())
+    }).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -656,10 +642,10 @@ async fn list_stories(state: State<'_, AppState>) -> Result<Vec<StorySummary>, S
 }
 
 #[tauri::command]
-async fn create_story(state: State<'_, AppState>, name: String) -> Result<StorySummary, String> {
+async fn create_story(state: State<'_, AppState>, name: String, request_id: Option<String>) -> Result<StorySummary, String> {
     state
         .story_db
-        .create_story(&name)
+        .create_story_once(&name, request_id.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -1134,11 +1120,45 @@ async fn open_download_tool_window(
 }
 
 #[tauri::command]
+async fn start_crop_web(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    session_id: String,
+    input_revision: String,
+) -> Result<String, String> {
+    if window.label() != "crop_tool" {
+        return Err("Chỉ mở được web từ cửa sổ Crop Tool.".into());
+    }
+    let static_source = crop_web::StaticSource::from_app(window.app_handle().clone());
+    state
+        .crop_web
+        .start(
+            state.image_service.clone(),
+            &session_id,
+            &input_revision,
+            state.local_api_base_url.as_ref().clone(),
+            state.http_api_token.as_ref().clone(),
+            static_source,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn stop_crop_web(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    if window.label() != "crop_tool" {
+        return Err("Chỉ tắt được web từ cửa sổ Crop Tool.".into());
+    }
+    state.crop_web.stop().await;
+    Ok(())
+}
+
+#[tauri::command]
 async fn open_crop_tool_window(
     app_handle: tauri::AppHandle,
     session_id: Option<String>,
     launch_origin: Option<String>,
 ) -> Result<(), String> {
+    app_handle.state::<AppState>().crop_web.stop().await;
     let origin = launch_origin.unwrap_or_else(|| "start_screen".to_string());
     let sid = session_id.unwrap_or_default();
     let url = format!("/?cropTool=1&sessionId={}&launchOrigin={}", sid, origin);
@@ -1375,7 +1395,6 @@ pub fn run() {
         JobManager::new(
             render_engine,
             tts_service,
-            story_brain.clone(),
             settings_manager.clone(),
             project_manager.clone(),
             event_hub.clone(),
@@ -1437,7 +1456,9 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(move |app| {
-            narration_v2::opencode::set_bundled_runtime(app.path().resource_dir()?);
+            let resource_dir = app.path().resource_dir()?;
+            narration_v2::opencode::set_bundled_runtime(resource_dir.clone());
+            crop_web::set_bundled_cloudflared(resource_dir);
             let app_h = app.handle().clone();
             let svc = image_svc_clone.clone();
             let tok = api_token_clone.clone();
@@ -1449,6 +1470,10 @@ pub fn run() {
         })
         .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "crop_tool" {
+                let app = window.app_handle().clone();
+                tauri::async_runtime::spawn(async move { app.state::<AppState>().crop_web.stop().await });
+            }
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 if window.label() == "main" {
                     let app_state = window.state::<AppState>();
@@ -1470,6 +1495,7 @@ pub fn run() {
             event_hub,
             http_api_token: api_token,
             local_api_base_url: Arc::new(api_base_url),
+            crop_web: crop_web::CropWeb::default(),
         })
         .invoke_handler(tauri::generate_handler![
             get_system_capabilities,
@@ -1546,8 +1572,15 @@ pub fn run() {
             log_from_frontend,
             open_download_tool_window,
             open_crop_tool_window,
+            start_crop_web,
+            stop_crop_web,
             open_merge_tool_window,
         ])
-        .run(tauri::generate_context!())
-        .expect("Lỗi khi khởi chạy ứng dụng MK Studio v2");
+        .build(tauri::generate_context!())
+        .expect("Lỗi khi khởi chạy ứng dụng MK Studio v2")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                tauri::async_runtime::block_on(app.state::<AppState>().crop_web.stop());
+            }
+        });
 }

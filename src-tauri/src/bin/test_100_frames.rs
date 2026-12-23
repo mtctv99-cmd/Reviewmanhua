@@ -3,7 +3,6 @@ use mk_studio_lib::jobs::JobManager;
 use mk_studio_lib::models::{Chapter, Project, RenderProfile, Scene};
 use mk_studio_lib::render_engine::RenderEngine;
 use mk_studio_lib::settings::{ProjectManager, SettingsManager};
-use mk_studio_lib::story_brain::StoryBrainService;
 use mk_studio_lib::story_db::StoryDb;
 use mk_studio_lib::tts::TtsService;
 use std::path::{Path, PathBuf};
@@ -164,14 +163,12 @@ async fn main() -> anyhow::Result<()> {
 
     let event_hub = Arc::new(EventHub::new(1024));
     let render_engine = Arc::new(RenderEngine::new());
-    let story_brain = Arc::new(StoryBrainService::new());
     let story_db = Arc::new(StoryDb::new(&settings_dir.join("story_context.db"))?);
 
     let job_mgr = Arc::new(
         JobManager::new(
             render_engine.clone(),
             tts_service.clone(),
-            story_brain.clone(),
             settings_mgr.clone(),
             project_mgr.clone(),
             event_hub.clone(),

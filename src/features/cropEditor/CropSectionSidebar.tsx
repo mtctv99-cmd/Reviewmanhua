@@ -26,6 +26,7 @@ type CropSectionSidebarProps = {
   previewScale?: number;
   isLoadingHeuristic?: boolean;
   shortSectionThreshold?: number;
+  remoteWeb?: boolean;
 };
 
 export const CropSectionSidebar = memo(function CropSectionSidebar({
@@ -39,6 +40,7 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
   onScrollToSection,
   isLoadingHeuristic,
   shortSectionThreshold = 200,
+  remoteWeb = false,
 }: CropSectionSidebarProps): JSX.Element {
   const [oversizedOnly, setOversizedOnly] = useState(false);
   const [minHeightThreshold, setMinHeightThreshold] = useState(1800);
@@ -167,7 +169,9 @@ export const CropSectionSidebar = memo(function CropSectionSidebar({
             </div>
           )}
           <span style={{ fontSize: "10px", color: "var(--text-muted)", lineHeight: "1.2", marginTop: "2px" }}>
-            * Chuột phải vào ảnh để bật/tắt thủ công từng khúc
+            {remoteWeb
+              ? "* Chạm/click 1 lần đặt dao; đúp chuột (hoặc chuột phải) để bật/tắt vùng bỏ"
+              : "* Chuột phải vào ảnh để bật/tắt thủ công từng khúc"}
           </span>
         </div>
       </div>

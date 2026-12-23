@@ -98,6 +98,7 @@ export const EMPTY_AI_SETTINGS: AISettings = {
     beats_batch_size: 3,
     vision_sheet: true,
     opencode_sheet_size: 6,
+    opencode_model_source: "external",
     chars_per_sec: 0,
     render_options: {
       clean_prose: true,
@@ -222,6 +223,8 @@ export function normalizeNarrationEngineV2(value?: Partial<NarrationEngineV2Sett
     beats_batch_size: clampNum(value?.beats_batch_size, 1, 8, base.beats_batch_size),
     vision_sheet: value?.vision_sheet === false ? false : true,
     opencode_sheet_size: value?.opencode_sheet_size ?? 6,
+    opencode_model_source: value?.opencode_model_source === "app" || value?.opencode_model_source === "codex"
+      ? value.opencode_model_source : "external",
     chars_per_sec: Math.max(0, Number(value?.chars_per_sec) || 0),
     render_options: {
       clean_prose: boolOption("clean_prose"),
@@ -444,7 +447,8 @@ export function buildFramePatch(payload: Record<string, unknown>): Partial<Frame
     payloadPipelineState?.final_text,
     payloadPipelineState?.narration_text,
     payloadPipelineState?.caption,
-  ].find((value): value is string => typeof value === "string" && value.trim().length > 0) ?? null;
+  ].find((value): value is string => typeof value === "string" && value.trim().length > 0)
+    ?? (payload.status === "completed" && payload.final_text === "" ? "" : null);
 
   if (resolvedText !== null) {
     patch.text = resolvedText;

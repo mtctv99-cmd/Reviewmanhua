@@ -94,8 +94,9 @@ impl StoryDb {
             story_id TEXT NOT NULL, project_id TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '',
             recent_json TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL,
             predecessor_project_id TEXT, last_frame INTEGER NOT NULL DEFAULT -1,
+            context_revision INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(story_id, project_id));")?;
-        for (column, definition) in [("predecessor_project_id", "TEXT"), ("last_frame", "INTEGER NOT NULL DEFAULT -1")] {
+        for (column, definition) in [("predecessor_project_id", "TEXT"), ("last_frame", "INTEGER NOT NULL DEFAULT -1"), ("context_revision", "INTEGER NOT NULL DEFAULT 0")] {
             let exists = conn.prepare("PRAGMA table_info(story_project_context)")?.query_map([], |r| r.get::<_, String>(1))?.any(|n| n.is_ok_and(|n| n == column));
             if !exists { conn.execute(&format!("ALTER TABLE story_project_context ADD COLUMN {column} {definition}"), [])?; }
         }
@@ -158,10 +159,75 @@ impl StoryDb {
     }
 
     pub fn create_story(&self, name: &str) -> Result<StorySummary> {
+        self.create_story_once(name, None)
+    }
+
+    pub fn create_project_once(
+        &self,
+        manager: &crate::settings::ProjectManager,
+        request_id: &str,
+        name: &str,
+        file_path: Option<&std::path::Path>,
+        story_id: Option<String>,
+        story_arc_name: Option<String>,
+        create_unique: bool,
+    ) -> Result<crate::models::Project> {
+        let request_id = uuid::Uuid::parse_str(request_id)?.to_string();
+        anyhow::ensure!(file_path.is_some(), "Yêu cầu phục hồi cần đường dẫn lưu dự án");
+        let payload = serde_json::to_string(&(name, file_path, &story_id, &story_arc_name, create_unique))?;
+        let mut conn = self.conn.lock().unwrap();
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS project_creation_requests (request_id TEXT PRIMARY KEY, payload TEXT NOT NULL, project_json TEXT NOT NULL, path TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0)")?;
+        let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let receipt: Option<(String, String, String, bool)> = transaction.query_row(
+            "SELECT payload, project_json, path, published FROM project_creation_requests WHERE request_id=?1",
+            [&request_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).optional()?;
+        let (project, path, published) = if let Some((saved_payload, project_json, path, published)) = receipt {
+            anyhow::ensure!(saved_payload == payload, "Mã yêu cầu đã dùng cho dự án khác");
+            (serde_json::from_str::<crate::models::Project>(&project_json)?, std::path::PathBuf::from(path), published)
+        } else {
+            let requested_path = file_path.unwrap();
+            let (effective_name, path) = if create_unique {
+                manager.next_available_project_path(name, requested_path)
+            } else {
+                (name.to_string(), manager.project_creation_path(name, requested_path)?)
+            };
+            let mut project = manager.prepare_project(&effective_name, story_id, story_arc_name);
+            project.project_id = uuid::Uuid::new_v4().to_string();
+            transaction.execute(
+                "INSERT INTO project_creation_requests (request_id,payload,project_json,path) VALUES (?1,?2,?3,?4)",
+                params![request_id, payload, serde_json::to_string(&project)?, path.to_string_lossy()],
+            )?;
+            (project, path, false)
+        };
+        transaction.commit()?;
+        let project = if path.exists() {
+            let existing: crate::models::Project = serde_json::from_slice(&std::fs::read(&path)?)?;
+            anyhow::ensure!(existing.project_id == project.project_id && existing.story_id == project.story_id, "PROJECT_EXISTS: Đường dẫn đã thuộc dự án khác, không thể phục hồi");
+            existing
+        } else {
+            anyhow::ensure!(!published, "Tệp dự án đã tạo không còn tồn tại, không tự tạo lại");
+            crate::settings::ProjectManager::publish_project(&project, &path)?;
+            project
+        };
+        conn.execute("UPDATE project_creation_requests SET published=1 WHERE request_id=?1", [&request_id])?;
+        manager.activate_created_project(project, Some(path))
+    }
+
+    pub fn create_story_once(&self, name: &str, request_id: Option<&str>) -> Result<StorySummary> {
         let conn = self.conn.lock().unwrap();
-        let id = format!("story_{}", uuid::Uuid::new_v4().simple());
+        let request = request_id.map(uuid::Uuid::parse_str).transpose()?.unwrap_or_else(uuid::Uuid::new_v4);
+        let id = format!("story_{}", request.simple());
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-        conn.execute("INSERT INTO stories (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)", params![id, name, now, now])?;
+        let inserted = conn.execute("INSERT INTO stories (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING", params![id, name, now, now])?;
+        if inserted == 0 {
+            let existing: String = conn.query_row("SELECT name FROM stories WHERE id = ?1", [&id], |row| row.get(0))?;
+            anyhow::ensure!(existing == name, "Mã yêu cầu đã dùng cho truyện khác");
+            return Ok(conn.query_row("SELECT summary,created_at,updated_at FROM stories WHERE id=?1", [&id], |row| Ok(StorySummary {
+                id: id.clone(), name: existing, summary: row.get(0)?, created_at: row.get(1)?, updated_at: row.get(2)?,
+            }))?);
+        }
         Ok(StorySummary { id, name: name.to_string(), summary: String::new(), created_at: now, updated_at: now })
     }
 
@@ -230,11 +296,17 @@ impl StoryDb {
     }
 
     pub fn save_opencode_session(&self, story_id: &str, session_id: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "INSERT INTO story_opencode_sessions (story_id, session_id) VALUES (?1, ?2)
+        anyhow::ensure!(
+            !session_id.is_empty() && !session_id.chars().any(|c| c.is_whitespace() || c.is_control()),
+            "Mã session OpenCode không hợp lệ"
+        );
+        let updated = self.conn.lock().unwrap().execute(
+            "INSERT INTO story_opencode_sessions (story_id, session_id)
+             SELECT id, ?2 FROM stories WHERE id = ?1
              ON CONFLICT(story_id) DO UPDATE SET session_id = excluded.session_id",
             params![story_id, session_id],
         )?;
+        anyhow::ensure!(updated == 1, "Không tìm thấy truyện");
         Ok(())
     }
 
@@ -260,7 +332,7 @@ impl StoryDb {
         Ok(Some(file))
     }
 
-    /// Rewind/profile/image changes retire upstream sessions; explicit context remains authoritative.
+    /// Rewind/profile/image changes retire provider sessions; OpenCode's durable CLI session is kept.
     pub fn prepare_narration_run(&self, story_id: &str, project_id: &str, first_frame: usize, fingerprint: &str) -> Result<bool> {
         use rusqlite::OptionalExtension;
         let mut conn = self.conn.lock().unwrap();
@@ -275,7 +347,6 @@ impl StoryDb {
         if changed || rewind || wrong_branch || legacy_sessions {
             tx.execute("INSERT INTO story_ai_session_history SELECT story_id,role,provider_id,model,session_id,unixepoch() FROM story_ai_sessions WHERE story_id=?1",params![story_id])?;
             tx.execute("DELETE FROM story_ai_sessions WHERE story_id=?1",params![story_id])?;
-            tx.execute("DELETE FROM story_opencode_sessions WHERE story_id=?1",params![story_id])?;
             if changed || rewind {
                 let checkpoint: Option<(i64,String,String)> = if changed { None } else { tx.query_row("SELECT last_frame,summary,recent_json FROM story_context_checkpoints WHERE story_id=?1 AND project_id=?2 AND last_frame<?3 AND fingerprint=?4 ORDER BY last_frame DESC LIMIT 1",params![story_id,project_id,first_frame as i64,fingerprint],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()? };
                 let (last,summary,recent) = checkpoint.unwrap_or((-1,String::new(),"[]".into()));
@@ -318,29 +389,44 @@ impl StoryDb {
             cursor = parent;
         }
         tx.execute("INSERT INTO story_project_context(story_id,project_id,predecessor_project_id,updated_at) VALUES(?1,?2,?3,unixepoch()) ON CONFLICT(story_id,project_id) DO UPDATE SET predecessor_project_id=excluded.predecessor_project_id,summary='',recent_json='[]',last_frame=-1",params![story_id,project_id,predecessor])?;
-        tx.execute("DELETE FROM story_context_checkpoints WHERE story_id=?1 AND project_id=?2",params![story_id,project_id])?;
-        tx.execute("DELETE FROM story_memory_batches WHERE story_id=?1 AND project_id=?2",params![story_id,project_id])?;
-        // A saved snapshot can embed evidence from the old predecessor chain.
-        // Rebuilding the selected project also invalidates snapshots of its descendants.
-        tx.execute("WITH RECURSIVE affected(project_id) AS (
+        let affected = "WITH RECURSIVE affected(project_id) AS (
             SELECT ?2
             UNION
             SELECT child.project_id FROM story_project_context child
             JOIN affected parent ON child.predecessor_project_id=parent.project_id
             WHERE child.story_id=?1
-        ) DELETE FROM story_memory_checkpoints WHERE story_id=?1
-            AND project_id IN (SELECT project_id FROM affected)",
-            params![story_id,project_id])?;
-        let used: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM story_run_state WHERE story_id=?1 AND project_id=?2)",params![story_id,project_id],|r|r.get(0))?;
+        )";
+        let scope = "WHERE story_id=?1 AND project_id IN (SELECT project_id FROM affected)";
+        for statement in [
+            "UPDATE story_project_context SET summary='',recent_json='[]',last_frame=-1",
+            "DELETE FROM story_context_checkpoints",
+            "DELETE FROM story_memory_batches",
+            "DELETE FROM story_memory_checkpoints",
+        ] {
+            tx.execute(&format!("{affected} {statement} {scope}"), params![story_id, project_id])?;
+        }
+        if existing.is_some() {
+            tx.execute(
+                &format!("{affected} UPDATE story_project_context SET context_revision=context_revision+1 {scope}"),
+                params![story_id, project_id],
+            )?;
+        }
+        let used: bool = tx.query_row(&format!("{affected} SELECT EXISTS(SELECT 1 FROM story_run_state {scope})"),params![story_id,project_id],|row|row.get(0))?;
         if used {
             tx.execute("DELETE FROM story_run_state WHERE story_id=?1",params![story_id])?;
             tx.execute("INSERT INTO story_ai_session_history SELECT story_id,role,provider_id,model,session_id,unixepoch() FROM story_ai_sessions WHERE story_id=?1",params![story_id])?;
             tx.execute("DELETE FROM story_ai_sessions WHERE story_id=?1",params![story_id])?;
         }
-        tx.execute("DELETE FROM story_opencode_sessions WHERE story_id=?1",params![story_id])?;
         tx.commit()?;
         self.snapshot_cache.lock().unwrap().clear();
         Ok(())
+    }
+
+    pub(crate) fn narration_context_revisions(&self, story_id: &str) -> Result<std::collections::HashMap<String, u64>> {
+        let connection = self.conn.lock().unwrap();
+        let mut statement = connection.prepare("SELECT project_id, context_revision FROM story_project_context WHERE story_id=?1")?;
+        let rows = statement.query_map([story_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Allocate lazily only when this provider/model is actually called.
@@ -1099,6 +1185,84 @@ mod tests {
     }
 
     #[test]
+    fn changing_predecessor_invalidates_the_entire_branch() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("S").unwrap();
+        db.ensure_project_lineage(&story.id, "A").unwrap();
+        for (project, parent) in [("B", "A"), ("C", "B"), ("D", "C")] {
+            db.set_project_predecessor(&story.id, project, Some(parent)).unwrap();
+        }
+        for project in ["A", "B", "C", "D"] {
+            db.save_project_context(&story.id, project, "saved", &["recent".into()], 4).unwrap();
+        }
+        db.set_project_predecessor(&story.id, "B", None).unwrap();
+        let profile = db.get_story_profile(&story.id).unwrap();
+        for project in ["A", "B", "C", "D"] {
+            let context = profile.project_contexts.iter().find(|row| row.project_id == project).unwrap();
+            assert_eq!(context.last_frame, if project == "A" { 4 } else { -1 });
+            assert_eq!(context.summary, if project == "A" { "saved" } else { "" });
+        }
+    }
+
+    #[test]
+    fn story_creation_replays_the_same_request_only() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let request = uuid::Uuid::new_v4().to_string();
+        let first = db.create_story_once("Story", Some(&request)).unwrap();
+        assert_eq!(db.create_story_once("Story", Some(&request)).unwrap().id, first.id);
+        assert!(db.create_story_once("Other", Some(&request)).is_err());
+        assert!(db.create_story_once("Story", Some("invalid")).is_err());
+        assert_eq!(db.list_stories().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn story_creation_recovers_a_lost_response_after_restart() {
+        let path = std::env::temp_dir().join(format!(
+            "mk-story-creation-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let request = uuid::Uuid::new_v4().to_string();
+        let first_id = {
+            let db = StoryDb::new(&path).unwrap();
+            db.create_story_once("Story", Some(&request)).unwrap().id
+        };
+        {
+            let db = StoryDb::new(&path).unwrap();
+            let recovered = db.create_story_once("Story", Some(&request)).unwrap();
+            assert_eq!(recovered.id, first_id);
+            assert!(db.create_story_once("Other", Some(&request)).is_err());
+            assert_eq!(db.list_stories().unwrap().len(), 1);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn changed_predecessor_persists_revision_for_chapter_and_descendants() {
+        let path = std::env::temp_dir().join(format!("story-context-revisions-{}.db", uuid::Uuid::new_v4()));
+        let story_id = {
+            let db = StoryDb::new(&path).unwrap();
+            let story = db.create_story("S").unwrap();
+            db.ensure_project_lineage(&story.id, "old").unwrap();
+            db.ensure_project_lineage(&story.id, "new").unwrap();
+            db.set_project_predecessor(&story.id, "chapter", Some("old")).unwrap();
+            db.set_project_predecessor(&story.id, "child", Some("chapter")).unwrap();
+            assert!(db.narration_context_revisions(&story.id).unwrap().values().all(|&revision| revision == 0));
+            db.set_project_predecessor(&story.id, "chapter", Some("new")).unwrap();
+            story.id
+        };
+        {
+            let db = StoryDb::new(&path).unwrap();
+            db.set_project_predecessor(&story_id, "chapter", Some("new")).unwrap();
+            let revisions = db.narration_context_revisions(&story_id).unwrap();
+            assert_eq!(revisions["chapter"], 1);
+            assert_eq!(revisions["child"], 1);
+            assert_eq!(revisions["old"], 0);
+            assert_eq!(revisions["new"], 0);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn unchanged_predecessor_preserves_context_and_memory_batches() {
         let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
         let story = db.create_story("S").unwrap();
@@ -1123,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn predecessor_changes_retire_only_the_affected_opencode_session() {
+    fn predecessor_changes_preserve_opencode_session_per_story() {
         let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
         let story = db.create_story("S").unwrap();
         let other = db.create_story("Other").unwrap();
@@ -1136,12 +1300,12 @@ mod tests {
         db.set_project_predecessor(&story.id, "B", Some("A")).unwrap();
         assert_eq!(db.opencode_session(&story.id).unwrap().as_deref(), Some("old-lineage"));
         db.set_project_predecessor(&story.id, "B", Some("C")).unwrap();
-        assert!(db.opencode_session(&story.id).unwrap().is_none());
+        assert_eq!(db.opencode_session(&story.id).unwrap().as_deref(), Some("old-lineage"));
         assert_eq!(db.opencode_session(&other.id).unwrap().as_deref(), Some("other-story"));
     }
 
     #[test]
-    fn rewind_retires_opencode_conversation_with_future_context() {
+    fn rewind_resets_context_but_preserves_opencode_conversation() {
         let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
         let story = db.create_story("S").unwrap();
         db.ensure_project_lineage(&story.id, "A").unwrap();
@@ -1150,7 +1314,61 @@ mod tests {
         db.complete_narration_run(&story.id, "A").unwrap();
         db.save_opencode_session(&story.id, "future-session").unwrap();
         assert!(db.prepare_narration_run(&story.id, "A", 5, "fp").unwrap());
+        assert_eq!(db.opencode_session(&story.id).unwrap().as_deref(), Some("future-session"));
+    }
+
+    #[test]
+    fn opencode_session_survives_reopen_and_remains_isolated_by_story() {
+        let path = std::env::temp_dir().join(format!("mk_opencode_session_{}.db", uuid::Uuid::new_v4()));
+        let story_id;
+        let other_id;
+        {
+            let db = StoryDb::new(&path).unwrap();
+            story_id = db.create_story("CLI story").unwrap().id;
+            other_id = db.create_story("Other story").unwrap().id;
+            db.save_opencode_session(&story_id, "cli-session-1").unwrap();
+            db.save_opencode_session(&other_id, "other-cli-session").unwrap();
+        }
+        {
+            let db = StoryDb::new(&path).unwrap();
+            assert_eq!(db.opencode_session(&story_id).unwrap().as_deref(), Some("cli-session-1"));
+            assert_eq!(db.opencode_session(&other_id).unwrap().as_deref(), Some("other-cli-session"));
+            db.save_opencode_session(&story_id, "cli-session-2").unwrap();
+            assert_eq!(db.opencode_session(&story_id).unwrap().as_deref(), Some("cli-session-2"));
+            assert_eq!(db.opencode_session(&other_id).unwrap().as_deref(), Some("other-cli-session"));
+            db.clear_opencode_session(&story_id).unwrap();
+            assert!(db.opencode_session(&story_id).unwrap().is_none());
+            assert_eq!(db.opencode_session(&other_id).unwrap().as_deref(), Some("other-cli-session"));
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn failed_predecessor_change_preserves_opencode_session() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("S").unwrap();
+        db.ensure_project_lineage(&story.id, "B").unwrap();
+        db.save_opencode_session(&story.id, "cli-session").unwrap();
+        assert!(db.set_project_predecessor(&story.id, "B", Some("missing")).is_err());
+        assert_eq!(db.opencode_session(&story.id).unwrap().as_deref(), Some("cli-session"));
+    }
+
+    #[test]
+    fn opencode_session_rejects_invalid_ids_and_stories() {
+        let db = StoryDb::new(std::path::Path::new(":memory:")).unwrap();
+        let story = db.create_story("CLI story").unwrap();
+        db.save_opencode_session(&story.id, "ses_valid").unwrap();
+
+        for invalid in ["", " ", "ses_bad\nvalue", "ses_bad\0value"] {
+            assert!(db.save_opencode_session(&story.id, invalid).is_err());
+        }
+        assert_eq!(db.opencode_session(&story.id).unwrap().as_deref(), Some("ses_valid"));
+        assert!(db.save_opencode_session("missing", "ses_valid").is_err());
+        assert!(db.opencode_session("missing").unwrap().is_none());
+
+        db.delete_story(&story.id).unwrap();
         assert!(db.opencode_session(&story.id).unwrap().is_none());
+        assert!(db.save_opencode_session(&story.id, "ses_valid").is_err());
     }
 
     #[test]
@@ -1242,7 +1460,12 @@ mod tests {
         let profile = db.get_story_profile("old").unwrap();
         assert_eq!(profile.name, "Truyện cũ");
         assert_eq!(profile.writing_language, "vi");
+        assert!(db.opencode_session("old").unwrap().is_none());
+        db.save_opencode_session("old", "ses_migrated").unwrap();
         drop(db);
+        let reopened = StoryDb::new(&path).unwrap();
+        assert_eq!(reopened.opencode_session("old").unwrap().as_deref(), Some("ses_migrated"));
+        drop(reopened);
         std::fs::remove_file(path).unwrap();
     }
 }

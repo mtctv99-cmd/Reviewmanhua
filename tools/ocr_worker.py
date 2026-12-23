@@ -1,5 +1,7 @@
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import rapidocr
@@ -267,7 +269,22 @@ def run_inpaint(request):
             encoded, buffer = cv2.imencode(extension, output)
             if not encoded:
                 raise ValueError("image encode failed")
-            buffer.tofile(str(path))
+            # Ghi file tạm cùng thư mục rồi replace để không làm hỏng ảnh gốc
+            # nếu tiến trình bị dừng giữa chừng khi đang ghi.
+            fd, temp_name = tempfile.mkstemp(
+                prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+            )
+            os.close(fd)
+            temp_path = Path(temp_name)
+            try:
+                buffer.tofile(str(temp_path))
+                os.replace(str(temp_path), str(path))
+            except Exception:
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+                raise
             results.append({"path": str(path), "ok": True})
         except Exception as error:
             results.append({"path": str(path), "ok": False, "error": str(error)})

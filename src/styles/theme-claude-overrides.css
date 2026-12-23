@@ -101,13 +101,13 @@
 }
 
 [data-theme="light"] .ui-meta-pill {
-  background: rgba(45, 42, 38, 0.05);
-  border-color: var(--border-default);
+  background: transparent;
+  border-color: transparent;
 }
 
 [data-theme="light"] .ui-icon-chip {
-  background: rgba(45, 42, 38, 0.05);
-  border-color: var(--border-default);
+  background: var(--bg-input);
+  border-color: transparent;
 }
 
 [data-theme="light"] .ai-settings-popup .modal-panel,
@@ -122,16 +122,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 32px; width: 32px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: transparent;
-  color: var(--text-label);
+  color: var(--text-secondary);
   cursor: pointer;
   transition:
-    background var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
     color var(--duration-fast) var(--ease-out);
 }
 
@@ -142,14 +142,6 @@
 
 .theme-toggle-btn:hover {
   background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-[data-theme="light"] .theme-toggle-btn {
-  color: rgba(61, 58, 54, 0.45);
-}
-
-[data-theme="light"] .theme-toggle-btn:hover {
   color: var(--text-primary);
 }
 
@@ -346,9 +338,9 @@
 
 /* Mini action buttons */
 [data-theme="light"] .mini-action-btn {
-  background: var(--bg-elevated);
-  border-color: var(--border-default);
-  color: var(--text-primary);
+  background: var(--bg-input);
+  border-color: var(--border-subtle);
+  color: var(--text-secondary);
 }
 
 /* Preview container */
@@ -500,14 +492,14 @@
 
 /* Exit button */
 [data-theme="light"] .exit-btn-minimal {
-  background: var(--surface-row);
-  border-color: var(--border-default);
-  color: var(--text-subtle);
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-tertiary);
 }
 
 [data-theme="light"] .exit-btn-minimal:hover {
-  background: var(--surface-row-hover);
-  border-color: var(--border-soft);
+  background: var(--bg-hover);
+  border-color: transparent;
   color: var(--text-primary);
 }
 

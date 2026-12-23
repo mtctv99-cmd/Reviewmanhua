@@ -1,20 +1,6 @@
 use anyhow::{anyhow, Result};
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ScriptGenerationRequest {
-    pub prompt: String,
-    pub provider: String,
-    pub model: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GeneratedScene {
-    pub narration_text: String,
-    pub image_prompt: String,
-    pub suggested_zoom: [f32; 2],
-}
+pub use crate::models::{GeneratedScene, ScriptGenerationRequest};
 
 /// Client sinh kịch bản standalone (generate_script).
 /// Narra của app chạy qua OpenCode.

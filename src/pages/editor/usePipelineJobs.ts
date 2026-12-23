@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { fetchJson, NO_TIMEOUT } from "../../api/client";
 import type { RenderProfile } from "../../features/render/RenderProfileTypes";
-import { useEventStream, type JobEvent, type PipelineFrameEvent } from "../../hooks/useEventStream";
+import { useEventStream, type JobEvent, type NarrationPreviewEvent, type PipelineFrameEvent } from "../../hooks/useEventStream";
 import { showToast } from "../../components/ui";
 import { fetchJsonCached, apiCache } from "../../utils/requestCache";
 import type { ApiResponse, Frame } from "./editorTypes";
+import { createRetryPayload } from "./editorImport";
+import { createRenderFullPayload } from "./pipelineJobRequest";
 import {
   extractJobFramePatches,
   findContinueReviewStartIndex,
@@ -14,6 +16,8 @@ import {
   isTerminalJobEvent,
   selectTrackedJobEvent,
 } from "./editorUtils";
+
+const EMPTY_NARRATION_PREVIEWS: ReadonlyMap<string, string> = new Map();
 
 /**
  * Coerce any value coming from an SSE/JSON payload into a usable string.
@@ -50,6 +54,7 @@ type QueueBatchRunOptions = {
 };
 
 type QueueFullRenderOptions = {
+  mode?: "full" | "tts_only" | "render_only";
   forceText?: boolean;
   forceTts?: boolean;
   startFrameIndex?: number;
@@ -64,7 +69,7 @@ export function selectRenderVideoEvent(
   polledEvent: JobEvent | null = null,
 ): JobEvent | null {
   const isRenderJob = (event: JobEvent) =>
-    event.type === "render.full" || (event as any).job_type === "render.full";
+    ["render.full", "render.tts-only", "render.render-only"].includes(event.type) || ["render.full", "render.tts-only", "render.render-only"].includes((event as any).job_type);
   const pollEvent =
     polledEvent && isRenderJob(polledEvent) &&
     (trackedRenderJobId === "__pending__" || polledEvent.id === trackedRenderJobId)
@@ -96,11 +101,11 @@ type UsePipelineJobsArgs = {
   setSelectedFrameIndex: React.Dispatch<React.SetStateAction<number>>;
   selectedFrameIndex: number;
   invalidateFrameDraft: (frameIndex: number) => void;
-  clearAllFrameDrafts: () => void;
   refreshProjectSummary: () => Promise<void>;
   refreshWorkspaceState: (forceFresh?: boolean, clearDrafts?: boolean) => Promise<void>;
   onHighlightFrames?: (indices: number[]) => void;
   onAutoSelectNextFrame?: (currentFrames: Frame[]) => number | null;
+  ensureBeforeSnapshot: (message: string) => Promise<void>;
 };
 
 export function usePipelineJobs({
@@ -110,20 +115,22 @@ export function usePipelineJobs({
   setSelectedFrameIndex,
   selectedFrameIndex,
   invalidateFrameDraft,
-  clearAllFrameDrafts,
   refreshProjectSummary,
   refreshWorkspaceState,
   onHighlightFrames,
   onAutoSelectNextFrame,
+  ensureBeforeSnapshot,
 }: UsePipelineJobsArgs) {
   const [processingFrameIndices, setProcessingFrameIndices] = useState<ReadonlySet<number>>(new Set());
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [previewByJob, setPreviewByJob] = useState<Map<string, Map<string, string>>>(() => new Map());
   const [activeFrameRefreshJobId, setActiveFrameRefreshJobId] = useState<string | null>(null);
   const [jobLaunchPending, setJobLaunchPending] = useState(false);
   const [polledJobEvent, setPolledJobEvent] = useState<JobEvent | null>(null);
   const [stoppingJob, setStoppingJob] = useState(false);
   const [errorFrameCount, setErrorFrameCount] = useState(0);
   const [renderVideoJob, setRenderVideoJob] = useState<RenderVideoJobState | null>(null);
+  const [renderMode, setRenderMode] = useState<"full" | "tts_only" | "render_only">("full");
   const [currentProcessingFrameIndex, setCurrentProcessingFrameIndex] = useState<number | null>(null);
   const [totalProcessingFrames, setTotalProcessingFrames] = useState<number>(0);
   const [pipelineStage, setPipelineStage] = useState<string>("");
@@ -136,6 +143,7 @@ export function usePipelineJobs({
   const { events: jobEvents } = useEventStream();
   const renderToastJobIdRef = useRef<string | null>(null);
   const renderVideoJobIdRef = useRef<string | null>(null);
+  const renderModeRef = useRef<"full" | "tts_only" | "render_only">("full");
   const renderAutoCloseTimerRef = useRef<number | null>(null);
   const terminalRefreshTimersRef = useRef<number[]>([]);
   const pipelineFrameRefreshTimerRef = useRef<number | null>(null);
@@ -193,11 +201,29 @@ export function usePipelineJobs({
     for (const delayMs of delays) {
       const timerId = window.setTimeout(() => {
         lastPipelineFrameRefreshAtRef.current = Date.now();
-        void refreshWorkspaceState(true, true).catch(() => undefined);
+        void refreshWorkspaceState(true, false).catch(() => undefined);
       }, delayMs);
       terminalRefreshTimersRef.current.push(timerId);
     }
   }, [clearPipelineFrameRefreshTimer, clearTerminalRefreshTimers, refreshWorkspaceState]);
+
+  const clearNarrationPreview = useCallback((jobId: string, frameIds: readonly string[]) => {
+    setPreviewByJob((current) => {
+      const previousFrames = current.get(jobId);
+      if (!previousFrames || !frameIds.some((id) => previousFrames.has(id))) return current;
+      const nextFrames = new Map(previousFrames);
+      for (const id of frameIds) nextFrames.delete(id);
+      const next = new Map(current);
+      if (nextFrames.size > 0) next.set(jobId, nextFrames);
+      else next.delete(jobId);
+      return next;
+    });
+  }, []);
+
+  const currentFramesRef = useRef(frames);
+  useEffect(() => {
+    currentFramesRef.current = frames;
+  }, [frames]);
 
   const applyJobResultLocally = useCallback((jobEvent: JobEvent): boolean => {
     const patches = extractJobFramePatches(jobEvent.result);
@@ -206,10 +232,16 @@ export function usePipelineJobs({
     }
 
     const patchMap = new Map<number, Partial<Frame>>();
+    const committedFrameIds: string[] = [];
     for (const { rowIndex, patch } of patches) {
       patchMap.set(rowIndex, patch);
       invalidateFrameDraft(rowIndex);
+      if (patch.text !== undefined) {
+        const id = currentFramesRef.current.find((frame) => frame.index === rowIndex)?.scene_id;
+        if (id) committedFrameIds.push(id);
+      }
     }
+    if (committedFrameIds.length > 0) clearNarrationPreview(jobEvent.id, committedFrameIds);
 
     setFrames((current) => {
       let changed = false;
@@ -232,7 +264,7 @@ export function usePipelineJobs({
     });
 
     return true;
-  }, [invalidateFrameDraft, setFrames]);
+  }, [clearNarrationPreview, invalidateFrameDraft, setFrames]);
 
   const applyProgressFrameResultLocally = useCallback((jobEvent: JobEvent): boolean => {
     const frameResult = jobEvent.progress_detail && typeof jobEvent.progress_detail === "object"
@@ -252,7 +284,7 @@ export function usePipelineJobs({
     jobEvent: JobEvent,
     appliedLocalPatch: boolean,
   ) => {
-    if (appliedLocalPatch || (jobEvent.type !== "pipeline.run-batch" && jobEvent.type !== "render.full")) {
+    if (appliedLocalPatch || (jobEvent.type !== "pipeline.run-batch" && jobEvent.type !== "pipeline.retry-failed" && !["render.full", "render.tts-only", "render.render-only"].includes(jobEvent.type))) {
       return;
     }
     const detail = jobEvent.progress_detail;
@@ -322,10 +354,50 @@ export function usePipelineJobs({
   const hasAnyFrameText = useMemo(() => frames.some(isFrameNarrationReady), [frames]);
   const continueReviewStartIndex = useMemo(() => findContinueReviewStartIndex(frames), [frames]);
   const generatorBusy = activeJobId !== null || jobLaunchPending;
+
+  useEffect(() => {
+    if (jobLaunchPending && !activeJobId) return;
+    setPreviewByJob((current) => {
+      if (current.size === 0 || (activeJobId && current.size === 1 && current.has(activeJobId))) return current;
+      const active = activeJobId ? current.get(activeJobId) : undefined;
+      return activeJobId && active ? new Map([[activeJobId, active]]) : new Map();
+    });
+  }, [activeJobId, jobLaunchPending]);
+
+  useEffect(() => {
+    const handlePreview = (event: Event) => {
+      const preview = (event as CustomEvent<NarrationPreviewEvent>).detail;
+      if (!preview || typeof preview.job_id !== "string" ||
+          (activeJobId ? preview.job_id !== activeJobId : !jobLaunchPending) || stoppingJob) return;
+      if ("frame_ids" in preview) {
+        if (Array.isArray(preview.frame_ids)) clearNarrationPreview(preview.job_id, preview.frame_ids);
+        return;
+      }
+      if (typeof preview.frame_id !== "string" || typeof preview.text !== "string") return;
+      const { job_id, frame_id, text } = preview;
+      setPreviewByJob((current) => {
+        const previousFrames = current.get(job_id);
+        if (previousFrames?.get(frame_id) === text) return current;
+        const next = new Map(current);
+        // A fast agent can send a preview before the POST acknowledges its job.
+        if (next.size >= 4 && !next.has(job_id)) {
+          const oldest = next.keys().next().value;
+          if (oldest !== undefined) next.delete(oldest);
+        }
+        next.set(job_id, new Map(previousFrames).set(frame_id, text));
+        return next;
+      });
+    };
+    window.addEventListener("mkstudio.narration.preview", handlePreview);
+    return () => window.removeEventListener("mkstudio.narration.preview", handlePreview);
+  }, [activeJobId, jobLaunchPending, stoppingJob, clearNarrationPreview]);
   const queueFullRender = useCallback(async (options?: QueueFullRenderOptions) => {
     if (generatorBusy || jobLaunchPending || frames.length === 0) {
       return;
     }
+    const mode = options?.mode ?? "full";
+    renderModeRef.current = mode;
+    setRenderMode(mode);
     setJobLaunchPending(true);
     setRenderVideoJob({ pct: 0, message: "Đang chuẩn bị render…" });
     renderVideoJobIdRef.current = "__pending__";
@@ -339,14 +411,10 @@ export function usePipelineJobs({
     setFocusedProcessingFrame(frames.length > 0 ? (options?.startFrameIndex ?? 0) : null);
     setStatusText("Đang chuẩn bị render…");
     try {
+      await ensureBeforeSnapshot("Không thể render khi bản nháp chưa lưu được.");
       const response = await fetchJson<ApiResponse<JobEvent>>("/pipeline/render-full", {
         method: "POST",
-        body: JSON.stringify({
-          force_text: options?.forceText ?? false,
-          force_tts: options?.forceTts ?? false,
-          start_frame_index: options?.startFrameIndex ?? 0,
-          ...(options?.profile ? { profile: options.profile } : {}),
-        }),
+        body: JSON.stringify(createRenderFullPayload({ ...options, mode })),
         timeout: NO_TIMEOUT,
       });
       const jobId = response.data?.id ?? null;
@@ -354,40 +422,10 @@ export function usePipelineJobs({
       setActiveJobId(jobId);
       setActiveFrameRefreshJobId(jobId);
 
-      // Nếu chạy mới tạo lại từ Text (forceText: true), xóa ngay text hiển thị trên UI và draft bộ nhớ
-      if (options?.forceText) {
-        clearAllFrameDrafts();
-        const startIdx = options?.startFrameIndex ?? 0;
-        setFrames((current) =>
-          current.map((frame) => {
-            if (frame.index < startIdx) {
-              return frame;
-            }
-            return {
-              ...frame,
-              text: "",
-              pipeline_state: {
-                ...frame.pipeline_state,
-                status: "",
-                stage: "",
-                error: "",
-                caption: "",
-                retrieved_context_count: 0,
-                needs_review: false,
-                narration_text: "",
-                narration: null,
-                writer_confidence: null,
-                composition_mode: null,
-                tts: undefined,
-              },
-            };
-          }),
-        );
-      }
-
       setStatusText("Đã bắt đầu render.");
     } catch (reason) {
       renderVideoJobIdRef.current = null;
+      renderModeRef.current = "full";
       setRenderVideoJob(null);
       const message = reason instanceof Error ? reason.message : "Render thất bại.";
       setStatusText(message);
@@ -395,7 +433,7 @@ export function usePipelineJobs({
     } finally {
       setJobLaunchPending(false);
     }
-  }, [frames.length, generatorBusy, jobLaunchPending, setStatusText, clearAllFrameDrafts, setFrames]);
+  }, [frames.length, generatorBusy, jobLaunchPending, setStatusText, ensureBeforeSnapshot]);
 
   const handleCancelActiveJob = useCallback(async () => {
     if (!activeJobId) {
@@ -414,16 +452,30 @@ export function usePipelineJobs({
     }
   }, [activeJobId, setStatusText]);
 
+  const submitRetry = useCallback(async (projectId: string, sceneIds: string[], stage: "narration" | "tts") => {
+    const response = await fetchJson<ApiResponse<{ id: string }>>("/pipeline/retry-failed", {
+      method: "POST",
+      body: JSON.stringify(createRetryPayload(projectId, sceneIds, stage)),
+    });
+    const jobId = response.data?.id;
+    if (!response.ok || !jobId) {
+      throw new Error(response.error || "Không nhận được mã tác vụ thử lại.");
+    }
+    setActiveJobId(jobId);
+    setActiveFrameRefreshJobId(jobId);
+    setStatusText(stage === "narration" ? "Đang thử lại lời kể." : "Đang thử lại giọng đọc.");
+  }, [setStatusText]);
+
   const handleRunFrame = useCallback(async (frameIndex: number) => {
     if (generatorBusy || jobLaunchPending) {
       return;
     }
     setJobLaunchPending(true);
     setSelectedFrameIndex(frameIndex);
-    invalidateFrameDraft(frameIndex);
     setStatusText(`Đang xếp hàng khung ${frameIndex + 1}…`);
     setFocusedProcessingFrame(frameIndex);
     try {
+      await ensureBeforeSnapshot("Không thể chạy khung khi bản nháp chưa lưu được.");
       const response = await fetchJson<ApiResponse<JobEvent>>("/pipeline/run-frame", {
         method: "POST",
         body: JSON.stringify({
@@ -442,7 +494,7 @@ export function usePipelineJobs({
     } finally {
       setJobLaunchPending(false);
     }
-  }, [generatorBusy, invalidateFrameDraft, jobLaunchPending, setFocusedProcessingFrame, setSelectedFrameIndex, setStatusText]);
+  }, [generatorBusy, ensureBeforeSnapshot, jobLaunchPending, setFocusedProcessingFrame, setSelectedFrameIndex, setStatusText]);
 
   const queueBatchRun = useCallback(async (options?: QueueBatchRunOptions) => {
     if (generatorBusy || jobLaunchPending) {
@@ -455,7 +507,6 @@ export function usePipelineJobs({
     const resumeStart = continueReview ? continueReviewStartIndex : startFrameIndex;
     const queuedLabel = continueReview ? "tiếp tục Run" : "Run";
     const queuedDoneLabel = continueReview ? "tiếp tục Run" : "Run";
-    const isFullRerunFromStart = force && !continueReview && startFrameIndex === 0;
 
     setStatusText(`Đang xếp hàng ${queuedLabel}…`);
     setCurrentProcessingFrameIndex(null);
@@ -468,6 +519,7 @@ export function usePipelineJobs({
     lastFrameTimeRef.current = 0;
     setFocusedProcessingFrame(frames.length > 0 ? (resumeStart ?? 0) : null);
     try {
+      await ensureBeforeSnapshot("Không thể chạy khi bản nháp chưa lưu được.");
       const response = await fetchJson<ApiResponse<JobEvent>>("/pipeline/run-batch", {
         method: "POST",
         body: JSON.stringify({
@@ -481,28 +533,6 @@ export function usePipelineJobs({
       const jobId = response.data?.id ?? null;
       setActiveJobId(jobId);
       setActiveFrameRefreshJobId(jobId);
-      if (isFullRerunFromStart) {
-        clearAllFrameDrafts();
-        setFrames((current) =>
-          current.map((frame) => ({
-            ...frame,
-            text: "",
-            pipeline_state: {
-              ...frame.pipeline_state,
-              status: "",
-              stage: "",
-              error: "",
-              caption: "",
-              retrieved_context_count: 0,
-              needs_review: false,
-              narration_text: "",
-                narration: null,
-              writer_confidence: null,
-              composition_mode: null,
-            },
-          })),
-        );
-      }
       setCurrentProcessingFrameIndex(resumeStart ?? 0);
       setTotalProcessingFrames(frames.length);
       setStatusText(`Đã xếp hàng ${queuedDoneLabel}.`);
@@ -516,7 +546,7 @@ export function usePipelineJobs({
     } finally {
       setJobLaunchPending(false);
     }
-  }, [clearAllFrameDrafts, continueReviewStartIndex, frames.length, generatorBusy, jobLaunchPending, setFrames, setStatusText, setFocusedProcessingFrame]);
+  }, [continueReviewStartIndex, ensureBeforeSnapshot, frames.length, generatorBusy, jobLaunchPending, setStatusText, setFocusedProcessingFrame]);
 
   useEffect(() => {
     if (!activeFrameRefreshJobId) {
@@ -573,11 +603,15 @@ export function usePipelineJobs({
     if (renderEvent.status === "completed" && renderEvent.id !== renderToastJobIdRef.current) {
       renderToastJobIdRef.current = renderEvent.id;
       const outputPath = resObj?.output_path ?? resObj?.absolute_path ?? "";
-      showToast.success(
-        outputPath
-          ? `Đã xuất video (trong thư mục dự án): ${outputPath}`
-          : "Đã xuất video vào thư mục dự án (render/).",
-      );
+      if (renderModeRef.current === "tts_only") {
+        showToast.success("Đã tạo giọng đọc xong.");
+      } else {
+        showToast.success(
+          outputPath
+            ? `Đã xuất video (trong thư mục dự án): ${outputPath}`
+            : "Đã xuất video vào thư mục dự án (render/).",
+        );
+      }
     }
 
     if (
@@ -655,7 +689,7 @@ export function usePipelineJobs({
       if (
         activeJobId &&
         frameEvent.job_id === activeJobId &&
-        (frameEvent.job_type === "pipeline.run-batch" || frameEvent.job_type === "pipeline.run-frame" || frameEvent.job_type === "render.full")
+        (frameEvent.job_type === "pipeline.run-batch" || frameEvent.job_type === "pipeline.run-frame" || frameEvent.job_type === "pipeline.retry-failed" || ["render.full", "render.tts-only", "render.render-only"].includes(frameEvent.job_type))
       ) {
         applyJobResultLocally({
           id: frameEvent.job_id,
@@ -670,7 +704,12 @@ export function usePipelineJobs({
           setCurrentProcessingFrameIndex(fi);
           setFocusedProcessingFrame(fi);
           const total = frames.length;
-          if (total > 0) {
+          const retryProgress = frameEvent.job_type === "pipeline.retry-failed"
+            ? frameEvent.progress_detail : undefined;
+          if (typeof retryProgress?.completed === "number" && typeof retryProgress.total_frames === "number") {
+            const label = retryProgress.phase === "tts" ? "Thử lại giọng đọc" : "Thử lại lời kể";
+            setStatusText(`${label} ${retryProgress.completed}/${retryProgress.total_frames} khung.`);
+          } else if (total > 0) {
             setStatusText(`Đang xử lý khung ${fi + 1}/${total}…`);
           }
           if (!completedFrameIndicesRef.current.has(fi)) {
@@ -708,12 +747,12 @@ export function usePipelineJobs({
 
     setStatusText(buildJobStatusMessage(trackedJobEvent));
 
-    if (trackedJobEvent.type === "pipeline.run-batch" || trackedJobEvent.type === "pipeline.run-frame" || trackedJobEvent.type === "render.full") {
+    if (trackedJobEvent.type === "pipeline.run-batch" || trackedJobEvent.type === "pipeline.run-frame" || trackedJobEvent.type === "pipeline.retry-failed" || ["render.full", "render.tts-only", "render.render-only"].includes(trackedJobEvent.type)) {
       const appliedLocalPatch = applyProgressFrameResultLocally(trackedJobEvent);
       scheduleRefreshWhenProgressMayHaveMissedFrameResult(trackedJobEvent, appliedLocalPatch);
     }
 
-    if (trackedJobEvent.type === "pipeline.run-batch" || trackedJobEvent.type === "render.full") {
+    if (trackedJobEvent.type === "pipeline.run-batch" || ["render.full", "render.tts-only", "render.render-only"].includes(trackedJobEvent.type)) {
       const focusFrame = extractJobFocusFrame(trackedJobEvent);
       if (focusFrame !== null) {
         setFocusedProcessingFrame(focusFrame);
@@ -792,10 +831,12 @@ export function usePipelineJobs({
       trackedJobEvent.status === "cancelled";
 
     if (isTerminal) {
+
       const isBatchLike =
         trackedJobEvent.type === "pipeline.run-frame" ||
+        trackedJobEvent.type === "pipeline.retry-failed" ||
         trackedJobEvent.type === "pipeline.run-batch" ||
-        trackedJobEvent.type === "render.full";
+        ["render.full", "render.tts-only", "render.render-only"].includes(trackedJobEvent.type);
       if (isBatchLike) {
         applyJobResultLocally(trackedJobEvent);
         apiCache.clear("/projects/current");
@@ -817,6 +858,7 @@ export function usePipelineJobs({
       }
 
       setActiveJobId(null);
+      renderModeRef.current = "full";
       setActiveFrameRefreshJobId(null);
       setFocusedProcessingFrames(new Set());
       setStoppingJob(false);
@@ -885,12 +927,16 @@ export function usePipelineJobs({
 
   return {
     processingFrameIndices,
+    narrationPreviews: (!stoppingJob && activeJobId ? previewByJob.get(activeJobId) : undefined)
+      ?? EMPTY_NARRATION_PREVIEWS,
     activeJobId,
     setActiveJobId,
+    setJobLaunchPending,
     jobLaunchPending,
     stoppingJob,
     errorFrameCount,
     renderVideoJob,
+    renderMode,
     setRenderVideoJob,
     renderVideoJobIdRef,
     generatorBusy,
@@ -904,6 +950,7 @@ export function usePipelineJobs({
     estimatedTimeMs,
     queueFullRender,
     handleCancelActiveJob,
+    submitRetry,
     handleRunFrame,
     queueBatchRun,
     fetchErrorFrameCount,

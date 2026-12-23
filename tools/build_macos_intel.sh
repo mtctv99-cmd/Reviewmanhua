@@ -24,7 +24,7 @@ trap 'echo "Build bị dừng. Xem log trong mac-builds/$version; chưa có xác
 export MACOSX_DEPLOYMENT_TARGET=14.0
 export CARGO_TERM_COLOR=always
 rustup target add x86_64-apple-darwin
-npm ci
+npm ci || npm install --no-audit --no-fund
 npm run typecheck
 npm test
 bash tools/prepare_macos_resources.sh

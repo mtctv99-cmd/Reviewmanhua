@@ -57,6 +57,7 @@ type EditorWorkspaceModalsProps = {
   setShowRenderSettingsModal: React.Dispatch<React.SetStateAction<boolean>>;
   frames: Frame[];
   renderVideoJob: RenderVideoJobState | null;
+  renderMode?: "full" | "tts_only" | "render_only";
   setRenderVideoJob: React.Dispatch<React.SetStateAction<RenderVideoJobState | null>>;
   renderVideoJobIdRef: React.MutableRefObject<string | null>;
   showAISettingsModal: boolean;
@@ -92,7 +93,7 @@ type EditorWorkspaceModalsProps = {
     force?: boolean;
     startFrameIndex?: number;
   }) => Promise<void>;
-  queueFullRender: (options?: { forceText?: boolean; forceTts?: boolean; startFrameIndex?: number; profile?: import("../../features/render/RenderProfileTypes").RenderProfile }) => Promise<void>;
+  queueFullRender: (options?: { mode?: "full" | "tts_only" | "render_only"; forceText?: boolean; forceTts?: boolean; startFrameIndex?: number; profile?: import("../../features/render/RenderProfileTypes").RenderProfile }) => Promise<void>;
   handleCancelActiveJob?: () => Promise<void>;
   stoppingJob?: boolean;
   estimatedTimeMs?: number | null;
@@ -193,6 +194,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
     setShowRenderSettingsModal,
     frames,
     renderVideoJob,
+    renderMode = "full",
     setRenderVideoJob,
     renderVideoJobIdRef,
     showAISettingsModal,
@@ -444,17 +446,6 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
             onRenderStarted={(profile: RenderProfile) => {
               setShowRenderSettingsModal(false);
               closeAISettingsModal();
-              if (!hasAnyFrameText) {
-                setPendingProfile(null);
-                setRenderChoiceStep(null);
-                void queueFullRender({
-                  forceText: true,
-                  forceTts: true,
-                  startFrameIndex: 0,
-                  profile,
-                });
-                return;
-              }
               setPendingProfile(profile);
               setRenderChoiceStep("resume_or_fresh");
             }}
@@ -531,7 +522,7 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
                   size="sm"
                   onClick={() => runBatchFromChoice({ continueReview: true, force: false })}
                 >
-                  Chạy tiếp (#{continueReviewStartIndex + 1})
+                  Chạy tiếp
                 </Button>
               ) : null}
               <Button
@@ -554,22 +545,28 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
               size="sm"
               onClick={() => {
                 setShowBatchRunChoiceModal(false);
-                if (!hasAnyFrameText) {
-                  setPendingProfile(null);
-                  setRenderChoiceStep(null);
-                  void queueFullRender({
-                    forceText: true,
-                    forceTts: true,
-                    startFrameIndex: 0,
-                  });
-                  return;
-                }
                 setPendingProfile(null);
                 setRenderChoiceStep("resume_or_fresh");
               }}
             >
               Dựng video ngay
             </Button>
+          </div>
+          <div className="render-choice-row">
+            <span className="render-choice-label">Chỉ tạo giọng</span>
+            <span className="render-choice-description">Dùng lời đã có, bổ sung giọng còn thiếu</span>
+            <Button variant="secondary" size="sm" onClick={() => {
+              setShowBatchRunChoiceModal(false);
+              void queueFullRender({ mode: "tts_only", forceText: false, forceTts: false });
+            }}>Tạo giọng</Button>
+          </div>
+          <div className="render-choice-row">
+            <span className="render-choice-label">Chỉ dựng video</span>
+            <span className="render-choice-description">Dùng giọng đã có, không gọi AI hoặc TTS</span>
+            <Button variant="secondary" size="sm" onClick={() => {
+              setShowBatchRunChoiceModal(false);
+              void queueFullRender({ mode: "render_only", forceText: false, forceTts: false });
+            }}>Dựng video</Button>
           </div>
         </div>
 
@@ -692,10 +689,10 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
         <div className="modal-header render-video-progress-header">
           <h2 id="render-progress-title" className="render-video-progress-title">
             {renderVideoJob?.error
-              ? "Render thất bại"
+              ? "Tác vụ thất bại"
               : renderVideoJob?.pct === 100
-              ? "Dựng video hoàn tất!"
-              : "Tiến trình dựng video"}
+                ? renderMode === "tts_only" ? "Tạo giọng hoàn tất" : "Dựng video hoàn tất"
+                : renderMode === "tts_only" ? "Đang tạo giọng" : renderMode === "render_only" ? "Đang dựng video" : "Tiến trình dựng video"}
           </h2>
           <div className="render-progress-actions">
             {renderVideoJob?.pct !== 100 && !renderVideoJob?.error ? (
@@ -732,10 +729,10 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
           ) : (
             <>
               <div className="render-phase-list">
-                {!isResume && <PhaseBar label="1. Lời dẫn AI" pct={textPct} />}
-                <PhaseBar label={!isResume ? "2. Giọng đọc" : "1. Giọng đọc"} pct={ttsPct} />
-                <PhaseBar label={!isResume ? "3. Dựng phân đoạn" : "2. Dựng phân đoạn"} pct={videoPct} />
-                <PhaseBar label={!isResume ? "4. Ghép nối & hậu kỳ" : "3. Ghép nối & hậu kỳ"} pct={concatPct} />
+                {renderMode === "full" && !isResume && <PhaseBar label="1. Lời dẫn AI" pct={textPct} />}
+                {renderMode !== "render_only" && <PhaseBar label={renderMode === "full" && !isResume ? "2. Giọng đọc" : "Giọng đọc"} pct={ttsPct} />}
+                {renderMode !== "tts_only" && <PhaseBar label={renderMode === "full" && !isResume ? "3. Dựng phân đoạn" : "Dựng phân đoạn"} pct={videoPct} />}
+                {renderMode !== "tts_only" && <PhaseBar label={renderMode === "full" && !isResume ? "4. Ghép nối & hậu kỳ" : "Ghép nối & hậu kỳ"} pct={concatPct} />}
               </div>
 
               <div className="render-progress-status">
@@ -769,7 +766,16 @@ export function EditorWorkspaceModals(props: EditorWorkspaceModalsProps) {
             </>
           )}
 
-          {renderVideoJob?.pct === 100 && (
+          {renderVideoJob?.pct === 100 && renderMode === "tts_only" && (
+            <div className="render-success-box">
+              <span className="render-success-text">Đã tạo giọng đọc xong.</span>
+              <div className="render-success-actions">
+                <Button variant="primary" size="sm" onClick={() => setRenderVideoJob(null)}>Đóng</Button>
+              </div>
+            </div>
+          )}
+
+          {renderVideoJob?.pct === 100 && renderMode !== "tts_only" && (
             <div className="render-success-box">
               <span className="render-success-text">
                 Video đã xuất thành công vào thư mục <strong>render/</strong> của dự án.

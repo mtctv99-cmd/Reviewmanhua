@@ -51,10 +51,15 @@ export type PipelineFrameEvent = {
   progress_detail?: JobEvent["progress_detail"];
 };
 
-export function useEventStream() {
+export type NarrationPreviewEvent =
+  | { job_id: string; frame_id: string; text: string }
+  | { job_id: string; frame_ids: string[] };
+
+export function useEventStream(enabled = true) {
   const [events, setEvents] = useState<JobEvent[]>([]);
 
   useEffect(() => {
+    if (!enabled) return;
     const source = new EventSource(
       `${getBackendUrl()}/events/stream${localApiTokenQuery()}`,
     );
@@ -97,6 +102,15 @@ export function useEventStream() {
         );
       } catch (error) {
         logger.error("Pipeline frame event parse failed", error);
+      }
+    });
+
+    source.addEventListener("narration.preview", (event) => {
+      try {
+        const payload = JSON.parse((event as MessageEvent).data) as NarrationPreviewEvent;
+        window.dispatchEvent(new CustomEvent("mkstudio.narration.preview", { detail: payload }));
+      } catch (error) {
+        logger.error("Narration preview event parse failed", error);
       }
     });
 
@@ -182,7 +196,7 @@ export function useEventStream() {
     });
 
     return () => source.close();
-  }, []);
+  }, [enabled]);
 
   return { events };
 }

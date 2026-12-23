@@ -6,13 +6,11 @@ import {
   EMPTY_AI_SETTINGS,
   STATUS_IDLE,
   normalizeAISettings,
-  normalizeNarrationEngineV3,
 } from "./editorUtils";
 import type {
   AIModelRoles,
   AISettings,
   ApiResponse,
-  NarrationCallSite,
 } from "./editorTypes";
 
 type UseEditorAISettingsArgs = {
@@ -120,29 +118,6 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     }));
   }
 
-  // Per-site model picker. Empty string = "Dùng Model chính".
-  function handleCallProfileModelChange(site: NarrationCallSite, model: string) {
-    setAiSettings((current) => {
-      const v3 = normalizeNarrationEngineV3(current.narration_engine_v3);
-      const existing = v3.call_profiles[site] ?? v3.call_profiles.writer;
-      const isCopilot = model.trim().toLowerCase() === "copilot";
-      return {
-        ...current,
-        narration_engine_v3: {
-          ...v3,
-          call_profiles: {
-            ...v3.call_profiles,
-            [site]: {
-              ...existing,
-              model: model.trim(),
-              backend: isCopilot ? "copilot" : "provider",
-            },
-          },
-        },
-      };
-    });
-  }
-
   const handleLoadModels = useCallback(async () => {
     setModelsLoading(true);
     try {
@@ -236,7 +211,6 @@ export function useEditorAISettings({ setStatusText }: UseEditorAISettingsArgs) 
     closeAISettingsModal,
     handleEngineModeChange,
     handleAIModelFieldChange,
-    handleCallProfileModelChange,
     handleProviderFieldChange,
     handleLoadModels,
     handleSaveAll,

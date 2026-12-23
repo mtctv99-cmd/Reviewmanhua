@@ -5,7 +5,6 @@ use mk_studio_lib::{
     models::{Chapter, GlobalSettings, Project},
     render_engine::RenderEngine,
     settings::{ProjectManager, SettingsManager},
-    story_brain::StoryBrainService,
     story_db::StoryDb,
     tts::TtsService,
 };
@@ -72,7 +71,6 @@ async fn main() -> Result<()> {
     let jobs = JobManager::new(
         Arc::new(RenderEngine::new()),
         Arc::new(TtsService::new()),
-        Arc::new(StoryBrainService::new()),
         settings.clone(),
         manager.clone(),
         Arc::new(EventHub::new(1024)),
